@@ -11,15 +11,17 @@ struct OrbitAskVisualHost {
     var remember: ((String, OrbitAskVisualState) -> Void)?
     /// Puts a follow-up in the message field for the person to read and send.
     var ask: ((String) -> Void)?
-    /// Runs the turn again.
-    var retry: (() -> Void)?
+    /// Runs the turn again, where that can be.
+    var retry: @MainActor () -> (() -> Void)? = { nil }
     /// The video page the turn's times are about.
     var videoPage: () -> URL? = { nil }
 }
 
 /// Where a file opens, on a platform that opens files in tabs.
-struct OrbitAskVisualTabs {
+struct OrbitAskVisualTabs: Equatable {
     var open: ((URL) -> Void)?
+
+    static func == (one: Self, other: Self) -> Bool { (one.open == nil) == (other.open == nil) }
 }
 
 extension EnvironmentValues {

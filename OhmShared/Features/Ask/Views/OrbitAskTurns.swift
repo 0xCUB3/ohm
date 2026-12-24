@@ -24,14 +24,18 @@ final class OrbitAskTurnPlaces {
         @ObservationIgnored fileprivate var growsAbove = false
 
         fileprivate init(estimate: CGFloat) { (self.estimate, height) = (estimate, estimate) }
+
+        fileprivate func lies(in range: ClosedRange<CGFloat>) -> Bool {
+            top <= range.upperBound && top + height >= range.lowerBound
+        }
     }
 
     // MARK: - Static Variables
 
-    /// How far past the window turns are laid out, and how far they stay so, in windows.
-    private static let (reach, keep): (CGFloat, CGFloat) = (1.5, 6.0)
-    /// Chats up to this many turns keep measured views alive instead of churning views mid-scroll.
-    private static let keepAllLimit = 24
+    /// How far past the window turns are laid out, in windows: as it moves, and once it rests.
+    private static let (reach, ahead): (CGFloat, CGFloat) = (1.5, 3)
+    /// How far they stay once it rests, and at the most.
+    private static let (keep, most): (CGFloat, CGFloat) = (4, 8)
     /// The least a guess gives way to.
     private static let least: CGFloat = 80
 
@@ -48,6 +52,7 @@ final class OrbitAskTurnPlaces {
     @ObservationIgnored private var width: CGFloat = 0
     /// How far everything on show had to move, once no guess above was left to take it.
     @ObservationIgnored private var shift: CGFloat = 0
+    @ObservationIgnored private var resting: Task<Void, Never>?
 
     // MARK: - Actions - Opening
 
@@ -109,19 +114,42 @@ final class OrbitAskTurnPlaces {
     func look(offset: CGFloat, room: CGFloat) {
         self.offset = offset
         guard room > 0 else { return }
-        let near = (offset - Self.reach * room)...(offset + (1 + Self.reach) * room)
-        let kept = (offset - Self.keep * room)...(offset + (1 + Self.keep) * room)
-        let seen = (offset - 0.25 * room)...(offset + 1.25 * room)
+        let (near, seen) = (range(Self.reach, room), range(0.25, room))
         var isBusy = false
         for id in order {
             let slot = slot(of: id)
-            let lies = { (range: ClosedRange<CGFloat>) in
-                slot.top <= range.upperBound && slot.top + slot.height >= range.lowerBound
+            if !slot.isReal, slot.lies(in: seen) || (slot.lies(in: near) && !isBusy) {
+                (slot.isReal, isBusy) = (true, true)
             }
-            if !slot.isReal, lies(seen) || (lies(near) && !isBusy) { (slot.isReal, isBusy) = (true, true) }
-            // The last stays, since it may be growing, and is where the person comes back to.
-            if order.count > Self.keepAllLimit, slot.isReal, !lies(kept), goal == nil, id != order.last {
-                slot.isReal = false
+        }
+        letGo(past: Self.most, room)?.isReal = false
+        rest(room)
+    }
+
+    private func range(_ reach: CGFloat, _ room: CGFloat) -> ClosedRange<CGFloat> {
+        (offset - reach * room)...(offset + (1 + reach) * room)
+    }
+
+    /// A turn that is there and farther off than `reach`. The last stays, since it may be growing, and is where the
+    /// person comes back to.
+    private func letGo(past reach: CGFloat, _ room: CGFloat) -> Slot? {
+        let kept = range(reach, room)
+        return goal != nil ? nil : order.dropLast().lazy.map(slot).first { $0.isReal && !$0.lies(in: kept) }
+    }
+
+    /// Lays out what is a little farther once the chat rests, nearest first, and then lets go of what is far off. So it
+    /// is there already when the person goes on, and hardly a frame that moves has to wait for either.
+    private func rest(_ room: CGFloat) {
+        resting?.cancel()
+        resting = Task { [weak self] in
+            var wait = Duration.milliseconds(150)
+            while (try? await Task.sleep(for: wait)) != nil, let self {
+                let ahead = range(Self.ahead, room)
+                let next = order.map(slot).filter { !$0.isReal && $0.lies(in: ahead) }
+                    .min { abs($0.top - self.offset) < abs($1.top - self.offset) }
+                guard let turn = next ?? letGo(past: Self.keep, room) else { return }
+                turn.isReal.toggle()
+                wait = .milliseconds(60)
             }
         }
     }

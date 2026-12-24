@@ -56,13 +56,15 @@ final class OrbitAskTextView: OrbitAskPlatformTextView {
 
     // MARK: - Actions - Text
 
-    /// Shows `newer`, setting again only from the first part that isn't as it was.
+    /// Shows `newer`, setting again only from the first line that isn't as it was.
     func show(_ newer: [NSAttributedString]) {
         let same = zip(parts, newer).prefix { $0 === $1 || $0.isEqual(to: $1) }.count
         guard same < max(parts.count, newer.count) else { return }
-        let start = parts[..<same].reduce(0) { $0 + $1.length }
         let changed = NSMutableAttributedString()
         for part in newer[same...] { changed.append(part) }
+        let lines = parts.indices.contains(same) ? Self.lines(startingBoth: parts[same], changed) : 0
+        changed.deleteCharacters(in: NSRange(location: 0, length: lines))
+        let start = parts[..<same].reduce(lines) { $0 + $1.length }
         let (old, new) = (storage.length - start, changed.string as NSString)
         let kept =
             pace == nil ? 0 : new.commonPrefix(with: (storage.string as NSString).substring(from: start)).utf16.count
@@ -83,6 +85,15 @@ final class OrbitAskTextView: OrbitAskPlatformTextView {
             pace.fadeIn(self)
         }
         textChanged()
+    }
+
+    /// How many letters the whole lines take that `older` and `newer` both start with, in the same look.
+    private static func lines(startingBoth older: NSAttributedString, _ newer: NSAttributedString) -> Int {
+        let common = older.string.commonPrefix(with: newer.string) as NSString
+        let end = NSMaxRange(common.range(of: "\n", options: .backwards))
+        guard end > 0, end <= common.length else { return 0 }
+        let lines = NSRange(location: 0, length: end)
+        return older.attributedSubstring(from: lines).isEqual(to: newer.attributedSubstring(from: lines)) ? end : 0
     }
 
     /// The size of the text in `width`, or of as much of it as a box shows.

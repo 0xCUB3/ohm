@@ -53,12 +53,34 @@ struct OrbitAskPictureView: View {
         case waiting, loading, missing
         /// It is on a paired Mac that is away.
         case away(String)
-        /// A picture, or only the top of a long one.
-        case shown(CGImage, isTop: Bool)
+        case shown(Shown)
         case video(AVPlayer, CGSize)
         /// A sound and how many seconds it lasts.
         case sound(AVPlayer, Double)
     }
+
+    /// A picture as it shows, or only the top of a long one, with when its file was last changed.
+    private final class Shown: Sendable {
+        let image: CGImage
+        let isTop: Bool
+        let changed: Date?
+
+        init(_ image: CGImage, isTop: Bool, changed: Date?) {
+            (self.image, self.isTop, self.changed) = (image, isTop, changed)
+        }
+    }
+
+    // MARK: - Static Variables
+
+    /// The pictures on this device shown last, so one scrolled back to is there at once, at its height. What no view
+    /// shows goes once they take more than this.
+    nonisolated(unsafe) private static let kept: NSCache<NSString, Shown> = {
+        let cache = NSCache<NSString, Shown>()
+        cache.totalCostLimit = 32 << 20
+        return cache
+    }()
+    /// The most a tile shows of a picture, as wide as a table's only column.
+    nonisolated private static let tile = CGSize(width: 736, height: 460)
 
     // MARK: - Variables
 
@@ -78,6 +100,7 @@ struct OrbitAskPictureView: View {
     private struct LoadKey: Equatable {
         let files: OrbitAskHostFiles?
         let refreshID: Date?
+        let scale: CGFloat
     }
 
     @Environment(\.displayScale) private var displayScale
@@ -101,6 +124,15 @@ struct OrbitAskPictureView: View {
         if !name.isEmpty { return name }
         return isPlayable ? url?.lastPathComponent ?? "" : String(localized: "Image isn’t available")
     }
+    /// What shows: until the file is read again, the picture that showed last.
+    private var current: Load {
+        guard case .waiting = load, files == nil, let path,
+            let shown = Self.kept.object(forKey: key(of: path) as NSString)
+        else {
+            return load
+        }
+        return .shown(shown)
+    }
     private var isPlayable: Bool { type.conforms(to: .audiovisualContent) }
     private var symbol: String { !isPlayable ? "photo" : type.conforms(to: .audio) ? "waveform" : "video" }
 
@@ -108,10 +140,10 @@ struct OrbitAskPictureView: View {
 
     var body: some View {
         Group {
-            switch load {
-            case .shown(let image, let isTop):
+            switch current {
+            case .shown(let shown):
                 VStack(alignment: .leading, spacing: 6) {
-                    picture(image, isTop: isTop)
+                    picture(shown.image, isTop: shown.isTop)
                     if hasCaption, let page { caption(of: page) }
                 }
             case .video(let player, let size): video(player, size: size)
@@ -145,7 +177,7 @@ struct OrbitAskPictureView: View {
             }
         }
         // Again once its Mac is back, and once the turn that may still be making it is over.
-        .task(id: LoadKey(files: files, refreshID: refreshID)) { if !isRemote { await read() } }
+        .task(id: LoadKey(files: files, refreshID: refreshID, scale: displayScale)) { if !isRemote { await read() } }
     }
 
     // MARK: - Actions - Subviews
@@ -191,15 +223,7 @@ struct OrbitAskPictureView: View {
 
     private func picture(_ image: CGImage, isTop: Bool) -> some View {
         framed(image, isTop: isTop)
-            // There is more of it below.
-            .mask {
-                LinearGradient(
-                    stops: [
-                        .init(color: .black, location: 0.86),
-                        .init(color: .black.opacity(isTop ? 0.25 : 1), location: 1),
-                    ],
-                    startPoint: .top, endPoint: .bottom)
-            }
+            .modifier(OrbitAskPictureCut(isCut: isTop))
             .modifier(OrbitAskPictureEdge())
             .contentShape(OrbitAskPictureEdge.shape)
             .overlay {
@@ -279,7 +303,7 @@ struct OrbitAskPictureView: View {
     }
 
     private func read() async {
-        if case .waiting = load { load = .loading }
+        if case .waiting = load { if case .shown = current { load = current } else { load = .loading } }
         guard let files, let path else { return await show(url) }
         if copy == nil, let kept = await files.kept(path, pixels: pixels) { await show(kept, asCopy: true) }
         let answer = await files.file(path, pixels: pixels)
@@ -306,15 +330,12 @@ struct OrbitAskPictureView: View {
             load = await readPlayable(at: file)
             return
         }
-        let isRemote = isRemote
-        let image = await Task.detached(priority: .userInitiated) { () -> (image: CGImage, isTop: Bool)? in
-            // None of the person's cookies go along.
+        let shown =
             isRemote
-                ? (try? await URLSession(configuration: .ephemeral).data(from: file).0).flatMap {
-                    Self.picture(in: CGImageSourceCreateWithData($0 as CFData, nil))
-                } : Self.picture(in: CGImageSourceCreateWithURL(file as CFURL, nil))
-        }.value
-        load = image.map { .shown($0.image, isTop: $0.isTop) } ?? .missing
+            ? await Self.picture(from: file)
+            : await Self.picture(
+                at: file, key: key(of: file.path), tallest: isTile ? nil : tallest, scale: displayScale)
+        load = shown.map(Load.shown) ?? .missing
     }
 
     #if os(macOS)
@@ -340,23 +361,70 @@ struct OrbitAskPictureView: View {
         }
     }
 
-    /// The picture as large as it ever shows. Of one much longer than it is wide, such as a whole page, only the top,
-    /// as sharp as the rest.
-    nonisolated private static func picture(in source: CGImageSource?) -> (image: CGImage, isTop: Bool)? {
+    private func key(of path: String) -> String { "\(path)|\(isTile ? 0 : tallest)|\(displayScale)" }
+
+    /// The picture at `address` on the web, which none of the person's cookies go to.
+    @concurrent
+    nonisolated private static func picture(from address: URL) async -> Shown? {
+        let data = try? await URLSession(configuration: .ephemeral).data(from: address).0
+        return data.flatMap { picture(in: CGImageSourceCreateWithData($0 as CFData, nil)) }
+    }
+
+    /// The picture in `file` as it shows, read again only once the file has changed.
+    @concurrent
+    nonisolated private static func picture(at file: URL, key: String, tallest: CGFloat?, scale: CGFloat) async
+        -> Shown?
+    {
+        let changed = try? FileManager.default.attributesOfItem(atPath: file.path)[.modificationDate] as? Date
+        if let shown = kept.object(forKey: key as NSString), shown.changed == changed { return shown }
+        guard
+            let shown = picture(
+                in: CGImageSourceCreateWithURL(file as CFURL, nil), changed: changed,
+                room: { size in
+                    let room = tallest.map { CGSize(width: $0 * size.width / size.height, height: $0) } ?? tile
+                    return max(room.width * scale / size.width, room.height * scale / size.height)
+                })
+        else { return nil }
+        kept.setObject(shown, forKey: key as NSString, cost: shown.image.bytesPerRow * shown.image.height)
+        return shown
+    }
+
+    /// The picture as large as it ever shows, which `room` gives in parts of its size. Of one much longer than it is
+    /// wide, such as a whole page, only the top, as sharp as the rest.
+    nonisolated private static func picture(
+        in source: CGImageSource?, changed: Date? = nil,
+        room: (CGSize) -> CGFloat = { 2_400 / max($0.width, $0.height) }
+    ) -> Shown? {
         guard let source else { return nil }
         let look = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any]
         let (width, height) = (
             look?[kCGImagePropertyPixelWidth] as? Double ?? 1, look?[kCGImagePropertyPixelHeight] as? Double ?? 1
         )
-        let isLong = height > 2.6 * width
+        // A camera held upright writes its picture lying down, and says so.
+        let isTurned = (look?[kCGImagePropertyOrientation] as? Int ?? 1) > 4
+        let size = isTurned ? CGSize(width: height, height: width) : CGSize(width: width, height: height)
+        let isLong = size.height > 2.6 * size.width
+        let part = min(1, room(isLong ? CGSize(width: size.width, height: size.width * 5 / 8) : size))
         let options: [CFString: Any] = [
             kCGImageSourceCreateThumbnailFromImageAlways: true, kCGImageSourceCreateThumbnailWithTransform: true,
-            kCGImageSourceThumbnailMaxPixelSize: isLong ? 1_500 * height / width : 2_400,
+            kCGImageSourceThumbnailMaxPixelSize: (max(size.width, size.height) * part).rounded(.up),
         ]
         guard let image = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else { return nil }
-        guard isLong, let top = image.cropping(to: CGRect(x: 0, y: 0, width: image.width, height: image.width * 5 / 8))
-        else { return (image, false) }
-        return (top, true)
+        guard isLong, let top = top(of: image) else { return Shown(image, isTop: false, changed: changed) }
+        return Shown(top, isTop: true, changed: changed)
+    }
+
+    /// The top of `image` by itself, as a part cut out of it would keep all of it in memory.
+    nonisolated private static func top(of image: CGImage) -> CGImage? {
+        let size = CGRect(x: 0, y: 0, width: image.width, height: image.width * 5 / 8)
+        guard let part = image.cropping(to: size),
+            let context = CGContext(
+                data: nil, width: part.width, height: part.height, bitsPerComponent: 8, bytesPerRow: 0,
+                space: part.colorSpace.flatMap { $0.model == .rgb ? $0 : nil } ?? CGColorSpaceCreateDeviceRGB(),
+                bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue)
+        else { return nil }
+        context.draw(part, in: size)
+        return context.makeImage()
     }
 }
 
@@ -408,48 +476,28 @@ private struct OrbitAskWrapLayout: Layout {
     // MARK: - Actions - Layout
 
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
-        let maxWidth = proposal.width ?? .infinity
-        var rowWidth: CGFloat = 0
-        var rowHeight: CGFloat = 0
-        var totalWidth: CGFloat = 0
-        var totalHeight: CGFloat = 0
-
-        for subview in subviews {
-            let size = subview.sizeThatFits(ProposedViewSize(width: maxWidth.isFinite ? maxWidth : nil, height: nil))
-            if rowWidth > 0, rowWidth + spacing + size.width > maxWidth {
-                totalWidth = max(totalWidth, rowWidth)
-                totalHeight += rowHeight + spacing
-                rowWidth = size.width
-                rowHeight = size.height
-            } else {
-                rowWidth = rowWidth == 0 ? size.width : rowWidth + spacing + size.width
-                rowHeight = max(rowHeight, size.height)
-            }
-        }
-        totalWidth = max(totalWidth, rowWidth)
-        totalHeight += rowHeight
-        return CGSize(width: proposal.width ?? totalWidth, height: totalHeight)
+        let frames = frames(of: subviews, in: proposal.width ?? .infinity)
+        return CGSize(
+            width: proposal.width ?? frames.map(\.maxX).max() ?? 0, height: frames.map(\.maxY).max() ?? 0)
     }
 
     func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
-        var x = bounds.minX
-        var y = bounds.minY
-        var rowHeight: CGFloat = 0
-
-        for subview in subviews {
-            let size = subview.sizeThatFits(ProposedViewSize(width: bounds.width, height: nil))
-            if x > bounds.minX, x + size.width > bounds.maxX + 0.5 {
-                x = bounds.minX
-                y += rowHeight + spacing
-                rowHeight = 0
-            }
+        for (subview, frame) in zip(subviews, frames(of: subviews, in: bounds.width)) {
             subview.place(
-                at: CGPoint(x: x, y: y),
-                anchor: .topLeading,
-                proposal: ProposedViewSize(width: min(size.width, bounds.width), height: size.height)
-            )
-            x += size.width + spacing
-            rowHeight = max(rowHeight, size.height)
+                at: CGPoint(x: bounds.minX + frame.minX, y: bounds.minY + frame.minY),
+                proposal: ProposedViewSize(frame.size))
+        }
+    }
+
+    private func frames(of subviews: Subviews, in width: CGFloat) -> [CGRect] {
+        var (place, rowHeight) = (CGPoint.zero, CGFloat.zero)
+        return subviews.map { subview in
+            let size = subview.sizeThatFits(ProposedViewSize(width: width.isFinite ? width : nil, height: nil))
+            if place.x > 0, place.x + size.width > width + 0.5 {
+                (place, rowHeight) = (CGPoint(x: 0, y: place.y + rowHeight + spacing), 0)
+            }
+            defer { (place.x, rowHeight) = (place.x + size.width + spacing, max(rowHeight, size.height)) }
+            return CGRect(origin: place, size: CGSize(width: min(size.width, width), height: size.height))
         }
     }
 }
@@ -509,6 +557,23 @@ private struct OrbitAskPictureFrame: ViewModifier {
             .aspectRatio(shape, contentMode: .fit)
             .frame(maxWidth: min(size.width / scale, tallest * shape))
             .fixedSize(horizontal: false, vertical: true)
+    }
+}
+
+/// Fades the end of a picture there is more of below.
+private struct OrbitAskPictureCut: ViewModifier {
+    let isCut: Bool
+
+    func body(content: Content) -> some View {
+        if isCut {
+            content.mask {
+                LinearGradient(
+                    stops: [.init(color: .black, location: 0.86), .init(color: .black.opacity(0.25), location: 1)],
+                    startPoint: .top, endPoint: .bottom)
+            }
+        } else {
+            content
+        }
     }
 }
 

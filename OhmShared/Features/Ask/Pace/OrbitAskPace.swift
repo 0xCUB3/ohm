@@ -18,7 +18,10 @@ final class OrbitAskPace: NSObject {
 
     /// The turn that is coming in, and what its reply shows. Only that turn reads the second, which changes all the time.
     private var turnID: UUID?
-    private var shown = ""
+    private var shown = "" {
+        didSet { if isBlank != shown.isEmpty { isBlank = shown.isEmpty } }
+    }
+    private var isBlank = true
     @ObservationIgnored private var pacer = OrbitAskPacer()
     @ObservationIgnored private var reply = ""
     @ObservationIgnored private var isWriting = false
@@ -56,6 +59,11 @@ final class OrbitAskPace: NSObject {
     func reply(of turn: BrowserAskTurn) -> String {
         guard turn.state.isRunning else { return turn.reply }
         return turnID == turn.id ? shown : turn.reply
+    }
+
+    /// Whether any of `turn`'s reply shows, which changes once while all of it comes in.
+    func hasReply(_ turn: BrowserAskTurn) -> Bool {
+        turn.state.isRunning && turnID == turn.id ? !isBlank : !turn.reply.isEmpty
     }
 
     /// Whether what `turn` says comes in rather than being there.

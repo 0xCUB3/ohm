@@ -363,15 +363,20 @@ private struct OrbitAskSiteIcon: View {
 
     let address: String
 
-    @State private var image: Image?
+    @State private var icon: FaviconAssets.Image?
 
     // MARK: - Body
 
     var body: some View {
         let url = URL(string: address)
         Group {
-            if let image {
-                image.resizable().interpolation(.high).scaledToFit()
+            if let icon, let image = OrbitFaviconCache.shared.image(for: icon, targetPoints: Self.size) {
+                #if os(macOS)
+                    let picture = Image(nsImage: image)
+                #else
+                    let picture = Image(uiImage: image)
+                #endif
+                picture.resizable().interpolation(.high).scaledToFit()
             } else {
                 OrbitSiteLetterTile(name: url?.host()?.replacing(/^www\./, with: "") ?? "", size: Self.size)
             }
@@ -382,7 +387,7 @@ private struct OrbitAskSiteIcon: View {
         .task(id: url?.host()) {
             guard let url, let host = url.host(), let scheme = url.scheme else { return }
             let origin = CredentialOrigin(scheme: scheme, host: host, port: url.port ?? (scheme == "http" ? 80 : 443))
-            image = await BrowserSiteIconStore.shared.icon(for: origin).flatMap(OrbitSettingsPlatform.image)
+            icon = await BrowserSiteIconStore.shared.icon(for: origin).map(FaviconAssets.Image.init)
         }
     }
 }

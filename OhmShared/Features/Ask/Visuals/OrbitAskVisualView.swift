@@ -163,7 +163,7 @@ struct OrbitAskVisualView: View {
             // Drawing the same source again helps only when its page went away.
             if model.phase == .failed(.stopped) {
                 Button("Try Again") { model.retry() }
-            } else if let retry = host.retry {
+            } else if let retry = host.retry() {
                 Button("Try Again", action: retry)
             }
             Button("Source") { sheet = .source }

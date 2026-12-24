@@ -2,12 +2,8 @@ import OhmCore
 import SwiftUI
 
 /// One turn of a chat, on the Mac and on iPhone and iPad. What only one of them offers comes in as an optional closure.
-struct OrbitAskTurnView: View {
-    // MARK: - Static Variables
-
-    /// How much of a long prompt shows until it is opened. One not twice as tall shows whole.
-    private static let foldedPromptHeight: CGFloat = 176
-
+/// It is made again only as what it shows changes, so a reply that streams leaves every turn above it alone.
+struct OrbitAskTurnView: View, Equatable {
     // MARK: - Variables
 
     /// The turn as it is by now.
@@ -30,16 +26,8 @@ struct OrbitAskTurnView: View {
     /// Opens another chat, in its own Space.
     var onOpenChat: ((UUID) -> Void)?
 
-    @Environment(\.orbitAskHoldPlace) private var holdPlace
-    @Environment(\.orbitAskQuoting) private var quoting
     @Environment(\.orbitAskPace) private var pace
     @Environment(\.orbitAskFileOpener) private var fileOpener
-    @State private var isHoveringUser = false
-    @State private var isHoveringReply = false
-    @State private var isUserActionCopied = false
-    @Environment(\.orbitAskPlaces) private var places
-    @State private var promptHeight: CGFloat = 0
-    @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     /// A running turn as it shows, which follows `latest` with one motion as steps come, end and fold.
     @State private var running: BrowserAskTurn?
@@ -48,33 +36,14 @@ struct OrbitAskTurnView: View {
     @State private var accessRequestNote: String?
 
     private var turn: BrowserAskTurn { running?.id == latest.id ? running ?? latest : latest }
-    private var isPromptOpen: Bool { places?.isOpen("prompt", of: turn.id) == true }
     private var isRemoteHost: Bool { thread.hostDeviceID != nil }
     private var isRemoteTurn: Bool { isRemoteHost || turn.remoteMessageID != nil }
-    private var isLast: Bool { turn.id == thread.turns.last?.id }
-    /// A reply that took no steps takes the place of its "Working" line, rather than losing it from above as it ends.
-    private var showsTimeline: Bool { turn.hasWorkLog || (turn.state.isRunning && reply.isEmpty) }
-    /// The reply as far as it shows yet, with any trailing `[scratchpad]` marker removed.
-    private var reply: String {
-        let raw = pace?.reply(of: turn) ?? turn.reply
-        let stripped = OrbitAskMarkdown.strippingScratchpad(from: raw, isStreaming: turn.state.isRunning).text
-        return turn.state.isRunning ? OrbitAskMarkdown.withWholeLinks(stripped) : stripped
-    }
-
-    private var showsUserActions: Bool {
-        #if os(iOS)
-            return true
-        #else
-            return isHoveringUser || isUserActionCopied
-        #endif
-    }
-
-    private var showsReplyActions: Bool {
-        #if os(iOS)
-            return true
-        #else
-            return isHoveringReply || isActionCopied
-        #endif
+    nonisolated private var isLast: Bool { latest.id == thread.turns.last?.id }
+    /// The chat but for its turns, each of which has a view of its own.
+    nonisolated private var chat: BrowserAskThread {
+        var chat = thread
+        chat.turns = []
+        return chat
     }
 
     private func isRemoteAccessPermissionError(_ message: String) -> Bool {
@@ -89,15 +58,31 @@ struct OrbitAskTurnView: View {
         ask.retry(turn.id, in: thread.id)
     }
 
+    // MARK: - Actions - Comparing
+
+    /// What the closures do goes by the chat and the turn, which are the same where these are.
+    nonisolated static func == (one: Self, other: Self) -> Bool {
+        one.latest == other.latest && one.isLast == other.isLast && one.found == other.found
+            && one.isCompact == other.isCompact && one.bodyFontSize == other.bodyFontSize && one.chat == other.chat
+    }
+
     // MARK: - Body
 
     var body: some View {
+        let hasReply = pace?.hasReply(turn) ?? !turn.reply.isEmpty
+        // A reply that took no steps takes the place of its "Working" line, rather than losing it from above as it ends.
+        let showsTimeline = turn.hasWorkLog || (turn.state.isRunning && !hasReply)
         VStack(alignment: .leading, spacing: 14) {
-            userMessageBlock
+            OrbitAskPromptView(
+                turn: turn, isRemote: isRemoteTurn, found: found, isCompact: isCompact, fontSize: bodyFontSize
+            ) {
+                ask.setQuotes(turn.quotes, for: thread.id)
+                onEditAndResend(turn.displayPrompt)
+            }
 
             if showsTimeline {
                 OrbitAskWorkTimelineView(
-                    turn: turn, hasReply: !reply.isEmpty, bodyFontSize: bodyFontSize, actions: stepActions)
+                    turn: turn, hasReply: hasReply, bodyFontSize: bodyFontSize, actions: stepActions)
             }
 
             if !turn.actionReceipts.isEmpty {
@@ -111,9 +96,9 @@ struct OrbitAskTurnView: View {
                 }
             }
 
-            if !reply.isEmpty {
-                VStack(alignment: .leading, spacing: 6) {
-                    OrbitAskMarkdownView(text: reply, fontSize: bodyFontSize, page: turn.citedPage)
+            if hasReply {
+                OrbitAskHoverActions(alignment: .leading, spacing: 6, height: 24, isKept: isActionCopied) {
+                    OrbitAskReplyView(turn: turn, fontSize: bodyFontSize)
                         .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
                         .environment(\.orbitAskSource, OrbitAskSource(.reply, of: turn))
                         .environment(
@@ -127,17 +112,13 @@ struct OrbitAskTurnView: View {
                             OrbitAskMadeFilesView(turn: turn, workspacePath: thread.workspacePath)
                         }
                     #endif
-
+                } actions: {
                     // Laid out from the start, so the reply doesn't move when it finishes.
                     replyActionRow
                         .opacity(turn.state.isRunning ? 0 : 1)
                         .allowsHitTesting(!turn.state.isRunning)
                         .accessibilityHidden(turn.state.isRunning)
                 }
-                .contentShape(Rectangle())
-                #if os(macOS)
-                    .onHover { isHoveringReply = $0 }
-                #endif
             }
 
             // The Mac asks above the message field instead.
@@ -147,7 +128,7 @@ struct OrbitAskTurnView: View {
                 }
             #endif
 
-            statusAndFootnotes
+            statusAndFootnotes(showsTimeline: showsTimeline)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .environment(
@@ -209,176 +190,17 @@ struct OrbitAskTurnView: View {
 
     private var visualHost: OrbitAskVisualHost {
         let turn = turn
-        let canRetry = isLast && ask.sendBlocker(in: thread) == nil
         return OrbitAskVisualHost(
             isStreaming: turn.state.isRunning, turnID: turn.id, states: turn.visualStates,
             remember: { [weak ask, threadID = thread.id, turnID = turn.id] key, state in
                 ask?.rememberVisual(state, key: key, turnID: turnID, threadID: threadID)
             }, ask: onEditAndResend,
-            retry: canRetry ? { retry() } : nil,
+            // Asked only where a visual failed, since what is typed in the message field changes the answer.
+            retry: {
+                guard isLast, ask.sendBlocker(in: thread) == nil else { return nil }
+                return { retry() }
+            },
             videoPage: { OrbitAskVideoMoment.page(in: turn.reply, attached: turn.citedPage?.address) })
-    }
-
-    // MARK: - Subviews - User Message
-
-    private var userMessageBlock: some View {
-        VStack(alignment: .trailing, spacing: 5) {
-            if turn.isSteered {
-                OrbitAskSteerEyebrow()
-            }
-            if let page = turn.attachedPage {
-                userAttachedContextPill(page)
-            }
-            // Where the files are, their pictures show as pictures (including drawings kept on this device).
-            let pictures = turn.attachments.filter { $0.isImage && (!isRemoteTurn || !$0.path.isEmpty) }
-            let files = turn.attachments.filter { !pictures.contains($0) }
-            if !pictures.isEmpty {
-                HStack(spacing: 6) {
-                    ForEach(pictures) {
-                        OrbitAskPictureView(name: $0.filename, source: $0.path, tallest: 96)
-                            .environment(\.orbitAskHostFiles, nil)
-                    }
-                }
-            }
-            if !files.isEmpty {
-                Label(files.map(\.filename).joined(separator: ", "), systemImage: "paperclip")
-                    .font(.system(size: 11.5))
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 3)
-                    .background(.quaternary, in: Capsule())
-            }
-
-            OrbitAskUserBubbleWidthLayout {
-                let isLong = promptHeight >= Self.foldedPromptHeight * 2
-                VStack(alignment: .leading, spacing: 6) {
-                    ForEach(turn.quotes) { quote in OrbitAskQuoteCard(quote: quote) { quoting?.go(to: quote) } }
-                    if !turn.displayPrompt.isEmpty {
-                        OrbitAskText(parts: [prose.plain(turn.displayPrompt)], shape: .hug, found: found)
-                            .environment(\.orbitAskSource, OrbitAskSource(.prompt, of: turn))
-                            .environment(\.orbitAskTextActions, [resend])
-                            .onGeometryChange(for: CGFloat.self, of: \.size.height) { promptHeight = $0 }
-                            .frame(height: isLong && !isPromptOpen ? Self.foldedPromptHeight : nil, alignment: .top)
-                            .clipped()
-                    }
-                    if isLong {
-                        Button(isPromptOpen ? "Show Less" : "Show More") {
-                            holdPlace()
-                            withAnimation(.smooth(duration: 0.22)) { places?.toggle("prompt", of: turn.id) }
-                        }
-                        .buttonStyle(.plain)
-                        .font(.system(size: 12, weight: .medium))
-                        .foregroundStyle(.secondary)
-                    }
-                }
-                .padding(12)
-                .background(.fill.tertiary, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-                .contextMenu {
-                    Button("Copy", systemImage: "doc.on.doc") { OrbitAskMarkdownView.copyString(turn.promptMarkdown) }
-                    Button(resend.title, systemImage: resend.symbol, action: resend.perform)
-                }
-                .onChange(of: quoting?.leads(to: OrbitAskSource(.prompt, of: turn)) == true, initial: true) {
-                    if $1 { places?.setOpen("prompt", of: turn.id) }
-                }
-            }
-
-            userActionRow
-        }
-        .frame(maxWidth: .infinity, alignment: .trailing)
-        .contentShape(Rectangle())
-        #if os(macOS)
-            .onHover { isHoveringUser = $0 }
-        #endif
-    }
-
-    private var prose: OrbitAskProse {
-        OrbitAskProse(metrics: OrbitAskTextMetrics(size: bodyFontSize), colorScheme: colorScheme)
-    }
-
-    private var resend: OrbitAskTextAction {
-        OrbitAskTextAction(title: String(localized: "Edit & Resend"), symbol: "arrow.uturn.backward") {
-            ask.setQuotes(turn.quotes, for: thread.id)
-            onEditAndResend(turn.displayPrompt)
-        }
-    }
-
-    private var userActionRow: some View {
-        HStack(spacing: 8) {
-            Spacer(minLength: 0)
-            Text(verbatim: turn.startedAt.formatted(date: .omitted, time: .shortened))
-                .font(.system(size: 11.5))
-                .foregroundStyle(.tertiary)
-                .monospacedDigit()
-            OrbitCopyButton(text: turn.promptMarkdown) { isUserActionCopied = $0 }
-        }
-        .opacity(showsUserActions ? 1 : 0.001)
-        .animation(.easeOut(duration: 0.14), value: showsUserActions)
-    }
-
-    @ViewBuilder
-    private func userAttachedContextPill(_ page: BrowserAskPageContext) -> some View {
-        let sources = page.excerpts
-        if sources.isEmpty {
-            if let quote = page.selection {
-                sourceDisclosure(page.displayTitle, quote, page.address)
-            } else if !page.displayTitle.isEmpty {
-                pagePill(page.displayTitle)
-            }
-            ForEach(page.tabs) { pagePill($0.title) }
-        } else {
-            let extra = page.selection != nil && !sources.contains(where: { $0.id == page.tabID })
-            let count = sources.count + (extra ? 1 : 0)
-            DisclosureGroup(count == 1 ? "1 source" : "\(count) sources") {
-                if let quote = page.selection {
-                    sourceDisclosure(String(localized: "Selection"), quote, page.address)
-                }
-                ForEach(sources) { source in
-                    sourceDisclosure(source.title, source.excerpt, source.address)
-                }
-            }
-            .font(.caption)
-            .foregroundStyle(.secondary)
-        }
-    }
-
-    private func pagePill(_ title: String) -> some View {
-        HStack(spacing: 4) {
-            Image(systemName: "globe")
-                .font(.system(size: 10))
-            Text(verbatim: title)
-                .font(.system(size: 11.5))
-                .lineLimit(1)
-                .truncationMode(.tail)
-        }
-        .foregroundStyle(.secondary)
-        .padding(.horizontal, 8)
-        .padding(.vertical, 3)
-        .background(.quaternary, in: Capsule())
-        .frame(maxWidth: isCompact ? 260 : 380, alignment: .trailing)
-    }
-
-    private func sourceDisclosure(_ title: String, _ text: String, _ address: String?) -> some View {
-        DisclosureGroup {
-            VStack(alignment: .leading, spacing: 6) {
-                Text(verbatim: text)
-                    .font(.callout)
-                    .textSelection(.enabled)
-                    .fixedSize(horizontal: false, vertical: true)
-                if let address, !address.isEmpty {
-                    Text(verbatim: address)
-                        .lineLimit(2)
-                        .textSelection(.enabled)
-                }
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-        } label: {
-            Label(title.isEmpty ? String(localized: "Selected passage") : title, systemImage: "text.quote")
-                .lineLimit(1)
-        }
-        .font(.caption)
-        .foregroundStyle(.secondary)
     }
 
     // MARK: - Subviews - Reply Actions & Status
@@ -422,8 +244,6 @@ struct OrbitAskTurnView: View {
             Spacer(minLength: 0)
         }
         .padding(.top, 2)
-        .opacity(showsReplyActions ? 1 : 0.001)
-        .animation(.easeOut(duration: 0.14), value: showsReplyActions)
     }
 
     private func actionSymbol(_ name: String) -> some View {
@@ -436,7 +256,7 @@ struct OrbitAskTurnView: View {
     }
 
     @ViewBuilder
-    private var statusAndFootnotes: some View {
+    private func statusAndFootnotes(showsTimeline: Bool) -> some View {
         switch turn.state {
         case .running:
             if turn.isReconnecting {
@@ -511,6 +331,262 @@ struct OrbitAskTurnView: View {
                 onForgetMemory: onForgetMemory
             )
         }
+    }
+}
+
+// MARK: - Prompt
+
+/// What the person asked, with what went along.
+private struct OrbitAskPromptView: View, Equatable {
+    // MARK: - Static Variables
+
+    /// How much of a long prompt shows until it is opened. One not twice as tall shows whole.
+    private static let foldedHeight: CGFloat = 176
+
+    // MARK: - Variables
+
+    let turn: BrowserAskTurn
+    let isRemote: Bool
+    let found: OrbitAskFound
+    let isCompact: Bool
+    let fontSize: CGFloat
+    let onResend: @MainActor () -> Void
+
+    @Environment(\.orbitAskHoldPlace) private var holdPlace
+    @Environment(\.orbitAskQuoting) private var quoting
+    @Environment(\.orbitAskPlaces) private var places
+    @Environment(\.colorScheme) private var colorScheme
+    @State private var isCopied = false
+    @State private var height: CGFloat = 0
+
+    private var isOpen: Bool { places?.isOpen("prompt", of: turn.id) == true }
+
+    // MARK: - Actions - Comparing
+
+    nonisolated static func == (one: Self, other: Self) -> Bool {
+        one.turn.id == other.turn.id && one.turn.prompt == other.turn.prompt
+            && one.turn.attachedPage == other.turn.attachedPage && one.turn.attachments == other.turn.attachments
+            && one.turn.isSteered == other.turn.isSteered && one.isRemote == other.isRemote && one.found == other.found
+            && one.isCompact == other.isCompact && one.fontSize == other.fontSize
+    }
+
+    // MARK: - Body
+
+    var body: some View {
+        OrbitAskHoverActions(alignment: .trailing, spacing: 5, height: 18, isKept: isCopied) {
+            if turn.isSteered {
+                OrbitAskSteerEyebrow()
+            }
+            if let page = turn.attachedPage {
+                contextPill(page)
+            }
+            // Where the files are, their pictures show as pictures (including drawings kept on this device).
+            let pictures = turn.attachments.filter { $0.isImage && (!isRemote || !$0.path.isEmpty) }
+            let files = turn.attachments.filter { !pictures.contains($0) }
+            if !pictures.isEmpty {
+                HStack(spacing: 6) {
+                    ForEach(pictures) {
+                        OrbitAskPictureView(name: $0.filename, source: $0.path, tallest: 96)
+                            .environment(\.orbitAskHostFiles, nil)
+                    }
+                }
+            }
+            if !files.isEmpty {
+                Label(files.map(\.filename).joined(separator: ", "), systemImage: "paperclip")
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 3)
+                    .background(.quaternary, in: Capsule())
+            }
+
+            OrbitAskUserBubbleWidthLayout {
+                let isLong = height >= Self.foldedHeight * 2
+                VStack(alignment: .leading, spacing: 6) {
+                    ForEach(turn.quotes) { quote in OrbitAskQuoteCard(quote: quote) { quoting?.go(to: quote) } }
+                    if !turn.displayPrompt.isEmpty {
+                        OrbitAskText(parts: [prose.plain(turn.displayPrompt)], shape: .hug, found: found)
+                            .environment(\.orbitAskSource, OrbitAskSource(.prompt, of: turn))
+                            .environment(\.orbitAskTextActions, [resend])
+                            .onGeometryChange(for: CGFloat.self, of: \.size.height) { height = $0 }
+                            .frame(height: isLong && !isOpen ? Self.foldedHeight : nil, alignment: .top)
+                            .clipped()
+                    }
+                    if isLong {
+                        Button(isOpen ? "Show Less" : "Show More") {
+                            holdPlace()
+                            withAnimation(.smooth(duration: 0.22)) { places?.toggle("prompt", of: turn.id) }
+                        }
+                        .buttonStyle(.plain)
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(.secondary)
+                    }
+                }
+                .padding(12)
+                .background(.fill.tertiary, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                .contextMenu {
+                    Button("Copy", systemImage: "doc.on.doc") { OrbitAskMarkdownView.copyString(turn.promptMarkdown) }
+                    Button(resend.title, systemImage: resend.symbol, action: resend.perform)
+                }
+                .onChange(of: quoting?.leads(to: OrbitAskSource(.prompt, of: turn)) == true, initial: true) {
+                    if $1 { places?.setOpen("prompt", of: turn.id) }
+                }
+            }
+        } actions: {
+            actionRow
+        }
+        .frame(maxWidth: .infinity, alignment: .trailing)
+    }
+
+    private var prose: OrbitAskProse {
+        OrbitAskProse(metrics: OrbitAskTextMetrics(size: fontSize), colorScheme: colorScheme)
+    }
+
+    private var resend: OrbitAskTextAction {
+        OrbitAskTextAction(
+            title: String(localized: "Edit & Resend"), symbol: "arrow.uturn.backward", perform: onResend)
+    }
+
+    private var actionRow: some View {
+        HStack(spacing: 8) {
+            Spacer(minLength: 0)
+            Text(verbatim: turn.startedAt.formatted(date: .omitted, time: .shortened))
+                .font(.system(size: 11.5))
+                .foregroundStyle(.tertiary)
+                .monospacedDigit()
+            OrbitCopyButton(text: turn.promptMarkdown) { isCopied = $0 }
+        }
+    }
+
+    @ViewBuilder
+    private func contextPill(_ page: BrowserAskPageContext) -> some View {
+        let sources = page.excerpts
+        if sources.isEmpty {
+            if let quote = page.selection {
+                sourceDisclosure(page.displayTitle, quote, page.address)
+            } else if !page.displayTitle.isEmpty {
+                pagePill(page.displayTitle)
+            }
+            ForEach(page.tabs) { pagePill($0.title) }
+        } else {
+            let extra = page.selection != nil && !sources.contains(where: { $0.id == page.tabID })
+            let count = sources.count + (extra ? 1 : 0)
+            DisclosureGroup(count == 1 ? "1 source" : "\(count) sources") {
+                if let quote = page.selection {
+                    sourceDisclosure(String(localized: "Selection"), quote, page.address)
+                }
+                ForEach(sources) { source in
+                    sourceDisclosure(source.title, source.excerpt, source.address)
+                }
+            }
+            .font(.caption)
+            .foregroundStyle(.secondary)
+        }
+    }
+
+    private func pagePill(_ title: String) -> some View {
+        HStack(spacing: 4) {
+            Image(systemName: "globe")
+                .font(.system(size: 10))
+            Text(verbatim: title)
+                .font(.system(size: 11.5))
+                .lineLimit(1)
+                .truncationMode(.tail)
+        }
+        .foregroundStyle(.secondary)
+        .padding(.horizontal, 8)
+        .padding(.vertical, 3)
+        .background(.quaternary, in: Capsule())
+        .frame(maxWidth: isCompact ? 260 : 380, alignment: .trailing)
+    }
+
+    private func sourceDisclosure(_ title: String, _ text: String, _ address: String?) -> some View {
+        DisclosureGroup {
+            VStack(alignment: .leading, spacing: 6) {
+                Text(verbatim: text)
+                    .font(.callout)
+                    .textSelection(.enabled)
+                    .fixedSize(horizontal: false, vertical: true)
+                if let address, !address.isEmpty {
+                    Text(verbatim: address)
+                        .lineLimit(2)
+                        .textSelection(.enabled)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        } label: {
+            Label(title.isEmpty ? String(localized: "Selected passage") : title, systemImage: "text.quote")
+                .lineLimit(1)
+        }
+        .font(.caption)
+        .foregroundStyle(.secondary)
+    }
+}
+
+// MARK: - Reply
+
+/// The reply as far as it shows yet, with any trailing `[scratchpad]` marker removed. Only this is made again as its
+/// words come in.
+private struct OrbitAskReplyView: View {
+    let turn: BrowserAskTurn
+    let fontSize: CGFloat
+
+    @Environment(\.orbitAskPace) private var pace
+
+    var body: some View {
+        let isRunning = turn.state.isRunning
+        let reply = OrbitAskMarkdown.strippingScratchpad(
+            from: pace?.reply(of: turn) ?? turn.reply, isStreaming: isRunning
+        ).text
+        OrbitAskMarkdownView(
+            text: isRunning ? OrbitAskMarkdown.withWholeLinks(reply) : reply, fontSize: fontSize, page: turn.citedPage)
+    }
+}
+
+// MARK: - Hover Actions
+
+/// What can be done with a message below it, which shows on the Mac while the pointer is over either. A chat scrolls its
+/// messages under the pointer one after another, and only this view is made again as it does.
+private struct OrbitAskHoverActions<Content: View, Actions: View>: View {
+    // MARK: - Variables
+
+    let alignment: HorizontalAlignment
+    let spacing: CGFloat
+    /// How tall they are, which is their place before they are first made.
+    let height: CGFloat
+    /// Whether they stay without the pointer, as while one says it is done.
+    let isKept: Bool
+    @ViewBuilder let content: Content
+    @ViewBuilder let actions: Actions
+
+    @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
+    @State private var isHovered = false
+    @State private var wasHovered = false
+
+    // MARK: - Body
+
+    var body: some View {
+        VStack(alignment: alignment, spacing: spacing) {
+            content
+            #if os(macOS)
+                // Most messages are only read, and never need them.
+                Group { if wasHovered || voiceOver { actions } else { Color.clear } }
+                    .frame(height: height)
+                    .opacity(isHovered || isKept ? 1 : 0.001)
+                    .animation(.easeOut(duration: 0.14), value: isHovered || isKept)
+            #else
+                actions
+            #endif
+        }
+        .contentShape(Rectangle())
+        #if os(macOS)
+            .onHover {
+                isHovered = $0
+                wasHovered = wasHovered || $0
+            }
+        #endif
     }
 }
 

@@ -129,22 +129,8 @@ private struct OrbitAskRemoteSurfaceCard: View {
                 : nil,
             open: { ask.openRemoteTakeover(for: surface, in: thread) }
         ) {
-            ZStack {
-                if let data = surface.previewJPEG, let cgImage = AskTakeoverDecoder.decodeJPEG(data) {
-                    Color.clear.overlay(alignment: .top) {
-                        Image(decorative: cgImage, scale: 1)
-                            .resizable()
-                            .aspectRatio(contentMode: .fill)
-                    }
-                } else {
-                    Image(systemName: surface.kind == .app ? "macwindow" : "globe")
-                        .font(.system(size: 24))
-                        .foregroundStyle(.secondary)
-                        .opacity(0.55)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                }
-            }
-            .frame(width: OrbitAskPageCards.width - 24, height: 115)
+            OrbitAskRemotePicture(surface: surface, symbolSize: 24)
+                .frame(width: OrbitAskPageCards.width - 24, height: 115)
         } icon: {
             if surface.isWorking {
                 OrbitQuietProgressRing(size: 12)
@@ -177,6 +163,31 @@ private struct OrbitAskRemoteSurfaceCard: View {
         Task {
             await ask.takeover.closeSurface(surface.id, in: thread.id, remoteSessionID: sessionID, hostDeviceID: hostID)
         }
+    }
+}
+
+/// A page or window on a paired Mac as it last looked, from its top. Each picture that comes is decoded once.
+private struct OrbitAskRemotePicture: View {
+    let surface: AskRemoteSurface
+    let symbolSize: CGFloat
+
+    @State private var picture: CGImage?
+
+    var body: some View {
+        Color.clear
+            .overlay(alignment: picture == nil ? .center : .top) {
+                if let picture {
+                    Image(decorative: picture, scale: 1).resizable().aspectRatio(contentMode: .fill)
+                } else {
+                    Image(systemName: surface.kind == .app ? "macwindow" : "globe")
+                        .font(.system(size: symbolSize))
+                        .foregroundStyle(.secondary)
+                        .opacity(0.55)
+                }
+            }
+            .onChange(of: surface.previewJPEG, initial: true) {
+                picture = surface.previewJPEG.flatMap(AskTakeoverDecoder.decodeJPEG)
+            }
     }
 }
 
@@ -374,17 +385,7 @@ struct OrbitAskWorkingCard: View {
                     case .app(let app):
                         OrbitAskAppPicture(app: app, room: CGSize(width: 84, height: 52), pointerSize: 11)
                     case .remote(let surface):
-                        Group {
-                            if let data = surface.previewJPEG, let cgImage = AskTakeoverDecoder.decodeJPEG(data) {
-                                Image(decorative: cgImage, scale: 1)
-                                    .resizable()
-                                    .aspectRatio(contentMode: .fill)
-                            } else {
-                                Image(systemName: surface.kind == .app ? "macwindow" : "globe")
-                                    .foregroundStyle(.secondary)
-                            }
-                        }
-                        .frame(width: 84, height: 52)
+                        OrbitAskRemotePicture(surface: surface, symbolSize: 13).frame(width: 84, height: 52)
                     }
                 }
                 .background(.background)

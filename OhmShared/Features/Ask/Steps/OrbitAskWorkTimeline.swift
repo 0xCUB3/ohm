@@ -3,7 +3,7 @@ import SwiftUI
 
 /// What a turn did, on the Mac and on iPhone and iPad. A finished one is a line that opens to its messages and, between
 /// them, what the agent thought and did, each opening in place. While it works, its latest steps show below.
-struct OrbitAskWorkTimelineView: View {
+struct OrbitAskWorkTimelineView: View, Equatable {
     // MARK: - Types
 
     /// One thing that happened between two messages.
@@ -62,11 +62,24 @@ struct OrbitAskWorkTimelineView: View {
     #endif
     @Environment(\.orbitAskPlaces) private var places
 
+    /// The turn without a reply still being written, of which the timeline says nothing.
+    nonisolated private var log: BrowserAskTurn {
+        var turn = turn
+        if turn.state.isRunning { turn.reply = "" }
+        return turn
+    }
     private var isExpanded: Bool { places?.isOpen("work", of: turn.id) == true }
 
     private var showsThinkingIndicator: Bool {
         turn.state.isRunning && !turn.isReconnecting && turn.pendingApprovals.isEmpty
             && !turn.steps.contains { $0.isActive && $0.delegated == nil } && !hasReply
+    }
+
+    // MARK: - Actions - Comparing
+
+    nonisolated static func == (one: Self, other: Self) -> Bool {
+        one.hasReply == other.hasReply && one.bodyFontSize == other.bodyFontSize
+            && one.actions.folder == other.actions.folder && one.log == other.log
     }
 
     // MARK: - Body
@@ -236,16 +249,12 @@ struct OrbitAskWorkTimelineView: View {
         let isRunning = turn.state.isRunning
         let sections = isRunning || isExpanded ? Self.sections(of: turn) : []
         let tasks = turn.steps.filter { $0.delegated != nil }
-        let collapsedImages: [OrbitAskViewedImage] =
-            if isRunning || isExpanded {
-                []
-            } else {
-                {
-                    let shownInReply = Set(OrbitAskMarkdown.files(in: turn.reply))
-                    return Self.viewedImages(in: turn.steps, folder: actions.folder)
-                        .filter { !shownInReply.contains($0.path) }
-                }()
-            }
+        var collapsedImages =
+            isRunning || isExpanded ? [] : Self.viewedImages(in: turn.steps, folder: actions.folder)
+        if !collapsedImages.isEmpty {
+            let shownInReply = Set(OrbitAskMarkdown.files(in: turn.reply))
+            collapsedImages.removeAll { shownInReply.contains($0.path) }
+        }
         return VStack(alignment: .leading, spacing: 0) {
             header
             if isRunning || isExpanded {
