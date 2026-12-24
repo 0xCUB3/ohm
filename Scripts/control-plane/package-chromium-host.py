@@ -8,6 +8,7 @@ import re
 from pathlib import Path
 import plistlib
 import shutil
+import struct
 import subprocess
 import sys
 import tempfile
@@ -224,6 +225,47 @@ def name_engine_helpers(frameworks, product_name):
         strings.parent.mkdir(parents=True, exist_ok=True)
         strings.write_bytes(plistlib.dumps(
             {"CFBundleDisplayName": f"{product_name} Helper{suffix}"}, fmt=plistlib.FMT_BINARY))
+
+
+def load_core_at_launch(executable, core="@executable_path/../Frameworks/OhmKernel.Native.dylib"):
+    """Have `executable` load Ohm's core as the system starts it.
+
+    The engine's launcher opens Ohm's interface, and the core with it, once it
+    runs. The system then copies each table of theirs into memory, 8 MB for
+    the core, where it reads those of a library loaded at launch from disk as
+    they are used. The launcher's header has room for one more library; without
+    it, the core loads as before."""
+    with tempfile.TemporaryDirectory(prefix="ohm-launcher-") as temporary:
+        machines = subprocess.check_output(["lipo", "-archs", str(executable)], text=True).split()
+        if len(machines) == 1:
+            executable.write_bytes(loading_library(executable.read_bytes(), core.encode()))
+            return
+        slices = [Path(temporary) / machine for machine in machines]
+        for piece in slices:
+            subprocess.run(["lipo", "-thin", piece.name, "-output", str(piece), str(executable)], check=True)
+            piece.write_bytes(loading_library(piece.read_bytes(), core.encode()))
+        subprocess.run(["lipo", "-create", *map(str, slices), "-output", str(executable)], check=True)
+
+
+def loading_library(image, name):
+    """The 64-bit Mach-O `image` loading the library `name` too, or as it was
+    when its header has no room."""
+    segment, load_library = 0x19, 0xC
+    count, size = struct.unpack_from("<2I", image, 16)
+    end, start = 32, len(image)
+    for _ in range(count):
+        command, length = struct.unpack_from("<2I", image, end)
+        if command == segment:
+            sections, = struct.unpack_from("<I", image, end + 64)
+            offsets = (struct.unpack_from("<I", image, end + 72 + 80 * i + 48)[0] for i in range(sections))
+            start = min([start, *filter(None, offsets)])
+        end += length
+    text = name + bytes(8 - len(name) % 8)
+    added = struct.pack("<6I", load_library, 24 + len(text), 24, 2, 0, 0) + text
+    if end + len(added) > start or any(image[end:end + len(added)]):
+        return image
+    return (image[:16] + struct.pack("<2I", count + 1, size + len(added)) + image[24:end] + added
+            + image[end + len(added):])
 
 
 def name_product_in_localized_info(resources, product_name, own_keys=()):
@@ -501,6 +543,7 @@ def main():
     if not args.baseline:
         subprocess.run(["ditto", str(ui), str(frameworks / ui.name)], check=True)
         shutil.copy2(core, frameworks / "OhmKernel.Native.dylib")
+        load_core_at_launch(output / "Contents/MacOS/Chromium")
     resources = output / "Contents/Resources"
     resources.mkdir(exist_ok=True)
     if not args.baseline:
