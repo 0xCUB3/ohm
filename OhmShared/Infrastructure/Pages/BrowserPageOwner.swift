@@ -336,7 +336,7 @@ extension BrowserPageOwner {
     /// Retires an empty surface whose initial navigation became a download:
     /// a transient one closes, and a tab's page asks the core to close it as
     /// its own script would.
-    func discardDownloadOnlyPage(_ page: BrowserPlatformPage) {
+    func discardEmptyPage(_ page: BrowserPlatformPage) {
         guard !host.discardDownloadOnlyTransientPage(page) else { return }
         page.corePage.report(PageCloseRequested(pageID: page.corePage.id))
     }

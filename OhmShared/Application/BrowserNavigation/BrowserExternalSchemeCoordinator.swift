@@ -19,6 +19,8 @@ final class BrowserExternalSchemeCoordinator {
     private let opensExternalURL: (URL) -> Void
     /// Whether the page may ask at all; a page nobody sees may not.
     var isAllowed = true
+    /// Called once another app has the link.
+    var handedOff: () -> Void = {}
 
     init(
         spaceID: UUID,
@@ -80,6 +82,8 @@ final class BrowserExternalSchemeCoordinator {
                 in: spaceID
             )
         }
-        if response.opens { opensExternalURL(destinationURL) }
+        guard response.opens else { return }
+        opensExternalURL(destinationURL)
+        handedOff()
     }
 }

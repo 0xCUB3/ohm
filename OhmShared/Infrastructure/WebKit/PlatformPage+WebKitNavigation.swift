@@ -126,12 +126,12 @@ extension BrowserPlatformPage {
     }
 
     /// Lets the page's host retire the page when its first navigation became
-    /// a download, leaving it with nothing to show.
-    func discardDownloadOnlySurfaceIfNeeded() {
+    /// a download or went to another app, leaving it with nothing to show.
+    func discardEmptySurfaceIfNeeded() {
         guard committedNavigationCount == 0 else { return }
         Task { @MainActor [weak self] in
             guard let self, committedNavigationCount == 0 else { return }
-            host?.discardDownloadOnlyPage(self)
+            host?.discardEmptyPage(self)
         }
     }
 

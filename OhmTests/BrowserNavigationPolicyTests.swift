@@ -97,6 +97,7 @@ final class BrowserExternalSchemeCoordinatorTests: XCTestCase {
             [meetingURL],
             "Approving one scheme must not approve every other scheme."
         )
+        XCTAssertEqual(harness.handOffs, 1, "A declined link leaves its page be.")
         XCTAssertEqual(
             harness.promptCount,
             1,
@@ -112,6 +113,7 @@ final class BrowserExternalSchemeCoordinatorTests: XCTestCase {
         let coordinator: BrowserExternalSchemeCoordinator
         private(set) var opened: [URL] = []
         private(set) var promptCount = 0
+        private(set) var handOffs = 0
 
         init(response: BrowserExternalSchemePromptResponse) {
             var recordOpen: (URL) -> Void = { _ in }
@@ -128,6 +130,7 @@ final class BrowserExternalSchemeCoordinatorTests: XCTestCase {
             )
             recordOpen = { [weak self] url in self?.opened.append(url) }
             recordPrompt = { [weak self] in self?.promptCount += 1 }
+            coordinator.handedOff = { [weak self] in self?.handOffs += 1 }
         }
     }
 }

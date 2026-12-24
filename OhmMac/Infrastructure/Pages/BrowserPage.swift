@@ -406,6 +406,7 @@ final class BrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
         )
         self.externalSchemeCoordinator = externalSchemeCoordinator
         super.init()
+        externalSchemeCoordinator.handedOff = { [weak self] in self?.discardEmptySurfaceIfNeeded() }
         zoomSession.apply = { [weak self] _ in
             guard let self else { return }
             self.enginePage.zoom(to: self.pageZoom)
