@@ -3,6 +3,23 @@ import SwiftUI
 
 /// Searchable conversation history shared by Ask tabs and the inspector.
 struct OrbitAskThreadSidebar: View {
+    // MARK: - Types
+
+    /// What the list shows, which few of the words its chats get change.
+    private struct ListKey: Equatable {
+        let ids: [[UUID]]
+        let rows: [OrbitAskSidebarRowSnapshot]
+        let chats: [BrowserAskThread]
+        let summaries: [String]
+        let folders: [String]
+        let isExpanded: [Bool]
+        let marked: [UUID?]
+        let rename: String
+        let isRenaming: Bool
+        let isUndoOffered: Bool
+        let showsHost: Bool
+    }
+
     // MARK: - Variables
 
     let ask: AskSessionStore
@@ -68,21 +85,10 @@ struct OrbitAskThreadSidebar: View {
                     .foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
-                List(selection: Binding(get: { selectedThreadID }, set: { if let id = $0 { onSelect(id) } })) {
-                    threadSection("Pinned", isExpanded: $pinnedExpanded, items: currentBuckets.pinned)
-                    if groupsByFolder, !folders.isEmpty, searchText.isEmpty {
-                        ForEach(ask.folderGroups(of: currentBuckets.active + currentBuckets.working)) {
-                            folderSection($0)
-                        }
-                    } else {
-                        threadSection("Active", isExpanded: $activeExpanded, items: currentBuckets.active)
-                        threadSection("Working", isExpanded: $workingExpanded, items: currentBuckets.working)
-                    }
-                    threadSection("Other Spaces", isExpanded: $elsewhereExpanded, items: currentBuckets.elsewhere)
-                    settledSection(currentBuckets.settled)
+                OrbitAskKept(key: key(of: currentBuckets, folders: folders)) {
+                    list(of: currentBuckets, folders: folders)
                 }
-                .listStyle(.sidebar)
-                .scrollContentBackground(.hidden)
+                .equatable()
             }
         }
         // What the person types filters at once. A chat that leaves a shelf goes as the others close the gap.
@@ -95,6 +101,41 @@ struct OrbitAskThreadSidebar: View {
             try? await Task.sleep(for: .milliseconds(300))
             if !Task.isCancelled { rowsAreMoving = false }
         }
+    }
+
+    // MARK: - Actions - List
+
+    private func list(of currentBuckets: AskSessionStore.TriageBuckets, folders: [AskFolderGroup]) -> some View {
+        List(selection: Binding(get: { selectedThreadID }, set: { if let id = $0 { onSelect(id) } })) {
+            threadSection("Pinned", isExpanded: $pinnedExpanded, items: currentBuckets.pinned)
+            if groupsByFolder, !folders.isEmpty, searchText.isEmpty {
+                ForEach(ask.folderGroups(of: currentBuckets.active + currentBuckets.working)) {
+                    folderSection($0)
+                }
+            } else {
+                threadSection("Active", isExpanded: $activeExpanded, items: currentBuckets.active)
+                threadSection("Working", isExpanded: $workingExpanded, items: currentBuckets.working)
+            }
+            threadSection("Other Spaces", isExpanded: $elsewhereExpanded, items: currentBuckets.elsewhere)
+            settledSection(currentBuckets.settled)
+        }
+        .listStyle(.sidebar)
+        .scrollContentBackground(.hidden)
+    }
+
+    private func key(of buckets: AskSessionStore.TriageBuckets, folders: [AskFolderGroup]) -> ListKey {
+        let chats = buckets.pinned + buckets.active + buckets.working + buckets.elsewhere + buckets.settled
+        return ListKey(
+            ids: buckets.ids, rows: chats.map { snapshot(of: $0) }, chats: chats.map(\.withoutTurns),
+            summaries: groupsByFolder ? chats.map(\.shortLiveSummary) : [], folders: folders.map(\.id),
+            isExpanded: [pinnedExpanded, activeExpanded, workingExpanded, elsewhereExpanded, settledExpanded]
+                + folders.map { closedFolders.isExpanded($0.id).wrappedValue } + [groupsByFolder, searchText.isEmpty],
+            marked: [selectedThreadID, rowsAreMoving ? nil : hoveredThreadID, renamingThreadID], rename: renameDraft,
+            isRenaming: renamingFieldFocused, isUndoOffered: isUndoOffered, showsHost: showHost)
+    }
+
+    private func snapshot(of item: BrowserAskThread, group: AskFolderGroup? = nil) -> OrbitAskSidebarRowSnapshot {
+        .from(thread: item, ask: ask, space: browser?.otherSpace(of: item, in: ask), group: group)
     }
 
     // MARK: - Actions - Rows
@@ -164,8 +205,7 @@ struct OrbitAskThreadSidebar: View {
         } else {
             let isHovered = item.id == hoveredThreadID && !rowsAreMoving
             OrbitAskSidebarRowContent(
-                snapshot: OrbitAskSidebarRowSnapshot.from(
-                    thread: item, ask: ask, space: browser?.otherSpace(of: item, in: ask), group: group),
+                snapshot: snapshot(of: item, group: group),
                 showHost: showHost,
                 isSelected: item.id == selectedThreadID,
                 hidesRelativeTime: isHovered

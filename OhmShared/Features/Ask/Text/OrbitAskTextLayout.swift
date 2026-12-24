@@ -37,6 +37,10 @@ final class OrbitAskLineMark: NSObject {
 /// The icon is drawn there, so it neither makes the line taller nor moves a word when it comes later.
 enum OrbitAskSiteMark {
     static let letter = "\u{2060}"
+    #if os(macOS)
+        /// What stands for an icon, which the system would make again for each link.
+        @MainActor private static var globes: [CGFloat: NSImage] = [:]
+    #endif
 
     /// A little taller than a capital letter, and centered on it: smaller, nobody would know the icon.
     static func side(in font: OrbitPlatformFont) -> CGFloat { (font.capHeight * 1.35).rounded() }
@@ -56,8 +60,10 @@ enum OrbitAskSiteMark {
             #if os(macOS)
                 let look = NSImage.SymbolConfiguration(pointSize: box.height * 0.92, weight: .regular)
                     .applying(.init(hierarchicalColor: .secondaryLabelColor))
-                let globe = NSImage(systemSymbolName: "globe", accessibilityDescription: nil)?
-                    .withSymbolConfiguration(look)
+                let globe =
+                    globes[box.height]
+                    ?? NSImage(systemSymbolName: "globe", accessibilityDescription: nil)?.withSymbolConfiguration(look)
+                globes[box.height] = globe
                 globe?.draw(in: box, from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
             #else
                 UIImage(systemName: "globe")?.withTintColor(.secondaryLabel).draw(in: box)

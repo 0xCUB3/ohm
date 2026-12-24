@@ -60,6 +60,8 @@ private final class OrbitAskScrollKeeper {
     private(set) var isKeeping = false
     /// Whether the end is in view.
     var isAtEnd = true
+    /// What moves the chat, which nothing that shows goes by.
+    var phase = ScrollPhase.idle
     /// Goes most of the way to the end at once, from where nothing between is worth passing by.
     var approachEnd: () -> Void = {}
     /// The clock new words come in by, which the end is glided after rather than leapt to, or nil without motion.
@@ -372,7 +374,6 @@ struct OrbitAskTranscriptScrollView<Content: View>: View {
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var place = Place.latest
-    @State private var scrollPhase: ScrollPhase = .idle
     @State private var keeper = OrbitAskScrollKeeper()
 
     private var isFollowing: Bool { place == .latest }
@@ -398,7 +399,7 @@ struct OrbitAskTranscriptScrollView<Content: View>: View {
             }
             .id(scrollIdentity)
             .onScrollPhaseChange { _, newPhase in
-                scrollPhase = newPhase
+                keeper.phase = newPhase
                 if newPhase == .interacting { places.arrive() }
             }
             .onScrollGeometryChange(for: OrbitAskScrollFollow.Metrics.self) { geometry in
@@ -420,7 +421,7 @@ struct OrbitAskTranscriptScrollView<Content: View>: View {
                 // On its way elsewhere, the chat may still be at its end while that is laid out.
                 if !places.isLeaving,
                     OrbitAskScrollFollow.follows(
-                        isFollowing, from: oldMetrics, to: newMetrics, phase: scrollPhase,
+                        isFollowing, from: oldMetrics, to: newMetrics, phase: keeper.phase,
                         scrolls: scrolls)
                 {
                     move(to: .latest)
@@ -472,7 +473,7 @@ struct OrbitAskTranscriptScrollView<Content: View>: View {
                 }
             }
             .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: isFollowing)
-            .environment(\.orbitAskHoldPlace, OrbitAskHoldPlace { if isFollowing { move(to: .above) } })
+            .environment(\.orbitAskHoldPlace, OrbitAskHoldPlace(chat: keeper) { if isFollowing { move(to: .above) } })
         }
     }
 
@@ -534,8 +535,12 @@ struct OrbitAskTranscriptScrollView<Content: View>: View {
 }
 
 /// Keeps the chat where it is while something in it opens, rather than at its end.
-struct OrbitAskHoldPlace {
+struct OrbitAskHoldPlace: Equatable {
+    /// What it holds. Told apart by its closure, it would be another one each time a chat changes, to all of its turns.
+    var chat: AnyObject?
     var hold: @MainActor () -> Void = {}
+
+    static func == (one: Self, other: Self) -> Bool { one.chat === other.chat }
 
     @MainActor
     func callAsFunction() { hold() }

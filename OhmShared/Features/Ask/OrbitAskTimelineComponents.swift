@@ -239,45 +239,121 @@ struct OrbitAskSteerEyebrow: View {
 
 /// Left-to-right foreground highlight shimmer for active thinking and tool rows.
 struct OrbitActivityShimmer<Content: View>: View {
+    // MARK: - Static Variables
+
+    /// Where the band's middle starts and ends, in parts of its way, and how long that takes.
+    fileprivate static var way: (from: CGFloat, to: CGFloat, seconds: Double) { (-0.45, 1.15, 2) }
+
     // MARK: - Variables
 
     let reduceMotion: Bool
     @ViewBuilder let content: () -> Content
-    @State private var phase: CGFloat = -0.45
+
+    // MARK: - Body
 
     var body: some View {
-        if !reduceMotion {
+        if reduceMotion {
+            content().foregroundStyle(Color.primary.opacity(0.82))
+        } else {
             content()
                 .foregroundStyle(.secondary)
                 .overlay {
-                    content()
-                        .foregroundStyle(.primary)
-                        .mask {
-                            GeometryReader { geo in
-                                let band = max(48, geo.size.width * 0.38)
-                                LinearGradient(
-                                    colors: [.clear, .white, .clear],
-                                    startPoint: .leading,
-                                    endPoint: .trailing
-                                )
-                                .frame(width: band)
-                                .offset(x: phase * (geo.size.width + band) - band * 0.5)
-                            }
-                        }
-                        .accessibilityHidden(true)
-                }
-                .onAppear {
-                    phase = -0.45
-                    withAnimation(.linear(duration: 2.0).repeatForever(autoreverses: false)) {
-                        phase = 1.15
+                    let bright = content().foregroundStyle(.primary)
+                    Group {
+                        #if os(macOS)
+                            OrbitActivityBand(content: bright)
+                        #else
+                            OrbitActivityBand(way: Self.way) { bright }
+                        #endif
                     }
+                    .accessibilityHidden(true)
                 }
-        } else {
-            content()
-                .foregroundStyle(Color.primary.opacity(0.82))
         }
     }
+
+    fileprivate static func width(in room: CGFloat) -> CGFloat { max(48, room * 0.38) }
 }
+
+#if os(macOS)
+    /// What the band lights up. The system moves it, so an agent that thinks for minutes takes none of the app's time.
+    private struct OrbitActivityBand<Content: View>: NSViewRepresentable {
+        let content: Content
+
+        /// The content as it looks where it is, which a view of its own wouldn't know.
+        struct Root: View {
+            let content: Content
+            let environment: EnvironmentValues
+
+            var body: some View {
+                content.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+                    .environment(\.self, environment)
+            }
+        }
+
+        final class Host: NSHostingView<Root> {
+            private let band = CAGradientLayer()
+
+            override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+            override func viewDidMoveToWindow() {
+                super.viewDidMoveToWindow()
+                sweep()
+            }
+
+            override func setFrameSize(_ size: NSSize) {
+                let isNew = size != frame.size
+                super.setFrameSize(size)
+                if isNew { sweep() }
+            }
+
+            /// Starts over, as the layer forgets its animations outside a window.
+            private func sweep() {
+                guard window != nil, bounds.width > 0 else { return }
+                wantsLayer = true
+                let (width, way) = (
+                    OrbitActivityShimmer<Content>.width(in: bounds.width), OrbitActivityShimmer<Content>.way
+                )
+                band.colors = [CGColor.clear, CGColor.black, CGColor.clear]
+                (band.startPoint, band.endPoint) = (CGPoint(x: 0, y: 0.5), CGPoint(x: 1, y: 0.5))
+                band.frame = CGRect(x: -width, y: 0, width: width, height: bounds.height)
+                layer?.mask = band
+                let move = CABasicAnimation(keyPath: "position.x")
+                (move.fromValue, move.toValue) = (way.from * (bounds.width + width), way.to * (bounds.width + width))
+                (move.duration, move.repeatCount) = (way.seconds, .infinity)
+                band.add(move, forKey: "sweep")
+            }
+        }
+
+        func makeNSView(context: Context) -> Host {
+            Host(rootView: Root(content: content, environment: context.environment))
+        }
+        func updateNSView(_ view: Host, context: Context) {
+            view.rootView = Root(content: content, environment: context.environment)
+        }
+    }
+#else
+    private struct OrbitActivityBand<Content: View>: View {
+        let way: (from: CGFloat, to: CGFloat, seconds: Double)
+        @ViewBuilder let content: Content
+
+        @State private var isThere = false
+
+        var body: some View {
+            content
+                .mask {
+                    GeometryReader { room in
+                        let width = OrbitActivityShimmer<Content>.width(in: room.size.width)
+                        LinearGradient(colors: [.clear, .white, .clear], startPoint: .leading, endPoint: .trailing)
+                            .frame(width: width)
+                            .offset(x: (isThere ? way.to : way.from) * (room.size.width + width) - width * 0.5)
+                    }
+                }
+                .onAppear {
+                    withAnimation(.linear(duration: way.seconds).repeatForever(autoreverses: false)) { isThere = true }
+                }
+        }
+    }
+#endif
 
 // MARK: - User Bubble Width Layout
 

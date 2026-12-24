@@ -1,3 +1,4 @@
+import OhmCore
 import SwiftUI
 
 /// The measures of a reply's text, all from its size, as T3 Code sets them.
@@ -49,9 +50,11 @@ struct OrbitAskProse {
     // MARK: - Static Variables
 
     private static let bullets = ["•", "◦", "▪"]
+    private static let chip = OrbitPlatformColor.orbit(light: 0, dark: 0xFFFFFF, alpha: 0.08)
     private static let cache: NSCache<Key, NSAttributedString> = {
         let cache = NSCache<Key, NSAttributedString>()
-        cache.countLimit = 2_000
+        // In letters, which is several long chats.
+        cache.totalCostLimit = 1_000_000
         return cache
     }()
 
@@ -60,7 +63,8 @@ struct OrbitAskProse {
     enum Section: Equatable {
         case text([NSAttributedString])
         case block(BrowserAskMathParser.Block)
-
+        /// A link to a file on a paired Mac that is all its paragraph says.
+        case file(title: String, link: ChatFileLink)
     }
 
     /// What a quote that starts with `[!NOTE]` and the like is.
@@ -81,21 +85,28 @@ struct OrbitAskProse {
         }
     }
 
+    /// All that says how a block is set. It names the turn, since a key that held one would keep every state of a reply
+    /// that streamed.
+    private struct Look: Equatable {
+        let metrics: OrbitAskTextMetrics
+        let colorScheme: ColorScheme
+        let isMuted: Bool
+        let isFirst: Bool
+        let turnID: UUID?
+        let page: BrowserAskReadPage?
+        let spaceID: UUID?
+    }
+
     private final class Key: NSObject {
         let block: BrowserAskMathParser.Block
-        let prose: OrbitAskProse
-        let isFirst: Bool
+        let look: Look
 
-        init(_ block: BrowserAskMathParser.Block, _ prose: OrbitAskProse, _ isFirst: Bool) {
-            self.block = block
-            self.prose = prose
-            self.isFirst = isFirst
-        }
+        init(_ block: BrowserAskMathParser.Block, _ look: Look) { (self.block, self.look) = (block, look) }
 
         override var hash: Int { block.hashValue }
         override func isEqual(_ object: Any?) -> Bool {
             guard let other = object as? Key else { return false }
-            return isFirst == other.isFirst && prose.isLike(other.prose) && block == other.block
+            return look == other.look && block == other.block
         }
     }
 
@@ -111,11 +122,6 @@ struct OrbitAskProse {
 
     // MARK: - Actions
 
-    nonisolated private func isLike(_ other: OrbitAskProse) -> Bool {
-        metrics == other.metrics && colorScheme == other.colorScheme && isMuted == other.isMuted
-            && links == other.links
-    }
-
     /// The texts Find in Chat looks through in `section`, in the order they are marked.
     func findable(in section: Section) -> [String] {
         switch section {
@@ -123,13 +129,17 @@ struct OrbitAskProse {
         case .block(.code(_, let code)): [code]
         case .block(.table(let headers, _, let rows)):
             (headers + rows.flatMap(\.self)).map { cell($0, isHeader: false, alignment: .natural).string }
-        case .block: []
+        case .block, .file: []
         }
     }
 
-    func sections(of blocks: [BrowserAskMathParser.Block]) -> [Section] {
+    func sections(of blocks: [BrowserAskMathParser.Block], filesApart: Bool = false) -> [Section] {
         var sections: [Section] = []
         for block in blocks {
+            if filesApart, case .paragraph(let body) = block, let file = OrbitAskMarkdown.standaloneFileLink(in: body) {
+                sections.append(.file(title: file.title, link: file.link))
+                continue
+            }
             guard block.isText else {
                 sections.append(.block(block))
                 continue
@@ -162,7 +172,11 @@ struct OrbitAskProse {
     }
 
     private func text(of block: BrowserAskMathParser.Block, isFirst: Bool) -> NSAttributedString {
-        let key = Key(block, self, isFirst)
+        let key = Key(
+            block,
+            Look(
+                metrics: metrics, colorScheme: colorScheme, isMuted: isMuted, isFirst: isFirst, turnID: links?.turn.id,
+                page: links?.turn.citedPage, spaceID: links?.spaceID))
         if let hit = Self.cache.object(forKey: key) { return hit }
         let text = NSMutableAttributedString()
         switch block {
@@ -196,7 +210,7 @@ struct OrbitAskProse {
         default: break
         }
         if !isFirst { text.insert(NSAttributedString(string: "\n"), at: 0) }
-        Self.cache.setObject(text, forKey: key)
+        Self.cache.setObject(text, forKey: key, cost: text.length)
         return text
     }
 
@@ -279,7 +293,7 @@ struct OrbitAskProse {
                         : self.font(size, weight: intent.contains(.stronglyEmphasized) ? .semibold : weight)
                     if intent.contains(.emphasized) { font = font.orbitItalic }
                     var look: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: color]
-                    if isCode { look[.orbitChip] = OrbitPlatformColor.orbit(light: 0, dark: 0xFFFFFF, alpha: 0.08) }
+                    if isCode { look[.orbitChip] = Self.chip }
                     if intent.contains(.strikethrough) { look[.strikethroughStyle] = NSUnderlineStyle.single.rawValue }
                     guard let link = run.link else {
                         text.append(NSAttributedString(string: piece, attributes: look))

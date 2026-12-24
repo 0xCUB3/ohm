@@ -192,7 +192,6 @@ struct OrbitAskWorkSummary: Equatable, Sendable {
     let symbol: String
     var lines: Lines?
     var failedCount: Int = 0
-    var interruptedCount: Int = 0
 
     // MARK: - Actions - Classification
 
@@ -206,10 +205,6 @@ struct OrbitAskWorkSummary: Equatable, Sendable {
 
     static func category(for toolName: String, kind: BrowserAskStepKind? = nil) -> Category {
         resolveMeta(for: toolName, kind: kind).category
-    }
-
-    static func actionLabel(for toolName: String, kind: BrowserAskStepKind? = nil) -> String {
-        String(localized: resolveMeta(for: toolName, kind: kind).done)
     }
 
     static func activeActionLabel(for toolName: String, kind: BrowserAskStepKind? = nil) -> String {
@@ -307,7 +302,7 @@ struct OrbitAskWorkSummary: Equatable, Sendable {
             : ranked.count == 1 ? ranked[0].key.symbol : Category.other.symbol
         return OrbitAskWorkSummary(
             text: text.prefix(1).uppercased() + text.dropFirst(), symbol: symbol, lines: Lines(of: done),
-            failedCount: failed.count, interruptedCount: interrupted.count)
+            failedCount: failed.count)
     }
 
     static func thoughtBlocks(from reasoning: String) -> [String] {
