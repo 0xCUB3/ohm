@@ -132,7 +132,7 @@ struct OrbitMacShellView: View {
                 quickSwitcher.cancel()
                 if isLocked {
                     putAwayDownloads()
-                    agentBeads.popover = nil
+                    agentBeads.close()
                     model.chrome.downloadPreviewURL = nil
                     model.chrome.dismissCommandPalette()
                     if paletteController.isPresented { paletteController.dismiss(restoreFocus: false) }
@@ -179,7 +179,6 @@ struct OrbitMacShellView: View {
             .onDisappear {
                 deferredDownloadsTask?.cancel()
                 deferredDownloadsTask = nil
-                agentBeads.onSelectThread = nil
                 agentBeads.onOpenInDrawer = nil
                 agentBeads.onOpenInTab = nil
             }
@@ -255,7 +254,6 @@ struct OrbitMacShellView: View {
                         openAskInDrawer(owner)
                     }
                 }
-                agentBeads.onSelectThread = handleStatusThreadClick
                 agentBeads.onOpenInDrawer = { openAskInDrawer($0) }
                 agentBeads.onOpenInTab = openAskInTab
             }
@@ -583,7 +581,7 @@ struct OrbitMacShellView: View {
             putAwayDownloads()
             paletteController.dismiss()
             model.chrome.dismissCommandPalette()
-            agentBeads.popover = nil
+            agentBeads.close()
         }
         withAnimation(paneAnimation) {
             isReaderFocusMode = isOn
@@ -672,21 +670,13 @@ struct OrbitMacShellView: View {
         } else {
             ohm?.activate().ask.showChat(besideTab: model.browser.shownTab?.id, in: model.browser.shownSpace?.id)
             moveAskDrawer(toShown: true)
-            agentBeads.closeChats()
+            agentBeads.close()
         }
     }
 
     private func keepChat(besideTab tabID: UUID?) {
         if showsAskDrawer {
             ohm?.intelligence?.ask.keepChat(besideTab: tabID, in: model.browser.shownSpace?.id)
-        }
-    }
-
-    private func handleStatusThreadClick(_ threadID: UUID) {
-        if activeDrawerThreadID == threadID {
-            closeAskDrawer()
-        } else {
-            openAskInDrawer(threadID)
         }
     }
 
@@ -719,7 +709,7 @@ struct OrbitMacShellView: View {
             model.pages.select()
         }
         model.chrome.dismissCommandPalette()
-        agentBeads.popover = nil
+        agentBeads.close()
         return model.browser.shownSpace?.id == spaceID
     }
 
@@ -787,11 +777,10 @@ struct OrbitMacShellView: View {
         openAskInDrawer(threadID)
     }
 
-    /// Opens chat `threadID` in its Space's Ask tab, or beside its page when that Space isn't the one on screen.
+    /// Opens chat `threadID` in its Space's full Ask tab.
     private func openAskInTab(_ threadID: UUID) {
-        let spaceID = model.browser.shownSpace?.id
         guard goToChat(threadID) else { return }
-        if model.browser.shownSpace?.id == spaceID { openAskTab() } else { openAskInDrawer(threadID) }
+        openAskTab()
     }
 
     private func openSettingsDestination(_ destination: BrowserSettingsDestination?) {
@@ -896,7 +885,7 @@ private struct OrbitShellEventBridge: View {
             .onChange(of: paletteController.isPresented) { _, isPresented in
                 if isPresented {
                     quickSwitcher.cancel()
-                    agentBeads.closeChats()
+                    agentBeads.close()
                 } else if model.chrome.isCommandPalettePresented {
                     model.chrome.dismissCommandPalette()
                 }
