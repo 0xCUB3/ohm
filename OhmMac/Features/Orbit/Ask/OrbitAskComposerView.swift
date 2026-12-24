@@ -313,6 +313,13 @@ struct OrbitAskComposerView: View {
                         if case .write(trimmedPrompt) = row?.action { row = nil }
                         submitOrStop(activeRow: row, steer: steer)
                     },
+                    onSendQueued: {
+                        guard let active = thread,
+                            ask.sendBlocker(in: active) == nil,
+                            let first = ask.visibleQueuedFollowUps(in: active.id).first
+                        else { return false }
+                        return ask.sendQueuedFollowUp(first.id, in: active.id)
+                    },
                     onEscape: handleEscape,
                     onKey: handleKey,
                     onPaste: {

@@ -1,0 +1,10 @@
+{
+  "entries": [
+    {
+      "id": "ask-send-queued-keyboard-shortcut",
+      "category": "improved",
+      "platforms": ["mac", "ios"],
+      "message": "Add Control+Return and Command+Shift+Return keyboard shortcuts to send the next queued Ask follow-up immediately."
+    }
+  ]
+}

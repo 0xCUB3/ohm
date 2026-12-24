@@ -43,6 +43,8 @@ struct OrbitAskComposerTextView: NSViewRepresentable {
     var maxHeight: CGFloat = 108
     /// `true` when `⌘Return` requests immediate steer/redirect; `false` for plain `Return`.
     let onSubmit: (Bool) -> Void
+    /// Returns `true` when `⌃Return` or `⌘⇧Return` sent the first queued follow-up immediately.
+    var onSendQueued: () -> Bool = { false }
     /// Returns `true` when Escape was consumed.
     let onEscape: () -> Bool
     /// Returns `true` when the composer took the key.
@@ -317,6 +319,9 @@ final class OrbitAskComposerNSTextView: NSTextView {
                 coordinator.syncLiveText()
                 coordinator.parent.onSubmit(true)
                 return
+            }
+            if modifiers == [.control] || modifiers == [.command, .shift] {
+                if coordinator.parent.onSendQueued() { return }
             }
             super.keyDown(with: event)
             return

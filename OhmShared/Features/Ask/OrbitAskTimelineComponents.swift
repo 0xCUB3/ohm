@@ -358,7 +358,7 @@ struct OrbitAskQueuedFollowUpsStrip: View {
                 }
                 ForEach(Array(items.enumerated()), id: \.element.id) { index, item in
                     QueuedFollowUpRow(
-                        item: item, ask: ask, threadID: threadID, canInteract: canInteract,
+                        item: item, ask: ask, threadID: threadID, canInteract: canInteract, isFirst: index == 0,
                         moveUp: index > 0 ? { move(item.id, to: items[index - 1].id) } : nil,
                         moveDown: index < items.count - 1 ? { move(item.id, to: items[index + 1].id) } : nil
                     )
@@ -444,6 +444,7 @@ private struct QueuedFollowUpRow: View {
     let ask: AskSessionStore
     let threadID: UUID
     let canInteract: () -> Bool
+    let isFirst: Bool
     let moveUp: (() -> Void)?
     let moveDown: (() -> Void)?
     @State private var edit: String?
@@ -522,20 +523,51 @@ private struct QueuedFollowUpRow: View {
         self.edit = nil
     }
 
+    private func sendNow() {
+        guard canInteract(), ask.sendBlocker(in: ask.thread(threadID)) == nil else { return }
+        _ = ask.sendQueuedFollowUp(item.id, in: threadID)
+    }
+
     // MARK: - Subviews
 
     /// Each a click away, as nothing here is worth opening a menu for.
     @ViewBuilder
     private var actions: some View {
-        Button("Send Now") {
-            if canInteract() { ask.sendQueuedFollowUp(item.id, in: threadID) }
+        let isBlocked = ask.sendBlocker(in: ask.thread(threadID)) != nil
+        let isRunning = ask.thread(threadID)?.isRunning == true
+        Button(action: sendNow) {
+            HStack(spacing: 4) {
+                Text("Send Now")
+                #if os(macOS)
+                    if isFirst {
+                        Text(verbatim: "⌃↩")
+                            .foregroundStyle(.secondary)
+                    }
+                #endif
+            }
         }
         .buttonStyle(.bordered)
         .buttonBorderShape(.capsule)
         .controlSize(.small)
         .fixedSize()
-        .disabled(ask.sendBlocker(in: ask.thread(threadID)) != nil)
-        .help(ask.thread(threadID)?.isRunning == true ? "Send now and redirect the reply" : "Send now")
+        .disabled(isBlocked)
+        .keyboardShortcut(isFirst ? KeyboardShortcut(.return, modifiers: .control) : nil)
+        .background {
+            if isFirst, !isBlocked {
+                Button("", action: sendNow)
+                    .keyboardShortcut(.return, modifiers: [.command, .shift])
+                    .opacity(0)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+            }
+        }
+        .help(
+            isFirst
+                ? (isRunning
+                    ? "Send now and redirect the reply (⌃↩ or ⌘⇧↩)"
+                    : "Send now (⌃↩ or ⌘⇧↩)")
+                : (isRunning ? "Send now and redirect the reply" : "Send now")
+        )
         iconButton("Edit", symbol: "pencil") { edit = item.prompt }
         iconButton("Remove", symbol: "xmark") { ask.removeQueuedFollowUp(item.id, in: threadID) }
     }
