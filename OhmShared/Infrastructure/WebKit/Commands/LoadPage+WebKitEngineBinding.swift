@@ -7,11 +7,21 @@ extension LoadPage {
     /// the core's `entryID` when it names one.
     @MainActor func perform(on binding: WebKitEngineBinding) {
         guard let address = URL(address: url), let page = binding.page(pageID) else { return }
-        page.engine.history.expectEntry(entryID)
-        if let offer = binding.offers.values.first(where: { $0.sourcePageID == pageID && $0.request.url == address }) {
-            page.load(offer.request)
+        let request =
+            binding.offers.values.first(where: { $0.sourcePageID == pageID && $0.request.url == address })?.request
+            ?? URLRequest(url: address)
+        let startLoad: @MainActor () -> Void = { [weak page] in
+            guard let page else { return }
+            page.engine.history.expectEntry(entryID)
+            page.load(request)
+        }
+        if !page.isPrivate, let restore = binding.pendingSessionRestores[page.profileID] {
+            Task { @MainActor in
+                await restore.value
+                startLoad()
+            }
         } else {
-            page.load(address)
+            startLoad()
         }
     }
 }

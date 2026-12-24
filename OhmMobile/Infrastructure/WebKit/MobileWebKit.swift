@@ -26,18 +26,28 @@ enum MobileWebKit {
                 });
               };
 
-              keepInline(document);
-              new MutationObserver((records) => {
-                records.forEach((record) => {
-                  record.addedNodes.forEach((node) => {
-                    if (node instanceof Element) keepInline(node);
+              const startObserving = () => {
+                keepInline(document);
+                if (!document.documentElement) return;
+                new MutationObserver((records) => {
+                  records.forEach((record) => {
+                    record.addedNodes.forEach((node) => {
+                      if (node instanceof Element) keepInline(node);
+                    });
                   });
-                });
-              }).observe(document.documentElement, { childList: true, subtree: true });
+                }).observe(document.documentElement, { childList: true, subtree: true });
+              };
+
+              if (document.documentElement) {
+                startObserving();
+              } else {
+                document.addEventListener('DOMContentLoaded', startObserving, { once: true });
+              }
             })();
             """,
         injectionTime: .atDocumentStart,
-        forMainFrameOnly: false
+        forMainFrameOnly: false,
+        in: .ohm
     )
 
     // MARK: - Actions - Pages

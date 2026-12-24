@@ -88,6 +88,9 @@ final class WebKitEngineBinding: EngineBinding {
     /// Persists WebKit session-only cookies across restarts for persistent
     /// non-private profiles, and clears them alongside site/profile erasure.
     let sessionCookies: WebKitSessionCookieArchive
+    /// In-flight initial session-cookie restoration tasks for persistent
+    /// profiles, awaited before the profile's first load begins.
+    var pendingSessionRestores: [UUID: Task<Void, Never>] = [:]
     /// The content rules every page this binding builds applies, compiled once.
     let contentRules: WebKitContentRules
     /// The files this binding's pages download, which the core records.
@@ -122,6 +125,7 @@ final class WebKitEngineBinding: EngineBinding {
     init(
         profileStores: any BrowserEngineProfileRemoving = WebKitBrowserWebsiteDataStoreRemover(),
         keepsProfilesInMemory: Bool = BrowserLaunchEnvironment.current.usesEphemeralProfileStorage,
+        sessionCookies: WebKitSessionCookieArchive? = nil,
         contentRuleLists: (any BrowserContentRuleListProviding)? = nil,
         runsExtensions: Bool = false
     ) {
@@ -129,7 +133,7 @@ final class WebKitEngineBinding: EngineBinding {
             runsExtensions ? BrowserEngineRegistration.webKitWithExtensions : BrowserEngineRegistration.webKit
         self.profileStores = profileStores
         self.keepsProfilesInMemory = keepsProfilesInMemory
-        sessionCookies = WebKitSessionCookieArchive(keepsProfilesInMemory: keepsProfilesInMemory)
+        self.sessionCookies = sessionCookies ?? WebKitSessionCookieArchive(keepsProfilesInMemory: keepsProfilesInMemory)
         contentRules = WebKitContentRules(provider: contentRuleLists)
     }
 
@@ -365,7 +369,11 @@ final class WebKitEngineBinding: EngineBinding {
         persistentStores[profileID] = store
         let saved = sessionCookies.load(for: profileID)
         if !saved.isEmpty {
-            Task { await BrowserWebsiteDataStore.restoreSessionCookies(saved, into: store) }
+            pendingSessionRestores[profileID] = Task { [weak self] in
+                await BrowserWebsiteDataStore.restoreSessionCookies(saved, into: store)
+                guard let self, self.persistentStores[profileID] === store else { return }
+                self.pendingSessionRestores[profileID] = nil
+            }
         }
         return store
     }
