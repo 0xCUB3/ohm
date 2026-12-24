@@ -21,7 +21,6 @@ struct OrbitTopbarView: View {
     var page: ClosedRange<CGFloat> = 0...0
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.layoutDirection) private var layoutDirection
-    @State private var hoveredTabID: UUID?
     @State private var isPointerInside = false
     /// How many tabs the widths make room for. Closing tabs with the pointer over them keeps their widths,
     /// so the next close button comes under it.
@@ -196,7 +195,8 @@ struct OrbitTopbarView: View {
                 }
                 .onChange(of: entryIDs) { old, new in
                     let isClosing = isPointerInside && new.count < old.count
-                    heldCount = isClosing ? max(heldCount ?? 0, old.count) : nil
+                    let next = isClosing ? max(heldCount ?? 0, old.count) : nil
+                    if heldCount != next { heldCount = next }
                 }
                 .animation(motion, value: entryIDs)
                 .animation(motion, value: pinIDs)
@@ -422,7 +422,21 @@ struct OrbitTopbarView: View {
     }
 
     private func address(of tab: TabStateModel, in space: SpaceModel) -> some View {
-        let showsClose = tab.placement != .pinned && hoveredTabID == tab.id
+        OrbitCompactAddressPill(tab: tab, space: space, model: model)
+    }
+}
+
+/// Owns hover state for the active compact tab pill so moving the pointer onto it
+/// never re-evaluates `OrbitTopbarView`, its strip layout, or any sibling tab.
+private struct OrbitCompactAddressPill: View {
+    let tab: TabStateModel
+    let space: SpaceModel
+    let model: BrowserRootModel
+
+    @State private var isHovered = false
+
+    var body: some View {
+        let showsClose = tab.placement != .pinned && isHovered
         return BrowserLocationButton(
             model: model, compact: true, showsCloseButton: showsClose, followsPin: tab.placement == .pinned
         )
@@ -437,7 +451,7 @@ struct OrbitTopbarView: View {
             }
         }
         .onHover { hovering in
-            withAnimation(OrbitTokens.hoverFade) { hoveredTabID = hovering ? tab.id : nil }
+            withAnimation(OrbitTokens.hoverFade) { isHovered = hovering }
         }
         .contextMenu {
             OrbitTabContextMenuContent(tab: tab, space: space, model: model, isInStrip: true)

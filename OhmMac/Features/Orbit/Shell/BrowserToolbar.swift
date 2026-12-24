@@ -26,6 +26,7 @@ final class BrowserToolbarState {
     @ObservationIgnored weak var actions: Actions?
     @ObservationIgnored weak var ohm: OhmIntelligenceHost?
     @ObservationIgnored weak var windows: BrowserMacWindows?
+    @ObservationIgnored weak var paletteController: OrbitCommandPaletteController?
     var style = BrowserWindowToolbar.Style.none
     var layout = BrowserTabLayout.standard
     var showsSidebar = false
@@ -250,7 +251,8 @@ struct BrowserToolbarLocation: View {
     let state: BrowserToolbarState
 
     var body: some View {
-        let editor = state.isEditing ? state.actions?.editor() : nil
+        let isEditing = state.paletteController?.isPresented ?? state.isEditing
+        let editor = isEditing ? state.actions?.editor() : nil
         if state.layout.inline, OrbitTopbarView.supportsInlineEditing(in: state.model) {
             OrbitTopbarView(model: state.model, compact: true, editor: editor, page: state.page)
         } else {

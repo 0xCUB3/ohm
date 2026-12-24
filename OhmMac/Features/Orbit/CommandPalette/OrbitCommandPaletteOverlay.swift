@@ -213,10 +213,12 @@ struct OrbitCommandPaletteOverlay: View {
                 }
                 .onAppear { syncOnOpen(flatReset: true) }
                 .onChange(of: controller.query) { _, newValue in
-                    controller.allowsInlineCompletion =
-                        newValue.count > controller.lastObservedQuery.count && !newValue.isEmpty
+                    let nextAllows = newValue.count > controller.lastObservedQuery.count && !newValue.isEmpty
+                    if controller.allowsInlineCompletion != nextAllows {
+                        controller.allowsInlineCompletion = nextAllows
+                    }
                     controller.lastObservedQuery = newValue
-                    controller.selectedID = nil
+                    if controller.selectedID != nil { controller.selectedID = nil }
                     scheduleSearchRefresh(for: newValue)
                 }
                 .onChange(of: controller.mode) { _, _ in syncOnOpen(flatReset: false) }
@@ -368,11 +370,12 @@ struct OrbitCommandPaletteOverlay: View {
                 text: Binding(
                     get: { controller.query },
                     set: {
-                        controller.revealsMatches =
+                        let nextReveals =
                             activeMode == .ask || showingHistory
                             || !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                        controller.selectedID = nil
-                        controller.query = $0
+                        if controller.revealsMatches != nextReveals { controller.revealsMatches = nextReveals }
+                        if controller.selectedID != nil { controller.selectedID = nil }
+                        if controller.query != $0 { controller.query = $0 }
                     }),
                 placeholder: isAsk
                     ? String(localized: "Ask anything…")
@@ -676,12 +679,13 @@ struct OrbitCommandPaletteOverlay: View {
 
     private func syncOnOpen(flatReset: Bool) {
         if activeMode == .ask { ohm?.activate().ask.refreshHosts() }
-        controller.revealsMatches =
+        let nextReveals =
             activeMode == .ask || showingHistory || (!controller.selectAllOnFocus && !trimmedQuery.isEmpty)
-        controller.selectedID = nil
-        controller.allowsInlineCompletion = false
+        if controller.revealsMatches != nextReveals { controller.revealsMatches = nextReveals }
+        if controller.selectedID != nil { controller.selectedID = nil }
+        if controller.allowsInlineCompletion { controller.allowsInlineCompletion = false }
         if flatReset {
-            controller.heldModifiers = []
+            if !controller.heldModifiers.isEmpty { controller.heldModifiers = [] }
             controller.invalidateResultCaches()
         }
         controller.lastObservedQuery = controller.query
@@ -689,10 +693,10 @@ struct OrbitCommandPaletteOverlay: View {
     }
 
     private func resetTransientState() {
-        controller.revealsMatches = false
-        controller.selectedID = nil
-        controller.allowsInlineCompletion = false
-        controller.heldModifiers = []
+        if controller.revealsMatches { controller.revealsMatches = false }
+        if controller.selectedID != nil { controller.selectedID = nil }
+        if controller.allowsInlineCompletion { controller.allowsInlineCompletion = false }
+        if !controller.heldModifiers.isEmpty { controller.heldModifiers = [] }
         controller.lastObservedQuery = ""
         controller.searchEngine.clear()
         controller.invalidateResultCaches()
@@ -862,11 +866,12 @@ struct OrbitCommandPaletteOverlay: View {
             return rows.isEmpty ? [] : [DropdownSection(id: "actions", title: String(localized: "Actions"), rows: rows)]
         }
 
+        // An open palette can stay mounted across keystrokes; avoid re-running host icon map scans when nothing needs it.
         let space = model.browser.shownSpace.flatMap { model.spaceAccess.isLocked($0) ? nil : $0 }
         let favicons = model.browser.core.state.favicons
-        let favByHost = controller.hostFavicons(in: model)
         let historyEntries = space?.groupHistory ?? []
         let historyMeta = controller.historyMetadata(for: historyEntries, spaceID: space?.id)
+        let favByHost = controller.hostFavicons(in: model)
 
         let ranked: [PaletteRankedRow]
         if showingHistory {
