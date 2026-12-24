@@ -15,7 +15,12 @@ struct OrbitMobileAskView: View {
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @State private var isSearching = false
     @State private var composerHeight: CGFloat = 0
+    @State private var scratchpadStore = OrbitAskScratchpadStore.shared
 
+    private var isIPad: Bool { UIDevice.current.userInterfaceIdiom == .pad }
+    private var composerScratchpadKey: OrbitAskScratchpadStore.Key {
+        .init(chatID: model.shownChat?.id, turnID: nil)
+    }
     private var showsComposer: Bool { model.canChat && !(isSearching && model.openedChatID == nil) }
 
     // MARK: - Body
@@ -59,10 +64,31 @@ struct OrbitMobileAskView: View {
                 OrbitAskQueuedFollowUpsStrip(ask: ask, threadID: id) { model.shownChat?.id == id }
             }
             OrbitMobileAskTabs(model: model)
+            if isIPad, scratchpadStore.isComposerOpen(for: model.shownChat?.id) {
+                OrbitAskScratchpadView(
+                    key: composerScratchpadKey,
+                    canSend: model.askIsReadyForScratchpad,
+                    onClose: { scratchpadStore.setComposerOpen(false, for: model.shownChat?.id) }
+                ) { url in
+                    model.sendScratchpad(url, key: composerScratchpadKey)
+                }
+            }
             OrbitMobilePromptOptions(model: model)
             HStack(alignment: .bottom, spacing: 8) {
                 OrbitMobilePromptField(model: model, followsPresentation: false)
                     .padding(.vertical, 13)
+                if isIPad {
+                    Button("Scratch Pad", systemImage: "pencil.and.scribble") {
+                        scratchpadStore.toggleComposer(for: model.shownChat?.id)
+                    }
+                    .labelStyle(.iconOnly)
+                    .font(.body)
+                    .foregroundStyle(scratchpadStore.isComposerOpen(for: model.shownChat?.id) ? .primary : .secondary)
+                    .frame(width: 30, height: 30)
+                    .contentShape(.circle.inset(by: -7))
+                    .buttonStyle(.plain)
+                    .padding(.bottom, 9)
+                }
                 OrbitMobilePromptButton(model: model)
                     .padding(.bottom, 9)
             }

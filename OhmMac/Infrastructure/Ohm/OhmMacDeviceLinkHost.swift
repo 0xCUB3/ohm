@@ -528,6 +528,11 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
         let out = Set(request.takenOutPages ?? [])
         // Every Space's, a locked one's too: it may open while the agent works.
         let open = out.isEmpty && page == nil ? [] : Self.openPages(in: application.browser.core)
+        let remoteAttachments = request.attachments ?? []
+        guard let attachments = Self.writeAttachments(remoteAttachments) else {
+            Self.logger.warning("Rejected remote prompt with invalid attachment payload")
+            return nil
+        }
         guard
             let thread = ask()?.hostTurn(
                 // The quotes say themselves what the device wrote out below the prompt.
@@ -540,9 +545,36 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
                 spaceID: request.spaceID,
                 takenOutTabs: Set(
                     open.filter { out.contains(BrowserAskPageContext.fingerprint(of: $0.address)) }.map(\.id)),
-                putBackTabs: Set(open.filter { $0.address == page?.address }.map(\.id)))
+                putBackTabs: Set(open.filter { $0.address == page?.address }.map(\.id)),
+                attachments: attachments,
+                supportsHandwriting: request.supportsHandwriting == true)
         else { return nil }
         return detail(thread)
+    }
+
+    /// Validates incoming remote image attachments and writes them where the Mac keeps Ask attachments.
+    /// Returns nil without writing any file if validation fails.
+    static func writeAttachments(_ incoming: [RemoteChatAttachment]) -> [BrowserAskAttachment]? {
+        guard !incoming.isEmpty else { return [] }
+        guard RemoteChatAttachment.areValid(incoming) else { return nil }
+        var written: [BrowserAskAttachment] = []
+        written.reserveCapacity(incoming.count)
+        var createdFolders: [URL] = []
+        for attachment in incoming {
+            let folder = FileManager.default.temporaryDirectory
+                .appending(path: "Ohm Ask Attachments/\(UUID().uuidString)", directoryHint: .isDirectory)
+            let file = folder.appending(path: attachment.sanitizedFilename)
+            do {
+                try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+                createdFolders.append(folder)
+                try attachment.data.write(to: file, options: .atomic)
+                written.append(BrowserAskAttachment(id: attachment.id, fileURL: file))
+            } catch {
+                for folder in createdFolders { try? FileManager.default.removeItem(at: folder) }
+                return nil
+            }
+        }
+        return written
     }
 
     /// An answer that says why nothing ran, for a prompt in a Space this Mac has locked or doesn't have. It never says

@@ -694,7 +694,7 @@ final class OhmMacAskBackend: BrowserAskBackend {
                 pageTitle: contextIsPrivate ? nil : (request.page?.title ?? tabMetadata.title),
                 pageAddress: contextIsPrivate ? nil : (request.page?.address ?? tabMetadata.address),
                 tabID: contextIsPrivate ? nil : targetTabID, space: browser.spaceContext(for: request), memory: bundle,
-                isPrivateSpace: contextIsPrivate),
+                isPrivateSpace: contextIsPrivate, supportsHandwriting: request.supportsHandwriting),
             modelID: request.modelID,
             effortID: request.effortID,
             workingDirectory: folder,

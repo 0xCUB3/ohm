@@ -184,13 +184,26 @@ final class OhmRemoteAskBackend: BrowserAskBackend {
         let sentPrompt =
             isRunningThere
             ? request.prompt : Self.handoffPrompt(for: request, isNewSession: request.remoteSessionID == nil)
+        let remoteAttachments: [RemoteChatAttachment] = request.attachments.compactMap { attachment in
+            guard RemoteChatAttachment.allowedMimeTypes.contains(attachment.mimeType),
+                let data = try? Data(contentsOf: URL(filePath: attachment.path)),
+                data.count <= RemoteChatAttachment.maxBytes
+            else { return nil }
+            let item = RemoteChatAttachment(
+                id: attachment.id, filename: attachment.filename, mimeType: attachment.mimeType, data: data)
+            return item.hasValidContent ? item : nil
+        }
+        let sentAttachments =
+            !remoteAttachments.isEmpty && RemoteChatAttachment.areValid(remoteAttachments) ? remoteAttachments : nil
         let send = RemoteChatSendRequest(
             sessionID: plannedSessionID, prompt: sentPrompt, steer: request.steer,
             activeTabURL: request.page?.address, activeTabTitle: request.page?.title,
             workspacePath: request.workspacePath, clearWorkspace: request.clearWorkspace,
             turnID: turnID.uuidString,
             providerID: request.providerID, modelID: request.modelID, effortID: request.effortID,
-            takenOutPages: request.takenOutPages.sorted(), spaceID: request.spaceID, quotes: request.page?.quotes)
+            takenOutPages: request.takenOutPages.sorted(), spaceID: request.spaceID, quotes: request.page?.quotes,
+            supportsHandwriting: request.supportsHandwriting ? true : nil,
+            attachments: sentAttachments)
         let sendStartEpoch = liveApprovalEpoch
         var detail: RemoteChatSessionDetail
         do {

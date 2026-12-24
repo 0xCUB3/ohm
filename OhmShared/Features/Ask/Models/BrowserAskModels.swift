@@ -1096,6 +1096,8 @@ struct BrowserAskTurnRequest: Sendable {
     var takenOutPages: Set<String> = []
     /// Whether the paired Mac already runs the turn, which is then followed rather than sent.
     var isRunningThere = false
+    /// Whether the prompt comes from an iPad that can answer with a handwritten scratch pad.
+    var supportsHandwriting = false
 }
 
 /// The chats a paired Mac runs, and the Spaces one may start in there now.

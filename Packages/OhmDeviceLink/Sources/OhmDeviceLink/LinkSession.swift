@@ -795,6 +795,65 @@ public struct RemoteFolderChangeRequest: Codable, Sendable, Equatable {
     }
 }
 
+/// An image attachment carried inline with a remote prompt (such as an iPad scratch pad drawing).
+public struct RemoteChatAttachment: Codable, Sendable, Equatable {
+    public static let maxCount = 4
+    public static let maxBytes = 1024 * 1024
+    public static let maxTotalBytes = 2 * 1024 * 1024
+    public static let allowedMimeTypes: Set<String> = ["image/png", "image/jpeg"]
+    private static let pngSignature = Data([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A])
+    private static let jpegSignature = Data([0xFF, 0xD8, 0xFF])
+
+    public let id: UUID
+    public let filename: String
+    public let mimeType: String
+    public let data: Data
+
+    public init(id: UUID = UUID(), filename: String, mimeType: String, data: Data) {
+        self.id = id
+        self.filename = filename
+        self.mimeType = mimeType
+        self.data = data
+    }
+
+    public var hasValidContent: Bool {
+        guard !data.isEmpty, data.count <= Self.maxBytes, Self.allowedMimeTypes.contains(mimeType) else {
+            return false
+        }
+        switch mimeType {
+        case "image/png":
+            return data.starts(with: Self.pngSignature)
+        case "image/jpeg":
+            return data.starts(with: Self.jpegSignature)
+        default:
+            return false
+        }
+    }
+
+    public var sanitizedFilename: String {
+        let base = (filename as NSString).lastPathComponent
+            .replacingOccurrences(of: "/", with: "")
+            .replacingOccurrences(of: "\\", with: "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let fallback = mimeType == "image/jpeg" ? "Handwriting.jpg" : "Handwriting.png"
+        guard !base.isEmpty, base != ".", base != ".." else { return fallback }
+        let ext = (base as NSString).pathExtension.lowercased()
+        let requiredExt = mimeType == "image/jpeg" ? ["jpg", "jpeg"] : ["png"]
+        return requiredExt.contains(ext) ? base : "\(base).\(requiredExt[0])"
+    }
+
+    public static func areValid(_ attachments: [RemoteChatAttachment]) -> Bool {
+        guard attachments.count <= maxCount else { return false }
+        var total = 0
+        for attachment in attachments {
+            guard attachment.hasValidContent else { return false }
+            total += attachment.data.count
+            guard total <= maxTotalBytes else { return false }
+        }
+        return true
+    }
+}
+
 public struct RemoteChatSendRequest: Codable, Sendable, Equatable {
     public let sessionID: UUID?
     public let prompt: String
@@ -817,6 +876,10 @@ public struct RemoteChatSendRequest: Codable, Sendable, Equatable {
     public let spaceID: UUID?
     /// What the prompt quotes from the chat, whose words the prompt carries too. Nil from a device that doesn't say.
     public let quotes: [ChatQuote]?
+    /// Whether the sender can draw by hand (an iPad). Nil from older devices and non-iPad clients.
+    public let supportsHandwriting: Bool?
+    /// Optional inline image attachments sent with the prompt. Nil from older devices and text-only prompts.
+    public let attachments: [RemoteChatAttachment]?
 
     public init(
         sessionID: UUID? = nil,
@@ -832,7 +895,9 @@ public struct RemoteChatSendRequest: Codable, Sendable, Equatable {
         effortID: String? = nil,
         takenOutPages: [String]? = nil,
         spaceID: UUID? = nil,
-        quotes: [ChatQuote]? = nil
+        quotes: [ChatQuote]? = nil,
+        supportsHandwriting: Bool? = nil,
+        attachments: [RemoteChatAttachment]? = nil
     ) {
         self.sessionID = sessionID
         self.prompt = prompt
@@ -848,6 +913,8 @@ public struct RemoteChatSendRequest: Codable, Sendable, Equatable {
         self.takenOutPages = takenOutPages
         self.spaceID = spaceID
         self.quotes = quotes
+        self.supportsHandwriting = supportsHandwriting
+        self.attachments = attachments
     }
 
     public init(from decoder: Decoder) throws {
@@ -866,6 +933,8 @@ public struct RemoteChatSendRequest: Codable, Sendable, Equatable {
         takenOutPages = try c.decodeIfPresent([String].self, forKey: .takenOutPages)
         spaceID = try c.decodeIfPresent(UUID.self, forKey: .spaceID)
         quotes = try c.decodeIfPresent([ChatQuote].self, forKey: .quotes)
+        supportsHandwriting = try c.decodeIfPresent(Bool.self, forKey: .supportsHandwriting)
+        attachments = try c.decodeIfPresent([RemoteChatAttachment].self, forKey: .attachments)
     }
 }
 

@@ -103,6 +103,16 @@ struct OrbitMobileAskConversation: View {
                         onOpenSettings: { model.openSettings(section: .devices) },
                         onOpenLink: { model.openLink($0, from: $1) }
                     )
+                    if UIDevice.current.userInterfaceIdiom == .pad,
+                        index == chat.turns.count - 1,
+                        !turn.state.isRunning,
+                        OrbitAskMarkdown.strippingScratchpad(from: turn.reply, isStreaming: false).showsScratchpad
+                    {
+                        let key = OrbitAskScratchpadStore.Key(chatID: chat.id, turnID: turn.id)
+                        OrbitAskScratchpadView(key: key, canSend: model.askIsReadyForScratchpad) { url in
+                            model.sendScratchpad(url, key: key)
+                        }
+                    }
                 }
             } footer: {
                 OrbitAskHandoffRow.pendingTransition(for: chat, ask: ask)

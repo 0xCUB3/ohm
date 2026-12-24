@@ -51,10 +51,11 @@ struct OrbitAskTurnView: View {
     private var isLast: Bool { turn.id == thread.turns.last?.id }
     /// A reply that took no steps takes the place of its "Working" line, rather than losing it from above as it ends.
     private var showsTimeline: Bool { turn.hasWorkLog || (turn.state.isRunning && reply.isEmpty) }
-    /// The reply as far as it shows yet.
+    /// The reply as far as it shows yet, with any trailing `[scratchpad]` marker removed.
     private var reply: String {
-        let reply = pace?.reply(of: turn) ?? turn.reply
-        return turn.state.isRunning ? OrbitAskMarkdown.withWholeLinks(reply) : reply
+        let raw = pace?.reply(of: turn) ?? turn.reply
+        let stripped = OrbitAskMarkdown.strippingScratchpad(from: raw, isStreaming: turn.state.isRunning).text
+        return turn.state.isRunning ? OrbitAskMarkdown.withWholeLinks(stripped) : stripped
     }
 
     private var showsUserActions: Bool {
@@ -220,12 +221,15 @@ struct OrbitAskTurnView: View {
             if let page = turn.attachedPage {
                 userAttachedContextPill(page)
             }
-            // Where the files are, their pictures show as pictures.
-            let pictures = isRemoteTurn ? [] : turn.attachments.filter(\.isImage)
+            // Where the files are, their pictures show as pictures (including drawings kept on this device).
+            let pictures = turn.attachments.filter { $0.isImage && (!isRemoteTurn || !$0.path.isEmpty) }
             let files = turn.attachments.filter { !pictures.contains($0) }
             if !pictures.isEmpty {
                 HStack(spacing: 6) {
-                    ForEach(pictures) { OrbitAskPictureView(name: $0.filename, source: $0.path, tallest: 96) }
+                    ForEach(pictures) {
+                        OrbitAskPictureView(name: $0.filename, source: $0.path, tallest: 96)
+                            .environment(\.orbitAskHostFiles, nil)
+                    }
                 }
             }
             if !files.isEmpty {

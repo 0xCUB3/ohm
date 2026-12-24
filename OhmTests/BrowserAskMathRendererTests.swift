@@ -425,4 +425,35 @@ final class BrowserAskMathRendererTests: XCTestCase {
             }
         }
     }
+
+    @MainActor
+    func testScratchpadMarkerIsHiddenIncludingStreamingPrefixes() {
+        let complete = OrbitAskMarkdown.strippingScratchpad(
+            from: "Solve $x + 2 = 5$.\n\n[scratchpad]", isStreaming: false)
+        XCTAssertEqual(complete.text, "Solve $x + 2 = 5$.")
+        XCTAssertTrue(complete.showsScratchpad)
+
+        let trailingSpace = OrbitAskMarkdown.strippingScratchpad(
+            from: "Try this:\n[scratchpad]  \n", isStreaming: false)
+        XCTAssertEqual(trailingSpace.text, "Try this:")
+        XCTAssertTrue(trailingSpace.showsScratchpad)
+
+        for partial in ["[", "[s", "[scratch", "[scratchpad"] {
+            let streaming = OrbitAskMarkdown.strippingScratchpad(from: "Work it out.\n\n\(partial)", isStreaming: true)
+            XCTAssertEqual(streaming.text, "Work it out.", partial)
+            XCTAssertFalse(streaming.showsScratchpad, partial)
+        }
+
+        let ordinary = OrbitAskMarkdown.strippingScratchpad(from: "Look at [score].", isStreaming: true)
+        XCTAssertEqual(ordinary.text, "Look at [score].")
+        XCTAssertFalse(ordinary.showsScratchpad)
+
+        let fenced = "```md\n[scratchpad]\n```"
+        XCTAssertEqual(OrbitAskMarkdown.strippingScratchpad(from: fenced, isStreaming: false).text, fenced)
+        XCTAssertFalse(OrbitAskMarkdown.strippingScratchpad(from: fenced, isStreaming: false).showsScratchpad)
+
+        let unclosedFence = "```md\n[scratchpad]"
+        XCTAssertEqual(
+            OrbitAskMarkdown.strippingScratchpad(from: unclosedFence, isStreaming: true).text, unclosedFence)
+    }
 }

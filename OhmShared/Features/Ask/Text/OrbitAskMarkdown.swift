@@ -63,6 +63,35 @@ enum OrbitAskMarkdown {
         return String(text[..<link.lowerBound])
     }
 
+    /// Strips a trailing standalone `[scratchpad]` line (never inside a code fence), and while streaming also hides
+    /// any incomplete trailing prefix such as `[scratch` so the raw marker never flashes on screen.
+    static func strippingScratchpad(from text: String, isStreaming: Bool) -> (text: String, showsScratchpad: Bool) {
+        guard text.contains("[") else { return (text, false) }
+        let fenceLines = text.split(separator: "\n", omittingEmptySubsequences: false).filter { line in
+            let trimmed = line.drop { $0 == " " || $0 == "\t" }
+            return trimmed.hasPrefix("```") || trimmed.hasPrefix("~~~")
+        }
+        guard fenceLines.count.isMultiple(of: 2) else { return (text, false) }
+
+        let marker = "[scratchpad]"
+        var end = text.endIndex
+        while end > text.startIndex, text[text.index(before: end)].isWhitespace {
+            end = text.index(before: end)
+        }
+        let lastLineStart = text[..<end].lastIndex(of: "\n").map(text.index(after:)) ?? text.startIndex
+        let lastLine = text[lastLineStart..<end].trimmingCharacters(in: .whitespaces).lowercased()
+
+        if lastLine == marker {
+            let before = text[..<lastLineStart].trimmingCharacters(in: .whitespacesAndNewlines)
+            return (before, true)
+        }
+        if isStreaming, !lastLine.isEmpty, lastLine.hasPrefix("["), marker.hasPrefix(lastLine) {
+            let before = text[..<lastLineStart].trimmingCharacters(in: .whitespacesAndNewlines)
+            return (before, false)
+        }
+        return (text, false)
+    }
+
     /// The files of the device the chat runs on that `text` shows as pictures, videos and sounds.
     static func files(in text: String) -> [String] {
         guard text.contains("![") else { return [] }
