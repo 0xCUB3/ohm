@@ -398,10 +398,11 @@ struct OrbitMobileAddressView: View {
                     .padding(.bottom, isCompact ? 9 : 7)
             } else {
                 OrbitMobileSearchField(
-                    model: model, completes: $completes, completion: selectedIndex ?? 0 == 0 ? suggestions.completion : nil
+                    model: model, completes: $completes,
+                    completion: selectedIndex ?? 0 == 0 ? suggestions.completion : nil
                 ) { submitSelection() }
-                    .frame(
-                        height: isCompact ? OrbitMobileTokens.iphoneCapsuleHeight : OrbitMobileTokens.ipadFieldHeight)
+                .frame(
+                    height: isCompact ? OrbitMobileTokens.iphoneCapsuleHeight : OrbitMobileTokens.ipadFieldHeight)
             }
             if presentation.conversation != nil {
                 Button(
@@ -581,7 +582,7 @@ private struct OrbitMobileSearchField: View {
                     HStack(spacing: 0) {
                         Text(verbatim: text).hidden()
                         Text(verbatim: completion.suffix)
-                            .background(.tint.opacity(0.25))
+                            .background { Rectangle().fill(.tint).opacity(0.25) }
                             .onTapGesture(perform: accept)
                     }
                     .lineLimit(1)
