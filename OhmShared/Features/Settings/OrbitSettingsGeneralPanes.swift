@@ -20,6 +20,7 @@ struct OrbitGeneralSettingsPane: View {
     let searchCatalog: BrowserSearchCatalog
     #if os(iOS)
         let core: OhmKernel
+        @AppStorage(BrowserTabLayout.storageKey) private var tabLayout = BrowserTabLayout.standard
     #endif
     @State private var preferences = BrowserAppPreferenceStore.shared
     @State private var appearance = BrowserDeviceAppearanceStore.shared
@@ -103,6 +104,12 @@ struct OrbitGeneralSettingsPane: View {
                 }
 
                 Section("Tabs") {
+                    // A phone has no room for either.
+                    if UIDevice.current.userInterfaceIdiom == .pad {
+                        Picker("Tab layout", selection: $tabLayout) {
+                            ForEach([BrowserTabLayout.standard, .compact]) { Text(verbatim: $0.title).tag($0) }
+                        }
+                    }
                     Picker(selection: $preferences.startupBehavior) {
                         ForEach(StartupBehavior.all, id: \.self) { Text($0.title).tag($0) }
                     } label: {

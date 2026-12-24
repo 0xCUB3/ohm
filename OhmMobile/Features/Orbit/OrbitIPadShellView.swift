@@ -10,6 +10,9 @@ struct OrbitIPadShellView: View {
     @Environment(\.colorScheme) private var colorScheme
 
     @AppStorage("orbit.ipad.splitRatio") private var splitRatio: Double = 0.5
+    /// Whether the tabs have a row of their own or share the toolbar with the address, while no sidebar holds them.
+    @AppStorage(BrowserTabLayout.storageKey) private var tabLayout = BrowserTabLayout.standard
+    @State private var barWidth: CGFloat = 0
     @GestureState private var splitDrag: SplitDragState?
     @State private var splitDragSession = SplitDragSessionBox()
     @State private var splitEqualizeCount = 0
@@ -98,7 +101,7 @@ struct OrbitIPadShellView: View {
             let stage = stage
             let entries = stripEntries
             let pins = stripPins
-            let stripHeight = entries.count > 1 || !pins.isEmpty ? OrbitMobileTokens.ipadTabStripHeight : 0
+            let stripHeight = hasSeveralTabs && !tabLayout.inline ? OrbitMobileTokens.ipadTabStripHeight : 0
             ZStack(alignment: .top) {
                 contentStage
                     .padding(.top, stripHeight)
@@ -118,6 +121,7 @@ struct OrbitIPadShellView: View {
                     reduceMotion ? nil : OrbitMobileTokens.tabMotion,
                     value: StripState(tabs: entries.map(\.id) + pins.map(\.id), shownID: browser.shownTab?.id))
             }
+            .onChange(of: stripHeight, initial: true) { _, height in model.tabStripHeight = height }
             // The sidebar keeps its own color, as Safari's does over any page.
             .background { stage.color.ignoresSafeArea(edges: model.showsSidebar ? .vertical : .all) }
             .toolbarColorScheme(stage.scheme == colorScheme ? nil : stage.scheme, for: .navigationBar)
@@ -126,6 +130,17 @@ struct OrbitIPadShellView: View {
             .toolbar(model.showsSidebar ? .hidden : .visible, for: .navigationBar)
         }
         .navigationSplitViewStyle(.balanced)
+        // A page makes its own room for the keyboard. Only a chat's composer rides on it.
+        .ignoresSafeArea(isShowingAsk ? [] : .keyboard)
+        .onGeometryChange(for: CGFloat.self) {
+            $0.size.width
+        } action: {
+            barWidth = $0 - 2 * OrbitMobileTokens.ipadBarButtonsWidth
+        }
+        // A row of tabs grows at its end, as Safari's does, and a list at its top.
+        .onChange(of: model.showsSidebar, initial: true) { _, showsSidebar in
+            BrowserAppPreferenceStore.shared.newTabPosition = showsSidebar ? .top : .bottom
+        }
         .overlay {
             OrbitMobilePeekOverlay(
                 browser: browser,
@@ -151,7 +166,9 @@ struct OrbitIPadShellView: View {
         ToolbarItemGroup(placement: .topBarLeading) {
             historyButtons
         }
-        ToolbarItem(placement: .principal) { locationField }
+        ToolbarItem(placement: .principal) {
+            if tabLayout.inline, hasSeveralTabs { compactTabs(stripEntries, pins: stripPins) } else { locationField }
+        }
         ToolbarItemGroup(placement: .topBarTrailing) {
             pageActions
             Button("New Tab", systemImage: "plus", action: model.openNewTabAndSearch).disabled(isSpaceLocked)
@@ -253,7 +270,7 @@ struct OrbitIPadShellView: View {
         .font(.body)
         .foregroundStyle(.primary)
         .disabled(isSpaceLocked)
-        .frame(width: inSidebar ? nil : OrbitMobileTokens.ipadFieldWidth)
+        .frame(width: inSidebar || tabLayout.inline && hasSeveralTabs ? nil : OrbitMobileTokens.ipadFieldWidth)
         .overlay(alignment: .bottomLeading) {
             if let page, page.live.isLoading {
                 GeometryReader { proxy in
@@ -309,6 +326,76 @@ struct OrbitIPadShellView: View {
     private var stripPins: [TabStateModel] {
         guard !model.showsSidebar, let space = activeSpace, !isSpaceLocked else { return [] }
         return space.shownPins.filter(OrbitMobileTokens.isVisibleMobileTab)
+    }
+
+    private var hasSeveralTabs: Bool { stripEntries.count > 1 || !stripPins.isEmpty }
+
+    /// Safari's compact tabs: the shown one is the address field, and the others stand beside it in the toolbar.
+    private func compactTabs(_ entries: [TopbarEntry], pins: [TabStateModel]) -> some View {
+        let shownID = browser.shownTab?.id
+        let others = CGFloat(entries.count { !$0.containsTab(shownID) })
+        let room = barWidth - CGFloat(pins.count) * 52
+        let width = others == 0 ? 0 : min(180, max(44, (room - 280) / others - 8))
+        return ScrollViewReader { scroll in
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 8) {
+                    ForEach(pins) { pin in
+                        if pin.id == shownID {
+                            locationField.frame(width: 280).id(pin.id)
+                        } else {
+                            topbarPin(pin, isActive: false).compactTabGround()
+                        }
+                    }
+                    ForEach(entries) { entry in
+                        Group {
+                            if entry.containsTab(shownID) {
+                                locationField.frame(width: max(240, room - others * (width + 8)))
+                            } else {
+                                switch entry {
+                                case .tab(let tab): compactTab(tab, showsTitle: width > 90)
+                                case .folder(let folder, let tabs): topbarFolderMenu(folder, tabs: tabs)
+                                }
+                            }
+                        }
+                        .frame(width: entry.containsTab(shownID) ? nil : width)
+                        .id(entry.id)
+                        .transition(.opacity)
+                    }
+                }
+            }
+            .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
+            .scrollClipDisabled(others * (width + 8) + 240 <= room)
+            .onChange(of: shownID, initial: true) { old, id in
+                guard let id else { return }
+                withAnimation(old == id || reduceMotion ? nil : OrbitMobileTokens.tabMotion) {
+                    scroll.scrollTo(entries.first { $0.containsTab(id) }?.id ?? id)
+                }
+            }
+        }
+        .frame(width: max(240, barWidth), height: OrbitMobileTokens.ipadFieldHeight)
+        .animation(
+            reduceMotion ? nil : OrbitMobileTokens.tabMotion,
+            value: StripState(tabs: entries.map(\.id) + pins.map(\.id), shownID: shownID))
+    }
+
+    private func compactTab(_ tab: TabStateModel, showsTitle: Bool) -> some View {
+        Button {
+            model.selectTab(tab.id)
+        } label: {
+            HStack(spacing: 6) {
+                OrbitMobileTabFavicon(tab: tab, favicons: browser.core.state.favicons, size: 16, cornerRadius: 4)
+                if showsTitle { Text(verbatim: tabTitle(for: tab)).font(.footnote.weight(.medium)).lineLimit(1) }
+            }
+            .padding(.horizontal, showsTitle ? 12 : 0)
+            .frame(maxWidth: .infinity)
+            .compactTabGround()
+        }
+        .buttonStyle(.plain)
+        .hoverEffect(.highlight)
+        .accessibilityLabel(Text(verbatim: tabTitle(for: tab)))
+        .contextMenu { tabContextMenu(for: tab) }
+        .modifier(OrbitMobileTabReorder(tab: tab, browser: browser, heldID: $heldTabID))
+        .modifier(OrbitMobileFieldHandover(progress: model.presentation.isComposing ? 1 : 0))
     }
 
     /// Safari's row of tabs: one track the tabs share evenly, with the shown
@@ -660,7 +747,7 @@ struct OrbitIPadShellView: View {
             }
         }
 
-        func containsTab(_ tabID: UUID) -> Bool {
+        func containsTab(_ tabID: UUID?) -> Bool {
             switch self {
             case .tab(let tab): tab.id == tabID
             case .folder(_, let tabs): tabs.contains { $0.id == tabID }
@@ -719,6 +806,15 @@ struct OrbitIPadShellView: View {
 
     private func tabTitle(for tab: TabStateModel) -> String {
         OrbitMobileTokens.title(for: tab, chat: model.shownChat)
+    }
+}
+
+extension View {
+    /// The ground of a tab that stands beside the address field.
+    fileprivate func compactTabGround() -> some View {
+        frame(height: OrbitMobileTokens.ipadFieldHeight)
+            .background(.fill.secondary, in: .capsule)
+            .contentShape(.capsule)
     }
 }
 

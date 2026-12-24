@@ -67,7 +67,8 @@ struct OrbitMobileShellView: View {
                 }
             }
             .accessibilityHidden(model.presentation.isComposing)
-            .allowsHitTesting(!model.presentation.isComposing)
+            // On iPad the toolbar and its tabs keep working around the field.
+            .allowsHitTesting(!model.presentation.isComposing || !isCompact && !model.showsSidebar)
 
             if !model.selectedSpaceIsLocked, !model.presentation.isComposing,
                 let picker = pages.activePage?.elementPicker, picker.isActive

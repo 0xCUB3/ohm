@@ -69,9 +69,8 @@ struct OrbitMobileAddressView: View {
     /// The card's share of the window, as Safari's own takes.
     private static let cardWidthShare: CGFloat = 0.75
     private static let cardMaximumWidth: CGFloat = 750
-    /// As wide as the toolbar's field opens, and the room its buttons keep at either side.
+    /// As wide as the toolbar's field opens.
     private static let fieldMaximumWidth: CGFloat = 640
-    private static let barButtonsWidth: CGFloat = 200
 
     // MARK: - Variables
 
@@ -301,11 +300,14 @@ struct OrbitMobileAddressView: View {
             let sections = suggestions.sections
             let origin = proxy.frame(in: .global).origin
             let bar = model.barFieldFrame.offsetBy(dx: -origin.x, dy: -origin.y)
-            let openWidth = max(bar.width, min(Self.fieldMaximumWidth, proxy.size.width - 2 * Self.barButtonsWidth))
+            let room = proxy.size.width - 2 * OrbitMobileTokens.ipadBarButtonsWidth
+            let openWidth = max(min(bar.width, room), min(Self.fieldMaximumWidth, room), 240)
             ZStack(alignment: .top) {
+                // The bar itself stays in reach, so a tab or button there takes one tap.
                 Color.clear
                     .contentShape(.rect)
-                    .ignoresSafeArea()
+                    .padding(.top, bar.maxY + model.tabStripHeight)
+                    .ignoresSafeArea(edges: [.horizontal, .bottom])
                     .onTapGesture { model.send(.close) }
                     .accessibilityHidden(true)
                 VStack(spacing: 8) {
@@ -330,7 +332,7 @@ struct OrbitMobileAddressView: View {
                         } else if !sections.isEmpty {
                             suggestionList(sections)
                                 .padding(.top, 8)
-                                .frame(height: min(height(of: sections) + 8, proxy.size.height * 0.7))
+                                .frame(height: min(height(of: sections) + 8, proxy.size.height - bar.maxY - 20))
                         }
                     }
                     .frame(width: openWidth)
@@ -339,7 +341,7 @@ struct OrbitMobileAddressView: View {
                     .opacity(isOpen ? 1 : 0)
                 }
                 .modifier(OrbitMobileFieldArrival(progress: isOpen ? 1 : 0))
-                .offset(x: bar.midX - proxy.size.width / 2, y: bar.minY)
+                .offset(x: isExpanded ? 0 : bar.midX - proxy.size.width / 2, y: bar.minY)
             }
         }
     }

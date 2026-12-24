@@ -11,6 +11,8 @@ enum OrbitMobileTokens {
     /// Safari's address field and the width it keeps in the middle of the bar.
     static let ipadFieldHeight: CGFloat = 44
     static let ipadFieldWidth: CGFloat = 360
+    /// The room the toolbar's buttons keep at either side of it.
+    static let ipadBarButtonsWidth: CGFloat = 224
     /// One tab, and the track the tabs share, with the space under it.
     static let ipadTabHeight: CGFloat = 32
     static let ipadTabTrackHeight: CGFloat = 36
