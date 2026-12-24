@@ -149,7 +149,8 @@ final class BrowserWebKitPageEngine: BrowserPageEngine {
         // the page without its stylesheets, scripts or images. The folder holding
         // the file is that root, which is what a saved page's resources sit in.
         if let url = request.url, ExternalLocalDocument.accepts(url) {
-            webView.loadFileURL(url, allowingReadAccessTo: url.deletingLastPathComponent())
+            let folder = URL(filePath: url.path(percentEncoded: false)).deletingLastPathComponent()
+            webView.loadFileURL(url, allowingReadAccessTo: folder)
             return
         }
         webView.load(request)

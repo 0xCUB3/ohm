@@ -1,4 +1,5 @@
 import AppKit
+import OhmCore
 import OhmMemory
 import SwiftUI
 
@@ -138,6 +139,7 @@ private struct OrbitAskTabContent: View {
     /// What a conversation takes from the width of its pane. A pane that moves changes its width with every frame, and
     /// this hardly ever.
     private struct ConversationRoom: Equatable {
+        let canToggleHistory: Bool
         let inlineHistory: Bool
         let hasRoom: Bool
         let showsPages: Bool
@@ -157,10 +159,12 @@ private struct OrbitAskTabContent: View {
     let onCloseDrawer: (() -> Void)?
 
     @Environment(BrowserRootModel.self) private var model: BrowserRootModel?
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var isComposerFocused = false
     @State private var focusRequest = 0
     @State private var editedFolder: AskFolder?
     @AppStorage("ohm.ask.historyWidth") private var storedHistoryWidth = OrbitAskTabContent.defaultHistoryWidth
+    @AppStorage("ohm.ask.hidesHistory") private var hidesHistory = false
     @State private var liveHistoryWidth: Double?
     @AppStorage("ohm.ask.workingShelfEnabled") private var workingShelfEnabled = true
     @AppStorage(OrbitAskPageCards.hiddenKey) private var hidesPages = false
@@ -170,6 +174,7 @@ private struct OrbitAskTabContent: View {
     @State private var pace = OrbitAskPace()
     @State private var places = OrbitAskTurnPlaces()
     @State private var railPlace = OrbitAskRailPlace()
+    @State private var fileOpener = OrbitAskFileOpener()
     @State private var undoClearTask: Task<Void, Never>?
     @State private var surfaceID = UUID()
     @State private var threadPendingDeletion: BrowserAskThread?
@@ -206,7 +211,8 @@ private struct OrbitAskTabContent: View {
         let items = chatItems
         let pass = UUID()
         GeometryReader { proxy in
-            let inlineHistory = !isDrawer && proxy.size.width >= 720
+            let canToggleHistory = !isDrawer && proxy.size.width >= 720
+            let inlineHistory = canToggleHistory && !hidesHistory
             HStack(spacing: 0) {
                 OrbitAskSized(value: inlineHistory ? historyWidth(in: proxy.size.width) : nil, pass: pass) { width in
                     if let width { history(width: width) }
@@ -214,14 +220,27 @@ private struct OrbitAskTabContent: View {
                 .equatable()
                 .zIndex(1)
                 GeometryReader { pane in
-                    let room = room(in: pane.size.width, inlineHistory: inlineHistory, items: items)
+                    let room = room(
+                        in: pane.size.width, canToggleHistory: canToggleHistory, inlineHistory: inlineHistory,
+                        items: items)
                     OrbitAskSized(value: room, pass: pass) { conversation(in: $0, items: items) }.equatable()
                 }
             }
+            .animation(reduceMotion ? nil : .snappy(duration: 0.22), value: inlineHistory)
             .onChange(of: inlineHistory) { _, _ in header.showsThreadList = false }
         }
         .environment(\.orbitAskVisualTabs, visualTabs)
+        .environment(\.orbitAskFileOpener, fileOpener)
+        .overlay(alignment: .bottom) {
+            OrbitAskFileProgressBar(opener: fileOpener)
+        }
         .onAppear {
+            fileOpener.present = { [model] url, link in
+                Self.openLocalFile(url, fragment: link.page.map { "page=\($0)" }, in: model)
+            }
+            fileOpener.onFailure = { message in
+                BrowserNoticeCenter.shared.post(.failure(message))
+            }
             header.content = OrbitAskHeader.Content(
                 history: { BrowserToolbarHost(rootView: part { historyButton }) },
                 threads: { NSHostingController(rootView: part { threadPopover }) },
@@ -325,22 +344,44 @@ private struct OrbitAskTabContent: View {
 
     // MARK: - Actions - Links
 
-    /// Opens what a reply links to. A file, named whole or from the chat's folder, opens in Ohm or shows in Finder, and
-    /// never in another app.
+    /// Opens what a reply links to. A file, named whole or from the chat's folder, opens in Ohm (preserving any
+    /// `#page=N` fragment) or shows in Finder, and never launches another app directly.
     private func openLink(_ link: URL, from page: BrowserAskReadPage?, in thread: BrowserAskThread) -> Bool {
         guard link.scheme == nil || link.isFileURL else { return ask.openLink?(link, page) == true }
-        let folder = thread.workspacePath.map { URL(filePath: $0, directoryHint: .isDirectory) }
-        let file = URL(filePath: link.path(percentEncoded: false), relativeTo: folder).absoluteURL
-        guard thread.hostDeviceID == nil, FileManager.default.fileExists(atPath: file.path) else {
+        let filePath: String
+        if let fileLink = ChatFileLink(url: link),
+            let resolved = ChatFileLink.resolve(fileLink.path, in: thread.workspacePath)
+        {
+            filePath = resolved
+        } else {
+            let folder = thread.workspacePath.map { URL(filePath: $0, directoryHint: .isDirectory) }
+            filePath = URL(filePath: link.path(percentEncoded: false), relativeTo: folder).standardizedFileURL
+                .path(percentEncoded: false)
+        }
+        let file = URL(filePath: filePath).standardizedFileURL
+        guard thread.hostDeviceID == nil,
+            FileManager.default.fileExists(atPath: file.path(percentEncoded: false))
+        else {
             BrowserNoticeCenter.shared.post(.failure(String(localized: "“\(file.lastPathComponent)” isn’t there.")))
             return true
         }
+        Self.openLocalFile(file, fragment: link.fragment(), in: model)
+        return true
+    }
+
+    private static func openLocalFile(_ file: URL, fragment: String?, in model: BrowserRootModel?) {
         if let model, file.opensAsPage {
-            model.openFile(file)
+            var target = file
+            if let fragment, !fragment.isEmpty,
+                var components = URLComponents(url: file, resolvingAgainstBaseURL: false)
+            {
+                components.fragment = fragment
+                target = components.url ?? file
+            }
+            model.openFile(target)
         } else {
             NSWorkspace.shared.activateFileViewerSelecting([file])
         }
-        return true
     }
 
     // MARK: - Actions - Composer
@@ -417,27 +458,39 @@ private struct OrbitAskTabContent: View {
         }
     }
 
-    private func room(in width: CGFloat, inlineHistory: Bool, items: [OrbitAskPageCards.Item]) -> ConversationRoom {
+    private func room(
+        in width: CGFloat, canToggleHistory: Bool, inlineHistory: Bool, items: [OrbitAskPageCards.Item]
+    ) -> ConversationRoom {
         // The chat keeps the room it needs, so a narrow window has no cards.
         let hasRoom = !isDrawer && width >= OrbitAskPageCards.width + 420
         let showsPages = !hidesPages && hasRoom && !items.isEmpty
         let room = showsPages ? width - OrbitAskPageCards.width : width
         return ConversationRoom(
-            inlineHistory: inlineHistory, hasRoom: hasRoom, showsPages: showsPages,
+            canToggleHistory: canToggleHistory, inlineHistory: inlineHistory, hasRoom: hasRoom,
+            showsPages: showsPages,
             width: isDrawer ? width : min(room, Self.readingWidth + 2 * OrbitTokens.inset))
     }
 
     private func conversation(in room: ConversationRoom, items: [OrbitAskPageCards.Item]) -> some View {
-        let (inlineHistory, hasRoom, showsPages, width) = (
-            room.inlineHistory, room.hasRoom, room.showsPages, room.width
+        let (canToggleHistory, inlineHistory, hasRoom, showsPages, width) = (
+            room.canToggleHistory, room.inlineHistory, room.hasRoom, room.showsPages, room.width
         )
         let working = hasRoom ? nil : workingItem(in: items)
         return VStack(spacing: 0) {
             if let onCloseDrawer, !usesWindowToolbar {
                 drawerHeader(close: onCloseDrawer)
-            } else if !isDrawer && (!inlineHistory || thread != nil) {
+            } else if !isDrawer {
                 HStack(spacing: 6) {
-                    if !inlineHistory { historyButton }
+                    if canToggleHistory {
+                        Button(
+                            hidesHistory ? "Show Chat List" : "Hide Chat List",
+                            systemImage: "sidebar.left"
+                        ) { hidesHistory.toggle() }
+                        .help(hidesHistory ? "Show Chat List" : "Hide Chat List")
+                        .accessibilityIdentifier("orbit-ask-toggle-history")
+                    } else {
+                        historyButton
+                    }
                     if let thread, !thread.turns.isEmpty {
                         Text(verbatim: thread.title).lineLimit(1).font(.body.weight(.medium))
                     }

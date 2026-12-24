@@ -150,18 +150,22 @@ struct OrbitAskTurnView: View {
         .environment(
             \.openURL,
             OpenURLAction { url in
-                // A file the reply names is fetched on a paired device, or revealed where it is on the Mac.
-                if let fileLink = ChatFileLink(url: url) {
-                    if let fileOpener, let hostFiles {
-                        fileOpener.open(fileLink, from: hostFiles, fromRow: false)
-                        return .handled
-                    }
-                    if let resolved = ChatFileLink.resolve(fileLink.path, in: thread.workspacePath) {
-                        onRevealPath?(resolved)
-                        return .handled
-                    }
+                // A file from a paired Mac is fetched through the file opener; local files go to `onOpenLink` first so
+                // PDFs and documents open inside Ohm (with `#page=N` intact) rather than only revealing in Finder.
+                if let fileLink = ChatFileLink(url: url), let fileOpener, let hostFiles {
+                    fileOpener.open(fileLink, from: hostFiles, fromRow: false)
+                    return .handled
                 }
-                return (onOpenLink ?? ask.openLink)?(url, turn.citedPage) == true ? .handled : .systemAction
+                if (onOpenLink ?? ask.openLink)?(url, turn.citedPage) == true {
+                    return .handled
+                }
+                if let fileLink = ChatFileLink(url: url),
+                    let resolved = ChatFileLink.resolve(fileLink.path, in: thread.workspacePath)
+                {
+                    onRevealPath?(resolved)
+                    return .handled
+                }
+                return .systemAction
             }
         )
         .environment(\.orbitAskVisualHost, visualHost)

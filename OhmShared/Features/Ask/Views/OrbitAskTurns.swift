@@ -29,7 +29,9 @@ final class OrbitAskTurnPlaces {
     // MARK: - Static Variables
 
     /// How far past the window turns are laid out, and how far they stay so, in windows.
-    private static let (reach, keep): (CGFloat, CGFloat) = (1.25, 2.5)
+    private static let (reach, keep): (CGFloat, CGFloat) = (1.5, 6.0)
+    /// Chats up to this many turns keep measured views alive instead of churning views mid-scroll.
+    private static let keepAllLimit = 24
     /// The least a guess gives way to.
     private static let least: CGFloat = 80
 
@@ -118,7 +120,9 @@ final class OrbitAskTurnPlaces {
             }
             if !slot.isReal, lies(seen) || (lies(near) && !isBusy) { (slot.isReal, isBusy) = (true, true) }
             // The last stays, since it may be growing, and is where the person comes back to.
-            if slot.isReal, !lies(kept), goal == nil, id != order.last { slot.isReal = false }
+            if order.count > Self.keepAllLimit, slot.isReal, !lies(kept), goal == nil, id != order.last {
+                slot.isReal = false
+            }
         }
     }
 
@@ -238,6 +242,11 @@ private struct OrbitAskTurnLayout: Layout {
         static let defaultValue: Turn? = nil
     }
 
+    struct Cache {
+        var width: CGFloat = -1
+        var heights: [CGFloat] = []
+    }
+
     // MARK: - Variables
 
     let places: OrbitAskTurnPlaces
@@ -245,17 +254,23 @@ private struct OrbitAskTurnLayout: Layout {
 
     // MARK: - Actions - Layout
 
-    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+    func makeCache(subviews: Subviews) -> Cache { Cache() }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout Cache) -> CGSize {
         let width = proposal.width ?? 0
         guard width > 0, width.isFinite else { return CGSize(width: max(width, 0), height: 0) }
         let heights = arrange(subviews, in: width)
+        cache = Cache(width: width, heights: heights)
         return CGSize(
             width: width, height: heights.reduce(0, +) + spacing * CGFloat(max(0, heights.count - 1)))
     }
 
-    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout Cache) {
+        let heights =
+            cache.width == bounds.width && cache.heights.count == subviews.count
+            ? cache.heights : arrange(subviews, in: bounds.width)
         var top = bounds.minY
-        for (subview, height) in zip(subviews, arrange(subviews, in: bounds.width)) {
+        for (subview, height) in zip(subviews, heights) {
             subview.place(
                 at: CGPoint(x: bounds.minX, y: top), anchor: .topLeading,
                 proposal: ProposedViewSize(width: bounds.width, height: height))

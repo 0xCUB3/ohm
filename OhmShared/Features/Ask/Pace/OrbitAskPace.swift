@@ -73,6 +73,11 @@ final class OrbitAskPace: NSObject {
         start()
     }
 
+    /// Stops gliding toward the end immediately when the user scrolls away.
+    func stopGliding() {
+        isGliding = false
+    }
+
     // MARK: - Actions - Clock
 
     private func start() {

@@ -118,10 +118,15 @@ private final class OrbitAskScrollKeeper {
         let keeper: OrbitAskScrollKeeper
         let places: OrbitAskTurnPlaces
         let pace: OrbitAskPace?
+        let onUserScrollUp: () -> Void
 
         final class Finder: NSView {
             var keeper: OrbitAskScrollKeeper?
+            var onUserScrollUp: (() -> Void)?
             private weak var watched: NSScrollView?
+            private var isLiveScrolling = false
+            private var isAdjustingBounds = false
+            private var lastClipY: CGFloat = 0
 
             override func hitTest(_ point: NSPoint) -> NSView? { nil }
 
@@ -131,12 +136,14 @@ private final class OrbitAskScrollKeeper {
                 guard window != nil else {
                     NotificationCenter.default.removeObserver(self)
                     watched = nil
+                    isLiveScrolling = false
                     return
                 }
                 guard let scroll = enclosingScrollView, scroll !== watched, let content = scroll.documentView else {
                     return
                 }
                 watched = scroll
+                lastClipY = scroll.contentView.bounds.minY
                 keeper?.open()
                 let center = NotificationCenter.default
                 center.removeObserver(self)
@@ -149,28 +156,57 @@ private final class OrbitAskScrollKeeper {
                 center.addObserver(
                     self, selector: #selector(look), name: NSView.boundsDidChangeNotification,
                     object: scroll.contentView)
+                center.addObserver(
+                    self, selector: #selector(liveScrollStarted), name: NSScrollView.willStartLiveScrollNotification,
+                    object: scroll)
+                center.addObserver(
+                    self, selector: #selector(liveScrollEnded), name: NSScrollView.didEndLiveScrollNotification,
+                    object: scroll)
                 keep()
             }
 
-            /// Has what comes into view laid out before it is drawn.
+            @objc private func liveScrollStarted() {
+                isLiveScrolling = true
+                if let scroll = watched { lastClipY = scroll.contentView.bounds.minY }
+            }
+
+            @objc private func liveScrollEnded() {
+                isLiveScrolling = false
+                if let scroll = watched { lastClipY = scroll.contentView.bounds.minY }
+            }
+
+            /// Has what comes into view laid out before it is drawn, and disengages auto-follow immediately
+            /// when the user scrolls upward so trackpad gestures never fight streaming or layout updates.
             @objc private func look() {
                 guard let scroll = watched else { return }
                 let clip = scroll.contentView
+                let y = clip.bounds.minY
+                if !isAdjustingBounds, let keeper, keeper.follows, y < lastClipY - 0.5,
+                    let content = scroll.documentView
+                {
+                    let room = clip.bounds.height - scroll.contentInsets.bottom
+                    let end = max(-scroll.contentInsets.top, content.frame.height - room)
+                    if end - y > 2 {
+                        keeper.follows = false
+                        keeper.pace?.stopGliding()
+                        onUserScrollUp?()
+                    }
+                }
+                lastClipY = y
                 keeper?.places?.look(
-                    offset: clip.bounds.minY + scroll.contentInsets.top,
+                    offset: y + scroll.contentInsets.top,
                     room: clip.bounds.height - scroll.contentInsets.bottom)
             }
 
             func glide(_ seconds: Double) -> Bool {
-                guard let scroll = watched, let keeper else { return false }
+                guard !isLiveScrolling, let scroll = watched, let keeper else { return false }
                 let clip = scroll.contentView
                 guard
                     let y = keeper.glide(
                         from: clip.bounds.minY, room: clip.bounds.height - scroll.contentInsets.bottom,
                         start: -scroll.contentInsets.top, seconds: seconds)
                 else { return false }
-                clip.setBoundsOrigin(NSPoint(x: clip.bounds.minX, y: y))
-                scroll.reflectScrolledClipView(clip)
+                move(clip, in: scroll, to: y)
                 return true
             }
 
@@ -180,8 +216,7 @@ private final class OrbitAskScrollKeeper {
                 let room = clip.bounds.height - scroll.contentInsets.bottom
                 let end = content.frame.height - room
                 guard end - clip.bounds.minY > 2 * room else { return }
-                clip.setBoundsOrigin(NSPoint(x: clip.bounds.minX, y: end - room / 2))
-                scroll.reflectScrolledClipView(clip)
+                move(clip, in: scroll, to: end - room / 2)
             }
 
             @objc private func keep() {
@@ -195,8 +230,16 @@ private final class OrbitAskScrollKeeper {
                         room: clip.bounds.height - insets.bottom,
                         start: -insets.top), abs(y - clip.bounds.minY) > 0.25
                 else { return }
+                if isLiveScrolling, keeper.follows { return }
+                move(clip, in: scroll, to: y)
+            }
+
+            private func move(_ clip: NSClipView, in scroll: NSScrollView, to y: CGFloat) {
+                isAdjustingBounds = true
                 clip.setBoundsOrigin(NSPoint(x: clip.bounds.minX, y: y))
+                lastClipY = clip.bounds.minY
                 scroll.reflectScrolledClipView(clip)
+                isAdjustingBounds = false
             }
         }
 
@@ -208,6 +251,7 @@ private final class OrbitAskScrollKeeper {
         let keeper: OrbitAskScrollKeeper
         let places: OrbitAskTurnPlaces
         let pace: OrbitAskPace?
+        let onUserScrollUp: () -> Void
 
         final class Finder: UIView {
             var keeper: OrbitAskScrollKeeper?
@@ -286,6 +330,9 @@ private final class OrbitAskScrollKeeper {
 extension OrbitAskScrollKeeperView {
     fileprivate func hand(to view: Finder) {
         view.keeper = keeper
+        #if os(macOS)
+            view.onUserScrollUp = onUserScrollUp
+        #endif
         (keeper.places, keeper.pace) = (places, pace)
         pace?.glides = { [weak view] in view?.glide($0) == true }
         keeper.approachEnd = { [weak view] in view?.approachEnd() }
@@ -342,8 +389,11 @@ struct OrbitAskTranscriptScrollView<Content: View>: View {
                         .id(Self.bottomSentinelID)
                 }
                 .background(alignment: .top) {
-                    OrbitAskScrollKeeperView(keeper: keeper, places: places, pace: reduceMotion ? nil : pace)
-                        .frame(height: 1)
+                    OrbitAskScrollKeeperView(
+                        keeper: keeper, places: places, pace: reduceMotion ? nil : pace,
+                        onUserScrollUp: { move(to: .above) }
+                    )
+                    .frame(height: 1)
                 }
             }
             .id(scrollIdentity)
