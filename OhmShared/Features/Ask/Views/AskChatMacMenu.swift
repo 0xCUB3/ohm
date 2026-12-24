@@ -14,7 +14,9 @@ struct AskChatMacMenu: View {
         if !macs.isEmpty {
             Menu("Move to Mac", systemImage: "arrow.left.arrow.right") {
                 ForEach(macs) { mac in
-                    Button(mac.name, systemImage: mac.symbol) { ask.move(chat.id, to: mac) }
+                    let name = mac.isReachable ? mac.name : String(localized: "\(mac.name) (Offline)")
+                    Button(name, systemImage: mac.symbol) { ask.move(chat.id, to: mac) }
+                        .disabled(!mac.isReachable)
                 }
                 .labelStyle(.titleAndIcon)
             }

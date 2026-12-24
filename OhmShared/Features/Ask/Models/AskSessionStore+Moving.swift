@@ -14,17 +14,17 @@ extension AskSessionStore {
 
     // MARK: - Actions
 
-    /// The Macs chat `id` can move to now.
+    /// The Macs chat `id` can move to, once they can be reached.
     func macs(toMove id: UUID) -> [BrowserAskHost] {
         guard let chat = thread(id), !chat.turns.isEmpty, !chat.isRunning, chat.queue.isEmpty, moves[id] == nil,
             hosts.first(where: { $0.id == chat.hostDeviceID })?.isReachable == true
         else { return [] }
-        return hosts.filter { $0.id != chat.hostDeviceID && $0.isReachable }
+        return hosts.filter { $0.id != chat.hostDeviceID }
     }
 
     /// Moves chat `id` to `mac`, with its folder or into `path` there, and shows it wherever it was shown.
     func move(_ id: UUID, to mac: BrowserAskHost, bringsFolder: Bool = true, path: String? = nil) {
-        guard let chat = thread(id), moves[id] == nil, !chat.isRunning else { return }
+        guard let chat = thread(id), moves[id] == nil, !chat.isRunning, mac.isReachable else { return }
         moves[id] = .underway(mac.name)
         Task {
             let request = ChatMoveRequest(
