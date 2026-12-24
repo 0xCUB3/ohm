@@ -1,6 +1,7 @@
 import Foundation
 import OhmAgentRuntime
 import OhmCore
+import OhmDeviceLink
 import OhmMemory
 
 /// Lets the `ohm` command line tool, and the agents that run it, reach the
@@ -765,6 +766,54 @@ final class OhmMacExternalAgentHost {
             do {
                 try await deviceLink.bridge.sendTab(address: urlString, title: nil, to: peer.id)
                 return ["ok": true]
+            } catch {
+                return ["ok": false, "error": error.localizedDescription]
+            }
+
+        case "send", "steer", "stop":
+            guard let target = params["device"] as? String, let peer = resolvePeer(target) else {
+                return ["ok": false, "error": "No linked device named '\((params["device"] as? String) ?? "")'."]
+            }
+            do {
+                if action == "stop" {
+                    guard let rawSession = params["sessionID"] as? String, let sessionID = UUID(uuidString: rawSession)
+                    else {
+                        return ["ok": false, "error": "Missing or invalid sessionID."]
+                    }
+                    let summary = String(localized: "Stop a session on “\(peer.name)”")
+                    guard await confirmDeviceControl(summary: summary) else {
+                        return ["ok": false, "error": "Cancelled in Ohm."]
+                    }
+                    let turnID = params["turnID"] as? String
+                    let stopped = try await deviceLink.bridge.call(peer.id) {
+                        try await $0.stopChatSession(sessionID, turnID: turnID)
+                    }
+                    return ["ok": stopped]
+                }
+                guard let prompt = params["prompt"] as? String, !prompt.isEmpty else {
+                    return ["ok": false, "error": "Missing prompt."]
+                }
+                var sessionID: UUID?
+                if let rawSession = params["sessionID"] as? String {
+                    guard let parsed = UUID(uuidString: rawSession) else {
+                        return ["ok": false, "error": "Invalid session ID '\(rawSession)'."]
+                    }
+                    sessionID = parsed
+                } else if action == "steer" {
+                    return ["ok": false, "error": "Missing sessionID for steer."]
+                }
+                let summary =
+                    action == "steer"
+                    ? String(localized: "Steer a session on “\(peer.name)”")
+                    : String(localized: "Send a message to “\(peer.name)”")
+                guard await confirmDeviceControl(summary: summary) else {
+                    return ["ok": false, "error": "Cancelled in Ohm."]
+                }
+                let request = RemoteChatSendRequest(
+                    sessionID: sessionID, prompt: prompt, steer: action == "steer",
+                    workspacePath: params["cwd"] as? String)
+                let detail = try await deviceLink.bridge.call(peer.id) { try await $0.sendChatMessage(request) }
+                return ["ok": true, "session": OhmJSON.object(detail)]
             } catch {
                 return ["ok": false, "error": error.localizedDescription]
             }
