@@ -13,8 +13,9 @@ struct OrbitAskStepActions {
     var openLink: (URL) -> Void = { _ in }
     /// Shows a file in the Finder, on the Mac that has it, which no other device offers.
     var revealPath: ((String) -> Void)?
-    /// Opens a delegated child thread when its summary row is clicked.
-    var openThread: ((UUID) -> Void)?
+    /// The chats an agent started, wrote to or gave a task, whose rows say how they stand.
+    var ask: AskSessionStore?
+    var openChat: ((UUID) -> Void)?
 
     // MARK: - Actions
 
@@ -278,33 +279,8 @@ struct OrbitAskStepView: View {
     // MARK: - Body
 
     var body: some View {
-        if let delegated = step.delegated {
-            let statusText: String = {
-                let base: String =
-                    switch delegated.status {
-                    case "done": String(localized: "Finished")
-                    case "failed": String(localized: "Failed")
-                    case "cancelled": String(localized: "Cancelled")
-                    case "waiting_for_approval": String(localized: "Needs input")
-                    default: String(localized: "Running")
-                    }
-                if let mac = delegated.macName, !mac.isEmpty { return "\(mac) · \(base)" }
-                return base
-            }()
-            OrbitAskStepRow(
-                label: delegated.title,
-                object: delegated.summary.isEmpty ? nil : delegated.summary,
-                isAside: true,
-                ending: statusText,
-                time: step.finishedAt ?? step.startedAt,
-                duration: step.startedAt.flatMap { step.finishedAt?.timeIntervalSince($0) },
-                isActive: delegated.status == "running",
-                isOpen: nil,
-                press: actions.openThread.map { open in { open(delegated.childThreadID) } }
-            ) {
-                OrbitProviderIcon(providerID: delegated.providerID, fallbackSymbol: "person.2", size: 14, muted: true)
-            }
-            .help(delegated.title)
+        if step.delegated != nil || step.chatID != nil {
+            OrbitAskChatRow(step: step, actions: actions)
         } else {
             let object = object
             VStack(alignment: .leading, spacing: 4) {

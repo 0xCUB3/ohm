@@ -27,6 +27,9 @@ struct OrbitAskTurnView: View {
     /// one only the system opens, such as a mail address.
     var onOpenLink: ((URL, BrowserAskReadPage?) -> Bool)?
 
+    /// Opens another chat, in its own Space.
+    var onOpenChat: ((UUID) -> Void)?
+
     @Environment(\.orbitAskHoldPlace) private var holdPlace
     @Environment(\.orbitAskQuoting) private var quoting
     @Environment(\.orbitAskPace) private var pace
@@ -192,7 +195,7 @@ struct OrbitAskTurnView: View {
             },
             openLink: { _ = openLink?($0, nil) },
             revealPath: isRemoteTurn ? nil : onRevealPath,
-            openThread: { [weak ask] in ask?.show($0) })
+            ask: ask, openChat: onOpenChat)
     }
 
     private var hostFiles: OrbitAskHostFiles? {

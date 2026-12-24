@@ -527,6 +527,9 @@ private struct OrbitAskTabContent: View {
             } else {
                 HStack(spacing: 0) {
                     VStack(spacing: 0) {
+                        if let thread, let parent = thread.parentThreadID.flatMap(ask.visibleThread) {
+                            OrbitAskParentBar(ask: ask, chat: thread, parent: parent) { selectThread(parent.id) }
+                        }
                         transcriptArea(contentWidth: width)
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
                         Group {
@@ -853,7 +856,8 @@ private struct OrbitAskTabContent: View {
                                     open(.ask)
                                 }
                             },
-                            onOpenLink: { openLink($0, from: $1, in: thread) }
+                            onOpenLink: { openLink($0, from: $1, in: thread) },
+                            onOpenChat: selectThread
                         )
                     }
                 } footer: {

@@ -152,10 +152,15 @@ struct OrbitAskPictureView: View {
 
     @ViewBuilder
     private func framed(_ image: CGImage, isTop: Bool) -> some View {
-        let picture = Image(image, scale: displayScale, label: Text(verbatim: name)).resizable()
+        let picture = Image(image, scale: displayScale, label: Text(verbatim: name)).resizable().interpolation(.high)
         if isTile {
-            Color.clear.aspectRatio(1.6, contentMode: .fit)
-                .overlay(alignment: .top) { picture.scaledToFill() }
+            // A tall one, such as a phone's screen, stands whole in its tile.
+            let isTall = image.height > image.width
+            Rectangle().fill(isTall ? AnyShapeStyle(.fill.quaternary) : AnyShapeStyle(.clear))
+                .aspectRatio(1.6, contentMode: .fit)
+                .overlay(alignment: isTall ? .center : .top) {
+                    picture.aspectRatio(contentMode: isTall ? .fit : .fill)
+                }
                 .clipped()
         } else {
             picture.modifier(
@@ -165,8 +170,7 @@ struct OrbitAskPictureView: View {
     }
 
     private func picture(_ image: CGImage, isTop: Bool) -> some View {
-        let shape = RoundedRectangle(cornerRadius: 10, style: .continuous)
-        return framed(image, isTop: isTop)
+        framed(image, isTop: isTop)
             // There is more of it below.
             .mask {
                 LinearGradient(
@@ -176,13 +180,16 @@ struct OrbitAskPictureView: View {
                     ],
                     startPoint: .top, endPoint: .bottom)
             }
-            .clipShape(shape)
-            .overlay { shape.strokeBorder(.separator, lineWidth: 0.5) }
-            .contentShape(shape)
+            .modifier(OrbitAskPictureEdge())
+            .contentShape(OrbitAskPictureEdge.shape)
             .overlay {
                 if isOpening { OrbitQuietProgressRing(size: 20).padding(8).background(.regularMaterial, in: Circle()) }
             }
             .onTapGesture { if path != nil { Task { previewed = await original() } } }
+            .accessibilityAddTraits(path == nil ? [] : .isButton)
+            #if os(macOS)
+                .pointerStyle(path == nil ? nil : .zoomIn)
+            #endif
             .quickLookPreview($previewed)
             .contextMenu {
                 Group {
@@ -221,13 +228,11 @@ struct OrbitAskPictureView: View {
     }
 
     private func video(_ player: AVPlayer, size: CGSize) -> some View {
-        let shape = RoundedRectangle(cornerRadius: 10, style: .continuous)
-        return VideoPlayer(player: player)
+        VideoPlayer(player: player)
             .modifier(OrbitAskPictureFrame(size: size, scale: displayScale, tallest: tallest))
             .overlay { if !hasStarted { playButton(player) } }
             .onReceive(player.publisher(for: \.timeControlStatus)) { if $0 != .paused { hasStarted = true } }
-            .clipShape(shape)
-            .overlay { shape.strokeBorder(.separator, lineWidth: 0.5).allowsHitTesting(false) }
+            .modifier(OrbitAskPictureEdge())
             .accessibilityLabel(Text(verbatim: title))
             .onDisappear { player.pause() }
     }
@@ -390,6 +395,16 @@ private struct OrbitAskPictureFrame: ViewModifier {
             .aspectRatio(shape, contentMode: .fit)
             .frame(maxWidth: min(size.width / scale, tallest * shape))
             .fixedSize(horizontal: false, vertical: true)
+    }
+}
+
+/// The rounded corners of a picture, and a hairline that keeps a white one apart from a white page.
+private struct OrbitAskPictureEdge: ViewModifier {
+    static let shape = RoundedRectangle(cornerRadius: 10, style: .continuous)
+
+    func body(content: Content) -> some View {
+        content.clipShape(Self.shape)
+            .overlay { Self.shape.strokeBorder(.separator, lineWidth: 1).allowsHitTesting(false) }
     }
 }
 
