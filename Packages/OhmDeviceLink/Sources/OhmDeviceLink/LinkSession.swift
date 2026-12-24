@@ -1213,10 +1213,17 @@ public struct DeviceLinkClient: Sendable {
         try await call("agents", "browseFolders", request, timeout: 20.0)
     }
 
-    /// Tells the host where this device can be reached, for when the host has something to ask of it.
-    public func tellRoutes(_ routes: [LinkRoute]) async throws {
-        _ = try await session.invoke(
+    /// Exchanges reachable routes with the host: advertises `routes` when non-empty, and returns any
+    /// own-network routes (`bonjourLAN`, `tailscaleTCP`) the host advertises back so iPhone and iPad
+    /// automatically learn Tailscale routes even after pairing over Bonjour.
+    @discardableResult
+    public func tellRoutes(_ routes: [LinkRoute] = []) async throws -> [LinkRoute] {
+        let reply = try await session.invoke(
             capability: "agents", method: "routes", payload: try DeviceLinkCodec.encode(routes))
+        guard !reply.payload.isEmpty,
+            let peerRoutes = try? DeviceLinkCodec.decode([LinkRoute].self, from: reply.payload)
+        else { return [] }
+        return Array(peerRoutes.filter(\.staysInOwnNetworks).prefix(8))
     }
 
     /// Has the host move a chat of its own to another Mac, which takes as long as the chat's folder does.

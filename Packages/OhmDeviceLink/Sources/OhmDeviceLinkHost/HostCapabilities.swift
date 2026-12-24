@@ -60,6 +60,7 @@ public final class AgentRelayCapability: LinkCapability, @unchecked Sendable {
     private let onTakePiece: @Sendable (ChatMovePiece) async -> Bool
     private let onTakeChat: @Sendable (ChatMoveArrival) async -> ChatMoveAnswer?
     private let onHearRoutes: @Sendable ([LinkRoute], PeerContext) async -> Void
+    private let onProvideRoutes: @Sendable () async -> [LinkRoute]
     private let onViewChat: @Sendable (UUID?, PeerContext) async -> Void
     private let onFetchProviderSettings: @Sendable (Bool) async -> RemoteProviderSettingsSnapshot?
     private let onUpdateProviderSettings:
@@ -84,6 +85,7 @@ public final class AgentRelayCapability: LinkCapability, @unchecked Sendable {
         onTakePiece: @escaping @Sendable (ChatMovePiece) async -> Bool = { _ in false },
         onTakeChat: @escaping @Sendable (ChatMoveArrival) async -> ChatMoveAnswer? = { _ in nil },
         onHearRoutes: @escaping @Sendable ([LinkRoute], PeerContext) async -> Void = { _, _ in },
+        onProvideRoutes: @escaping @Sendable () async -> [LinkRoute] = { [] },
         onViewChat: @escaping @Sendable (UUID?, PeerContext) async -> Void = { _, _ in },
         onFetchProviderSettings: @escaping @Sendable (Bool) async -> RemoteProviderSettingsSnapshot? = { _ in nil },
         onUpdateProviderSettings:
@@ -117,6 +119,7 @@ public final class AgentRelayCapability: LinkCapability, @unchecked Sendable {
         self.onTakePiece = onTakePiece
         self.onTakeChat = onTakeChat
         self.onHearRoutes = onHearRoutes
+        self.onProvideRoutes = onProvideRoutes
         self.onViewChat = onViewChat
         self.onFetchProviderSettings = onFetchProviderSettings
         self.onUpdateProviderSettings = onUpdateProviderSettings
@@ -189,8 +192,12 @@ public final class AgentRelayCapability: LinkCapability, @unchecked Sendable {
             return try Self.optionalReply(call, await onTakeChat(try Self.decode(ChatMoveArrival.self, from: call)))
         case "routes":
             let routes = try Self.decode([LinkRoute].self, from: call)
-            await onHearRoutes(Array(routes.filter(\.staysInOwnNetworks).prefix(8)), peer)
-            return LinkReply(callID: call.callID)
+            let safe = Array(routes.filter(\.staysInOwnNetworks).prefix(8))
+            if !safe.isEmpty {
+                await onHearRoutes(safe, peer)
+            }
+            let own = Array((await onProvideRoutes()).filter(\.staysInOwnNetworks).prefix(8))
+            return try Self.reply(call, own)
         case "view":
             await onViewChat(try Self.decode(UUID?.self, from: call), peer)
             return LinkReply(callID: call.callID)

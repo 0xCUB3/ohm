@@ -91,6 +91,10 @@ struct OhmDaemonMain {
                 onFetchChatSession: { id in await runner.fetchSession(id) },
                 onSendChatMessage: { request, _ in await runner.send(request) },
                 onStopChatSession: { id, turnID, _ in await runner.stop(id, turnID: turnID) },
+                onProvideRoutes: {
+                    let port = await server.waitUntilListeningPortReady(timeout: .seconds(1))
+                    return await TailscaleRouteDetector.buildHostRoutes(serviceName: identity.name, port: port)
+                },
                 onFetchProviderSettings: { forceRefresh in
                     await Task.detached(priority: .userInitiated) {
                         providerSettings.latestSnapshot(forceRefresh: forceRefresh).redactedForRemote()
@@ -389,15 +393,17 @@ private final class PairedDevicesWatcher: @unchecked Sendable {
         if fallbackStep < Self.fallbackBackoffSeconds.count - 1 {
             fallbackStep += 1
         }
-        let timer = fallbackTimer ?? {
-            let made = DispatchSource.makeTimerSource(queue: queue)
-            made.setEventHandler { [weak self] in
-                self?.checkForChange()
-            }
-            fallbackTimer = made
-            made.resume()
-            return made
-        }()
+        let timer =
+            fallbackTimer
+            ?? {
+                let made = DispatchSource.makeTimerSource(queue: queue)
+                made.setEventHandler { [weak self] in
+                    self?.checkForChange()
+                }
+                fallbackTimer = made
+                made.resume()
+                return made
+            }()
         timer.schedule(deadline: .now() + .seconds(delay), leeway: .seconds(max(1, delay / 4)))
     }
 

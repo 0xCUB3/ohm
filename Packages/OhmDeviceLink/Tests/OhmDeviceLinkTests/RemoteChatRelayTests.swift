@@ -99,6 +99,14 @@ struct RemoteChatRelayTests {
         let heard = LockedBox<[LinkRoute]>([])
         let relay = AgentRelayCapability(
             onHearRoutes: { routes, _ in heard.mutate { $0 = routes } },
+            onProvideRoutes: {
+                [
+                    LinkRoute(kind: .bonjourLAN, endpoint: "Mini"),
+                    LinkRoute(kind: .tailscaleTCP, endpoint: "mini.tail.ts.net", port: 48_921),
+                    LinkRoute(kind: .tailscaleTCP, endpoint: "100.104.44.70", port: 48_921),
+                    LinkRoute(kind: .tailscaleTCP, endpoint: "8.8.8.8", port: 48_921),
+                ]
+            },
             onRunRemoteAsk: { _, _ in RemoteAskResponse(accepted: true, threadLabel: "Mac", summary: "ok") })
         let (host, session, _) = try await connect(scope: .tabsOnly, relay)
         let own = [
@@ -110,7 +118,17 @@ struct RemoteChatRelayTests {
             LinkRoute(kind: .tailscaleTCP, endpoint: "ts.net.example.com"),
             LinkRoute(kind: .directURL, endpoint: "wss://example.com"),
         ]
-        try await DeviceLinkClient(session: session).tellRoutes(others + own)
+        let returned = try await DeviceLinkClient(session: session).tellRoutes(others + own)
+        #expect(heard.value == own)
+        #expect(
+            returned == [
+                LinkRoute(kind: .bonjourLAN, endpoint: "Mini"),
+                LinkRoute(kind: .tailscaleTCP, endpoint: "mini.tail.ts.net", port: 48_921),
+                LinkRoute(kind: .tailscaleTCP, endpoint: "100.104.44.70", port: 48_921),
+            ])
+        // An iPhone/iPad sending empty routes learns the Mac's routes without clearing the host's record.
+        let mobileLearned = try await DeviceLinkClient(session: session).tellRoutes([])
+        #expect(mobileLearned.count == 3)
         #expect(heard.value == own)
         await session.close()
         await host.close()

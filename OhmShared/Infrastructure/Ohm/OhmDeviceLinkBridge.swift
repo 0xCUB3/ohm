@@ -474,6 +474,9 @@ final class OhmDeviceLinkBridge {
             throw lastError
         }
         await displaced?.session.close()
+        if paired.kind.isMac {
+            exchangeRoutes(with: paired.id, over: link.session)
+        }
         onLink?()
         guard let shown = pairedDevices.first(where: { $0.id == paired.id }) else { throw Failure.unknownDevice }
         return shown
@@ -755,8 +758,8 @@ final class OhmDeviceLinkBridge {
             }
             links[device.id] = link
             unreachable.remove(device.id)
-            if device.kind.isMac, let ownRoutes {
-                Task { try? await DeviceLinkClient(session: link.session).tellRoutes(await ownRoutes()) }
+            if device.kind.isMac {
+                exchangeRoutes(with: device.id, over: link.session)
             }
             return link
         } catch {
@@ -771,6 +774,17 @@ final class OhmDeviceLinkBridge {
                 onChange?()
             }
             throw error
+        }
+    }
+
+    private func exchangeRoutes(with id: UUID, over session: LinkSession) {
+        let localRoutes = ownRoutes
+        Task { [weak self] in
+            let outgoing = await localRoutes?() ?? []
+            guard let peerRoutes = try? await DeviceLinkClient(session: session).tellRoutes(outgoing),
+                !peerRoutes.isEmpty
+            else { return }
+            await self?.learn(peerRoutes, of: id)
         }
     }
 
