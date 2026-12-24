@@ -33,6 +33,151 @@ final class BrowserNavigationPolicyTests: XCTestCase {
             .allow
         )
     }
+
+    func testAppInitiatedAndHistoryNavigationsIgnoreShouldPerformDownload() throws {
+        let youtubeURL = try XCTUnwrap(URL(string: "https://www.youtube.com/"))
+
+        XCTAssertEqual(
+            BrowserNavigationDecision.classify(
+                url: youtubeURL,
+                hasTargetFrame: true,
+                shouldPerformDownload: true,
+                isAppInitiated: true,
+                navigationType: .other
+            ),
+            .allow
+        )
+        XCTAssertEqual(
+            BrowserNavigationDecision.classify(
+                url: youtubeURL,
+                hasTargetFrame: true,
+                shouldPerformDownload: true,
+                isAppInitiated: false,
+                navigationType: .backForward
+            ),
+            .allow
+        )
+        XCTAssertEqual(
+            BrowserNavigationDecision.classify(
+                url: youtubeURL,
+                hasTargetFrame: true,
+                shouldPerformDownload: true,
+                isAppInitiated: false,
+                navigationType: .reload
+            ),
+            .allow
+        )
+        XCTAssertEqual(
+            BrowserNavigationDecision.classify(
+                url: youtubeURL,
+                hasTargetFrame: true,
+                shouldPerformDownload: true,
+                isAppInitiated: true,
+                navigationType: .linkActivated
+            ),
+            .download
+        )
+        XCTAssertEqual(
+            BrowserNavigationDecision.classify(
+                url: youtubeURL,
+                hasTargetFrame: true,
+                shouldPerformDownload: true,
+                isAppInitiated: false,
+                navigationType: .linkActivated
+            ),
+            .download
+        )
+        XCTAssertEqual(
+            BrowserNavigationDecision.classify(
+                url: youtubeURL,
+                hasTargetFrame: true,
+                shouldPerformDownload: true,
+                isAppInitiated: false,
+                navigationType: .other
+            ),
+            .download
+        )
+    }
+
+    func testMainFrameHTMLResponseDisplaysUnlessServerRequestsAttachment() throws {
+        let youtubeURL = try XCTUnwrap(URL(string: "https://www.youtube.com/"))
+        let htmlResponse = try XCTUnwrap(
+            HTTPURLResponse(
+                url: youtubeURL,
+                statusCode: 200,
+                httpVersion: "HTTP/2",
+                headerFields: ["Content-Type": "text/html; charset=utf-8"]
+            )
+        )
+        let xhtmlResponse = try XCTUnwrap(
+            HTTPURLResponse(
+                url: youtubeURL,
+                statusCode: 200,
+                httpVersion: "HTTP/2",
+                headerFields: ["Content-Type": "application/xhtml+xml; charset=utf-8"]
+            )
+        )
+        let attachmentResponse = try XCTUnwrap(
+            HTTPURLResponse(
+                url: youtubeURL,
+                statusCode: 200,
+                httpVersion: "HTTP/2",
+                headerFields: [
+                    "Content-Type": "text/html; charset=utf-8",
+                    "Content-Disposition": "attachment; filename=\"www.youtube.com.html\"",
+                ]
+            )
+        )
+        let binaryResponse = try XCTUnwrap(
+            HTTPURLResponse(
+                url: try XCTUnwrap(URL(string: "https://example.com/archive.bin")),
+                statusCode: 200,
+                httpVersion: "HTTP/2",
+                headerFields: ["Content-Type": "application/octet-stream"]
+            )
+        )
+
+        XCTAssertEqual(
+            BrowserNavigationResponseIntent.classify(
+                canShowMIMEType: false,
+                response: htmlResponse,
+                isForMainFrame: true
+            ),
+            .display
+        )
+        XCTAssertEqual(
+            BrowserNavigationResponseIntent.classify(
+                canShowMIMEType: false,
+                response: xhtmlResponse,
+                isForMainFrame: true
+            ),
+            .display
+        )
+        XCTAssertEqual(
+            BrowserNavigationResponseIntent.classify(
+                canShowMIMEType: false,
+                response: attachmentResponse,
+                isForMainFrame: true
+            ),
+            .download
+        )
+        XCTAssertEqual(
+            BrowserNavigationResponseIntent.classify(
+                canShowMIMEType: false,
+                response: binaryResponse,
+                isForMainFrame: true
+            ),
+            .download
+        )
+        XCTAssertEqual(
+            BrowserNavigationResponseIntent.classify(
+                canShowMIMEType: false,
+                response: htmlResponse,
+                isForMainFrame: false
+            ),
+            .download
+        )
+    }
 }
 
 @MainActor

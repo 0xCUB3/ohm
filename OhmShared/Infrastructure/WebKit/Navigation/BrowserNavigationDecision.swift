@@ -78,7 +78,8 @@ struct BrowserNavigationDecision: Equatable, Sendable {
         url: URL?,
         hasTargetFrame: Bool,
         shouldPerformDownload: Bool,
-        isAppInitiated: Bool = false
+        isAppInitiated: Bool = false,
+        navigationType: WKNavigationType = .other
     ) -> BrowserNavigationDecision {
         // The scheme is settled first: a `mailto:` link with `target="_blank"`
         // belongs to the mail client, not to a new Ohm tab, and a scheme Ohm
@@ -96,7 +97,15 @@ struct BrowserNavigationDecision: Equatable, Sendable {
                 return .handOffToSystem(url)
             }
         }
-        if shouldPerformDownload {
+        // Only explicit link clicks (including local `file:` documents with
+        // `<a download>`) and web-initiated programmatic downloads honor
+        // `shouldPerformDownload`. App-initiated loads, reloads, and history
+        // traversals must never download a page if Option is held or WebKit
+        // tags the action for download.
+        let allowsActionDownload =
+            navigationType == .linkActivated
+            || (!isAppInitiated && navigationType != .backForward && navigationType != .reload)
+        if shouldPerformDownload && allowsActionDownload {
             return .download
         }
         if !hasTargetFrame, let url {

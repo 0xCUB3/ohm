@@ -131,7 +131,8 @@ extension BrowserPlatformPage {
         decisionHandler(
             BrowserNavigationDecider.decidePolicy(
                 canShowMIMEType: navigationResponse.canShowMIMEType,
-                response: navigationResponse.response
+                response: navigationResponse.response,
+                isForMainFrame: navigationResponse.isForMainFrame
             )
         )
     }
