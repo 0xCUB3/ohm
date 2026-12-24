@@ -12,6 +12,8 @@ final class OhmAskNotifier {
     static let preferenceKey = "ohm.ask.notifies"
     /// Whether a chat that finished stays quiet, and only one that waits or failed calls.
     static let onlyWhenNeededKey = "ohm.ask.notifiesOnlyWhenNeeded"
+    /// Whether a background chat plays a subtle chime when it finishes.
+    static let completionSoundKey = "ohm.ask.completionSound"
     nonisolated static let identifierPrefix = "ohm.ask.notification."
 
     // MARK: - Variables
@@ -141,6 +143,7 @@ final class OhmAskNotifier {
     // MARK: - Actions - Notifications
 
     private func notify(of run: AgentRun) async {
+        let playedChime = playCompletionSoundIfNeeded(for: run)
         guard UserDefaults.standard.object(forKey: Self.preferenceKey) as? Bool ?? true,
             run.state != .finished || !UserDefaults.standard.bool(forKey: Self.onlyWhenNeededKey),
             let ask, let thread = ask.thread(run.id), let turn = thread.turns.last,
@@ -150,7 +153,7 @@ final class OhmAskNotifier {
         else { return }
         let content = UNMutableNotificationContent()
         content.threadIdentifier = Self.identifierPrefix + run.id.uuidString
-        content.sound = .default
+        content.sound = playedChime ? nil : .default
         let isHidden = !ask.isVisible(thread)
         content.title = isHidden ? String(localized: "Ask") : OrbitAgentBeadsController.taskTag(for: thread)
         content.body =
@@ -162,6 +165,20 @@ final class OhmAskNotifier {
         try? await center.add(
             UNNotificationRequest(
                 identifier: Self.identifierPrefix + run.id.uuidString, content: content, trigger: nil))
+    }
+
+    private func playCompletionSoundIfNeeded(for run: AgentRun) -> Bool {
+        guard run.state == .finished,
+            UserDefaults.standard.bool(forKey: Self.completionSoundKey),
+            !isScreenOff,
+            let ask,
+            !ask.isViewedOnScreen(run.id),
+            calls[run.id] == run.callID
+        else { return false }
+        if isPersonHere, application.normalWindowModels().contains(where: { shows(run.id, in: $0) }) {
+            return false
+        }
+        return NSSound(named: NSSound.Name("Glass"))?.play() ?? false
     }
 
     private func preview(of turn: BrowserAskTurn, isHidden: Bool) -> String {

@@ -32,6 +32,7 @@ struct OrbitAIMemorySettingsPane: View {
         @AppStorage("ohm.ask.notifies") private var notifies = true
         @AppStorage("ohm.ask.notifiesOnlyWhenNeeded") private var notifiesOnlyWhenNeeded = false
         @AppStorage("ohm.ask.completionSound") private var completionSound = false
+        @AppStorage(AskFollowUpBehavior.storageKey) private var followUpBehavior = AskFollowUpBehavior.standard
         @State private var externalFolders = ExternalMemoryPreferences.load()
         @State private var choosesNotesFolder = false
         @State private var chosenScope = ProviderSettingsScope.thisMac
@@ -220,6 +221,13 @@ struct OrbitAIMemorySettingsPane: View {
                     .onChange(of: completionSound) { _, on in
                         if on { AudioServicesPlaySystemSound(kSystemSoundID_UserPreferredAlert) }
                     }
+                OrbitSettingsPopUp("While a reply is running", selection: $followUpBehavior) {
+                    ForEach(AskFollowUpBehavior.allCases) { choice in
+                        Text(verbatim: choice.title).tag(choice)
+                    }
+                }
+                .orbitSettingsGroup()
+                OrbitSettingsCaption(Text("Return uses your default; ⌘Return uses the other."))
             }
             if let snapshot = macs.snapshot, let choice = snapshot.titleChoice {
                 OrbitSettingsPopUp(

@@ -458,3 +458,164 @@ struct OrbitApprovalCard: View {
         #endif
     }
 }
+
+// MARK: - Secret Request
+
+/// Inline private credential prompt shared by Mac and iOS; entered values are never saved to chat history.
+struct OrbitSecretRequestCard: View {
+    // MARK: - Types
+
+    struct Field: Identifiable, Hashable, Sendable {
+        let name: String
+        let label: String
+        var placeholder: String?
+        var secret: Bool = true
+        var isOptional: Bool = false
+
+        var id: String { name }
+    }
+
+    // MARK: - Static Variables
+
+    #if os(iOS)
+        private static let controlSize = ControlSize.small
+    #else
+        private static let controlSize = ControlSize.regular
+    #endif
+
+    // MARK: - Variables
+
+    let label: String
+    let reason: String
+    let fields: [Field]
+    var url: URL? = nil
+    var hasSurface = true
+    var accessibilityPrefix = "orbit-ask-secret-request"
+    let onSubmit: ([String: String]) -> Void
+    let onCancel: () -> Void
+
+    @Environment(\.openURL) private var openURL
+    @State private var values: [String: String] = [:]
+
+    private var canSubmit: Bool {
+        fields.allSatisfy { field in
+            field.isOptional || !value(for: field.name).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        }
+    }
+
+    // MARK: - Body
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            VStack(alignment: .leading, spacing: 4) {
+                Label(label, systemImage: "lock.shield")
+                    .font(.headline)
+                    .fixedSize(horizontal: false, vertical: true)
+                Text(verbatim: reason)
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
+            if let url {
+                Button("Open Sign-In Page", systemImage: "arrow.up.right.square") {
+                    openURL(url)
+                }
+                #if os(macOS)
+                    .buttonStyle(.link)
+                #else
+                    .buttonStyle(.borderless)
+                #endif
+                .controlSize(Self.controlSize)
+                .accessibilityIdentifier("\(accessibilityPrefix)-open-signin")
+            }
+
+            VStack(alignment: .leading, spacing: 8) {
+                ForEach(fields) { field in
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(verbatim: field.label)
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                        inputField(for: field)
+                    }
+                }
+            }
+
+            Text("Sent directly to the tool — never saved to chat history.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+
+            HStack(spacing: 8) {
+                Spacer(minLength: 0)
+                Button("Cancel", action: cancel)
+                    .accessibilityIdentifier("\(accessibilityPrefix)-cancel")
+                Button("Send Privately", action: submit)
+                    .buttonStyle(.borderedProminent)
+                    .disabled(!canSubmit)
+                    .accessibilityIdentifier("\(accessibilityPrefix)-submit")
+            }
+            .buttonStyle(.bordered)
+            .controlSize(Self.controlSize)
+        }
+        .padding(hasSurface ? 12 : 0)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background {
+            if hasSurface {
+                RoundedRectangle(cornerRadius: 12, style: .continuous).fill(.fill.quaternary)
+            }
+        }
+        .onDisappear { clearValues() }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier(accessibilityPrefix)
+    }
+
+    // MARK: - Subviews
+
+    @ViewBuilder
+    private func inputField(for field: Field) -> some View {
+        let prompt = field.placeholder ?? ""
+        let binding = Binding(get: { values[field.name] ?? "" }, set: { values[field.name] = $0 })
+        Group {
+            if field.secret {
+                SecureField(prompt, text: binding)
+            } else {
+                TextField(prompt, text: binding)
+            }
+        }
+        .textFieldStyle(.roundedBorder)
+        .autocorrectionDisabled()
+        #if os(iOS)
+            .textInputAutocapitalization(.never)
+        #endif
+        .accessibilityLabel(field.label)
+        .accessibilityIdentifier("\(accessibilityPrefix)-field-\(field.name)")
+    }
+
+    // MARK: - Actions
+
+    private func value(for name: String) -> String {
+        values[name] ?? ""
+    }
+
+    private func clearValues() {
+        for key in Array(values.keys) { values[key] = "" }
+        values.removeAll()
+    }
+
+    private func submit() {
+        guard canSubmit else { return }
+        var submitted: [String: String] = [:]
+        for field in fields {
+            let entry = value(for: field.name)
+            if !entry.isEmpty { submitted[field.name] = entry }
+        }
+        clearValues()
+        onSubmit(submitted)
+    }
+
+    private func cancel() {
+        clearValues()
+        onCancel()
+    }
+}

@@ -81,6 +81,7 @@ struct OrbitAskComposerView: View {
     /// The chip the arrows reached, which Backspace removes.
     @State private var selectedChipID: String?
     @State private var composerCardHeight: CGFloat = 0
+    @State private var dictation = OrbitAskDictationController()
     @AppStorage(AskFollowUpBehavior.storageKey) private var followUpBehavior = AskFollowUpBehavior.standard
 
     private var attachments: [BrowserAskAttachment] { ask.attachments(for: chatID) }
@@ -311,6 +312,7 @@ struct OrbitAskComposerView: View {
                     }
                     Spacer(minLength: 4)
                     modelControls
+                    dictationButton
                     submitButton(activeRow: commandRow, sendEnabled: sendEnabled)
                 }
             }
@@ -366,8 +368,14 @@ struct OrbitAskComposerView: View {
             selectedRowID = nil
             ask.cancelScheduledPrewarm(clearDraftReservation: true)
         }
-        .onChange(of: isShutOut) { if isShutOut { ask.cancelScheduledPrewarm(clearDraftReservation: true) } }
+        .onChange(of: isShutOut) {
+            if isShutOut {
+                dictation.stop()
+                ask.cancelScheduledPrewarm(clearDraftReservation: true)
+            }
+        }
         .onChange(of: chatID) { _, _ in
+            dictation.stop()
             selectedRowID = nil
             selectedChipID = nil
             if isVisible, thread?.hostDeviceID == nil { scheduleComposerPrewarm() }
@@ -376,7 +384,14 @@ struct OrbitAskComposerView: View {
         .onChange(of: [folder, resolvedModelSelection.providerID, "\(ask.permissions)"]) { _, _ in
             if isComposerFocused { scheduleComposerPrewarm() }
         }
-        .onDisappear { ask.cancelScheduledPrewarm() }
+        .onChange(of: dictation.errorMessage) { _, message in
+            guard let message, !message.isEmpty else { return }
+            BrowserNoticeCenter.shared.post(.failure(message))
+        }
+        .onDisappear {
+            dictation.stop()
+            ask.cancelScheduledPrewarm()
+        }
         .task(id: fileSearch) {
             guard let fileSearch else {
                 files = []
@@ -469,6 +484,7 @@ struct OrbitAskComposerView: View {
             Group {
                 if isLocal {
                     Button("Attach Files…", systemImage: "paperclip", action: chooseAttachments)
+                    Button("Capture Screen Area…", systemImage: "viewfinder", action: captureScreenArea)
                 }
                 Menu("Folder", systemImage: "folder") { folderChoices }
                 if isLocal {
@@ -712,6 +728,33 @@ struct OrbitAskComposerView: View {
             prompt: String(localized: "Attach"), canChooseFiles: true, canChooseDirectories: false,
             allowsMultipleSelection: true
         ) { if origin.isCurrent() { attach($0, to: origin.id) } }
+    }
+
+    private func captureScreenArea() {
+        let folder = FileManager.default.temporaryDirectory
+            .appending(path: "Ohm Ask Attachments/\(UUID().uuidString)", directoryHint: .isDirectory)
+        let file = folder.appending(path: "Screen Capture.png")
+        guard (try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)) != nil else {
+            BrowserNoticeCenter.shared.post(.failure(String(localized: "Couldn’t prepare screen capture.")))
+            return
+        }
+        pendingImportCount += 1
+        let finish = makeAttachmentImportFinisher()
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
+        process.arguments = ["-i", "-r", file.path]
+        process.terminationHandler = { completed in
+            let didCapture = completed.terminationStatus == 0 && FileManager.default.fileExists(atPath: file.path)
+            if !didCapture { try? FileManager.default.removeItem(at: folder) }
+            Task { @MainActor in finish(didCapture ? file : nil, didCapture) }
+        }
+        do {
+            try process.run()
+        } catch {
+            try? FileManager.default.removeItem(at: folder)
+            finish(nil, false)
+            BrowserNoticeCenter.shared.post(.failure(String(localized: "Couldn’t start screen capture.")))
+        }
     }
 
     private func makeAttachmentImportFinisher() -> @MainActor (URL?, Bool) -> Void {
@@ -1070,7 +1113,47 @@ struct OrbitAskComposerView: View {
             isSpaceLocked: false)
     }
 
+    private var dictationButton: some View {
+        let isRecording = dictation.isRecording
+        return Button(action: toggleDictation) {
+            Image(systemName: isRecording ? "mic.fill" : "mic")
+                .foregroundStyle(isRecording ? AnyShapeStyle(OhmStatusTone.danger.color) : AnyShapeStyle(.secondary))
+                .symbolEffect(.pulse, isActive: isRecording)
+        }
+        .buttonStyle(.borderless)
+        .disabled(isShutOut)
+        .accessibilityLabel(isRecording ? String(localized: "Stop dictation") : String(localized: "Start dictation"))
+        .help(isRecording ? "Stop dictation" : "Dictate with on-device speech")
+    }
+
+    private func toggleDictation() {
+        guard !isShutOut else {
+            dictation.stop()
+            return
+        }
+        let base = ask.draft(for: chatID)
+        let origin = originCheck()
+        dictation.toggle(
+            onPartial: { partial in
+                guard origin.isCurrent() else { return }
+                replaceDraft(Self.mergedDictationDraft(base: base, transcript: partial))
+            },
+            onFinal: { final in
+                guard origin.isCurrent() else { return }
+                replaceDraft(Self.mergedDictationDraft(base: base, transcript: final))
+            }
+        )
+    }
+
+    private static func mergedDictationDraft(base: String, transcript: String) -> String {
+        let spoken = transcript.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !spoken.isEmpty else { return base }
+        guard !base.isEmpty else { return spoken }
+        return base.last?.isWhitespace == true ? base + spoken : "\(base) \(spoken)"
+    }
+
     private func submitAsk(steer: Bool = false) {
+        if dictation.isRecording { dictation.stop() }
         quoting.save()
         guard canSubmitAsk else { return }
         let (pendingID, typedPrompt, files, quotes, pageTab) = (chatID, trimmedPrompt, attachments, quotes, pageTab)
