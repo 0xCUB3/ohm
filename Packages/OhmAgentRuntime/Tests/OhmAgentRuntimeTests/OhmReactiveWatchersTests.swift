@@ -1,4 +1,6 @@
+import Darwin
 import Foundation
+import OhmCore
 import Synchronization
 import Testing
 
@@ -398,4 +400,198 @@ struct OhmReactiveWatchersTests {
         #expect(watcher.activeWatchCount == 0)
         #expect(!FileManager.default.fileExists(atPath: storeURL.path))
     }
+
+    // MARK: - Tool Wiring & Compact Catalog Tests
+
+    @Test("Reactive watcher tools, lifecycle tools, tool_search, and compact tools/list work end-to-end")
+    func toolWiringAndCompactCatalog() async throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let threadID = UUID()
+        let registeredIDs = Mutex<[String]>([])
+        let unwatchedIDs = Mutex<[UUID]>([])
+        let processWatcher = OhmProcessWatcher { _ in }
+        defer { processWatcher.stop() }
+        let prWatcher = OhmPullRequestWatcher(
+            storeURL: dir.appendingPathComponent("pr-watches.json"),
+            runner: { _, _ in makeSnapshot() },
+            onEvent: { _ in })
+        defer { prWatcher.stop() }
+
+        let lifecycle = StubLifecycleHost()
+        let dispatcher = AgentToolDispatcher(artifactsDirectory: dir)
+        await dispatcher.setOrchestrationHost(lifecycle)
+        await dispatcher.setReactiveWatcherProviders(
+            threadID: threadID,
+            processWatcher: { processWatcher },
+            pullRequestWatcher: { prWatcher },
+            onJobRegistered: { job in registeredIDs.withLock { $0.append(job.id.uuidString) } },
+            onJobUnwatched: { id in unwatchedIDs.withLock { $0.append(id) } })
+
+        // Secondary tier: not in compact/core tools, still discoverable via tool_search.
+        for tool in ["watch_job", "watch_pull_request", "thread_fork", "thread_merge_back", "worktree_handoff"] {
+            #expect(!AgentToolCatalog.coreToolNames.contains(tool))
+            #expect(AgentToolCatalog.askMCPToolNames.contains(tool))
+            #expect(!AgentToolCatalog.mcpToolNames.contains(tool))
+        }
+        for (query, expected) in [
+            ("watch", "watch_job"), ("pr", "watch_pull_request"), ("job", "watch_job"),
+            ("background", "watch_job"), ("fork", "thread_fork"), ("merge", "thread_merge_back"),
+            ("worktree", "worktree_handoff"),
+        ] {
+            let res = await dispatcher.dispatch(
+                AgentToolCall(name: "tool_search", argumentsJSON: #"{"query":"\#(query)"}"#))
+            #expect(!res.isError)
+            #expect(res.contentJSON.contains("\"\(expected)\""), "query=\(query) got=\(res.contentJSON)")
+        }
+
+        // Private space blocks all 5 tools from tool_search and direct calls.
+        let privateSearch = await dispatcher.dispatch(
+            AgentToolCall(name: "tool_search", argumentsJSON: #"{"query":"*"}"#),
+            context: AgentPolicyContext(isPrivateSpace: true))
+        for tool in ["watch_job", "watch_pull_request", "thread_fork", "thread_merge_back", "worktree_handoff"] {
+            #expect(!privateSearch.contentJSON.contains("\"\(tool)\""))
+        }
+        let privateCall = await dispatcher.dispatch(
+            AgentToolCall(name: "watch_job", argumentsJSON: #"{"action":"list"}"#),
+            context: AgentPolicyContext(isPrivateSpace: true))
+        #expect(privateCall.isError)
+
+        // watch_job: watch -> register -> list -> unwatch.
+        let proc = Process()
+        proc.executableURL = URL(fileURLWithPath: "/bin/sh")
+        proc.arguments = ["-c", "sleep 5"]
+        try proc.run()
+        defer {
+            if proc.isRunning { proc.terminate() }
+            proc.waitUntilExit()
+        }
+        let watchRes = await dispatcher.dispatch(
+            AgentToolCall(
+                name: "watch_job",
+                argumentsJSON: #"{"action":"watch","pid":\#(proc.processIdentifier),"label":"build"}"#))
+        #expect(!watchRes.isError)
+        let jobID = try #require(OhmJSON.parseObject(watchRes.contentJSON)?["id"] as? String)
+        #expect(registeredIDs.withLock { $0 == [jobID] })
+        let unwatchRes = await dispatcher.dispatch(
+            AgentToolCall(name: "watch_job", argumentsJSON: #"{"action":"unwatch","id":"\#(jobID)"}"#))
+        #expect(!unwatchRes.isError)
+        #expect(unwatchedIDs.withLock { $0.map(\.uuidString) == [jobID] })
+
+        // watch_pull_request: watch -> list -> unwatch by repo+number.
+        let prRes = await dispatcher.dispatch(
+            AgentToolCall(
+                name: "watch_pull_request",
+                argumentsJSON: #"{"action":"watch","repository":"ohm/ohm","prNumber":12,"until":"merged"}"#))
+        #expect(!prRes.isError)
+        #expect(prWatcher.activeWatchCount == 1)
+        let prUnwatch = await dispatcher.dispatch(
+            AgentToolCall(
+                name: "watch_pull_request",
+                argumentsJSON: #"{"action":"unwatch","repository":"ohm/ohm","prNumber":12}"#))
+        #expect(!prUnwatch.isError)
+        #expect(prWatcher.activeWatchCount == 0)
+
+        // Thread lifecycle tools dispatch through AgentThreadLifecycleHost.
+        let forkRes = await dispatcher.dispatch(
+            AgentToolCall(
+                name: "thread_fork", argumentsJSON: #"{"threadID":"\#(threadID.uuidString)","title":"Fork"}"#))
+        #expect(!forkRes.isError)
+        let mergeArgs =
+            #"{"sourceThreadID":"\#(threadID.uuidString)","targetThreadID":"\#(UUID().uuidString)","summary":"done"}"#
+        let mergeRes = await dispatcher.dispatch(
+            AgentToolCall(name: "thread_merge_back", argumentsJSON: mergeArgs))
+        #expect(!mergeRes.isError)
+        let handoffRes = await dispatcher.dispatch(
+            AgentToolCall(name: "worktree_handoff", argumentsJSON: #"{"branch":"feat/live"}"#))
+        #expect(!handoffRes.isError)
+        #expect(lifecycle.events.withLock { $0 == ["fork", "merge", "handoff:feat/live"] })
+
+        // Compact MCP tools/list returns only coreToolNames while tools/call still runs secondary tools.
+        let sockDir = URL(fileURLWithPath: "/tmp/ohm-compact-\(UUID().uuidString.prefix(8))", isDirectory: true)
+        try FileManager.default.createDirectory(
+            at: sockDir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        defer { try? FileManager.default.removeItem(at: sockDir) }
+        let sock = sockDir.appendingPathComponent("compact.sock")
+        let server = OhmUnixMCPServer(
+            socketURL: sock, dispatcher: dispatcher, requireNonceHandshake: false,
+            allowWorkspaceTools: true, useCompactToolCatalog: true)
+        try await server.start()
+        defer { Task { await server.stop() } }
+        let fd = try #require(OhmMCPStdioBridge.connectUnixSocket(path: sock.path))
+        defer { close(fd) }
+        func rpc(_ payload: [String: Any]) throws -> [String: Any] {
+            var data = try JSONSerialization.data(withJSONObject: payload)
+            data.append(0x0A)
+            #expect(OhmMCPStdioBridge.writeAll(fd: fd, data: data))
+            var buf = Data()
+            var chunk = [UInt8](repeating: 0, count: 4096)
+            while true {
+                let n = Darwin.read(fd, &chunk, chunk.count)
+                if n <= 0 { break }
+                buf.append(contentsOf: chunk[0..<n])
+                if let nl = buf.firstIndex(of: 0x0A) {
+                    return try #require(OhmJSON.parseObject(String(decoding: buf[..<nl], as: UTF8.self)))
+                }
+            }
+            throw CancellationError()
+        }
+        let listReply = try rpc(["jsonrpc": "2.0", "id": 1, "method": "tools/list"])
+        let listedTools = ((listReply["result"] as? [String: Any])?["tools"] as? [[String: Any]]) ?? []
+        let listedNames = Set(listedTools.compactMap { $0["name"] as? String })
+        #expect(listedNames == AgentToolCatalog.coreToolNames)
+
+        let callReply = try rpc([
+            "jsonrpc": "2.0", "id": 2, "method": "tools/call",
+            "params": ["name": "watch_pull_request", "arguments": ["action": "list"]],
+        ])
+        #expect(callReply["error"] == nil)
+        #expect((callReply["result"] as? [String: Any])?["isError"] as? Bool == false)
+    }
+}
+
+private final class StubLifecycleHost: AgentOrchestrationHost, AgentThreadLifecycleHost, @unchecked Sendable {
+    let events = Mutex<[String]>([])
+    func capabilities(search: String?) async throws -> AgentOrchestratorCapabilities {
+        throw AgentDelegationError.unavailable
+    }
+    func delegateTask(_ request: AgentDelegateTaskRequest) async throws -> AgentDelegatedTaskResult {
+        throw AgentDelegationError.unavailable
+    }
+    func taskStatus(taskID: UUID) async throws -> AgentDelegatedTaskStatus { throw AgentDelegationError.unavailable }
+    func taskCancel(taskID: UUID) async throws -> AgentDelegatedTaskCancelResult {
+        throw AgentDelegationError.unavailable
+    }
+    func threadList(_ request: AgentThreadListRequest) async throws -> AgentThreadListResult {
+        throw AgentDelegationError.unavailable
+    }
+    func threadRead(threadID: UUID, maxTurns: Int?) async throws -> AgentThreadReadResult {
+        throw AgentDelegationError.unavailable
+    }
+    func threadLaunch(_ request: AgentThreadLaunchRequest) async throws -> AgentThreadLaunchResult {
+        throw AgentDelegationError.unavailable
+    }
+    func threadSend(_ request: AgentThreadSendRequest) async throws -> AgentThreadSendResult {
+        throw AgentDelegationError.unavailable
+    }
+    func forkThread(sourceThreadID: UUID, title: String?) async throws -> String {
+        events.withLock { $0.append("fork") }
+        return UUID().uuidString
+    }
+    func mergeBackThread(sourceThreadID: UUID, targetThreadID: UUID, summary: String) async throws -> String {
+        events.withLock { $0.append("merge") }
+        return targetThreadID.uuidString
+    }
+    func handoffThreadToWorktree(branch: String) async throws -> String {
+        events.withLock { $0.append("handoff:\(branch)") }
+        return "/tmp/worktree"
+    }
+    func registerBackgroundTask(id: String, source: String, title: String) async {}
+    func completeBackgroundTask(id: String, outcome: String, summary: String, wakePrompt: String?) async {}
+    func unregisterBackgroundTask(id: String) async {}
+    func enqueueWake(source: String, outcome: String, summary: String, taskIDs: [String], prompt: String, mode: String)
+        async
+    {}
+    func deliverScheduledWake(taskID: String, title: String, prompt: String, steerIfRunning: Bool) async {}
 }

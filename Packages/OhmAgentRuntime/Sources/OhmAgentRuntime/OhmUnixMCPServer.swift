@@ -155,6 +155,9 @@ public actor OhmUnixMCPServer {
     public let preAuthTimeoutSeconds: TimeInterval
     /// Serves the `workspace_*` tools too. Only Ohm's per-thread Ask sockets set this; external clients never can.
     public let allowWorkspaceTools: Bool
+    /// When true, `tools/list` returns only `AgentToolCatalog.coreToolNames` while `tools/call` still accepts every
+    /// allowed tool (discoverable via `tool_search`).
+    public let useCompactToolCatalog: Bool
     private let dispatcherSource: DispatcherSource
     private let clientAuthorizationHandler: (@Sendable (MCPClientIdentity) async -> MCPClientAuthDecision)?
     private let onChatPages: (@Sendable (_ chatID: UUID, _ takenOut: [String]) async -> Void)?
@@ -192,7 +195,8 @@ public actor OhmUnixMCPServer {
     private init(
         socketURL: URL, dispatcher: AgentToolDispatcher?, dispatcherSource: DispatcherSource,
         sessionNonce: String, requireNonceHandshake: Bool, preAuthTimeoutSeconds: TimeInterval,
-        allowWorkspaceTools: Bool, excludedToolNamesProvider: @escaping @Sendable () async -> Set<String>,
+        allowWorkspaceTools: Bool, useCompactToolCatalog: Bool,
+        excludedToolNamesProvider: @escaping @Sendable () async -> Set<String>,
         policyContextProvider: @escaping @Sendable () async -> AgentPolicyContext,
         targetTabPolicyContextProvider: (@Sendable (UUID?) async -> AgentPolicyContext)?,
         clientAuthorizationHandler: (@Sendable (MCPClientIdentity) async -> MCPClientAuthDecision)?,
@@ -206,6 +210,7 @@ public actor OhmUnixMCPServer {
         self.requireNonceHandshake = requireNonceHandshake
         self.preAuthTimeoutSeconds = max(0.05, preAuthTimeoutSeconds)
         self.allowWorkspaceTools = allowWorkspaceTools
+        self.useCompactToolCatalog = useCompactToolCatalog
         self.excludedToolNamesProvider = excludedToolNamesProvider
         self.policyContextProvider = policyContextProvider
         self.targetTabPolicyContextProvider = targetTabPolicyContextProvider
@@ -225,12 +230,14 @@ public actor OhmUnixMCPServer {
         clientAuthorizationHandler: (@Sendable (MCPClientIdentity) async -> MCPClientAuthDecision)? = nil,
         onClientConnectionsChanged: (@Sendable ([MCPConnectedClient]) -> Void)? = nil,
         allowWorkspaceTools: Bool = false,
+        useCompactToolCatalog: Bool = false,
         excludedToolNamesProvider: @escaping @Sendable () async -> Set<String> = { [] }
     ) {
         self.init(
             socketURL: socketURL, dispatcher: dispatcher, dispatcherSource: .shared(dispatcher),
             sessionNonce: sessionNonce, requireNonceHandshake: requireNonceHandshake,
             preAuthTimeoutSeconds: preAuthTimeoutSeconds, allowWorkspaceTools: allowWorkspaceTools,
+            useCompactToolCatalog: useCompactToolCatalog,
             excludedToolNamesProvider: excludedToolNamesProvider, policyContextProvider: policyContextProvider,
             targetTabPolicyContextProvider: targetTabPolicyContextProvider,
             clientAuthorizationHandler: clientAuthorizationHandler,
@@ -245,6 +252,7 @@ public actor OhmUnixMCPServer {
         sessionNonce: String,
         requireNonceHandshake: Bool = true,
         preAuthTimeoutSeconds: TimeInterval = 5.0,
+        useCompactToolCatalog: Bool = false,
         dispatcherFactory: @escaping @Sendable (_ clientInfo: MCPClientIdentity) async -> AgentToolDispatcher,
         clientAuthorizationHandler: (@Sendable (MCPClientIdentity) async -> MCPClientAuthDecision)? = nil,
         onClientConnectionsChanged: (@Sendable ([MCPConnectedClient]) -> Void)? = nil,
@@ -256,6 +264,7 @@ public actor OhmUnixMCPServer {
             socketURL: socketURL, dispatcher: nil, dispatcherSource: .factory(dispatcherFactory),
             sessionNonce: sessionNonce, requireNonceHandshake: requireNonceHandshake,
             preAuthTimeoutSeconds: preAuthTimeoutSeconds, allowWorkspaceTools: false,
+            useCompactToolCatalog: useCompactToolCatalog,
             excludedToolNamesProvider: { [] }, policyContextProvider: policyContextProvider,
             targetTabPolicyContextProvider: targetTabPolicyContextProvider,
             clientAuthorizationHandler: clientAuthorizationHandler,
@@ -528,6 +537,7 @@ public actor OhmUnixMCPServer {
                 registry: registry,
                 dispatcherSource: dispatcherSource,
                 allowWorkspaceTools: allowWorkspaceTools,
+                useCompactToolCatalog: useCompactToolCatalog,
                 excludedToolNamesProvider: excludedToolNamesProvider,
                 expectedNonce: sessionNonce,
                 requireNonceHandshake: requireNonceHandshake,
@@ -775,12 +785,17 @@ public actor OhmUnixMCPServer {
 
         case "tools/list":
             let excluded = await context.excludedToolNamesProvider()
-            return OhmMCPProtocol.result(
-                id: id,
-                OhmMCPProtocol.toolsListResult(
-                    includeWorkspaceTools: context.allowWorkspaceTools,
-                    excludedTools: excluded,
-                    pack: context.pack))
+            var result = OhmMCPProtocol.toolsListResult(
+                includeWorkspaceTools: context.allowWorkspaceTools,
+                excludedTools: excluded,
+                pack: context.pack)
+            if context.useCompactToolCatalog, let tools = result["tools"] as? [[String: Any]] {
+                result["tools"] = tools.filter {
+                    guard let name = $0["name"] as? String else { return false }
+                    return AgentToolCatalog.coreToolNames.contains(name)
+                }
+            }
+            return OhmMCPProtocol.result(id: id, result)
 
         case "resources/list":
             return OhmMCPProtocol.result(id: id, OhmMCPProtocol.resourcesListResult())
@@ -874,6 +889,7 @@ private struct ServeContext: Sendable {
     let registry: ClientRegistry
     let dispatcherSource: DispatcherSource
     let allowWorkspaceTools: Bool
+    let useCompactToolCatalog: Bool
     let excludedToolNamesProvider: @Sendable () async -> Set<String>
     let expectedNonce: String
     let requireNonceHandshake: Bool

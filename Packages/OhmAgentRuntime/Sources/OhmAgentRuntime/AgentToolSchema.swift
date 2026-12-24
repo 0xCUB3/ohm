@@ -129,6 +129,19 @@ public struct SecretPromptResponse: Sendable {
     }
 }
 
+/// Optional extension for hosts supporting thread fork, merge-back, worktree handoff, and reactive wakes.
+public protocol AgentThreadLifecycleHost: Sendable {
+    func forkThread(sourceThreadID: UUID, title: String?) async throws -> String
+    func mergeBackThread(sourceThreadID: UUID, targetThreadID: UUID, summary: String) async throws -> String
+    func handoffThreadToWorktree(branch: String) async throws -> String
+    func registerBackgroundTask(id: String, source: String, title: String) async
+    func completeBackgroundTask(id: String, outcome: String, summary: String, wakePrompt: String?) async
+    func unregisterBackgroundTask(id: String) async
+    func enqueueWake(source: String, outcome: String, summary: String, taskIDs: [String], prompt: String, mode: String)
+        async
+    func deliverScheduledWake(taskID: String, title: String, prompt: String, steerIfRunning: Bool) async
+}
+
 /// Ephemeral one-use secret store for `request_secret`. Memory refs expire and delete on first read;
 /// file deliveries write `0600` files inside a private `0700` session directory cleaned up on session end.
 public actor EphemeralSecretVault {
@@ -744,6 +757,41 @@ public enum AgentToolCatalog {
             "thread_send", ["threadId": str(), "message": str(), "mode": en(["auto", "queue", "steer"], "auto")],
             required: ["threadId", "message"]),
         schema(
+            "watch_job",
+            [
+                "action": en(["watch", "unwatch", "list"]),
+                "id": str("Watched job UUID (for unwatch)"),
+                "pid": int(min: 1, "Process ID (for watch)"),
+                "label": str("Short job label"),
+                "logFilePath": str("Optional log file path"),
+                "awaited": bool(true, "Hold completion until exit or timeout"),
+                "timeoutSeconds": num("Optional timeout in seconds"),
+            ], required: ["action"]),
+        schema(
+            "watch_pull_request",
+            [
+                "action": en(["watch", "unwatch", "list"]),
+                "id": str("PR watch UUID (for unwatch)"),
+                "repository": str("owner/repo"),
+                "prNumber": int(min: 1, "Pull request number"),
+                "until": en(["checksAndReviews", "merged"], "checksAndReviews"),
+            ], required: ["action"]),
+        schema(
+            "thread_fork",
+            ["threadID": str("Source thread UUID"), "title": str("Optional title for the forked thread")],
+            required: ["threadID"]),
+        schema(
+            "thread_merge_back",
+            [
+                "sourceThreadID": str("Source thread UUID"),
+                "targetThreadID": str("Target thread UUID"),
+                "summary": str("Merge-back summary"),
+            ], required: ["sourceThreadID", "targetThreadID", "summary"]),
+        schema(
+            "worktree_handoff",
+            ["branch": str("Branch label for the new git worktree")],
+            required: ["branch"]),
+        schema(
             "device_list", ["forceRefresh": bool(false), "includePhysical": bool(true)],
             additional: false, readOnly: true, idempotent: true),
         schema(
@@ -823,6 +871,7 @@ public enum AgentToolCatalog {
     public static let orchestrationToolNames: Set<String> = [
         "orchestrator_capabilities", "delegate_task", "task_status", "task_cancel",
         "thread_list", "thread_read", "thread_launch", "thread_send",
+        "watch_job", "watch_pull_request", "thread_fork", "thread_merge_back", "worktree_handoff",
     ]
     public static let askMCPToolNames: Set<String> = mcpToolNames.union(workspaceToolNames)
         .union(orchestrationToolNames)
@@ -913,6 +962,12 @@ public actor AgentToolDispatcher {
     public let secretVault: EphemeralSecretVault
     private var ownedDeviceController: OhmDeviceController?
     private var ownedScheduledTaskStore: OhmScheduledTaskStore?
+    private var scheduledTaskStoreProvider: (@Sendable () async -> OhmScheduledTaskStore?)?
+    private var watcherThreadID: UUID?
+    private var processWatcherProvider: (@Sendable () async -> OhmProcessWatcher?)?
+    private var pullRequestWatcherProvider: (@Sendable () async -> OhmPullRequestWatcher?)?
+    private var onWatchedJobRegistered: (@Sendable (OhmWatchedJob) async -> Void)?
+    private var onWatchedJobUnwatched: (@Sendable (UUID) async -> Void)?
     public private(set) var drivingSession = DrivingSession()
     public private(set) var scopeTaintGate = ScopeTaintGate()
     public private(set) var dispatchGrantGate = DispatchGrantGate()
@@ -971,6 +1026,23 @@ public actor AgentToolDispatcher {
 
     public func setDeviceController(_ controller: OhmDeviceController?) { ownedDeviceController = controller }
     public func setScheduledTaskStore(_ store: OhmScheduledTaskStore?) { ownedScheduledTaskStore = store }
+    public func setScheduledTaskStoreProvider(_ provider: (@Sendable () async -> OhmScheduledTaskStore?)?) {
+        scheduledTaskStoreProvider = provider
+    }
+
+    public func setReactiveWatcherProviders(
+        threadID: UUID,
+        processWatcher: (@Sendable () async -> OhmProcessWatcher?)?,
+        pullRequestWatcher: (@Sendable () async -> OhmPullRequestWatcher?)?,
+        onJobRegistered: (@Sendable (OhmWatchedJob) async -> Void)? = nil,
+        onJobUnwatched: (@Sendable (UUID) async -> Void)? = nil
+    ) {
+        watcherThreadID = threadID
+        processWatcherProvider = processWatcher
+        pullRequestWatcherProvider = pullRequestWatcher
+        onWatchedJobRegistered = onJobRegistered
+        onWatchedJobUnwatched = onJobUnwatched
+    }
 
     private func resolvedDeviceController() -> OhmDeviceController {
         if let existing = ownedDeviceController { return existing }
@@ -979,8 +1051,9 @@ public actor AgentToolDispatcher {
         return created
     }
 
-    private func resolvedScheduledTaskStore() -> OhmScheduledTaskStore {
+    private func resolvedScheduledTaskStore() async -> OhmScheduledTaskStore {
         if let existing = ownedScheduledTaskStore { return existing }
+        if let provided = await scheduledTaskStoreProvider?() { return provided }
         let created = OhmScheduledTaskStore()
         ownedScheduledTaskStore = created
         return created
@@ -1604,6 +1677,33 @@ public actor AgentToolDispatcher {
             return try encodeCodable(
                 try await host.threadSend(AgentThreadSendRequest(threadId: threadID, message: message, mode: mode)))
 
+        case "watch_job":
+            return try await executeWatchJob(args: args, context: context)
+
+        case "watch_pull_request":
+            return try await executeWatchPullRequest(args: args, context: context)
+
+        case "thread_fork":
+            let host = try requireThreadLifecycleHost(context: context)
+            let sourceID = try Self.uuidArg("threadID", in: args)
+            let forkedID = try await host.forkThread(sourceThreadID: sourceID, title: args["title"] as? String)
+            return OhmJSON.string(["ok": true, "threadID": forkedID])
+
+        case "thread_merge_back":
+            let host = try requireThreadLifecycleHost(context: context)
+            let sourceID = try Self.uuidArg("sourceThreadID", in: args)
+            let targetID = try Self.uuidArg("targetThreadID", in: args)
+            let summary = try Self.string("summary", in: args)
+            let mergedID = try await host.mergeBackThread(
+                sourceThreadID: sourceID, targetThreadID: targetID, summary: summary)
+            return OhmJSON.string(["ok": true, "targetThreadID": mergedID])
+
+        case "worktree_handoff":
+            let host = try requireThreadLifecycleHost(context: context)
+            let branch = try Self.string("branch", in: args)
+            let path = try await host.handoffThreadToWorktree(branch: branch)
+            return OhmJSON.string(["ok": true, "worktreePath": path, "branch": branch])
+
         case AgentToolCatalog.requestSecretToolName:
             return try await executeRequestSecret(args: args, context: context)
 
@@ -1667,6 +1767,90 @@ public actor AgentToolDispatcher {
         guard !context.isPrivateSpace else { throw AgentDelegationError.privateOrLocked }
         guard let orchestrationHost else { throw AgentDelegationError.unavailable }
         return orchestrationHost
+    }
+
+    private func requireThreadLifecycleHost(context: AgentPolicyContext) throws -> any AgentThreadLifecycleHost {
+        guard !context.isPrivateSpace else { throw AgentDelegationError.privateOrLocked }
+        guard let lifecycle = orchestrationHost as? any AgentThreadLifecycleHost else {
+            throw AgentDelegationError.unavailable
+        }
+        return lifecycle
+    }
+
+    private func executeWatchJob(args: [String: Any], context: AgentPolicyContext) async throws -> String {
+        try requireNonPrivate(context)
+        guard let threadID = watcherThreadID, let watcher = await processWatcherProvider?() else {
+            throw AgentDelegationError.unavailable
+        }
+        let action = try Self.string("action", in: args)
+        switch action {
+        case "list":
+            return try encodeCodable(watcher.pendingJobs(forThread: threadID))
+        case "watch":
+            guard let rawPID = Self.intArg(args["pid"]), rawPID > 0 else {
+                throw AgentDispatchError.invalidArguments("watch_job watch requires a positive integer 'pid'")
+            }
+            let pid = pid_t(rawPID)
+            let rawLabel = (args["label"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let label = rawLabel?.isEmpty == false ? rawLabel! : "job-\(pid)"
+            let awaited = args["awaited"] as? Bool ?? true
+            let job = OhmWatchedJob(
+                threadID: threadID, pid: pid, label: label, logFilePath: args["logFilePath"] as? String,
+                awaited: awaited, timeoutSeconds: Self.doubleArg(args["timeoutSeconds"]))
+            // Register before calling watcher.watch so synchronous already-exited events still match the task ID.
+            await onWatchedJobRegistered?(job)
+            watcher.watch(job)
+            return try encodeCodable(job)
+        case "unwatch":
+            let id = try Self.uuidArg("id", in: args)
+            let removed = watcher.unwatch(id: id)
+            if removed { await onWatchedJobUnwatched?(id) }
+            return OhmJSON.string(["ok": removed, "id": id.uuidString])
+        default:
+            throw AgentDispatchError.invalidArguments("Unknown watch_job action '\(action)'")
+        }
+    }
+
+    private func executeWatchPullRequest(args: [String: Any], context: AgentPolicyContext) async throws -> String {
+        try requireNonPrivate(context)
+        guard let threadID = watcherThreadID, let watcher = await pullRequestWatcherProvider?() else {
+            throw AgentDelegationError.unavailable
+        }
+        let action = try Self.string("action", in: args)
+        switch action {
+        case "list":
+            return try encodeCodable(watcher.watches(forThread: threadID))
+        case "watch":
+            let repo = Self.trimmed(try Self.string("repository", in: args))
+            guard !repo.isEmpty, let prNumber = Self.intArg(args["prNumber"]), prNumber > 0 else {
+                throw AgentDispatchError.invalidArguments(
+                    "watch_pull_request watch requires non-empty 'repository' and positive 'prNumber'")
+            }
+            let rawUntil = (args["until"] as? String) ?? OhmPRWatchUntil.checksAndReviews.rawValue
+            guard let until = OhmPRWatchUntil(rawValue: rawUntil) else {
+                throw AgentDispatchError.invalidArguments("until must be 'checksAndReviews' or 'merged'")
+            }
+            let watch = watcher.watch(threadID: threadID, repository: repo, prNumber: prNumber, until: until)
+            return try encodeCodable(watch)
+        case "unwatch":
+            if let rawID = args["id"] as? String, !rawID.isEmpty {
+                let id = try Self.uuidArg("id", in: args)
+                let removed = watcher.unwatch(id: id)
+                return OhmJSON.string(["ok": removed, "id": id.uuidString])
+            }
+            let repo = Self.trimmed(try Self.string("repository", in: args))
+            guard let prNumber = Self.intArg(args["prNumber"]), prNumber > 0 else {
+                throw AgentDispatchError.invalidArguments(
+                    "watch_pull_request unwatch requires 'id' or ('repository' and 'prNumber')")
+            }
+            let match = watcher.watches(forThread: threadID).first {
+                $0.repository == repo && $0.prNumber == prNumber
+            }
+            let removed = match.map { watcher.unwatch(id: $0.id) } ?? false
+            return OhmJSON.string(["ok": removed, "repository": repo, "prNumber": prNumber])
+        default:
+            throw AgentDispatchError.invalidArguments("Unknown watch_pull_request action '\(action)'")
+        }
     }
 
     private static func orchestrationTarget(from dict: [String: Any]) -> AgentOrchestrationTarget {
@@ -1973,7 +2157,19 @@ public actor AgentToolDispatcher {
             ),
             (
                 ["cron", "timer", "remind", "reminder", "recurring", "schedule", "watcher", "poll", "later"],
-                ["schedule_task"]
+                ["schedule_task", "watch_job", "watch_pull_request"]
+            ),
+            (
+                ["watch", "job", "jobs", "pid", "process", "background", "exit", "monitor"],
+                ["watch_job", "watch_pull_request"]
+            ),
+            (
+                ["pr", "pull", "github", "ci", "checks", "review", "reviews"],
+                ["watch_pull_request"]
+            ),
+            (
+                ["fork", "clone", "branch", "merge", "worktree", "handoff"],
+                ["thread_fork", "thread_merge_back", "worktree_handoff"]
             ),
             (
                 ["secret", "token", "apikey", "api", "pin", "credential", "key", "password", "auth", "login"],
@@ -2011,7 +2207,7 @@ public actor AgentToolDispatcher {
 
     private func executeScheduleTask(args: [String: Any], context: AgentPolicyContext) async throws -> String {
         try requireNonPrivate(context)
-        let store = resolvedScheduledTaskStore()
+        let store = await resolvedScheduledTaskStore()
         let action = try Self.string("action", in: args)
         switch action {
         case "list": return try encodeCodable(store.list())
@@ -2021,6 +2217,7 @@ public actor AgentToolDispatcher {
             let task = try store.create(
                 title: try Self.string("title", in: args), prompt: try Self.string("prompt", in: args),
                 schedule: schedule, enabled: args["enabled"] as? Bool ?? true,
+                boundThreadID: watcherThreadID,
                 freshSession: args["freshSession"] as? Bool ?? true, sendMode: sendMode,
                 workspacePath: args["workspacePath"] as? String, gateScript: args["gateScript"] as? String)
             return try encodeCodable(task)

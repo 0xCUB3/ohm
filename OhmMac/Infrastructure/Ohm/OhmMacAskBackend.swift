@@ -1,8 +1,10 @@
+import AppKit
 import Foundation
 import OSLog
 import OhmAgentRuntime
 import OhmCore
 import OhmMemory
+import SwiftUI
 
 /// Runs Ask on this Mac with installed coding agents over a per-thread private
 /// Unix MCP socket, keeping warm sessions isolated across concurrent threads.
@@ -76,6 +78,7 @@ final class OhmMacAskBackend: BrowserAskBackend {
 
     private static let logger = Logger(subsystem: "app.ohm.browser", category: "MacAskBackend")
     static let maxWarmIdleTransports = 2
+    private static let maxStopHookRetries = 3
 
     private static var missingAgentMessage: String {
         String(localized: "Install Claude Code or Codex to use Ask on this Mac.")
@@ -109,6 +112,17 @@ final class OhmMacAskBackend: BrowserAskBackend {
     private lazy var approvals = OhmAskApprovalRouter(trust: browser.trust) { [weak self] threadID, turnID in
         self?.turns.isActive(threadID: threadID, turnID: turnID) == true
     }
+    private var processWatcherStorage: OhmProcessWatcher?
+    private var pullRequestWatcherStorage: OhmPullRequestWatcher?
+    private var scheduledTaskStoreStorage: OhmScheduledTaskStore?
+    private var hooksEngineStorage: OhmHooksEngine?
+    private var stopHookRetryCount: [UUID: Int] = [:]
+    private var pendingStopHookRetryThreads: Set<UUID> = []
+    private lazy var secretRouter = OhmAskSecretRouter()
+    var onSecretRequestChanged: (@MainActor (_ threadID: UUID, _ request: SecretPromptRequest?) -> Void)? {
+        get { secretRouter.onChanged }
+        set { secretRouter.onChanged = newValue }
+    }
 
     private var ohmPath: String {
         Bundle.main.bundleURL.appending(path: "Contents/Helpers/ohm").path
@@ -125,6 +139,13 @@ final class OhmMacAskBackend: BrowserAskBackend {
         self.memory = memory
         self.maxWarmIdleTransports = max(0, maxWarmIdleTransports)
         self.savedSessions = sessionArchive.read() ?? [:]
+        // Only allocate/arm persistent reactive stores when state already exists on disk.
+        if FileManager.default.fileExists(atPath: OhmPullRequestWatcher.defaultStoreURL.path) {
+            _ = pullRequestWatcher()
+        }
+        if FileManager.default.fileExists(atPath: OhmScheduledTaskStore.defaultStoreURL.path) {
+            _ = scheduledTaskStore()
+        }
         credentialsObserver = NotificationCenter.default.addObserver(
             forName: ProviderAuthController.credentialsDidChangeNotification, object: nil, queue: nil
         ) { [weak self] notification in
@@ -522,6 +543,44 @@ final class OhmMacAskBackend: BrowserAskBackend {
         var besideCommand = request.command.map { String(prompt.dropFirst($0.count)) }
         guard canContinue(threadID: request.threadID, turnID: request.turnID), browser.allowsMemory(origin.access)
         else { return }
+        if !origin.access.isPrivateSpace, pendingStopHookRetryThreads.remove(request.threadID) == nil {
+            stopHookRetryCount[request.threadID] = 0
+        }
+        let hooks = hooksEngine()
+        if !origin.access.isPrivateSpace, needsHandoff, let workspacePath = request.workspacePath {
+            let startDecision = await hooks.runHooks(
+                event: .sessionStart, workspacePath: workspacePath, harnessKind: active.transport.kind,
+                payload: ["thread_id": request.threadID.uuidString, "turn_id": request.turnID.uuidString])
+            guard canContinue(threadID: request.threadID, turnID: request.turnID) else { return }
+            if let extra = startDecision.injectedContext {
+                prompt = "\(extra)\n\n\(prompt)"
+                besideCommand = besideCommand.map { "\(extra)\n\n\($0)" }
+            }
+            for failure in startDecision.failures {
+                Self.logger.warning("SessionStart hook: \(failure, privacy: .public)")
+            }
+        }
+        if !origin.access.isPrivateSpace, !request.prompt.isEmpty {
+            let submitDecision = await hooks.runHooks(
+                event: .userPromptSubmit, workspacePath: request.workspacePath, harnessKind: active.transport.kind,
+                payload: [
+                    "thread_id": request.threadID.uuidString, "turn_id": request.turnID.uuidString,
+                    "prompt": request.prompt,
+                ])
+            guard canContinue(threadID: request.threadID, turnID: request.turnID) else { return }
+            if !submitDecision.allowed {
+                sawTerminal = true
+                continuation.yield(.failed(submitDecision.blockReason ?? "Blocked by UserPromptSubmit hook."))
+                return
+            }
+            if let extra = submitDecision.injectedContext {
+                prompt = "\(extra)\n\n\(prompt)"
+                besideCommand = besideCommand.map { "\(extra)\n\n\($0)" }
+            }
+            for failure in submitDecision.failures {
+                Self.logger.warning("UserPromptSubmit hook: \(failure, privacy: .public)")
+            }
+        }
         let kept = transports[request.threadID].flatMap {
             $0.sessionID == active.sessionID ? $0.lastPrefetchedPage : nil
         }
@@ -629,6 +688,38 @@ final class OhmMacAskBackend: BrowserAskBackend {
                     transport: active.transport, sessionID: active.sessionID,
                     isPrivateSpace: origin.access.isPrivateSpace)
                 if !isSaved { removeSavedSession(for: request.threadID) }
+                if !origin.access.isPrivateSpace {
+                    let stopDecision = await hooks.runHooks(
+                        event: .stop, workspacePath: request.workspacePath, harnessKind: active.transport.kind,
+                        payload: ["thread_id": request.threadID.uuidString, "turn_id": request.turnID.uuidString])
+                    for failure in stopDecision.failures {
+                        Self.logger.warning("Stop hook: \(failure, privacy: .public)")
+                    }
+                    guard canContinue(threadID: request.threadID, turnID: request.turnID) else { return }
+                    if !stopDecision.allowed {
+                        let reason = stopDecision.blockReason ?? "Stop hook requested continuation."
+                        let attempt = stopHookRetryCount[request.threadID, default: 0] + 1
+                        if attempt <= Self.maxStopHookRetries {
+                            stopHookRetryCount[request.threadID] = attempt
+                            pendingStopHookRetryThreads.insert(request.threadID)
+                            if let host = makeOrchestrationHost?(request.threadID, request.turnID)
+                                as? any AgentThreadLifecycleHost
+                            {
+                                await host.enqueueWake(
+                                    source: "system", outcome: "stop-hook", summary: reason, taskIDs: [],
+                                    prompt: "Stop hook (\(attempt)/\(Self.maxStopHookRetries)) requested continuation: "
+                                        + reason,
+                                    mode: "immediate")
+                            }
+                        } else {
+                            stopHookRetryCount[request.threadID] = 0
+                            Self.logger.warning(
+                                "Stop hook exceeded max retries (\(Self.maxStopHookRetries)); allowing turn to finish.")
+                        }
+                    } else {
+                        stopHookRetryCount[request.threadID] = 0
+                    }
+                }
                 if let readPage { continuation.yield(.pageRead(await browser.measuringMedia(of: readPage))) }
                 let checked = await checkingVisuals(in: text, harness: session.harness, model: request.modelID)
                 guard canContinue(threadID: request.threadID, turnID: request.turnID) else { return }
@@ -711,6 +802,7 @@ final class OhmMacAskBackend: BrowserAskBackend {
 
     func stop(threadID: UUID, turnID: UUID, remoteSessionID: UUID?, hostDeviceID: UUID?) async {
         approvals.deny(turnID: turnID)
+        secretRouter.cancel(turnID: turnID)
         guard turns.isMostRecentClaim(threadID: threadID, turnID: turnID) else { return }
         if turnTasks[threadID]?.turnID == turnID { turnTasks[threadID]?.task.cancel() }
         finish(threadID: threadID, turnID: turnID, cleanupSecrets: true)
@@ -734,6 +826,7 @@ final class OhmMacAskBackend: BrowserAskBackend {
             host.hand.release()
         }
         approvals.deny(threadID: threadID)
+        secretRouter.cancel(threadID: threadID)
         await stopCachedTransport(for: threadID)
     }
 
@@ -770,6 +863,11 @@ final class OhmMacAskBackend: BrowserAskBackend {
 
     func forget(threadID: UUID) {
         approvals.deny(threadID: threadID)
+        secretRouter.cancel(threadID: threadID)
+        processWatcherStorage?.unwatchAll(forThread: threadID)
+        pullRequestWatcherStorage?.unwatchAll(forThread: threadID)
+        stopHookRetryCount.removeValue(forKey: threadID)
+        pendingStopHookRetryThreads.remove(threadID)
         turns.revoke(threadID: threadID)
         turnTasks.removeValue(forKey: threadID)?.task.cancel()
         openingHosts.removeValue(forKey: threadID)?.cancel()
@@ -787,6 +885,10 @@ final class OhmMacAskBackend: BrowserAskBackend {
 
     func shutdown() async {
         approvals.deny()
+        secretRouter.cancel()
+        processWatcherStorage?.stop()
+        pullRequestWatcherStorage?.stop()
+        scheduledTaskStoreStorage?.stopTimer()
         for (_, entry) in turnTasks { entry.task.cancel() }
         turnTasks.removeAll()
         for (_, task) in openingHosts { task.cancel() }
@@ -982,11 +1084,12 @@ final class OhmMacAskBackend: BrowserAskBackend {
             }
         }
         if let opening = openingHosts[threadID] { return try await opening.value }
-        let task = Task<ThreadHost, Error> { @MainActor in
+        let hand = browser.hand(for: threadID)
+        let vault = memory.vault
+        let task = Task<ThreadHost, Error> { @MainActor [weak self] in
             let directory = OhmThreadTurnRegistry.socketDirectory(for: threadID)
-            let hand = browser.hand(for: threadID)
             let dispatcher = AgentToolDispatcher(
-                bridge: hand, memoryVault: memory.vault,
+                bridge: hand, memoryVault: vault,
                 artifactsDirectory: directory.appending(path: "artifacts", directoryHint: .isDirectory),
                 picturesDirectory: OhmLocalArchive<Data>("Ask", "Pictures", threadID.uuidString).url,
                 pack: .latest())
@@ -1003,11 +1106,44 @@ final class OhmMacAskBackend: BrowserAskBackend {
                     }
                 },
                 allowWorkspaceTools: true,
+                useCompactToolCatalog: true,
                 excludedToolNamesProvider: { [weak self] in
                     await MainActor.run { self?.threadHosts[threadID]?.excludedTools ?? [] }
                 })
             let host = ThreadHost(hand: hand, dispatcher: dispatcher, server: server, socketDirectory: directory)
             await dispatcher.setOnComputerStopped { [weak hand] in await hand?.stopChat(threadID) }
+            await dispatcher.setScheduledTaskStoreProvider { [weak self] in
+                await MainActor.run { self?.scheduledTaskStore() }
+            }
+            await dispatcher.setReactiveWatcherProviders(
+                threadID: threadID,
+                processWatcher: { [weak self] in
+                    await MainActor.run { self?.processWatcher() }
+                },
+                pullRequestWatcher: { [weak self] in
+                    await MainActor.run { self?.pullRequestWatcher() }
+                },
+                onJobRegistered: { [weak self] job in
+                    guard
+                        let lifecycle = await MainActor.run(body: {
+                            self?.makeOrchestrationHost?(job.threadID, UUID()) as? any AgentThreadLifecycleHost
+                        })
+                    else { return }
+                    await lifecycle.registerBackgroundTask(
+                        id: job.id.uuidString, source: "backgroundTask", title: job.label)
+                },
+                onJobUnwatched: { [weak self] id in
+                    guard
+                        let lifecycle = await MainActor.run(body: {
+                            self?.makeOrchestrationHost?(threadID, UUID()) as? any AgentThreadLifecycleHost
+                        })
+                    else { return }
+                    await lifecycle.unregisterBackgroundTask(id: id.uuidString)
+                })
+            await dispatcher.setSecretPromptHandler { [weak self] request in
+                guard let self else { return .cancelled }
+                return await self.requestSecret(request, threadID: threadID)
+            }
             await dispatcher.setREPLEvaluator { [weak host] code, policy in
                 guard let repl = await host?.makeREPL() else { throw AgentDispatchError.replUnavailable }
                 return try await repl.evaluate(code, context: policy).reply
@@ -1057,6 +1193,7 @@ final class OhmMacAskBackend: BrowserAskBackend {
     private func finish(threadID: UUID, turnID: UUID, cleanupSecrets: Bool = false) {
         turns.finish(threadID: threadID, turnID: turnID)
         approvals.deny(turnID: turnID)
+        secretRouter.cancel(turnID: turnID)
         guard let host = threadHosts[threadID] else { return }
         let ownsTurn = host.activeTurn?.turnID == turnID
         if ownsTurn {
@@ -1073,6 +1210,107 @@ final class OhmMacAskBackend: BrowserAskBackend {
             await host.dispatcher.closeHiddenCopies()
             await host.dispatcher.endComputerUse()
         }
+    }
+
+    // MARK: - Actions - Reactive Engines & Secrets
+
+    private func hooksEngine() -> OhmHooksEngine {
+        if let existing = hooksEngineStorage { return existing }
+        let created = OhmHooksEngine()
+        hooksEngineStorage = created
+        return created
+    }
+
+    private func processWatcher() -> OhmProcessWatcher {
+        if let existing = processWatcherStorage { return existing }
+        let created = OhmProcessWatcher { [weak self] event in
+            Task { @MainActor [weak self] in await self?.handleWatchedJobEvent(event) }
+        }
+        processWatcherStorage = created
+        return created
+    }
+
+    private func pullRequestWatcher() -> OhmPullRequestWatcher {
+        if let existing = pullRequestWatcherStorage { return existing }
+        let created = OhmPullRequestWatcher { [weak self] event in
+            Task { @MainActor [weak self] in await self?.handlePRWatchEvent(event) }
+        }
+        created.loadIfNeeded()
+        pullRequestWatcherStorage = created
+        return created
+    }
+
+    private func scheduledTaskStore() -> OhmScheduledTaskStore {
+        if let existing = scheduledTaskStoreStorage { return existing }
+        let created = OhmScheduledTaskStore(dispatchHandler: { [weak self] task in
+            await self?.handleScheduledTask(task)
+        })
+        created.loadIfNeeded()
+        scheduledTaskStoreStorage = created
+        return created
+    }
+
+    private func handleWatchedJobEvent(_ event: OhmWatchedJobEvent) async {
+        guard let lifecycle = makeOrchestrationHost?(event.threadID, UUID()) as? any AgentThreadLifecycleHost else {
+            return
+        }
+        switch event {
+        case .completed(let job, let exitCode, let logTail, let note):
+            let outcome = exitCode == 0 ? "done" : (exitCode == nil ? "exited" : "failed")
+            let summary =
+                exitCode.map { "\(job.label) exited (\($0))" }
+                ?? note.map { "\(job.label): \($0)" }
+                ?? "\(job.label) exited"
+            var wakePrompt = "Watched job \"\(job.label)\" (PID \(job.pid)) [\(outcome)]: \(summary)."
+            if let logTail, !logTail.isEmpty { wakePrompt += "\nLog tail:\n\(logTail)" }
+            await lifecycle.completeBackgroundTask(
+                id: job.id.uuidString, outcome: outcome, summary: summary, wakePrompt: wakePrompt)
+        case .timedOut(let job, let logTail):
+            let summary = "\(job.label) timed out"
+            var wakePrompt =
+                "Watched job \"\(job.label)\" (PID \(job.pid)) timed out after "
+                + "\(Int(job.timeoutSeconds ?? 0))s."
+            if let logTail, !logTail.isEmpty { wakePrompt += "\nLog tail:\n\(logTail)" }
+            await lifecycle.completeBackgroundTask(
+                id: job.id.uuidString, outcome: "timed_out", summary: summary, wakePrompt: wakePrompt)
+        }
+    }
+
+    private func handlePRWatchEvent(_ event: OhmPRWatchEvent) async {
+        guard let lifecycle = makeOrchestrationHost?(event.watch.threadID, UUID()) as? any AgentThreadLifecycleHost
+        else { return }
+        let outcome = event.stopped ? "stopped" : (event.bullets.first?.rawValue ?? "updated")
+        let summary = "PR \(event.watch.repository)#\(event.watch.prNumber): \(event.summary)"
+        await lifecycle.enqueueWake(
+            source: "monitor", outcome: outcome, summary: summary, taskIDs: [event.watch.id.uuidString],
+            prompt: summary, mode: "immediate")
+    }
+
+    private func handleScheduledTask(_ task: OhmScheduledTask) async {
+        guard let threadID = task.boundThreadID,
+            let lifecycle = makeOrchestrationHost?(threadID, UUID()) as? any AgentThreadLifecycleHost
+        else {
+            Self.logger.info("Scheduled task '\(task.title, privacy: .public)' fired without a bound thread.")
+            return
+        }
+        await lifecycle.deliverScheduledWake(
+            taskID: task.id.uuidString, title: task.title, prompt: task.prompt,
+            steerIfRunning: task.sendMode == .auto)
+    }
+
+    func pendingSecretRequest(for threadID: UUID) -> SecretPromptRequest? {
+        secretRouter.pendingRequest(for: threadID)
+    }
+
+    func answerSecret(requestID: UUID, values: [String: String], approved: Bool) {
+        secretRouter.answer(requestID: requestID, values: values, approved: approved)
+    }
+
+    private func requestSecret(_ request: SecretPromptRequest, threadID: UUID) async -> SecretPromptResponse {
+        guard let turnID = threadHosts[threadID]?.activeTurn?.turnID,
+            turns.isActive(threadID: threadID, turnID: turnID)
+        else { return .cancelled }
+        return await secretRouter.request(request, threadID: threadID, turnID: turnID)
     }
 
     private static func close(_ host: ThreadHost) async {
@@ -1099,6 +1337,108 @@ final class OhmMacAskBackend: BrowserAskBackend {
         return BrowserAskMemoryReceipt(
             id: receipt.blockID, title: receipt.title, filePath: receipt.filePath, scopeLabel: receipt.scopeLabel,
             matchReason: reason, score: receipt.score, excerpt: receipt.excerpt, tokenCost: receipt.tokenCost)
+    }
+}
+
+/// Routes ephemeral `request_secret` prompts through `OrbitSecretRequestCard` without persisting values.
+@MainActor
+final class OhmAskSecretRouter {
+    // MARK: - Types
+
+    private struct Pending {
+        let threadID: UUID
+        let turnID: UUID
+        let request: SecretPromptRequest
+        let continuation: CheckedContinuation<SecretPromptResponse, Never>
+        var dismissSheet: (() -> Void)?
+    }
+
+    // MARK: - Variables
+
+    var onChanged: (@MainActor (_ threadID: UUID, _ request: SecretPromptRequest?) -> Void)?
+    private var pending: [UUID: Pending] = [:]
+
+    // MARK: - Actions
+
+    func pendingRequest(for threadID: UUID) -> SecretPromptRequest? {
+        pending.values.first { $0.threadID == threadID }?.request
+    }
+
+    func request(
+        _ request: SecretPromptRequest, threadID: UUID, turnID: UUID
+    ) async -> SecretPromptResponse {
+        let id = request.requestID
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                guard !Task.isCancelled else {
+                    continuation.resume(returning: .cancelled)
+                    return
+                }
+                let window = NSApp?.keyWindow ?? NSApp?.mainWindow
+                guard onChanged != nil || window != nil else {
+                    continuation.resume(returning: .cancelled)
+                    return
+                }
+                var entry = Pending(
+                    threadID: threadID, turnID: turnID, request: request, continuation: continuation)
+                if onChanged == nil, let window {
+                    let card = OrbitSecretRequestCard(
+                        label: request.title,
+                        reason: request.reason,
+                        fields: request.fields.map {
+                            OrbitSecretRequestCard.Field(
+                                name: $0.name, label: $0.label, placeholder: $0.placeholder,
+                                secret: true, isOptional: $0.isOptional)
+                        },
+                        hasSurface: false,
+                        onSubmit: { [weak self] values in
+                            self?.answer(requestID: id, values: values, approved: true)
+                        },
+                        onCancel: { [weak self] in
+                            self?.answer(requestID: id, values: [:], approved: false)
+                        }
+                    )
+                    .padding(16)
+                    .frame(width: 420)
+                    let controller = NSHostingController(rootView: card)
+                    let sheet = NSWindow(contentViewController: controller)
+                    sheet.styleMask = [.titled]
+                    sheet.title = request.title
+                    window.beginSheet(sheet)
+                    entry.dismissSheet = { [weak window, weak sheet] in
+                        guard let sheet else { return }
+                        window?.endSheet(sheet)
+                    }
+                }
+                pending[id] = entry
+                onChanged?(threadID, request)
+            }
+        } onCancel: {
+            Task { @MainActor [weak self] in
+                self?.resolve(requestID: id, response: .cancelled)
+            }
+        }
+    }
+
+    func answer(requestID: UUID, values: [String: String], approved: Bool) {
+        resolve(
+            requestID: requestID,
+            response: approved ? SecretPromptResponse(approved: true, values: values) : .cancelled)
+    }
+
+    func cancel(threadID: UUID? = nil, turnID: UUID? = nil) {
+        let matches: (Pending) -> Bool = {
+            (threadID == nil || $0.threadID == threadID) && (turnID == nil || $0.turnID == turnID)
+        }
+        let ids = pending.compactMap { matches($0.value) ? $0.key : nil }
+        for id in ids { resolve(requestID: id, response: .cancelled) }
+    }
+
+    private func resolve(requestID: UUID, response: SecretPromptResponse) {
+        guard let entry = pending.removeValue(forKey: requestID) else { return }
+        entry.dismissSheet?()
+        onChanged?(entry.threadID, nil)
+        entry.continuation.resume(returning: response)
     }
 }
 

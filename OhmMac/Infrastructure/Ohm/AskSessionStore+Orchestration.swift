@@ -355,21 +355,48 @@ extension AskSessionStore {
             repoPath: repoPath,
             taskID: UUID(),
             title: branch)
+        let setupResult = await OhmHooksEngine().runWorktreeSetupScript(in: created.path, repoRoot: repoPath)
         update(threadID, content: false) {
             $0.workspacePath = created.path
             $0.delegatedWorktreePath = created.path
             $0.delegatedBranch = created.branch
         }
+        let setupNote =
+            setupResult.succeeded
+            ? ""
+            : " (setup script exited \(setupResult.exitCode): \(setupResult.output.prefix(240)))"
         let notification = AskWakeNotification(
             source: .system,
             outcome: "handoff",
-            summary: "Moved workspace to worktree \(created.branch).",
+            summary: "Moved workspace to worktree \(created.branch).\(setupNote)",
             taskIDs: [threadID.uuidString])
         let wakePrompt =
-            "Handoff succeeded. You're in the new worktree at \(created.path) on branch \(created.branch). "
-            + "Continue from here."
+            "Handoff succeeded. You're in the new worktree at \(created.path) on branch \(created.branch)."
+            + "\(setupNote) Continue from here."
         enqueueWake(notification, prompt: wakePrompt, in: threadID, mode: .immediate)
         return created.path
+    }
+
+    func unregisterBackgroundTask(id taskID: String, in threadID: UUID) {
+        guard var tasks = pendingBackgroundTasksByThread[threadID] else { return }
+        tasks.removeAll { $0.id == taskID }
+        pendingBackgroundTasksByThread[threadID] = tasks.isEmpty ? nil : tasks
+    }
+
+    func deliverScheduledWake(
+        taskID: String, title: String, prompt: String, in threadID: UUID, steerIfRunning: Bool
+    ) {
+        guard let target = visibleThread(threadID) else { return }
+        let notification = AskWakeNotification(
+            source: .scheduledTask,
+            outcome: "fired",
+            summary: title,
+            taskIDs: [taskID])
+        if steerIfRunning, target.isRunning {
+            send(prompt, in: threadID, clearsPendingAttachments: false, wakeNotification: notification)
+        } else {
+            enqueueWake(notification, prompt: prompt, in: threadID, mode: .queue)
+        }
     }
 
     func orchestratorThreadList(_ request: AgentThreadListRequest) throws -> AgentThreadListResult {
@@ -513,8 +540,8 @@ extension AskSessionStore {
     }
 }
 
-/// Thin `@MainActor`-forwarding adapter implementing `AgentOrchestrationHost` for a single turn.
-private final class StoreOrchestrationHost: AgentOrchestrationHost, @unchecked Sendable {
+/// Thin `@MainActor`-forwarding adapter implementing `AgentOrchestrationHost` and `AgentThreadLifecycleHost`.
+private final class StoreOrchestrationHost: AgentOrchestrationHost, AgentThreadLifecycleHost, @unchecked Sendable {
     private weak var store: AskSessionStore?
     private let parentThreadID: UUID
     private let parentTurnID: UUID
@@ -574,6 +601,92 @@ private final class StoreOrchestrationHost: AgentOrchestrationHost, @unchecked S
         try await MainActor.run {
             guard let store else { throw AgentDelegationError.unavailable }
             return try store.orchestratorThreadSend(request)
+        }
+    }
+
+    func forkThread(sourceThreadID: UUID, title: String?) async throws -> String {
+        try await MainActor.run {
+            guard let store else { throw AgentDelegationError.unavailable }
+            guard store.visibleThread(sourceThreadID) != nil else {
+                throw AgentDelegationError.threadNotFound(sourceThreadID)
+            }
+            guard let forked = store.forkThread(sourceThreadID, title: title) else {
+                throw AgentDelegationError.threadNotFound(sourceThreadID)
+            }
+            return forked.id.uuidString
+        }
+    }
+
+    func mergeBackThread(sourceThreadID: UUID, targetThreadID: UUID, summary: String) async throws -> String {
+        try await MainActor.run {
+            guard let store else { throw AgentDelegationError.unavailable }
+            guard store.visibleThread(sourceThreadID) != nil else {
+                throw AgentDelegationError.threadNotFound(sourceThreadID)
+            }
+            guard store.visibleThread(targetThreadID) != nil else {
+                throw AgentDelegationError.threadNotFound(targetThreadID)
+            }
+            guard store.mergeBackThread(sourceThreadID, into: targetThreadID, summary: summary) else {
+                throw AgentDelegationError.invalidTarget(
+                    "Could not merge threads; ensure they are distinct, share a workspace, and summary is non-empty.")
+            }
+            return targetThreadID.uuidString
+        }
+    }
+
+    func handoffThreadToWorktree(branch: String) async throws -> String {
+        guard let store else { throw AgentDelegationError.unavailable }
+        return try await store.handoffThreadToWorktree(parentThreadID, branch: branch)
+    }
+
+    func registerBackgroundTask(id: String, source: String, title: String) async {
+        await MainActor.run {
+            guard let store, store.visibleThread(parentThreadID) != nil else { return }
+            let wakeSource = AskWakeSource(rawValue: source) ?? .backgroundTask
+            store.registerBackgroundTask(
+                AskPendingBackgroundTask(id: id, source: wakeSource, title: title), in: parentThreadID)
+        }
+    }
+
+    func completeBackgroundTask(id: String, outcome: String, summary: String, wakePrompt: String?) async {
+        await MainActor.run {
+            guard let store else { return }
+            store.completeBackgroundTask(
+                id: id, in: parentThreadID, outcome: outcome, summary: summary, wakePrompt: wakePrompt,
+                mode: .immediate)
+        }
+    }
+
+    func unregisterBackgroundTask(id: String) async {
+        await MainActor.run {
+            store?.unregisterBackgroundTask(id: id, in: parentThreadID)
+        }
+    }
+
+    func enqueueWake(
+        source: String, outcome: String, summary: String, taskIDs: [String], prompt: String, mode: String
+    ) async {
+        await MainActor.run {
+            guard let store else { return }
+            let notification = AskWakeNotification(
+                source: AskWakeSource(rawValue: source) ?? .system,
+                outcome: outcome,
+                summary: summary,
+                taskIDs: taskIDs)
+            let deliveryMode: AskWakeDeliveryMode =
+                switch mode {
+                case "coalesce": .coalesce
+                case "queue": .queue
+                default: .immediate
+                }
+            store.enqueueWake(notification, prompt: prompt, in: parentThreadID, mode: deliveryMode)
+        }
+    }
+
+    func deliverScheduledWake(taskID: String, title: String, prompt: String, steerIfRunning: Bool) async {
+        await MainActor.run {
+            store?.deliverScheduledWake(
+                taskID: taskID, title: title, prompt: prompt, in: parentThreadID, steerIfRunning: steerIfRunning)
         }
     }
 }
