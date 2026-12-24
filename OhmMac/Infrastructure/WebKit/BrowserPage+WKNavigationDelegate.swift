@@ -191,7 +191,7 @@ extension BrowserPage: WKNavigationDelegate {
             // of a user gesture and must remain subject to automatic-download policy.
             isUserInitiated: feedbackSource != nil,
             feedbackSource: feedbackSource)
-        discardDownloadOnlySurfaceIfNeeded()
+        discardEmptySurfaceIfNeeded()
     }
 
     func webView(
@@ -208,7 +208,7 @@ extension BrowserPage: WKNavigationDelegate {
             download, in: webView,
             isUserInitiated: feedbackSource != nil,
             feedbackSource: feedbackSource)
-        discardDownloadOnlySurfaceIfNeeded()
+        discardEmptySurfaceIfNeeded()
     }
 
     /// Hands a download the page's web view started to WebKit's binding, which

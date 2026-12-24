@@ -17,8 +17,8 @@ thus it is still updated through Sparkle 2.
 Ohm 0.11 opened the release line with `MARKETING_VERSION = 0.11.0`, and its
 first stable tag is `v0.11.0`; later releases on the line, such as security
 updates, follow as `0.11.x` with tags such as `v0.11.1`. User-facing release
-copy calls it Ohm 0.11. Mac requires macOS 15 or later on Apple silicon or
-Intel, as one universal app; iPhone and iPad remain WebKit apps with 26.1
+copy calls it Ohm 0.11. Mac requires macOS 15 or later on Apple
+silicon; iPhone and iPad remain WebKit apps with 26.1
 deployment targets. The packaged Mac app and Sparkle feed take the higher
 minimum macOS version required by the engine and the native UI framework.
 

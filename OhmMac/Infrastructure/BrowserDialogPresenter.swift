@@ -375,6 +375,15 @@ final class BrowserDialogPresenter {
         spaceName: String
     ) async -> BrowserExternalSchemePromptResponse {
         let scheme = destinationURL.scheme?.lowercased() ?? "link"
+        guard NSWorkspace.shared.urlForApplication(toOpen: destinationURL) != nil else {
+            let alert = NSAlert()
+            alert.messageText = String(localized: "No app on this Mac opens “\(scheme)” links.")
+            alert.informativeText = String(
+                localized: "\(origin.host) wants to open \(Self.externalDestinationLabel(for: destinationURL)).")
+            alert.addButton(withTitle: String(localized: "OK"))
+            present(alert) { _ in }
+            return .cancel
+        }
         return await withCheckedContinuation { continuation in
             let alert = NSAlert()
             alert.messageText = String(localized: "Open this “\(scheme)” link in another app?")

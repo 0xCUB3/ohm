@@ -1,0 +1,46 @@
+{
+  "entries": [
+    {
+      "id": "mac-apple-silicon-only",
+      "category": "improved",
+      "message": "Ohm for Mac is now made for Apple silicon only.",
+      "platforms": [
+        "mac"
+      ]
+    },
+    {
+      "id": "app-links-without-an-app",
+      "category": "fixed",
+      "message": "When no app on your Mac can open a site’s link, Ohm says so instead of asking and then doing nothing.",
+      "platforms": [
+        "mac"
+      ]
+    },
+    {
+      "id": "app-links-leave-no-empty-page",
+      "category": "fixed",
+      "message": "A page a site opened only to send you to another app closes once the app has the link.",
+      "platforms": [
+        "mac",
+        "ios"
+      ]
+    },
+    {
+      "id": "smoother-space-switch",
+      "category": "improved",
+      "message": "Switching Spaces no longer makes the sidebar stutter.",
+      "platforms": [
+        "mac"
+      ]
+    },
+    {
+      "id": "quiet-loading-ring",
+      "category": "improved",
+      "message": "The spinner on a loading tab or a working chat takes next to no power.",
+      "platforms": [
+        "mac",
+        "ios"
+      ]
+    }
+  ]
+}

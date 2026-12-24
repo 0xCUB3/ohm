@@ -44,7 +44,8 @@ struct OrbitSidebarView: View {
                 if layout.showsSidebar, spaces.count > 1 {
                     spacePager
                 } else {
-                    spacePage(space)
+                    // Another Space's rows take these ones' place. They don't move there.
+                    spacePage(space).id(space.id)
                 }
             }
         }
@@ -57,6 +58,8 @@ struct OrbitSidebarView: View {
             LazyHStack(spacing: 0) {
                 ForEach(spaces) { space in
                     spacePage(space)
+                        // The page slides in whole. Moving with it, its texts would be laid out and drawn for every frame.
+                        .transaction(value: activeID) { $0.animation = nil }
                         .containerRelativeFrame(.horizontal)
                         .allowsHitTesting(activeID == space.id)
                         .accessibilityHidden(activeID != space.id)

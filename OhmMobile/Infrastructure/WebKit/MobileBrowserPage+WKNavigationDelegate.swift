@@ -131,7 +131,7 @@ extension MobileBrowserPage: WKNavigationDelegate {
         didBecome download: WKDownload
     ) {
         startDownload(download, from: navigationAction.request.url)
-        discardDownloadOnlySurfaceIfNeeded()
+        discardEmptySurfaceIfNeeded()
     }
 
     func webView(
@@ -140,7 +140,7 @@ extension MobileBrowserPage: WKNavigationDelegate {
         didBecome download: WKDownload
     ) {
         startDownload(download, from: download.originalRequest?.url ?? navigationResponse.response.url)
-        discardDownloadOnlySurfaceIfNeeded()
+        discardEmptySurfaceIfNeeded()
     }
 
     /// Hands a download the page's web view started to WebKit's binding, which

@@ -267,6 +267,7 @@ final class MobileBrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
         pageEngine = webKitPage.engine
 
         super.init()
+        externalSchemeCoordinator.handedOff = { [weak self] in self?.discardEmptySurfaceIfNeeded() }
         zoomSession.apply = { [weak self] zoom in self?.enginePage.zoom(to: zoom) }
         if pageZoom != BrowserDefaultPageZoomStore.defaultLevel {
             webView.pageScale = pageZoom
