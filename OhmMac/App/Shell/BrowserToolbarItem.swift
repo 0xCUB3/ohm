@@ -177,7 +177,7 @@ struct BrowserToolbarItem {
         return item
     }
 
-    /// Gives `item` its image and its own menu, which it needs only once the overflow menu opens.
+    /// Gives `item` its image and its own menu, which it needs only once it is in the overflow menu.
     func fill(_ item: NSMenuItem, in state: BrowserToolbarState) {
         guard item.image == nil else { return }
         item.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)

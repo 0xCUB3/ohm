@@ -145,6 +145,7 @@ final class BrowserWindowToolbar: NSObject {
             arrange(arrangement.items(showing: shownExtensions))
         }
         for item in toolbar.items { refresh(item) }
+        Task { toolbar.items.forEach(fillOverflow) }
         limitPage()
         dressAskItems()
         // What it shows is gone, or its Space has locked.
@@ -271,8 +272,18 @@ final class BrowserWindowToolbar: NSObject {
         for item in toolbar.items { (item.view as? BrowserToolbarLocationHost)?.fit(locationWidths) }
     }
 
-    private func itemFlipped() {
+    /// Readies what stands for `item` in the overflow menu, once it is there. Before the window shows, every item
+    /// counts as out of sight.
+    private func fillOverflow(_ item: NSToolbarItem) {
+        guard window?.isVisible == true, !item.isVisible, !item.isHidden, let row = item.menuFormRepresentation else {
+            return
+        }
+        BrowserToolbarItem.named(item.itemIdentifier.rawValue, in: state)?.fill(row, in: state)
+    }
+
+    private func itemFlipped(_ item: NSToolbarItem) {
         flips += 1
+        Task { fillOverflow(item) }
         // What comes back from the overflow menu as a pane moves is there at once.
         if settling != nil { Task { withoutAnimation {} } }
         // The toolbar is in the middle of its own layout here.
@@ -336,10 +347,8 @@ final class BrowserWindowToolbar: NSObject {
 
 extension BrowserWindowToolbar: NSMenuItemValidation {
     func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
-        guard let name = menuItem.representedObject as? String, let kind = BrowserToolbarItem.named(name, in: state)
-        else { return false }
-        kind.fill(menuItem, in: state)
-        return kind.isEnabled(state)
+        (menuItem.representedObject as? String).flatMap { BrowserToolbarItem.named($0, in: state) }?.isEnabled(state)
+            ?? false
     }
 }
 
@@ -379,8 +388,8 @@ extension BrowserWindowToolbar: NSToolbarDelegate {
         let item = BrowserToolbarItem.named(identifier.rawValue, in: state)?.make(for: self, inPalette: !isInserted)
         if isInserted, let item {
             refresh(item)
-            visibility[identifier] = item.observe(\.isVisible) { [weak self] _, _ in
-                MainActor.assumeIsolated { self?.itemFlipped() }
+            visibility[identifier] = item.observe(\.isVisible) { [weak self] item, _ in
+                MainActor.assumeIsolated { self?.itemFlipped(item) }
             }
         }
         return item
