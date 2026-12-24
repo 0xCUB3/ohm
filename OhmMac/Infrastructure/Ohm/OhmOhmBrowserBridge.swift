@@ -397,15 +397,11 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
     }
 
     func showComputerUse(_ use: ComputerUse) async {
-        var use = use
-        use.agent = agentName
-        OhmComputerUseBar.shared.show(use)
         let stop = use.stop
         OhmUsedApps.shared.use(use.app, by: agentID) { Task { await stop() } }
     }
 
     func endComputerUse(chatID: UUID) async {
-        OhmComputerUseBar.shared.end(chatID)
         OhmUsedApps.shared.rest(agentID)
     }
 

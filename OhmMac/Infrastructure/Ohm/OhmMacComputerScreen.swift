@@ -15,11 +15,13 @@ struct OhmMacComputerScreen: ComputerScreen {
         func hash(into hasher: inout Hasher) { hasher.combine(CFHash(native)) }
     }
 
-    /// The app that had the front before this one was brought there.
+    /// What the hand remembers of a moment ago, such as the app that had the front before this one was brought there.
     private final class Earlier {
         var app: NSRunningApplication?
         /// How many windows and menus this app showed then.
         var windows = 0
+        /// When the pointer last moved.
+        var pointed: ContinuousClock.Instant?
     }
 
     // MARK: - Static Variables
@@ -107,7 +109,10 @@ struct OhmMacComputerScreen: ComputerScreen {
 
     var hasOpenedSomething: Bool { windowCount > earlier.windows }
 
-    private var windowCount: Int { OhmMacComputerWindow.onScreen().count { $0.pid == app.processIdentifier } }
+    /// The button macOS puts on a shared window is a window of its own, no higher than its title bar.
+    private var windowCount: Int {
+        OhmMacComputerWindow.onScreen().count { $0.pid == app.processIdentifier && $0.bounds.height > 24 }
+    }
 
     /// The window the app works in: the one it says has the keyboard, or else its frontmost.
     var workingWindow: OhmMacComputerWindow? {
@@ -425,29 +430,35 @@ struct OhmMacComputerScreen: ComputerScreen {
 
     // MARK: - Actions - Keyboard
 
+    /// Types letter by letter, as a person does. Many apps read only the first letter of a key.
     func send(_ text: String) throws {
-        var chunk: [UInt16] = []
-        for character in text {
+        for (index, character) in text.enumerated() {
             // An event carries at most 20 UTF-16 units.
-            if chunk.count + character.utf16.count > 20 {
-                try post(ComputerStroke(keyCode: 0), text: chunk)
-                chunk.removeAll()
-            }
-            chunk.append(contentsOf: character.utf16)
+            let letter = Array(character.utf16.prefix(20))
+            if index % 20 == 0 { try checkKeyboard() }
+            try post(ComputerStroke(keyCode: 0), text: letter)
+            if index % 20 == 19 { pause(0.01) }
         }
-        if !chunk.isEmpty { try post(ComputerStroke(keyCode: 0), text: chunk) }
+        pause(0.01)
     }
 
-    func send(_ stroke: ComputerStroke) throws { try post(stroke, text: []) }
+    func send(_ stroke: ComputerStroke) throws {
+        try checkKeyboard()
+        try post(stroke, text: [])
+        pause(0.01)
+    }
 
-    /// Sends one key, or `text` in its place, to the app's process alone, once it is sure no password field has the
-    /// keyboard.
-    private func post(_ stroke: ComputerStroke, text: [UInt16]) throws {
+    /// Throws when a password field has the keyboard.
+    private func checkKeyboard() throws {
         try Task.checkCancellation()
         guard !IsSecureEventInputEnabled(), focused.map(isSecure) != true else {
             throw BrowserBridgeError.unsupportedAction(
                 "A password field has the keyboard. Computer use never types there; ask the user to.")
         }
+    }
+
+    /// Sends one key, or `text` in its place, to the app's process alone.
+    private func post(_ stroke: ComputerStroke, text: [UInt16]) throws {
         let source = CGEventSource(stateID: .privateState)
         for isDown in [true, false] {
             guard let event = CGEvent(keyboardEventSource: source, virtualKey: stroke.keyCode, keyDown: isDown) else {
@@ -459,7 +470,6 @@ struct OhmMacComputerScreen: ComputerScreen {
             if !text.isEmpty { event.keyboardSetUnicodeString(stringLength: text.count, unicodeString: text) }
             event.postToPid(app.processIdentifier)
         }
-        pause(0.01)
     }
 
     // MARK: - Actions - Working Behind
@@ -648,8 +658,11 @@ struct OhmMacComputerScreen: ComputerScreen {
         let window = workingWindow
         // One queue keeps the places in order.
         DispatchQueue.main.async { OhmUsedApps.shared.show(gesture, at: frame, in: window) }
-        // The person sees where it goes before anything changes there.
-        if window?.isOnScreen == true { pause(OhmAgentPointerView.lead / .seconds(1)) }
+        // The person sees where work begins before anything changes there. After that the pointer keeps up by itself.
+        if window?.isOnScreen == true, earlier.pointed.map({ .now - $0 > .seconds(1) }) ?? true {
+            pause(OhmAgentPointerView.lead / .seconds(1))
+        }
+        earlier.pointed = .now
     }
 
     func element(at point: CGPoint) -> Element? {

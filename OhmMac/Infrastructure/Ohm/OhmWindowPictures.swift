@@ -4,7 +4,7 @@ import OhmAgentRuntime
 
 /// Pictures of one window of another app, never of anything over it, with every password and card number covered.
 ///
-/// Each is a picture of its own: macOS marks a window that is streamed with a badge over its buttons.
+/// Each is a picture of its own, taken only when someone looks.
 struct OhmWindowPictures {
     // MARK: - Static Variables
 
@@ -27,12 +27,7 @@ struct OhmWindowPictures {
     /// Pictures at most `side` pixels wide and high, for a card unless said.
     init(_ window: OhmMacComputerWindow, side: CGFloat = cardSide) async throws {
         self.window = window
-        let content = try await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: false)
-        let shared = content.windows.first {
-            $0.windowID == window.id && $0.owningApplication?.processID == window.pid
-        }
-        guard let shared else { throw BrowserBridgeError.scriptError("That window is gone.") }
-        filter = SCContentFilter(desktopIndependentWindow: shared)
+        filter = try await Self.filter(of: window)
         let size = filter.contentRect.size
         let scale = min(CGFloat(filter.pointPixelScale), side / max(size.width, size.height, 1))
         configuration.width = max(1, Int(size.width * scale))
@@ -42,6 +37,16 @@ struct OhmWindowPictures {
     }
 
     // MARK: - Actions
+
+    /// What macOS calls `window` to picture or share it alone.
+    static func filter(of window: OhmMacComputerWindow) async throws -> SCContentFilter {
+        let content = try await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: false)
+        let shared = content.windows.first {
+            $0.windowID == window.id && $0.owningApplication?.processID == window.pid
+        }
+        guard let shared else { throw BrowserBridgeError.scriptError("That window is gone.") }
+        return SCContentFilter(desktopIndependentWindow: shared)
+    }
 
     /// The window now, for a card that shows many. One found clean a moment ago isn't searched again, and the search
     /// after one picture is the one before the next.

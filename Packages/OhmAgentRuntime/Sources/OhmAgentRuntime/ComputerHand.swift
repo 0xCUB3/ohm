@@ -49,7 +49,8 @@ public final class ComputerHand<Screen: ComputerScreen> {
         ]
     }
 
-    /// Parts of a window's frame that say nothing `scroll` and `set` don't do better.
+    /// Parts of a window's frame that say nothing `scroll` and `set` don't do better. The buttons that close and zoom it
+    /// are left out as well, as every window has them and the menus do the same.
     private static var fittings: Set<String> {
         ["AXScrollBar", "AXRuler", "AXRulerMarker", "AXSplitter", "AXGrowArea", "AXValueIndicator"]
     }
@@ -165,7 +166,8 @@ public final class ComputerHand<Screen: ComputerScreen> {
             return
         }
         walk.visited += 1
-        guard var reading = screen.read(element), !Self.fittings.contains(reading.role) else { return }
+        guard var reading = screen.read(element), !Self.fittings.contains(reading.role), !reading.isWindowControl
+        else { return }
         if reading.role == "AXMenuBar" {
             // One line names the menus, which `menu` opens by those names.
             let menus = reading.children.compactMap { child in screen.read(child).map { (child, $0) } }
@@ -195,7 +197,7 @@ public final class ComputerHand<Screen: ComputerScreen> {
                     bounds: reading.frame.map(ComputerBounds.init),
                     hiddenRows: reading.hiddenRows > 0 ? reading.hiddenRows : nil))
             let isMenu = reading.role.hasPrefix("AXMenu")
-            if !isMenu, !reading.isWindowControl, reading.role != "AXWindow", reading.name != nil || value != nil {
+            if !isMenu, reading.role != "AXWindow", reading.name != nil || value != nil {
                 walk.spoken += 1
             }
         }

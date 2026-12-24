@@ -30,6 +30,10 @@ final class OhmUsedApp: Identifiable {
     /// The window as it looks, or as it last looked.
     private(set) var picture: NSImage?
     @ObservationIgnored fileprivate var stop: (@MainActor () -> Void)?
+    /// Has macOS itself say that the window is in use.
+    @ObservationIgnored private lazy var share = OhmWindowShare { [weak self] in
+        self.map(OhmUsedApps.shared.remove)
+    }
     @ObservationIgnored private var lastAct = ContinuousClock.now
 
     nonisolated var id: String { app.bundleID + agentID.uuidString }
@@ -77,8 +81,15 @@ final class OhmUsedApp: Identifiable {
         } while phase == .working && !Task.isCancelled
     }
 
+    /// The agent acts, in `window` when it says which.
+    fileprivate func act(in window: OhmMacComputerWindow? = nil) {
+        if let window, window != self.window { self.window = window }
+        if let window = self.window, CGPreflightScreenCaptureAccess() { share.show(window) }
+    }
+
     fileprivate func rest() {
         guard phase == .working else { return }
+        share.end()
         (phase, mark, stop) = (.resting, nil, nil)
     }
 
@@ -128,11 +139,12 @@ final class OhmUsedApps {
         for other in apps where other.agentID == agentID && other !== used { other.rest() }
         if used.phase == .resting { (used.phase, used.since) = (.working, .now) }
         used.stop = stop
+        used.act()
     }
 
     /// The app of `window` works in it now.
     func attend(to window: OhmMacComputerWindow?) {
-        for used in used(in: window) where used.window != window { used.window = window }
+        for used in used(in: window) { used.act(in: window) }
     }
 
     /// The hand works at `frame`, a place on screen, in `window`.
@@ -159,6 +171,7 @@ final class OhmUsedApps {
     /// Takes the card away, and the app from the agent that is using it.
     func remove(_ used: OhmUsedApp) {
         used.stop?()
+        used.rest()
         apps.removeAll { $0 === used }
     }
 }

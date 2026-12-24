@@ -3,6 +3,11 @@ import SwiftUI
 
 /// Searchable conversation history shared by Ask tabs and the inspector.
 struct OrbitAskThreadSidebar: View {
+    // MARK: - Static Variables
+
+    /// The height of a list of one chat.
+    private static let oneRow: CGFloat = 58
+
     // MARK: - Variables
 
     let ask: AskSessionStore
@@ -94,6 +99,7 @@ struct OrbitAskThreadSidebar: View {
         .transaction(value: searchText) { $0.animation = nil }
         .animation(reduceMotion ? nil : .default, value: currentBuckets.ids)
         .animation(reduceMotion ? nil : .default, value: settledExpanded)
+        .animation(reduceMotion ? nil : .default, value: currentBuckets.settled.contains { $0.id == selectedThreadID })
         .animation(reduceMotion ? nil : .default, value: isUndoOffered)
         .onChange(of: currentBuckets.ids) { rowsAreMoving = true }
         .task { await ask.readFolders() }
@@ -111,7 +117,7 @@ struct OrbitAskThreadSidebar: View {
             .scrollContentBackground(.hidden)
     }
 
-    /// The settled chats, behind a bar that stays at the bottom, says how many there are and opens upward.
+    /// The settled chats, behind a bar that rests at the bottom, says how many there are and opens upward.
     @ViewBuilder
     private func settledShelf(_ items: [BrowserAskThread]) -> some View {
         if !items.isEmpty {
@@ -142,8 +148,12 @@ struct OrbitAskThreadSidebar: View {
                     Button("Undo", action: onUndoSettle).controlSize(.small).padding(.trailing, 36)
                 }
             }
-            if settledExpanded, searchText.isEmpty {
-                threadList { ForEach(items) { threadRow($0).tag($0.id) } }
+            // Closed, it still shows the chat that is open, and rises by that one row.
+            let shown = settledExpanded ? items : items.filter { $0.id == selectedThreadID }
+            if !shown.isEmpty, searchText.isEmpty {
+                threadList { ForEach(shown) { threadRow($0).tag($0.id) } }
+                    .scrollDisabled(!settledExpanded)
+                    .frame(height: settledExpanded ? nil : Self.oneRow)
             }
         }
     }

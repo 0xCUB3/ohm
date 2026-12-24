@@ -81,8 +81,6 @@ public struct ComputerUse: Sendable {
 
     public let app: ComputerApp
     public let chatID: UUID
-    /// What the person calls the agent. The bridge fills it in.
-    public var agent = ""
     /// Ends the agent's use of every app before its next action, and its task with it.
     public let stop: @Sendable () async -> Void
 }

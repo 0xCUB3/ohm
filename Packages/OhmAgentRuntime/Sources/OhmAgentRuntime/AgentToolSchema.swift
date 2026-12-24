@@ -2090,18 +2090,24 @@ public actor AgentToolDispatcher {
         else { return payload }
         let target = arguments.filter { ["app", "bundleId", "windowId"].contains($0.key) }
         let began = ContinuousClock.now
+        var changed = began
         var last: String?
         while computerUse.gate.acts, !Task.isCancelled {
-            guard let tree = try? await bridge.computerAction(action: "tree", arguments: target) else { break }
+            // One that just launched has nothing to read yet.
+            let tree = try? await bridge.computerAction(action: "tree", arguments: target)
+            guard tree != nil || opens else { break }
             let isAtRest = tree == last
             last = tree
             let waited = ContinuousClock.now - began
             let hasCome =
-                opens ? tree.contains(#""AXWindow""#) : !computerTrees.isShown(tree, of: app, windowID: windowID)
-            if isAtRest && hasCome || waited > (opens && !hasCome ? .seconds(6) : .milliseconds(hasCome ? 1_500 : 350))
-            {
-                break
-            }
+                tree.map {
+                    opens ? $0.contains(#""AXWindow""#) : !computerTrees.isShown($0, of: app, windowID: windowID)
+                } ?? false
+            if !isAtRest { changed = .now }
+            let patience: Duration = .milliseconds(hasCome ? 1_500 : opens ? 6_000 : 350)
+            if isAtRest && hasCome || waited > patience { break }
+            // One that runs without a window says no more however long it is given.
+            if tree != nil, isAtRest, .now - changed > .milliseconds(800) { break }
             try? await Task.sleep(for: .milliseconds(80))
         }
         guard let last else { return payload }
@@ -2111,7 +2117,7 @@ public actor AgentToolDispatcher {
         reply.merge(OhmJSON.parseObject(seen) ?? [:]) { $1 }
         // How it was done is only news when the app came forward.
         if reply["method"] as? String != ComputerOutcome.Method.front.rawValue { reply["method"] = nil }
-        reply["unchanged"] = nil
+        for key in ["unchanged", "bundleId", "name", "pid", "isActive"] { reply[key] = nil }
         return encodeJSON(reply)
     }
 

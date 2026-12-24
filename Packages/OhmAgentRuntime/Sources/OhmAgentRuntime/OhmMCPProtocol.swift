@@ -255,7 +255,9 @@ public enum OhmMCPProtocol {
                 "isError": false,
             ]
         }
-        var reply = toolTextResult(result.contentJSON, isError: result.isError)
+        var reply = toolTextResult(
+            (result.toolName == "computer" ? outline(in: result.contentJSON) : nil) ?? result.contentJSON,
+            isError: result.isError)
         // The picture itself saves an agent the call that opens its file.
         if !result.isError, result.toolName == "computer", let meta = OhmJSON.parseObject(result.contentJSON),
             let path = meta["path"] as? String, let mimeType = meta["mimeType"] as? String,
@@ -265,6 +267,17 @@ public enum OhmMCPProtocol {
             reply["content"] = [image] + (reply["content"] as? [[String: String]] ?? [])
         }
         return reply
+    }
+
+    /// An outline as plain lines, which cost an agent far less than the same in JSON, under what else the answer says.
+    private static func outline(in json: String) -> String? {
+        guard var answer = OhmJSON.parseObject(json), let outline = answer.removeValue(forKey: "outline") as? String
+        else { return nil }
+        let isChange = answer.removeValue(forKey: "changesOnly") != nil
+        if answer["ok"] as? Bool == true { answer["ok"] = nil }
+        answer["unchanged"] = nil
+        let news = answer.isEmpty ? nil : OhmJSON.string(answer)
+        return [news, isChange ? "Changed:" : nil, outline].compactMap(\.self).joined(separator: "\n")
     }
 
     public static func toolTextResult(_ text: String, isError: Bool) -> [String: Any] {
