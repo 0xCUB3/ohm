@@ -2233,7 +2233,7 @@
       "id": "mac-ask-tab-slides-with-the-sidebar",
       "category": "improved",
       "platforms": ["mac"],
-      "message": "Ask's tab moves smoothly as the sidebar opens and closes beside it, however long the chat."
+      "message": "Ask’s tab moves smoothly as the sidebar opens and closes beside it."
     },
     {
       "id": "mac-many-tabs-stay-quick",
