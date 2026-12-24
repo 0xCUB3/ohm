@@ -82,7 +82,9 @@ final class BrowserContentRuleListProvider: BrowserContentRuleListProviding {
                 lists = try await compiler.compile(
                     identifiers: set.identifiers,
                     source: { [core] identifier in
-                        try core.query(ContentRuleListSource(identifier: identifier)).source
+                        let list = try core.query(ContentRuleListSource(identifier: identifier))
+                        guard let path = list.path else { return list.source ?? "" }
+                        return try await Self.text(at: path)
                     },
                     store: ruleListStore
                 )
@@ -108,6 +110,11 @@ final class BrowserContentRuleListProvider: BrowserContentRuleListProviding {
             }
             return lists
         }
+    }
+
+    /// The rules run to many megabytes, which the main thread never reads.
+    @concurrent nonisolated private static func text(at path: String) async throws -> String {
+        try String(contentsOfFile: path, encoding: .utf8)
     }
 
     /// Every identifier that must stay in the store right now: the core's

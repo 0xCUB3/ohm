@@ -4375,7 +4375,8 @@ struct ContentMessagePosted: Equatable, Sendable {
 
 struct ContentRuleList: Equatable, Sendable {
     let identifier: String
-    let source: String
+    let path: String?
+    let source: String?
 }
 
 struct ContentRuleListSet: Equatable, Sendable {

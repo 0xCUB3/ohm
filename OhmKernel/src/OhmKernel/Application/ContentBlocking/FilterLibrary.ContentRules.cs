@@ -22,21 +22,16 @@ internal sealed partial class FilterLibrary {
 
     /// The source of the compiled list `identifier`, which the current or a
     /// recent set names. Throws `Rejected` for one the core no longer holds.
-    /// A list's source runs to megabytes, which go once the engine read it.
     public ContentRuleList Source(string identifier) {
         ArgumentNullException.ThrowIfNull(identifier);
-        CollectSoon();
         lock (gate) {
             if (folder is null)
                 return heldSources.TryGetValue(identifier, out var held)
-                    ? new(identifier, held) : throw new Rejected(new ContentRuleListUnavailable(identifier));
+                    ? new(identifier, Path: null, held) : throw new Rejected(new ContentRuleListUnavailable(identifier));
         }
         string path = RulesPath(identifier);
-        try {
-            return new(identifier, File.ReadAllText(path));
-        } catch (Exception error) when (error is IOException or UnauthorizedAccessException) {
-            throw new Rejected(new ContentRuleListUnavailable(identifier));
-        }
+        return File.Exists(path) ? new(identifier, path, Source: null)
+            : throw new Rejected(new ContentRuleListUnavailable(identifier));
     }
 
     /// Brings every output up to date with the lists: the content rules, and

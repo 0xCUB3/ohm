@@ -12,7 +12,7 @@ namespace OhmKernel.Native;
 public static class ContractCodec {
     /// SHA-256 of the canonical contract schema.
     public static ReadOnlySpan<byte> Fingerprint => [
-        0x02, 0x3f, 0x08, 0x65, 0x54, 0x74, 0xcd, 0xd6, 0xa1, 0x9c, 0x3c, 0xf6, 0xef, 0xf6, 0x5d, 0x06, 0x81, 0x79, 0x8e, 0x08, 0x6a, 0xe3, 0xe3, 0xf0, 0xd0, 0x14, 0xcc, 0x64, 0x61, 0x20, 0x03, 0x3d
+        0x33, 0xad, 0x2f, 0xc0, 0x50, 0xfe, 0xcb, 0xca, 0x0c, 0x8e, 0x1c, 0xc3, 0x47, 0x19, 0x5c, 0x09, 0x7a, 0xdc, 0xa8, 0x5d, 0xac, 0xf6, 0xf6, 0xde, 0x02, 0x18, 0xc4, 0x75, 0xcc, 0xd7, 0x73, 0x40
     ];
 
     /// SHA-256 of the engine contract alone, which an engine binding registers with.
@@ -12241,14 +12241,26 @@ public static class ContractCodec {
         ArgumentNullException.ThrowIfNull(reader);
         return new ContentRuleList(
             reader.ReadString(),
-            reader.ReadString());
+            reader.ReadPresence() ? (string?)reader.ReadString() : null,
+            reader.ReadPresence() ? (string?)reader.ReadString() : null);
     }
 
     public static void WriteContentRuleList(WireWriter writer, ContentRuleList value) {
         ArgumentNullException.ThrowIfNull(writer);
         ArgumentNullException.ThrowIfNull(value);
         writer.WriteString(value.Identifier);
-        writer.WriteString(value.Source);
+        if (value.Path is { } presentPath) {
+            writer.WritePresence(true);
+            writer.WriteString(presentPath);
+        } else {
+            writer.WritePresence(false);
+        }
+        if (value.Source is { } presentSource) {
+            writer.WritePresence(true);
+            writer.WriteString(presentSource);
+        } else {
+            writer.WritePresence(false);
+        }
     }
 
     public static ContentRuleListSet ReadContentRuleListSet(WireReader reader) {

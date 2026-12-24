@@ -3,8 +3,10 @@ namespace OhmKernel.Contracts;
 #region Models
 
 /// A content rule list: the versioned identifier a rule-list store compiles it
-/// under, and its WebKit content-rule JSON source.
-public sealed record ContentRuleList(string Identifier, string Source);
+/// under, and its WebKit content-rule JSON. That runs to many megabytes, so
+/// `Path` names the file that holds it where there is one, which the platform
+/// reads itself, away from its main thread; `Source` is the text otherwise.
+public sealed record ContentRuleList(string Identifier, string? Path, string? Source);
 
 /// The content rule lists a page that blocks applies, named by the versioned
 /// identifiers a rule-list store compiles them under. An identifier changes

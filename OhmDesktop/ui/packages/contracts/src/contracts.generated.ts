@@ -6,7 +6,7 @@ import { WireReader, WireWriter } from "./wire";
 import { type PluralForms, TextFormat } from "./TextFormat";
 
 /** SHA-256 of the canonical contract schema, which the core refuses any other than. */
-export const fingerprint = Uint8Array.of(0x02, 0x3f, 0x08, 0x65, 0x54, 0x74, 0xcd, 0xd6, 0xa1, 0x9c, 0x3c, 0xf6, 0xef, 0xf6, 0x5d, 0x06, 0x81, 0x79, 0x8e, 0x08, 0x6a, 0xe3, 0xe3, 0xf0, 0xd0, 0x14, 0xcc, 0x64, 0x61, 0x20, 0x03, 0x3d);
+export const fingerprint = Uint8Array.of(0x33, 0xad, 0x2f, 0xc0, 0x50, 0xfe, 0xcb, 0xca, 0x0c, 0x8e, 0x1c, 0xc3, 0x47, 0x19, 0x5c, 0x09, 0x7a, 0xdc, 0xa8, 0x5d, 0xac, 0xf6, 0xf6, 0xde, 0x02, 0x18, 0xc4, 0x75, 0xcc, 0xd7, 0x73, 0x40);
 /** SHA-256 of the engine contract alone, which an engine binding registers with. */
 export const engineFingerprint = Uint8Array.of(0xad, 0x9b, 0x95, 0x7b, 0x68, 0x21, 0x6a, 0x30, 0xe3, 0x40, 0x74, 0x51, 0x68, 0xdf, 0xcc, 0x2c, 0x2b, 0x3e, 0xa5, 0xf3, 0xde, 0xd0, 0x77, 0x5e, 0x73, 0xc4, 0x4a, 0x41, 0xd2, 0x54, 0x3d, 0x19);
 
@@ -14580,7 +14580,8 @@ export function ContentMessagePosted(fields: Omit<ContentMessagePosted, "$kind">
 
 export interface ContentRuleList {
     readonly identifier: string;
-    readonly source: string;
+    readonly path: string | null;
+    readonly source: string | null;
 }
 
 export interface ContentRuleListSet {
@@ -39432,12 +39433,24 @@ export function writeContentMessagePosted(writer: WireWriter, value: ContentMess
 
 export function readContentRuleList(reader: WireReader): ContentRuleList {
     const identifier = reader.readString();
-    const source = reader.readString();
-    return { identifier, source };
+    const path = (reader.readPresence() ? reader.readString() : null);
+    const source = (reader.readPresence() ? reader.readString() : null);
+    return { identifier, path, source };
 }
 export function writeContentRuleList(writer: WireWriter, value: ContentRuleList): void {
     writer.writeString(value.identifier);
-    writer.writeString(value.source);
+    if (value.path !== null && value.path !== undefined) {
+        writer.writePresence(true);
+        writer.writeString(value.path);
+    } else {
+        writer.writePresence(false);
+    }
+    if (value.source !== null && value.source !== undefined) {
+        writer.writePresence(true);
+        writer.writeString(value.source);
+    } else {
+        writer.writePresence(false);
+    }
 }
 
 export function readContentRuleListSet(reader: WireReader): ContentRuleListSet {

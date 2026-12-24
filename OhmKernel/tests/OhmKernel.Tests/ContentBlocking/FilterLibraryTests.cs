@@ -47,8 +47,10 @@ public sealed partial class FilterLibraryTests {
             return rules!;
         }
 
-        public IReadOnlyList<JsonNode> Rules(string identifier) =>
-            [.. JsonNode.Parse(Filters.Source(identifier).Source)!.AsArray().Select(rule => rule!)];
+        public IReadOnlyList<JsonNode> Rules(string identifier) {
+            var list = Filters.Source(identifier);
+            return [.. JsonNode.Parse(list.Source ?? File.ReadAllText(list.Path!))!.AsArray().Select(rule => rule!)];
+        }
     }
 
     private static string Action(JsonNode rule) => rule["action"]!["type"]!.GetValue<string>();

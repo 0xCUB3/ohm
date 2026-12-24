@@ -2240,6 +2240,12 @@
       "category": "fixed",
       "platforms": ["mac"],
       "message": "Switching tabs no longer takes more work with every tab opened since Ohm started."
+    },
+    {
+      "id": "ad-list-updates-are-quiet",
+      "category": "improved",
+      "message": "Updating the ad blocker’s lists no longer holds up the window or leaves memory behind.",
+      "platforms": ["mac", "ios"]
     }
   ]
 }
