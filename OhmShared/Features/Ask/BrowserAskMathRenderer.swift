@@ -99,6 +99,12 @@ enum BrowserAskMathParser {
         return found
     }
 
+    private static let bareDisplayEnvs: Set<String> = [
+        "equation", "equation*", "align", "align*", "aligned",
+        "gather", "gather*", "gathered", "multline", "multline*",
+    ]
+    private static let taskBoxes: [(String, Bool)] = [("[ ] ", false), ("[x] ", true), ("[X] ", true)]
+
     static func blocks(in text: String) -> [Block] {
         var result: [Block] = []
         var paragraph: [String] = []
@@ -151,11 +157,6 @@ enum BrowserAskMathParser {
                 paragraph = []
             }
         }
-
-        let bareDisplayEnvs: Set<String> = [
-            "equation", "equation*", "align", "align*", "aligned",
-            "gather", "gather*", "gathered", "multline", "multline*",
-        ]
 
         while lineIndex < lines.count {
             let line = lines[lineIndex]
@@ -238,7 +239,7 @@ enum BrowserAskMathParser {
                 } else {
                     mathBlock = (closing, first.isEmpty ? [] : [first])
                 }
-            } else if let envName = leadingBareDisplayEnvironment(trimmed, allowed: bareDisplayEnvs) {
+            } else if let envName = leadingBareDisplayEnvironment(trimmed, allowed: Self.bareDisplayEnvs) {
                 endParagraph()
                 let closing = "\\end{\(envName)}"
                 if trimmed.contains(closing) {
@@ -321,7 +322,7 @@ enum BrowserAskMathParser {
         let text = trimmed[space...].trimmingCharacters(in: .whitespaces)
         guard !text.isEmpty else { return nil }
         if ["-", "*", "+", "•"].contains(marker) {
-            for (box, isDone) in [("[ ] ", false), ("[x] ", true), ("[X] ", true)] where text.hasPrefix(box) {
+            for (box, isDone) in taskBoxes where text.hasPrefix(box) {
                 return (.task(isDone: isDone), String(text.dropFirst(box.count)))
             }
             return (.bullet, text)
@@ -776,6 +777,28 @@ struct BrowserAskDisplayMathBlock: View {
         return lines.count == pieces.count ? lines : nil
     }
 
+    private static let unwrappedEnvs = ["equation*", "equation", "multline*", "multline"]
+    private static let envAliases: [(String, String)] = [
+        ("align*", "aligned"),
+        ("align", "aligned"),
+        ("gather*", "gather"),
+        ("gathered", "gather"),
+        ("dcases", "cases"),
+        ("rcases", "cases"),
+    ]
+    private static let commaSeparators = [
+        ",\\qquad", ", \\qquad",
+        ",\\quad", ", \\quad",
+        ",\\;", ", \\;",
+        ",\\:", ", \\:",
+        ",\\ ", ", \\ ",
+        ",~", ", ~",
+    ]
+    private static let bareQuadSeparators = ["\\qquad", "\\quad"]
+    private static let matrixEnvs: Set<String> = [
+        "matrix", "pmatrix", "bmatrix", "Bmatrix", "vmatrix", "Vmatrix", "smallmatrix", "array", "cases",
+    ]
+
     /// Translates KaTeX/AMS environments and macros (`align`, `align*`, `equation`,
     /// `gather*`, `gathered`, `dcases`, `array`, `\operatorname`, `\boldsymbol`, nested `\boxed`)
     /// into exact equivalents that SwiftUIMath typesets natively.
@@ -783,7 +806,7 @@ struct BrowserAskDisplayMathBlock: View {
         var out = raw.trimmingCharacters(in: .whitespacesAndNewlines)
 
         // Unwrap equation / equation* / multline / multline* environments.
-        for env in ["equation*", "equation", "multline*", "multline"] {
+        for env in unwrappedEnvs {
             let open = "\\begin{\(env)}"
             let close = "\\end{\(env)}"
             if out.hasPrefix(open), out.hasSuffix(close) {
@@ -793,14 +816,6 @@ struct BrowserAskDisplayMathBlock: View {
         }
 
         // Map AMS environment aliases to SwiftUIMath's native table environments.
-        let envAliases: [(String, String)] = [
-            ("align*", "aligned"),
-            ("align", "aligned"),
-            ("gather*", "gather"),
-            ("gathered", "gather"),
-            ("dcases", "cases"),
-            ("rcases", "cases"),
-        ]
         for (from, to) in envAliases {
             out = out.replacingOccurrences(of: "\\begin{\(from)}", with: "\\begin{\(to)}")
             out = out.replacingOccurrences(of: "\\end{\(from)}", with: "\\end{\(to)}")
@@ -917,15 +932,15 @@ struct BrowserAskDisplayMathBlock: View {
             text[i...].hasPrefix(token)
         }
 
-        let commaSeparators = [
-            ",\\qquad", ", \\qquad",
-            ",\\quad", ", \\quad",
-            ",\\;", ", \\;",
-            ",\\:", ", \\:",
-            ",\\ ", ", \\ ",
-            ",~", ", ~",
-        ]
-        let bareQuadSeparators = ["\\qquad", "\\quad"]
+        func splitIfEquations(at nextIdx: String.Index) -> Bool {
+            let trimmed = current.trimmingCharacters(in: .whitespacesAndNewlines)
+            let remainder = text[nextIdx...].trimmingCharacters(in: .whitespacesAndNewlines)
+            guard trimmed.contains("="), remainder.contains("=") else { return false }
+            parts.append(trimmed)
+            current = ""
+            i = nextIdx
+            return true
+        }
 
         while i < text.endIndex {
             if matches("\\begin{") {
@@ -956,28 +971,15 @@ struct BrowserAskDisplayMathBlock: View {
                     i = text.index(i, offsetBy: sep.count)
                     continue
                 }
-                if let sep = bareQuadSeparators.first(where: { matches($0) }) {
-                    let nextIdx = text.index(i, offsetBy: sep.count)
-                    let trimmed = current.trimmingCharacters(in: .whitespacesAndNewlines)
-                    let remainder = String(text[nextIdx...]).trimmingCharacters(in: .whitespacesAndNewlines)
-                    if trimmed.contains("="), remainder.contains("=") {
-                        parts.append(trimmed)
-                        current = ""
-                        i = nextIdx
-                        continue
-                    }
+                if let sep = bareQuadSeparators.first(where: { matches($0) }),
+                    splitIfEquations(at: text.index(i, offsetBy: sep.count))
+                {
+                    continue
                 }
                 if ch == "," {
                     let nextIdx = text.index(after: i)
-                    if nextIdx < text.endIndex, text[nextIdx].isWhitespace {
-                        let trimmed = current.trimmingCharacters(in: .whitespacesAndNewlines)
-                        let remainder = String(text[nextIdx...]).trimmingCharacters(in: .whitespacesAndNewlines)
-                        if trimmed.contains("="), remainder.contains("=") {
-                            parts.append(trimmed)
-                            current = ""
-                            i = nextIdx
-                            continue
-                        }
+                    if nextIdx < text.endIndex, text[nextIdx].isWhitespace, splitIfEquations(at: nextIdx) {
+                        continue
                     }
                 }
             }
@@ -1002,9 +1004,6 @@ struct BrowserAskDisplayMathBlock: View {
     /// renders unary `-c` tightly rather than with binary operator spacing (`- c`).
     private static func wrapMatrixCellLeadingUnaryMinus(_ text: String) -> String {
         guard text.contains("\\begin{"), text.contains("-") else { return text }
-        let matrixEnvs: Set<String> = [
-            "matrix", "pmatrix", "bmatrix", "Bmatrix", "vmatrix", "Vmatrix", "smallmatrix", "array", "cases",
-        ]
         var out = ""
         out.reserveCapacity(text.count + 16)
         var i = text.startIndex
@@ -1090,16 +1089,25 @@ struct BrowserAskDisplayMathBlock: View {
         return out
     }
 
+    private static func countOccurrences(of token: String, in text: String) -> Int {
+        var count = 0
+        var searchStart = text.startIndex
+        while let range = text.range(of: token, range: searchStart..<text.endIndex) {
+            count += 1
+            searchStart = range.upperBound
+        }
+        return count
+    }
+
     private static func splitTopLevelEquations(_ text: String) -> [String] {
         var result: [String] = []
         var current = ""
         var envDepth = 0
-        let lines = text.components(separatedBy: "\n")
-        for line in lines {
+        for line in text.split(separator: "\n", omittingEmptySubsequences: false) {
             let trimmed = line.trimmingCharacters(in: .whitespaces)
             if trimmed.isEmpty { continue }
-            let begins = trimmed.components(separatedBy: "\\begin{").count - 1
-            let ends = trimmed.components(separatedBy: "\\end{").count - 1
+            let begins = countOccurrences(of: "\\begin{", in: trimmed)
+            let ends = countOccurrences(of: "\\end{", in: trimmed)
             if !current.isEmpty { current.append(" ") }
             current.append(trimmed)
             envDepth = max(0, envDepth + begins - ends)
@@ -1141,11 +1149,13 @@ struct BrowserAskRichParagraph: View {
         return AttributedString(text)
     }
 
+    private static let superscriptDigits = Array("⁰¹²³⁴⁵⁶⁷⁸⁹")
+
     /// `text` with the numbers of its footnotes raised, both where one is called for and where it stands.
     private static func raisingNotes(in text: String) -> String {
         guard text.contains("[^") else { return text }
         func raised(_ number: Substring) -> String {
-            String(number.map { Array("⁰¹²³⁴⁵⁶⁷⁸⁹")[$0.wholeNumberValue ?? 0] })
+            String(number.map { superscriptDigits[$0.wholeNumberValue ?? 0] })
         }
         // Between two backticks it is code, such as a pattern that leaves something out.
         return text.components(separatedBy: "`").enumerated().map { index, part in

@@ -62,13 +62,21 @@ final class OhmDeviceLinkBridge {
 
     // MARK: - Static Variables
 
+    private static let archiveDecoder: JSONDecoder = {
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        return decoder
+    }()
+    private static let archiveEncoder: JSONEncoder = {
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        return encoder
+    }()
     private static var archive: OhmLocalArchive<[LinkedDevice]> { .init("DeviceLink", "paired.json") }
     /// Whether this device is linked with any, read without making anything.
     static var hasDevices: Bool {
         guard let data = try? Data(contentsOf: archive.url) else { return false }
-        let decoder = JSONDecoder()
-        decoder.dateDecodingStrategy = .iso8601
-        return (try? decoder.decode([LinkedDevice].self, from: data))?.isEmpty == false
+        return (try? archiveDecoder.decode([LinkedDevice].self, from: data))?.isEmpty == false
     }
     private static let connectTimeout: Duration = .seconds(6)
     /// A device that took the connection answers at once, unless its Ohm is held up.
@@ -129,18 +137,15 @@ final class OhmDeviceLinkBridge {
 
     /// Keeps `device`, replacing one with its ID or key.
     func remember(_ device: LinkedDevice) {
-        do {
-            try PairedDevicesFileLock.withExclusiveLock(for: archive.url) {
-                var current = try loadDevicesUnlocked()
+        if mutatePairedDevices(
+            action: "save",
+            { current in
                 current.removeAll { $0.id == device.id || $0.publicKeyFingerprint == device.publicKeyFingerprint }
                 current.insert(device, at: 0)
-                try writeDevicesUnlocked(current)
-                devices = current
-            }
-            lastError = nil
+                return true
+            })
+        {
             onChange?()
-        } catch {
-            recordPersistenceError(error, action: "save")
         }
     }
 
@@ -151,18 +156,15 @@ final class OhmDeviceLinkBridge {
         reachable.remove(id)
         unreachable.remove(id)
         if FileManager.default.fileExists(atPath: archive.url.path) {
-            do {
-                try PairedDevicesFileLock.withExclusiveLock(for: archive.url) {
-                    var current = try loadDevicesUnlocked()
+            if !mutatePairedDevices(
+                action: "remove",
+                { current in
                     current.removeAll { $0.id == id }
-                    try writeDevicesUnlocked(current)
-                    devices = current
-                }
-                lastError = nil
-            } catch {
+                    return true
+                })
+            {
                 // Still evict the device in memory and tear down its link immediately.
                 devices.removeAll { $0.id == id }
-                recordPersistenceError(error, action: "remove")
             }
         } else {
             devices.removeAll { $0.id == id }
@@ -177,32 +179,15 @@ final class OhmDeviceLinkBridge {
 
     @discardableResult
     func setAccess(_ access: BrowserDeviceLinkAccess, for id: UUID) -> Bool {
-        guard FileManager.default.fileExists(atPath: archive.url.path) else {
-            devices = []
-            return false
-        }
         var updated = false
-        do {
-            try PairedDevicesFileLock.withExclusiveLock(for: archive.url) {
-                var current = try loadDevicesUnlocked()
-                guard let index = current.firstIndex(where: { $0.id == id }) else {
-                    devices = current
-                    return
-                }
-                current[index].grantedScope = Self.scope(for: access)
-                try writeDevicesUnlocked(current)
-                devices = current
-                updated = true
-            }
-            lastError = nil
-        } catch {
-            recordPersistenceError(error, action: "update access for")
-            return false
+        let succeeded = mutatePairedDevices(action: "update access for", requireFile: true) { current in
+            guard let index = current.firstIndex(where: { $0.id == id }) else { return false }
+            current[index].grantedScope = Self.scope(for: access)
+            updated = true
+            return true
         }
-        if updated {
-            onChange?()
-        }
-        return updated
+        if succeeded && updated { onChange?() }
+        return succeeded && updated
     }
 
     static func scope(for access: BrowserDeviceLinkAccess) -> DeviceLinkScope {
@@ -780,25 +765,13 @@ final class OhmDeviceLinkBridge {
         let wasUnreachable = unreachable.remove(id) != nil
         let becameReachable = reachable.insert(id).inserted || wasUnreachable
         var updated = false
-        if FileManager.default.fileExists(atPath: archive.url.path) {
-            do {
-                try PairedDevicesFileLock.withExclusiveLock(for: archive.url) {
-                    var current = try loadDevicesUnlocked()
-                    if let index = current.firstIndex(where: { $0.id == id }),
-                        Date().timeIntervalSince(current[index].lastSeenAt) > 60
-                    {
-                        current[index].lastSeenAt = Date()
-                        try writeDevicesUnlocked(current)
-                        updated = true
-                    }
-                    devices = current
-                }
-                lastError = nil
-            } catch {
-                recordPersistenceError(error, action: "update last-seen time for")
-            }
-        } else {
-            devices = []
+        _ = mutatePairedDevices(action: "update last-seen time for", requireFile: true) { current in
+            guard let index = current.firstIndex(where: { $0.id == id }),
+                Date().timeIntervalSince(current[index].lastSeenAt) > 60
+            else { return false }
+            current[index].lastSeenAt = Date()
+            updated = true
+            return true
         }
         if updated || becameReachable {
             onChange?()
@@ -808,21 +781,36 @@ final class OhmDeviceLinkBridge {
     /// Keeps where Mac `id` says it can be reached. A Mac that linked with this one from its side is known by nothing
     /// else, and only the holder of its key can answer there.
     func learn(_ routes: [OhmCore.LinkRoute], of id: UUID) async {
+        _ = mutatePairedDevices(action: "update routes for") { current in
+            guard let index = current.firstIndex(where: { $0.id == id }), current[index].kind.isMac,
+                !routes.isEmpty, current[index].routes != routes
+            else { return false }
+            current[index].routes = routes
+            return true
+        }
+        await reach(id)
+    }
+
+    /// Locks the paired-devices archive, loads it, applies `mutate`, and persists when it returns `true`.
+    private func mutatePairedDevices(
+        action: String, requireFile: Bool = false, _ mutate: (inout [LinkedDevice]) -> Bool
+    ) -> Bool {
+        if requireFile && !FileManager.default.fileExists(atPath: archive.url.path) {
+            devices = []
+            return false
+        }
         do {
             try PairedDevicesFileLock.withExclusiveLock(for: archive.url) {
                 var current = try loadDevicesUnlocked()
-                if let index = current.firstIndex(where: { $0.id == id }), current[index].kind.isMac, !routes.isEmpty,
-                    current[index].routes != routes
-                {
-                    current[index].routes = routes
-                    try writeDevicesUnlocked(current)
-                }
+                if mutate(&current) { try writeDevicesUnlocked(current) }
                 devices = current
             }
+            lastError = nil
+            return true
         } catch {
-            recordPersistenceError(error, action: "update routes for")
+            recordPersistenceError(error, action: action)
+            return false
         }
-        await reach(id)
     }
 
     /// Tries a device that seemed gone again, as when it has just connected from its side.
@@ -853,15 +841,11 @@ final class OhmDeviceLinkBridge {
             return []
         }
         let data = try Data(contentsOf: archive.url)
-        let decoder = JSONDecoder()
-        decoder.dateDecodingStrategy = .iso8601
-        return try decoder.decode([LinkedDevice].self, from: data)
+        return try Self.archiveDecoder.decode([LinkedDevice].self, from: data)
     }
 
     private func writeDevicesUnlocked(_ updated: [LinkedDevice]) throws {
-        let encoder = JSONEncoder()
-        encoder.dateEncodingStrategy = .iso8601
-        let encoded = try encoder.encode(updated)
+        let encoded = try Self.archiveEncoder.encode(updated)
         guard let data = SecretRedactor.redactStrings(inJSON: encoded) else {
             throw CocoaError(
                 .fileWriteUnknown,

@@ -1028,10 +1028,13 @@ final class AskSessionStore {
     /// The chats of Space `spaceID` by shelf, or those of every Space that match `query`.
     func triageBuckets(in spaceID: UUID?, workingShelfEnabled: Bool, query: String = "") -> TriageBuckets {
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        let hostNamesByID: [UUID?: String] = Dictionary(
-            hosts.map { ($0.id, $0.name.lowercased()) },
-            uniquingKeysWith: { first, _ in first }
-        )
+        let hostNamesByID: [UUID?: String] =
+            trimmed.isEmpty
+            ? [:]
+            : Dictionary(
+                hosts.map { ($0.id, $0.name.lowercased()) },
+                uniquingKeysWith: { first, _ in first }
+            )
         let visible = visibleThreads.filter { thread in
             guard !trimmed.isEmpty else { return true }
             if thread.title.lowercased().contains(trimmed) { return true }
@@ -1211,8 +1214,7 @@ final class AskSessionStore {
         let runningRemoteStop: (turnID: UUID, sessionID: UUID?, hostID: UUID)?
         if let existing {
             if let turn = existing.runningTurn {
-                running.removeValue(forKey: turn.id)?.cancel()
-                activeDeltaBatchers.removeValue(forKey: id)?.cancel()
+                cancelStreamingTurn(turn.id, in: id, flush: false)
                 runningRemoteStop = existing.hostDeviceID.map { (turn.id, existing.remoteSessionID, $0) }
             } else {
                 runningRemoteStop = nil
@@ -1364,8 +1366,7 @@ final class AskSessionStore {
             if clearsPendingAttachments, draft(for: id).trimmingCharacters(in: .whitespacesAndNewlines) == prompt {
                 composers[id] = nil
             }
-            running.removeValue(forKey: replaced.id)?.cancel()
-            activeDeltaBatchers.removeValue(forKey: id)?.flushNow()
+            cancelStreamingTurn(replaced.id, in: id, flush: true)
             endTurn(replaced.id, in: id, as: .redirected, steps: .interrupted)
         }
         dismissSuggestion(for: id)
@@ -1717,8 +1718,7 @@ final class AskSessionStore {
             return
         }
         pauseQueue(in: id)
-        running.removeValue(forKey: turn.id)?.cancel()
-        activeDeltaBatchers.removeValue(forKey: id)?.flushNow()
+        cancelStreamingTurn(turn.id, in: id, flush: true)
         endTurn(turn.id, in: id, as: .stopped, steps: .interrupted)
         save()
         let backend = backend(for: thread.hostDeviceID)
@@ -2405,6 +2405,12 @@ final class AskSessionStore {
     }
 
     // MARK: - Actions - State
+
+    private func cancelStreamingTurn(_ turnID: UUID, in threadID: UUID, flush: Bool) {
+        running.removeValue(forKey: turnID)?.cancel()
+        guard let batcher = activeDeltaBatchers.removeValue(forKey: threadID) else { return }
+        if flush { batcher.flushNow() } else { batcher.cancel() }
+    }
 
     private func backend(for hostDeviceID: UUID?) -> any BrowserAskBackend {
         hostDeviceID == nil ? local ?? remote : remote

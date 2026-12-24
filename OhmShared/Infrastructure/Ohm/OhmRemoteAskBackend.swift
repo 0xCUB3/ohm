@@ -380,15 +380,8 @@ final class OhmRemoteAskBackend: BrowserAskBackend {
 
     @discardableResult
     func answer(approvalID: UUID, allowed: Bool, always: Bool, hostDeviceID: UUID?) async -> Bool {
-        guard let host = hostDeviceID else { return false }
-        do {
-            try await bridge.call(host) {
-                try await $0.respondApproval(approvalID: approvalID, approved: allowed, always: always)
-            }
-            return true
-        } catch {
-            recordApprovalFailure(approvalID: approvalID, error: error)
-            return false
+        await sendApproval(approvalID: approvalID, hostDeviceID: hostDeviceID) {
+            try await $0.respondApproval(approvalID: approvalID, approved: allowed, always: always)
         }
     }
 
@@ -396,23 +389,25 @@ final class OhmRemoteAskBackend: BrowserAskBackend {
     func answerWorkspace(
         approvalID: UUID, allowed: Bool, chosenWorkspacePath: String?, hostDeviceID: UUID?
     ) async -> Bool {
-        guard let host = hostDeviceID else { return false }
-        do {
-            try await bridge.call(host) {
-                try await $0.respondApproval(
-                    approvalID: approvalID, approved: allowed, chosenWorkspacePath: chosenWorkspacePath)
-            }
-            return true
-        } catch {
-            recordApprovalFailure(approvalID: approvalID, error: error)
-            return false
+        await sendApproval(approvalID: approvalID, hostDeviceID: hostDeviceID) {
+            try await $0.respondApproval(
+                approvalID: approvalID, approved: allowed, chosenWorkspacePath: chosenWorkspacePath)
         }
     }
 
-    private func recordApprovalFailure(approvalID: UUID, error: Error) {
-        Self.logger.error(
-            "Failed to deliver approval \(approvalID.uuidString, privacy: .public): \(error.localizedDescription, privacy: .public)"
-        )
+    private func sendApproval(
+        approvalID: UUID, hostDeviceID: UUID?, _ call: @escaping @Sendable (DeviceLinkClient) async throws -> Void
+    ) async -> Bool {
+        guard let host = hostDeviceID else { return false }
+        do {
+            try await bridge.call(host, call)
+            return true
+        } catch {
+            Self.logger.error(
+                "Failed to deliver approval \(approvalID.uuidString, privacy: .public): \(error.localizedDescription, privacy: .public)"
+            )
+            return false
+        }
     }
 
     // MARK: - Actions - Chats
