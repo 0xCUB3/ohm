@@ -1,0 +1,1 @@
+Cancel a running delegated task and any descendant child tasks.

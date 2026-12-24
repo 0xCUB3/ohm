@@ -70,6 +70,14 @@ struct OrbitAskWorkSummary: Equatable, Sendable {
         "agent": ToolMeta(category: .agent, done: "Asked an agent", active: "Asking an agent"),
         "task": ToolMeta(category: .agent, done: "Asked an agent", active: "Asking an agent"),
         "invoke_subagent": ToolMeta(category: .agent, done: "Asked an agent", active: "Asking an agent"),
+        "delegate_task": ToolMeta(category: .agent, done: "Delegated task", active: "Delegating task"),
+        "task_status": ToolMeta(category: .agent, done: "Checked task", active: "Checking task"),
+        "task_cancel": ToolMeta(category: .agent, done: "Cancelled task", active: "Cancelling task"),
+        "orchestrator_capabilities": ToolMeta(category: .agent, done: "Checked agents", active: "Checking agents"),
+        "thread_list": ToolMeta(category: .agent, done: "Listed threads", active: "Listing threads"),
+        "thread_read": ToolMeta(category: .agent, done: "Read thread", active: "Reading thread"),
+        "thread_launch": ToolMeta(category: .agent, done: "Started thread", active: "Starting thread"),
+        "thread_send": ToolMeta(category: .agent, done: "Messaged thread", active: "Messaging thread"),
         "agent_wait": ToolMeta(category: .agent, done: "Heard from an agent", active: "Waiting for an agent"),
         "image_generation": ToolMeta(category: .other, done: "Made a picture", active: "Making a picture"),
         "compact": ToolMeta(category: .other, done: "Compacted the chat", active: "Compacting the chat"),
@@ -343,6 +351,7 @@ struct OrbitAskWorkSummary: Equatable, Sendable {
             case .read: return ToolMeta(category: .read, done: "Read file", active: "Reading", short: "Read")
             case .edit: return ToolMeta(category: .edit, done: "Edited file", active: "Editing", short: "Edited")
             case .command: return ToolMeta(category: .command, done: "Ran command", active: "Running", short: "Ran")
+            case .agent: return ToolMeta(category: .agent, done: "Asked an agent", active: "Asking an agent")
             case .mcp, .other: break
             }
         }

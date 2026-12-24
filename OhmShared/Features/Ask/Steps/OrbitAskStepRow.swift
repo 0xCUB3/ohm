@@ -13,6 +13,8 @@ struct OrbitAskStepActions {
     var openLink: (URL) -> Void = { _ in }
     /// Shows a file in the Finder, on the Mac that has it, which no other device offers.
     var revealPath: ((String) -> Void)?
+    /// Opens a delegated child thread when its summary row is clicked.
+    var openThread: ((UUID) -> Void)?
 
     // MARK: - Actions
 
@@ -276,36 +278,65 @@ struct OrbitAskStepView: View {
     // MARK: - Body
 
     var body: some View {
-        let object = object
-        VStack(alignment: .leading, spacing: 4) {
+        if let delegated = step.delegated {
+            let statusText: String = {
+                let base: String =
+                    switch delegated.status {
+                    case "done": String(localized: "Finished")
+                    case "failed": String(localized: "Failed")
+                    case "cancelled": String(localized: "Cancelled")
+                    case "waiting_for_approval": String(localized: "Needs input")
+                    default: String(localized: "Running")
+                    }
+                if let mac = delegated.macName, !mac.isEmpty { return "\(mac) · \(base)" }
+                return base
+            }()
             OrbitAskStepRow(
-                label: OrbitAskWorkSummary.label(of: step, isNamed: object != nil), object: object,
-                isCode: category == .command && step.page == nil,
-                isAside: OrbitAskWorkSummary.intent(of: step) != nil, lines: .init(of: [step]), ending: ending,
-                time: step.startedAt, duration: step.startedAt.flatMap { step.finishedAt?.timeIntervalSince($0) },
-                isActive: step.isActive, isOpen: opens ? isOpen : nil, press: press
+                label: delegated.title,
+                object: delegated.summary.isEmpty ? nil : delegated.summary,
+                isAside: true,
+                ending: statusText,
+                time: step.finishedAt ?? step.startedAt,
+                duration: step.startedAt.flatMap { step.finishedAt?.timeIntervalSince($0) },
+                isActive: delegated.status == "running",
+                isOpen: nil,
+                press: actions.openThread.map { open in { open(delegated.childThreadID) } }
             ) {
-                if let address = step.page?.address {
-                    OrbitAskSiteIcon(address: address)
-                } else {
-                    Image(systemName: OrbitAskWorkSummary.symbol(for: step.toolName, kind: step.kind))
+                OrbitProviderIcon(providerID: delegated.providerID, fallbackSymbol: "person.2", size: 14, muted: true)
+            }
+            .help(delegated.title)
+        } else {
+            let object = object
+            VStack(alignment: .leading, spacing: 4) {
+                OrbitAskStepRow(
+                    label: OrbitAskWorkSummary.label(of: step, isNamed: object != nil), object: object,
+                    isCode: category == .command && step.page == nil,
+                    isAside: OrbitAskWorkSummary.intent(of: step) != nil, lines: .init(of: [step]), ending: ending,
+                    time: step.startedAt, duration: step.startedAt.flatMap { step.finishedAt?.timeIntervalSince($0) },
+                    isActive: step.isActive, isOpen: opens ? isOpen : nil, press: press
+                ) {
+                    if let address = step.page?.address {
+                        OrbitAskSiteIcon(address: address)
+                    } else {
+                        Image(systemName: OrbitAskWorkSummary.symbol(for: step.toolName, kind: step.kind))
+                    }
+                }
+                .help(step.page?.address ?? OrbitAskWorkSummary.scrubbedDetail(for: step) ?? "")
+                .contextMenu { items }
+                if isOpen {
+                    OrbitAskStepDetail(step: step, work: work, picture: picture, actions: actions)
+                        .padding(.bottom, 6)
+                        .transition(.opacity)
+                        .environment(\.orbitAskSource, OrbitAskSource(.step(step.id), of: turn))
                 }
             }
-            .help(step.page?.address ?? OrbitAskWorkSummary.scrubbedDetail(for: step) ?? "")
-            .contextMenu { items }
-            if isOpen {
-                OrbitAskStepDetail(step: step, work: work, picture: picture, actions: actions)
-                    .padding(.bottom, 6)
-                    .transition(.opacity)
-                    .environment(\.orbitAskSource, OrbitAskSource(.step(step.id), of: turn))
+            .task {
+                // Opened before the turn went out of sight.
+                if isOpen, work == nil { read = await actions.work(step) }
             }
-        }
-        .task {
-            // Opened before the turn went out of sight.
-            if isOpen, work == nil { read = await actions.work(step) }
-        }
-        .onChange(of: quoting?.goal, initial: true) { _, goal in
-            if let goal = goal?.quote, goal.turnID == turn.id, goal.place == .step(step.id), !isOpen { press?() }
+            .onChange(of: quoting?.goal, initial: true) { _, goal in
+                if let goal = goal?.quote, goal.turnID == turn.id, goal.place == .step(step.id), !isOpen { press?() }
+            }
         }
     }
 

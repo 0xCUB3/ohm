@@ -1,0 +1,1 @@
+Check the live state and latest summary of a delegated task by taskId.

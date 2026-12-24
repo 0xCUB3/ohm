@@ -176,6 +176,7 @@ public actor OhmUnixMCPServer {
     private let onClientConnectionsChanged: (@Sendable ([MCPConnectedClient]) -> Void)?
     private var policyContextProvider: @Sendable () async -> AgentPolicyContext
     private var targetTabPolicyContextProvider: (@Sendable (UUID?) async -> AgentPolicyContext)?
+    private let excludedToolNamesProvider: @Sendable () async -> Set<String>
 
     private var serverFD: Int32 = -1
     private var boundSocketPath: String?
@@ -211,12 +212,14 @@ public actor OhmUnixMCPServer {
         targetTabPolicyContextProvider: (@Sendable (UUID?) async -> AgentPolicyContext)? = nil,
         clientAuthorizationHandler: (@Sendable (MCPClientIdentity) async -> MCPClientAuthDecision)? = nil,
         onClientConnectionsChanged: (@Sendable ([MCPConnectedClient]) -> Void)? = nil,
-        allowWorkspaceTools: Bool = false
+        allowWorkspaceTools: Bool = false,
+        excludedToolNamesProvider: @escaping @Sendable () async -> Set<String> = { [] }
     ) {
         self.socketURL = socketURL.standardizedFileURL
         self.dispatcher = dispatcher
         self.dispatcherSource = .shared(dispatcher)
         self.allowWorkspaceTools = allowWorkspaceTools
+        self.excludedToolNamesProvider = excludedToolNamesProvider
         self.sessionNonce = sessionNonce
         self.requireNonceHandshake = requireNonceHandshake
         self.preAuthTimeoutSeconds = max(0.05, preAuthTimeoutSeconds)
@@ -246,6 +249,7 @@ public actor OhmUnixMCPServer {
         self.dispatcher = nil
         self.dispatcherSource = .factory(dispatcherFactory)
         self.allowWorkspaceTools = false
+        self.excludedToolNamesProvider = { [] }
         self.sessionNonce = sessionNonce
         self.requireNonceHandshake = requireNonceHandshake
         self.preAuthTimeoutSeconds = max(0.05, preAuthTimeoutSeconds)
@@ -522,6 +526,7 @@ public actor OhmUnixMCPServer {
                 registry: registry,
                 dispatcherSource: dispatcherSource,
                 allowWorkspaceTools: allowWorkspaceTools,
+                excludedToolNamesProvider: excludedToolNamesProvider,
                 expectedNonce: sessionNonce,
                 requireNonceHandshake: requireNonceHandshake,
                 preAuthTimeoutSeconds: preAuthTimeoutSeconds,
@@ -782,9 +787,13 @@ public actor OhmUnixMCPServer {
             return OhmMCPProtocol.result(id: id, [String: Any]())
 
         case "tools/list":
+            let excluded = await context.excludedToolNamesProvider()
             return OhmMCPProtocol.result(
                 id: id,
-                OhmMCPProtocol.toolsListResult(includeWorkspaceTools: context.allowWorkspaceTools, pack: context.pack))
+                OhmMCPProtocol.toolsListResult(
+                    includeWorkspaceTools: context.allowWorkspaceTools,
+                    excludedTools: excluded,
+                    pack: context.pack))
 
         case "resources/list":
             return OhmMCPProtocol.result(id: id, OhmMCPProtocol.resourcesListResult())
@@ -796,7 +805,8 @@ public actor OhmUnixMCPServer {
             guard let name = params?["name"] as? String, !name.isEmpty else {
                 return OhmMCPProtocol.error(id: id, code: -32602, message: "Missing tool name")
             }
-            guard context.toolNames.contains(name) else {
+            let excluded = await context.excludedToolNamesProvider()
+            guard context.toolNames.contains(name), !excluded.contains(name) else {
                 return OhmMCPProtocol.error(id: id, code: -32601, message: "Tool not found: \(name)")
             }
             guard !context.registry.isStopped(peer: session.peerPID) else {
@@ -879,6 +889,7 @@ private struct ServeContext: Sendable {
     let registry: ClientRegistry
     let dispatcherSource: DispatcherSource
     let allowWorkspaceTools: Bool
+    let excludedToolNamesProvider: @Sendable () async -> Set<String>
     let expectedNonce: String
     let requireNonceHandshake: Bool
     let preAuthTimeoutSeconds: TimeInterval

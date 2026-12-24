@@ -431,7 +431,7 @@ public actor FolderMover {
 // MARK: - Git
 
 /// Runs git in one folder. It asks nobody anything, and runs no hook: the folder may hold what another Mac sent.
-private struct Git {
+struct Git {
     let folder: String
     private let environment: [String: String]
 
@@ -445,17 +445,25 @@ private struct Git {
 
     func succeeds(_ arguments: String...) -> Bool { (try? self(arguments)) != nil }
 
+    /// Non-blocking async git execution using `terminationHandler` so callers never block a cooperative thread.
+    func runAsync(_ arguments: [String], input: String? = nil) async throws -> String {
+        let scratch = FileManager.default.temporaryDirectory.appending(path: "ohm-git-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: scratch, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: scratch) }
+        let (question, answer, complaint) = ("in", "out", "err")
+        for name in [question, answer, complaint] {
+            try Data((name == question ? input ?? "" : "").utf8).write(to: scratch.appending(path: name))
+        }
+        let process = try configuredProcess(arguments, scratch: scratch)
+        let status: Int32 = try await withCheckedThrowingContinuation { continuation in
+            process.terminationHandler = { continuation.resume(returning: $0.terminationStatus) }
+            do { try process.run() } catch { continuation.resume(throwing: error) }
+        }
+        return try Self.finishOutput(arguments: arguments, status: status, scratch: scratch)
+    }
+
     /// What git answered, without the line break at its end.
     func callAsFunction(_ arguments: [String], input: String? = nil) throws -> String {
-        let process = Process()
-        process.executableURL = URL(filePath: "/usr/bin/git")
-        process.arguments =
-            ["-C", folder] + Self.settings.flatMap { ["-c", $0] } + arguments
-        var values = ProcessInfo.processInfo.environment.filter { !$0.key.hasPrefix("GIT_") }
-        values["PATH"] = "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
-        values.merge(Self.environment) { $1 }
-        values.merge(environment) { $1 }
-        process.environment = values
         let scratch = FileManager.default.temporaryDirectory.appending(path: "ohm-git-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: scratch, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: scratch) }
@@ -464,17 +472,34 @@ private struct Git {
         for name in [question, answer, complaint] {
             try Data((name == question ? input ?? "" : "").utf8).write(to: scratch.appending(path: name))
         }
-        process.standardInput = try FileHandle(forReadingFrom: scratch.appending(path: question))
-        process.standardOutput = try FileHandle(forWritingTo: scratch.appending(path: answer))
-        process.standardError = try FileHandle(forWritingTo: scratch.appending(path: complaint))
+        let process = try configuredProcess(arguments, scratch: scratch)
         try process.run()
         process.waitUntilExit()
-        guard process.terminationStatus == 0 else {
-            let said = (try? String(contentsOf: scratch.appending(path: complaint), encoding: .utf8)) ?? ""
+        return try Self.finishOutput(arguments: arguments, status: process.terminationStatus, scratch: scratch)
+    }
+
+    private func configuredProcess(_ arguments: [String], scratch: URL) throws -> Process {
+        let process = Process()
+        process.executableURL = URL(filePath: "/usr/bin/git")
+        process.arguments = ["-C", folder] + Self.settings.flatMap { ["-c", $0] } + arguments
+        var values = ProcessInfo.processInfo.environment.filter { !$0.key.hasPrefix("GIT_") }
+        values["PATH"] = "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+        values.merge(Self.environment) { $1 }
+        values.merge(environment) { $1 }
+        process.environment = values
+        process.standardInput = try FileHandle(forReadingFrom: scratch.appending(path: "in"))
+        process.standardOutput = try FileHandle(forWritingTo: scratch.appending(path: "out"))
+        process.standardError = try FileHandle(forWritingTo: scratch.appending(path: "err"))
+        return process
+    }
+
+    private static func finishOutput(arguments: [String], status: Int32, scratch: URL) throws -> String {
+        guard status == 0 else {
+            let said = (try? String(contentsOf: scratch.appending(path: "err"), encoding: .utf8)) ?? ""
             let reason = said.split(separator: "\n").last.map(String.init) ?? "It gave no reason."
             throw FolderMover.Failure.refused("Git couldn’t \(arguments.first ?? "run"). \(reason)")
         }
-        let text = String(decoding: try Data(contentsOf: scratch.appending(path: answer)), as: UTF8.self)
+        let text = String(decoding: try Data(contentsOf: scratch.appending(path: "out")), as: UTF8.self)
         return text.hasSuffix("\n") ? String(text.dropLast()) : text
     }
 

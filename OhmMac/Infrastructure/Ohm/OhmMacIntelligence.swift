@@ -10,12 +10,20 @@ extension OhmIntelligenceHost {
         OhmIntelligenceHost { [unowned application] in
             let browser = OhmOhmBrowserBridge(application: application)
             var host: OhmMacDeviceLinkHost?
+            var localBackend: OhmMacAskBackend?
             let intelligence = OhmIntelligence(
-                local: { _, memory in OhmMacAskBackend(browser: browser, memory: memory) },
+                local: { _, memory in
+                    let backend = OhmMacAskBackend(browser: browser, memory: memory)
+                    localBackend = backend
+                    return backend
+                },
                 hosting: { bridge, ask in
                     host = OhmMacDeviceLinkHost(application: application, bridge: bridge, ask: ask)
                     return host
                 })
+            localBackend?.makeOrchestrationHost = { [weak ask = intelligence.ask] threadID, turnID in
+                ask?.orchestrationHost(for: threadID, turnID: turnID)
+            }
             intelligence.ask.sendChat = { [weak host] in
                 await host?.send($0) ?? .refused(String(localized: "Ask is closing."))
             }

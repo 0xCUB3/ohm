@@ -818,7 +818,12 @@ public enum HarnessToolKind: String, Sendable, Codable, Equatable, Hashable {
     case read, edit, command, webSearch, codeSearch, fetch, browser, memory, reasoning, agent, mcp, other
 
     private static let ohmToolPrefixes = ["mcp__ohm__", "ohm/", "ohm__"]
-    private static let knownOhmFamilies = ["browser_", "vault_", "memory_", "workspace_"]
+    private static let knownOhmFamilies = [
+        "browser_", "vault_", "memory_", "workspace_", "thread_", "orchestrator_",
+    ]
+    private static let exactOhmToolNames: Set<String> = [
+        "computer", "delegate_task", "task_status", "task_cancel",
+    ]
     private static let agentRuntimePathFragments = [
         "/ohm/ask/providers/",
         "/antigravity-acp/",
@@ -852,7 +857,7 @@ public enum HarnessToolKind: String, Sendable, Codable, Equatable, Hashable {
         }
         let lower = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         if ohmToolPrefixes.contains(where: { lower.hasPrefix($0) }) { return true }
-        return knownOhmFamilies.contains(where: { lower.hasPrefix($0) }) || lower == "computer"
+        return knownOhmFamilies.contains(where: { lower.hasPrefix($0) }) || exactOhmToolNames.contains(lower)
     }
 
     /// Maps an Ohm MCP tool name (with or without `mcp__ohm__`, `ohm/`, or `ohm__` prefix) to a canonical
@@ -866,10 +871,12 @@ public enum HarnessToolKind: String, Sendable, Codable, Equatable, Hashable {
         case "workspace_read", "workspace_list", "workspace_locate": return .read
         case "workspace_write", "workspace_edit", "workspace_create": return .edit
         case "workspace_run": return .command
+        case "orchestrator_capabilities", "delegate_task", "task_status", "task_cancel": return .agent
         case "computer": return .other
         default: break
         }
         if name.hasPrefix("browser_") { return .browser }
+        if name.hasPrefix("thread_") { return .agent }
         if name.hasPrefix("vault_") || name.hasPrefix("memory_") { return .memory }
         if name.hasPrefix("workspace_") { return .read }
         return .mcp
@@ -954,13 +961,48 @@ public enum HarnessToolKind: String, Sendable, Codable, Equatable, Hashable {
         return nil
     }
 
-    /// `command` without the shell an agent hands it to, such as `/bin/zsh -lc '…'`.
-    static func innerCommand(_ command: String) -> String {
+    /// `command` without the shell an agent hands it to, such as `/bin/zsh -lc '…'` or `/bin/zsh -l -c '…'`.
+    public static func innerCommand(_ command: String) -> String {
         let tokens = shellTokens(from: command)
-        guard tokens.count == 3, ["sh", "bash", "zsh"].contains((tokens[0] as NSString).lastPathComponent),
-            tokens[1].hasPrefix("-"), tokens[1].hasSuffix("c")
+        guard tokens.count >= 3,
+            ["sh", "bash", "zsh", "fish", "dash", "ksh"].contains(
+                ((tokens[0] as NSString).lastPathComponent).lowercased())
         else { return command }
-        return tokens[2]
+        var idx = 1
+        while idx < tokens.count {
+            let arg = tokens[idx]
+            if arg == "--" { return command }
+            if arg == "-o" || arg == "+o" {
+                idx += 2
+                continue
+            }
+            if arg.hasPrefix("-"), !arg.hasPrefix("--"), !arg.contains("="), arg.dropFirst().contains("c") {
+                guard idx + 1 < tokens.count else { return command }
+                let rest = tokens[(idx + 1)...]
+                return rest.count == 1 ? rest[rest.startIndex] : rest.joined(separator: " ")
+            }
+            if arg.hasPrefix("-") || arg.hasPrefix("+") {
+                idx += 1
+                continue
+            }
+            return command
+        }
+        return command
+    }
+
+    /// Concise single-line label for a shell command step (strips `/bin/zsh -lc` wrapper, leading
+    /// `cd`/env noise, surrounding quotes, and collapses whitespace).
+    public static func readableCommandTitle(_ command: String, maxLength: Int = 120) -> String {
+        let unwrapped = innerCommand(command.trimmingCharacters(in: .whitespacesAndNewlines))
+        let base = AgentStepWork(command: unwrapped).headline ?? unwrapped
+        var single = base.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        if single.count >= 2,
+            (single.first == "'" && single.last == "'") || (single.first == "\"" && single.last == "\"")
+        {
+            single = String(single.dropFirst().dropLast()).trimmingCharacters(in: .whitespaces)
+        }
+        guard single.count > maxLength else { return single }
+        return String(single.prefix(max(1, maxLength - 1))) + "…"
     }
 
     /// The `intent` an agent gave a tool call, found wherever it hands its arguments over, cut to one short line.

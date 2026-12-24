@@ -253,6 +253,8 @@ final class AskSessionStore {
     @ObservationIgnored private let reconnectDelays: [Duration]
     /// The task streaming each running turn, by turn ID.
     @ObservationIgnored var running: [UUID: Task<Void, Never>] = [:]
+    /// Live cross-provider delegated subagent tasks and waiter continuations.
+    @ObservationIgnored var orchestration = OrchestrationState()
     /// The last sync with each paired Mac, which the next one waits for.
     @ObservationIgnored var macSyncs: [UUID: Task<Void, Never>] = [:]
     /// Monotonic counter guarding local provider-default sync against out-of-order apply completions.
@@ -1050,6 +1052,7 @@ final class AskSessionStore {
         let shownFolder = trimmed.isEmpty ? shownFolder.flatMap { own.contains($0) ? $0 : nil } : nil
         var buckets = TriageBuckets()
         for thread in visible {
+            if trimmed.isEmpty, thread.isDelegatedChild { continue }
             if trimmed.isEmpty, self.spaceID(of: thread) != spaceID {
                 // What calls the person, or is counted for them, is never out of reach.
                 if thread.hasUnread || [.needsInput, .working].contains(thread.lifecycleState) {
@@ -2199,6 +2202,25 @@ final class AskSessionStore {
                 turn.steps[index].add(work)
                 if turn.steps[index].isFinished { keepWork(of: &turn.steps[index]) }
             }
+        case .delegatedTaskUpdated(let summary):
+            setTurn(turnID, in: id) { turn in
+                let stepID = "delegated-\(summary.taskID.uuidString.lowercased())"
+                let done = summary.status == "done" || summary.status == "failed" || summary.status == "cancelled"
+                if let idx = turn.steps.firstIndex(where: { $0.id == stepID }) {
+                    turn.steps[idx].delegated = summary
+                    turn.steps[idx].isFinished = done
+                    turn.steps[idx].isError = summary.status == "failed"
+                    if done { turn.steps[idx].finishedAt = .now }
+                } else {
+                    var step = BrowserAskStep(
+                        id: stepID, toolName: "delegate_task", detail: summary.title, kind: .agent,
+                        isFinished: done, isError: summary.status == "failed",
+                        reasoningOffset: turn.reasoning.count, startedAt: .now,
+                        finishedAt: done ? .now : nil)
+                    step.delegated = summary
+                    turn.steps.append(step)
+                }
+            }
         case .stepOutput(let callID, let chunk):
             applyBufferedDeltas(text: "", reasoning: "", output: [callID: chunk], to: turnID, in: id)
             return
@@ -2234,6 +2256,7 @@ final class AskSessionStore {
                     turn.pendingApprovals.append(approval)
                 }
             }
+            notifyParentOfDelegatedChange(childThreadID: id, pausedForApproval: true)
         case .approvalResolved(let approvalID):
             answerDeliveries[approvalID] = nil
             setTurn(turnID, in: id) { turn in
@@ -2308,13 +2331,16 @@ final class AskSessionStore {
         case .completed(let text):
             if let text, !text.isEmpty { setTurn(turnID, in: id) { $0.reply = text } }
             endTurn(turnID, in: id, as: .done, steps: .completed)
+            notifyParentOfDelegatedChange(childThreadID: id)
             markUnreadIfUnseen(id)
         case .failed(let message):
             endTurn(turnID, in: id, as: .failed(message), steps: .failed)
+            notifyParentOfDelegatedChange(childThreadID: id)
             if thread(id)?.turns.last?.id == turnID { pauseQueue(in: id) }
             markUnreadIfUnseen(id)
         case .stopped:
             endTurn(turnID, in: id, as: .stopped, steps: .interrupted)
+            notifyParentOfDelegatedChange(childThreadID: id)
             if thread(id)?.turns.last?.id == turnID { pauseQueue(in: id) }
         case .lost:
             running[turnID] = nil
@@ -2332,6 +2358,7 @@ final class AskSessionStore {
         if completedImplicitly { endTurn(turnID, in: id, as: .done, steps: .completed) }
         let turnState = thread(id)?.turns.first { $0.id == turnID }?.state
         if turnState == .done { writeTitle(for: id, after: turnID) }
+        notifyParentOfDelegatedChange(childThreadID: id)
         forgetPictures(of: id)
         if let currentThread = thread(id), currentThread.turns.last?.id == turnID, !currentThread.isRunning {
             if turnState != .done {

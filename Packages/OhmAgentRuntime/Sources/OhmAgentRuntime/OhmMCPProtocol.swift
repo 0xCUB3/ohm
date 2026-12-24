@@ -204,9 +204,14 @@ public enum OhmMCPProtocol {
         ]
     }
 
-    /// `includeWorkspaceTools` adds the `workspace_*` tools that only Ohm's own Ask harnesses may call.
-    public static func toolsListResult(includeWorkspaceTools: Bool = false, pack: AskPack = .current) -> [String: Any] {
-        let catalog = includeWorkspaceTools ? AgentToolCatalog.askMCPTools : AgentToolCatalog.mcpTools
+    /// `includeWorkspaceTools` adds the `workspace_*` and orchestration tools that only Ohm's own Ask harnesses may call.
+    public static func toolsListResult(
+        includeWorkspaceTools: Bool = false,
+        excludedTools: Set<String> = [],
+        pack: AskPack = .current
+    ) -> [String: Any] {
+        let baseCatalog = includeWorkspaceTools ? AgentToolCatalog.askMCPTools : AgentToolCatalog.mcpTools
+        let catalog = excludedTools.isEmpty ? baseCatalog : baseCatalog.filter { !excludedTools.contains($0.name) }
         let tools: [[String: Any]] = catalog.map { def in
             let schema = (try? JSONSerialization.jsonObject(with: Data(def.inputSchemaJSON.utf8))) ?? ["type": "object"]
             return [
