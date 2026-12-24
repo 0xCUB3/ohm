@@ -1,4 +1,4 @@
-import SwiftUI
+import Foundation
 
 /// What a downloads badge shows for a Space's downloads, wherever it is drawn.
 extension Sequence<DownloadState> {
@@ -16,13 +16,5 @@ extension Sequence<DownloadState> {
         guard !transferring.isEmpty, sizes.count == transferring.count, total > 0 else { return nil }
         let received = transferring.reduce(0.0) { $0 + Double($1.bytesReceived) }
         return (received / total * 100).rounded() / 100
-    }
-
-    // MARK: - Actions - Badge
-
-    /// The colour a downloads badge wears: danger while any download needs
-    /// the person's attention, and `accent` otherwise.
-    func badgeTint(otherwise accent: Color) -> Color {
-        contains { $0.phase.needsAttention } ? .red : accent
     }
 }

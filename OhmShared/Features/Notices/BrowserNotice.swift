@@ -11,22 +11,6 @@ struct BrowserNotice: Equatable, Hashable {
     static let urlCopied = acknowledgement(.copiedURL)
     static let copied = acknowledgement(.copied)
 
-    static let openedInBackgroundTab = BrowserNotice(
-        message: String(localized: "Opened in Background Tab"),
-        systemImage: "plus.square.on.square"
-    )
-
-    /// A download started in a window where its icon has nowhere to fly: the
-    /// sidebar is hidden or Reduce Motion is on.
-    static let downloadStarted = BrowserNotice(
-        message: String(localized: "Download started"),
-        systemImage: "arrow.down.circle"
-    )
-
-    /// The symbol a finished download is shown with, in the window's notice
-    /// and in a Quick Window's download card.
-    static let downloadFinishedSymbol = "checkmark.circle.fill"
-
     // MARK: - Variables
 
     let message: String
@@ -57,26 +41,24 @@ struct BrowserNotice: Equatable, Hashable {
     static func downloadFinished(_ filename: String, open: (@MainActor () -> Void)? = nil) -> BrowserNotice {
         BrowserNotice(
             message: String(localized: "Downloaded \(filename)"),
-            systemImage: downloadFinishedSymbol,
+            systemImage: "checkmark.circle.fill",
             action: open.map { BrowserNoticeAction(title: String(localized: "Open"), perform: $0) }
         )
     }
 
-    /// What the window says once Clear archived a Space's open tabs, offering
-    /// `undo`, which takes the clear back.
-    static func tabsCleared(undo: @escaping @MainActor () -> Void) -> BrowserNotice {
-        BrowserNotice(
-            message: String(localized: "Tabs Cleared"),
+    /// What the window says once `clearing` archived a Space's tabs, offering
+    /// `undo`, which takes it back.
+    static func tabsCleared(_ clearing: BrowserTabsClearing, undo: @escaping @MainActor () -> Void) -> BrowserNotice {
+        let message =
+            if case .folder(_, let title) = clearing.scope {
+                String(localized: "“\(title)” Deleted")
+            } else {
+                String(localized: "Tabs Cleared")
+            }
+        return BrowserNotice(
+            message: message,
             systemImage: "archivebox",
             action: BrowserNoticeAction(title: String(localized: "Undo"), perform: undo)
-        )
-    }
-
-    /// What the window says once `count` passwords moved to the Space `spaceName`.
-    static func passwordsMoved(count: Int, to spaceName: String) -> BrowserNotice {
-        BrowserNotice(
-            message: String(localized: "Moved \(count) passwords to \(spaceName)"),
-            systemImage: "arrow.right.circle.fill"
         )
     }
 
@@ -84,12 +66,6 @@ struct BrowserNotice: Equatable, Hashable {
     static let passwordsLeftToExtension = BrowserNotice(
         message: String(localized: "Your password manager extension handles passwords here"),
         systemImage: "puzzlepiece.extension.fill")
-
-    static let cardSaved = BrowserNotice(
-        message: String(localized: "Card Saved"), systemImage: "checkmark.circle.fill")
-
-    static let addressSaved = BrowserNotice(
-        message: String(localized: "Address Saved"), systemImage: "checkmark.circle.fill")
 
     /// The page's zoom, as `label` names it.
     static func pageZoom(_ label: String) -> BrowserNotice {

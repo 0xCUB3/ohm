@@ -57,7 +57,7 @@ public sealed record SearchOptionSetting(SearchProviderOption Option, string Val
 #endregion
 
 /// The search providers this device offers, which the device store keeps and
-/// never syncs: every built-in, on or off with the person's shortcuts and
+/// `SearchSettings` syncs, but for the language and region: every built-in, on or off with the person's shortcuts and
 /// options, the providers the person added, the default search a Space
 /// follows unless it chose its own and the one a private window's Space
 /// follows, whether the default suggests searches, and the language and
@@ -127,10 +127,10 @@ public sealed record SearchCatalog(IReadOnlyList<SearchProviderSettings> BuiltIn
 
     /// What a device that never chose offers, in `language` and `region`:
     /// every built-in as it ships, Google as the default, DuckDuckGo in
-    /// private windows, and no suggestions.
+    /// private windows, and search suggestions enabled.
     internal static SearchCatalog Starting(string? language, string? region) =>
         new([.. BuiltInSearchProvider.All.Select(SearchProviderSettings.Starting)], [], BuiltInSearchProvider.Google, DefaultCustomId: null,
-            BuiltInSearchProvider.DuckDuckGo, PrivateCustomId: null, SuggestionsEnabled: false, language, region);
+            BuiltInSearchProvider.DuckDuckGo, PrivateCustomId: null, SuggestionsEnabled: true, language, region);
 
     #endregion
 

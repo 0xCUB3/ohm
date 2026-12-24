@@ -1,10 +1,12 @@
-# Ohm: each Ohm page's requests pass the core's content filter first, and
-# its documents run the filter's scriptlets before their own scripts. The
-# filter is chrome/browser/ui/ohm/ohm_request_filter.cc in the overlay; the
-# renderer runs the scriptlets ohm_engine_scriptlets.cc hands each main frame
-# through Chromium's js_injection component. Each frame's renderer also gives
-# Ohm's content bridge chrome/renderer/ohm/ohm_user_sheet.cc, which adds
-# its hiding rules to the document as user style sheets the page can't reach.
+# Ohm: each Ohm page's requests pass the core's content filter first, those of
+# the workers its site runs and its WebSockets among them, and every document
+# it shows, a frame's too, runs the filter's scriptlets before its own scripts.
+# The filter is chrome/browser/ui/ohm/ohm_request_filter.cc in the overlay; the
+# renderer runs the scriptlets ohm_engine_scriptlets.cc hands each frame
+# through Chromium's js_injection component, some in the page's world and the
+# rest in one of Ohm's. Each frame's renderer also gives Ohm's content bridge
+# chrome/renderer/ohm/ohm_user_sheet.cc, which adds its hiding rules to the
+# document as user style sheets the page can't reach.
 
 --- a/chrome/browser/chrome_content_browser_client.cc
 +++ b/chrome/browser/chrome_content_browser_client.cc
@@ -16,17 +18,44 @@
  #endif
  
  #include <algorithm>
-@@ -6882,6 +6883,10 @@
+@@ -6942,6 +6943,11 @@
      network::mojom::URLLoaderFactoryOverridePtr* factory_override,
      scoped_refptr<base::SequencedTaskRunner> navigation_response_task_runner,
      bool is_for_network_service) {
 +#if BUILDFLAG(IS_MAC)
 +  // A Ohm page's requests pass its content filter first.
-+  ohm::FilterRequests(frame, type, isolation_info, factory_builder);
++  ohm::FilterRequests(browser_context, frame, type, request_initiator,
++                      isolation_info, factory_builder);
 +#endif
  #if BUILDFLAG(ENABLE_EXTENSIONS_CORE)
    auto* web_request_api =
        extensions::BrowserContextKeyedAPIFactory<extensions::WebRequestAPI>::Get(
+@@ -7113,6 +7119,11 @@
+ 
+ bool ChromeContentBrowserClient::WillInterceptWebSocket(
+     content::RenderFrameHost* frame) {
++#if BUILDFLAG(IS_MAC) || BUILDFLAG(IS_WIN)
++  if (ohm::FiltersWebSockets(frame)) {
++    return true;
++  }
++#endif
+ #if BUILDFLAG(ENABLE_EXTENSIONS_CORE)
+   if (!frame) {
+     return false;
+@@ -7155,6 +7166,13 @@
+     mojo::PendingRemote<network::mojom::WebSocketHandshakeClient>
+         handshake_client,
+     content::ContentBrowserClient::WebSocketOptions options) {
++#if BUILDFLAG(IS_MAC) || BUILDFLAG(IS_WIN)
++  // A Ohm page's content filter refuses or connects it first.
++  if (ohm::FilterWebSocket(frame, url, user_agent, factory, handshake_client,
++                           options)) {
++    return;
++  }
++#endif
+ #if BUILDFLAG(ENABLE_EXTENSIONS_CORE)
+   // TODO(crbug.com/40195467): Request w/o a frame also should be proxied.
+   if (!frame) {
 --- a/chrome/browser/BUILD.gn
 +++ b/chrome/browser/BUILD.gn
 @@ -4668,6 +4668,7 @@

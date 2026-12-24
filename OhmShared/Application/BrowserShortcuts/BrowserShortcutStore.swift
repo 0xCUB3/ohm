@@ -11,8 +11,6 @@ final class BrowserShortcutStore {
     // MARK: - Static Variables
 
     private static let log = DiagnosticLog.shortcuts
-    /// Default non-colliding chord (`⇧⌘A`) for `View > Toggle Ask` when the user has not customized it.
-    private static let defaultAskDrawerShortcut = BrowserShortcut(key: .character("a"), modifiers: [.command, .shift])
 
     // MARK: - Variables
 
@@ -67,17 +65,7 @@ final class BrowserShortcutStore {
     // MARK: - Actions - Bindings
 
     func shortcut(for command: ShortcutCommand) -> BrowserShortcut? {
-        if let bound = core.state.shortcuts[command]?.keys.flatMap(BrowserShortcut.init(boundKeys:)) {
-            return bound
-        }
-        if command == .toggleAskPanel,
-           !isCustomized(.toggleAskPanel),
-           core.state.shortcuts[command] != nil,
-           !core.state.shortcutBindings.contains(where: { $0.keys == Self.defaultAskDrawerShortcut.keys })
-        {
-            return Self.defaultAskDrawerShortcut
-        }
-        return nil
+        core.state.shortcuts[command]?.keys.flatMap(BrowserShortcut.init(boundKeys:))
     }
 
     func isCustomized(_ command: ShortcutCommand) -> Bool {
@@ -103,12 +91,7 @@ final class BrowserShortcutStore {
 
     func commands(assignedTo shortcut: BrowserShortcut) -> [ShortcutCommand] {
         let keys = shortcut.keys
-        let direct = core.state.shortcutBindings.filter { $0.keys == keys }.map(\.command)
-        if !direct.isEmpty { return direct }
-        if shortcut == Self.defaultAskDrawerShortcut, self.shortcut(for: .toggleAskPanel) == shortcut {
-            return [.toggleAskPanel]
-        }
-        return []
+        return core.state.shortcutBindings.filter { $0.keys == keys }.map(\.command)
     }
 
     // MARK: - Actions - Changes

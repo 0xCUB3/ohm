@@ -90,28 +90,77 @@ grep -Eq '^[[:space:]]+CURRENT_PROJECT_VERSION:[[:space:]]+"1"[[:space:]]*$' "$p
 if [[ -z "$mode" ]]; then
   [[ -d "$project_bundle" ]] || fail "Ohm.xcodeproj is missing; run XcodeGen first."
 
-  for target in Ohm OhmMobile; do
-    for configuration in Debug Release; do
-      if ! build_settings="$(
-        xcodebuild \
-          -project "$project_bundle" \
-          -target "$target" \
-          -configuration "$configuration" \
-          -showBuildSettings \
-          2>&1
-      )"; then
-        print -u2 -- "$build_settings"
-        fail "Unable to resolve $target $configuration build settings."
-      fi
+  settings_dir="$(mktemp -d "${TMPDIR:-/tmp}/ohm-version-settings.XXXXXX")"
+  settings_pids=()
+  cleanup_settings() {
+    local pid
+    if (( ${#settings_pids[@]} > 0 )); then
+      for pid in "${settings_pids[@]}"; do
+        [[ -n "$pid" ]] && kill "$pid" 2>/dev/null || true
+      done
+    fi
+    rm -rf "$settings_dir"
+  }
+  trap cleanup_settings EXIT
+  trap 'exit 129' HUP
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
 
-      resolved_marketing_version="$(
-        print -r -- "$build_settings" \
-          | awk -F ' = ' '$1 ~ /^[[:space:]]*MARKETING_VERSION$/ { print $2; exit }'
-      )"
-      resolved_build_version="$(
-        print -r -- "$build_settings" \
-          | awk -F ' = ' '$1 ~ /^[[:space:]]*CURRENT_PROJECT_VERSION$/ { print $2; exit }'
-      )"
+  configurations=(Debug Release)
+  targets=(Ohm OhmMobile)
+  for configuration in "${configurations[@]}"; do
+    xcodebuild \
+      -project "$project_bundle" \
+      -target Ohm \
+      -target OhmMobile \
+      -configuration "$configuration" \
+      -showBuildSettings \
+      >"$settings_dir/$configuration.out" 2>&1 &
+    settings_pids+=($!)
+  done
+
+  failed_configurations=()
+  for i in {1..${#configurations[@]}}; do
+    configuration="${configurations[$i]}"
+    if ! wait "${settings_pids[$i]}"; then
+      failed_configurations+=("$configuration")
+    fi
+    settings_pids[$i]=""
+  done
+  settings_pids=()
+
+  if (( ${#failed_configurations[@]} > 0 )); then
+    for configuration in "${failed_configurations[@]}"; do
+      cat "$settings_dir/$configuration.out" >&2
+    done
+    fail "Unable to resolve ${(j:, :)failed_configurations} build settings."
+  fi
+
+  resolved_setting() {
+    awk -F ' = ' -v target="$2" -v key="$3" '
+      /^Build settings for .* and target / {
+        header = $0
+        sub(/^Build settings for .* and target /, "", header)
+        sub(/:$/, "", header)
+        in_target = (header == target)
+        next
+      }
+      in_target && NF >= 2 {
+        name = $1
+        gsub(/^[[:space:]]+|[[:space:]]+$/, "", name)
+        if (name == key) {
+          print substr($0, index($0, " = ") + 3)
+          exit
+        }
+      }
+    ' "$1"
+  }
+
+  for configuration in "${configurations[@]}"; do
+    settings_file="$settings_dir/$configuration.out"
+    for target in "${targets[@]}"; do
+      resolved_marketing_version="$(resolved_setting "$settings_file" "$target" MARKETING_VERSION)"
+      resolved_build_version="$(resolved_setting "$settings_file" "$target" CURRENT_PROJECT_VERSION)"
 
       [[ "$resolved_marketing_version" == "$marketing_version" ]] \
         || fail "$target $configuration resolves MARKETING_VERSION as '${resolved_marketing_version:-unset}', expected $marketing_version."

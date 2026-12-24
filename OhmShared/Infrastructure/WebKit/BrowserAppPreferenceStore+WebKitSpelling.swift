@@ -16,16 +16,5 @@ import Foundation
             }
             if engine != checksSpelling { checksSpelling = engine }
         }
-
-        /// The Settings toggle: the core records the choice, and WebKit reads it
-        /// the next time Ohm opens.
-        func setChecksSpellingForWebKit(_ isEnabled: Bool, defaults: UserDefaults = .standard) {
-            checksSpelling = isEnabled
-            recordWebKitSpellChecking(defaults: defaults)
-        }
-
-        func recordWebKitSpellChecking(defaults: UserDefaults = .standard) {
-            defaults.set(checksSpelling, forKey: BrowserMacWebTextAssistancePreference.spellCheckingKey)
-        }
     }
 #endif

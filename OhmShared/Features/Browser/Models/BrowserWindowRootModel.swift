@@ -12,11 +12,7 @@ protocol BrowserWindowRootModel: AnyObject {
     var browser: BrowserStore { get }
     var pages: Pages { get }
     var spaceAccess: BrowserSpaceAccessController { get }
-    var layoutPersistence: BrowserWindowLayoutPersistence { get }
     var isBrowserPrepared: Bool { get }
-    var address: String { get set }
-    var sidebarWidthTransaction: BrowserSidebarWidthTransaction { get set }
-    var splitWidthTransaction: BrowserSplitWidthTransaction { get set }
 }
 
 // MARK: - Actions - Reconciliation
@@ -62,41 +58,7 @@ extension BrowserWindowRootModel {
         return spaceAccess.isLocked(space)
     }
 
-    var lockedSpaceIDs: Set<UUID> {
-        Set(browser.spaceModels.filter(spaceAccess.isLocked).map(\.id))
-    }
-
-    var selectedTabAssignment: BrowserTabRuntimeAssignment? {
-        browser.shownTabAssignment
-    }
-
-    func isPaletteSourceAvailable(_ source: BrowserTabRuntimeAssignment) -> Bool {
-        guard let space = browser.spaceModel(source.spaceID), !spaceAccess.isLocked(space) else { return false }
-        return space.shownTab(source.tabID) != nil
-    }
-}
-
-// MARK: - Actions - Sidebar Width
-
-extension BrowserWindowRootModel {
-    var sidebarWidth: CGFloat {
-        sidebarWidthTransaction.width
-    }
-
-    var sidebarWidthBinding: Binding<CGFloat> {
-        Binding(
-            get: { self.sidebarWidthTransaction.width },
-            set: { self.sidebarWidthTransaction.resize(to: $0) }
-        )
-    }
-
-    func restoreSidebarWidth(_ width: CGFloat) {
-        layoutPersistence.restoreSidebarWidth(width, transaction: &sidebarWidthTransaction)
-    }
-
-    func commitSidebarWidth(_ width: CGFloat) -> CGFloat? {
-        layoutPersistence.commitSidebarWidth(width, transaction: &sidebarWidthTransaction)
-    }
+    var lockedSpaceIDs: Set<UUID> { spaceAccess.lockedSpaceIDs }
 }
 
 // MARK: - Actions - Split Layout
@@ -108,16 +70,6 @@ extension BrowserWindowRootModel {
         browser.shownCards
     }
 
-    var splitWidthTransactionBinding: Binding<BrowserSplitWidthTransaction> {
-        Binding(
-            get: { self.splitWidthTransaction },
-            set: { self.splitWidthTransaction = $0 }
-        )
-    }
-
-    func commitSplitColumnFractions(_ resize: BrowserSplitWidthTransaction.Resize) {
-        layoutPersistence.commitSplitLayout(resize)
-    }
 }
 
 // MARK: - Actions - Downloads
@@ -126,10 +78,5 @@ extension BrowserWindowRootModel {
     var selectedUtilityDownloads: [DownloadState] {
         guard let profileID = browser.shownSpace?.profileID else { return [] }
         return pages.downloadCenter.items(for: profileID)
-    }
-
-    var newUtilityDownloads: [DownloadState] {
-        guard let profileID = browser.shownSpace?.profileID else { return [] }
-        return pages.downloadCenter.unacknowledgedItems(for: profileID)
     }
 }

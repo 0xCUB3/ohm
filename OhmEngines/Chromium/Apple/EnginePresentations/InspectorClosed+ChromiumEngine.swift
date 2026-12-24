@@ -2,8 +2,7 @@
     import Foundation
 
     extension InspectorClosed {
-        @MainActor func present(on engine: ChromiumEngine) {
-            engine.presentedPage(pageID)?.developerPanelDidClose()
-        }
+        /// Nothing in Ohm's window follows which inspector is open.
+        @MainActor func present(on engine: ChromiumEngine) {}
     }
 #endif

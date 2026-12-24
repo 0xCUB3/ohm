@@ -5,14 +5,16 @@
 export class ElementPickerCommand {
     // #region Static Variables
 
-    /** Chooses the element around the one chosen. */
-    public static readonly wider = new ElementPickerCommand("wider");
-    /** Goes back to the element inside. */
-    public static readonly narrower = new ElementPickerCommand("narrower");
-    /** Blocks what is chosen. */
-    public static readonly block = new ElementPickerCommand("block");
-    /** Stops picking. */
+    /** Shows the last thing hidden again. */
+    public static readonly undo = new ElementPickerCommand("undo");
+    /** Hides again what was undone last. */
+    public static readonly redo = new ElementPickerCommand("redo");
+    /** Shows the last thing hidden again, whose rule the core refused. */
+    public static readonly refuse = new ElementPickerCommand("refuse");
+    /** Stops, showing everything hidden since the picker started again. */
     public static readonly cancel = new ElementPickerCommand("cancel");
+    /** Stops, keeping what was hidden. */
+    public static readonly done = new ElementPickerCommand("done");
 
     // #endregion
 

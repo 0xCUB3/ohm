@@ -101,7 +101,9 @@ public sealed partial class ShortcutCommand {
         ReturnToSavedAddress,
         ToggleAskPanel,
         OpenAsk,
-        AskAboutPage
+        AskAboutPage,
+        ToggleCommandBar,
+        ToggleReaderFocus
     }
 
     #endregion
@@ -235,7 +237,7 @@ public sealed partial class ShortcutCommand {
             SeparateSplitTabs, MoveSplitCardLeft, MoveSplitCardRight, ToggleDeveloperToolbar, ToggleTranslationToolbar, OpenFile,
             FindNext, FindPrevious, CapturePage, MostRecentTabBackward, ClearSiteCookies, ClearSiteCache, ToggleSelectedTabSaved,
             OpenNextExtension, ClearAllTabs, CollapseAllFolders, CopyPageTitle, ShowPageQRCode, OpenPageInPrivateWindow,
-            ReturnToSavedAddress, ToggleAskPanel, OpenAsk, AskAboutPage
+            ReturnToSavedAddress, ToggleAskPanel, OpenAsk, AskAboutPage, ToggleCommandBar, ToggleReaderFocus
         ];
     }
 

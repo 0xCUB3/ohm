@@ -60,6 +60,7 @@ final class BrowserPagePoolTests: XCTestCase {
                 BrowserBlockedPopupContentBridge.source,
                 BrowserGeolocationContentBridge.source,
                 BrowserCosmeticFilterContentBridge.source,
+                BrowserPage.noteScript.source,
             ].sorted(),
             "Private pages allow browsing bridges, including link pulls and ad blocking, without credential or "
                 + "extension scripts."
@@ -223,6 +224,182 @@ final class BrowserPagePoolTests: XCTestCase {
         XCTAssertTrue(
             privateContext.pool.activePage?.wasOpenedAsPopup == true
         )
+    }
+
+    func testPopupWindowRequestClaimsParkedPageWithGeometryWithoutLoadingOverIt() throws {
+        let context = try makePopupContext()
+        var presented: [BrowserQuickWindowRequest] = []
+        context.pool.popupWindowPresenter = { presented.append($0) }
+        let features = StubPopupWindowFeatures(
+            width: 500, height: 600, x: 120, y: 80, toolbarsVisibility: false)
+
+        let popupWebView = try XCTUnwrap(
+            context.opener.requestTestPopup(
+                url: URL(string: "about:blank"),
+                navigationType: .other,
+                windowFeatures: features
+            )
+        )
+
+        XCTAssertEqual(context.store.shownSpace?.tabs.models.count, 1)
+        XCTAssertEqual(presented.count, 1)
+        let request = try XCTUnwrap(presented.first)
+        let openedPageID = try XCTUnwrap(request.openedPageID)
+        XCTAssertEqual(request.url.absoluteString, "about:blank")
+        XCTAssertEqual(
+            request.geometry,
+            BrowserQuickWindowGeometry(width: 500, height: 600, x: 120, y: 80, allowsResizing: true)
+        )
+
+        let lease = try XCTUnwrap(context.pool.takePopupWindowPageLease(pageID: openedPageID, url: request.url))
+        defer { lease.release() }
+        let popupPage = try XCTUnwrap(lease.page)
+        XCTAssertTrue(popupPage.webView === popupWebView)
+        XCTAssertTrue(popupPage.wasOpenedAsPopup)
+        XCTAssertTrue(popupPage.isAwaitingPopupNavigation)
+        XCTAssertTrue(context.pool.host.leases(popupPage))
+        XCTAssertNil(
+            context.pool.host.takePopupWindowPage(openedPageID),
+            "Claiming a parked popup must hand off single ownership."
+        )
+    }
+
+    func testPrivatePopupWindowStaysIsolatedInPrivatePoolAndSpace() throws {
+        let regular = try makePopupContext()
+        let privateContext = try makePopupContext(workspaceKind: .private)
+        var presented: [BrowserQuickWindowRequest] = []
+        privateContext.pool.popupWindowPresenter = { presented.append($0) }
+        let features = StubPopupWindowFeatures(width: 480, height: 620, toolbarsVisibility: false)
+
+        let popupWebView = try XCTUnwrap(
+            privateContext.opener.requestTestPopup(
+                url: URL(string: "about:blank"),
+                navigationType: .linkActivated,
+                windowFeatures: features
+            )
+        )
+
+        XCTAssertFalse(popupWebView.configuration.websiteDataStore.isPersistent)
+        XCTAssertEqual(regular.store.shownSpace?.tabs.models.count, 1)
+        XCTAssertEqual(privateContext.store.shownSpace?.tabs.models.count, 1)
+        let request = try XCTUnwrap(presented.first)
+        XCTAssertEqual(request.assignment.spaceID, privateContext.store.shownSpace?.id)
+        XCTAssertEqual(request.assignment.profileID, privateContext.store.shownSpace?.profileID)
+        let openedPageID = try XCTUnwrap(request.openedPageID)
+        let lease = try XCTUnwrap(
+            privateContext.pool.takePopupWindowPageLease(pageID: openedPageID, url: request.url)
+        )
+        defer { lease.release() }
+        XCTAssertTrue(lease.page?.isPrivateBrowsing == true)
+    }
+
+    func testPopupWindowAboutBlankThenLocationPreservesOpenerAndClosesViaScript() async throws {
+        let context = try makePopupContext()
+        var presented: [BrowserQuickWindowRequest] = []
+        var activeLease: BrowserTransientPageLease?
+        var closedPageIDs: [UUID] = []
+        context.pool.browser.core.followClosedTransientPages(context.pool) { closed in
+            closedPageIDs.append(closed.pageID)
+        }
+        context.pool.popupWindowPresenter = { request in
+            presented.append(request)
+            guard let openedPageID = request.openedPageID else { return }
+            activeLease = context.pool.takePopupWindowPageLease(pageID: openedPageID, url: request.url)
+        }
+        context.opener.webView.configuration.preferences.javaScriptCanOpenWindowsAutomatically = true
+        try await load(try XCTUnwrap(URL(string: "https://opener.ohm.test/")), in: context.opener)
+
+        let result =
+            try await context.opener.webView.evaluateJavaScript(
+                """
+                (() => {
+                  const popup = window.open('about:blank', 'ohm-oauth', 'popup,width=480,height=620');
+                  if (!popup) { return { blocked: true }; }
+                  popup.document.write('<title>Sign In</title><p id="state">ready</p>');
+                  popup.document.close();
+                  const hasOpener = popup.opener === window;
+                  popup.location.href = 'about:blank#step';
+                  return { hasOpener, href: popup.location.href };
+                })();
+                """
+            ) as? [String: Any]
+        defer { activeLease?.release() }
+
+        XCTAssertEqual(result?["hasOpener"] as? Bool, true)
+        let request = try XCTUnwrap(presented.first)
+        let popupPage = try XCTUnwrap(activeLease?.page)
+        XCTAssertEqual(request.url.absoluteString, "about:blank")
+        XCTAssertEqual(request.geometry?.width, 480)
+        XCTAssertEqual(request.geometry?.height, 620)
+        XCTAssertEqual(context.store.shownSpace?.tabs.models.count, 1)
+
+        // Wait for WebKit to commit the scripted location before asking that document to close.
+        let destination = try XCTUnwrap(URL(string: "about:blank#step"))
+        for _ in 0..<200 where popupPage.webView.url != destination || popupPage.webView.isLoading {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        XCTAssertEqual(popupPage.webView.url, destination)
+        let stillConnected = try await popupPage.webView.evaluateJavaScript("window.opener !== null")
+        XCTAssertEqual(stillConnected as? Bool, true)
+        _ = try await popupPage.webView.evaluateJavaScript("window.close();")
+        for _ in 0..<200 where !closedPageIDs.contains(popupPage.corePage.id) {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        XCTAssertTrue(closedPageIDs.contains(popupPage.corePage.id))
+    }
+
+    func testQuickWindowFrameClampsGeometryDefaultsAndConvertsDOMCoordinates() {
+        let screen = (
+            frame: NSRect(x: 0, y: 0, width: 1440, height: 900),
+            visibleFrame: NSRect(x: 0, y: 40, width: 1440, height: 830)
+        )
+        let titleBarChrome: (NSRect) -> NSRect = { rect in
+            NSRect(x: rect.minX, y: rect.minY, width: rect.width, height: rect.height + 28)
+        }
+
+        let defaultFrame = BrowserMacWindows.popupFrame(
+            for: nil,
+            sourceFrame: NSRect(x: 200, y: 100, width: 1000, height: 700),
+            fallbackScreen: screen,
+            screens: [screen],
+            frameRectForContentRect: titleBarChrome
+        )
+        XCTAssertEqual(defaultFrame.width, BrowserMacWindowKind.quickWindowContentSize.width)
+        XCTAssertEqual(defaultFrame.height, BrowserMacWindowKind.quickWindowContentSize.height + 28)
+        XCTAssertEqual(defaultFrame.midX, 700, accuracy: 0.5)
+        XCTAssertEqual(defaultFrame.midY, 450, accuracy: 0.5)
+
+        let domPlaced = BrowserMacWindows.popupFrame(
+            for: BrowserQuickWindowGeometry(width: 500, height: 600, x: 100, y: 50),
+            sourceFrame: nil,
+            fallbackScreen: screen,
+            screens: [screen],
+            frameRectForContentRect: titleBarChrome
+        )
+        XCTAssertEqual(domPlaced.size, NSSize(width: 500, height: 628))
+        XCTAssertEqual(domPlaced.minX, 100)
+        XCTAssertEqual(domPlaced.maxY, 850)
+
+        let oversized = BrowserMacWindows.popupFrame(
+            for: BrowserQuickWindowGeometry(width: 5000, height: 5000),
+            sourceFrame: nil,
+            fallbackScreen: screen,
+            screens: [screen],
+            frameRectForContentRect: titleBarChrome
+        )
+        XCTAssertEqual(oversized, screen.visibleFrame)
+
+        let tiny = BrowserMacWindows.popupFrame(
+            for: BrowserQuickWindowGeometry(width: 50, height: 50, x: -500, y: -500),
+            sourceFrame: nil,
+            fallbackScreen: screen,
+            screens: [screen],
+            frameRectForContentRect: titleBarChrome
+        )
+        XCTAssertEqual(tiny.width, BrowserMacWindowKind.quickWindowMinimumContentSize.width)
+        XCTAssertEqual(tiny.height, BrowserMacWindowKind.quickWindowMinimumContentSize.height + 28)
+        XCTAssertEqual(tiny.minX, screen.visibleFrame.minX)
+        XCTAssertEqual(tiny.maxY, screen.visibleFrame.maxY)
     }
 
     // MARK: - Split View presented set
@@ -555,7 +732,8 @@ extension BrowserPage {
     /// would copy from this opener.
     func requestTestPopup(
         url: URL?,
-        navigationType: WKNavigationType
+        navigationType: WKNavigationType,
+        windowFeatures: WKWindowFeatures = WKWindowFeatures()
     ) throws -> WKWebView? {
         let configuration = try XCTUnwrap(
             webView.configuration.copy() as? WKWebViewConfiguration
@@ -567,9 +745,45 @@ extension BrowserPage {
                 url: url,
                 navigationType: navigationType
             ),
-            windowFeatures: WKWindowFeatures()
+            windowFeatures: windowFeatures
         )
     }
+}
+
+private final class StubPopupWindowFeatures: WKWindowFeatures {
+    private let stubWidth: NSNumber?
+    private let stubHeight: NSNumber?
+    private let stubX: NSNumber?
+    private let stubY: NSNumber?
+    private let stubToolbarsVisibility: NSNumber?
+
+    init(
+        width: Double? = nil,
+        height: Double? = nil,
+        x: Double? = nil,
+        y: Double? = nil,
+        toolbarsVisibility: Bool? = nil
+    ) {
+        stubWidth = width.map(NSNumber.init(value:))
+        stubHeight = height.map(NSNumber.init(value:))
+        stubX = x.map(NSNumber.init(value:))
+        stubY = y.map(NSNumber.init(value:))
+        stubToolbarsVisibility = toolbarsVisibility.map(NSNumber.init(value:))
+        super.init()
+    }
+
+    // The empty superclass instance reports a non-popup even when these
+    // public features request one. Exercise the public feature fallback here.
+    override func responds(to selector: Selector!) -> Bool {
+        if selector == NSSelectorFromString("_wantsPopup") { return false }
+        return super.responds(to: selector)
+    }
+
+    override var width: NSNumber? { stubWidth }
+    override var height: NSNumber? { stubHeight }
+    override var x: NSNumber? { stubX }
+    override var y: NSNumber? { stubY }
+    override var toolbarsVisibility: NSNumber? { stubToolbarsVisibility }
 }
 
 /// WebKit never lets an app build a real `WKNavigationAction`, so popup tests

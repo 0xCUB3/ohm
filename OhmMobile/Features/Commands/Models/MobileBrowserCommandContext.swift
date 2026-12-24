@@ -1,108 +1,221 @@
 import SwiftUI
 
+/// The window a command acts on, and what its scene does for it.
+@MainActor
 struct MobileBrowserCommandContext {
-    let isPrivateBrowsing: Bool
-    let canGoBack: Bool
-    let canGoForward: Bool
-    let hasSelectedTab: Bool
-    let hasActivePage: Bool
-    /// The active page shows a site, whose data the site commands clear.
-    let showsSite: Bool
-    let isLoading: Bool
-    let canDismissSelectedTab: Bool
-    let canArchiveSelectedTab: Bool
-    let canDuplicateSelectedTab: Bool
-    let canReopenClosedTab: Bool
-    /// Whether the shown Space is unlocked and has a folder open to collapse.
-    let canCollapseAllFolders: Bool
-    let tabCount: Int
-    /// Whether the window has a second tab or split in its recent order.
-    let canJumpToRecentTab: Bool
-    let spaceCount: Int
-    /// Where each numbered command leads in this window, per the core.
-    let numberedSelections: [ShortcutCommand: NumberedSelection]
-    let isSelectedTabInSplit: Bool
-    let canSplitWithNextTab: Bool
+    // MARK: - Variables
+
+    let model: MobileBrowserRootModel
+    let transientBrowsing: BrowserTransientBrowsingCoordinator
     /// Which way the cards are laid out, so a command that names a side of the
     /// screen resolves to the right member. See `BrowserSplitCardMoveDirection`.
     let layoutDirection: LayoutDirection
-    /// Whether the device offers a command at all: the default engine or an
-    /// engine a page is open on supports the command's feature.
-    let isOffered: @MainActor (ShortcutCommand) -> Bool
-    let readerModeActionTitle: LocalizedStringResource
-    let canToggleReaderMode: Bool
-    let canToggleTranslationToolbar: Bool
-    let isTranslationToolbarVisible: Bool
-    let contentBlockingActionTitle: LocalizedStringResource
-
-    let openNewTab: () -> Void
-    let togglePrivateBrowsing: () -> Void
-    let openLocation: () -> Void
-    let goBack: () -> Void
-    let goForward: () -> Void
-    let reloadOrStop: () -> Void
-    let stopLoading: () -> Void
-    let reloadFromOrigin: () -> Void
-    let toggleSelectedTabPinned: () -> Void
-    let duplicateSelectedTab: () -> Void
-    let reopenClosedTab: () -> Void
-    let clearOtherTabs: () -> Void
-    let clearAllTabs: () -> Void
-    let collapseAllFolders: () -> Void
-    let dismissSelectedTab: () -> Void
-    let archiveSelectedTab: () -> Void
-    let selectPreviousTab: () -> Void
-    let selectNextTab: () -> Void
-    let selectMostRecentTab: () -> Void
-    let selectLeastRecentTab: () -> Void
-    let selectTab: (UUID) -> Void
-    let splitWithNextTab: () -> Void
-    let focusNextSplitCard: () -> Void
-    let focusPreviousSplitCard: () -> Void
-    let removeTabFromSplit: () -> Void
-    let separateSplitTabs: () -> Void
-    let canMoveFocusedSplitCard: (Int) -> Bool
-    let moveFocusedSplitCard: (Int) -> Void
-    let selectPreviousSpace: () -> Void
-    let selectNextSpace: () -> Void
-    let selectSpace: (UUID) -> Void
-    let reopenArchivedTab: (UUID) -> Void
-    let toggleReaderMode: () -> Void
-    let setTranslationToolbarVisible: (Bool) -> Void
-    let toggleContentBlocking: () async -> Void
-    let pickElementToBlock: () -> Void
-    let hasBlockedElements: Bool
-    let showBlockedElements: () -> Void
-    let presentFind: () -> Void
-    let zoomIn: () -> Void
-    let zoomOut: () -> Void
-    let resetZoom: () -> Void
-    let copyPageLink: () -> Void
-    let copyPageLinkAsMarkdown: () -> Void
-    let printPage: () -> Void
-    /// Clears what the active page's site keeps in a category, reloads it,
-    /// and says how it went.
-    let clearSiteData: (BrowsingDataCategory) async -> Void
     let toggleSidebar: () -> Void
-    let presentHistory: () -> Void
-    let presentArchive: () -> Void
-    let presentDownloads: () -> Void
-    /// Whether the shown tab can move between Saved Tabs and Current Tabs.
-    let canSaveSelectedTab: Bool
-    let toggleSelectedTabSaved: () -> Void
-    let copyPageTitle: () -> Void
+    let togglePrivateBrowsing: () -> Void
+    let openInPrivateBrowsing: ((URL) -> Void)?
+
+    var browser: BrowserStore { model.browser }
+    var page: MobileBrowserPage? { model.selectedPage }
+    var isPrivate: Bool { browser.isPrivateBrowsing }
+
+    private var assignment: BrowserSpaceRuntimeAssignment? {
+        browser.shownSpace.map(BrowserSpaceRuntimeAssignment.init(space:))
+    }
+
+    private var showsTransientPage: Bool {
+        transientBrowsing.peekRequest != nil || transientBrowsing.quickWindowRequest != nil
+    }
+
+    // MARK: - Variables - Tabs
+
+    var canCloseTab: Bool {
+        guard !showsTransientPage, let tab = browser.shownTab, let space = browser.shownSpace else { return false }
+        return !browser.closingLeavesOnlyTheWindow(tab.id, in: space.id)
+    }
+
+    var canArchiveTab: Bool { !showsTransientPage && browser.allows(.archiveTab) }
+
+    /// Whether the Space the window shows holds another tab.
+    var hasOtherTabs: Bool { (browser.shownSpace?.tabs.models.count ?? 0) > 1 }
+
+    /// Whether this window has another tab or split to jump to.
+    var canJumpToRecentTab: Bool { browser.recentTabItems().count >= 2 }
+
+    /// The shown page's translation, outside Reader.
+    var translation: BrowserPageTranslation? {
+        page?.readerModeState.isActive == true ? nil : page?.translation
+    }
+
+    var blockingSwitch: SiteContentBlockingSwitch? {
+        SiteContentBlockingSwitch(core: browser.core, spaceID: browser.shownSpace?.id, url: page?.live.documentURL)
+    }
+
+    var blockedElements: BrowserBlockedElements? {
+        page.map { BrowserBlockedElements(core: browser.core, pageURL: $0.live.documentURL) }
+    }
+
+    // MARK: - Actions - Tabs
+
+    /// Runs `change` on the window's tabs, and shows what it left them as.
+    func change(_ change: (BrowserStore) -> Bool) {
+        guard change(browser) else { return }
+        model.pages.reconcile()
+        model.pages.select()
+    }
+
+    /// Pins or unpins the tab the window shows, and tells the person why the
+    /// core refused it, such as a full pinned section.
+    func togglePin() {
+        guard let tab = browser.shownTab else { return }
+        do throws(Rejection) {
+            guard try browser.togglePin(tab.id) else { return }
+        } catch {
+            BrowserNoticeCenter.shared.post(.failure(error.explanation))
+            return
+        }
+        change { _ in true }
+    }
+
+    /// Moves the shown tab into Saved Tabs, or a saved one back to Current
+    /// Tabs, as the sidebar's Save and Move to Current Tabs do.
+    func toggleSaved() {
+        guard let tab = browser.shownTab, !tab.isStartPage else { return }
+        _ = browser.moveTab(tab.id, to: tab.placement == .saved ? .current : .saved)
+    }
+
+    func closeTab() {
+        guard canCloseTab, let tab = browser.shownTab, let space = browser.shownSpace else { return }
+        change { browser in
+            // A saved or pinned tab puts its page away, which the page host
+            // follows once the core records it.
+            if tab.placement.isDurable {
+                return BrowserDurableTabCloseAction(browser: browser, spaceAccess: model.spaceAccess).perform(
+                    BrowserTabRuntimeAssignment(tabID: tab.id, spaceID: space.id, profileID: space.profileID))
+            }
+            if tab.surface == .startPage {
+                browser.closeTab(tab.id)
+                return true
+            }
+            return browser.archiveSelectedTab() != nil
+        }
+    }
+
+    func clearTabs(keepingShownTab: Bool) {
+        change { $0.clearShownSpaceTabs(accessController: model.spaceAccess, keepingShownTab: keepingShownTab) }
+    }
+
+    /// Collapses every open folder of the shown Space, with the sidebar's
+    /// disclosure motion.
+    func collapseAllFolders() {
+        withAnimation(UIAccessibility.isReduceMotionEnabled ? nil : .spring(response: 0.22, dampingFraction: 0.9)) {
+            _ = browser.collapseShownSpaceFolders(accessController: model.spaceAccess)
+        }
+    }
+
+    /// Shows the tab or Space a numbered command leads to.
+    func select(_ selection: NumberedSelection, as target: NumberedSelectionTarget) {
+        change { browser in
+            if target == .space {
+                browser.selectSpace(selection.spaceID)
+                return browser.selectedSpaceID == selection.spaceID
+            }
+            guard let tabID = selection.tabID, browser.shownSpace?.shownTab(tabID) != nil else { return false }
+            browser.selectTab(tabID)
+            return true
+        }
+    }
+
+    // MARK: - Actions - Split View
+
+    /// Moves focus one card along the presented run and wraps at both ends.
+    ///
+    /// Wrapping, unlike the toolbar swipe: a repeated chord reads as cycling
+    /// through the cards, where a repeated spatial gesture reads as a direction
+    /// and should stop at the edge.
+    func focusSplitCard(offset: Int) {
+        let members = browser.shownCards
+        guard members.count > 1, let index = members.firstIndex(where: { $0.id == browser.shownTab?.id }) else {
+            return
+        }
+        change { browser in
+            browser.selectTab(members[(index + offset + members.count) % members.count].id)
+            return true
+        }
+    }
+
+    /// Adds the next eligible tab in the selected tab's own section to its split,
+    /// creating the group when there is none yet.
+    func splitWithNextTab() {
+        guard let space = browser.shownSpace, let tabID = browser.selectedTabID(in: space.id),
+            let candidate = browser.nextSplitJoinCandidate
+        else { return }
+        change {
+            $0.addTabToSplit(
+                BrowserTabDragItem(tabID: candidate, spaceID: space.id, profileID: space.profileID), joining: tabID,
+                at: nil)
+        }
+    }
+
+    func canMoveSplitCard(_ direction: BrowserSplitCardMoveDirection) -> Bool {
+        guard let assignment, let tabID = browser.selectedTabID(in: assignment.spaceID) else { return false }
+        return browser.canMoveSplitMember(
+            tabID, by: direction.memberOffset(layoutDirection: layoutDirection), matching: assignment)
+    }
+
+    /// Slides the focused card along its run, which leaves the selection and
+    /// the pages on screen as they are.
+    func moveSplitCard(_ direction: BrowserSplitCardMoveDirection) {
+        guard let assignment, let tabID = browser.selectedTabID(in: assignment.spaceID) else { return }
+        _ = browser.moveSplitMember(
+            tabID, by: direction.memberOffset(layoutDirection: layoutDirection), matching: assignment)
+    }
+
+    /// Drops the focused card out of its split and leaves it an ordinary tab.
+    func removeTabFromSplit() {
+        guard let assignment, let tabID = browser.selectedTabID(in: assignment.spaceID) else { return }
+        change { $0.removeTabFromSplit(tabID, matching: assignment) }
+    }
+
+    /// "Separate All Tabs": every card in the presented split becomes a tab.
+    func separateSplitTabs() {
+        guard let assignment, let tabID = browser.selectedTabID(in: assignment.spaceID) else { return }
+        change { $0.dissolveSplit(containing: tabID, matching: assignment) }
+    }
+
+    // MARK: - Actions - Page
+
+    /// Toggles content blocking for the page the window shows, which finishes
+    /// on its own once the engine applies it.
+    func toggleContentBlocking() {
+        guard let blockingSwitch else { return }
+        Task { await model.toggleAdBlocker(blockingSwitch) }
+    }
+
+    func showBlockedElements() {
+        guard let page, let blockedElements else { return }
+        Task {
+            await blockedElements.show(
+                in: page.cosmeticFilters, refresh: { await model.pages.reloadContentBlocking() },
+                reload: { page.reload() })
+        }
+    }
+
+    /// Clears what the active page's site keeps in `category`, reloads it, and
+    /// says how it went.
+    func clearSiteData(_ category: BrowsingDataCategory) {
+        guard let page else { return }
+        Task {
+            guard
+                let cleared = await page.clearSiteData(
+                    [category], ephemeral: model.pages.usesEphemeralWebsiteDataStores)
+            else { return }
+            model.pages.notices.show(.siteData(category, cleared: cleared))
+        }
+    }
+
     /// Opens the active page's address in private browsing.
-    let openPageInPrivateBrowsing: () -> Void
-    /// Opens the active page's address as a new tab in another Space of the
-    /// window, unlocking it first.
-    let openPageInSpace: (UUID) -> Void
-    /// Opens Settings at a destination.
-    let openSettings: (BrowserSettingsDestination) -> Void
-    /// Shows or hides Ask: a sheet over a phone's page, a panel beside an
-    /// iPad's.
-    let toggleAsk: () -> Void
-    /// Opens the Ask workbench tab in the shown Space.
-    let openAsk: () -> Void
-    /// Shows Ask with the page the window shows as its context.
-    let askAboutPage: () -> Void
+    func openPageInPrivateBrowsing() {
+        guard let url = page?.live.documentURL, ExternalWebLink.accepts(url) else { return }
+        openInPrivateBrowsing?(url)
+    }
 }

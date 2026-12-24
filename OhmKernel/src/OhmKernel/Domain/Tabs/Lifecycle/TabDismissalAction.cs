@@ -3,7 +3,8 @@ using OhmKernel.Contracts;
 namespace OhmKernel.Domain;
 
 /// What closing a tab does. A saved or pinned tab keeps its record and only
-/// puts its page away; an open tab is archived; the Start Page that is its
+/// puts its page away; an open tab is archived. The last open tab takes its window
+/// with it where the person's preferences say so, and the Start Page that is its
 /// Space's only tab leaves nothing but its window to close.
 public sealed class TabDismissalAction {
     #region Static Variables

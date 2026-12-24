@@ -174,7 +174,7 @@ public sealed partial class BrowserContractsTests {
         ("locked space", fixture => new LockedSpaceMenu(fixture.Workspace, fixture.Window, fixture.Space)),
         ("back", fixture => new NavigationHistoryMenu(fixture.Window, fixture.Page, HistoryMenuDirection.Back)),
         ("forward", fixture => new NavigationHistoryMenu(fixture.Window, fixture.Page, HistoryMenuDirection.Forward)),
-        ("extension", fixture => new ExtensionActionMenu(fixture.Window, fixture.Space, EngineKind.Chromium, "reader")),
+        ("extension", fixture => new ExtensionActionMenu(fixture.Window, fixture.Space, "reader")),
         ("menu bar", fixture => new MainMenuBar(fixture.Window, fixture.Page)),
         ("preparing download", fixture => new DownloadRowMenu(fixture.Workspace, fixture.Window, fixture.Space, fixture.Preparing)),
         ("blocked download", fixture => new DownloadRowMenu(fixture.Workspace, fixture.Window, fixture.Space, fixture.Blocked)),
@@ -291,7 +291,7 @@ public sealed partial class BrowserContractsTests {
             new SplitGroupContextMenu(fixture.Workspace, fixture.Window, fixture.Space, fixture.Split),
             new SpaceHeaderMenu(fixture.Workspace, fixture.Window, fixture.Space),
             new SidebarBackgroundMenu(fixture.Workspace, fixture.Window, fixture.Space),
-            new ExtensionActionMenu(fixture.Window, fixture.Space, EngineKind.Chromium, "reader"),
+            new ExtensionActionMenu(fixture.Window, fixture.Space, "reader"),
             new DownloadRowMenu(fixture.Workspace, fixture.Window, fixture.Space, fixture.Blocked),
             new DownloadRowMenu(fixture.Workspace, fixture.Window, fixture.Space, fixture.Finished),
             new DownloadFileMenu(fixture.Workspace, fixture.Window, fixture.Space, fixture.Finished),
@@ -330,7 +330,7 @@ public sealed partial class BrowserContractsTests {
         Assert.DoesNotContain(SpaceMenuAction.NewSubSpaceHere, privateActions);
         Assert.Empty(Choosable(privateRows).Select(row => row.Choice).OfType<JoinSpaceGroupChoice>());
         var privateExtension = Actions<ExtensionMenuChoice, ExtensionMenuAction>(
-            fixture.Answer(new ExtensionActionMenu(privateWindow, privateSpace, EngineKind.Chromium, "reader")), choice => choice.Action);
+            fixture.Answer(new ExtensionActionMenu(privateWindow, privateSpace, "reader")), choice => choice.Action);
         Assert.DoesNotContain(ExtensionMenuAction.PinToToolbar, privateExtension);
         Assert.DoesNotContain(ExtensionMenuAction.RemoveExtension, privateExtension);
         Assert.Empty(fixture.Answer(new DownloadRowMenu(privateWorkspace, privateWindow, privateSpace, fixture.Finished)).Rows);
@@ -341,7 +341,7 @@ public sealed partial class BrowserContractsTests {
             new SpaceMenuChoice(privateWorkspace, privateSpace, SpaceMenuAction.NewSubSpace),
             new SpaceMenuChoice(privateWorkspace, privateSpace, SpaceMenuAction.NewSubSpaceHere),
             new JoinSpaceGroupChoice(privateWorkspace, privateSpace, privateSpace),
-            new ExtensionMenuChoice(privateSpace, EngineKind.Chromium, "reader", ExtensionMenuAction.PinToToolbar),
+            new ExtensionMenuChoice(privateSpace, "reader", ExtensionMenuAction.PinToToolbar),
             new DownloadMenuChoice(privateWorkspace, privateSpace, fixture.Blocked, DownloadRowAction.Remove),
             new DownloadDestinationChoice(privateWorkspace, privateSpace, fixture.Finished, DownloadDestination.Open)
         ];
@@ -474,7 +474,7 @@ public sealed partial class BrowserContractsTests {
         IReadOnlyList<SpaceMenuAction> HeaderActions(MenuFixture fixture) => Actions<SpaceMenuChoice, SpaceMenuAction>(
             fixture.Answer(new SpaceHeaderMenu(fixture.Workspace, fixture.Window, fixture.Space)), choice => choice.Action);
         IReadOnlyList<ExtensionMenuAction> ExtensionActions(MenuFixture fixture) => Actions<ExtensionMenuChoice, ExtensionMenuAction>(
-            fixture.Answer(new ExtensionActionMenu(fixture.Window, fixture.Space, EngineKind.Chromium, "reader",
+            fixture.Answer(new ExtensionActionMenu(fixture.Window, fixture.Space, "reader",
                 OffersSidePanel: true)), choice => choice.Action);
         IReadOnlyList<DownloadDestination> Destinations(MenuFixture fixture) => [
             .. Actions<DownloadDestinationChoice, DownloadDestination>(fixture.Answer(new DownloadRowMenu(fixture.Workspace,
@@ -511,11 +511,11 @@ public sealed partial class BrowserContractsTests {
             Assert.Contains(SelectionMenuAction.CombineInSplitView, SelectionActions(windows));
             Assert.Contains(ExtensionMenuAction.OpenSidePanel, ExtensionActions(windows));
             Assert.Equal(new OpenExtensionSidePanel(windows.Space, "reader"),
-                Assert.Single(PlatformActionsIn(windows.Choose(new ExtensionMenuChoice(windows.Space, EngineKind.Chromium,
+                Assert.Single(PlatformActionsIn(windows.Choose(new ExtensionMenuChoice(windows.Space,
                     "reader", ExtensionMenuAction.OpenSidePanel)))));
             Assert.DoesNotContain(ExtensionMenuAction.OpenSidePanel,
                 Actions<ExtensionMenuChoice, ExtensionMenuAction>(windows.Answer(new ExtensionActionMenu(windows.Window,
-                    windows.Space, EngineKind.Chromium, "reader")), choice => choice.Action));
+                    windows.Space, "reader")), choice => choice.Action));
             Assert.Contains(FolderMenuAction.AddToSelection, FolderActions(windows));
             Assert.Contains(FolderMenuAction.SelectAllItems, FolderActions(windows));
             Assert.Empty(windows.Answer(new MainMenuBar(windows.Window, windows.Page)).Rows);

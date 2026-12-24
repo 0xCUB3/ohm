@@ -1,7 +1,6 @@
 import { untrack } from "svelte";
 
 import {
-    EngineKind,
     type ExtensionAction,
     ListExtensions,
     NextExtensionPopup,
@@ -126,9 +125,7 @@ export class WindowExtensionPopups {
         let current = true;
         const { core } = this.session;
         if (!loaded && !pageId) {
-            void core
-                .sendQuietly(ListExtensions({ spaceId: space.id, engine: EngineKind.chromium }))
-                .catch(() => undefined);
+            void core.sendQuietly(ListExtensions({ spaceId: space.id })).catch(() => undefined);
         }
         void this.actions(space.profileId, pageId)
             .then(([pinned, page]) => core.query(NextExtensionPopup({ pinned, page, showing: null })))

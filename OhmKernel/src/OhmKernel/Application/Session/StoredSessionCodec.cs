@@ -129,6 +129,8 @@ internal static partial class StoredSessionCodec {
         public const string PrefersSitesOverSearch = "prefersSitesOverSearch";
         public const string PrimarySpaceId = "primarySpaceID";
         public const string ProtectionModifiedAt = "protectionModifiedAt";
+        public const string Instructions = "instructions";
+        public const string InstructionsModifiedAt = "instructionsModifiedAt";
         public const string ProviderSpaceTrigger = "providerSpaceTrigger";
         public const string Profile = "profile";
         public const string ProfileId = "profileID";
@@ -143,6 +145,7 @@ internal static partial class StoredSessionCodec {
         public const string SavedTabsExpansionModifiedAt = "savedTabsExpansionModifiedAt";
         public const string CredentialsEnabledModifiedAt = "credentialsEnabledModifiedAt";
         public const string AccessPolicyModifiedAt = "accessPolicyModifiedAt";
+        public const string AgentId = "agentID";
         public const string SavedFaviconUrl = "savedFaviconURL";
         public const string SavedIconAccent = "savedIconAccent";
         public const string SavedTitle = "savedTitle";
@@ -161,6 +164,7 @@ internal static partial class StoredSessionCodec {
         public const string ShowsReasons = "showsReasons";
         public const string ShowsRecentTabs = "showsRecentTabs";
         public const string HidesNowPlaying = "hidesNowPlaying";
+        public const string ClosesWindowWithLastTab = "closesWindowWithLastTab";
         public const string ShowsTexture = "showsTexture";
         public const string ShowsTopHit = "showsTopHit";
         public const string Source = "source";

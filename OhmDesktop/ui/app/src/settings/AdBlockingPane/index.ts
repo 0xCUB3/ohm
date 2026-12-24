@@ -1,1 +1,1 @@
-export { default as LevelSection } from "./LevelSection.svelte";
+export { default as BlockingSection } from "./BlockingSection.svelte";

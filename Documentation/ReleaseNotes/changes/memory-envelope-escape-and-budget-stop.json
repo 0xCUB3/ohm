@@ -1,0 +1,10 @@
+{
+  "entries": [
+    {
+      "id": "memory-envelope-escape-and-budget-stop",
+      "category": "fixed",
+      "message": "Prevent saved memory notes from breaking out of quoted memory context.",
+      "platforms": ["mac", "ios"]
+    }
+  ]
+}

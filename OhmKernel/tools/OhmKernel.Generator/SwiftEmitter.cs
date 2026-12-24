@@ -47,21 +47,23 @@ internal static class SwiftEmitter {
 
     #region Actions - Contracts
 
-    public static string EmitContracts(ContractSchema schema) {
+    /// The contract types `use` reaches, which is every one when it is null.
+    public static string EmitContracts(ContractSchema schema, SwiftUse? use = null) {
         ArgumentNullException.ThrowIfNull(schema);
+        use ??= SwiftUse.Everything(schema);
         var equatable = EquatableRecords(schema);
         var code = new StringBuilder(Header);
         code.Append("\n// MARK: - Roots\n");
         foreach (var root in schema.Roots.Where(root => root.PlatformSends)) EmitProtocol(code, root);
-        EmitQueryRefresh(code, schema);
+        EmitQueryRefresh(code, schema, use);
         foreach (var family in schema.Families) {
             code.Append('\n').Append($"/// The members of `{family.Root}` that derive from the core's `{family.Base!.Name}`.\n");
             code.Append($"protocol {family.Base!.Name}: {family.Root} {{}}\n");
         }
-        foreach (var root in schema.Roots.Where(root => !root.PlatformSends && !root.ResolvesToText)) {
+        foreach (var root in schema.Roots.Where(root => !root.PlatformSends && !root.ResolvesToText && use.Emits(root))) {
             EmitUnion(code, schema, root, equatable);
-            if (root.HasPerformer) EmitPerformer(code, schema, root);
-            if (root.HasVisitor) EmitVisitor(code, schema, root);
+            if (root.HasPerformer && use.Names($"{root.Name}Performer")) EmitPerformer(code, schema, root);
+            if (root.HasVisitor && use.Names($"{root.Name}Visitor")) EmitVisitor(code, schema, root);
         }
         code.Append("""
 
@@ -103,7 +105,7 @@ internal static class SwiftEmitter {
         foreach (var root in schema.Roots)
             foreach (var member in schema.Members(root)) roots[member.Record.Type] = (root, member);
         code.Append("\n// MARK: - Records\n");
-        foreach (var record in schema.Records.Where(record => !schema.IsTextCaseRecord(record.Type))) {
+        foreach (var record in schema.Records.Where(record => !schema.IsTextCaseRecord(record.Type) && use.Emits(record.Type))) {
             var conformances = new List<string>();
             bool isSent = roots.TryGetValue(record.Type, out var owner) && owner.Root.PlatformSends;
             if (isSent) conformances.Add(owner.Root.Name);
@@ -140,7 +142,7 @@ internal static class SwiftEmitter {
 
         var secrets = SecretRecords(schema);
         var sensitive = schema.Records.Where(record => record.Wire.Any(field => field.IsSensitive)).Select(record => record.Type).ToHashSet();
-        var redacted = schema.Records.Where(record => !schema.IsTextCaseRecord(record.Type)
+        var redacted = schema.Records.Where(record => !schema.IsTextCaseRecord(record.Type) && use.Emits(record.Type)
             && (secrets.Contains(record.Type) || sensitive.Contains(record.Type))).ToList();
         if (redacted.Count > 0) code.Append("\n// MARK: - Redaction\n");
         foreach (var record in redacted) {
@@ -150,8 +152,9 @@ internal static class SwiftEmitter {
             if (hasSensitiveFields && record.IsObserved) EmitRedaction(code, $"{record.Name}Model", record.Wire, true, isModel: true);
         }
 
-        if (schema.Enums.Count > 0) code.Append("\n// MARK: - Enums\n");
-        foreach (var item in schema.Enums) {
+        var enums = schema.Enums.Where(item => use.Emits(item.Type)).ToList();
+        if (enums.Count > 0) code.Append("\n// MARK: - Enums\n");
+        foreach (var item in enums) {
             code.Append('\n');
             if (item.IsFlags) {
                 code.Append($"struct {item.Name}: OptionSet, Sendable {{\n    let rawValue: Int\n");
@@ -165,17 +168,33 @@ internal static class SwiftEmitter {
             code.Append("}\n");
         }
 
-        if (schema.Sets.Count > 0) code.Append("\n// MARK: - Fixed sets\n");
-        foreach (var set in schema.Sets) {
+        var sets = schema.Sets.Where(set => use.Emits(set.Type)).ToList();
+        if (sets.Count > 0) code.Append("\n// MARK: - Fixed sets\n");
+        foreach (var set in sets) {
             EmitSet(code, set);
-            if (set.HasPerformer) EmitSetPerformer(code, set);
-            if (set.HasVisitor) EmitSetVisitor(code, set);
+            if (set.HasPerformer && use.Names($"{set.Name}Performer")) EmitSetPerformer(code, set);
+            if (set.HasVisitor && use.Names($"{set.Name}Visitor")) EmitSetVisitor(code, set);
         }
 
-        var observed = schema.Records.Where(record => record.IsObserved).ToList();
+        var observed = schema.Records.Where(record => record.IsObserved && use.Emits(record.Type)).ToList();
         if (observed.Count > 0) code.Append("\n// MARK: - Observed models\n");
         foreach (var record in observed) EmitModel(code, record, equatable);
+        EmitUnused(code, schema, use);
         return code.ToString();
+    }
+
+    /// Names each contract type Swift doesn't use, so a source that starts to
+    /// use one doesn't compile and says how to get it.
+    private static void EmitUnused(StringBuilder code, ContractSchema schema, SwiftUse use) {
+        var unused = schema.Records.Where(record => !schema.IsTextCaseRecord(record.Type) && !use.Emits(record.Type)).Select(record => record.Name)
+            .Concat(schema.Enums.Where(item => !use.Emits(item.Type)).Select(item => item.Name))
+            .Concat(schema.Sets.Where(set => !use.Emits(set.Type)).Select(set => set.Name))
+            .Concat(schema.Roots.Where(root => !root.PlatformSends && !root.ResolvesToText && !use.Emits(root)).Select(root => root.Name))
+            .Order(StringComparer.Ordinal).ToList();
+        if (unused.Count == 0) return;
+        code.Append("\n// MARK: - Unused\n\n// The contract's other types. To use one, name it and generate again.\n");
+        foreach (string name in unused)
+            code.Append($"@available(*, unavailable, message: \"Run Scripts/control-plane/generate-contracts.sh.\") enum {name} {{}}\n");
     }
 
     /// A record that holds [Resolved] values, itself or in its fields, has a
@@ -241,7 +260,8 @@ internal static class SwiftEmitter {
     /// SwiftUI can render while a change is announced, so a view rendered
     /// there reads the new value instead of keeping the old one; and an equal
     /// value notifies no observer whatever the Observation runtime does with
-    /// equal writes. The identity is fixed.
+    /// equal writes. The identity is fixed. A field that is an observed record
+    /// itself is a model of its own, so its readers hear only of its fields too.
     private static void EmitModel(StringBuilder code, ContractRecord record, HashSet<Type> equatable) {
         if (!equatable.Contains(record.Type))
             throw new ContractSchemaException($"{record.Name}: an [Observed] record compares its fields, so none may hold an intent or a query.");
@@ -249,14 +269,16 @@ internal static class SwiftEmitter {
         var labels = InitializerLabels(record);
         var fields = record.Wire.Select((field, index) => (Label: labels[index], Name: Local(field.Name),
             Storage: $"{Naming.SwiftMember(field.Name)}{ObservedStorageSuffix}", Type: TypeName(field.Type),
-            IsIdentity: field.Name == ContractRecord.IdentityField)).ToList();
-        var observed = fields.Where(field => !field.IsIdentity).ToList();
+            IsIdentity: field.Name == ContractRecord.IdentityField,
+            IsModel: field.Type is RecordField part && part.Type.IsDefined(typeof(Contracts.ObservedAttribute), inherit: false))).ToList();
+        var observed = fields.Where(field => !field.IsIdentity && !field.IsModel).ToList();
         code.Append('\n').Append($"/// `{record.Name}` as an object views observe field by field. `update` stores each\n");
         code.Append("/// field that differs before it announces the change, and announces nothing for a\n");
         code.Append("/// field that keeps its value.\n");
         code.Append("@MainActor\n@Observable\n");
         code.Append($"final class {model}: {ObservedModelProtocol}{(record.IsIdentified ? ", Identifiable" : "")} {{\n");
-        foreach (var field in fields.Where(field => field.IsIdentity)) code.Append($"    let {field.Name}: {field.Type}\n");
+        foreach (var field in fields.Where(field => field.IsIdentity || field.IsModel))
+            code.Append($"    let {field.Name}: {field.Type}{(field.IsModel ? "Model" : "")}\n");
         foreach (var field in observed) {
             code.Append($"    var {field.Name}: {field.Type} {{\n");
             code.Append($"        access(keyPath: \\.{field.Name})\n");
@@ -266,14 +288,17 @@ internal static class SwiftEmitter {
         if (observed.Count > 0) code.Append('\n');
         foreach (var field in observed) code.Append($"    @ObservationIgnored private var {field.Storage}: {field.Type}\n");
         code.Append('\n').Append($"    var value: {record.Name} {{\n");
-        code.Append(Wrapped($"        {record.Name}(", ")", [.. fields.Select(field => $"{field.Label}: {field.Name}")])).Append('\n');
+        code.Append(Wrapped($"        {record.Name}(", ")", [.. fields.Select(field => $"{field.Label}: {field.Name}{(field.IsModel ? ".value" : "")}")])).Append('\n');
         code.Append("    }\n");
         code.Append('\n').Append($"    init(_ value: {record.Name}) {{\n");
-        foreach (var field in fields) code.Append($"        {(field.IsIdentity ? field.Name : field.Storage)} = value.{field.Name}\n");
+        foreach (var field in fields)
+            code.Append(field.IsModel ? $"        {field.Name} = {field.Type}Model(value.{field.Name})\n"
+                : $"        {(field.IsIdentity ? field.Name : field.Storage)} = value.{field.Name}\n");
         code.Append("    }\n");
         code.Append('\n').Append($"    func update(_ value: {record.Name}) {{\n");
         foreach (var field in fields.Where(field => field.IsIdentity))
             code.Append($"        precondition(value.{field.Name} == {field.Name}, \"A {model} takes only its own {record.Name}'s values.\")\n");
+        foreach (var field in fields.Where(field => field.IsModel)) code.Append($"        {field.Name}.update(value.{field.Name})\n");
         foreach (var field in observed) {
             code.Append($"        if {field.Storage} != value.{field.Name} {{\n");
             code.Append($"            {field.Storage} = value.{field.Name}\n");
@@ -364,10 +389,10 @@ internal static class SwiftEmitter {
     }
 
     /// Uses the same refresh declarations as the desktop's observable queries.
-    private static void EmitQueryRefresh(StringBuilder code, ContractSchema schema) {
+    private static void EmitQueryRefresh(StringBuilder code, ContractSchema schema, SwiftUse use) {
         if (!schema.Roots.Contains(ContractRoot.Query)) return;
         code.Append("\nextension Query {\n    func isRefreshed(by change: Change) -> Bool { true }\n}\n");
-        foreach (var query in schema.Members(ContractRoot.Query)) {
+        foreach (var query in schema.Members(ContractRoot.Query).Where(query => use.Emits(query.Record.Type))) {
             if (schema.RefreshedBy(query) is not { } changes) continue;
             code.Append($"\nextension {query.Name} {{\n    func isRefreshed(by change: Change) -> Bool {{\n");
             if (changes.Count == 0) {
@@ -575,8 +600,11 @@ internal static class SwiftEmitter {
 
     #region Actions - Codec
 
-    public static string EmitCodec(ContractSchema schema) {
+    /// The codec of the contract types `use` reaches, each in the directions
+    /// Swift takes it across the wire.
+    public static string EmitCodec(ContractSchema schema, SwiftUse? use = null) {
         ArgumentNullException.ThrowIfNull(schema);
+        use ??= SwiftUse.Everything(schema);
         var code = new StringBuilder(Header);
         code.Append('\n').Append("/// The wire codec's schema identity and the unions Swift decodes.\n");
         code.Append("enum CoreCodec {\n");
@@ -586,15 +614,15 @@ internal static class SwiftEmitter {
         code.Append("    /// SHA-256 of the engine contract alone, which an engine binding registers with.\n");
         code.Append("    static let engineFingerprint: [UInt8] = [\n        ");
         code.Append(string.Join(", ", schema.EngineFingerprint.Select(value => $"0x{value:x2}"))).Append("\n    ]\n");
-        foreach (var root in schema.Roots.Where(root => root.PlatformSends)) {
+        foreach (var root in schema.Roots.Where(root => root.PlatformSends && use.Reads(root))) {
             code.Append('\n').Append($"    static func decode{root}(from reader: inout WireReader) throws(WireError) -> any {root} {{\n");
             code.Append("        let tag = try reader.readTag()\n        switch tag {\n");
             foreach (var member in schema.Members(root))
                 code.Append($"        case {member.Tag}: return try {member.Name}(from: &reader)\n");
             code.Append($"        default: throw WireError.malformed(\"Unknown {root} tag \\(tag)\")\n        }}\n    }}\n");
         }
-        foreach (var root in schema.Roots.Where(root => root.ResolvesToText)) EmitTextDecoder(code, schema, root);
-        foreach (var narrowed in schema.Bases) {
+        foreach (var root in schema.Roots.Where(root => root.ResolvesToText && use.Reads(root))) EmitTextDecoder(code, schema, root);
+        foreach (var narrowed in schema.Bases.Where(use.Reads)) {
             string name = narrowed.Base!.Name;
             code.Append('\n').Append($"    static func decode{name}(from reader: inout WireReader) throws(WireError) -> any {name} {{\n");
             code.Append("        let tag = try reader.readTag()\n        switch tag {\n");
@@ -606,86 +634,94 @@ internal static class SwiftEmitter {
 
         foreach (var root in schema.Roots.Where(root => !root.PlatformSends && !root.ResolvesToText)) {
             var members = schema.Members(root);
-            code.Append('\n').Append($"extension {root} {{\n");
-            code.Append("    init(from reader: inout WireReader) throws(WireError) {\n");
-            code.Append("        let tag = try reader.readTag()\n        switch tag {\n");
-            foreach (var member in members)
-                code.Append($"        case {member.Tag}: self = .{Naming.SwiftMember(member.Name)}(try {member.Name}(from: &reader))\n");
-            code.Append($"        default: throw WireError.malformed(\"Unknown {root} tag \\(tag)\")\n        }}\n    }}\n");
-            if (!schema.IsReceiveOnly(root)) {
-                code.Append("\n    func encode(into writer: inout WireWriter) {\n        switch self {\n");
-                foreach (var member in members) {
-                    code.Append($"        case .{Naming.SwiftMember(member.Name)}(let value):\n");
-                    code.Append($"            writer.writeTag({member.Tag})\n            value.encode(into: &writer)\n");
-                }
-                code.Append("        }\n    }\n");
-            }
-            code.Append("}\n");
+            var parts = new List<string>();
+            if (use.Reads(root))
+                parts.Add("    init(from reader: inout WireReader) throws(WireError) {\n"
+                    + "        let tag = try reader.readTag()\n        switch tag {\n"
+                    + string.Concat(members.Select(member =>
+                        $"        case {member.Tag}: self = .{Naming.SwiftMember(member.Name)}(try {member.Name}(from: &reader))\n"))
+                    + $"        default: throw WireError.malformed(\"Unknown {root} tag \\(tag)\")\n        }}\n    }}\n");
+            if (!schema.IsReceiveOnly(root) && use.Writes(root))
+                parts.Add("    func encode(into writer: inout WireWriter) {\n        switch self {\n"
+                    + string.Concat(members.Select(member => $"        case .{Naming.SwiftMember(member.Name)}(let value):\n"
+                        + $"            writer.writeTag({member.Tag})\n            value.encode(into: &writer)\n"))
+                    + "        }\n    }\n");
+            EmitCodecExtension(code, root.Name, parts);
         }
 
         var tags = new Dictionary<Type, (ContractRoot Root, ContractMember Member)>();
         foreach (var root in schema.Roots.Where(root => root.PlatformSends))
             foreach (var member in schema.Members(root)) tags[member.Record.Type] = (root, member);
         foreach (var record in schema.Records.Where(record => !schema.IsTextCaseRecord(record.Type))) {
-            code.Append('\n').Append($"extension {record.Name} {{\n");
-            code.Append("    init(from reader: inout WireReader) throws(WireError) {\n");
-            var lines = new List<string>();
             var forms = schema.Forms(record);
             var full = forms[0];
-            foreach (var field in full.Wire) Decode(field.Type, Local(field.Name), lines, "        ", schema, full.HoldsSeeds);
-            foreach (var line in lines) code.Append(line).Append('\n');
-            var labels = InitializerLabels(record);
-            code.Append("        self.init(");
-            code.Append(string.Join(", ", full.Wire.Select((field, index) => $"{labels[index]}: {Local(field.Name)}")));
-            code.Append(")\n    }\n");
-            if (!schema.IsReceiveOnly(record.Type)) {
-                code.Append("\n    func encode(into writer: inout WireWriter) {\n");
-                foreach (var field in full.Wire)
-                    code.Append(Encode(field.Type, Naming.SwiftIdentifier(Naming.SwiftMember(field.Name)), "        ", 0));
-                code.Append("    }\n");
+            var members = new List<string>();
+            if (use.Reads(record.Type)) {
+                var lines = new List<string>();
+                foreach (var field in full.Wire) Decode(field.Type, Local(field.Name), lines, "        ", schema, full.HoldsSeeds);
+                var labels = InitializerLabels(record);
+                members.Add("    init(from reader: inout WireReader) throws(WireError) {\n"
+                    + string.Concat(lines.Select(line => $"{line}\n"))
+                    + $"        self.init({string.Join(", ", full.Wire.Select((field, index) => $"{labels[index]}: {Local(field.Name)}"))})\n    }}\n");
             }
-            if (tags.TryGetValue(record.Type, out var owner)) {
-                code.Append('\n').Append($"    func encode{owner.Root}(into writer: inout WireWriter) {{\n");
-                code.Append($"        writer.writeTag({owner.Member.Tag})\n        encode(into: &writer)\n    }}\n");
+            if (!schema.IsReceiveOnly(record.Type) && use.Writes(record.Type))
+                members.Add("    func encode(into writer: inout WireWriter) {\n" + string.Concat(full.Wire.Select(field =>
+                    Encode(field.Type, Naming.SwiftIdentifier(Naming.SwiftMember(field.Name)), "        ", 0))) + "    }\n");
+            if (use.Emits(record.Type) && tags.TryGetValue(record.Type, out var owner)) {
+                members.Add($"    func encode{owner.Root}(into writer: inout WireWriter) {{\n"
+                    + $"        writer.writeTag({owner.Member.Tag})\n        encode(into: &writer)\n    }}\n");
                 if (owner.Root.HasAnswer) {
                     var answer = new List<string>();
                     Decode(owner.Member.Answer!, "answer", answer, "        ", schema, holdsSeeds: false);
-                    code.Append('\n').Append($"    static func decodeAnswer(from reader: inout WireReader) throws(WireError) -> {TypeName(owner.Member.Answer!)} {{\n");
-                    foreach (var line in answer) code.Append(line).Append('\n');
-                    code.Append("        return answer\n    }\n");
+                    members.Add($"    static func decodeAnswer(from reader: inout WireReader) throws(WireError) -> {TypeName(owner.Member.Answer!)} {{\n"
+                        + string.Concat(answer.Select(line => $"{line}\n")) + "        return answer\n    }\n");
                 }
             }
-            code.Append("}\n");
-            foreach (var seed in forms.Where(form => form.IsSeed)) EmitSeedCodec(code, schema, seed);
+            EmitCodecExtension(code, record.Name, members);
+            if (members.Count > 0)
+                foreach (var seed in forms.Where(form => form.IsSeed)) EmitSeedCodec(code, schema, seed);
         }
 
         foreach (var item in schema.Enums) {
-            code.Append('\n').Append($"extension {item.Name} {{\n");
-            code.Append("    init(from reader: inout WireReader) throws(WireError) {\n");
-            code.Append("        let rawValue = try reader.readEnum()\n");
-            if (item.IsFlags) {
-                int mask = item.Members.Aggregate(0, (bits, member) => bits | member.Value);
-                code.Append($"        guard rawValue & ~{mask} == 0 else {{ throw WireError.malformed(\"Unknown {item.Name} \\(rawValue)\") }}\n");
-                code.Append("        self.init(rawValue: rawValue)\n");
-            } else {
-                code.Append($"        guard let value = {item.Name}(rawValue: rawValue) else {{\n");
-                code.Append($"            throw WireError.malformed(\"Unknown {item.Name} \\(rawValue)\")\n        }}\n");
-                code.Append("        self = value\n");
+            var members = new List<string>();
+            if (use.Reads(item.Type)) {
+                string initializer = "    init(from reader: inout WireReader) throws(WireError) {\n        let rawValue = try reader.readEnum()\n";
+                if (item.IsFlags) {
+                    int mask = item.Members.Aggregate(0, (bits, member) => bits | member.Value);
+                    initializer += $"        guard rawValue & ~{mask} == 0 else {{ throw WireError.malformed(\"Unknown {item.Name} \\(rawValue)\") }}\n"
+                        + "        self.init(rawValue: rawValue)\n";
+                } else {
+                    initializer += $"        guard let value = {item.Name}(rawValue: rawValue) else {{\n"
+                        + $"            throw WireError.malformed(\"Unknown {item.Name} \\(rawValue)\")\n        }}\n"
+                        + "        self = value\n";
+                }
+                members.Add(initializer + "    }\n");
             }
-            code.Append("    }\n\n    func encode(into writer: inout WireWriter) {\n        writer.writeEnum(rawValue)\n    }\n}\n");
+            if (use.Writes(item.Type))
+                members.Add("    func encode(into writer: inout WireWriter) {\n        writer.writeEnum(rawValue)\n    }\n");
+            EmitCodecExtension(code, item.Name, members);
         }
 
         foreach (var set in schema.Sets.Where(set => !set.IsOpen)) {
-            code.Append('\n').Append($"extension {set.Name} {{\n");
-            code.Append("    init(from reader: inout WireReader) throws(WireError) {\n");
-            code.Append("        let tag = try reader.readEnum()\n");
-            code.Append($"        guard Self.all.indices.contains(tag) else {{\n            throw WireError.malformed(\"Unknown {set.Name} \\(tag)\")\n        }}\n");
-            code.Append("        self = Self.all[tag]\n");
-            code.Append("    }\n\n    func encode(into writer: inout WireWriter) {\n        writer.writeEnum(tag)\n    }\n}\n");
+            var members = new List<string>();
+            if (use.Reads(set.Type))
+                members.Add("    init(from reader: inout WireReader) throws(WireError) {\n"
+                    + "        let tag = try reader.readEnum()\n"
+                    + $"        guard Self.all.indices.contains(tag) else {{\n            throw WireError.malformed(\"Unknown {set.Name} \\(tag)\")\n        }}\n"
+                    + "        self = Self.all[tag]\n    }\n");
+            if (use.Writes(set.Type))
+                members.Add("    func encode(into writer: inout WireWriter) {\n        writer.writeEnum(tag)\n    }\n");
+            EmitCodecExtension(code, set.Name, members);
         }
-        EmitLocalizedAccessors(code, schema);
-        EmitTextStyleHelpers(code, schema);
+        EmitLocalizedAccessors(code, schema, use);
+        EmitTextStyleHelpers(code, schema, use);
         return code.ToString();
+    }
+
+    /// An extension of `name` with the codec `members` Swift needs, if any.
+    private static void EmitCodecExtension(StringBuilder code, string name, List<string> members) {
+        if (members.Count == 0) return;
+        code.Append('\n').Append($"extension {name} {{\n").AppendJoin('\n', members).Append("}\n");
     }
 
     /// Decodes a text-resolving union directly into a localized `String`.
@@ -811,8 +847,8 @@ internal static class SwiftEmitter {
     /// Emits `String(localized:)` accessors on each fixed set that carries
     /// formatted or mixed-format sources for a text-resolving union, so Xcode
     /// extracts every English source and comment into the String Catalog.
-    private static void EmitLocalizedAccessors(StringBuilder code, ContractSchema schema) {
-        foreach (var group in schema.LocalizedAccessors().GroupBy(accessor => accessor.Set)) {
+    private static void EmitLocalizedAccessors(StringBuilder code, ContractSchema schema, SwiftUse use) {
+        foreach (var group in schema.LocalizedAccessors().Where(accessor => use.Emits(accessor.Set.Type)).GroupBy(accessor => accessor.Set)) {
             var set = group.Key;
             code.Append('\n').Append($"extension {set.Name} {{\n");
             bool first = true;
@@ -890,8 +926,8 @@ internal static class SwiftEmitter {
 
     /// Emits Foundation format-style helpers on the text style fixed sets used
     /// by this schema's text-resolving unions.
-    private static void EmitTextStyleHelpers(StringBuilder code, ContractSchema schema) {
-        var cases = schema.Roots.Where(root => root.ResolvesToText).SelectMany(schema.TextCases).ToList();
+    private static void EmitTextStyleHelpers(StringBuilder code, ContractSchema schema, SwiftUse use) {
+        var cases = schema.Roots.Where(root => root.ResolvesToText && use.Reads(root)).SelectMany(schema.TextCases).ToList();
         if (cases.OfType<DateTextCase>().Any()) {
             code.Append("""
 

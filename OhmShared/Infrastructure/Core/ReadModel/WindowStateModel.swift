@@ -116,13 +116,6 @@ final class WindowStateModel: ObservedModel, Identifiable {
         return cardsStorage.first { $0.spaceID == spaceID }
     }
 
-    /// Whether Clear Other Tabs is available given the Space has current tabs.
-    /// The seam observes this independently of which cards the window shows.
-    func canClearOthers(in spaceID: UUID) -> Bool {
-        _ = presentation(in: spaceID).canClearOthers
-        return cardsStorage.first { $0.spaceID == spaceID }?.canClearOthers ?? true
-    }
-
     /// The tab shown in one Space, observed independently of every other
     /// Space, split arrangement, and command availability.
     func shownTabID(in spaceID: UUID) -> UUID? {

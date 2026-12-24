@@ -2,10 +2,7 @@ import CoreServices
 import Foundation
 
 enum BrowserPlatformDownloadQuarantine {
-    static func apply(
-        _ quarantine: BrowserDownloadQuarantine,
-        to destinationURL: URL
-    ) throws {
+    static func properties(for quarantine: BrowserDownloadQuarantine) -> [String: Any] {
         var properties: [String: Any] = [
             kLSQuarantineAgentNameKey as String: quarantine.agentName,
             kLSQuarantineAgentBundleIdentifierKey as String:
@@ -18,9 +15,15 @@ enum BrowserPlatformDownloadQuarantine {
             properties[kLSQuarantineOriginURLKey as String] = sourceURL
             properties[kLSQuarantineDataURLKey as String] = sourceURL
         }
+        return properties
+    }
 
+    static func apply(
+        _ quarantine: BrowserDownloadQuarantine,
+        to destinationURL: URL
+    ) throws {
         var resourceValues = URLResourceValues()
-        resourceValues.quarantineProperties = properties
+        resourceValues.quarantineProperties = properties(for: quarantine)
         var mutableURL = destinationURL
         try mutableURL.setResourceValues(resourceValues)
     }

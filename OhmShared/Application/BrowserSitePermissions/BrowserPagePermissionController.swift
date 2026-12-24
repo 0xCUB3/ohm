@@ -134,7 +134,7 @@ final class BrowserPagePermissionController {
         withdrawn.callback(nil)
     }
 
-    func resolve(_ id: UUID, response: BrowserSitePermissionPromptResponse) {
+    func resolve(_ id: UUID, response: BrowserSitePermissionPromptResponse?) {
         guard current?.id == id else { return }
         requests.removeFirst()
         let callbacks = completions.removeValue(forKey: id) ?? []
@@ -142,6 +142,7 @@ final class BrowserPagePermissionController {
         for waiting in callbacks { waiting.callback(response) }
     }
 
+    /// How the person answers, or nil when the request ends without them.
     func response(
         to permission: SitePermission,
         origin: SiteOrigin,
@@ -149,13 +150,13 @@ final class BrowserPagePermissionController {
         spaceName: String,
         promptID: UUID? = nil,
         dismissal: BrowserPromptDismissal? = nil
-    ) async -> BrowserSitePermissionPromptResponse {
+    ) async -> BrowserSitePermissionPromptResponse? {
         await withCheckedContinuation { continuation in
             request(
                 permission, origin: origin, topLevelOrigin: topLevelOrigin, spaceName: spaceName, promptID: promptID,
                 dismissal: dismissal
             ) { response in
-                continuation.resume(returning: response ?? .denyOnce)
+                continuation.resume(returning: response)
             }
         }
     }

@@ -48,6 +48,14 @@ final class BrowserPageContentRuleSession {
         install(for: webView.url, in: webView, reloadsImmediately: reloadsImmediately || loadedUnprotected)
     }
 
+    /// Gives a page built before the rules were ready `balancedRuleLists`,
+    /// which its next navigation installs.
+    func ready(policy: ContentBlockingPolicy, balancedRuleLists: [WKContentRuleList]) {
+        guard self.balancedRuleLists.isEmpty, !balancedRuleLists.isEmpty else { return }
+        self.policy = policy
+        self.balancedRuleLists = balancedRuleLists
+    }
+
     /// Gives a main-frame navigation to `url` the rules of its site before the
     /// page loads it.
     func navigating(to url: URL, in webView: WKWebView) {

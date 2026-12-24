@@ -2,25 +2,10 @@ import AppKit
 import Combine
 import Foundation
 import Observation
+import OhmPageProbe
 import PDFKit
 import UniformTypeIdentifiers
 import os
-
-// MARK: - Types
-
-enum BrowserDeveloperCaptureError: Error {
-    case pageUnavailable
-    case encodingFailed
-}
-
-/// Where the agent using a page's tab last acted on it, as the page shows the
-/// person: the point in the page's CSS pixels, and whether it pressed there.
-/// Each move is a new `revision`, so a second press at one point still shows.
-struct BrowserAgentPointer: Equatable, Sendable {
-    let point: PagePoint
-    let presses: Bool
-    let revision: Int
-}
 
 @Observable
 @MainActor
@@ -35,11 +20,6 @@ final class BrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
     @ObservationIgnored private static let firstPaintWaitLimit: Duration = .milliseconds(800)
     /// The Spaces this launch already told an extension handles passwords in.
     @ObservationIgnored private static var spacesToldOfPasswordExtension: Set<UUID> = []
-    /// The engine's settings pages for passwords, payment methods and
-    /// addresses, under its `settings` host.
-    @ObservationIgnored private static let engineAutofillSettingsPaths = [
-        "/passwords", "/autofill", "/payments", "/addresses", "/contactInfo",
-    ]
     /// The largest PDF document a page hands over to print or export as
     /// itself, which its script passes as text a third larger.
     @ObservationIgnored private static let maximumShownPDFDocumentBytes = 256 * 1024 * 1024
@@ -97,7 +77,7 @@ final class BrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
     /// What the page shows as the core holds it: its address, title,
     /// loading, history, security, failure and media. Presentation that
     /// changes constantly, such as progress, find and zoom, stays here.
-    var live: PageLiveState { corePage.live }
+    var live: PageLiveStateModel { corePage.live }
 
     /// Whether Back has a destination outside the engine's history. Both
     /// engines offer this only after their own history gesture declines.
@@ -112,6 +92,11 @@ final class BrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
     }
 
     var estimatedProgress = 0.0
+    /// Whether the page has been loading long enough to say so. One that is
+    /// there at once doesn't flash a bar, a spinner and a Stop button.
+    private(set) var showsLoading = false
+    @ObservationIgnored private var showingLoading: Task<Void, Never>?
+    private static let loadingPatience = Duration.milliseconds(150)
     var isContentFullscreen: Bool {
         get { observed(\.isContentFullscreenStorage, as: \.isContentFullscreen) }
         set { publish(newValue, into: \.isContentFullscreenStorage, as: \.isContentFullscreen) }
@@ -119,41 +104,51 @@ final class BrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
     @ObservationIgnored private var isContentFullscreenStorage = false
     var faviconData: Data?
     var themeColor: NSColor?
+    @ObservationIgnored private(set) lazy var blockedRequests = BrowserBlockedRequests(page: corePage)
+    /// The color drawn along the top of the page, when it is one color from side to side.
+    var sampledTopColor: NSColor?
+    /// Whether the page's top was read, which says more than the color it declares even when it has no one color.
+    var hasSampledTop = false
+    @ObservationIgnored private(set) lazy var topColor = BrowserTopColorSampler(page: self)
     /// Documents the page committed and finished.
     var committedNavigationCount = 0 {
         didSet {
-            if oldValue == 0, committedNavigationCount > 0 { awaitFirstPaint() }
+            guard committedNavigationCount > oldValue else { return }
+            if !hasPaintedContent { awaitFirstPaint() }
+            placeAfterMove()
         }
     }
     var completedNavigationCount = 0
     /// Whether the page has painted content of its own since its first
-    /// commit, or waited long enough for it. Until then its engine shows only
-    /// the page's bare background, white before the page's styles apply, so
-    /// its surface keeps the loading screen in front of it. An engine can say
+    /// commit on its engine, or waited long enough for it. Until then the
+    /// engine shows only the page's bare background, white before the page's
+    /// styles apply, so a page that moved here stays under what its old
+    /// engine showed. An engine can say
     /// a load finished before the page painted, so a finished load is no sign.
     var hasPaintedContent: Bool {
         get { observed(\.hasPaintedContentStorage, as: \.hasPaintedContent) }
-        set { publish(newValue, into: \.hasPaintedContentStorage, as: \.hasPaintedContent) }
+        set {
+            publish(newValue, into: \.hasPaintedContentStorage, as: \.hasPaintedContent)
+            if newValue { liftEngineCover() }
+        }
     }
     @ObservationIgnored private var hasPaintedContentStorage = false
+    /// What the engine the page left showed of it, until its new engine
+    /// paints; see `BrowserPageEngineCover`.
+    var engineCover: BrowserPageEngineCover?
+    /// Counts the person's engine choices for the page's site, some of which
+    /// change nothing else the page's views read.
+    var engineChoiceRevision = 0
+    @ObservationIgnored var engineDeparture: BrowserPageEngineDeparture?
+    /// The document the page showed as it last moved to another engine.
+    @ObservationIgnored private(set) var engineMoveDocument: Int?
+    /// Scrolls the page where it was before it moved engine.
+    @ObservationIgnored var enginePlacement: Task<Void, Never>?
     @ObservationIgnored var hasCommittedNavigationAwaitingCompletion = false
     var blockedPopupState = BrowserBlockedPopupPageState()
     var engineInfoBars: [BrowserEngineInfoBar] = []
-    /// The engine's offer of tabs to share, while the person chooses.
-    var shareSourceOffer: BrowserShareSourceOffer?
-    /// Whether another page shares this one as a tab now.
-    var isSharedAsTab = false
-    /// Whether this page shares another tab now.
-    var isSharingTab = false
-    /// The pages of the tabs this page chose to share in the picker, while
-    /// it shares any.
-    var sharedTabPageIDs: Set<UUID> = []
     /// The bars the person hid until they come back to the page.
     var minimizedInfoBarIDs: Set<Int> = []
-    /// The engine's bars the page shows now.
-    var visibleEngineInfoBars: [BrowserEngineInfoBar] {
-        engineInfoBars.filter { !minimizedInfoBarIDs.contains($0.id) }
-    }
     var pendingServerTrustIdentity: BrowserServerTrustIdentity?
     /// Why the page's engine couldn't create it, which the page shows in
     /// place of its content.
@@ -169,9 +164,10 @@ final class BrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
     /// The page's zoom: its site's in the page's profile, or the default.
     let zoomSession: BrowserPageZoomSession
     let translation = BrowserPageTranslation()
+    /// Follows the note the page shows.
+    @ObservationIgnored var noteFollowing: Task<Void, Never>?
     var readerModeState: BrowserReaderModeState { readerModeSession?.state ?? .unavailable }
     var isContentBlockingActive: Bool { engineAdapter.isContentBlockingActive }
-    var developerPanel: InspectorPanel?
     private(set) var isRegionCapturePresented = false
     /// Ohm's view of the page's failure as it showed when the region
     /// capture began, which the capture cuts the region from.
@@ -185,15 +181,6 @@ final class BrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
     var canCapture: Bool {
         showsFailure || (live.url != nil && pageEngine.registration.supports(.viewportCapture))
     }
-    /// Where the agent using the page's tab last acted, which the page shows
-    /// as the agent's pointer while the agent uses the tab.
-    private(set) var agentPointer: BrowserAgentPointer?
-    /// The page's alert, confirm, prompt or leave-page question waiting on an
-    /// answer while it shows, which an agent using the tab may read and, all
-    /// but a leave-page question, answer.
-    var scriptDialog: ScriptDialogAsked?
-    private(set) var developerCaptureFeedback: String?
-    private(set) var developerCaptureFeedbackRevision = 0
     /// The pool that owns this page. Weak because the pool owns the page.
     @ObservationIgnored weak var host: BrowserPagePool?
     @ObservationIgnored var windowRouting: BrowserPageWindowRouting?
@@ -207,11 +194,7 @@ final class BrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
     /// loading it here is what breaks `window.opener` and `document.write`.
     @ObservationIgnored var isAwaitingPopupNavigation = false
 
-    var allowsPageZoomChange: Bool { developerViewport == nil }
-
     @ObservationIgnored let dialogPresenter: BrowserDialogPresenter
-    /// The app's passkey access, refreshed when a secure page commits.
-    @ObservationIgnored let passkeyAccess: BrowserPasskeyAccessController?
     @ObservationIgnored let fileUploadAccess = BrowserFileUploadAccess()
     @ObservationIgnored var downloadCenter: BrowserDownloadCenter
     /// Where the person started the download the page's engine reports next,
@@ -242,7 +225,7 @@ final class BrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
     /// The element picker the page's bar shows while the person picks
     /// something to block.
     @ObservationIgnored let elementPicker = BrowserElementPicker()
-    /// Runs the content filter's scriptlets in a WebKit page's own world.
+    /// Runs the content filter's scriptlets in a WebKit page's documents.
     @ObservationIgnored private(set) lazy var scriptlets = BrowserPageScriptletSession(
         core: downloadCenter.core, spaceID: spaceID)
     @ObservationIgnored let profileID: UUID
@@ -274,29 +257,17 @@ final class BrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
     /// used it since, which the diagnostic log notes once they do.
     @ObservationIgnored var awaitsInputSincePresented = false
     @ObservationIgnored let credentialSession: BrowserCredentialSession
+    @ObservationIgnored private let webAuthnRelayNonce = UUID().uuidString.replacingOccurrences(of: "-", with: "")
+    @ObservationIgnored var isWebAuthnRequestInFlight = false
+    /// The document whose passkey request Ohm last explained it can't answer.
+    @ObservationIgnored var explainedPasskeyDocument: Int?
+    /// The document an agent last sent input to, whether or not the agent
+    /// claimed the tab.
+    @ObservationIgnored private(set) var agentDocument: Int?
     var credentialState: BrowserCredentialPageState<BrowserCredentialSession.FillTarget> {
         credentialSession.state
     }
     @ObservationIgnored let httpAuthenticationSession: BrowserHTTPAuthenticationSession
-
-    // Session-only presentation state belongs to the live page, including in splits.
-    private var developerToolbarVisibilityOverride: Bool?
-    var developerViewport: BrowserDeveloperViewport? {
-        didSet { enginePage.zoom(to: renderedPageZoom) }
-    }
-
-    var renderedPageZoom: CGFloat { developerViewport == nil ? pageZoom : 1 }
-
-    var isDeveloperModeEnabled: Bool {
-        developerToolbarVisibilityOverride ?? (developerViewport != nil || isDeveloperModeAutomatic)
-    }
-
-    /// Whether this page's address turns the developer toolbar on by itself:
-    /// a local development address, while the person keeps that preference on.
-    var isDeveloperModeAutomatic: Bool {
-        BrowserAppPreferenceStore.shared.automaticallyShowsDeveloperToolbar
-            && live.displayURL?.isLocalDevelopmentAddress == true
-    }
 
     /// The tab that owns this page's Media Session, read when the session
     /// reports rather than captured when it is built.
@@ -318,28 +289,25 @@ final class BrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
         }
     }
 
-    var siteThemeIconAccent: BrowserTabIconAccent? {
-        guard let color = themeColor?.usingColorSpace(.sRGB), color.alphaComponent > 0 else {
-            return nil
-        }
+    var siteThemeIconAccent: BrowserTabIconAccent? { Self.accent(themeColor) }
+
+    /// The color a compact toolbar blends into, neutral ones included, as in Safari. What the page
+    /// draws comes first, since a declared theme color often names something the page doesn't show.
+    var toolbarAccent: BrowserTabIconAccent? {
+        if let engineCover { return engineCover.toolbarAccent }
+        // An error covers what the page drew.
+        guard !showsFailure else { return nil }
+        return hasSampledTop ? Self.accent(sampledTopColor) : siteThemeIconAccent
+    }
+
+    private static func accent(_ color: NSColor?) -> BrowserTabIconAccent? {
+        guard let color = color?.usingColorSpace(.sRGB), color.alphaComponent > 0 else { return nil }
         return BrowserTabIconAccent(
             red: Double(color.redComponent),
             green: Double(color.greenComponent),
             blue: Double(color.blueComponent)
         )
     }
-
-    /// Whether the page shows one of the engine's own pages for passwords,
-    /// payment methods or addresses, which Settings › Autofill stands in for.
-    var showsEngineAutofillPage: Bool {
-        guard let url = live.documentURL, url.scheme == "ohm" else { return false }
-        if url.host() == "password-manager" { return true }
-        guard url.host() == "settings" else { return false }
-        return Self.engineAutofillSettingsPaths.contains { url.path().hasPrefix($0) }
-    }
-
-    /// Whether the page is already on its way off an engine autofill page.
-    @ObservationIgnored private var isLeavingEngineAutofillPage = false
 
     // MARK: - Initializers
 
@@ -351,7 +319,6 @@ final class BrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
         permissionCenter: BrowserSitePermissionCenter,
         hostedNotificationCenter:
             (any BrowserHostedWebNotificationCentering)? = nil,
-        passkeyAccess: BrowserPasskeyAccessController? = nil,
         recoverNotificationSystemAuthorization:
             (@MainActor () async -> Void)? = nil,
         serverTrustOverrides: BrowserServerTrustOverrideStore = BrowserServerTrustOverrideStore(),
@@ -380,7 +347,6 @@ final class BrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
 
         self.dialogPresenter = dialogPresenter
         self.downloadCenter = downloadCenter
-        self.passkeyAccess = passkeyAccess
         self.permissionCenter = permissionCenter
         self.hostedNotificationCenter = hostedNotificationCenter
         self.recoverNotificationSystemAuthorization =
@@ -442,10 +408,31 @@ final class BrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
         super.init()
         zoomSession.apply = { [weak self] _ in
             guard let self else { return }
-            self.enginePage.zoom(to: self.renderedPageZoom)
+            self.enginePage.zoom(to: self.pageZoom)
         }
         corePage.engineMoved = { [weak self] in self?.moveToNewEngine() }
         installEngine()
+        followLoading()
+        autofill?.start()
+    }
+
+    private func followLoading() {
+        let isLoading = withObservationTracking {
+            live.isLoading
+        } onChange: { [weak self] in
+            Task { @MainActor in self?.followLoading() }
+        }
+        guard isLoading else {
+            showingLoading?.cancel()
+            showingLoading = nil
+            if showsLoading { showsLoading = false }
+            return
+        }
+        guard showingLoading == nil else { return }
+        showingLoading = Task { [weak self] in
+            guard (try? await Task.sleep(for: Self.loadingPatience)) != nil else { return }
+            self?.showsLoading = true
+        }
     }
 
     /// Wires the engine adapter into the page: the site decisions it carries,
@@ -478,8 +465,32 @@ final class BrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
                     message.body, from: message.frame, topLevelURL: self.pageEngine.currentURL,
                     evaluate: self.credentialEvaluator)
             }
+            _ = scripting.install(
+                BrowserContentScript(
+                    source: ProbeScript.webAuthnIsolatedRelayScript(channelNonce: webAuthnRelayNonce),
+                    handlerName: "ohmWebAuthn",
+                    mainFrameOnly: true
+                )
+            ) { [weak self] message in
+                let senderOrigin = ProbeScript.originString(
+                    scheme: message.frame.securityProtocol,
+                    host: message.frame.host,
+                    port: message.frame.port
+                )
+                self?.receiveWebAuthnMessage(
+                    message.body,
+                    isMainFrame: message.frame.isMainFrame,
+                    senderOrigin: senderOrigin
+                )
+            }
         }
         if let scripting = pageEngine.contentScripting {
+            _ = scripting.install(Self.noteScript) { [weak self] message in
+                guard message.frame.isMainFrame else { return }
+                self?.receiveNoteMessage(message.body) { body, arguments in
+                    try await scripting.callAsyncJavaScript(body, arguments: arguments, in: message.frame)
+                }
+            }
             if !pageEngine.reportsFirstPaint {
                 _ = scripting.install(BrowserFirstPaintContentBridge.script) { [weak self] message in
                     guard message.frame.isMainFrame else { return }
@@ -591,6 +602,7 @@ final class BrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
             profileID: profileID
         )
         linkDrag?.contextDidChange()
+        autofill?.reportFilledSecrets()
         if previousTitle != navigationContext?.title {
             mediaSessionCoordinator?.ownerTitleDidChange()
         }
@@ -629,6 +641,7 @@ final class BrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
     /// Takes down what the page's engine hosts for it, without telling the
     /// core, which ends the page or has already moved it.
     private func tearDownEngine() {
+        autofill?.hide()
         faviconSession?.stop()
         readerModeSession?.invalidate()
         linkHover?.detach()
@@ -647,30 +660,35 @@ final class BrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
     /// Hosts the page on the engine the core moved it to. The old engine's
     /// hosting comes down, the new engine's adapter and view take its place,
     /// and the page keeps its identity, so the tab, lease or window that
-    /// holds it keeps it. What the old engine showed of the page, such as its
-    /// bars, a find or a translation, goes with it.
+    /// holds it keeps it. Its picture stays until the new engine paints. What
+    /// else the old engine showed of the page, such as its bars, a find or a
+    /// translation, goes with it.
     private func moveToNewEngine() {
         guard let hosted = corePage.movedHost(from: pageEngine.registration.kind) else { return }
         let adapter = hosted.makeDesktopAdapter()
         translation.reset()
         linkContextCapture.clear()
         findSession.dismiss(using: enginePage)
+        let cover = coverForMove()
         tearDownEngine()
         engineAdapter = adapter
         sitePermissionSession = BrowserPageSitePermissionSession(
             page: adapter.enginePage, permissionCenter: permissionCenter, spaceID: spaceID)
         engineInfoBars = []
-        shareSourceOffer = nil
         isRegionCapturePresented = false
-        isSharedAsTab = false
-        isSharingTab = false
-        sharedTabPageIDs = []
         minimizedInfoBarIDs = []
-        developerPanel = nil
         webContentFailureMessage = nil
         // Whether an extension handles passwords was the old engine's to say;
         // the new one says again if it has such extensions.
         credentialState.passwordsHandledElsewhere = false
+        hasPaintedContent = false
+        engineMoveDocument = committedNavigationCount
+        estimatedProgress = 0
+        themeColor = nil
+        sampledTopColor = nil
+        hasSampledTop = false
+        blockedRequests.startDocument()
+        arriveOnNewEngine(under: cover)
         installEngine()
     }
 
@@ -689,11 +707,6 @@ final class BrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
 
     // MARK: - Actions - Find and developer tools
 
-    func setDeveloperToolbarVisible(_ visible: Bool) {
-        developerToolbarVisibilityOverride = visible
-        if !visible { developerViewport = nil }
-    }
-
     func presentFind() {
         findSession.present(hasLoadedPage: live.url != nil)
     }
@@ -701,23 +714,7 @@ final class BrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
     @discardableResult
     func showWebInspector() -> Bool {
         guard enginePage.isInspected else { return enginePage.openInspector() }
-        // An inspector the engine refuses to close keeps its panel selected.
-        guard enginePage.closeInspector() else { return false }
-        developerPanel = nil
-        return true
-    }
-
-    /// Closes the inspector showing `panel`, or opens one on it. An engine
-    /// that cannot start on `panel` opens wherever it last was, and the page
-    /// claims no panel it did not choose.
-    func toggleDeveloperPanel(_ panel: InspectorPanel) {
-        if developerPanel == panel, enginePage.isInspected {
-            if enginePage.closeInspector() { developerPanel = nil } else { NSSound.beep() }
-        } else if enginePage.openInspector(on: panel) {
-            developerPanel = enginePage.inspectorStarts(on: panel) ? panel : nil
-        } else {
-            NSSound.beep()
-        }
+        return enginePage.closeInspector()
     }
 
     /// Lets the person drag out the part of the page to capture. A page that
@@ -738,95 +735,17 @@ final class BrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
         if isRegionCapturePresented { cancelRegionCapture() } else { beginRegionCapture() }
     }
 
-    func captureRegion(_ rect: CGRect) {
-        guard isRegionCapturePresented else { return }
-        isRegionCapturePresented = false
-        let failureCapture = failureCapture
-        self.failureCapture = nil
-        Task { [weak self] in
-            guard let self else { return }
-            do {
-                let png: Data?
-                if let failureCapture {
-                    png = Self.pngData(from: failureCapture, cropping: rect)
-                } else if showsFailure {
-                    png = nil
-                } else {
-                    png = await withCheckedContinuation { continuation in
-                        enginePage.capture(area: rect) { continuation.resume(returning: $0) }
-                    }
-                }
-                guard let image = png.flatMap(NSImage.init(data:)) else {
-                    throw BrowserDeveloperCaptureError.pageUnavailable
-                }
-                guard Self.copyImageToPasteboard(image) else {
-                    throw BrowserDeveloperCaptureError.encodingFailed
-                }
-                presentDeveloperCaptureFeedback("Capture Copied")
-            } catch {
-                presentDeveloperCaptureFeedback("Couldn’t Capture Page")
-            }
-        }
-    }
-
-    func copyFullPageCapture() {
-        Task { [weak self] in
-            guard let self else { return }
-            do {
-                let image = try await fullPageSnapshot()
-                guard Self.copyImageToPasteboard(image) else {
-                    throw BrowserDeveloperCaptureError.encodingFailed
-                }
-                presentDeveloperCaptureFeedback("Full Page Capture Copied")
-            } catch {
-                presentDeveloperCaptureFeedback("Couldn’t Capture Full Page")
-            }
-        }
-    }
-
-    func savePortraitCapture() {
-        Task { [weak self] in
-            guard let self, let window = nativeView.window else { return }
-            do {
-                let snapshot = try await fullPageSnapshot(snapshotWidth: 720)
-                let portrait = Self.portraitImage(from: snapshot)
-                guard let data = Self.pngData(from: portrait) else {
-                    throw BrowserDeveloperCaptureError.encodingFailed
-                }
-                let panel = NSSavePanel()
-                panel.allowedContentTypes = [.png]
-                panel.canCreateDirectories = true
-                panel.nameFieldStringValue = live.suggestedFilename(pathExtension: "png")
-                panel.title = String(localized: "Save Portrait Capture")
-                panel.prompt = String(localized: "Save")
-                guard await panel.beginSheetModal(for: window) == .OK,
-                    let destinationURL = panel.url
-                else { return }
-                try await Task.detached(priority: .userInitiated) {
-                    try data.write(to: destinationURL, options: .atomic)
-                }.value
-                presentDeveloperCaptureFeedback("Portrait Capture Saved")
-            } catch {
-                presentDeveloperCaptureFeedback("Couldn’t Save Portrait Capture")
-            }
-        }
-    }
-
-    func dismissDeveloperCaptureFeedback() {
-        developerCaptureFeedback = nil
-    }
-
     private var findExecutor: any BrowserFindExecuting {
         enginePage
+    }
+
+    func invalidateFindDocument() {
+        findSession.invalidateDocument()
     }
 
     /// Closes find as the reader does, handing the keyboard back to the page
     /// they searched. The page's host takes focus as the bar leaves, unless
     /// something of Ohm's, such as the address field, holds it by then.
-    func invalidateFindDocument() {
-        findSession.invalidateDocument()
-    }
-
     func dismissFind() {
         findSession.dismiss(using: findExecutor)
         focusRestoration.requestPageFocus()
@@ -842,11 +761,8 @@ final class BrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
 
     // MARK: - Actions - Agents
 
-    /// Moves the agent's pointer to `point`, pressing there when `presses`.
-    func pointAgent(at point: PagePoint, presses: Bool) {
-        agentPointer = BrowserAgentPointer(
-            point: point, presses: presses, revision: (agentPointer?.revision ?? 0) &+ 1)
-    }
+    /// Takes what the page asks for the agent at work in it.
+    @ObservationIgnored weak var agentDesk: OhmPageDesk?
 
     /// Runs `act`, which sends an agent's input to the page, with Ohm's
     /// credential suggestions shut: the popup on show closes before any of
@@ -856,6 +772,7 @@ final class BrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
     func whileAgentActs<Value, Failure: Error>(
         _ act: () async throws(Failure) -> Value
     ) async throws(Failure) -> Value {
+        agentDocument = committedNavigationCount
         let input = await credentialSession.beginAgentInput(
             evaluate: credentialEvaluator, inMainFrame: credentialMainFrameEvaluator)
         let result: Result<Value, Failure>
@@ -884,46 +801,17 @@ final class BrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
         readerModeSession?.toggle()
     }
 
-    func respond(to bar: BrowserEngineInfoBar, with response: BrowserEngineInfoBar.Response) {
-        // The engine withdraws the bar itself once it has taken the answer.
-        if !enginePage.answerInfoBar(bar.id, with: InfoBarAnswer(response)) {
-            engineInfoBars.removeAll { $0.id == bar.id }
-        }
-    }
-
-    /// Hides a bar that reports something lasting until the person comes back
-    /// to the page.
-    func minimize(_ bar: BrowserEngineInfoBar) {
-        guard bar.isMinimizable else { return }
-        minimizedInfoBarIDs.insert(bar.id)
-    }
-
     /// The page left the screen: the bars the person hid show again when they
     /// come back to it.
     func restoreMinimizedInfoBars() {
         minimizedInfoBarIDs = []
     }
 
-    // MARK: - Actions - Screen sharing
-
-    /// The person's answer to the engine's offer of tabs to share. The page
-    /// takes the offer down at once; the engine refuses the request when it
-    /// cannot carry the answer out.
-    func answer(_ offer: BrowserShareSourceOffer, with choice: BrowserShareSourceOffer.Choice) {
-        guard shareSourceOffer?.id == offer.id else { return }
-        shareSourceOffer = nil
-        if let tabPageID = choice.tabPageID { sharedTabPageIDs.insert(tabPageID) }
-        enginePage.chooseShareSource(
-            offer.id, choice: choice.kind, tabPageID: choice.tabPageID, audio: choice.sharesAudio)
-    }
-
-    /// Stops every tab sharing the page takes part in, as the shared tab or
-    /// as the page that shares one.
-    func stopTabSharing() {
-        enginePage.stopTabSharing()
-    }
-
     // MARK: - Actions - Credentials
+
+    /// The page's password suggestions, on a page that may use passwords.
+    @ObservationIgnored private(set) lazy var autofill: BrowserPageAutofill? =
+        allowsCredentialAccess ? BrowserPageAutofill(page: self) : nil
 
     /// Leaves passwords and codes to an extension that controls password
     /// saving in the page's profile, and says so once for the Space.
@@ -933,23 +821,13 @@ final class BrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
         BrowserNoticeCenter.shared.post(.passwordsLeftToExtension)
     }
 
-    /// Leaves one of the engine's own autofill pages, which Settings stands
-    /// in for: back to the page before it, or, for a tab opened on it alone,
-    /// `closeTab`. The engine reports the tab's history a moment after its
-    /// address, and may rewrite the address, so the page decides once both
-    /// have arrived. Answers false when it was already leaving.
-    @discardableResult
-    func leaveEngineAutofillPage(closeTab: @escaping @MainActor () -> Void) -> Bool {
-        guard !isLeavingEngineAutofillPage else { return false }
-        isLeavingEngineAutofillPage = true
-        Task { @MainActor [weak self] in
-            try? await Task.sleep(for: .milliseconds(300))
-            guard let self else { return }
-            isLeavingEngineAutofillPage = false
-            guard showsEngineAutofillPage else { return }
-            if live.canGoBack { goBack() } else { closeTab() }
-        }
-        return true
+    /// Installs the main-world WebAuthn relay bridge on engines whose content scripts run in an
+    /// isolated world (Chromium). Evaluates directly in `.page` world so strict site CSP never
+    /// blocks inline scripts, and is idempotent per document.
+    func installWebAuthnPageBridgeIfNeeded() async {
+        guard allowsCredentialAccess, !isPrivateBrowsing, pageEngine.contentScripting != nil else { return }
+        let script = ProbeScript.webAuthnMainWorldRelayBridgeScript(channelNonce: webAuthnRelayNonce)
+        _ = await enginePage.evaluate(script, in: .page, timeout: .seconds(5))
     }
 
     /// Fills go back through the channel the credential bridge came in on.
@@ -969,41 +847,19 @@ final class BrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
         }
     }
 
+    /// Whether the engine presses the page as the person does. WebKit presses
+    /// from a script instead, which there may open a window too.
+    var pressesThroughEngine: Bool { pageEngine.contentScripting != nil }
+
+    func press(at point: CGPoint) async -> Bool {
+        await enginePage.deliver(.click(at: PagePoint(x: point.x, y: point.y)), timeout: .seconds(5))?.delivered == true
+    }
+
     /// The document whole-page translation rewrites, on the engine the page
     /// is on now.
     var translationDocument: BrowserTranslationDocument? { engineAdapter.translationDocument }
 
     // MARK: - Actions - Sharing and export
-
-    func copyDeveloperPageLink() {
-        if copyPageLink() {
-            presentDeveloperCaptureFeedback("URL Copied")
-        }
-    }
-
-    /// The whole page as an image `snapshotWidth` points wide, or as wide in
-    /// points as the engine drew it on this screen. A page that shows its
-    /// failure is pictured as Ohm shows it.
-    private func fullPageSnapshot(snapshotWidth: CGFloat? = nil) async throws -> NSImage {
-        if showsFailure {
-            guard let snapshot = failureSnapshot() else { throw BrowserDeveloperCaptureError.pageUnavailable }
-            if let snapshotWidth {
-                snapshot.size = NSSize(
-                    width: snapshotWidth, height: snapshot.size.height * snapshotWidth / snapshot.size.width)
-            }
-            return snapshot
-        }
-        guard live.url != nil else { throw BrowserDeveloperCaptureError.pageUnavailable }
-        let backingScale = nativeView.window?.backingScaleFactor ?? 1
-        let data = try await enginePage.export(.png, width: snapshotWidth)
-        guard let image = NSImage(data: data), let bitmap = image.representations.first,
-            bitmap.pixelsWide > 0, bitmap.pixelsHigh > 0
-        else { throw BrowserDeveloperCaptureError.pageUnavailable }
-        // Engines draw in device pixels; AppKit composes the capture in points.
-        let width = snapshotWidth ?? CGFloat(bitmap.pixelsWide) / backingScale
-        image.size = NSSize(width: width, height: CGFloat(bitmap.pixelsHigh) * width / CGFloat(bitmap.pixelsWide))
-        return image
-    }
 
     /// What the window draws over the page's surface, sized in points: the
     /// view Ohm shows in place of a page that failed, which no engine
@@ -1016,92 +872,6 @@ final class BrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
         let image = NSImage(size: frame.size)
         image.addRepresentation(bitmap)
         return image
-    }
-
-    /// `rect` of `image`, in its points from its top left, as a PNG at the
-    /// image's own resolution.
-    private static func pngData(from image: NSImage, cropping rect: CGRect) -> Data? {
-        guard let bitmap = image.representations.first as? NSBitmapImageRep, let full = bitmap.cgImage,
-            image.size.width > 0
-        else { return nil }
-        let scale = CGFloat(full.width) / image.size.width
-        let pixels = rect.applying(CGAffineTransform(scaleX: scale, y: scale)).integral
-        guard let cropped = full.cropping(to: pixels) else { return nil }
-        return NSBitmapImageRep(cgImage: cropped).representation(using: .png, properties: [:])
-    }
-
-    private static func copyImageToPasteboard(_ image: NSImage) -> Bool {
-        guard let data = pngData(from: image) else { return false }
-        let pasteboard = NSPasteboard.general
-        pasteboard.clearContents()
-        return pasteboard.setData(data, forType: .png)
-    }
-
-    private static func pngData(from image: NSImage) -> Data? {
-        var proposedRect = CGRect(origin: .zero, size: image.size)
-        guard
-            let cgImage = image.cgImage(
-                forProposedRect: &proposedRect,
-                context: nil,
-                hints: nil
-            )
-        else { return nil }
-        let representation = NSBitmapImageRep(cgImage: cgImage)
-        return representation.representation(using: .png, properties: [:])
-    }
-
-    private static func portraitImage(from snapshot: NSImage) -> NSImage {
-        let horizontalInset: CGFloat = 64
-        let verticalInset: CGFloat = 72
-        let canvasSize = CGSize(
-            width: snapshot.size.width + horizontalInset * 2,
-            height: snapshot.size.height + verticalInset * 2
-        )
-        let imageRect = CGRect(
-            x: horizontalInset,
-            y: verticalInset,
-            width: snapshot.size.width,
-            height: snapshot.size.height
-        )
-
-        return NSImage(size: canvasSize, flipped: false) { canvasRect in
-            let gradient = NSGradient(colors: [
-                NSColor(calibratedRed: 0.16, green: 0.20, blue: 0.34, alpha: 1),
-                NSColor(calibratedRed: 0.48, green: 0.25, blue: 0.52, alpha: 1),
-                NSColor(calibratedRed: 0.14, green: 0.54, blue: 0.62, alpha: 1),
-            ])
-            gradient?.draw(in: canvasRect, angle: -35)
-
-            let context = NSGraphicsContext.current
-            context?.saveGraphicsState()
-            let shadow = NSShadow()
-            shadow.shadowColor = .black.withAlphaComponent(0.38)
-            shadow.shadowBlurRadius = 30
-            shadow.shadowOffset = CGSize(width: 0, height: -14)
-            shadow.set()
-            NSColor.black.withAlphaComponent(0.18).setFill()
-            NSBezierPath(
-                roundedRect: imageRect.insetBy(dx: -2, dy: -2),
-                xRadius: 14,
-                yRadius: 14
-            ).fill()
-            context?.restoreGraphicsState()
-
-            context?.saveGraphicsState()
-            NSBezierPath(
-                roundedRect: imageRect,
-                xRadius: 12,
-                yRadius: 12
-            ).addClip()
-            snapshot.draw(in: imageRect)
-            context?.restoreGraphicsState()
-            return true
-        }
-    }
-
-    private func presentDeveloperCaptureFeedback(_ message: String) {
-        developerCaptureFeedback = message
-        developerCaptureFeedbackRevision &+= 1
     }
 
     func sharePage() {
@@ -1176,12 +946,20 @@ final class BrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
     /// something else or its engine runs no content scripts; throws when the
     /// document can't be read, what was read isn't a PDF, such as a sign-in
     /// page the address serves now, or the page left the document meanwhile.
-    private func shownPDFDocument() async throws -> Data? {
-        guard let scripting = pageEngine.contentScripting else { return nil }
+    ///
+    /// `run` runs the body of an async function in the page for a caller with a world of its own there.
+    func shownPDFDocument(running run: (@MainActor (String) async throws -> Any?)? = nil) async throws -> Data? {
+        let scripting = pageEngine.contentScripting
+        guard
+            let run = run
+                ?? scripting.map({ scripting in
+                    { try await scripting.callAsyncJavaScriptInMainFrame($0, arguments: [:]) }
+                })
+        else { return nil }
         let documentURL = live.documentURL
         guard
-            let answer = try await scripting.callAsyncJavaScriptInMainFrame(
-                Self.shownPDFDocumentScript, arguments: ["limit": Self.maximumShownPDFDocumentBytes])
+            let answer = try await run(
+                "const limit = \(Self.maximumShownPDFDocumentBytes);\n" + Self.shownPDFDocumentScript)
                 as? [String: Any],
             answer["isPDF"] as? Bool == true
         else { return nil }
@@ -1282,7 +1060,7 @@ final class BrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
         linkDrag?.cancel()
         isRegionCapturePresented = false
         // The picker belongs to the document the page leaves.
-        elementPicker.cancel()
+        elementPicker.finish()
         // The site it goes to may have content blocking turned off, or on.
         if let url, let webKit = webKitAdapter {
             webKit.contentRuleSession.navigating(to: url, in: webKit.webView)
@@ -1385,13 +1163,6 @@ final class BrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
         } else {
             enginePage.refreshIcon()
         }
-    }
-
-    /// WebKit fetches the icon on demand; an engine that reports its own icon
-    /// has already published it.
-    func pullFavicon() async -> Data? {
-        if let faviconSession { return await faviconSession.pull() }
-        return faviconData
     }
 }
 

@@ -21,6 +21,10 @@ public struct AgentTabSummary: Sendable, Codable, Identifiable, Hashable {
     public let customTitle: String?
     /// Opened by an agent (background agent tab or agent-attached tab).
     public let isAgentTab: Bool
+    /// A hidden copy an agent explores: in no window, tab list or history, silent, and gone when its work ends.
+    public let isHiddenCopy: Bool
+    /// Core-prepared Super Copy URL for sharing outside Ohm; nil for Private Spaces.
+    public let copiedURLString: String?
 
     public init(
         id: UUID,
@@ -37,7 +41,9 @@ public struct AgentTabSummary: Sendable, Codable, Identifiable, Hashable {
         isMuted: Bool = false,
         isPlayingAudio: Bool = false,
         customTitle: String? = nil,
-        isAgentTab: Bool = false
+        isAgentTab: Bool = false,
+        isHiddenCopy: Bool = false,
+        copiedURLString: String? = nil
     ) {
         self.id = id
         self.title = title
@@ -54,11 +60,14 @@ public struct AgentTabSummary: Sendable, Codable, Identifiable, Hashable {
         self.isPlayingAudio = isPlayingAudio
         self.customTitle = customTitle
         self.isAgentTab = isAgentTab
+        self.isHiddenCopy = isHiddenCopy
+        self.copiedURLString = copiedURLString
     }
 
     private enum CodingKeys: String, CodingKey {
         case id, title, urlString, isPrivate, isActive, isBackground, engine
         case spaceID, spaceName, splitSide, isPinned, isMuted, isPlayingAudio, customTitle, isAgentTab
+        case isHiddenCopy, copiedURLString
     }
 
     public init(from decoder: Decoder) throws {
@@ -78,6 +87,8 @@ public struct AgentTabSummary: Sendable, Codable, Identifiable, Hashable {
         self.isPlayingAudio = try c.decodeIfPresent(Bool.self, forKey: .isPlayingAudio) ?? false
         self.customTitle = try c.decodeIfPresent(String.self, forKey: .customTitle)
         self.isAgentTab = try c.decodeIfPresent(Bool.self, forKey: .isAgentTab) ?? false
+        self.isHiddenCopy = try c.decodeIfPresent(Bool.self, forKey: .isHiddenCopy) ?? false
+        self.copiedURLString = try c.decodeIfPresent(String.self, forKey: .copiedURLString)
     }
 
     /// The newer fields are written only when set, so tab lists stay compact for models.
@@ -94,7 +105,11 @@ public struct AgentTabSummary: Sendable, Codable, Identifiable, Hashable {
         try c.encodeIfPresent(spaceName, forKey: .spaceName)
         try c.encodeIfPresent(splitSide, forKey: .splitSide)
         try c.encodeIfPresent(customTitle, forKey: .customTitle)
-        for (flag, key) in [(isPinned, CodingKeys.isPinned), (isMuted, .isMuted), (isPlayingAudio, .isPlayingAudio), (isAgentTab, .isAgentTab)] where flag {
+        try c.encodeIfPresent(copiedURLString, forKey: .copiedURLString)
+        for (flag, key) in [
+            (isPinned, CodingKeys.isPinned), (isMuted, .isMuted), (isPlayingAudio, .isPlayingAudio),
+            (isAgentTab, .isAgentTab), (isHiddenCopy, .isHiddenCopy),
+        ] where flag {
             try c.encode(true, forKey: key)
         }
     }
@@ -104,7 +119,9 @@ public struct AgentTabSummary: Sendable, Codable, Identifiable, Hashable {
         AgentTabSummary(
             id: id, title: title, urlString: urlString, isPrivate: isPrivate, isActive: false, isBackground: true,
             engine: engine, spaceID: spaceID, spaceName: spaceName, splitSide: splitSide, isPinned: isPinned,
-            isMuted: isMuted, isPlayingAudio: isPlayingAudio, customTitle: customTitle, isAgentTab: true
+            isMuted: isMuted, isPlayingAudio: isPlayingAudio, customTitle: customTitle, isAgentTab: true,
+            isHiddenCopy: isHiddenCopy,
+            copiedURLString: copiedURLString
         )
     }
 }
@@ -223,13 +240,48 @@ public struct AgentPageReadResult: Sendable, Codable, Hashable {
     public let url: String
     public let paragraphs: [String]
     public let links: [AgentPageLink]
+    /// The `offset` that reads on, when the page is longer than this part.
+    public let nextOffset: Int?
+    /// Whether the read began at the address's `#fragment` rather than the top.
+    public let startsAtFragment: Bool?
+    /// The page's videos and audio as they are now, the main one first.
+    public let media: [PageMediaItem]?
+    /// What the page says about itself: description, author, dates.
+    public let metadata: [String: String]?
 
-    public init(title: String, url: String, paragraphs: [String], links: [AgentPageLink]) {
+    public init(
+        title: String, url: String, paragraphs: [String], links: [AgentPageLink], nextOffset: Int? = nil,
+        startsAtFragment: Bool = false, media: [PageMediaItem] = [], metadata: [String: String] = [:]
+    ) {
         self.title = title
         self.url = url
         self.paragraphs = paragraphs
         self.links = links
+        self.nextOffset = nextOffset
+        self.startsAtFragment = startsAtFragment ? true : nil
+        self.media = media.isEmpty ? nil : media
+        self.metadata = metadata.isEmpty ? nil : metadata
     }
+}
+
+/// Which part of a page a read asks for.
+public struct AgentPageReadOptions: Sendable, Hashable {
+    public var offset = 0
+    /// Nil for the usual length.
+    public var maxChars: Int?
+    /// Also what the page holds but keeps folded or hidden.
+    public var includesHidden = false
+    /// From the top even when the address has a `#fragment`.
+    public var fromTop = false
+
+    public init() {}
+}
+
+/// Where the person asked to be taken in a page.
+public enum AgentShowTarget: Sendable, Hashable {
+    case place(PagePlace)
+    case ref(String)
+    case top, bottom
 }
 
 public struct AgentActResult: Sendable, Codable, Hashable {
@@ -246,13 +298,36 @@ public struct AgentActResult: Sendable, Codable, Hashable {
     }
 }
 
-public struct AgentOCRResult: Sendable, Codable, Hashable {
-    public let text: String?
-    public let wordCount: Int
+/// Where in the page an action goes, when a ref alone doesn't say.
+public struct AgentActPlace: Sendable, Equatable {
+    /// The point of the viewport it starts at, in place of the middle of its ref.
+    public var at: CGPoint?
+    /// Where a drag ends: a point, or another ref.
+    public var to: CGPoint?
+    public var toRef: String?
+    /// What was found there, or with the keyboard, when the action named no ref.
+    var found: PageRef?
 
-    public init(text: String?, wordCount: Int? = nil) {
-        self.text = text
-        self.wordCount = wordCount ?? (text.map { $0.split(whereSeparator: { $0 == " " || $0 == "\n" }).filter { !$0.isEmpty }.count } ?? 0)
+    public init(at: CGPoint? = nil, to: CGPoint? = nil, toRef: String? = nil) {
+        self.at = at
+        self.to = to
+        self.toRef = toRef
+    }
+}
+
+/// One thing Ohm's own menus do, as `browser_menu` lists it.
+public struct AgentMenuCommand: Sendable, Codable, Hashable {
+    public let name: String
+    public let title: String
+    public let isOn: Bool?
+    /// Closes, clears or deletes something, so it can lose what the person has.
+    public let isDestructive: Bool
+
+    public init(name: String, title: String, isOn: Bool? = nil, isDestructive: Bool = false) {
+        self.name = name
+        self.title = title
+        self.isOn = isOn
+        self.isDestructive = isDestructive
     }
 }
 
@@ -269,7 +344,10 @@ public struct AgentConsoleEntry: Sendable, Codable, Hashable {
     /// Milliseconds since 1970.
     public let timestampMs: Double
 
-    public init(level: AgentConsoleLevel, message: String, source: String? = nil, timestampMs: Double = Date().timeIntervalSince1970 * 1000) {
+    public init(
+        level: AgentConsoleLevel, message: String, source: String? = nil,
+        timestampMs: Double = Date().timeIntervalSince1970 * 1000
+    ) {
         self.level = level
         self.message = message
         self.source = source
@@ -315,148 +393,6 @@ public struct AgentNetworkEntry: Sendable, Codable, Hashable {
     }
 }
 
-public enum AgentSplitAction: String, Sendable, Codable, Hashable, CaseIterable {
-    case open, close, swap, equalize
-    case setRatio = "set_ratio"
-}
-
-public enum AgentSplitSide: String, Sendable, Codable, Hashable, CaseIterable {
-    case leading, trailing
-}
-
-/// A validated `browser_split` request. Tab ids are already checked to be non-private and in the agent's scope.
-public struct AgentSplitRequest: Sendable, Equatable {
-    public let action: AgentSplitAction
-    public let tabID: UUID?
-    public let url: URL?
-    public let side: AgentSplitSide?
-    /// Leading pane fraction, clamped to 0.2...0.8.
-    public let ratio: Double?
-
-    public init(action: AgentSplitAction, tabID: UUID? = nil, url: URL? = nil, side: AgentSplitSide? = nil, ratio: Double? = nil) {
-        self.action = action
-        self.tabID = tabID
-        self.url = url
-        self.side = side
-        self.ratio = ratio
-    }
-}
-
-public struct AgentSplitState: Sendable, Codable, Hashable {
-    public let isSplit: Bool
-    public let leadingTabID: UUID?
-    public let trailingTabID: UUID?
-    public let ratio: Double?
-    /// The tab `open` created for `url`, so the agent can drive it.
-    public let openedTabID: UUID?
-    public let detail: String
-
-    public init(isSplit: Bool, leadingTabID: UUID? = nil, trailingTabID: UUID? = nil, ratio: Double? = nil, openedTabID: UUID? = nil, detail: String = "") {
-        self.isSplit = isSplit
-        self.leadingTabID = leadingTabID
-        self.trailingTabID = trailingTabID
-        self.ratio = ratio
-        self.openedTabID = openedTabID
-        self.detail = detail
-    }
-}
-
-public enum AgentSpaceAction: String, Sendable, Codable, Hashable, CaseIterable {
-    case list, `switch`, create
-    case moveTab = "move_tab"
-}
-
-/// A validated `browser_space` request (`list` never reaches the bridge). `spaceID` is always a non-private Space
-/// from `listSpaces()`; `create` must make a regular (non-private) Space.
-public struct AgentSpaceRequest: Sendable, Equatable {
-    public let action: AgentSpaceAction
-    public let spaceID: UUID?
-    public let name: String?
-    public let tabID: UUID?
-    /// Switch to the Space after `create` / `move_tab`.
-    public let select: Bool
-
-    public init(action: AgentSpaceAction, spaceID: UUID? = nil, name: String? = nil, tabID: UUID? = nil, select: Bool = false) {
-        self.action = action
-        self.spaceID = spaceID
-        self.name = name
-        self.tabID = tabID
-        self.select = select
-    }
-}
-
-public struct AgentSpaceActionResult: Sendable, Codable, Hashable {
-    public let ok: Bool
-    public let space: AgentSpaceSummary?
-    public let tabID: UUID?
-    public let detail: String
-
-    public init(ok: Bool, space: AgentSpaceSummary? = nil, tabID: UUID? = nil, detail: String = "") {
-        self.ok = ok
-        self.space = space
-        self.tabID = tabID
-        self.detail = detail
-    }
-}
-
-/// The element a person clicked in Ohm for `browser_pick`.
-public struct AgentPickedElement: Sendable, Codable, Hashable {
-    /// Snapshot ref (`eN`) usable with `browser_act` in the current generation, when the element has one.
-    public let ref: String?
-    /// A unique CSS selector for the element.
-    public let selector: String
-    public let role: String?
-    public let name: String?
-    public let tagName: String
-    public let text: String
-    public let url: String
-
-    public init(ref: String? = nil, selector: String, role: String? = nil, name: String? = nil, tagName: String, text: String = "", url: String = "") {
-        self.ref = ref
-        self.selector = selector
-        self.role = role
-        self.name = name
-        self.tagName = tagName
-        self.text = text
-        self.url = url
-    }
-}
-
-/// One page from the person's browser history, for `history_search`.
-public struct AgentHistoryEntry: Sendable, Codable, Hashable {
-    public let url: String
-    public let title: String
-    public let spaceName: String?
-    /// ISO 8601.
-    public let lastVisitedAt: String
-
-    public init(url: String, title: String, spaceName: String? = nil, lastVisitedAt: String) {
-        self.url = url
-        self.title = title
-        self.spaceName = spaceName
-        self.lastVisitedAt = lastVisitedAt
-    }
-}
-
-/// What `browser_download` fetched with a tab's own cookies.
-public struct AgentFetchedResource: Sendable, Hashable {
-    public let data: Data
-    public let status: Int
-    public let mimeType: String?
-    /// The address after redirects.
-    public let finalURL: String
-    /// The name the server suggested in `Content-Disposition`, if any.
-    public let suggestedFileName: String?
-
-    public init(data: Data, status: Int, mimeType: String?, finalURL: String, suggestedFileName: String? = nil) {
-        self.data = data
-        self.status = status
-        self.mimeType = mimeType
-        self.finalURL = finalURL
-        self.suggestedFileName = suggestedFileName
-    }
-}
-
 public enum BrowserBridgeError: Error, Sendable, Equatable {
     case tabNotFound(UUID)
     case noActiveTab
@@ -465,186 +401,553 @@ public enum BrowserBridgeError: Error, Sendable, Equatable {
     case scriptError(String)
 }
 
+extension BrowserBridgeError: LocalizedError, CustomStringConvertible {
+    /// What an agent is told, in words it can act on.
+    public var description: String {
+        switch self {
+        case .tabNotFound(let id): "There is no tab \(id.uuidString)."
+        case .noActiveTab: "No tab is open."
+        // Some name only the action.
+        case .unsupportedAction(let detail) where !detail.contains(" "): "Ohm can't do \(detail) here."
+        case .unsupportedAction(let detail), .navigationFailed(let detail), .scriptError(let detail): detail
+        }
+    }
+
+    public var errorDescription: String? { description }
+}
+
+/// Any JSON value, for tool arguments whose shape varies by action.
+public enum JSONValue: Sendable, Codable, Hashable {
+    case null
+    case bool(Bool)
+    case number(Double)
+    case string(String)
+    case array([JSONValue])
+    case object([String: JSONValue])
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.singleValueContainer()
+        if container.decodeNil() {
+            self = .null
+        } else if let value = try? container.decode(Bool.self) {
+            self = .bool(value)
+        } else if let value = try? container.decode(Double.self) {
+            self = .number(value)
+        } else if let value = try? container.decode(String.self) {
+            self = .string(value)
+        } else if let value = try? container.decode([JSONValue].self) {
+            self = .array(value)
+        } else {
+            self = .object(try container.decode([String: JSONValue].self))
+        }
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.singleValueContainer()
+        switch self {
+        case .null: try container.encodeNil()
+        case .bool(let value): try container.encode(value)
+        case .number(let value): try container.encode(value)
+        case .string(let value): try container.encode(value)
+        case .array(let value): try container.encode(value)
+        case .object(let value): try container.encode(value)
+        }
+    }
+
+    public var stringValue: String? { if case .string(let value) = self { value } else { nil } }
+    public var boolValue: Bool? { if case .bool(let value) = self { value } else { nil } }
+    public var doubleValue: Double? { if case .number(let value) = self { value } else { nil } }
+    /// The number as an integer, or nil when it has a fraction or doesn't fit.
+    public var intValue: Int? { doubleValue.flatMap(Int.init(exactly:)) }
+    public var arrayValue: [JSONValue]? { if case .array(let value) = self { value } else { nil } }
+}
+
+/// What the `computer` tool can do with apps outside Ohm.
+public enum BrowserComputerAction: String, Sendable, Codable, Hashable, CaseIterable {
+    case apps, windows, open, tree, click, type, key, scroll, drag, set, select, menu, read, wait, screenshot, steps
+
+    /// Reads never change another app, so they run without asking once computer use is on.
+    public var isReadOnly: Bool {
+        switch self {
+        case .apps, .windows, .tree, .read, .wait, .screenshot: true
+        case .open, .click, .type, .key, .scroll, .drag, .set, .select, .menu, .steps: false
+        }
+    }
+
+    /// Whether its `text` ends up in the app.
+    var entersText: Bool { self == .type || self == .set }
+
+    /// The known arguments of `raw`, checked and normalized: `modifiers` as `command`, `shift`, `option`, `control` or
+    /// `fn`. Every action on one app must name it by `app` or `bundleId`, so approvals and refusals say which app they
+    /// cover.
+    public func validatedArguments(_ raw: [String: JSONValue]) throws -> [String: JSONValue] {
+        // No apostrophes: Swift escapes them in the error text, and clients then show the raw enum case.
+        func invalid(_ message: String) -> AgentDispatchError { .invalidArguments("computer \(rawValue): \(message)") }
+        var out: [String: JSONValue] = [:]
+        let given = raw.filter { $0.value != .null }
+
+        for name in ["app", "bundleId", "ref", "toRef", "key", "text"] {
+            guard let value = given[name] else { continue }
+            guard let string = value.stringValue else { throw invalid("`\(name)` must be a string") }
+            let kept = name == "text" ? string : string.trimmingCharacters(in: .whitespacesAndNewlines)
+            // Setting a field to nothing empties it.
+            if !kept.isEmpty || name == "text" && (self == .set || given["replace"]?.boolValue == true) {
+                out[name] = .string(kept)
+            }
+        }
+        for (name, known) in [
+            ("button", ["left", "right"]), ("direction", ["up", "down", "left", "right", "top", "bottom"]),
+        ] {
+            guard let value = given[name] else { continue }
+            guard let string = value.stringValue?.lowercased(), known.contains(string) else {
+                throw invalid("`\(name)` must be one of \(known.joined(separator: ", "))")
+            }
+            out[name] = .string(string)
+        }
+        for (name, range) in [
+            ("pid", 1...Int(Int32.max)), ("windowId", 1...Int(UInt32.max)), ("depth", 1...Int.max),
+            ("maxNodes", 1...Int.max), ("count", 1...3),
+        ] {
+            guard let value = given[name] else { continue }
+            guard let number = value.intValue, range.contains(number) else {
+                throw invalid("`\(name)` must be a whole number from \(range.lowerBound)")
+            }
+            out[name] = .number(Double(number))
+        }
+        for name in ["x", "y", "toX", "toY", "pages", "seconds"] {
+            guard let value = given[name] else { continue }
+            guard let number = value.doubleValue, number.isFinite else { throw invalid("`\(name)` must be a number") }
+            out[name] = .number(number)
+        }
+        if let value = given["region"] {
+            let sides = value.arrayValue?.compactMap(\.doubleValue).filter(\.isFinite) ?? []
+            guard sides.count == 4, sides[2] > 0, sides[3] > 0 else {
+                throw invalid("`region` must be x, y, width and height in the last picture")
+            }
+            out["region"] = .array(sides.map(JSONValue.number))
+        }
+        if let value = given["path"] {
+            // "File > Save As" says the same as the list.
+            let names =
+                value.arrayValue?.compactMap(\.stringValue) ?? value.stringValue?.split(separator: ">").map(String.init)
+            guard let names else { throw invalid("`path` must list menu names, such as File, Save") }
+            out["path"] = .array(names.map { .string($0.trimmingCharacters(in: .whitespaces)) })
+        }
+        if let value = given["modifiers"] {
+            let names = value.arrayValue?.map { $0.stringValue?.lowercased() ?? "" } ?? [""]
+            out["modifiers"] = .array(
+                try names.map { name in
+                    guard let modifier = Self.modifierNames[name] else {
+                        throw invalid("`modifiers` must list command, shift, option, control or fn")
+                    }
+                    return .string(modifier)
+                })
+        }
+
+        for name in ["front", "full", "nodes", "picture", "inPicture", "replace", "gone"] {
+            guard let value = given[name] else { continue }
+            guard value.boolValue != nil else { throw invalid("`\(name)` must be true or false") }
+            out[name] = value
+        }
+
+        if self != .apps, self != .windows, out["app"] == nil, out["bundleId"] == nil {
+            throw invalid("needs `app` or `bundleId`")
+        }
+        switch self {
+        case .click where !Self.hasPlace(out), .drag where !Self.hasPlace(out):
+            throw invalid("needs `ref`, or both `x` and `y`")
+        case .drag where !Self.hasPlace(out, "toRef", "toX", "toY"):
+            throw invalid("needs `toRef`, or both `toX` and `toY`")
+        case .type where out["text"] == nil, .set where out["text"] == nil:
+            throw invalid("needs `text`")
+        case .set where out["ref"] == nil:
+            throw invalid("needs `ref`")
+        case .scroll where out["ref"] == nil && out["direction"] == nil:
+            throw invalid("needs a `ref` to bring into view, or a `direction`")
+        case .key where out["key"] == nil:
+            throw invalid("needs `key`")
+        case .steps:
+            out["steps"] = .array(try Self.validatedSteps(given["steps"], of: out))
+            return out
+        default:
+            return out
+        }
+    }
+
+    private static func hasPlace(
+        _ arguments: [String: JSONValue], _ ref: String = "ref", _ x: String = "x", _ y: String = "y"
+    ) -> Bool {
+        arguments[ref] != nil || arguments[x] != nil && arguments[y] != nil
+    }
+
+    /// What the person is asked to allow, from validated arguments.
+    /// `name` is what the control says that a click presses.
+    func approvalSummary(_ arguments: [String: JSONValue], pressing name: String? = nil) -> String {
+        func string(_ name: String) -> String? { arguments[name]?.stringValue }
+        // Both names when both are given, so a misleading `app` can't hide the bundle the action reaches.
+        let app = [string("app"), string("bundleId")].compactMap { $0 }.joined(separator: " – ")
+        let point = [arguments["x"], arguments["y"]].compactMap { $0?.doubleValue }.map { String(format: "%g", $0) }
+        let place = name.map { "“\($0.prefix(80))”" } ?? string("ref") ?? point.joined(separator: ", ")
+        let text = string("text").map { "“\($0.prefix(200))\($0.count > 200 ? "…" : "")”" } ?? ""
+        switch self {
+        case .click:
+            return "Click \(place) in \(app)"
+        case .drag:
+            return "Drag \(place) in \(app)"
+        case .type:
+            return "Type \(text) in \(app)"
+        case .set:
+            return "Set \(place) to \(text) in \(app)"
+        case .select:
+            return "Select \(text.isEmpty ? place : text) in \(app)"
+        case .scroll:
+            return "Scroll in \(app)"
+        case .menu:
+            let path = arguments["path"]?.arrayValue?.compactMap(\.stringValue) ?? []
+            return path.isEmpty ? "Read the menus of \(app)" : "Choose \(path.joined(separator: " > ")) in \(app)"
+        case .key:
+            let modifiers = arguments["modifiers"]?.arrayValue?.compactMap(\.stringValue) ?? []
+            return "Press \((modifiers + [string("key") ?? ""]).joined(separator: "+")) in \(app)"
+        case .open:
+            return "Open \(app)"
+        case .steps:
+            return "Take \(arguments["steps"]?.arrayValue?.count ?? 0) steps in \(app)"
+        case .apps, .windows, .tree, .read, .wait, .screenshot:
+            return "Read \(app.isEmpty ? "open apps" : app)"
+        }
+    }
+
+    private static let modifierNames: [String: String] = [
+        "command": "command", "cmd": "command", "meta": "command", "shift": "shift", "option": "option",
+        "opt": "option",
+        "alt": "option", "control": "control", "ctrl": "control", "fn": "fn", "function": "fn",
+    ]
+}
+
+/// How much trust the `computer` tool gives an app. The dispatcher applies it to the names the agent passed; a bridge
+/// must apply it again to the app it resolved, because a `pid`, window or display name can point somewhere else.
+public enum BrowserComputerAppProtection: Sendable, Equatable {
+    case standard
+    /// Can run commands or change security settings: every action asks unless the person lets agents run commands.
+    case alwaysAsk
+    /// Ohm itself (an agent could answer its own approvals), password managers and system security prompts.
+    case refused
+
+    public init(bundleID: String?, appName: String?) {
+        let bundle = bundleID?.lowercased() ?? ""
+        var name = (appName?.lowercased() ?? "").split(separator: "/").last.map(String.init) ?? ""
+        if name.hasSuffix(".app") { name.removeLast(4) }
+        func matches(_ bundles: [String], _ names: Set<String>) -> Bool {
+            // An agent may pass a bundle ID as `app`.
+            names.contains(name)
+                || bundles.contains { id in [bundle, name].contains { $0 == id || $0.hasPrefix(id + ".") } }
+        }
+        if matches(Self.refusedBundles, Self.refusedNames) {
+            self = .refused
+        } else if matches(Self.alwaysAskBundles, Self.alwaysAskNames) {
+            self = .alwaysAsk
+        } else {
+            self = .standard
+        }
+    }
+
+    private static let refusedBundles = [
+        OhmUnixMCPServer.appBundleIdentifier, "com.apple.passwords", "com.apple.keychainaccess",
+        "com.apple.securityagent",
+        "com.apple.loginwindow", "com.apple.localauthentication", "com.1password", "com.agilebits", "com.bitwarden",
+        "com.dashlane", "com.lastpass", "org.keepassxc", "com.markmcguill.strongbox",
+    ]
+    private static let refusedNames: Set<String> = [
+        "ohm", "passwords", "keychain access", "securityagent", "loginwindow", "1password", "1password 7", "bitwarden",
+        "dashlane", "lastpass", "keepassxc", "strongbox",
+    ]
+    private static let alwaysAskBundles = [
+        "com.apple.terminal", "com.googlecode.iterm2", "com.mitchellh.ghostty", "net.kovidgoyal.kitty", "org.alacritty",
+        "com.github.wez.wezterm", "dev.warp", "com.apple.systempreferences", "com.apple.scripteditor2",
+        "com.apple.automator", "com.apple.shortcuts",
+    ]
+    private static let alwaysAskNames: Set<String> = [
+        "terminal", "iterm", "iterm2", "ghostty", "kitty", "alacritty", "wezterm", "warp", "system settings",
+        "system preferences", "script editor", "automator", "shortcuts",
+    ]
+}
+
 /// Bridge protocol implemented by `Apps/OhmMac` (and test doubles) to expose live browser tabs to agents.
 public protocol OhmBrowserBridge: Sendable {
+    /// The tabs the agent may know of, which leaves out those the person took out of the chat.
     func listTabs(includePrivate: Bool) async -> [AgentTabSummary]
+    /// The tabs the person took out of the chat now, which the agent doesn't read until they put them back.
+    func takenOutTabs() async -> Set<UUID>
     func activeTabID() async -> UUID?
     func openTab(url: URL, background: Bool) async throws -> AgentTabSummary
     func openBackgroundTab(url: URL) async throws -> AgentTabSummary
-    func bringBackgroundTabToFront(id: UUID) async -> Bool
     func closeTab(id: UUID) async -> Bool
     func focusTab(id: UUID) async -> Bool
     func switchEngine(tabID: UUID, compatibility: Bool) async -> Bool
     func navigate(tabID: UUID, action: String, url: URL?) async throws -> AgentTabSummary
-    func snapshot(tabID: UUID, interactiveOnly: Bool, showHidden: Bool, selector: String?) async throws -> AgentSnapshotResult
-    func snapshot(tabID: UUID, interactiveOnly: Bool, showHidden: Bool, selector: String?, rootRef: String?) async throws -> AgentSnapshotResult
+    func snapshot(tabID: UUID, interactiveOnly: Bool, showHidden: Bool, selector: String?) async throws
+        -> AgentSnapshotResult
+    func snapshot(tabID: UUID, interactiveOnly: Bool, showHidden: Bool, selector: String?, rootRef: String?)
+        async throws -> AgentSnapshotResult
     func readPage(tabID: UUID) async throws -> AgentPageReadResult
+    /// Reads part of the page. Like every read here it never scrolls, focuses, selects, opens or clicks anything.
+    func readPage(tabID: UUID, options: AgentPageReadOptions) async throws -> AgentPageReadResult
+    /// The captions of the page's main media, from the tracks it offers, without turning one on.
+    func transcript(tabID: UUID, language: String?, offset: Int, maxChars: Int) async throws -> PageTranscript
+    /// Takes the person to a place in a tab, smoothly and where they can see it, stopping if they touch the page.
+    func show(_ target: AgentShowTarget, tabID: UUID) async throws -> PageShowOutcome
+    /// Opens `url` where nobody sees or hears it, in the profile and Space of `source` or of the tab shown. Every other
+    /// call takes its ID; it closes with `closeTab` and otherwise with the work that opened it.
+    func openHiddenCopy(of url: URL, like source: UUID?) async throws -> AgentTabSummary
     func act(tabID: UUID, ref: String, action: String, text: String?) async throws -> AgentActResult
     func act(tabID: UUID, ref: String, action: String, text: String?, clearFirst: Bool) async throws -> AgentActResult
+    func act(tabID: UUID, ref: String, action: String, text: String?, clearFirst: Bool, expectedGeneration: Int?)
+        async throws -> AgentActResult
+    /// Acts at a place of its own in the page: a point, or from one place to another. `accept` and `dismiss` answer the
+    /// dialog the page shows.
+    func act(
+        tabID: UUID, ref: String, action: String, text: String?, clearFirst: Bool, expectedGeneration: Int?,
+        place: AgentActPlace
+    ) async throws -> AgentActResult
+    /// The ref of what is at `point` of the viewport, or of what has the keyboard, made for it when the last outline
+    /// doesn't list it.
+    func ref(at point: CGPoint?, tabID: UUID) async throws -> PageRef
+    /// What the dialog the page shows says, or nil when it shows none.
+    func pageQuestion(tabID: UUID) async -> String?
+    /// What Ohm's menus do now for `tabID`, or the tab shown.
+    func menuCommands(tabID: UUID?) async throws -> [AgentMenuCommand]
+    /// Runs one of them, bringing its tab forward first.
+    func runMenuCommand(_ name: String, tabID: UUID?) async throws
+    /// The person's `downloads`, `history` or `saved` pages as JSON, newest first, that hold every word of `query`.
+    func library(_ list: String, matching query: String, offset: Int, limit: Int) async throws -> String
+    /// Saves the page as a PDF in the person's Downloads folder and answers where.
+    func savePDF(tabID: UUID) async throws -> URL
     /// Called after a click/press/submit settle; returns once an in-flight navigation finishes or `timeoutMs` elapses.
     func waitForNavigationSettle(tabID: UUID, timeoutMs: Int) async
-    func clickAtPoint(tabID: UUID, x: Double, y: Double) async throws -> AgentActResult
-    func dragPoint(tabID: UUID, fromX: Double, fromY: Double, toX: Double, toY: Double, steps: Int) async throws -> AgentActResult
-    func recognizeText(tabID: UUID, cssRect: CGRect?) async throws -> AgentOCRResult
-    func detectChallenge(tabID: UUID) async throws -> ChallengeDescriptor?
     func screenshot(tabID: UUID, annotated: Bool) async throws -> Data
     /// `fullPage` captures the whole document rather than the viewport.
     func screenshot(tabID: UUID, annotated: Bool, fullPage: Bool) async throws -> Data
-    func exportPDF(tabID: UUID) async throws -> Data
-    func setViewportSize(tabID: UUID, width: Int, height: Int) async throws -> Bool
-    func waitForSelector(tabID: UUID, selector: String, timeoutMs: Int) async throws -> Bool
+    /// A sharp picture of the page for the person, with its secrets covered: of what is in view, of the whole page, or
+    /// of the element `ref` or `selector` names.
+    func picture(tabID: UUID, fullPage: Bool, ref: String?, selector: String?) async throws -> BrowserPagePicture
     func evaluateReadOnly(tabID: UUID, expression: String) async throws -> String
     func listSpaces() async -> [AgentSpaceSummary]
-    func listWebMCPTools(tabID: UUID) async throws -> [WebMCPToolDescriptor]
-    func callWebMCPTool(tabID: UUID, name: String, argumentsJSON: String) async throws -> WebMCPCallResult
-    func performBrowserControl(action: String, params: [String: String]) async throws -> String
+    /// Whether the person has a window here that can take back what an agent did.
+    var offersUndo: Bool { get async }
+    /// Says in the person's window that `note` left the memory, with a way back.
+    func offerUndo(ofForgetting note: String, bringingBack: @escaping @Sendable () async throws -> Void) async
+    /// The Space with this ID or name, or nil when there is none. Throws for one out of the agent's reach.
+    func spaceContents(of space: String, includingChats: Bool) async throws -> AgentSpaceContents?
+    /// The Space a new one shares its sign-ins with unless told not to: the one the agent works in, while it is open.
+    func spaceToShare() async -> AgentSpaceSummary?
+    /// Makes `changes` without moving the person to them, and offers to take them back. `remember` keeps the setup's note
+    /// in the Space and answers what forgets it.
+    func setUpSpace(
+        _ changes: SpaceSetupChanges,
+        remember: @Sendable (UUID) async throws -> (note: SpaceSetupReport.Item, forget: @Sendable () async -> Void)?
+    ) async throws -> SpaceSetupReport
     /// Free-form JavaScript for `browser_evaluate`; the dispatcher has already applied the origin and Private Space policy.
     func evaluateScript(tabID: UUID, expression: String) async throws -> String
     /// `inPageWorld` runs the script among the page's own scripts, which editors such as CodeMirror need, rather than
     /// in the isolated agent world.
     func evaluateScript(tabID: UUID, expression: String, inPageWorld: Bool) async throws -> String
-    /// Fetches `url` from the tab's page with its cookies, up to `maxBytes`.
-    func fetchWithCookies(tabID: UUID, url: URL, maxBytes: Int) async throws -> AgentFetchedResource
-    /// Newest-first pages from the person's history whose address or title holds every word of `query`, on `domain`
-    /// or its subdomains when given. Never includes Private Spaces.
-    func searchHistory(query: String, domain: String?, limit: Int) async throws -> [AgentHistoryEntry]
+    /// Same as `evaluateScript(tabID:expression:inPageWorld:)`, failing closed if the tab's live committed origin
+    /// no longer equals `expectedOrigin` when non-nil.
+    func evaluateScript(tabID: UUID, expression: String, inPageWorld: Bool, expectedOrigin: String?) async throws
+        -> String
     /// `memory_recall`'s source-local lists from the browser's own stores (`.browserHistory`, `.askTurn`), best first,
     /// holding only what `access` may see: its own unlocked Space, never a Private, locked or other Space.
     func recall(query: String, sources: Set<RecallHit.Source>, access: MemoryAccessContext, limit: Int) async
         -> [[RecallHit]]
     /// Newest-last console entries; `level` nil means all levels. `clear` empties the buffer after reading.
-    func consoleEntries(tabID: UUID, level: AgentConsoleLevel?, limit: Int, clear: Bool) async throws -> [AgentConsoleEntry]
+    func consoleEntries(tabID: UUID, level: AgentConsoleLevel?, limit: Int, clear: Bool) async throws
+        -> [AgentConsoleEntry]
     /// Newest-last request metadata matching the filters. `clear` empties the buffer after reading.
-    func networkEntries(tabID: UUID, statusMin: Int?, urlContains: String?, limit: Int, clear: Bool) async throws -> [AgentNetworkEntry]
-    func manageSplit(_ request: AgentSplitRequest) async throws -> AgentSplitState
-    func manageSpace(_ request: AgentSpaceRequest) async throws -> AgentSpaceActionResult
-    /// Lets a person click one element in the tab; nil when they cancel (Esc) or `timeoutSeconds` passes.
-    func pickElement(tabID: UUID, prompt: String?, timeoutSeconds: Int) async throws -> AgentPickedElement?
+    func networkEntries(tabID: UUID, statusMin: Int?, urlContains: String?, limit: Int, clear: Bool) async throws
+        -> [AgentNetworkEntry]
+    /// Runs one `BrowserComputerAction` on apps outside Ohm and returns a JSON object or array as text. The dispatcher
+    /// has already checked the computer use setting, Private Space, approval and `arguments`; the bridge resolves the
+    /// target app, refuses a `pid` or `windowId` that isn't that app's, and applies `BrowserComputerAppProtection` to
+    /// the app it resolved. `screenshot` returns `base64PNG` or `base64JPEG`, which the dispatcher saves as a file.
+    func computerAction(action: String, arguments: [String: JSONValue]) async throws -> String
+    /// The app `arguments` name, as it is now, and what `action` would reach there; nil when the bridge can't tell.
+    func computerTarget(action: BrowserComputerAction, arguments: [String: JSONValue]) async throws -> ComputerTarget?
+    /// Walks the person through giving Ohm `permission`, and answers once they did, or closed the way there.
+    func grantComputerPermission(_ permission: ComputerPermission) async -> Bool
+    /// Tells the person, before each action, that an agent is using an app.
+    func showComputerUse(_ use: ComputerUse) async
+    func endComputerUse(chatID: UUID) async
+    /// Signs `tabID` in with what the person last used on its site, as far as it goes alone. No secret is ever part of
+    /// the answer.
+    func signIn(tabID: UUID, _ turn: SignInTurn) async throws -> SignInOutcome
+    /// Whether the page still waits for what the person was asked for. Nil while it doesn't say.
+    func isWaiting(for need: SignInNeed, tabID: UUID) async -> Bool?
+    /// The saved way in to the site of a page nobody is signed in on, in a few words, or nil.
+    func signInHint(tabID: UUID) async -> String?
+    /// Makes, saves and fills a strong password in a sign-up or change form, which the person has let the agent do.
+    /// Never returns it.
+    func vaultNewPassword(tabID: UUID, account: String?) async throws -> VaultFillResult
 }
 
-public extension OhmBrowserBridge {
-    func performBrowserControl(action: String, params: [String: String]) async throws -> String {
-        _ = params
-        return OhmJSON.string(["ok": false, "error": "Browser control action '\(action)' is unavailable in this environment."])
+extension OhmBrowserBridge {
+    public func takenOutTabs() async -> Set<UUID> { [] }
+
+    public func computerAction(action: String, arguments: [String: JSONValue]) async throws -> String {
+        throw BrowserBridgeError.unsupportedAction("computer(\(action))")
     }
 
-    func evaluateScript(tabID: UUID, expression: String) async throws -> String {
+    public func signIn(tabID: UUID, _ turn: SignInTurn) async throws -> SignInOutcome {
+        throw BrowserBridgeError.unsupportedAction("browser_sign_in")
+    }
+
+    public func isWaiting(for need: SignInNeed, tabID: UUID) async -> Bool? { nil }
+
+    public func signInHint(tabID: UUID) async -> String? { nil }
+
+    public func vaultNewPassword(tabID: UUID, account: String?) async throws -> VaultFillResult {
+        throw BrowserBridgeError.unsupportedAction("vault_new_password")
+    }
+
+    public func evaluateScript(tabID: UUID, expression: String) async throws -> String {
         throw BrowserBridgeError.unsupportedAction("evaluateScript")
     }
 
-    func evaluateScript(tabID: UUID, expression: String, inPageWorld: Bool) async throws -> String {
+    public func evaluateScript(tabID: UUID, expression: String, inPageWorld: Bool) async throws -> String {
         guard !inPageWorld else { throw BrowserBridgeError.unsupportedAction("evaluateScript(world: page)") }
         return try await evaluateScript(tabID: tabID, expression: expression)
     }
 
-    func fetchWithCookies(tabID: UUID, url: URL, maxBytes: Int) async throws -> AgentFetchedResource {
-        throw BrowserBridgeError.unsupportedAction("fetchWithCookies")
+    public func evaluateScript(tabID: UUID, expression: String, inPageWorld: Bool, expectedOrigin: String?)
+        async throws -> String
+    {
+        guard expectedOrigin == nil else {
+            throw BrowserBridgeError.unsupportedAction(
+                "Origin-verified script evaluation is not supported by this bridge")
+        }
+        return try await evaluateScript(tabID: tabID, expression: expression, inPageWorld: inPageWorld)
     }
 
-    func searchHistory(query: String, domain: String?, limit: Int) async throws -> [AgentHistoryEntry] {
-        throw BrowserBridgeError.unsupportedAction("searchHistory")
-    }
-
-    func recall(query: String, sources: Set<RecallHit.Source>, access: MemoryAccessContext, limit: Int) async
+    public func recall(query: String, sources: Set<RecallHit.Source>, access: MemoryAccessContext, limit: Int) async
         -> [[RecallHit]]
     {
         []
     }
 
-    func screenshot(tabID: UUID, annotated: Bool, fullPage: Bool) async throws -> Data {
+    public func screenshot(tabID: UUID, annotated: Bool, fullPage: Bool) async throws -> Data {
         try await screenshot(tabID: tabID, annotated: annotated)
     }
 
-    func consoleEntries(tabID: UUID, level: AgentConsoleLevel?, limit: Int, clear: Bool) async throws -> [AgentConsoleEntry] {
+    public func picture(tabID: UUID, fullPage: Bool, ref: String?, selector: String?) async throws
+        -> BrowserPagePicture
+    {
+        throw AgentDispatchError.invalidArguments("This browser makes no pictures to show.")
+    }
+
+    public func consoleEntries(tabID: UUID, level: AgentConsoleLevel?, limit: Int, clear: Bool) async throws
+        -> [AgentConsoleEntry]
+    {
         throw BrowserBridgeError.unsupportedAction("consoleEntries")
     }
 
-    func networkEntries(tabID: UUID, statusMin: Int?, urlContains: String?, limit: Int, clear: Bool) async throws -> [AgentNetworkEntry] {
+    public func networkEntries(tabID: UUID, statusMin: Int?, urlContains: String?, limit: Int, clear: Bool) async throws
+        -> [AgentNetworkEntry]
+    {
         throw BrowserBridgeError.unsupportedAction("networkEntries")
     }
 
-    func manageSplit(_ request: AgentSplitRequest) async throws -> AgentSplitState {
-        throw BrowserBridgeError.unsupportedAction("manageSplit(\(request.action.rawValue))")
+    public func readPage(tabID: UUID, options: AgentPageReadOptions) async throws -> AgentPageReadResult {
+        try await readPage(tabID: tabID)
     }
 
-    func manageSpace(_ request: AgentSpaceRequest) async throws -> AgentSpaceActionResult {
-        throw BrowserBridgeError.unsupportedAction("manageSpace(\(request.action.rawValue))")
+    public func transcript(tabID: UUID, language: String?, offset: Int, maxChars: Int) async throws -> PageTranscript {
+        throw BrowserBridgeError.unsupportedAction("transcript")
     }
 
-    func pickElement(tabID: UUID, prompt: String?, timeoutSeconds: Int) async throws -> AgentPickedElement? {
-        throw BrowserBridgeError.unsupportedAction("pickElement")
+    public func show(_ target: AgentShowTarget, tabID: UUID) async throws -> PageShowOutcome {
+        throw BrowserBridgeError.unsupportedAction("show")
     }
 
-    func openBackgroundTab(url: URL) async throws -> AgentTabSummary {
+    public func openHiddenCopy(of url: URL, like source: UUID?) async throws -> AgentTabSummary {
+        throw BrowserBridgeError.unsupportedAction("openHiddenCopy")
+    }
+
+    public func openBackgroundTab(url: URL) async throws -> AgentTabSummary {
         try await openTab(url: url, background: true).asBackgroundAgentTab()
     }
 
-    func bringBackgroundTabToFront(id: UUID) async -> Bool {
-        await focusTab(id: id)
-    }
-
-    func navigate(tabID: UUID, action: String, url: URL?) async throws -> AgentTabSummary {
+    public func navigate(tabID: UUID, action: String, url: URL?) async throws -> AgentTabSummary {
         throw BrowserBridgeError.unsupportedAction("navigate(\(action))")
     }
 
-    func snapshot(tabID: UUID, interactiveOnly: Bool, showHidden: Bool, selector: String?, rootRef: String?) async throws -> AgentSnapshotResult {
+    public func snapshot(tabID: UUID, interactiveOnly: Bool, showHidden: Bool, selector: String?, rootRef: String?)
+        async throws -> AgentSnapshotResult
+    {
         try await snapshot(tabID: tabID, interactiveOnly: interactiveOnly, showHidden: showHidden, selector: selector)
     }
 
-    func act(tabID: UUID, ref: String, action: String, text: String?, clearFirst: Bool) async throws -> AgentActResult {
+    public func act(tabID: UUID, ref: String, action: String, text: String?, clearFirst: Bool) async throws
+        -> AgentActResult
+    {
         try await act(tabID: tabID, ref: ref, action: action, text: text)
     }
 
-    func waitForNavigationSettle(tabID: UUID, timeoutMs: Int) async {}
-
-    func clickAtPoint(tabID: UUID, x: Double, y: Double) async throws -> AgentActResult {
-        throw BrowserBridgeError.unsupportedAction("clickAtPoint")
-    }
-
-    func dragPoint(
-        tabID: UUID,
-        fromX: Double,
-        fromY: Double,
-        toX: Double,
-        toY: Double,
-        steps: Int
+    public func act(
+        tabID: UUID, ref: String, action: String, text: String?, clearFirst: Bool, expectedGeneration: Int?
     ) async throws -> AgentActResult {
-        throw BrowserBridgeError.unsupportedAction("dragPoint")
+        try await act(tabID: tabID, ref: ref, action: action, text: text, clearFirst: clearFirst)
     }
 
-    /// Default OCR recognizes the full screenshot; `MacBrowserBridge` crops to the CSS rect.
-    func recognizeText(tabID: UUID, cssRect: CGRect?) async throws -> AgentOCRResult {
-        let data = try await screenshot(tabID: tabID, annotated: false)
-        return AgentOCRResult(text: TextRecognizer.recognizeText(in: data))
+    public func act(
+        tabID: UUID, ref: String, action: String, text: String?, clearFirst: Bool, expectedGeneration: Int?,
+        place: AgentActPlace
+    ) async throws -> AgentActResult {
+        guard place == AgentActPlace() else { throw BrowserBridgeError.unsupportedAction(action) }
+        return try await act(
+            tabID: tabID, ref: ref, action: action, text: text, clearFirst: clearFirst,
+            expectedGeneration: expectedGeneration)
     }
 
-    /// Default detection scans the captured accessibility tree; `MacBrowserBridge` probes the live DOM.
-    func detectChallenge(tabID: UUID) async throws -> ChallengeDescriptor? {
-        let snap = try await snapshot(tabID: tabID, interactiveOnly: true, showHidden: false, selector: nil)
-        return ProbeScript.detectChallenge(inTree: snap.tree)
+    public func ref(at point: CGPoint?, tabID: UUID) async throws -> PageRef {
+        throw BrowserBridgeError.unsupportedAction("act at a point")
     }
 
-    func exportPDF(tabID: UUID) async throws -> Data {
-        throw BrowserBridgeError.unsupportedAction("exportPDF")
+    public func pageQuestion(tabID: UUID) async -> String? { nil }
+
+    public func menuCommands(tabID: UUID?) async throws -> [AgentMenuCommand] {
+        throw BrowserBridgeError.unsupportedAction("browser_menu")
     }
 
-    func setViewportSize(tabID: UUID, width: Int, height: Int) async throws -> Bool {
-        throw BrowserBridgeError.unsupportedAction("setViewportSize")
+    public func runMenuCommand(_ name: String, tabID: UUID?) async throws {
+        throw BrowserBridgeError.unsupportedAction("browser_menu")
     }
 
-    func waitForSelector(tabID: UUID, selector: String, timeoutMs: Int) async throws -> Bool {
-        throw BrowserBridgeError.unsupportedAction("waitForSelector")
+    public func library(_ list: String, matching query: String, offset: Int, limit: Int) async throws -> String {
+        throw BrowserBridgeError.unsupportedAction("browser_menu")
     }
 
-    func listSpaces() async -> [AgentSpaceSummary] {
+    public func savePDF(tabID: UUID) async throws -> URL { throw BrowserBridgeError.unsupportedAction("savePDF") }
+
+    public func waitForNavigationSettle(tabID: UUID, timeoutMs: Int) async {}
+
+    public func listSpaces() async -> [AgentSpaceSummary] {
         []
     }
 
-    func listWebMCPTools(tabID: UUID) async throws -> [WebMCPToolDescriptor] {
-        []
+    public var offersUndo: Bool { get async { false } }
+
+    public func offerUndo(
+        ofForgetting note: String, bringingBack: @escaping @Sendable () async throws -> Void
+    ) async {}
+
+    public func spaceToShare() async -> AgentSpaceSummary? { nil }
+    public func spaceContents(of space: String, includingChats: Bool) async throws -> AgentSpaceContents? {
+        throw BrowserBridgeError.unsupportedAction("browser_spaces")
     }
 
-    func callWebMCPTool(tabID: UUID, name: String, argumentsJSON: String) async throws -> WebMCPCallResult {
-        throw BrowserBridgeError.unsupportedAction("callWebMCPTool(\(name))")
+    public func setUpSpace(
+        _ changes: SpaceSetupChanges,
+        remember: @Sendable (UUID) async throws -> (note: SpaceSetupReport.Item, forget: @Sendable () async -> Void)?
+    ) async throws -> SpaceSetupReport {
+        throw BrowserBridgeError.unsupportedAction("browser_spaces")
     }
 }

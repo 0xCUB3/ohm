@@ -9,4 +9,5 @@ extension NSUserInterfaceItemIdentifier {
     static let webKitOpenLinkInNewWindow = Self("WKMenuItemIdentifierOpenLinkInNewWindow")
     static let webKitPaste = Self("WKMenuItemIdentifierPaste")
     static let webKitDownloadImage = Self("WKMenuItemIdentifierDownloadImage")
+    static let copyLink = NSUserInterfaceItemIdentifier("WKMenuItemIdentifierCopyLink")
 }

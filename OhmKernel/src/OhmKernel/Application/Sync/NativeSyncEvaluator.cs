@@ -65,7 +65,7 @@ public static class NativeSyncEvaluator {
         // Clocks and other integer fields must retain their full integer
         // precision, so only a timestamp compares as a double.
         if (kind == SyncWireField.Kinds.Timestamp && first is JsonValue ad && second is JsonValue bd
-            && SyncJson.TryDouble(ad, out var aDate) && SyncJson.TryDouble(bd, out var bDate)) return aDate == bDate;
+            && SyncJson.TryDouble(ad, out var aDate) && SyncJson.TryDouble(bd, out var bDate)) return Math.Abs(aDate - bDate) <= SyncRecordStamp.Moment;
         return JsonNode.DeepEquals(first, second);
     }
 

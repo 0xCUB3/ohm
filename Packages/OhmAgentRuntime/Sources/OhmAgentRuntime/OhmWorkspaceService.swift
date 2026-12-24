@@ -270,7 +270,7 @@ public actor OhmWorkspaceService {
     public static let maxReadBytes = 512 * 1024
     public static let maxRunOutputBytes = 64 * 1024
     public static let defaultRunTimeout: Double = 30
-    public static let maxRunTimeout: Double = 120
+    public static let maxRunTimeout: Double = 3_600
     static let sandboxExecutable = "/usr/bin/sandbox-exec"
     static let maxCandidates = 8
     static let maxScanDepth = 3
@@ -284,8 +284,8 @@ public actor OhmWorkspaceService {
     ]
     /// System folders that are never a project folder, nor contain one.
     static let systemRoots = [
-        "/System", "/usr", "/bin", "/sbin", "/etc", "/private/etc", "/dev", "/Library", "/private/var/db", "/cores",
-        "/Applications",
+        "/System", "/usr", "/bin", "/sbin", "/etc", "/private/etc", "/dev", "/Library", "/var/db", "/private/var/db",
+        "/cores", "/Applications",
     ]
     /// Shared top-level folders that are never a project folder themselves.
     static let sharedRoots: Set<String> = [
@@ -349,6 +349,30 @@ public actor OhmWorkspaceService {
             return nil
         }
         return boundWorkspaceURL
+    }
+
+    /// Validates and records a folder explicitly selected by the user (e.g. via `NSOpenPanel`) so subsequent turns
+    /// bind immediately without silently rejecting it. Returns the canonical path, or nil if invalid or sensitive.
+    public func approveUserSelectedFolder(_ rawPath: String) -> String? {
+        guard let canonical = try? candidateDirectory(rawPath) else { return nil }
+        approvalStore.approve(canonical)
+        return canonical
+    }
+
+    /// The folder a new chat is to work in, and whether the person let agents work there before.
+    func folderForChat(_ path: String) throws -> (path: String, isApproved: Bool) {
+        let canonical = try candidateDirectory(path)
+        return (canonical, approvalStore.isApproved(canonical))
+    }
+
+    /// Asks once, as before the first write in a folder, whether a new chat may work in `path`. Answers the folder the
+    /// person allowed, and leaves this thread's own as it is.
+    func askForChatFolder(_ path: String, context: AgentPolicyContext) async throws -> String {
+        let chosen = try await askForFolder(
+            known: path, toolName: "browser_spaces", summary: "Let a new chat work in \(abbreviateHome(path))?",
+            context: context)
+        approvalStore.approve(chosen)
+        return chosen
     }
 
     // MARK: - Create
@@ -512,7 +536,7 @@ public actor OhmWorkspaceService {
         var content = String(decoding: bytes.prefix(Self.maxReadBytes), as: UTF8.self)
         let lines = content.split(separator: "\n", omittingEmptySubsequences: false)
         if startLine != nil || endLine != nil {
-            let first = max((startLine ?? 1) - 1, 0)
+            let first = max(1, startLine ?? 1) - 1
             let last = min(endLine ?? lines.count, lines.count)
             content = first < last ? lines[first..<last].joined(separator: "\n") : ""
         }
@@ -617,11 +641,23 @@ public actor OhmWorkspaceService {
     /// Asks the user to confirm `known` (or choose a folder when nil), then binds and approves the answer. A
     /// cancelled turn binds nothing, whatever the answer.
     private func requestFolder(known: String?, toolName: String, context: AgentPolicyContext) async throws -> String {
+        let root = try await askForFolder(
+            known: known, toolName: toolName,
+            summary: known.map { "Make these changes in \(abbreviateHome($0))?" }
+                ?? "Choose a folder for these changes",
+            context: context)
+        try bind(root)
+        approvalStore.approve(root)
+        return root
+    }
+
+    private func askForFolder(known: String?, toolName: String, summary: String, context: AgentPolicyContext)
+        async throws -> String
+    {
         let request = WorkspaceApprovalRequest(
             kind: known == nil ? .chooseFolder : .confirmCandidate,
             candidatePath: known,
-            actionSummary: known.map { "Make these changes in \(abbreviateHome($0))?" }
-                ?? "Choose a folder for these changes",
+            actionSummary: summary,
             toolName: toolName)
         guard let handler = context.workspaceApprovalHandler else { throw WorkspaceError.writeCancelled }
         let decision = await handler(request)
@@ -629,10 +665,7 @@ public actor OhmWorkspaceService {
         guard decision.allowed, let chosen = decision.chosenWorkspacePath.flatMap(Self.nonEmpty) ?? known else {
             throw WorkspaceError.writeCancelled
         }
-        let root = try candidateDirectory(chosen)
-        try bind(root)
-        approvalStore.approve(root)
-        return root
+        return try candidateDirectory(chosen)
     }
 
     private func bind(_ canonicalPath: String) throws {
@@ -682,6 +715,44 @@ public actor OhmWorkspaceService {
     /// The one policy for which folders may be a project: never the filesystem root, the home folder or a folder
     /// that contains it, a shared top-level folder, a system folder, anything in `~/Library`, or a path with a
     /// hidden component such as `~/.ssh`. Temporary folders (`/tmp/…`, `/var/folders/…`) qualify.
+    /// Canonicalizes and validates an existing project folder path against Ohm's workspace safety
+    /// policy (no system roots, hidden directories, home directory, or `~/Library`).
+    public static func validatedWorkspaceDirectory(
+        _ raw: String,
+        homeDirectory: URL = FileManager.default.homeDirectoryForCurrentUser
+    ) -> String? {
+        guard !raw.contains("\0") else { return nil }
+        let expanded = (raw as NSString).expandingTildeInPath
+        guard expanded.hasPrefix("/") else { return nil }
+        let canonical = URL(fileURLWithPath: expanded).resolvingSymlinksInPath().standardizedFileURL.path
+        let home = URL(fileURLWithPath: homeDirectory.path).resolvingSymlinksInPath().standardizedFileURL.path
+        let segments = canonical.split(separator: "/").map(String.init)
+        let isHidden = segments.contains { $0.hasPrefix(".") }
+        let isSystem = systemRoots.contains { isInside(canonical, root: $0) }
+        let isOhmRuntimeTemp =
+            (isInside(canonical, root: "/tmp") || isInside(canonical, root: "/private/tmp")
+                || isInside(canonical, root: "/var/folders") || isInside(canonical, root: "/private/var/folders"))
+            && segments.contains { seg in
+                let lower = seg.lowercased()
+                return lower.hasPrefix("ohm-claude-mcp-") || lower.hasPrefix("ohm-codex-")
+                    || lower.hasPrefix("ohm-run-") || (lower.hasPrefix("o-") && lower.count >= 35)
+            }
+        guard canonical.hasPrefix("/"),
+            canonical != "/",
+            !isHidden,
+            !isSystem,
+            !isOhmRuntimeTemp,
+            !sharedRoots.contains(canonical),
+            !isInside(home, root: canonical),
+            !isInside(canonical, root: home + "/Library")
+        else { return nil }
+        var isDir: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: canonical, isDirectory: &isDir), isDir.boolValue else {
+            return nil
+        }
+        return canonical
+    }
+
     func validateAllowedPath(canonicalPath path: String, raw: String) throws {
         let home = Self.canonicalPath(homeDirectory.path) ?? homeDirectory.path
         let segments = path.split(separator: "/").map(String.init)
@@ -712,8 +783,14 @@ public actor OhmWorkspaceService {
         guard !trimmed.contains("\0") else { throw WorkspaceError.invalidArguments("Invalid path: \(raw)") }
         var relative = Substring(trimmed)
         if trimmed.hasPrefix("/") {
-            guard Self.isInside(trimmed, root: root) else { throw WorkspaceError.outsideWorkspace(raw) }
-            relative = trimmed.dropFirst(root.count)
+            // The root has no links in it, and the agent may name a file by a path that does.
+            let file = URL(filePath: trimmed)
+            let path =
+                Self.isInside(trimmed, root: root)
+                ? trimmed
+                : Self.canonicalPath(file.deletingLastPathComponent().path).map { $0 + "/" + file.lastPathComponent }
+            guard let path, Self.isInside(path, root: root) else { throw WorkspaceError.outsideWorkspace(raw) }
+            relative = path.dropFirst(root.count)
         }
         let components = relative.split(separator: "/").map(String.init).filter { $0 != "." }
         guard !components.contains("..") else { throw WorkspaceError.outsideWorkspace(raw) }
@@ -725,6 +802,12 @@ public actor OhmWorkspaceService {
             throw WorkspaceError.sensitiveLocation(raw)
         }
         return components
+    }
+
+    /// Whether `path` is a credential file or in a credential folder.
+    static func holdsSecrets(_ path: String) -> Bool {
+        let names = path.lowercased().split(separator: "/").map(String.init)
+        return !secretNames.isDisjoint(with: names) || names.last.map(isSensitiveSecretFile) == true
     }
 
     private static func isSensitiveSecretFile(_ loweredName: String) -> Bool {
@@ -891,7 +974,9 @@ public actor OhmWorkspaceService {
             let file = OpenDescriptor(fd)
             // A rewritten script stays executable.
             if let original { fchmod(fd, original.st_mode & 0o7777) }
-            try writeAll(data, to: file, raw: raw)
+            guard PrivateFile.writeAll(data, to: file.fd) else {
+                throw WorkspaceError.io("Could not write \(raw): \(errorText())")
+            }
             guard fsync(fd) == 0 else { throw WorkspaceError.io("Could not write \(raw): \(errorText())") }
             written = try file.status()
         }
@@ -913,19 +998,6 @@ public actor OhmWorkspaceService {
         }
         committed = true
         return written
-    }
-
-    private static func writeAll(_ data: Data, to file: OpenDescriptor, raw: String) throws {
-        try data.withUnsafeBytes { buffer in
-            guard let base = buffer.baseAddress else { return }
-            var offset = 0
-            while offset < buffer.count {
-                let count = Darwin.write(file.fd, base + offset, buffer.count - offset)
-                if count < 0, errno == EINTR { continue }
-                guard count > 0 else { throw WorkspaceError.io("Could not write \(raw): \(errorText())") }
-                offset += count
-            }
-        }
     }
 
     static func errorText() -> String { String(cString: strerror(errno)) }
@@ -1067,7 +1139,7 @@ public actor OhmWorkspaceService {
         return String(decoding: data, as: UTF8.self)
     }
 
-    /// The `origin` remote's url, else the first remote url in a git config.
+    /// The `origin` remote's url, else the first remote url in a git config, with credentials and tokens stripped.
     static func originURL(inGitConfig config: String) -> String? {
         var section = ""
         var first: String?
@@ -1080,11 +1152,66 @@ public actor OhmWorkspaceService {
             guard section.hasPrefix("[remote "), line.hasPrefix("url") else { continue }
             let parts = line.split(separator: "=", maxSplits: 1)
             guard parts.count == 2, parts[0].trimmingCharacters(in: .whitespaces) == "url" else { continue }
-            let url = parts[1].trimmingCharacters(in: .whitespaces)
+            let url = sanitizeRemoteURL(parts[1].trimmingCharacters(in: .whitespaces))
             if section == #"[remote "origin"]"# { return url }
             first = first ?? url
         }
         return first
+    }
+
+    /// Removes embedded userinfo (`user:pass@`, `token@`), query parameters, and fragments from a Git remote URL.
+    static func sanitizeRemoteURL(_ raw: String) -> String {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return trimmed }
+
+        if trimmed.contains("://"),
+            var components = URLComponents(string: trimmed),
+            let scheme = components.scheme?.lowercased(),
+            ["http", "https", "ssh", "git", "git+http", "git+https", "git+ssh"].contains(scheme)
+        {
+            components.user = nil
+            components.password = nil
+            components.query = nil
+            components.fragment = nil
+            if let sanitized = components.string {
+                return sanitized
+            }
+        }
+
+        // Handle non-standard URL syntax (such as unescaped '@' in passwords) and SCP-style remotes.
+        var working = trimmed
+        if let queryStart = working.firstIndex(of: "?") {
+            working = String(working[..<queryStart])
+        }
+        if let fragmentStart = working.firstIndex(of: "#") {
+            working = String(working[..<fragmentStart])
+        }
+        if let schemeRange = working.range(of: "://") {
+            let prefix = String(working[..<schemeRange.upperBound])
+            let remainder = String(working[schemeRange.upperBound...])
+            let authorityEnd = remainder.firstIndex(of: "/") ?? remainder.endIndex
+            let authority = remainder[..<authorityEnd]
+            let path = remainder[authorityEnd...]
+            if let lastAt = authority.lastIndex(of: "@") {
+                return prefix + String(authority[authority.index(after: lastAt)...]) + String(path)
+            }
+            return prefix + remainder
+        }
+        let firstSlash = working.firstIndex(of: "/") ?? working.endIndex
+        let beforeSlash = working[..<firstSlash]
+        if let lastAt = beforeSlash.lastIndex(of: "@") {
+            let userinfo = working[..<lastAt]
+            let afterAt = working[working.index(after: lastAt)...]
+            let afterAtSlash = afterAt.firstIndex(of: "/") ?? afterAt.endIndex
+            let afterAtColon = afterAt.firstIndex(of: ":")
+            // Preserve the standard public `git@host:org/repo.git` SCP syntax while stripping
+            // tokens, passwords, or non-standard usernames embedded before `@`.
+            if userinfo.lowercased() == "git", let afterAtColon, afterAtColon < afterAtSlash {
+                return working
+            }
+            return String(afterAt)
+        }
+        return working
     }
 
     /// `git@github.com:Owner/Repo.git`, `https://github.com/owner/repo` → `github.com/owner/repo`.

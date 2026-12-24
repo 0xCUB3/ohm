@@ -27,20 +27,23 @@ internal sealed class SyncStager {
     /// requests. `Delay` is the shortest delay among the edits it covers and
     /// `Since` when the first of them was queued.
     internal sealed record Request(SessionState Session, SyncDeletionReason Reason, SyncRemovals Removals, DateTimeOffset Due,
-        ulong Turn, ulong Sequence, TimeSpan Delay, DateTimeOffset Since) {
+        ulong Turn, ulong Sequence, TimeSpan Delay, DateTimeOffset Since, ulong QueueVersion) {
         #region Actions - Supersession
 
-        /// The request that covers the edits of `earlier`, which a stage
-        /// outside the worker replaced, and of `later`, which it replaced
-        /// after: `later` taking over `earlier`'s edits, or whichever is
-        /// not null.
-        public static Request? Covering(Request? earlier, Request? later) =>
-            earlier is null ? later : later is null ? earlier : later with {
-                Removals = earlier.Removals.Joining(later.Removals),
+        /// The request that covers the edits of `earlier` and `later`, keeping
+        /// the newer request's session and metadata while joining removals in
+        /// chronological order.
+        public static Request? Covering(Request? earlier, Request? later) {
+            if (earlier is null) return later;
+            if (later is null) return earlier;
+            var (older, newer) = earlier.QueueVersion > later.QueueVersion ? (later, earlier) : (earlier, later);
+            return newer with {
+                Removals = older.Removals.Joining(newer.Removals),
                 Due = earlier.Due < later.Due ? earlier.Due : later.Due,
                 Delay = earlier.Delay < later.Delay ? earlier.Delay : later.Delay,
                 Since = earlier.Since < later.Since ? earlier.Since : later.Since
             };
+        }
 
         #endregion
     }
@@ -65,6 +68,13 @@ internal sealed class SyncStager {
     private ulong expedited;
     /// How many turns the host has finished.
     private ulong turns;
+    /// Monotonic version incremented for every queued edit.
+    private ulong lastQueued;
+    /// Highest `QueueVersion` whose session state has committed to the journal.
+    private ulong committedVersion;
+    /// Uncommitted edit removals keyed by their `QueueVersion`, pruned once
+    /// covered by `committedVersion`.
+    private readonly List<(ulong Version, SyncRemovals Removals)> outstandingRemovals = [];
     private bool stopped;
 
     #endregion
@@ -86,14 +96,17 @@ internal sealed class SyncStager {
         lock (NativeSessionAuthority.Gate) {
             if (stopped) return;
             requested++;
-            var removals = Pending.Adding(new(previous, next, edit.Reason, edit.Deleted, edit.Emptied));
+            lastQueued++;
+            var delta = SyncRemovals.None.Adding(new(previous, next, edit.Reason, edit.Deleted, edit.Emptied));
+            outstandingRemovals.Add((lastQueued, delta));
+            var removals = Pending;
             var now = owner.Clock.Now;
             var waiting = queued ?? staging;
             var delay = waiting is { } earlier && earlier.Delay < edit.Urgency.Delay ? earlier.Delay : edit.Urgency.Delay;
             var since = waiting?.Since ?? now;
             var due = now + delay;
             if (edit.Urgency.MaximumWait is { } maximum && since + maximum < due) due = since + maximum;
-            queued = new(next, edit.Reason, removals, due, turns, requested, delay, since);
+            queued = new(next, edit.Reason, removals, due, turns, requested, delay, since, lastQueued);
             worker ??= Start();
             Monitor.PulseAll(NativeSessionAuthority.Gate);
         }
@@ -104,37 +117,72 @@ internal sealed class SyncStager {
     /// Answers the request it replaced, whose edits it takes over and which
     /// `Requeue` restores if that stage never commits.
     public Request? Supersede() {
-        lock (NativeSessionAuthority.Gate) {
-            var replaced = queued ?? staging;
-            queued = null;
-            requested++;
-            settled = requested;
-            Monitor.PulseAll(NativeSessionAuthority.Gate);
-            return replaced;
-        }
+        lock (NativeSessionAuthority.Gate) return SupersedeWithRemovals().Replaced;
+    }
+
+    /// Supersedes every queued edit while the caller holds the session gate.
+    /// Answers the replaced request, the highest queued version now covered,
+    /// and all uncommitted edit removals in chronological order.
+    internal (Request? Replaced, ulong Version, SyncRemovals Removals) SupersedeWithRemovals() {
+        var replaced = queued ?? (staging is { } active && active.Sequence == requested ? active : null);
+        queued = null;
+        requested++;
+        settled = requested;
+        Monitor.PulseAll(NativeSessionAuthority.Gate);
+        return (replaced, lastQueued, Pending);
     }
 
     /// Queues again a request whose superseding stage did not commit, unless a
-    /// newer request has taken its place.
+    /// commit already covered its version or a newer request has taken its place.
     public void Requeue(Request? replaced) {
         if (replaced is null) return;
+        bool needsTurn = false;
         lock (NativeSessionAuthority.Gate) {
-            if (stopped || queued is not null) return;
-            requested++;
-            queued = replaced with { Turn = turns, Sequence = requested };
-            worker ??= Start();
-            Monitor.PulseAll(NativeSessionAuthority.Gate);
+            if (stopped || replaced.QueueVersion <= committedVersion) return;
+            if (queued is not null) {
+                queued = Request.Covering(replaced, queued);
+                Monitor.PulseAll(NativeSessionAuthority.Gate);
+            } else if (staging is { } active && active.QueueVersion > replaced.QueueVersion && active.Sequence == requested) {
+                requested++;
+                queued = Request.Covering(replaced, active)! with { Turn = turns, Sequence = requested };
+                worker ??= Start();
+                Monitor.PulseAll(NativeSessionAuthority.Gate);
+                needsTurn = true;
+            } else if (replaced.QueueVersion == lastQueued) {
+                requested++;
+                queued = replaced with { Removals = Pending, Turn = turns, Sequence = requested };
+                worker ??= Start();
+                Monitor.PulseAll(NativeSessionAuthority.Gate);
+                needsTurn = true;
+            } else {
+                return;
+            }
         }
-        owner.RequestTurn();
+        if (needsTurn) owner.RequestTurn();
     }
 
-    /// Whether a stage for `sequence` may still commit. The caller holds the
-    /// session gate.
-    public bool IsCurrent(ulong sequence) => sequence == requested;
+    /// Advances the committed version watermark to `coversVersion` and prunes
+    /// removals it covers. The caller holds the session gate.
+    internal void RecordSessionCommit(ulong coversVersion) {
+        if (coversVersion > committedVersion) committedVersion = coversVersion;
+        outstandingRemovals.RemoveAll(entry => entry.Version <= committedVersion);
+    }
 
-    /// The edits no stage has committed yet: those of the queued request, or
-    /// of the one being staged. The caller holds the session gate.
-    private SyncRemovals Pending => (queued ?? staging)?.Removals ?? SyncRemovals.None;
+    /// Whether a worker stage for `sequence` and `queueVersion` may still
+    /// commit. The caller holds the session gate.
+    public bool IsCurrent(ulong sequence, ulong queueVersion) => sequence == requested && queueVersion > committedVersion;
+
+    /// The edits no committed stage covers yet, in chronological order. The
+    /// caller holds the session gate.
+    private SyncRemovals Pending {
+        get {
+            var removals = SyncRemovals.None;
+            foreach (var entry in outstandingRemovals)
+                if (entry.Version > committedVersion)
+                    removals = removals.Joining(entry.Removals);
+            return removals;
+        }
+    }
 
     /// The host finished a turn, so the stages it queued may start.
     public void TurnEnded() {

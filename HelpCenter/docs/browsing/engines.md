@@ -7,49 +7,60 @@ keywords: [engine, Chromium, WebKit, privacy, default engine, website rules, pro
 
 # Chromium and WebKit on Mac
 
-Ohm for Mac includes two web engines. New pages open in Chromium unless you choose otherwise, and any website or page can use WebKit, Apple's web engine. Ohm on iPhone and iPad uses WebKit.
+Ohm for Mac works with two web engines. New pages open in WebKit, Apple's web engine, and you can open any page or website in Chromium when you want to. Ohm on iPhone and iPad uses WebKit.
 
-Your Spaces, tabs, history, passwords and settings are the same whichever engine shows a page. Website data is not: each engine keeps its own cookies and storage for a Space, so signing in to a site in Chromium does not sign you in to it in WebKit.
+Your Spaces, tabs, history, passwords and settings are the same whichever engine shows a page. Website data is not: each engine keeps its own cookies and storage for a Space. A page you move to the other engine takes its sign-in along; other pages keep the one their engine has.
 
 ## Chromium
 
 Ohm's Chromium engine is Chromium with Ohm's privacy changes. It sends Google none of your browsing, form or account data, and contacts Google only to keep certificate checks, download warnings and your extensions up to date. It runs [Chrome Web Store extensions](../extensions/install-chrome-web-store.md).
 
-Chromium starts the first time you need it. If WebKit is your default and no page uses Chromium, it stays unloaded. Opening a Chromium page or an extension starts it, and it stays running until you quit Ohm.
+Chromium is a separate download, about 106 MB, so Ohm stays small if you never use it. There are two ways to get it:
+
+- Open **Ohm Settings → Advanced** and select **Download…** beside **Chromium**.
+- Open a page in Chromium. Ohm asks before it downloads anything, and the page can open in WebKit instead.
+
+To remove it, open **Ohm Settings → Advanced** and select **Remove**. Your Chromium website data stays for when you download it again. If Chromium has run since you opened Ohm, quit Ohm and open it again first.
+
+Chromium starts the first time a page needs it. Until then it stays unloaded and uses no memory. Once started, it stays running until you quit Ohm.
 
 ## Choose the default engine
 
-1. Open **Ohm Settings → Engines**.
-2. Select **Chromium** or **WebKit**.
+1. Open **Ohm Settings → Advanced**.
+2. Choose **Chromium** or **WebKit** for **Default engine**.
 
-The default applies to pages you open afterwards. Open pages keep their engine, and links a page opens stay on that page's engine. After you choose an engine, select **Use Recommended** to return to Chromium.
+The default applies to pages you open afterwards. Open pages keep their engine, and links a page opens stay on that page's engine. After you choose an engine, select **Use Recommended Engine** to return to WebKit.
 
-## Open a website in the other engine
+## Reload a page in the other engine
 
-- **For one page:** choose **Page → Open Page in WebKit** or **Open Page in Chromium**. The page reloads in the other engine. Other pages from the site keep opening where they did.
-- **For a whole website:** open Site Controls and change **Opens in**. The page reloads in that engine, and later pages from the website open there too.
+If a page doesn't work, try it in the other engine. Right-click **Reload**, or press and hold it:
 
-A tab whose page runs in the engine that is not your default shows that engine's mark on its icon.
+- **Reload in Chromium** or **Reload in WebKit** reloads this page there. It stays there while you're on that website. Your other pages keep opening where they did.
+- **Always Use Chromium on example.com** reloads the page there and remembers the website. A check mark shows it's on. Choose it again to go back to the engine the website opens in by default. In a private window the choice lasts until you quit Ohm.
+
+The same choices are in a tab's menu, the **Page** menu and the command bar. A page with unsaved changes can ask you to stay first, as it does when you close it.
+
+The page keeps its tab, place, zoom and history. What you see stays on screen until the other engine has drawn it.
+
+Either way, you stay signed in to the website, unless it keeps its sign-in somewhere other than cookies or ties it to one browser. If the other engine is already signed in and this one is not, its sign-in stays. Private windows and locked Spaces carry nothing over. Signing out in one engine does not sign you out in the other.
+
+While a page isn't in your default engine, the engine's name shows beside its address. Click the name to go back.
 
 ## Website rules
 
-Choosing **Opens in** saves a website rule. Rules are listed under **Ohm Settings → Engines → Website rules**, where you can:
+**Always Use** saves a website rule. To see your rules, open **Ohm Settings → Advanced** and select **Manage Site Rules…**. There you can add a website before you visit it, change its engine, or remove it to return it to your default engine.
 
-- select **Add Website Rule…** to send a website to an engine before you visit it;
-- select a rule to change its website or engine;
-- select **Remove Rule** to return a website to your default engine.
-
-Rules match the website's scheme, host and port. A rule for `example.com` does not cover its subdomains. A choice made while browsing privately is not saved as a rule; it lasts until you quit Ohm.
+Rules match the website's scheme, host and port. A rule for `example.com` does not cover its subdomains.
 
 ## Protected video
 
 Protected video plays in WebKit, with Apple's FairPlay. Netflix, Disney+, Max and Prime Video open in WebKit unless you choose an engine for them.
 
-When a page in Chromium asks for Widevine or PlayReady protected video, Ohm automatically switches to WebKit to play it with FairPlay, unless you have explicitly chosen an engine for that website. A video player the page embeds from another website does not switch it; choose **Page → Open Page in WebKit** instead. The switch checks for unsaved work first. Choosing **Stay on Page** keeps the page in Chromium and leaves its website rule unchanged; repeated requests from that document do not prompt again. After an allowed move, the website opens in WebKit on later visits. Select **Move Back** to return it to Chromium, or remove its rule in Settings. Playback still depends on the site's support for FairPlay.
+When a page in Chromium asks for Widevine or PlayReady protected video, Ohm automatically switches to WebKit to play it with FairPlay, unless you chose an engine for that website or reloaded the page in Chromium yourself. A video player the page embeds from another website does not switch it; choose **Page → Reload in WebKit** instead. The switch checks for unsaved work first. Choosing **Stay on Page** keeps the page in Chromium and leaves its website rule unchanged; repeated requests from that document do not prompt again. After an allowed move, the website opens in WebKit on later visits. Select **Move Back** to return it to Chromium, or remove its rule in Settings. Playback still depends on the site's support for FairPlay.
 
 ## After updating from a WebKit-only Ohm
 
-Ohm 0.6 and earlier used WebKit only. Updating from one of them keeps your Spaces, tabs, history and Ohm Passwords. New pages open in Chromium unless you choose WebKit as your default. Each engine keeps separate website data, so Chromium does not inherit your WebKit sign-ins. Your existing WebKit website data remains available to pages opened in WebKit.
+Ohm 0.6 and earlier used WebKit only. Updating from one of them keeps your Spaces, tabs, history and Ohm Passwords. New pages open in Chromium unless you choose WebKit as your default. Each engine keeps separate website data, so a page you open in Chromium does not start with your WebKit sign-ins; one you move there from WebKit does. Your existing WebKit website data remains available to pages opened in WebKit.
 
 Extensions installed in earlier versions do not carry over. Install them again from the Chrome Web Store.
 
@@ -71,7 +82,7 @@ Tabs, Spaces, Split View, Peek, Ohm Passwords, site permissions, Picture in Pict
 ## Current Chromium limits
 
 - Ohm Passwords handles saved passwords. Built-in address and payment-card autofill are not available.
-- Screen sharing offers your tabs in the same Space first, with their audio when the site asks for it. A window or your screen goes through the macOS picker, which shares no audio.
+- Screen sharing goes through the macOS picker in both, for a window or your screen. It shares no audio in Chromium.
 - Local service-worker and extension notifications work while Ohm runs. Remote Web Push is not available.
 
 See [Site permissions and notifications](../privacy/content-blocking-and-site-permissions.md) for permission controls and the Chromium engine's site and download protection limits.

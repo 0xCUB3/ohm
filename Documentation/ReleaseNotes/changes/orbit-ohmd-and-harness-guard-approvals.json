@@ -1,0 +1,13 @@
+{
+  "entries": [
+    {
+      "id": "orbit-guard-mode-remote-and-headless-approvals",
+      "category": "fixed",
+      "platforms": [
+        "mac",
+        "ios"
+      ],
+      "message": "Updated Guard Mode tool permission prompts across Mac, paired-Mac, and headless Ask sessions to show inspectable command details, prompt for one-time approval, and time out safely if unanswered."
+    }
+  ]
+}

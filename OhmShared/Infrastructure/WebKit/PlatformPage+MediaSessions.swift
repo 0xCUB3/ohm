@@ -22,16 +22,6 @@ extension BrowserPlatformPage {
         }
     }
 
-    func performMediaSessionAction(
-        _ action: MediaSessionAction,
-        documentIdentifier: String
-    ) {
-        mediaSessionCoordinator?.perform(
-            action,
-            documentIdentifier: documentIdentifier
-        )
-    }
-
     func setMediaSessionMuted(
         _ muted: Bool,
         documentIdentifier: String

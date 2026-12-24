@@ -28,7 +28,7 @@ final class BrowserPeekModelTests: XCTestCase {
         let context = try makeContext(workspaceKind: .persistent)
         context.model.preparePage(isActive: true)
         let lease = try XCTUnwrap(context.model.pageLease)
-        XCTAssertNil(context.browser.updateSpaceAccessPolicy(.deviceOwnerAuthentication, in: context.source.id))
+        XCTAssertNil(context.browser.setSpaceLock(true, in: context.source.id))
         let lockedSource = try XCTUnwrap(context.browser.spaceModel(context.source.id))
 
         XCTAssertFalse(
@@ -67,7 +67,7 @@ final class BrowserPeekModelTests: XCTestCase {
         let browser = BrowserStore(
             seed: SessionState.Seed(spaces: [source, destination]),
             showing: source.id, tabs: [source.id: sourceTabID],
-            credentialVault: InMemoryCredentialVault(),
+            credentialVault: KeychainCredentialVault.inMemory(),
             workspaceKind: workspaceKind,
             core: .hostingPages()
         )
@@ -86,10 +86,7 @@ final class BrowserPeekModelTests: XCTestCase {
         let coordinator = BrowserTransientBrowsingCoordinator()
         coordinator.presentPeek(request)
         let spaceAccess = BrowserSpaceAccessController(
-            authenticator: BrowserPreviewAuthenticator(result: true)
-        )
-        // The core refuses a locked Space's pages through the same grants.
-        browser.attachSpaceAccess(spaceAccess)
+            core: browser.core, authenticator: BrowserPreviewAuthenticator(result: true))
         return PeekTestContext(
             source: source,
             destination: destination,

@@ -50,7 +50,7 @@ public sealed partial class NativeSessionAuthority {
         ArgumentNullException.ThrowIfNull(initial);
         workspaceKind = kind;
         privateBrowsing = kind.IsPrivate;
-        session = kind.LocksSpaces ? initial : initial.OpeningFreely();
+        session = (kind.LocksSpaces ? initial : initial.OpeningFreely()).KeptOnceUsed;
         Index(session);
     }
 
@@ -58,7 +58,7 @@ public sealed partial class NativeSessionAuthority {
     /// Every revision it accepts is saved there.
     internal NativeSessionAuthority(SessionState stored, SessionStorage storage) {
         workspaceKind = WorkspaceKind.Persistent;
-        session = stored;
+        session = stored.KeptOnceUsed;
         Index(session);
         this.storage = storage;
         storage.Enqueue(session, Revision);

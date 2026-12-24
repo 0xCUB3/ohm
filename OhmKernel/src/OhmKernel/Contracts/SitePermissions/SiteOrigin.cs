@@ -36,6 +36,10 @@ public sealed record SiteOrigin(string Scheme, string Host, int Port) {
     /// The origin as a person reads it: the port only when it is not the default.
     public string DisplayName => WebScheme.Named(Scheme)?.DefaultPort == Port ? $"{Scheme}://{Host}" : $"{Scheme}://{Host}:{Port}";
 
+    /// The site as a menu names it: the host, and the port only when it is not
+    /// the default.
+    internal string ShortName => WebScheme.Named(Scheme)?.DefaultPort == Port ? Host : $"{Host}:{Port}";
+
     /// Powerful features (location, hosted web notifications) need a secure
     /// context: HTTPS, or plain HTTP only on this device's own host. An origin
     /// the rules cannot read is never secure.

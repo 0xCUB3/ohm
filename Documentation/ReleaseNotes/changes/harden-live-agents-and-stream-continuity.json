@@ -1,0 +1,22 @@
+{
+  "entries": [
+    {
+      "id": "live-agent-turns-and-context-continuity",
+      "category": "fixed",
+      "message": "Ask keeps live agent turns running through browser approval prompts and long tool calls, and preserves conversation context across steers and idle pauses.",
+      "platforms": ["mac"]
+    },
+    {
+      "id": "full-tab-ask-attached-web-tab-targeting",
+      "category": "fixed",
+      "message": "Full-tab Ask conversations target their attached web tabs reliably instead of falling back to the Ask tab itself.",
+      "platforms": ["mac"]
+    },
+    {
+      "id": "pre-tool-agent-notes-stay-in-work-log",
+      "category": "fixed",
+      "message": "Pre-tool agent notes move cleanly into the work log so streamed answers stay steady from start to finish.",
+      "platforms": ["mac", "ios"]
+    }
+  ]
+}

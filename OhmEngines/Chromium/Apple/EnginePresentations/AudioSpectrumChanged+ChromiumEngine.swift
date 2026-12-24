@@ -3,7 +3,7 @@
 
     extension AudioSpectrumChanged {
         @MainActor func present(on engine: ChromiumEngine) {
-            engine.presentedPage(pageID)?.audioSpectrum?.receive(bands)
+            // Only the desktop interface draws a page's sound.
         }
     }
 #endif

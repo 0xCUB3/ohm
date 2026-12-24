@@ -17,42 +17,11 @@ extension BrowserStore {
 // MARK: - Lookup
 
 extension BrowserStore {
-    func credentialSuggestions(for url: URL) async throws -> [CredentialDescriptor] {
-        try await credentialSuggestions(for: url, in: try requireShownSpaceID())
-    }
-
-    /// The passwords the Space's group keeps: the ones its primary keeps for
-    /// the group and the ones each Sub-Space saved before it joined.
-    func savedCredentialDescriptors(in spaceID: UUID) async throws -> [CredentialDescriptor] {
-        _ = try requireSpace(spaceID)
-        return try await groupDescriptors(of: spaceID) { try await credentialVault.descriptors(in: $0) }
-    }
-
-    /// The passwords the Space's group keeps, with how many more no longer
-    /// read back, which every list and suggestion leaves out: one read of
-    /// each vault.
-    func savedCredentialInventory(in spaceID: UUID) async throws -> CredentialInventory {
-        _ = try requireSpace(spaceID)
-        var descriptors: [CredentialDescriptor] = []
-        var unreadableCount = 0
-        var extras: [UUID: BrowserCredentialExtrasSummary] = [:]
-        for vault in credentialSpaceIDs(of: spaceID) {
-            let inventory = try await credentialVault.inventory(in: vault)
-            descriptors += inventory.descriptors
-            unreadableCount += inventory.unreadableCount
-            extras.merge(inventory.extras) { kept, _ in kept }
-        }
-        return CredentialInventory(descriptors: descriptors, unreadableCount: unreadableCount, extras: extras)
-    }
-
-    /// The notes and code the login `id` keeps, from whichever vault of the
-    /// Space's group keeps it, or nil when it keeps none.
-    func credentialExtras(id: UUID, in spaceID: UUID) async throws -> BrowserCredentialExtras? {
-        _ = try requireSpace(spaceID)
-        for vault in credentialSpaceIDs(of: spaceID) {
-            if let extras = try await credentialVault.extras(id: id, in: vault) { return extras }
-        }
-        return nil
+    /// The Space a login that no page asks for is saved in: the one shown, or
+    /// where that has a lock, one without, so it stays at hand.
+    var credentialHome: UUID? {
+        let spaces = [spaceModel(selectedSpaceID)].compactMap { $0 } + spaceModels
+        return (spaces.first { !$0.requiresAuthentication } ?? spaces.first)?.id
     }
 
     func credentialSuggestions(
@@ -65,43 +34,15 @@ extension BrowserStore {
         guard let origin else {
             throw CredentialVaultError.invalidOrigin
         }
-        return try await groupDescriptors(of: spaceID) {
-            try await credentialVault.descriptors(matching: origin, in: $0)
-        }
+        return try await credentialVault.descriptors(matching: origin)
     }
 
-    func credential(id: UUID) async throws -> BrowserCredential? {
-        try await credential(id: id, in: try requireShownSpaceID())
-    }
-
-    /// The password `id` names among the ones the Space's group keeps.
-    func credential(id: UUID, in spaceID: UUID) async throws -> BrowserCredential? {
+    /// The accounts from elsewhere that sign in to a page at `origin`, under
+    /// the rules its passwords fill by.
+    func providerSignIns(for origin: CredentialOrigin, in spaceID: UUID) async throws -> [CredentialDescriptor] {
         _ = try requireSpace(spaceID)
-        for vault in credentialSpaceIDs(of: spaceID) {
-            if let credential = try await credentialVault.credential(id: id, in: vault) { return credential }
-        }
-        return nil
-    }
-
-    func credentialInventory(in spaceID: UUID) async throws -> [BrowserCredential] {
-        _ = try requireSpace(spaceID)
-        let descriptors = try await credentialVault.descriptors(in: spaceID)
-        var credentials: [BrowserCredential] = []
-        credentials.reserveCapacity(descriptors.count)
-        for descriptor in descriptors {
-            guard
-                let credential = try await credentialVault.credential(
-                    id: descriptor.id,
-                    in: spaceID
-                ),
-                credential.descriptor == descriptor,
-                credential.descriptor.spaceID == spaceID
-            else {
-                throw BrowserCredentialSensitiveAccessError.malformedCredentialInventory
-            }
-            credentials.append(credential)
-        }
-        return credentials
+        guard try credentialAccess(.fill, in: spaceID, origin: origin).refusal == nil else { return [] }
+        return try await credentialVault.providerSignIns(matching: origin)
     }
 
     func httpAuthenticationCredential(
@@ -112,30 +53,21 @@ extension BrowserStore {
         guard try credentialAccess(.fill, in: spaceID, origin: protectionSpace.origin).refusal == nil else {
             return nil
         }
-        let descriptors = try await groupDescriptors(of: spaceID) {
-            try await credentialVault.descriptors(matching: protectionSpace, in: $0)
-        }
+        let descriptors = try await credentialVault.descriptors(matching: protectionSpace)
         // Without a recency answer from the core, nothing is filled.
         guard let descriptor = try? core.mostRecentCredential(descriptors) else {
             return nil
         }
-        return try await credentialVault.credential(id: descriptor.id, in: descriptor.spaceID)
+        return try await credentialVault.credential(id: descriptor.id)
     }
 
-    // MARK: - Actions - Groups
+    // MARK: - Actions - Access
 
     private func requireSpace(_ spaceID: UUID) throws -> SpaceModel {
         guard let space = spaceModel(spaceID) else { throw CredentialVaultError.missingSpace }
         return space
     }
 
-    private func requireShownSpaceID() throws -> UUID {
-        guard let spaceID = shownSpace?.id else { throw CredentialVaultError.missingSpace }
-        return spaceID
-    }
-
-    /// What `read` answers for each vault of the group of `spaceID`, the
-    /// primary's first.
     /// Whether the passwords of `spaceID` serve `use`, for a page of `origin`
     /// when one is named, and the Spaces whose vaults hold them, as the core
     /// answers. Throws `missingSpace` for a Space the core does not know.
@@ -149,66 +81,18 @@ extension BrowserStore {
             throw .missingSpace
         }
     }
-
-    private func groupDescriptors(
-        of spaceID: UUID, _ read: (UUID) async throws -> [CredentialDescriptor]
-    ) async throws -> [CredentialDescriptor] {
-        var descriptors: [CredentialDescriptor] = []
-        for vault in credentialSpaceIDs(of: spaceID) { descriptors += try await read(vault) }
-        return descriptors
-    }
-
-    /// The vault of the group of `spaceID` that keeps `existing`, or the one
-    /// that keeps the group's new passwords. Throws when `existing` belongs to
-    /// another group.
-    private func credentialVaultID(of spaceID: UUID, keeping existing: CredentialDescriptor?) throws -> UUID {
-        let vaults = credentialSpaceIDs(of: spaceID)
-        guard let existing else { return vaults[0] }
-        guard vaults.contains(existing.spaceID) else {
-            throw CredentialVaultError.spaceMismatch(expected: vaults[0], actual: existing.spaceID)
-        }
-        return existing.spaceID
-    }
-}
-
-// MARK: - Generated passwords and system Passwords
-
-extension BrowserStore {
-    /// How to compose a generated password in `style` that meets
-    /// `requirements`, the limits of the field it is for. The password itself
-    /// is drawn natively, so it never enters the core.
-    func strongPasswordRecipe(
-        for requirements: PasswordRequirements = .none, style: PasswordStyle = .grouped
-    ) throws -> StrongPasswordRecipe {
-        do {
-            return try core.query(StrongPassword(requirements: requirements, style: style))
-        } catch {
-            throw BrowserStrongPasswordGenerationError.unavailable
-        }
-    }
-
-    /// Whether this launch can offer saved passwords to the system's Passwords
-    /// app. A core that refuses the platform's facts reports it unsupported.
-    var systemPasswordWriteThroughAvailability: SystemPasswordWriteThroughAvailability {
-        (try? core.query(BrowserSystemPasswordWriteThroughSystem.facts()))?.availability ?? .unsupportedPlatform
-    }
-
-    /// Whether a save prompt in a Space with these preferences goes on to
-    /// offer the password to the system's Passwords app. A core that cannot
-    /// answer does not offer it.
-    func offersSystemPasswordWriteThrough(for preferences: CredentialPreferences) -> Bool {
-        let offer = SystemPasswordOffer(
-            spaceOffersSystemPasswords: preferences.alsoOffersSaveToSystemPasswords,
-            availability: systemPasswordWriteThroughAvailability, isPrivateBrowsing: isPrivateBrowsing)
-        return (try? core.query(offer))?.offers ?? false
-    }
 }
 
 // MARK: - Preferences
 
 extension BrowserStore {
-    /// Stops the Space offering to save passwords for `site`. Saving one on
-    /// purpose, and filling, still work there.
+    /// The sites the person asked never to save passwords for, in any Space.
+    var excludedPasswordSites: [CredentialOrigin] {
+        Set(spaceModels.flatMap(\.settings.credentialPreferences.neverSavedSites)).sorted { $0.host < $1.host }
+    }
+
+    /// Stops offering to save passwords for `site`. Saving one on purpose, and
+    /// filling, still work there.
     func neverSaveCredentials(for site: CredentialOrigin, in spaceID: UUID) {
         guard var preferences = spaceModel(spaceID)?.settings.credentialPreferences,
             !preferences.neverSavedSites.contains(site)
@@ -217,13 +101,13 @@ extension BrowserStore {
         updateCredentialPreferences(preferences, in: spaceID)
     }
 
-    /// Lets the Space offer to save passwords for `site` again.
-    func allowSavingCredentials(for site: CredentialOrigin, in spaceID: UUID) {
-        guard var preferences = spaceModel(spaceID)?.settings.credentialPreferences,
-            preferences.neverSavedSites.contains(site)
-        else { return }
-        preferences.neverSavedSites.removeAll { $0 == site }
-        updateCredentialPreferences(preferences, in: spaceID)
+    /// Offers to save passwords for `site` again, whichever Space excluded it.
+    func allowSavingCredentials(for site: CredentialOrigin) {
+        for space in spaceModels where space.settings.credentialPreferences.neverSavedSites.contains(site) {
+            var preferences = space.settings.credentialPreferences
+            preferences.neverSavedSites.removeAll { $0 == site }
+            updateCredentialPreferences(preferences, in: space.id)
+        }
     }
 
     /// Whether the Space offers to save a password a page at `origin` sent:
@@ -242,43 +126,6 @@ extension BrowserStore {
                 workspaceID: profileSettingsBrowser.family.workspaceID, spaceID: spaceID, preferences: preferences))
     }
 
-    func setOhmPasswordSynchronization(
-        _ isSynchronizable: Bool,
-        in spaceID: UUID
-    ) async throws {
-        // The vault write and its preference belong to the store that owns
-        // the Space's credential settings, which may be a borrowed source.
-        let owner = profileSettingsBrowser
-        guard owner === self else {
-            try await owner.setOhmPasswordSynchronization(isSynchronizable, in: spaceID)
-            return
-        }
-        let space = try requireSpace(spaceID)
-        guard space.settings.credentialPreferences.syncsOhmPasswordsWithICloud != isSynchronizable else {
-            return
-        }
-        let assignment = BrowserSpaceRuntimeAssignment(space: space)
-
-        for vault in credentialSpaceIDs(of: spaceID) {
-            try await credentialVault.setSynchronizable(isSynchronizable, in: vault)
-        }
-        guard let current = spaceModel(matching: assignment)?.settings.credentialPreferences else {
-            throw CredentialVaultError.missingSpace
-        }
-        let preferences = CredentialPreferences(
-            isEnabled: current.isEnabled, syncsOhmPasswordsWithICloud: isSynchronizable,
-            alsoOffersSaveToSystemPasswords: current.alsoOffersSaveToSystemPasswords,
-            neverSavedSites: current.neverSavedSites)
-        // The native credential operation completed for this profile. Persist
-        // its corresponding policy through the same session authority.
-        let sent = SetCredentialPreferences(workspaceID: family.workspaceID, spaceID: spaceID, preferences: preferences)
-        if !family.send(sent, from: self),
-            spaceModel(spaceID)?.settings.credentialPreferences != preferences
-        {
-            throw CredentialVaultError.preferenceUpdateFailed
-        }
-    }
-
 }
 
 // MARK: - Saving
@@ -291,11 +138,9 @@ extension BrowserStore {
         for candidate: BrowserCredentialSaveCandidate,
         in spaceID: UUID,
         now: Date = .now
-    ) async throws -> any BrowserCredentialSavePlan {
+    ) async throws -> BrowserCredentialSavePlan {
         try validateCredentialSaveCandidate(candidate, in: spaceID, now: now)
-        let descriptors = try await groupDescriptors(of: spaceID) {
-            try await credentialVault.descriptors(matching: candidate.origin, in: $0)
-        }
+        let descriptors = try await credentialVault.descriptors(matching: candidate.origin)
         try validateCredentialSaveCandidate(candidate, in: spaceID, now: now)
         // A password change found its saved login by the current password,
         // and updates that one even when others share its username.
@@ -317,10 +162,7 @@ extension BrowserStore {
         }
         var storedPasswordMatches: Bool?
         if let descriptor {
-            let credential = try await credentialVault.credential(
-                id: descriptor.id,
-                in: descriptor.spaceID
-            )
+            let credential = try await credentialVault.credential(id: descriptor.id)
             try validateCredentialSaveCandidate(candidate, in: spaceID, now: now)
             storedPasswordMatches = credential.map { $0.password == candidate.password }
         }
@@ -330,14 +172,9 @@ extension BrowserStore {
             }
         }
         guard let plan = try? core.query(CredentialSave(matchID: descriptor?.id, stored: stored)),
-            plan.kind == .create || plan.id == descriptor?.id
+            plan.kind == .create || descriptor != nil && plan.id == descriptor?.id
         else { throw CredentialVaultError.saveDecisionUnavailable }
-        switch (plan.kind, descriptor) {
-        case (.create, _): return BrowserCredentialCreatePlan()
-        case (.update, let descriptor?): return BrowserCredentialUpdatePlan(existing: descriptor)
-        case (.alreadyStored, let descriptor?): return BrowserCredentialAlreadyStoredPlan(existing: descriptor)
-        default: throw CredentialVaultError.saveDecisionUnavailable
-        }
+        return BrowserCredentialSavePlan(kind: plan.kind, existing: plan.kind == .create ? nil : descriptor)
     }
 
     /// The saved login, among those the Space keeps for the candidate's site,
@@ -350,70 +187,37 @@ extension BrowserStore {
         in spaceID: UUID
     ) async throws -> CredentialDescriptor? {
         guard let currentPassword = candidate.currentPassword else { return nil }
-        let descriptors = try await groupDescriptors(of: spaceID) {
-            try await credentialVault.descriptors(matching: candidate.origin, in: $0)
-        }
+        let descriptors = try await credentialVault.descriptors(matching: candidate.origin)
         var holding: [CredentialDescriptor] = []
         for descriptor in descriptors {
-            let credential = try await credentialVault.credential(id: descriptor.id, in: descriptor.spaceID)
+            let credential = try await credentialVault.credential(id: descriptor.id)
             if credential?.password == currentPassword { holding.append(descriptor) }
         }
         return try core.mostRecentCredential(holding)
     }
 
+    /// Saves `candidate` as the core plans it. Saves take turns, so one for an
+    /// account that another is still adding updates it.
     func commitCredentialSave(
         _ candidate: BrowserCredentialSaveCandidate,
         in spaceID: UUID,
         now: Date = .now
-    ) async throws -> BrowserCredentialSaveResult {
+    ) async throws {
         try validateCredentialSaveCandidate(candidate, in: spaceID, now: now)
-        let key = BrowserCredentialSaveKey(candidate: candidate, spaceID: spaceID)
-        let precedingCompletion = credentialSaveOperations[key]?.completion
-        let operationID = UUID()
-        let task = Task { @MainActor [self] in
-            if let precedingCompletion {
-                await precedingCompletion.value
-            }
-            return try await performCredentialSave(
-                candidate,
-                in: spaceID,
-                now: now
-            )
+        guard let url = URL(string: candidate.origin.description) else {
+            throw CredentialVaultError.invalidOrigin
         }
-        let completion = Task {
-            _ = try? await task.value
+        let preceding = credentialSave
+        let save = Task { @MainActor [self] in
+            _ = await preceding?.result
+            let plan = try await credentialSavePlan(for: candidate, in: spaceID, now: now)
+            guard plan.kind != .alreadyStored else { return }
+            try await saveCredential(
+                username: candidate.username, password: candidate.password, for: url, in: spaceID,
+                replacing: plan.existing, now: now)
         }
-        credentialSaveOperations[key] = BrowserCredentialSaveOperation(
-            id: operationID,
-            completion: completion
-        )
-        defer {
-            if credentialSaveOperations[key]?.id == operationID {
-                credentialSaveOperations[key] = nil
-            }
-        }
-        return try await task.value
-    }
-
-    @discardableResult
-    func saveCredential(
-        username: String,
-        password: String,
-        for url: URL,
-        displayName: String? = nil,
-        isSynchronizable: Bool? = nil,
-        now: Date = Date()
-    ) async throws -> CredentialDescriptor {
-        try await saveCredential(
-            username: username,
-            password: password,
-            for: url,
-            in: try requireShownSpaceID(),
-            displayName: displayName,
-            replacing: nil,
-            isSynchronizable: isSynchronizable,
-            now: now
-        )
+        credentialSave = save
+        try await save.value
     }
 
     @discardableResult
@@ -424,23 +228,17 @@ extension BrowserStore {
         in spaceID: UUID,
         displayName: String? = nil,
         replacing existing: CredentialDescriptor? = nil,
-        isSynchronizable: Bool? = nil,
         now: Date = Date()
     ) async throws -> CredentialDescriptor {
-        let space = try requireSpace(spaceID)
+        _ = try requireSpace(spaceID)
         let origin = CredentialOrigin(url: url)
         if let refusal = try credentialAccess(.save, in: spaceID, origin: origin).refusal {
             throw CredentialVaultError(refusal)
         }
-        let resolvedSynchronization =
-            isSynchronizable
-            ?? space.settings.credentialPreferences.syncsOhmPasswordsWithICloud
         guard let origin else {
             throw CredentialVaultError.invalidOrigin
         }
 
-        // A group keeps new passwords in its primary, and each one where it is.
-        let vaultID = try credentialVaultID(of: spaceID, keeping: existing)
         let descriptor: CredentialDescriptor
         if var existing {
             guard existing.origins.contains(origin) else {
@@ -450,23 +248,35 @@ extension BrowserStore {
             existing.displayName = displayName?.nilIfEmpty ?? existing.displayName
             existing.updatedAt = now
             existing.passwordChangedAt = now
-            existing.isSynchronizable = resolvedSynchronization
             descriptor = existing
         } else {
             descriptor = CredentialDescriptor(
-                spaceID: vaultID,
+                spaceID: spaceID,
                 origin: origin,
                 username: username,
                 displayName: displayName?.nilIfEmpty,
-                createdAt: now,
-                isSynchronizable: resolvedSynchronization
+                createdAt: now
             )
         }
         try await credentialVault.save(
-            BrowserCredential(descriptor: descriptor, password: password),
-            in: vaultID
-        )
+            BrowserCredential(descriptor: descriptor, password: password))
         return descriptor
+    }
+
+    /// Throws why the Space takes no passwords from another app: a private
+    /// window, or its password manager being off.
+    func requireImportAccess(in spaceID: UUID) throws {
+        if let refusal = try credentialAccess(.save, in: spaceID).refusal { throw CredentialVaultError(refusal) }
+    }
+
+    /// Saves a new login another app handed over, with its notes and code.
+    func importCredential(
+        _ credential: BrowserCredential, extras: BrowserCredentialExtras, in spaceID: UUID
+    ) async throws {
+        try requireImportAccess(in: spaceID)
+        try await credentialVault.save(credential)
+        guard !extras.isEmpty else { return }
+        try await credentialVault.saveExtras(extras, for: credential.descriptor)
     }
 
     @discardableResult
@@ -478,12 +288,11 @@ extension BrowserStore {
         replacing existing: CredentialDescriptor? = nil,
         now: Date = Date()
     ) async throws -> CredentialDescriptor {
-        let space = try requireSpace(spaceID)
+        _ = try requireSpace(spaceID)
         if let refusal = try credentialAccess(.save, in: spaceID, origin: protectionSpace.origin).refusal {
             throw CredentialVaultError(refusal)
         }
 
-        let vaultID = try credentialVaultID(of: spaceID, keeping: existing)
         let descriptor: CredentialDescriptor
         if var existing {
             guard existing.origin == protectionSpace.origin,
@@ -494,74 +303,56 @@ extension BrowserStore {
             existing.username = username
             existing.updatedAt = now
             existing.lastUsedAt = now
-            existing.isSynchronizable =
-                space.settings.credentialPreferences.syncsOhmPasswordsWithICloud
             descriptor = existing
         } else {
             descriptor = CredentialDescriptor(
-                spaceID: vaultID,
+                spaceID: spaceID,
                 origin: protectionSpace.origin,
                 scope: protectionSpace.credentialScope,
                 username: username,
                 createdAt: now,
-                lastUsedAt: now,
-                isSynchronizable:
-                    space.settings.credentialPreferences.syncsOhmPasswordsWithICloud
+                lastUsedAt: now
             )
         }
         try await credentialVault.save(
-            BrowserCredential(descriptor: descriptor, password: password),
-            in: vaultID
-        )
+            BrowserCredential(descriptor: descriptor, password: password))
         return descriptor
     }
 
-    func deleteCredential(id: UUID) async throws {
-        try await deleteCredential(id: id, in: try requireShownSpaceID())
-    }
-
-    /// Deletes the password `id` names from whichever vault of the Space's
-    /// group keeps it.
-    func deleteCredential(id: UUID, in spaceID: UUID) async throws {
+    /// Keeps `signIn` as a login of its own, never in a password's entry, or
+    /// notes that the one the site has was used again. A provider that didn't
+    /// say who signed in adds nothing to a site that has several accounts.
+    func rememberProviderSignIn(_ signIn: ProviderSignIn, in spaceID: UUID, now: Date = .now) async throws {
         _ = try requireSpace(spaceID)
-        for vault in credentialSpaceIDs(of: spaceID) {
-            guard try await credentialVault.descriptors(in: vault).contains(where: { $0.id == id }) else { continue }
-            try await credentialVault.delete(id: id, in: vault)
+        if let refusal = try credentialAccess(.offerSave, in: spaceID, origin: signIn.site).refusal {
+            throw CredentialVaultError(refusal)
         }
+        let kept = try await providerSignIns(for: signIn.site, in: spaceID)
+            .filter { $0.scope.provider?.name == signIn.provider }
+        let known = kept.first {
+            signIn.account.isEmpty || $0.username.isEmpty
+                || $0.username.caseInsensitiveCompare(signIn.account) == .orderedSame
+        }
+        if signIn.account.isEmpty, kept.count > 1 { return }
+        var login =
+            known
+            ?? CredentialDescriptor(
+                spaceID: spaceID, origin: signIn.site, username: "", createdAt: now)
+        // A site that sent the person by itself says nothing of the button they pressed before.
+        let way = signIn.page == nil ? login.scope.provider : nil
+        login.scope = .provider(
+            way ?? CredentialProvider(name: signIn.provider, page: signIn.page, control: signIn.control))
+        login.username = signIn.account.nilIfEmpty ?? login.username
+        login.sites = Array(
+            (login.sites + signIn.otherSites.filter { !login.origins.contains($0) })
+                .prefix(CredentialDescriptor.maximumSites))
+        login.lastUsedAt = now
+        try await credentialVault.save(BrowserCredential(descriptor: login, password: ""))
     }
 
-    /// Rewrites, in place, each login of the Space's group whose site an
-    /// earlier build stored in a spelling no page has, such as `127.1`, in
-    /// the one pages use, so it fills again. Returns whether any changed.
-    @discardableResult
-    func respellCredentials(in spaceID: UUID) async throws -> Bool {
-        let descriptors = try await savedCredentialDescriptors(in: spaceID)
-        let saved = descriptors.map { SavedCredentialOrigin(id: $0.id, origin: $0.origin) }
-        guard !saved.isEmpty, let respellings = try? core.query(CredentialsToRespell(saved: saved)).respelled,
-            !respellings.isEmpty
-        else { return false }
-        for respelling in respellings {
-            guard let credential = try await credential(id: respelling.id, in: spaceID) else { continue }
-            let old = credential.descriptor
-            let descriptor = CredentialDescriptor(
-                id: old.id, spaceID: old.spaceID, origin: respelling.origin, scope: old.scope, username: old.username,
-                displayName: old.displayName, createdAt: old.createdAt, updatedAt: old.updatedAt,
-                lastUsedAt: old.lastUsedAt, isSynchronizable: old.isSynchronizable, sites: old.sites,
-                passwordChangedAt: old.passwordChangedAt)
-            try await credentialVault.save(
-                BrowserCredential(descriptor: descriptor, password: credential.password), in: old.spaceID)
-        }
-        return true
-    }
-
-    /// Keeps `extras` beside the password of the login `id`, in whichever
-    /// vault of the Space's group keeps it.
-    func saveCredentialExtras(_ extras: BrowserCredentialExtras, forCredential id: UUID, in spaceID: UUID) async throws
-    {
-        guard let saved = try await credential(id: id, in: spaceID) else {
-            throw CredentialVaultError.missingCredential
-        }
-        try await credentialVault.saveExtras(extras, for: saved.descriptor, in: saved.descriptor.spaceID)
+    /// Notes that `credential` just signed in, so what was used last comes first.
+    func noteUse(of credential: BrowserCredential, now: Date = .now) async throws {
+        try await credentialVault.noteUse(of: credential.descriptor.id, at: now)
     }
 
     /// Saves what the person changed about the login `id` in Settings: its
@@ -571,16 +362,13 @@ extension BrowserStore {
     @discardableResult
     func editCredential(
         id: UUID,
-        in spaceID: UUID,
         edit: BrowserCredentialEdit,
         now: Date = Date()
     ) async throws -> CredentialDescriptor {
-        _ = try requireSpace(spaceID)
-        guard let saved = try await credential(id: id, in: spaceID) else {
+        guard let saved = try await credentialVault.credential(id: id) else {
             throw CredentialVaultError.missingCredential
         }
         var descriptor = saved.descriptor
-        let vaultID = descriptor.spaceID
         descriptor.displayName = edit.title.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
         descriptor.username = edit.username.trimmingCharacters(in: .whitespacesAndNewlines)
         var sites: [CredentialOrigin] = []
@@ -591,100 +379,11 @@ extension BrowserStore {
         let password = edit.password ?? saved.password
         if password != saved.password { descriptor.passwordChangedAt = now }
         descriptor.updatedAt = now
-        try await credentialVault.save(BrowserCredential(descriptor: descriptor, password: password), in: vaultID)
+        try await credentialVault.save(BrowserCredential(descriptor: descriptor, password: password))
         if let extras = edit.extras {
-            try await credentialVault.saveExtras(extras, for: descriptor, in: vaultID)
+            try await credentialVault.saveExtras(extras, for: descriptor)
         }
         return descriptor
-    }
-
-    /// Moves the logins `ids` of the Space `spaceID` into the Space
-    /// `destination`, each with its notes and code, under the destination's
-    /// iCloud choice. Each is written there before it leaves here, so a stop
-    /// partway leaves a copy, never a loss.
-    func moveCredentials(_ ids: [UUID], from spaceID: UUID, to destination: UUID) async throws {
-        _ = try requireSpace(spaceID)
-        let target = try requireSpace(destination)
-        if let refusal = try credentialAccess(.save, in: destination).refusal {
-            throw CredentialVaultError(refusal)
-        }
-        let targetVault = try credentialVaultID(of: destination, keeping: nil)
-        let synchronizes = target.settings.credentialPreferences.syncsOhmPasswordsWithICloud
-        for id in ids {
-            // A login already on its way, from this window or another, is left
-            // to that move.
-            guard Self.credentialsBeingMoved.insert(id).inserted else { continue }
-            defer { Self.credentialsBeingMoved.remove(id) }
-            guard let saved = try await credential(id: id, in: spaceID) else { continue }
-            let sourceVault = saved.descriptor.spaceID
-            guard sourceVault != targetVault else { continue }
-            let extras = try await credentialVault.extras(id: id, in: sourceVault)
-            var moved = saved.moved(to: targetVault)
-            moved.descriptor.isSynchronizable = synchronizes
-            try await credentialVault.save(moved, in: targetVault)
-            if let extras { try await credentialVault.saveExtras(extras, for: moved.descriptor, in: targetVault) }
-            try await credentialVault.delete(id: id, in: sourceVault)
-        }
-    }
-
-    func deleteUnreadableCredentials(in spaceID: UUID) async throws {
-        _ = try requireSpace(spaceID)
-        for vault in credentialSpaceIDs(of: spaceID) {
-            try await credentialVault.deleteUnreadableCredentials(in: vault)
-        }
-    }
-
-    func replaceCredentialInventory(
-        _ credentials: [BrowserCredential],
-        in spaceID: UUID
-    ) async throws {
-        _ = try requireSpace(spaceID)
-        guard !isPrivateBrowsing else {
-            throw CredentialVaultError.unavailableInPrivateBrowsing
-        }
-        for credential in credentials {
-            guard credential.descriptor.spaceID == spaceID else {
-                throw CredentialVaultError.spaceMismatch(
-                    expected: spaceID,
-                    actual: credential.descriptor.spaceID
-                )
-            }
-        }
-        try await credentialVault.replaceAll(credentials, in: spaceID)
-    }
-
-    private func performCredentialSave(
-        _ candidate: BrowserCredentialSaveCandidate,
-        in spaceID: UUID,
-        now: Date
-    ) async throws -> BrowserCredentialSaveResult {
-        let plan = try await credentialSavePlan(
-            for: candidate,
-            in: spaceID,
-            now: now
-        )
-        return try await plan.commit(candidate, in: spaceID, now: now, on: self)
-    }
-
-    /// Saves `candidate` in the Space `spaceID`, in place of `existing` when
-    /// it names the account the candidate changes.
-    func saveCredential(
-        _ candidate: BrowserCredentialSaveCandidate,
-        in spaceID: UUID,
-        replacing existing: CredentialDescriptor?,
-        now: Date
-    ) async throws -> CredentialDescriptor {
-        guard let url = URL(string: candidate.origin.description) else {
-            throw CredentialVaultError.invalidOrigin
-        }
-        return try await saveCredential(
-            username: candidate.username,
-            password: candidate.password,
-            for: url,
-            in: spaceID,
-            replacing: existing,
-            now: now
-        )
     }
 
     private func validateCredentialSaveCandidate(

@@ -10,12 +10,12 @@
     enum ChromiumComposition {
         // MARK: - Static Variables
 
-        static let extensions = ChromiumExtensionStore()
+        static let extensions = ChromiumExtensionPlace()
         /// The shell Ohm runs in, from the engine's start on.
         private(set) static var shell: BrowserMacShell?
         /// Chromium's Mac shell, for what only AppKit does.
         private(set) static var engineHost: (any OhmMacShell)?
-        /// Chromium, the default engine, once the launch built the application.
+        /// Chromium, once the launch built the application.
         private(set) static var chromiumEngine: ChromiumEngine?
         private(set) static var runtime: ChromiumRuntime?
         private static var applicationDelegate: ChromiumApplicationDelegate?
@@ -38,10 +38,6 @@
                 return
             }
             guard shell == nil else { return }
-            // The Dock plug-in runs outside the browser process, including after
-            // quit. App artwork uses the isolated app's domain, not an
-            // environment-only browsing profile name that the Dock cannot find.
-            BrowserMacDockTile.shared.defaults = .standard
             engineHost = host
             let shell = BrowserMacShell(engineHost: ChromiumShellHost(host: host))
             self.shell = shell
@@ -49,14 +45,7 @@
             shell.start {
                 let chromium = ChromiumEngine(host: host, table: binding, fingerprint: fingerprint, pages: pages)
                 let application = try BrowserMacApplication(
-                    defaultEngine: chromium,
-                    // Site Controls is where a keyboard-triggered extension popup
-                    // opens when the extension has no pinned tile to anchor to.
-                    siteControlAnchor: BrowserSiteControlAnchor {
-                        let anchor = BrowserExtensionPopupAnchorView()
-                        anchor.site = .menu
-                        return anchor
-                    },
+                    secondEngine: chromium,
                     reviewPersistenceID: "chromium-native-ui-review")
                 chromium.follow(application)
                 chromiumEngine = chromium
@@ -79,19 +68,13 @@
 
         static func startNative() {
             guard shell == nil else { return }
-            BrowserMacDockTile.shared.defaults = .standard
             let runtime = ChromiumRuntime()
             self.runtime = runtime
             let shell = BrowserMacShell(engineHost: ChromiumRuntimeShell())
             self.shell = shell
             shell.start {
                 let application = try BrowserMacApplication(
-                    defaultEngine: runtime,
-                    siteControlAnchor: BrowserSiteControlAnchor {
-                        let anchor = BrowserExtensionPopupAnchorView()
-                        anchor.site = .menu
-                        return anchor
-                    },
+                    secondEngine: runtime,
                     reviewPersistenceID: "chromium-native-ui-review")
                 runtime.engine.follow(application)
                 chromiumEngine = runtime.engine
@@ -149,10 +132,6 @@
         /// nil before the application starts.
         static var core: OhmKernel? { shell?.application?.browser.core }
 
-        /// The person's own Spaces, in the order the application lists them,
-        /// for the extension views to name and to offer as copies.
-        static var personSpaces: [SpaceModel] { shell?.application?.browser.spaceModels ?? [] }
-
         /// The browser window the person is using, which an extension's popup
         /// or page opens against when nothing names one.
         static var activeNativeWindow: NSWindow? { shell?.windows?.activeBrowserWindow }
@@ -165,13 +144,6 @@
                 let destination = URL(string: ChromiumInternalURL.presented(url.absoluteString))
             else { return false }
             return application.openTab(destination, in: space.assignment, window: id)
-        }
-
-        static func openExtensionSettings() {
-            guard let application = shell?.application, let model = shell?.windows?.activeWindowModel,
-                let space = model.browser.shownSpace, !application.spaceAccess.isLocked(space)
-            else { return }
-            application.openExtensionSettings(for: BrowserSpaceRuntimeAssignment(space: space), in: model.id)
         }
 
         /// The engine asked for a side-panel card: `chrome.sidePanel.open()`,
@@ -231,13 +203,13 @@
         // MARK: - Actions - Translation
 
         /// Chromium's own translate bubble asks for whole-page translation,
-        /// which Ohm's translation toolbar answers, as Translate Page does.
+        /// which Ohm's own translation answers.
         static func translatePage() {
-            guard let shell, BrowserMacApplicationAction.translatePage.isEnabled(in: shell) else {
+            guard let actions = shell?.pageActions, actions.canPerform(.toggleTranslationToolbar) else {
                 showNativeNotice(String(localized: "This page can’t be translated."), icon: "globe")
                 return
             }
-            BrowserMacApplicationAction.translatePage.perform(in: shell)
+            actions.perform(.toggleTranslationToolbar)
         }
 
         static func translateText(_ text: String) {

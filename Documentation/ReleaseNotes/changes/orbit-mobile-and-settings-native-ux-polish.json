@@ -1,0 +1,28 @@
+{
+  "entries": [
+    {
+      "id": "orbit-ios-ask-retry-copy-and-approvals",
+      "category": "fixed",
+      "message": "Fixed Ask retry to resend with its original page context, added Copy and Share actions to Ask replies, honored page-attachment requests in the command bar, and unified approval cards in the active agents sheet.",
+      "platforms": ["ios"]
+    },
+    {
+      "id": "orbit-ios-native-menus-ipad-tabs-and-shortcuts",
+      "category": "improved",
+      "message": "Switched the Space picker to a native menu, unified tab context menus across iPhone and iPad, upgraded iPad tab pills with pointer hover and VoiceOver support, and added hardware keyboard shortcuts for Ask, Peek, Find, and Settings.",
+      "platforms": ["ios"]
+    },
+    {
+      "id": "orbit-settings-confirmations-and-navigation",
+      "category": "improved",
+      "message": "Added confirmations before removing linked devices, clearing browsing data, or forgetting memory notes, and streamlined Settings navigation and copy.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "orbit-ios-ask-dynamic-type",
+      "category": "improved",
+      "message": "Supported Dynamic Type across Ask conversations.",
+      "platforms": ["ios"]
+    }
+  ]
+}

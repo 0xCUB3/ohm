@@ -12,6 +12,45 @@ namespace OhmKernel.Tests;
 /// shows afterwards.
 public sealed partial class BrowserContractsTests {
     [Fact]
+    public void ArrangingTabsKeepsSplitsFoldersAndSavedTabsWhereTheyAre() {
+        var fixture = new BatchSpace();
+        var space = fixture.Session["spaces"]![0]!;
+        void Name(Guid id, string title, string host) {
+            var tab = space["tabs"]!.AsArray().Single(tab => JsonNode.DeepEquals(tab!["id"], SwiftId(id)))!;
+            (tab["title"], tab["url"]) = (title, $"https://{host}/page");
+        }
+        Name(fixture.Open, "cherry", "www.b.example");
+        Name(fixture.Left, "Apple", "c.example");
+        Name(fixture.Right, "Zebra", "z.example");
+        Name(fixture.Last, "Banana", "a.example");
+        Name(fixture.Filed, "Aardvark", "0.example");
+        var empty = Guid.NewGuid();
+        space["folders"]!.AsArray().Add(new JsonObject {
+            ["id"] = SwiftId(empty),
+            ["title"] = "Empty",
+            ["location"] = "current",
+            ["orderAnchorTabID"] = SwiftId(fixture.Open)
+        });
+        using var device = new TestDevice(fixture.Session);
+        var core = device.Authority;
+        Guid? Anchor() => core.Current.Spaces[0].Folders.Single(folder => folder.Id == empty).OrderAnchorTabId;
+        Assert.Equal(fixture.Open, Anchor());
+
+        // A split goes by its first card and stays together, and the folder's
+        // tab, whose title would come first, stays in its folder. The empty
+        // folder stays in front of whichever tab now leads.
+        device.Send(new ArrangeTabs(device.Workspace, fixture.Space, TabArrangement.ByTitle));
+        Assert.Equal([fixture.Pinned, fixture.Saved, fixture.Left, fixture.Right, fixture.Last, fixture.Open, fixture.Filed], Tabs(core));
+        Assert.Equal(fixture.Left, Anchor());
+        var arranged = core.Current.Spaces[0];
+        Assert.Equal([fixture.Split], arranged.SplitGroups.Select(group => group.Id));
+        Assert.Equal(fixture.OpenFolder, arranged.Tabs[^1].FolderId);
+
+        device.Send(new ArrangeTabs(device.Workspace, fixture.Space, TabArrangement.ByWebsite));
+        Assert.Equal([fixture.Pinned, fixture.Saved, fixture.Last, fixture.Open, fixture.Left, fixture.Right, fixture.Filed], Tabs(core));
+    }
+
+    [Fact]
     public void ClosingArchivesAnOpenTabAndPutsASavedTabsPageAwayReturningTheWindowToItsPreviousTab() {
         using var device = new TestDevice(MaximalDocument());
         var core = device.Authority;

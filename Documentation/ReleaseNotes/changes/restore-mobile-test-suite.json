@@ -1,0 +1,16 @@
+{
+  "entries": [
+    {
+      "id": "orbit-ios-locked-space-unlock-restores-page",
+      "category": "fixed",
+      "platforms": ["ios"],
+      "message": "Fixed an issue on iPhone where unlocking a protected Space could leave the active tab blank until switching tabs."
+    },
+    {
+      "id": "restore-ohm-mobile-tests-suite",
+      "category": "internal",
+      "platforms": ["ios"],
+      "message": "Removed obsolete pre-Orbit UIKit drag/reorder/pager test files from OhmMobileTests, modernized locked-Space navigation test coverage to mount OrbitMobileShellView, and aligned mobile memory-pressure test expectations with DevicePlatform.Mobile."
+    }
+  ]
+}

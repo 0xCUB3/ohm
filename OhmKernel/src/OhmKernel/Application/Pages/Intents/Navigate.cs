@@ -31,13 +31,14 @@ public sealed record Navigate(Guid PageId, string Input) : PageIntent {
         var url = resolve(pages.Device.SearchCatalog.For(space.Settings.BrowsingPreferences, isPrivate),
             page.Engine.Supports(EngineCapability.InternalPages));
         fallback ??= pages.TakePaletteLoad(page, url);
-        if (pages.Chosen(space, url) is { } chosen && !ReferenceEquals(chosen, page.Engine)) {
-            turn.Closing.Move(page, chosen, url, RehostReason.SiteChoice, remembersSite: false, turn, fallback);
+        if (pages.Destined(page, space, url) is { } chosen) {
+            turn.Closing.Move(page, chosen, url, RehostReason.SiteChoice, turn, fallback: fallback);
             return;
         }
         pages.Update(page, turn.Changes, () => page.Load(url));
         if (fallback is not null) page.FallBackToHttp(fallback);
-        turn.Issue(page.Engine, new LoadPage(page.Id, url));
+        if (page.AwaitsCreation) page.LoadOnceCreated(url);
+        else turn.Issue(page.Engine, new LoadPage(page.Id, url));
     }
 
     #endregion

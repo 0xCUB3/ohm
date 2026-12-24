@@ -23,7 +23,8 @@ let package = Package(
         ),
         .testTarget(
             name: "OhmMemoryTests",
-            dependencies: ["OhmMemory", "OhmCore"]
+            dependencies: ["OhmMemory", "OhmCore"],
+            resources: [.process("PageInjections.json")]
         )
     ]
 )

@@ -1,0 +1,154 @@
+import SwiftUI
+
+/// What Ohm blocked in a Space over the last 30 days, laid out as Safari's
+/// Privacy Report window. The core keeps the counts; the window reads them as
+/// it opens, and again whenever it comes forward or the Space's history
+/// changes, which clearing takes them with.
+struct BrowserPrivacyReportView: View {
+    // MARK: - Types
+
+    /// A website or a tracker, and beneath it what it met.
+    private struct Row: Identifiable {
+        let id: String
+        let domain: String
+        let related: Int
+        let requests: Int
+        let children: [Row]?
+
+        init(_ entry: PrivacyReportEntry) {
+            id = entry.domain
+            domain = entry.domain
+            related = entry.related.count
+            requests = entry.requests
+            children = entry.related.map { Row(domain: $0, of: entry.domain) }
+        }
+
+        private init(domain: String, of parent: String) {
+            id = "\(parent)/\(domain)"
+            self.domain = domain
+            related = 0
+            requests = 0
+            children = nil
+        }
+    }
+
+    private enum Shown: Hashable {
+        case websites
+        case trackers
+    }
+
+    // MARK: - Variables
+
+    let browser: BrowserStore
+    let space: SpaceModel
+    let access: BrowserSpaceAccessController
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var report: PrivacyReport?
+    @State private var list = Shown.websites
+    @State private var order = [KeyPathComparator(\Row.related, order: .reverse)]
+
+    private var isLocked: Bool { access.isLocked(space) }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 28) {
+                Image(systemName: "shield.lefthalf.filled")
+                    .font(.system(size: 60, weight: .regular))
+                    .foregroundStyle(.tint)
+                    .accessibilityHidden(true)
+                Text("Ohm prevents trackers from following you across websites.")
+                    .font(.system(size: 21))
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .padding(.horizontal, 20)
+            .padding(.top, 44)
+            .padding(.bottom, 44)
+
+            Text("Last 30 days").foregroundStyle(.secondary).padding(.leading, 20).padding(.bottom, 8)
+            if let report, !isLocked {
+                summary(report)
+                table(report).padding(.top, 20)
+            } else {
+                ContentUnavailableView("This Space is locked", systemImage: "lock")
+            }
+        }
+        .font(.system(size: 13))
+        .padding(.horizontal, 48)
+        .padding(.bottom, 40)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        .background(Color(nsColor: .textBackgroundColor))
+        .task(id: [isLocked, scenePhase == .active]) { refresh() }
+        .onChange(of: space.history.entries.count) { refresh() }
+    }
+
+    // MARK: - Actions - Layout
+
+    private func summary(_ report: PrivacyReport) -> some View {
+        VStack(spacing: 15) {
+            HStack(spacing: 15) {
+                card("Trackers blocked") { Text(report.trackers.count, format: .number) }
+                card("Websites that contacted trackers") {
+                    Text(Double(report.contactedPercent) / 100, format: .percent)
+                }
+            }
+            card("Most contacted tracker") {
+                if let most = report.trackers.first {
+                    Text("\(most.domain) was blocked on \(most.related.count) websites")
+                } else {
+                    Text("No trackers blocked yet")
+                }
+            }
+        }
+    }
+
+    private func card(_ title: LocalizedStringKey, @ViewBuilder value: () -> some View) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(title).foregroundStyle(.secondary)
+            value().font(.system(size: 21, weight: .bold)).fixedSize(horizontal: false, vertical: true)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 20)
+        .padding(.vertical, 16)
+        .background(.quaternary.opacity(0.5), in: .rect(cornerRadius: 8, style: .continuous))
+        .accessibilityElement(children: .combine)
+    }
+
+    private func table(_ report: PrivacyReport) -> some View {
+        let rows = (list == .websites ? report.websites : report.trackers).map(Row.init).sorted(using: order)
+        return VStack(spacing: 0) {
+            Picker("Show", selection: $list) {
+                Text("Websites").tag(Shown.websites)
+                Text("Trackers").tag(Shown.trackers)
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+            .frame(width: 300)
+            .padding(.vertical, 10)
+            .frame(maxWidth: .infinity)
+            .background { Rectangle().fill(.quaternary.opacity(0.5)) }
+            Table(rows, children: \.children, sortOrder: $order) {
+                TableColumn(list == .websites ? "Website" : "Tracker", value: \.domain) { Text(verbatim: $0.domain) }
+                TableColumn(list == .websites ? "Number of trackers" : "Seen on websites", value: \.related) { row in
+                    if row.children != nil { Text(row.related, format: .number).monospacedDigit() }
+                }
+                .width(min: 130, ideal: 150, max: 180)
+                TableColumn("Requests", value: \.requests) { row in
+                    if row.children != nil { Text(row.requests, format: .number).monospacedDigit() }
+                }
+                .width(min: 70, ideal: 80, max: 100)
+            }
+            .id(list)
+        }
+        .clipShape(.rect(cornerRadius: 8, style: .continuous))
+        .overlay { RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(.quaternary) }
+    }
+
+    // MARK: - Actions - Report
+
+    private func refresh() {
+        report =
+            isLocked
+            ? nil
+            : try? browser.core.query(GetPrivacyReport(workspaceID: browser.family.workspaceID, spaceID: space.id))
+    }
+}

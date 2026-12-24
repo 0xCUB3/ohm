@@ -2,10 +2,10 @@ import Foundation
 import Observation
 import os
 
-/// Ohm's downloads for one browsing mode: the core's download records, the
-/// feedback they present, and native data saves. Every record change is an
-/// intent sent to the core; engines report their own downloads to the core,
-/// which records them and hands the person's row actions back to the engine.
+/// Ohm's downloads for one browsing mode: the core's download records and
+/// native data saves. Every record change is an intent sent to the core;
+/// engines report their own downloads to the core, which records them and
+/// hands the person's row actions back to the engine.
 @Observable
 @MainActor
 final class BrowserDownloadCenter: NSObject {
@@ -35,7 +35,6 @@ final class BrowserDownloadCenter: NSObject {
     /// The core whose read model holds the download records. Views observe
     /// its records directly.
     let core: OhmKernel
-    private(set) var feedbackEvents: [BrowserDownloadFeedbackEvent] = []
 
     var items: [DownloadState] {
         core.state.downloads
@@ -44,8 +43,8 @@ final class BrowserDownloadCenter: NSObject {
     @ObservationIgnored let permissionCenter: BrowserSitePermissionCenter
     @ObservationIgnored let approveRiskyDownload: RiskApprovalHandler
     @ObservationIgnored let resolveDownloadDestination: DownloadDestinationChooser
-    @ObservationIgnored private var feedbackExpirationTasks: [UUID: Task<Void, Never>] = [:]
     @ObservationIgnored private var dataSaveAssignments: [UUID: BrowserSpaceRuntimeAssignment] = [:]
+    @ObservationIgnored private var isOrdinaryProfileByItemID: [UUID: Bool] = [:]
 
     // MARK: - Initializers
 
@@ -78,10 +77,6 @@ final class BrowserDownloadCenter: NSObject {
         items.filter { $0.profileID == profileID }
     }
 
-    func unacknowledgedItems(for profileID: UUID) -> [DownloadState] {
-        items.filter { $0.profileID == profileID && !$0.isAcknowledged }
-    }
-
     func item(_ itemID: UUID) -> DownloadState? {
         items.first { $0.id == itemID }
     }
@@ -102,10 +97,14 @@ final class BrowserDownloadCenter: NSObject {
     /// Begins a new record and returns its identity.
     func begin(profileID: UUID, filename: String, createdAt: Date = .now, isAcknowledged: Bool = false) -> UUID {
         let itemID = UUID()
+        let isOrdinary = isKnownOrdinaryProfile(profileID) && !isPrivateProfile(profileID)
         send(
             BeginDownload(
                 downloadID: itemID, profileID: profileID, filename: filename, createdAt: createdAt,
                 isAcknowledged: isAcknowledged))
+        if item(itemID) != nil {
+            isOrdinaryProfileByItemID[itemID] = isOrdinary
+        }
         return itemID
     }
 
@@ -155,6 +154,7 @@ final class BrowserDownloadCenter: NSObject {
     /// engine's own list.
     func clear(_ itemID: UUID) {
         guard item(itemID)?.phase.isLive != true, dataSaveAssignments[itemID] == nil else { return }
+        isOrdinaryProfileByItemID.removeValue(forKey: itemID)
         send(RemoveDownload(downloadID: itemID))
     }
 
@@ -163,6 +163,10 @@ final class BrowserDownloadCenter: NSObject {
     /// profile a Space that stays browses with keeps its list.
     func deleteRecords(of deletion: SpaceDeletionState) {
         dataSaveAssignments = dataSaveAssignments.filter { $0.value.spaceID != deletion.spaceID }
+        let erasingProfiles = Set(deletion.erasing)
+        for item in items where erasingProfiles.contains(item.profileID) {
+            isOrdinaryProfileByItemID.removeValue(forKey: item.id)
+        }
         for profileID in deletion.erasing { send(RemoveProfileDownloads(profileID: profileID)) }
     }
 
@@ -171,22 +175,10 @@ final class BrowserDownloadCenter: NSObject {
     func deleteRecords(profileID: UUID, spaceID: UUID) {
         let assignment = BrowserSpaceRuntimeAssignment(spaceID: spaceID, profileID: profileID)
         dataSaveAssignments = dataSaveAssignments.filter { $0.value != assignment }
+        for item in items where item.profileID == profileID {
+            isOrdinaryProfileByItemID.removeValue(forKey: item.id)
+        }
         send(RemoveProfileDownloads(profileID: profileID))
-    }
-
-    /// Retries a download the site's choices blocked, while its Space is
-    /// still there to hold it: the core has its engine replay it.
-    @discardableResult
-    func retryAutomaticDownload(
-        _ itemID: UUID,
-        matching assignment: BrowserSpaceRuntimeAssignment,
-        isAssignmentAvailable: @MainActor (BrowserSpaceRuntimeAssignment) -> Bool
-    ) -> Bool {
-        guard let item = item(itemID), item.profileID == assignment.profileID, item.phase.canRetry,
-            isAssignmentAvailable(assignment)
-        else { return false }
-        send(RestartDownload(downloadID: itemID))
-        return true
     }
 
     // MARK: - Actions - Native data saves
@@ -209,12 +201,6 @@ final class BrowserDownloadCenter: NSObject {
         let itemID = begin(profileID: assignment.profileID, filename: assessment.sanitizedFilename)
         send(AssessDownloadRisk(downloadID: itemID, assessment: assessment))
         dataSaveAssignments[itemID] = assignment
-        if let feedbackSource {
-            presentFeedback(
-                BrowserDownloadFeedbackEvent(
-                    id: itemID, profileID: assignment.profileID, spaceID: assignment.spaceID,
-                    filename: assessment.sanitizedFilename, source: feedbackSource))
-        }
         await finishSavingData(
             data, itemID: itemID, verdict: verdict, originatingURL: originatingURL,
             assignment: assignment, spaceName: spaceName)
@@ -269,7 +255,7 @@ final class BrowserDownloadCenter: NSObject {
         setDestination(destination, for: itemID)
         try data.write(to: staging, options: .atomic)
         let placed = try await BrowserDownloadTransfer.finish(
-            from: staging, to: destination, quarantine: BrowserDownloadQuarantine(sourceURL: originatingURL))
+            from: staging, to: destination, quarantine: quarantine(for: itemID, originatingURL: originatingURL))
         // The core cancelled the save while its file moved in, so the file
         // goes too.
         guard item(itemID)?.phase.isLive ?? false else {
@@ -279,28 +265,27 @@ final class BrowserDownloadCenter: NSObject {
         if placed != destination { setDestination(placed, for: itemID) }
     }
 
-    // MARK: - Actions - Feedback
-
-    func dismissFeedback(_ eventID: UUID) {
-        feedbackEvents.removeAll { $0.id == eventID }
-        feedbackExpirationTasks.removeValue(forKey: eventID)?.cancel()
+    func quarantine(for itemID: UUID, originatingURL: URL) -> BrowserDownloadQuarantine {
+        guard isOrdinaryProfileByItemID[itemID] == true,
+            let profileID = item(itemID)?.profileID,
+            !isPrivateProfile(profileID)
+        else {
+            return BrowserDownloadQuarantine(sourceLink: nil)
+        }
+        return BrowserDownloadQuarantine(sourceLink: core.linkToCopy(originatingURL))
     }
 
-    /// Shows a download leaving where it started. Every window over the page
-    /// hears its start, so an event already shown is shown once.
-    func presentFeedback(_ event: BrowserDownloadFeedbackEvent) {
-        guard !feedbackEvents.contains(where: { $0.id == event.id }) else { return }
-        let previousIDs = Set(feedbackEvents.map(\.id))
-        feedbackEvents = event.appended(to: feedbackEvents)
-        let retainedIDs = Set(feedbackEvents.map(\.id))
-        for removedID in previousIDs.subtracting(retainedIDs) {
-            feedbackExpirationTasks.removeValue(forKey: removedID)?.cancel()
+    private func isKnownOrdinaryProfile(_ profileID: UUID) -> Bool {
+        core.state.workspaces.values.contains { workspace in
+            !workspace.kind.isPrivate
+                && workspace.spaces.models.contains { $0.profileID == profileID }
         }
-        feedbackExpirationTasks[event.id]?.cancel()
-        feedbackExpirationTasks[event.id] = Task { @MainActor [weak self] in
-            try? await Task.sleep(for: BrowserDownloadFeedbackEvent.lifetime)
-            guard !Task.isCancelled else { return }
-            self?.dismissFeedback(event.id)
+    }
+
+    private func isPrivateProfile(_ profileID: UUID) -> Bool {
+        core.state.workspaces.values.contains { workspace in
+            workspace.kind.isPrivate
+                && workspace.spaces.models.contains { $0.profileID == profileID }
         }
     }
 }

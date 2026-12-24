@@ -16,10 +16,26 @@ protocol EnginePages: AnyObject {
 
     /// Sends `page` the presentations about it, while it lives.
     func attach(_ page: EnginePage)
+
+    /// The frames of other sites in page `pageID` that an agent's scripts can reach one by one. None on an engine whose
+    /// scripts stay in the page's own documents.
+    func agentFrames(in pageID: UUID) async -> [any EnginePageFrame]
 }
 
 extension EnginePages {
     var isReady: Bool { true }
+
+    func agentFrames(in pageID: UUID) async -> [any EnginePageFrame] { [] }
+}
+
+/// A frame of another site in a page, as an agent's scripts reach it.
+@MainActor
+protocol EnginePageFrame {
+    /// The site it shows, such as `https://pay.example`.
+    var origin: String { get }
+
+    /// Runs `source`, the body of an async function, in the agent's world of the frame, and answers its value.
+    func evaluate(_ source: String) async throws -> Any?
 }
 
 /// The pages attached to one engine's direct path, held weakly so each goes

@@ -65,6 +65,13 @@ actor BrowserSiteIconStore {
         return icon
     }
 
+    /// The icon of `host`'s site that Ohm already has, which asks no one for it.
+    func keptIcon(of host: String) -> Data? {
+        [host, "www." + host].lazy.map { "https_\($0)_443" }.compactMap { key in
+            self.icons[key] ?? self.directory.flatMap { Self.kept(at: $0.appending(path: key)) }
+        }.first
+    }
+
     /// The icon of the first of `origins` whose site has one, as a login
     /// saved for several sites shows.
     func icon(forFirstOf origins: [CredentialOrigin]) async -> Data? {

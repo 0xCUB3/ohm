@@ -74,9 +74,9 @@ internal sealed partial class Device {
     }
 
     /// Forgets where a deleted Space's downloads went.
-    public void ForgetDownloads(Guid spaceId, ChangeFeed changes) {
+    public void ForgetDownloads(Guid spaceId, ChangeFeed changes, bool enqueue = true) {
         ArgumentNullException.ThrowIfNull(changes);
-        lock (gate) ReviseDownloads(spaceId, kept: null, changes);
+        lock (gate) ReviseDownloads(spaceId, kept: null, changes, enqueue);
     }
 
     /// Keeps whether this device syncs with iCloud.
@@ -123,13 +123,13 @@ internal sealed partial class Device {
     /// Keeps `kept` as where the downloads of the Space `spaceId` go, or none,
     /// and publishes every Space's when that changed. The caller holds the
     /// device lock.
-    private void ReviseDownloads(Guid spaceId, SpaceDownloadPreferences? kept, ChangeFeed changes) {
+    private void ReviseDownloads(Guid spaceId, SpaceDownloadPreferences? kept, ChangeFeed changes, bool enqueue = true) {
         int index = downloads.FindIndex(space => space.SpaceId == spaceId);
         if (index < 0 ? kept is null : downloads[index].Equals(kept)) return;
         if (kept is null) downloads.RemoveAt(index);
         else if (index < 0) downloads.Add(kept);
         else downloads[index] = kept;
-        storage?.EnqueueDevice(Records());
+        if (enqueue) storage?.EnqueueDevice(Records());
         changes.Publish(new DownloadPreferencesChanged([.. downloads]));
     }
 

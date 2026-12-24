@@ -1,0 +1,10 @@
+{
+  "entries": [
+    {
+      "id": "prune-unused-swift-code",
+      "category": "internal",
+      "message": "Remove unreferenced Swift files and helper methods across the app targets and Swift packages.",
+      "platforms": ["mac", "ios"]
+    }
+  ]
+}

@@ -1,4 +1,4 @@
-import Foundation
+import SwiftUI
 
 /// Shared per-site Ad Blocker pause/resume action used consistently across
 /// tab context menus, the Command Palette, and the WebKit page context menu.
@@ -16,28 +16,32 @@ struct OrbitAdBlockAction {
     var isBlocking: Bool { siteSwitch.blocks }
     var host: String { siteSwitch.origin.host }
 
-    var title: String {
-        isBlocking
-            ? String(localized: "Pause Ad Blocker on \(host)")
-            : String(localized: "Resume Ad Blocker on \(host)")
-    }
+    var title: String { siteSwitch.menuTitle }
 
-    var systemImage: String {
-        isBlocking ? "shield.slash" : "shield.checkmark"
-    }
+    var systemImage: String { siteSwitch.menuSystemImage }
 
     /// Toggles per-site content blocking in `core`, reconciles blocking across
     /// active pages, and reloads the affected page.
     @discardableResult
-    func perform(core: OhmKernel, pages: BrowserPagePool, targetPage: BrowserPage? = nil) -> Bool {
+    func perform(
+        core: OhmKernel, pages: BrowserPagePool, targetPage: BrowserPage?,
+        stillCurrent: @escaping @MainActor () -> Bool = { true }
+    ) -> Bool {
+        if let targetPage {
+            guard
+                SiteContentBlockingSwitch(core: core, spaceID: siteSwitch.spaceID, url: targetPage.live.documentURL)
+                    == siteSwitch
+            else { return false }
+        }
         guard (try? core.send(siteSwitch.intent)) != nil else { return false }
+        let url = targetPage?.live.documentURL
         Task { @MainActor in
             await pages.reconcileContentBlocking()
-            if let targetPage {
-                targetPage.performReload(.standard)
-            } else {
-                pages.reload(.standard)
-            }
+            guard stillCurrent(), let target = targetPage, let url, target.live.documentURL == url,
+                target.spaceID == siteSwitch.spaceID,
+                SiteContentBlockingSwitch(core: core, spaceID: target.spaceID, url: url)?.blocks == !isBlocking
+            else { return }
+            target.performReload(.standard)
         }
         return true
     }

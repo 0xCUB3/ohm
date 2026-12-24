@@ -22,8 +22,11 @@ struct BrowserCloudRecordCodec: Sendable {
     /// build exceeds.
     static let currentSchemaVersion = 3
 
+    /// What the transport reads of iCloud. One saved under an earlier number
+    /// fetches everything again, as when this build began to read a zone.
+    static let transportVersion = 4
+
     static let zoneName = BrowserCloudSyncConfiguration.defaultZoneName
-    static let zoneID = CKRecordZone.ID(zoneName: zoneName)
 
     // MARK: - Types
 
@@ -40,12 +43,17 @@ struct BrowserCloudRecordCodec: Sendable {
     // MARK: - Variables
 
     let recordZoneID: CKRecordZone.ID
-    var recordZone: CKRecordZone { CKRecordZone(zoneID: recordZoneID) }
+    /// Where the settings are, apart from the Spaces: an earlier Ohm never
+    /// reads this zone, and gives up on one that holds a record it can't name.
+    let settingsZoneID: CKRecordZone.ID
+    var zoneIDs: [CKRecordZone.ID] { [recordZoneID, settingsZoneID] }
+    var zones: [CKRecordZone] { zoneIDs.map(CKRecordZone.init(zoneID:)) }
 
     // MARK: - Initializers
 
     init(zoneName: String = Self.zoneName) {
         recordZoneID = CKRecordZone.ID(zoneName: zoneName)
+        settingsZoneID = CKRecordZone.ID(zoneName: zoneName + "Settings")
     }
 
     // MARK: - Actions - Records
@@ -112,18 +120,19 @@ struct BrowserCloudRecordCodec: Sendable {
         "\(reference.kind.name):\(reference.id.uuidString.lowercased())"
     }
 
-    /// The CloudKit identity of the record `reference` names, in this codec's
-    /// zone.
+    /// The CloudKit identity of the record `reference` names, in its kind's zone.
     func recordID(for reference: SyncRecordReference) -> CKRecord.ID {
-        CKRecord.ID(recordName: recordName(of: reference), zoneID: recordZoneID)
+        CKRecord.ID(recordName: recordName(of: reference), zoneID: zoneID(of: reference.kind))
     }
 
-    /// The record a CloudKit identity in this codec's zone names, or nil for an
-    /// identity no record of Ohm's has.
+    private func zoneID(of kind: SyncRecordKind) -> CKRecordZone.ID { kind.isSetting ? settingsZoneID : recordZoneID }
+
+    /// The record a CloudKit identity in one of this codec's zones names, or
+    /// nil for an identity no record of Ohm's has.
     func reference(for recordID: CKRecord.ID) -> SyncRecordReference? {
-        guard recordID.zoneID == recordZoneID else { return nil }
         let parts = recordID.recordName.split(separator: ":", omittingEmptySubsequences: false)
         guard parts.count == 2, let kind = SyncRecordKind.named(String(parts[0])),
+            recordID.zoneID == zoneID(of: kind),
             let id = UUID(uuidString: String(parts[1]))
         else { return nil }
         return SyncRecordReference(kind: kind, id: id)

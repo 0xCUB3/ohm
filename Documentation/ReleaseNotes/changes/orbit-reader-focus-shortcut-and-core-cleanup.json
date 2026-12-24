@@ -1,0 +1,22 @@
+{
+  "entries": [
+    {
+      "id": "orbit-reader-focus-core-shortcut",
+      "category": "improved",
+      "message": "Reader Focus (⌃⌘R) is now in the View menu and respects custom shortcut overrides.",
+      "platforms": ["mac"]
+    },
+    {
+      "id": "orbit-ask-settings-guidance",
+      "category": "improved",
+      "message": "Updated Ask setup guidance to point directly to Settings, with a one-tap link to Devices in iOS Ask & Memory settings when no Mac is paired.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "orbit-atomic-clear-data-and-drag-tracker",
+      "category": "internal",
+      "message": "Dispatch ClearSpaceBrowsingData directly through the core from Privacy settings and scope OrbitTabDragTracker mouse monitors to active tab drags.",
+      "platforms": ["mac", "ios"]
+    }
+  ]
+}

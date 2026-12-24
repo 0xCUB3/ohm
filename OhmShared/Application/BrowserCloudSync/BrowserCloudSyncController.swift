@@ -25,70 +25,30 @@ final class BrowserCloudSyncController {
     /// iCloud sync's status, as the core last answered it.
     private(set) var status: CloudSyncStatus
 
+    /// Rotates whenever the active conflict or enablement changes so stale
+    /// confirmation dialogs cannot resolve a different reconciliation.
+    private(set) var reconciliationToken = UUID()
+
     var isEnabled: Bool {
         get { status.isEnabled }
         set {
             guard newValue != status.isEnabled else { return }
+            if !newValue {
+                accountGeneration += 1
+                reconciliationToken = UUID()
+            }
             let steps = advance(SetCloudSyncEnabled(isEnabled: newValue))
             Task { await take(steps) }
         }
     }
 
-    var accountState: CloudAccountState { status.account }
-
-    var phase: CloudSyncPhase { status.phase }
-
-    var lastAttemptAt: Date? { status.lastAttemptAt }
-    var lastSuccessAt: Date? { status.lastSuccessAt }
-    var lastFetchedRecordCount: Int { status.lastFetchedRecords }
-    var lastUploadedRecordCount: Int { status.lastUploadedRecords }
-    var observedCloudRecordCount: Int? { status.observedCloudRecords }
-    var skippedRecordCount: Int { status.skippedRecords }
-    var requiresAppUpdate: Bool { status.requiresAppUpdate }
-    var cloudDataWasRemoved: Bool { status.cloudDataRemoved }
-    var conflict: BrowserCloudSyncConflictSummary? { status.conflict.map(BrowserCloudSyncConflictSummary.init) }
-
-    /// What the error line says: a failure in the platform's own words, or
-    /// the words for the reason the core found, which for this device's
-    /// unsaved changes are what the platform knows of them.
-    var errorDescription: String? {
-        guard let problem = status.problem else { return status.failureMessage }
-        guard problem.reportsError else { return nil }
-        return problem.message.map { String(localized: $0) } ?? localErrorDescription
-    }
-
-    /// How many records the stored session's journal holds, as the core last
-    /// published it.
-    var localRecordCount: Int { core.state.syncJournal?.records ?? 0 }
-
-    /// How many of them wait to upload, as the core last published it.
-    var pendingUploadCount: Int { core.state.syncJournal?.pendingRecords ?? 0 }
+    /// How the two copies compare while the person has to choose one.
+    var conflict: CloudContentComparison? { status.conflict }
 
     /// Why this device's changes cannot reach sync: the core could not stage
     /// the latest edits, or could not save them.
     var localErrorDescription: String? {
         core.state.syncStagingFailure.map { String(localized: $0.title) } ?? core.state.storageFailureDescription
-    }
-
-    var diagnosticsReport: String {
-        BrowserCloudSyncDiagnostics(
-            containerIdentifier: containerIdentifier,
-            isEnabled: isEnabled,
-            accountState: accountState,
-            phase: phase,
-            localRecordCount: localRecordCount,
-            pendingUploadCount: pendingUploadCount,
-            observedCloudRecordCount: observedCloudRecordCount,
-            lastAttemptAt: lastAttemptAt,
-            lastSuccessAt: lastSuccessAt,
-            lastFetchedRecordCount: lastFetchedRecordCount,
-            lastUploadedRecordCount: lastUploadedRecordCount,
-            hasError: errorDescription != nil || localErrorDescription != nil,
-            requiresReconciliation: conflict != nil,
-            skippedRecordCount: skippedRecordCount,
-            requiresAppUpdate: requiresAppUpdate,
-            cloudDataWasRemoved: cloudDataWasRemoved
-        ).report
     }
 
     @ObservationIgnored private let core: OhmKernel
@@ -105,10 +65,16 @@ final class BrowserCloudSyncController {
     /// The cloud's records a comparison loaded, which the device takes when
     /// it holds nothing.
     @ObservationIgnored private var comparedRecords: [SyncRecord] = []
+    @ObservationIgnored private var comparedGeneration = 0
     @ObservationIgnored private var retryTask: Task<Void, Never>?
     @ObservationIgnored private var accountObservation: (any NSObjectProtocol)?
     /// Whether the core opened the transport's state in this process.
     @ObservationIgnored private var isTransportStateOpen = false
+    /// Monotonic counter incremented when sync is disabled or account
+    /// availability changes, preventing in-flight snapshots from overwriting
+    /// a different account's data.
+    @ObservationIgnored private var accountGeneration = 0
+    @ObservationIgnored private var latestAttempt: Int64 = 0
 
     // MARK: - Initializers
 
@@ -142,7 +108,8 @@ final class BrowserCloudSyncController {
         await run(StartCloudSync())
     }
 
-    func syncNow() async {
+    /// Fetches and sends now, or starts again a launch that couldn't.
+    func refresh() async {
         await run(RequestCloudSync())
     }
 
@@ -150,17 +117,17 @@ final class BrowserCloudSyncController {
         await run(NotifyCloudLocalChanges())
     }
 
-    /// Called only after the settings confirmation. A full pull merges content;
-    /// it never chooses either side as an authoritative replacement.
-    func pullFromICloud() async {
-        await run(RequestCloudPull())
-    }
-
-    func resolveUsingThisDevice() async {
+    func resolveUsingThisDevice(matching token: UUID? = nil) async {
+        if let token {
+            guard token == reconciliationToken, conflict != nil, status.isEnabled else { return }
+        }
         await run(ChooseCloudCopy(usesCloud: false))
     }
 
-    func resolveUsingICloud() async {
+    func resolveUsingICloud(matching token: UUID? = nil) async {
+        if let token {
+            guard token == reconciliationToken, conflict != nil, status.isEnabled else { return }
+        }
         await run(ChooseCloudCopy(usesCloud: true))
     }
 
@@ -183,6 +150,8 @@ final class BrowserCloudSyncController {
 
     /// Starts sync again against whichever account is signed in now.
     func accountAvailabilityDidChange() async {
+        accountGeneration += 1
+        reconciliationToken = UUID()
         await run(ObserveCloudAccountAvailability())
     }
 
@@ -257,7 +226,15 @@ final class BrowserCloudSyncController {
     /// steps to take.
     private func advance(_ intent: some CloudSyncControlIntent) -> [CloudSyncStep] {
         guard let advanced = (try? core.send(intent))?.compactMap(\.cloudSyncAdvanced).first else { return [] }
+        let previousConflict = status.conflict
+        let previousEnabled = status.isEnabled
         status = advanced.status
+        if let maxAttempt = advanced.steps.map(\.attempt).max() {
+            latestAttempt = max(latestAttempt, maxAttempt)
+        }
+        if status.conflict != previousConflict || status.isEnabled != previousEnabled {
+            reconciliationToken = UUID()
+        }
         return advanced.steps
     }
 
@@ -273,7 +250,7 @@ final class BrowserCloudSyncController {
         guard !isTransportStateOpen else { return }
         let legacy = try core.query(CloudTransport()).isAdopted ? nil : legacyState?.read()
         let core = core
-        let open = OpenCloudTransport(recordSchema: BrowserCloudRecordCodec.currentSchemaVersion, legacy: legacy)
+        let open = OpenCloudTransport(recordSchema: BrowserCloudRecordCodec.transportVersion, legacy: legacy)
         try await Task.detached(priority: .utility) { _ = try core.transport(open) }.value
         isTransportStateOpen = true
     }
@@ -316,47 +293,86 @@ extension BrowserCloudSyncController: CloudSyncStepPerformer {
     }
 
     func replaceSeed(_ step: CloudSyncStep) async -> [CloudSyncStep] {
-        await reporting(step) { observed in
-            let records = try await self.remote().loadSnapshot()
+        let capturedGeneration = accountGeneration
+        var observed: Int?
+        do {
+            let records = try await remote().loadSnapshot()
             observed = records.count
-            try await self.deliver(ReplaceSeedWithCloudRecords(records: records))
+            guard isCurrent(step, generation: capturedGeneration) else {
+                return staleStep(
+                    step, observed: observed,
+                    message: String(localized: "iCloud account changed before replacing local seed."))
+            }
+            try await deliver(ReplaceSeedWithCloudRecords(records: records))
             // The device's first search catalog waited for the seed to give way
             // and now takes the default the cloud's Spaces follow.
-            BrowserSearchCatalog.restore(into: self.core)
-            return CloudSeedReplaced(attempt: step.attempt, cloudRecords: records.count)
+            BrowserSearchCatalog.restore(into: core)
+            return advance(CloudSeedReplaced(attempt: step.attempt, cloudRecords: records.count))
+        } catch {
+            return failed(step, error, observed: observed)
         }
     }
 
     func compareContent(_ step: CloudSyncStep) async -> [CloudSyncStep] {
-        await reporting(step) { observed in
+        let capturedGeneration = accountGeneration
+        return await reporting(step) { observed in
             let records = try await self.remote().loadSnapshot()
             observed = records.count
             self.comparedRecords = records
+            self.comparedGeneration = capturedGeneration
             let comparison = try await self.compare(with: records)
             return CloudContentCompared(attempt: step.attempt, cloudRecords: records.count, comparison: comparison)
         }
     }
 
     func takeCloudContent(_ step: CloudSyncStep) async -> [CloudSyncStep] {
-        await reporting(step) { _ in
-            let records = self.comparedRecords
-            self.comparedRecords = []
+        let records = comparedRecords
+        let capturedGeneration = comparedGeneration
+        comparedRecords = []
+        guard isCurrent(step, generation: capturedGeneration) else {
+            return staleStep(
+                step, observed: records.count,
+                message: String(localized: "iCloud account changed before applying cloud content."))
+        }
+        return await reporting(step) { _ in
             try await self.deliver(ReplaceWithCloudRecords(records: records))
             return CloudContentTaken(attempt: step.attempt)
         }
     }
 
     func applyChosenCopy(_ step: CloudSyncStep) async -> [CloudSyncStep] {
-        await reporting(step) { observed in
-            let records = try await self.remote().loadSnapshot()
+        let capturedGeneration = accountGeneration
+        var observed: Int?
+        do {
+            let records = try await remote().loadSnapshot()
             observed = records.count
-            if step.usesCloud {
-                try await self.deliver(ReplaceWithCloudRecords(records: records))
-            } else {
-                try await self.deliver(OverwriteCloud(records: records))
+            guard isCurrent(step, generation: capturedGeneration) else {
+                return staleStep(
+                    step, observed: observed,
+                    message: String(localized: "iCloud account changed before applying your choice."))
             }
-            return CloudCopyApplied(attempt: step.attempt, usesCloud: step.usesCloud, cloudRecords: records.count)
+            if step.usesCloud {
+                try await deliver(ReplaceWithCloudRecords(records: records))
+            } else {
+                try await deliver(OverwriteCloud(records: records))
+            }
+            return advance(
+                CloudCopyApplied(attempt: step.attempt, usesCloud: step.usesCloud, cloudRecords: records.count))
+        } catch {
+            return failed(step, error, observed: observed)
         }
+    }
+
+    private func isCurrent(_ step: CloudSyncStep, generation: Int) -> Bool {
+        generation == accountGeneration && step.attempt >= latestAttempt && status.isEnabled
+    }
+
+    private func staleStep(_ step: CloudSyncStep, observed: Int?, message: String) -> [CloudSyncStep] {
+        advance(
+            CloudStepFailed(
+                attempt: step.attempt, step: step.kind,
+                message: message,
+                observedCloudRecords: observed))
     }
 
     /// Creates and starts the transport, whose reports name the attempt it

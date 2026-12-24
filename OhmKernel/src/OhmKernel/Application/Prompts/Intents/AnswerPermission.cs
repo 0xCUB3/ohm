@@ -4,7 +4,10 @@ namespace OhmKernel.Contracts;
 
 /// The person answered a site's permission request: whether it `Grants` it,
 /// and whether the Space `Remembers` that for the site's later requests, which
-/// the core records as the Space's choice in the same step.
+/// the core records as the Space's choice in the same step. An answer the
+/// Space does not remember holds for the document that asked, until its page
+/// shows another one or closes. `LeavePermission` ends a request the person
+/// never answered.
 public sealed record AnswerPermission(Guid PromptId, bool Grants, bool Remembers) : PromptIntent(PromptId) {
     #region Actions - Prompts
 
@@ -30,6 +33,7 @@ public sealed record AnswerPermission(Guid PromptId, bool Grants, bool Remembers
                 // A Space that locked keeps nothing; the request is still answered.
             }
         }
+        if (!Remembers && prompts.Asking(prompt.PageId) is { } shown && shown.Documents == prompt.Document) shown.Hold(permission, Grants);
         prompts.Settle(PromptId, changes);
         app.Issue(prompt.Engine, new SettlePermission(PromptId, Grants, Remembers));
     }

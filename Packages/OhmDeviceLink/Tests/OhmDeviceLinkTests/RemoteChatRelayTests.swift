@@ -1,4 +1,6 @@
+import CryptoKit
 import Foundation
+import OhmAgentRuntime
 import OhmCore
 import OhmDeviceLink
 import OhmDeviceLinkHost
@@ -9,40 +11,85 @@ struct RemoteChatRelayTests {
     /// Encrypted host/client session pair over an in-memory pipe, with `capability` registered on the host.
     private func connect(
         scope: DeviceLinkScope,
-        trustDial: TrustDialMode = .handsFree,
         _ capability: AgentRelayCapability
     ) async throws -> (host: LinkSession, clientSession: LinkSession, serverPipe: InMemoryLinkPipe) {
         let (cPipe, sPipe) = await InMemoryLinkPipe.makePair()
-        async let sChTask = SecureChannel.establish(over: sPipe, localIdentity: DeviceIdentity(name: "Mac mini", kind: .macDesktop), isInitiator: false)
-        async let cChTask = SecureChannel.establish(over: cPipe, localIdentity: DeviceIdentity(name: "iPhone", kind: .iPhone), isInitiator: true)
+        async let sChTask = SecureChannel.establish(
+            over: sPipe, localIdentity: DeviceIdentity(name: "Mac mini", kind: .macDesktop), isInitiator: false)
+        async let cChTask = SecureChannel.establish(
+            over: cPipe, localIdentity: DeviceIdentity(name: "iPhone", kind: .iPhone), isInitiator: true)
         let (sCh, cCh) = try await (sChTask, cChTask)
-        let host = LinkSession(channel: sCh, grantedScope: scope, hostTrustDial: trustDial)
-        let clientSession = LinkSession(channel: cCh, grantedScope: scope, hostTrustDial: trustDial)
+        let host = LinkSession(channel: sCh, grantedScope: scope)
+        let clientSession = LinkSession(channel: cCh, grantedScope: scope)
         await host.register(capability)
         await host.start()
         await clientSession.start()
         return (host, clientSession, sPipe)
     }
 
+    @Test("A folder's settings go to its Mac with the right to run agents, and a list from an older Mac has none")
+    func folders() async throws {
+        let kept = LockedBox<[String: ChatFolderSettings]>([:])
+        var named = ChatFolderSettings()
+        named.name = "Trip"
+        let settings = named
+        func relay() -> AgentRelayCapability {
+            AgentRelayCapability(
+                onListChatSessions: {
+                    var list = RemoteChatList([])
+                    list.folders = [ChatFolder(path: "/work/trip", settings: settings)]
+                    return list
+                },
+                onChangeFolder: { path, settings in
+                    kept.mutate { $0[path] = settings }
+                    return path == "/work/trip"
+                },
+                onRunRemoteAsk: { _, _ in RemoteAskResponse(accepted: true, threadLabel: "Mac", summary: "ok") })
+        }
+        let (host, session, _) = try await connect(scope: .approve, relay())
+        let client = DeviceLinkClient(session: session)
+        #expect(try await client.listChatSessions().folders?.first?.settings.name == "Trip")
+        try await client.changeFolder("/work/trip", settings)
+        #expect(kept.value == ["/work/trip": settings])
+        await #expect(throws: (any Error).self) { try await client.changeFolder("/etc", settings) }
+        await session.close()
+        await host.close()
+
+        let (reader, readerSession, _) = try await connect(scope: .tabsOnly, relay())
+        await #expect(throws: (any Error).self) {
+            try await DeviceLinkClient(session: readerSession).changeFolder("/work/trip", settings)
+        }
+        await readerSession.close()
+        await reader.close()
+        let older = Data(#"{"chats":[],"isComplete":true,"spaceIDs":[]}"#.utf8)
+        #expect(try JSONDecoder().decode(RemoteChatList.self, from: older).folders == nil)
+    }
+
     @Test("list, read, send, steer and stop round-trip through DeviceLinkClient")
     func chatRoundTrip() async throws {
         let sessionID = UUID()
-        let summary = RemoteChatSessionSummary(id: sessionID, title: "Stripe payouts", spaceName: "Work", preview: "Looking…", isRunning: true, messageCount: 2)
+        let summary = RemoteChatSessionSummary(
+            id: sessionID, title: "Stripe payouts", spaceName: "Work", preview: "Looking…", isRunning: true,
+            messageCount: 2)
         let sent = LockedBox<[RemoteChatSendRequest]>([])
         let stopped = LockedBox<[UUID]>([])
         let relay = AgentRelayCapability(
-            onListChatSessions: { [summary] },
+            onListChatSessions: { RemoteChatList([summary]) },
             onFetchChatSession: { id in
-                id == sessionID ? RemoteChatSessionDetail(session: summary, messages: [RemoteChatMessage(role: "user", text: "hi")]) : nil
+                id == sessionID
+                    ? RemoteChatSessionDetail(session: summary, messages: [RemoteChatMessage(role: "user", text: "hi")])
+                    : nil
             },
             onSendChatMessage: { req, peer in
                 sent.mutate { $0.append(req) }
-                return RemoteChatSessionDetail(session: summary, messages: [
-                    RemoteChatMessage(role: "user", text: "\(peer.peerName): \(req.prompt)"),
-                    RemoteChatMessage(role: "assistant", text: "", isStreaming: true)
-                ])
+                return RemoteChatSessionDetail(
+                    session: summary,
+                    messages: [
+                        RemoteChatMessage(role: "user", text: "\(peer.peerName): \(req.prompt)"),
+                        RemoteChatMessage(role: "assistant", text: "", isStreaming: true),
+                    ])
             },
-            onStopChatSession: { id, _ in
+            onStopChatSession: { id, _, _ in
                 stopped.mutate { $0.append(id) }
                 return id == sessionID
             },
@@ -51,17 +98,30 @@ struct RemoteChatRelayTests {
         let (host, clientSession, _) = try await connect(scope: .approve, relay)
         let client = DeviceLinkClient(session: clientSession)
 
-        #expect(try await client.listChatSessions() == [summary])
+        #expect(try await client.listChatSessions().chats == [summary])
         let detail = try await client.fetchChatSession(sessionID)
         #expect(detail.session == summary && detail.messages.map(\.text) == ["hi"])
         await #expect(throws: (any Error).self) { try await client.fetchChatSession(UUID()) }
 
-        let req = RemoteChatSendRequest(sessionID: sessionID, prompt: "Summarize", steer: true, activeTabURL: "https://stripe.com", activeTabTitle: "Stripe", clearWorkspace: true)
+        let req = RemoteChatSendRequest(
+            sessionID: sessionID, prompt: "Summarize", steer: true, activeTabURL: "https://stripe.com",
+            activeTabTitle: "Stripe", clearWorkspace: true,
+            providerID: "claude", modelID: "claude-opus-4-6", effortID: "high",
+            takenOutPages: ["ab12"])
         let reply = try await client.sendChatMessage(req)
         #expect(reply.messages.first?.text == "iPhone: Summarize")
         #expect(reply.messages.last?.isStreaming == true)
         #expect(sent.value == [req])
         #expect(sent.value.first?.clearWorkspace == true)
+        #expect(sent.value.first?.providerID == "claude")
+        #expect(sent.value.first?.modelID == "claude-opus-4-6")
+        #expect(sent.value.first?.effortID == "high")
+
+        // Legacy payload without provider/model/effort still decodes cleanly.
+        let legacySend = #"{"prompt":"Legacy","steer":false}"#
+        let decodedLegacy = try JSONDecoder().decode(RemoteChatSendRequest.self, from: Data(legacySend.utf8))
+        #expect(decodedLegacy.prompt == "Legacy")
+        #expect(decodedLegacy.providerID == nil && decodedLegacy.modelID == nil && decodedLegacy.effortID == nil)
 
         #expect(try await client.stopChatSession(sessionID))
         await #expect(throws: (any Error).self) { try await client.stopChatSession(UUID()) }
@@ -82,7 +142,7 @@ struct RemoteChatRelayTests {
             matchReason: "This site", score: 3, excerpt: "Compile with latexmk.", tokenCost: 6)
         let stopped = RemoteChatMessage(role: "assistant", text: "Half", wasStopped: true, memoryReceipts: [receipt])
         let relay = AgentRelayCapability(
-            onListChatSessions: { [] },
+            onListChatSessions: { RemoteChatList([]) },
             onFetchChatSession: { _ in RemoteChatSessionDetail(session: summary, messages: [failed, stopped]) },
             onRunRemoteAsk: { _, _ in RemoteAskResponse(accepted: false, threadLabel: "", summary: "") }
         )
@@ -106,26 +166,36 @@ struct RemoteChatRelayTests {
     func scopeGating() async throws {
         let calls = LockedBox(0)
         let relay = AgentRelayCapability(
-            onListChatSessions: { [] },
-            onFetchChatSession: { id in RemoteChatSessionDetail(session: RemoteChatSessionSummary(id: id, title: "t", spaceName: "Work", preview: ""), messages: []) },
+            onListChatSessions: { RemoteChatList([]) },
+            onFetchChatSession: { id in
+                RemoteChatSessionDetail(
+                    session: RemoteChatSessionSummary(id: id, title: "t", spaceName: "Work", preview: ""), messages: [])
+            },
             onSendChatMessage: { _, _ in
                 calls.mutate { $0 += 1 }
-                return RemoteChatSessionDetail(session: RemoteChatSessionSummary(id: UUID(), title: "t", spaceName: "Work", preview: ""), messages: [])
+                return RemoteChatSessionDetail(
+                    session: RemoteChatSessionSummary(id: UUID(), title: "t", spaceName: "Work", preview: ""),
+                    messages: [])
             },
-            onStopChatSession: { _, _ in calls.mutate { $0 += 1 }; return true },
+            onStopChatSession: { _, _, _ in
+                calls.mutate { $0 += 1 }
+                return true
+            },
             onRunRemoteAsk: { _, _ in RemoteAskResponse(accepted: true, threadLabel: "Mac", summary: "ok") }
         )
         let (host, clientSession, _) = try await connect(scope: .tabsOnly, relay)
         let client = DeviceLinkClient(session: clientSession)
 
-        #expect(try await client.listChatSessions().isEmpty)
+        #expect(try await client.listChatSessions().chats.isEmpty)
         _ = try await client.fetchChatSession(UUID())
-        await #expect(throws: (any Error).self) { try await client.sendChatMessage(RemoteChatSendRequest(prompt: "hi")) }
+        await #expect(throws: (any Error).self) {
+            try await client.sendChatMessage(RemoteChatSendRequest(prompt: "hi"))
+        }
         await #expect(throws: (any Error).self) { try await client.stopChatSession(UUID()) }
         #expect(calls.value == 0)
 
         // Approve (the iPhone/iPad pairing default) on an Ask-mode host can chat and stop, but not one-shot run.
-        await host.updateScope(.approve, hostTrustDial: .ask)
+        await host.updateScope(.approve)
         _ = try await client.sendChatMessage(RemoteChatSendRequest(prompt: "hi"))
         #expect(try await client.stopChatSession(UUID()))
         #expect(calls.value == 2)
@@ -135,78 +205,1868 @@ struct RemoteChatRelayTests {
         await host.close()
     }
 
-    @Test("Private and locked Space chats never cross LinkChatView or the encrypted wire")
-    @MainActor
-    func privateSpaceChatCanary() async throws {
-        let store = BrowserStore.sample(includeSampleRemoteDevices: false)
-        let work = try #require(store.spaces.first { $0.kind != .private && !$0.isLocked })
-        let privateSpace = try #require(store.spaces.first { $0.kind == .private })
-        let canary = "PRIVATE_CHAT_CANARY_424242"
-        let workThread = RemoteChatThreadRef(
-            id: UUID(),
-            spaceID: work.id,
-            title: "Release notes",
-            updatedAt: Date(timeIntervalSince1970: 100),
-            workspaceName: "wBlock",
-            workspacePath: "/Users/test/projects/wBlock"
-        )
-        let privateThread = RemoteChatThreadRef(
-            id: UUID(),
-            spaceID: privateSpace.id,
-            title: canary,
-            updatedAt: Date(),
-            workspaceName: canary,
-            workspacePath: "/tmp/\(canary)"
-        )
-        let streamingID = UUID()
-        store.askMessages.append(AskMessage(role: .user, text: "Draft  the\nnotes", spaceID: work.id, threadID: workThread.id))
-        store.askMessages.append(AskMessage(id: streamingID, role: .assistant, text: "", isStreaming: true, spaceID: work.id, threadID: workThread.id,
-                                            route: AskRouteStamp(source: .model, engine: .claudeCode, agentName: "Claude Code", modelName: "Sonnet")))
-        store.askMessages.append(AskMessage(role: .user, text: canary, spaceID: privateSpace.id, threadID: privateThread.id))
-
-        // New remote chats never default into Private, even while Private is active.
-        store.selectSpace(privateSpace.id)
-        let view = LinkChatView(store: store)
-        #expect(view.defaultSpaceID().flatMap { store.space($0)?.kind } != .private)
-        #expect(view.detail(thread: privateThread) == nil)
-
-        let threads = [privateThread, workThread]
-        let live = [streamingID: "Here are the notes"]
+    @Test("agents.requestAccess requires host approval before upgrading a Tabs Only peer to Approve")
+    func requestAskAccessRequiresHostApproval() async throws {
+        let shouldApprove = LockedBox(false)
+        let hostRef = LockedBox<LinkSession?>(nil)
         let relay = AgentRelayCapability(
-            onListChatSessions: { await MainActor.run { LinkChatView(store: store).summaries(threads: threads, liveText: live) } },
+            onSendChatMessage: { req, _ in
+                RemoteChatSessionDetail(
+                    session: RemoteChatSessionSummary(
+                        id: req.sessionID ?? UUID(), title: "t", spaceName: "Work", preview: ""),
+                    messages: [])
+            },
+            onRequestAskAccess: { peer in
+                guard shouldApprove.value else {
+                    return RemoteAccessUpgradeResponse(
+                        approved: false, grantedScope: peer.effectiveScope, message: "Declined")
+                }
+                if let session = hostRef.value {
+                    await session.updateScope(.approve)
+                }
+                return RemoteAccessUpgradeResponse(approved: true, grantedScope: .approve)
+            },
+            onRunRemoteAsk: { _, _ in RemoteAskResponse(accepted: true, threadLabel: "Mac", summary: "ok") }
+        )
+        let (host, clientSession, _) = try await connect(scope: .tabsOnly, relay)
+        hostRef.mutate { $0 = host }
+        let client = DeviceLinkClient(session: clientSession)
+
+        // Declined request keeps peer at Tabs Only and sendChatMessage remains blocked.
+        let declined = try await client.requestAskAccess(timeoutSeconds: 5)
+        #expect(!declined.approved && declined.grantedScope == .tabsOnly && declined.message == "Declined")
+        await #expect(throws: (any Error).self) {
+            try await client.sendChatMessage(RemoteChatSendRequest(prompt: "blocked"))
+        }
+
+        // Approved request upgrades live scope so sendChatMessage immediately succeeds.
+        shouldApprove.mutate { $0 = true }
+        let approved = try await client.requestAskAccess(timeoutSeconds: 5)
+        #expect(approved.approved && approved.grantedScope == .approve)
+        _ = try await client.sendChatMessage(RemoteChatSendRequest(prompt: "allowed now"))
+
+        // ActivePairingCeremony defaults grantedScope to .approve and honors explicit .tabsOnly.
+        let identity = DeviceIdentity(name: "Host Mac", kind: .macDesktop)
+        let defaultCeremony = ActivePairingCeremony(identity: identity, routes: [])
+        #expect(defaultCeremony.grantedScope == .approve)
+        let tabsCeremony = ActivePairingCeremony(identity: identity, routes: [], grantedScope: .tabsOnly)
+        #expect(tabsCeremony.grantedScope == .tabsOnly)
+
+        await clientSession.close()
+        await host.close()
+    }
+    func privateSpaceChatCanary() async throws {
+        let workID = UUID()
+        let privateID = UUID()
+        let lockedID = UUID()
+        let canary = "PRIVATE_CHAT_CANARY_424242"
+        let lockedCanary = "LOCKED_CHAT_CANARY_919191"
+
+        let workSummary = RemoteChatSessionSummary(
+            id: workID,
+            title: "Release notes",
+            spaceName: "Work",
+            preview: "Here are the notes",
+            modelLabel: "Claude Code · Sonnet",
+            workspaceName: "wBlock",
+            workspacePath: "/Users/test/projects/wBlock",
+            updatedAt: Date(timeIntervalSince1970: 100),
+            isRunning: true,
+            messageCount: 2
+        )
+        let workDetail = RemoteChatSessionDetail(
+            session: workSummary,
+            messages: [
+                RemoteChatMessage(role: "user", text: "Draft  the\nnotes"),
+                RemoteChatMessage(
+                    role: "assistant",
+                    text: "Here are the notes",
+                    isStreaming: true,
+                    routeLabel: "Claude Code · Sonnet"
+                ),
+            ]
+        )
+        let hostSessions: [(isShareable: Bool, detail: RemoteChatSessionDetail)] = [
+            (
+                isShareable: false,
+                detail: RemoteChatSessionDetail(
+                    session: RemoteChatSessionSummary(
+                        id: privateID,
+                        title: canary,
+                        spaceName: "Private",
+                        preview: canary,
+                        workspaceName: canary,
+                        workspacePath: "/tmp/\(canary)"
+                    ),
+                    messages: [RemoteChatMessage(role: "user", text: canary)]
+                )
+            ),
+            (
+                isShareable: false,
+                detail: RemoteChatSessionDetail(
+                    session: RemoteChatSessionSummary(
+                        id: lockedID,
+                        title: lockedCanary,
+                        spaceName: "Locked",
+                        preview: lockedCanary
+                    ),
+                    messages: [RemoteChatMessage(role: "user", text: lockedCanary)]
+                )
+            ),
+            (isShareable: true, detail: workDetail),
+        ]
+
+        let relay = AgentRelayCapability(
+            onListChatSessions: {
+                RemoteChatList(hostSessions.filter(\.isShareable).map(\.detail.session))
+            },
             onFetchChatSession: { id in
-                await MainActor.run { threads.first { $0.id == id }.flatMap { LinkChatView(store: store).detail(thread: $0, liveText: live) } }
+                hostSessions.first { $0.isShareable && $0.detail.session.id == id }?.detail
+            },
+            onFetchStepWork: { request in
+                request.sessionID == workID ? AgentStepWork(command: "ls", output: "a\nb", exitCode: 0) : nil
             },
             onRunRemoteAsk: { _, _ in RemoteAskResponse(accepted: false, threadLabel: "Mac", summary: "") }
         )
         let (host, clientSession, serverPipe) = try await connect(scope: .tabsOnly, relay)
         let client = DeviceLinkClient(session: clientSession)
 
-        let sessions = try await client.listChatSessions()
-        #expect(sessions.map(\.id) == [workThread.id])
+        let sessions = try await client.listChatSessions().chats
+        #expect(sessions.map(\.id) == [workID])
         let summary = try #require(sessions.first)
-        #expect(summary.isRunning && summary.messageCount == 2 && summary.spaceName == work.name)
+        #expect(summary.isRunning && summary.messageCount == 2 && summary.spaceName == "Work")
         #expect(summary.preview == "Here are the notes")
         #expect(summary.modelLabel?.contains("Sonnet") == true)
         #expect(summary.workspaceName == "wBlock")
         #expect(summary.workspacePath == "/Users/test/projects/wBlock")
 
-        let detail = try await client.fetchChatSession(workThread.id)
+        let detail = try await client.fetchChatSession(workID)
         #expect(detail.messages.map(\.role) == ["user", "assistant"])
         #expect(detail.messages.last?.isStreaming == true)
-        await #expect(throws: (any Error).self) { try await client.fetchChatSession(privateThread.id) }
+        await #expect(throws: (any Error).self) { try await client.fetchChatSession(privateID) }
+        await #expect(throws: (any Error).self) { try await client.fetchChatSession(lockedID) }
+        // What a step ran is part of reading its chat, and only of a chat the device may read.
+        #expect(try await client.fetchStepWork(UUID(), in: workID).output == "a\nb")
+        await #expect(throws: (any Error).self) { try await client.fetchStepWork(UUID(), in: lockedID) }
 
         let canaryBytes = Data(canary.utf8)
+        let lockedCanaryBytes = Data(lockedCanary.utf8)
         for frame in await serverPipe.recordedOutgoingCiphertext {
             #expect(frame.range(of: canaryBytes) == nil)
+            #expect(frame.range(of: lockedCanaryBytes) == nil)
         }
         await clientSession.close()
         await host.close()
     }
+
+    @Test(
+        "Live streaming frames deliver token deltas, tool updates, and approvals over SecureChannel and stop on revoke")
+    func liveStreamingEventsOverSecureChannel() async throws {
+        let relay = AgentRelayCapability(
+            onRunRemoteAsk: { _, _ in RemoteAskResponse(accepted: true, threadLabel: "Mac", summary: "") }
+        )
+        let (host, clientSession, _) = try await connect(scope: .approve, relay)
+        let client = DeviceLinkClient(session: clientSession)
+        let sessionID = UUID()
+        let stream = await client.subscribeAgentEvents(sessionID: sessionID)
+
+        let collector = Task<[RemoteAgentStreamEvent], Never> {
+            var received: [RemoteAgentStreamEvent] = []
+            for await item in stream {
+                received.append(item.event)
+                if case .completed = item.event { break }
+            }
+            return received
+        }
+
+        let approval = RemoteChatApproval(id: UUID(), summary: "Run tests", site: "", toolName: "workspace_run")
+        let outgoing: [RemoteAgentStreamEvent] = [
+            .modelResolved("Sonnet 5.5"),
+            .toolCallStarted(id: "c1", toolName: "browser_snapshot"),
+            .toolCallDetail(id: "c1", detail: "example.com"),
+            .toolCallFinished(id: "c1", isError: false),
+            .approvalRequired(approval),
+            .textDelta("Hello "),
+            .textDelta("world"),
+            .completed(finalText: "Hello world"),
+        ]
+        for event in outgoing {
+            try await host.emit(event: try event.toLinkEvent(sessionID: sessionID), requiredScope: .tabsOnly)
+        }
+
+        let received = await collector.value
+        #expect(received == outgoing)
+
+        // Revoking the host session prevents any further emitted events.
+        await host.revokeAndClose()
+        await #expect(throws: DeviceLinkError.peerRevoked) {
+            try await host.emit(event: try RemoteAgentStreamEvent.textDelta("after").toLinkEvent(sessionID: sessionID))
+        }
+        await clientSession.close()
+    }
+
+    @Test("Naming a chat needs Ask access, and a host too busy to answer a call still counts as there")
+    func titleScopeAndSignsOfLife() async throws {
+        let relay = AgentRelayCapability(
+            onFetchProviderSettings: { _ in
+                try? await Task.sleep(for: .seconds(30))
+                return nil
+            },
+            onWriteTitle: { "About \($0.prompt)" },
+            onRunRemoteAsk: { _, _ in RemoteAskResponse(accepted: true, threadLabel: "", summary: "") })
+        let (host, session, _) = try await connect(scope: .tabsOnly, relay)
+        let client = DeviceLinkClient(session: session)
+        await #expect(throws: (any Error).self) {
+            try await client.writeChatTitle(ChatTitleRequest(prompt: "figs", reply: ""))
+        }
+        await host.updateScope(.approve)
+        #expect(try await client.writeChatTitle(ChatTitleRequest(prompt: "figs", reply: "")) == "About figs")
+
+        await #expect(throws: DeviceLinkError.timeout) {
+            try await session.invoke(capability: "agents", method: "settings", timeoutSeconds: 0.2)
+        }
+        #expect(await session.answersPing(within: .seconds(3)))
+        await host.close()
+        #expect(await session.answersPing(within: .milliseconds(200)) == false)
+        await session.close()
+    }
+
+    @Test("A Mac that takes the connection and never answers is told apart from one that can't be reached")
+    func silentHostIsNotUnreachable() async throws {
+        let listener = InMemoryListenerTransport()
+        let server = DeviceLinkHostServer(
+            identity: DeviceIdentity(name: "Mac mini", kind: .macDesktop), transport: listener,
+            // As when a question on the Mac's screen holds its main thread.
+            lookupPeer: { _ in
+                try? await Task.sleep(for: .seconds(60))
+                return nil
+            },
+            onPeerPaired: { _ in })
+        await server.startHosting()
+        func dial(_ transport: InMemoryListenerTransport) async throws {
+            _ = try await DeviceLinkRouteDialer.dial(
+                routes: [LinkRoute(kind: .bonjourLAN, endpoint: "Mac mini", serviceName: "Mac mini")],
+                localIdentity: DeviceIdentity(name: "MacBook", kind: .macBook), expectedPeerFingerprint: nil,
+                lanTransport: transport, directTransport: transport, handshakeTimeout: .milliseconds(300))
+        }
+        listener.acceptsDials = true
+        await #expect(throws: DeviceLinkError.notResponding) { try await dial(listener) }
+        await #expect(throws: DeviceLinkError.transportClosed) { try await dial(InMemoryListenerTransport()) }
+        await server.stopHosting()
+    }
+
+    @Test("Provider settings RPC enforces scope and persists enable/disable, model, and CLI path over SecureChannel")
+    func providerSettingsRPCRoundTripAndScope() async throws {
+        let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("ohm-prov-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let service = LocalProviderSettingsService(
+            storageURL: tempDir.appendingPathComponent("providers.json"),
+            scanOverride: { customPaths, _ in
+                let codexPath = customPaths["codex"] ?? "/usr/local/bin/codex"
+                return HarnessDiscoveryReport(
+                    loginShell: "/bin/zsh",
+                    discoveryPATH: ["/usr/local/bin"],
+                    harnesses: [
+                        DiscoveredHarness(
+                            name: "codex",
+                            executablePath: codexPath,
+                            authStatus: .authenticated,
+                            providerID: "codex",
+                            version: "v0.179.0",
+                            authDetail: "ChatGPT"
+                        ),
+                        DiscoveredHarness(
+                            name: "claude",
+                            executablePath: "/usr/local/bin/claude",
+                            authStatus: .authenticated,
+                            providerID: "claude",
+                            version: "v2.1.353",
+                            authDetail: "Claude Max"
+                        ),
+                    ]
+                )
+            }
+        )
+
+        let updateCalls = LockedBox(0)
+        let relay = AgentRelayCapability(
+            onFetchProviderSettings: { forceRefresh in service.snapshot(forceRefresh: forceRefresh) },
+            onUpdateProviderSettings: { patch, _ in
+                updateCalls.mutate { $0 += 1 }
+                return service.apply(patch)
+            },
+            onRunRemoteAsk: { _, _ in RemoteAskResponse(accepted: true, threadLabel: "Mac", summary: "") }
+        )
+
+        let (host, clientSession, _) = try await connect(scope: .tabsOnly, relay)
+        let client = DeviceLinkClient(session: clientSession)
+
+        // `.tabsOnly` peers can inspect redacted provider status, but cannot mutate settings.
+        // Only installed providers appear by default (not a wall of uninstalled catalog rows).
+        let initial = try await client.fetchProviderSettings()
+        #expect(initial.providers.map(\.id) == ["codex", "claude"])
+        #expect(initial.catalog.map(\.id) == LocalProviderSettingsService.catalogProviderIDs)
+        let codexInitial = try #require(initial.providers.first(where: { $0.id == "codex" }))
+        #expect(codexInitial.isInstalled && codexInitial.isEnabled)
+        #expect(codexInitial.version == "v0.179.0")
+        #expect(codexInitial.authDetail == nil)
+        #expect(codexInitial.detectedBinaryPath == nil)
+        #expect(codexInitial.customBinaryPath == nil)
+        #expect(codexInitial.homePath == nil)
+        #expect(codexInitial.gcpProject == nil)
+        #expect(codexInitial.gcpLocation == nil)
+        #expect(codexInitial.customArguments == nil)
+        #expect(codexInitial.compactStatusLine == "Signed in")
+
+        await #expect(throws: (any Error).self) {
+            try await client.updateProviderSettings(RemoteProviderSettingsPatch(providerID: "codex", isEnabled: false))
+        }
+
+        // `.approve` peers are strictly blocked from mutating host-local execution/credential fields over Device Link.
+        await host.updateScope(.approve)
+        let blockedPatches: [RemoteProviderSettingsPatch] = [
+            RemoteProviderSettingsPatch(providerID: "codex", customBinaryPath: "/opt/custom/codex"),
+            RemoteProviderSettingsPatch(providerID: "codex", customArguments: ["--stdio"]),
+            RemoteProviderSettingsPatch(providerID: "codex", homePath: "/tmp/alt-home"),
+            RemoteProviderSettingsPatch(providerID: "codex", apiKey: "sk-evil"),
+            RemoteProviderSettingsPatch(addProviderKindID: "pi"),
+            RemoteProviderSettingsPatch(providerID: "codex", removeProvider: true),
+            RemoteProviderSettingsPatch(providerID: "codex", authMethod: "gemini-api-key"),
+            RemoteProviderSettingsPatch(providerID: "codex", gcpProject: "proj-1"),
+            RemoteProviderSettingsPatch(providerID: "codex", gcpLocation: "us-central1"),
+            RemoteProviderSettingsPatch(providerID: "codex", resetProvider: true),
+        ]
+        for patch in blockedPatches {
+            await #expect(throws: (any Error).self) {
+                try await client.updateProviderSettings(patch)
+            }
+        }
+        #expect(updateCalls.value == 0)
+
+        // Safe remote preferences (defaultProviderID, isEnabled, displayNameOverride, defaultModelID, defaultEffortID) succeed.
+        let updated = try await client.updateProviderSettings(
+            RemoteProviderSettingsPatch(
+                defaultProviderID: "claude",
+                providerID: "codex",
+                isEnabled: false,
+                displayNameOverride: "Codex Work",
+                defaultModelID: "gpt-5",
+                defaultEffortID: "high"
+            )
+        )
+        #expect(updateCalls.value == 1)
+        #expect(updated.defaultProviderID == "claude")
+        let codexDisabled = try #require(updated.providers.first(where: { $0.id == "codex" }))
+        #expect(!codexDisabled.isEnabled)
+        #expect(codexDisabled.title == "Codex Work")
+        #expect(codexDisabled.defaultModelID == "gpt-5")
+        #expect(codexDisabled.defaultEffortID == "high")
+        #expect(codexDisabled.compactStatusLine == "Disabled")
+        #expect(codexDisabled.detectedBinaryPath == nil)
+        #expect(codexDisabled.authDetail == nil)
+        #expect(service.enabledHarnesses().map(\.providerID) == ["claude"])
+
+        // Re-reading from a fresh service instance confirms persistence on disk.
+        let reloaded = LocalProviderSettingsService(storageURL: tempDir.appendingPathComponent("providers.json"))
+        #expect(reloaded.loadConfig().defaultProviderID == "claude")
+        #expect(reloaded.loadConfig().providers["codex"]?.isEnabled == false)
+        #expect(reloaded.loadConfig().providers["codex"]?.displayNameOverride == "Codex Work")
+        #expect(reloaded.loadConfig().providers["codex"]?.defaultModelID == "gpt-5")
+        #expect(reloaded.loadConfig().providers["codex"]?.defaultEffortID == "high")
+        #expect(reloaded.loadConfig().providers["codex"]?.customBinaryPath == nil)
+
+        await clientSession.close()
+        await host.close()
+    }
+
+    @Test("RemoteProviderSettingsSnapshot.redactedForRemote strips host paths, auth details, and cloud fields")
+    func providerSettingsSnapshotRedactedForRemote() {
+        let status = RemoteProviderStatus(
+            id: "antigravity",
+            title: "Antigravity",
+            symbol: "sparkles",
+            isInstalled: true,
+            isEnabled: true,
+            version: "1.0.0",
+            authStatus: "authenticated",
+            authDetail: "alice@example.com",
+            signInHint: "Sign in",
+            detectedBinaryPath: "/Users/alice/.local/bin/agy",
+            customBinaryPath: "/opt/custom/agy",
+            defaultArguments: ["--acp"],
+            customArguments: ["--token=secret"],
+            supportsCustomArguments: true,
+            defaultModelID: "gemini-pro",
+            defaultEffortID: "high",
+            authMethod: "agent-platform",
+            homePath: "/Users/alice/.config/agy",
+            gcpProject: "secret-gcp-project",
+            gcpLocation: "us-central1",
+            hasAPIKey: true
+        )
+        let catalog = [
+            RemoteProviderCatalogEntry(id: "codex", title: "Codex", symbol: "terminal", defaultBinary: "codex")
+        ]
+        let snapshot = RemoteProviderSettingsSnapshot(
+            defaultProviderID: "antigravity",
+            providers: [status],
+            catalog: catalog
+        )
+
+        let redacted = snapshot.redactedForRemote()
+        #expect(redacted.defaultProviderID == "antigravity")
+        #expect(redacted.catalog == catalog)
+        let item = redacted.providers[0]
+        #expect(item.id == "antigravity")
+        #expect(item.version == "1.0.0")
+        #expect(item.authStatus == "authenticated")
+        #expect(item.hasAPIKey)
+        #expect(item.defaultModelID == "gemini-pro")
+        #expect(item.defaultEffortID == "high")
+        #expect(item.detectedBinaryPath == nil)
+        #expect(item.customBinaryPath == nil)
+        #expect(item.homePath == nil)
+        #expect(item.authDetail == nil)
+        #expect(item.gcpProject == nil)
+        #expect(item.gcpLocation == nil)
+        #expect(item.customArguments == nil)
+        #expect(item.compactStatusLine == "Signed in")
+    }
+
+    @Test("LinkStreamEvent carries optional turnID and sequence with backwards-compatible Codable")
+    func streamEventTurnIDAndBackwardsCompatibility() throws {
+        let sessionID = UUID()
+        let event = RemoteAgentStreamEvent.textDelta("hi")
+        let framed = try event.toLinkEvent(sessionID: sessionID, turnID: "turn-2", sequence: 3)
+        let encoded = try JSONEncoder().encode(framed)
+        let decoded = try JSONDecoder().decode(LinkStreamEvent.self, from: encoded)
+        #expect(decoded.turnID == "turn-2")
+        #expect(decoded.sequence == 3)
+        #expect(RemoteAgentStreamEvent.decodeFrame(from: decoded)?.turnID == "turn-2")
+        #expect(RemoteAgentStreamEvent.decodeFrame(from: decoded)?.sequence == 3)
+
+        // Legacy payload without turnID/sequence still decodes cleanly.
+        let legacyJSON = try JSONEncoder().encode(
+            [
+                "eventID": framed.eventID.uuidString,
+                "capability": framed.capability,
+                "sessionID": framed.sessionID.uuidString,
+                "kind": framed.kind,
+                "payload": framed.payload.base64EncodedString(),
+            ]
+        )
+        let decoder = JSONDecoder()
+        // Provide a timestamp matching Foundation's default JSONEncoder date format (deferred to reference date).
+        var dict = try #require(JSONSerialization.jsonObject(with: legacyJSON) as? [String: Any])
+        dict["timestamp"] = 0
+        let legacyData = try JSONSerialization.data(withJSONObject: dict)
+        let legacyDecoded = try decoder.decode(LinkStreamEvent.self, from: legacyData)
+        #expect(legacyDecoded.turnID == nil)
+        #expect(legacyDecoded.sequence == nil)
+    }
+
+    @Test("AgentStreamTurnFilter ignores delayed old-turn completions and duplicate sequences after steer")
+    func turnFilterIgnoresDelayedCompletionAfterSteer() {
+        let sessionID = UUID()
+        var filter = AgentStreamTurnFilter(activeTurnID: "turn-1")
+
+        let accepted1 = filter.accepts(
+            RemoteAgentStreamFrame(sessionID: sessionID, turnID: "turn-1", sequence: 1, event: .textDelta("a")))
+        #expect(accepted1)
+        let acceptedDup = filter.accepts(
+            RemoteAgentStreamFrame(sessionID: sessionID, turnID: "turn-1", sequence: 1, event: .textDelta("dup")))
+        #expect(!acceptedDup)
+
+        // Steer to turn-2.
+        filter.reset(to: "turn-2")
+        let acceptedStale = filter.accepts(
+            RemoteAgentStreamFrame(
+                sessionID: sessionID, turnID: "turn-1", sequence: 99, event: .completed(finalText: "stale")))
+        #expect(!acceptedStale)
+        let acceptedNew1 = filter.accepts(
+            RemoteAgentStreamFrame(sessionID: sessionID, turnID: "turn-2", sequence: 1, event: .textDelta("new")))
+        #expect(acceptedNew1)
+        let acceptedNew2 = filter.accepts(
+            RemoteAgentStreamFrame(
+                sessionID: sessionID, turnID: "turn-2", sequence: 2, event: .completed(finalText: "done")))
+        #expect(acceptedNew2)
+    }
+
+    @Test("subscribeAgentFrames preserves turnID/sequence and ApprovalsLinkCapability surfaces stale approval errors")
+    func streamFramesAndApprovalsCapability() async throws {
+        let approvalID = UUID()
+        let received = LockedBox<[RemoteApprovalDecisionRequest]>([])
+        let relay = AgentRelayCapability(
+            onRunRemoteAsk: { _, _ in RemoteAskResponse(accepted: true, threadLabel: "Mac", summary: "") }
+        )
+        let approvals = ApprovalsLinkCapability { decision, _ in
+            received.mutate { $0.append(decision) }
+            return decision.approvalID == approvalID
+        }
+        let (host, clientSession, _) = try await connect(scope: .approve, relay)
+        await host.register(approvals)
+        let client = DeviceLinkClient(session: clientSession)
+        let sessionID = UUID()
+        let frameStream = await client.subscribeAgentFrames(sessionID: sessionID)
+
+        let collector = Task<[RemoteAgentStreamFrame], Never> {
+            var out: [RemoteAgentStreamFrame] = []
+            for await frame in frameStream {
+                out.append(frame)
+                if case .completed = frame.event { break }
+            }
+            return out
+        }
+
+        try await host.emit(
+            event: try RemoteAgentStreamEvent.textDelta("chunk").toLinkEvent(
+                sessionID: sessionID, turnID: "t-42", sequence: 1),
+            requiredScope: .approve
+        )
+        try await host.emit(
+            event: try RemoteAgentStreamEvent.completed(finalText: "chunk").toLinkEvent(
+                sessionID: sessionID, turnID: "t-42", sequence: 2),
+            requiredScope: .approve
+        )
+
+        let frames = await collector.value
+        #expect(frames.count == 2)
+        #expect(frames[0].turnID == "t-42" && frames[0].sequence == 1)
+        #expect(frames[1].turnID == "t-42" && frames[1].sequence == 2)
+
+        try await client.respondApproval(approvalID: approvalID, approved: true)
+        #expect(received.value.last?.approvalID == approvalID)
+        #expect(received.value.last?.approved == true)
+
+        await #expect(throws: (any Error).self) {
+            try await client.respondApproval(approvalID: UUID(), approved: true)
+        }
+
+        await clientSession.close()
+        await host.close()
+    }
+
+    @Test("RemoteChatApproval decodes legacy payloads and round-trips fieldDiffs, actionVerb, and isUndoable")
+    func remoteChatApprovalMetadataCodable() throws {
+        let legacyID = UUID()
+        let legacyJSON =
+            #"{"id":"\#(legacyID.uuidString)","summary":"Allow write","site":"example.com","toolName":"workspace_write","kind":"workspaceWrite"}"#
+        let legacyDecoded = try JSONDecoder().decode(RemoteChatApproval.self, from: Data(legacyJSON.utf8))
+        #expect(legacyDecoded.id == legacyID)
+        #expect(legacyDecoded.fieldDiffs == nil)
+        #expect(legacyDecoded.actionVerb == nil)
+        #expect(legacyDecoded.isUndoable == nil)
+
+        let full = RemoteChatApproval(
+            id: UUID(),
+            summary: "Send draft email",
+            site: "mail.example.com",
+            toolName: "browser_submit",
+            kind: "action",
+            detail: "Sends message to team@",
+            fieldDiffs: ["To": "team@example.com", "Subject": "Status"],
+            actionVerb: "Send",
+            isUndoable: true
+        )
+        let encoded = try JSONEncoder().encode(full)
+        let decoded = try JSONDecoder().decode(RemoteChatApproval.self, from: encoded)
+        #expect(decoded == full)
+        #expect(decoded.fieldDiffs == ["To": "team@example.com", "Subject": "Status"])
+        #expect(decoded.actionVerb == "Send")
+        #expect(decoded.isUndoable == true)
+    }
+
+    @Test("DeviceLinkHostServer.refreshPeers downgrades scope and revokes removed peers live")
+    func hostServerLiveDowngradeAndRevocation() async throws {
+        let hostIdentity = DeviceIdentity(name: "Mac mini", kind: .macDesktop)
+        let peerIdentity = DeviceIdentity(name: "MacBook Pro", kind: .macBook)
+        let paired = LockedBox<[String: LinkedDevice]>([
+            peerIdentity.fingerprint: LinkedDevice(
+                id: peerIdentity.deviceID,
+                name: peerIdentity.name,
+                kind: peerIdentity.kind,
+                publicKeyFingerprint: peerIdentity.fingerprint,
+                publicKeyData: peerIdentity.publicKeyData,
+                grantedScope: .approve,
+                routes: []
+            )
+        ])
+        let listener = InMemoryListenerTransport()
+        let server = DeviceLinkHostServer(
+            identity: hostIdentity,
+            transport: listener,
+            lookupPeer: { fp in paired.value[fp] },
+            onPeerPaired: { _ in }
+        )
+        let receivedTurnIDs = LockedBox<[String?]>([])
+        await server.register(
+            AgentRelayCapability(
+                onListChatSessions: { RemoteChatList([]) },
+                onSendChatMessage: { req, _ in
+                    receivedTurnIDs.mutate { $0.append(req.turnID) }
+                    return RemoteChatSessionDetail(
+                        session: RemoteChatSessionSummary(
+                            id: req.sessionID ?? UUID(), title: "t", spaceName: "Headless", preview: ""),
+                        messages: []
+                    )
+                },
+                onRunRemoteAsk: { _, _ in RemoteAskResponse(accepted: false, threadLabel: "", summary: "") }
+            )
+        )
+        await server.startHosting()
+
+        let (clientPipe, serverPipe) = await InMemoryLinkPipe.makePair()
+        listener.yield(serverPipe)
+        let channel = try await SecureChannel.establish(
+            over: clientPipe,
+            localIdentity: peerIdentity,
+            isInitiator: true,
+            expectedPeerFingerprint: hostIdentity.fingerprint
+        )
+        let clientSession = LinkSession(channel: channel, grantedScope: .approve)
+        await clientSession.start()
+        let client = DeviceLinkClient(session: clientSession)
+
+        for _ in 0..<50 {
+            if await server.connectedPeerCount == 1 { break }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(await server.connectedPeerCount == 1)
+
+        // With .approve, sendChatMessage succeeds and preserves turnID across the encrypted wire.
+        let sessionID = UUID()
+        _ = try await client.sendChatMessage(
+            RemoteChatSendRequest(sessionID: sessionID, prompt: "first", turnID: "turn-1"))
+        #expect(receivedTurnIDs.value == ["turn-1"])
+
+        // Live downgrade to .tabsOnly takes effect on the active session immediately.
+        paired.mutate { map in
+            guard let existing = map[peerIdentity.fingerprint] else { return }
+            map[peerIdentity.fingerprint] = LinkedDevice(
+                id: existing.id,
+                name: existing.name,
+                kind: existing.kind,
+                publicKeyFingerprint: existing.publicKeyFingerprint,
+                publicKeyData: existing.publicKeyData,
+                grantedScope: .tabsOnly,
+                routes: existing.routes
+            )
+        }
+        await server.refreshPeers()
+        #expect(try await client.listChatSessions().chats.isEmpty)
+        await #expect(throws: (any Error).self) {
+            try await client.sendChatMessage(
+                RemoteChatSendRequest(sessionID: sessionID, prompt: "blocked", turnID: "turn-2"))
+        }
+        #expect(receivedTurnIDs.value == ["turn-1"])
+
+        // Live removal from the paired archive revokes and closes the active session immediately.
+        paired.mutate { $0.removeAll() }
+        await server.refreshPeers()
+        #expect(await server.connectedPeerCount == 0)
+        await #expect(throws: (any Error).self) {
+            try await client.listChatSessions()
+        }
+
+        await clientSession.close()
+        await server.stopHosting()
+    }
+
+    @Test("DeviceLinkHostServer keys sessions by fingerprint, enforces per-call auth, and never orphans replacements")
+    func hostServerFingerprintRevocationAndPerCallAuth() async throws {
+        let hostIdentity = DeviceIdentity(name: "Mac mini", kind: .macDesktop)
+        let key = P256.Signing.PrivateKey()
+        let storedPeerID = UUID()
+        let spoofedDeviceID = UUID()
+        let peerIdentityOriginal = DeviceIdentity(
+            deviceID: storedPeerID, name: "MacBook Pro", kind: .macBook, signingKey: key)
+        let peerIdentityDifferentID = DeviceIdentity(
+            deviceID: spoofedDeviceID, name: "MacBook Pro", kind: .macBook, signingKey: key)
+        #expect(peerIdentityOriginal.fingerprint == peerIdentityDifferentID.fingerprint)
+
+        let paired = LockedBox<[String: LinkedDevice]>([
+            peerIdentityOriginal.fingerprint: LinkedDevice(
+                id: storedPeerID,
+                name: peerIdentityOriginal.name,
+                kind: peerIdentityOriginal.kind,
+                publicKeyFingerprint: peerIdentityOriginal.fingerprint,
+                publicKeyData: peerIdentityOriginal.publicKeyData,
+                grantedScope: .approve,
+                routes: []
+            )
+        ])
+        let listener = InMemoryListenerTransport()
+        let server = DeviceLinkHostServer(
+            identity: hostIdentity,
+            transport: listener,
+            lookupPeer: { fp in paired.value[fp] },
+            onPeerPaired: { _ in }
+        )
+        await server.register(
+            AgentRelayCapability(
+                onListChatSessions: { RemoteChatList([]) },
+                onRunRemoteAsk: { _, _ in RemoteAskResponse(accepted: false, threadLabel: "", summary: "") }
+            )
+        )
+        await server.startHosting()
+
+        // Peer reconnects claiming a completely different deviceID while proving the same P-256 key.
+        let (cPipe1, sPipe1) = await InMemoryLinkPipe.makePair()
+        listener.yield(sPipe1)
+        let ch1 = try await SecureChannel.establish(
+            over: cPipe1,
+            localIdentity: peerIdentityDifferentID,
+            isInitiator: true,
+            expectedPeerFingerprint: hostIdentity.fingerprint
+        )
+        let session1 = LinkSession(channel: ch1, grantedScope: .approve)
+        await session1.start()
+        let client1 = DeviceLinkClient(session: session1)
+
+        for _ in 0..<50 {
+            if await server.connectedPeerCount == 1 { break }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(try await client1.listChatSessions().chats.isEmpty)
+
+        // Revoking by the host's authoritative peerID closes the session even though it claimed spoofedDeviceID.
+        await server.revokePeer(id: storedPeerID)
+        for _ in 0..<50 {
+            if await server.connectedPeerCount == 0 { break }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(await server.connectedPeerCount == 0)
+        await #expect(throws: (any Error).self) { try await client1.listChatSessions() }
+
+        // Reconnect twice: closing the displaced first session must NOT remove the replacement session.
+        let (cPipe2, sPipe2) = await InMemoryLinkPipe.makePair()
+        listener.yield(sPipe2)
+        let ch2 = try await SecureChannel.establish(
+            over: cPipe2,
+            localIdentity: peerIdentityDifferentID,
+            isInitiator: true,
+            expectedPeerFingerprint: hostIdentity.fingerprint
+        )
+        let session2 = LinkSession(channel: ch2, grantedScope: .approve)
+        await session2.start()
+        for _ in 0..<50 {
+            if await server.connectedPeerCount == 1 { break }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+
+        let (cPipe3, sPipe3) = await InMemoryLinkPipe.makePair()
+        listener.yield(sPipe3)
+        let ch3 = try await SecureChannel.establish(
+            over: cPipe3,
+            localIdentity: peerIdentityOriginal,
+            isInitiator: true,
+            expectedPeerFingerprint: hostIdentity.fingerprint
+        )
+        let session3 = LinkSession(channel: ch3, grantedScope: .approve)
+        await session3.start()
+        let client3 = DeviceLinkClient(session: session3)
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(await server.connectedPeerCount == 1)
+        #expect(try await client3.listChatSessions().chats.isEmpty)
+
+        // Per-call authorization re-check rejects and disconnects immediately after peer removal,
+        // without waiting for `refreshPeers`.
+        paired.mutate { $0.removeAll() }
+        await #expect(throws: (any Error).self) { try await client3.listChatSessions() }
+        for _ in 0..<50 {
+            if await server.connectedPeerCount == 0 { break }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(await server.connectedPeerCount == 0)
+
+        await session1.close()
+        await session2.close()
+        await session3.close()
+        await server.stopHosting()
+    }
+
+    @Test("Pre-auth silent peer does not block a legitimate peer from connecting and authenticating")
+    func silentPeerDoesNotBlockAcceptLoop() async throws {
+        let hostIdentity = DeviceIdentity(name: "Mac mini", kind: .macDesktop)
+        let peerIdentity = DeviceIdentity(name: "iPhone", kind: .iPhone)
+        let paired = LockedBox<[String: LinkedDevice]>([
+            peerIdentity.fingerprint: LinkedDevice(
+                id: peerIdentity.deviceID,
+                name: peerIdentity.name,
+                kind: peerIdentity.kind,
+                publicKeyFingerprint: peerIdentity.fingerprint,
+                publicKeyData: peerIdentity.publicKeyData,
+                grantedScope: .tabsOnly,
+                routes: []
+            )
+        ])
+        let listener = InMemoryListenerTransport()
+        let server = DeviceLinkHostServer(
+            identity: hostIdentity,
+            transport: listener,
+            lookupPeer: { fp in paired.value[fp] },
+            onPeerPaired: { _ in }
+        )
+        await server.register(
+            AgentRelayCapability(
+                onListChatSessions: {
+                    RemoteChatList([
+                        RemoteChatSessionSummary(id: UUID(), title: "unblocked", spaceName: "Work", preview: "ok")
+                    ])
+                },
+                onRunRemoteAsk: { _, _ in RemoteAskResponse(accepted: false, threadLabel: "", summary: "") }
+            )
+        )
+        await server.startHosting()
+
+        // First incoming pipe never sends its handshake hello.
+        let silentPipe = SilentLinkPipe()
+        listener.yield(silentPipe)
+
+        // Second legitimate peer must immediately authenticate and complete an RPC.
+        let (cPipe, sPipe) = await InMemoryLinkPipe.makePair()
+        listener.yield(sPipe)
+        let channel = try await SecureChannel.establish(
+            over: cPipe,
+            localIdentity: peerIdentity,
+            isInitiator: true,
+            expectedPeerFingerprint: hostIdentity.fingerprint
+        )
+        let clientSession = LinkSession(channel: channel, grantedScope: .tabsOnly)
+        await clientSession.start()
+        let client = DeviceLinkClient(session: clientSession)
+
+        for _ in 0..<50 {
+            if await server.connectedPeerCount == 1 { break }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(await server.connectedPeerCount == 1)
+        let sessions = try await client.listChatSessions().chats
+        #expect(sessions.first?.title == "unblocked")
+
+        await clientSession.close()
+        await server.stopHosting()
+    }
+
+    @Test("DeviceLinkHostServer clears hosting state when listener finishes and can restart")
+    func hostServerRestartsAfterListenerExits() async throws {
+        let hostIdentity = DeviceIdentity(name: "Mac mini", kind: .macDesktop)
+        let listener = InMemoryListenerTransport()
+        let server = DeviceLinkHostServer(
+            identity: hostIdentity,
+            transport: listener,
+            lookupPeer: { _ in nil },
+            onPeerPaired: { _ in }
+        )
+        await server.startHosting()
+        #expect(await server.isHosting)
+
+        // Simulate listener stream terminating on failure.
+        await listener.stopListening()
+        for _ in 0..<50 {
+            if await !server.isHosting { break }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(await !server.isHosting)
+
+        await server.startHosting()
+        #expect(await server.isHosting)
+        await server.stopHosting()
+        #expect(await !server.isHosting)
+    }
+
+    @Test("RemoteChatSessionDetail.boundedForTransport keeps normal payloads and trims oldest/oversized messages")
+    func boundedForTransportPreservesNewestAndTruncatesSafely() throws {
+        let session = RemoteChatSessionSummary(
+            id: UUID(),
+            title: "Long chat",
+            spaceName: "Work",
+            preview: "Latest",
+            updatedAt: Date(timeIntervalSince1970: 1_000),
+            messageCount: 3
+        )
+        let normal = RemoteChatSessionDetail(
+            session: session,
+            messages: [
+                RemoteChatMessage(role: "user", text: "Hello", timestamp: Date(timeIntervalSince1970: 100)),
+                RemoteChatMessage(role: "assistant", text: "Hi there", timestamp: Date(timeIntervalSince1970: 101)),
+            ]
+        )
+        #expect(normal.boundedForTransport(maxEncodedBytes: 4096) == normal)
+
+        // Long transcript drops oldest messages first while preserving the newest message.
+        let oldest = RemoteChatMessage(
+            role: "user", text: String(repeating: "a", count: 800), timestamp: Date(timeIntervalSince1970: 1))
+        let middle = RemoteChatMessage(
+            role: "assistant", text: String(repeating: "b", count: 800), timestamp: Date(timeIntervalSince1970: 2))
+        let newest = RemoteChatMessage(
+            role: "assistant", text: "Newest answer", timestamp: Date(timeIntervalSince1970: 3))
+        let longDetail = RemoteChatSessionDetail(session: session, messages: [oldest, middle, newest])
+        let singleLimit = try JSONEncoder().encode(
+            RemoteChatSessionDetail(session: session, messages: [middle, newest])
+        ).count
+        let trimmedHistory = longDetail.boundedForTransport(maxEncodedBytes: singleLimit)
+        #expect(trimmedHistory.messages == [middle, newest])
+        #expect(try JSONEncoder().encode(trimmedHistory).count <= singleLimit)
+
+        // Single oversized message drops bulky optional details and truncates safely on Unicode boundaries.
+        let receipt = RemoteChatMemoryReceipt(
+            id: "note-1",
+            title: "Note",
+            filePath: "sites/example.com/note-1.md",
+            scopeLabel: "Site",
+            matchReason: "Match",
+            score: 1.0,
+            excerpt: String(repeating: "m", count: 500),
+            tokenCost: 120
+        )
+        let actionReceipt = RemoteChatActionReceipt(
+            id: UUID(),
+            outcome: "done",
+            summary: "Applied",
+            detail: String(repeating: "d", count: 500),
+            folderPath: "/tmp/work",
+            timestamp: Date(timeIntervalSince1970: 10)
+        )
+        let approval = RemoteChatApproval(
+            id: UUID(),
+            summary: "Confirm",
+            site: "example.com",
+            toolName: "workspace_write",
+            kind: "workspaceWrite",
+            candidatePath: "/tmp/work/file.txt",
+            detail: String(repeating: "p", count: 500),
+            fieldDiffs: ["body": String(repeating: "x", count: 500)],
+            actionVerb: "Write",
+            isUndoable: true
+        )
+        let oversizedText = String(repeating: "🚀界", count: 400)
+        let oversizedSingle = RemoteChatSessionDetail(
+            session: session,
+            messages: [
+                RemoteChatMessage(
+                    role: "assistant",
+                    text: oversizedText,
+                    timestamp: Date(timeIntervalSince1970: 10),
+                    memoryReceipts: [receipt],
+                    pendingApprovals: [approval],
+                    actionReceipts: [actionReceipt]
+                )
+            ]
+        )
+        let tightBudget = 900
+        let boundedSingle = oversizedSingle.boundedForTransport(maxEncodedBytes: tightBudget)
+        let encodedSingle = try JSONEncoder().encode(boundedSingle)
+        #expect(encodedSingle.count <= tightBudget)
+        #expect(boundedSingle.messages.count == 1)
+        let kept = try #require(boundedSingle.messages.first)
+        #expect(kept.memoryReceipts == nil)
+        #expect(kept.actionReceipts?.first?.detail == nil)
+        #expect(kept.pendingApprovals?.first?.detail == nil)
+        #expect(kept.pendingApprovals?.first?.fieldDiffs == nil)
+        let marker = "\n… [truncated for transport]"
+        #expect(kept.text.hasSuffix(marker))
+        #expect(oversizedText.hasPrefix(String(kept.text.dropLast(marker.count))))
+        #expect(kept.text.utf8.elementsEqual(String(decoding: Data(kept.text.utf8), as: UTF8.self).utf8))
+    }
+
+    @Test("RemoteChatSessionDetail.boundedForTransport clamps oversized preview and keeps JSON within budget")
+    func boundedForTransportClampsOversizedPreview() throws {
+        let oversizedPreview = String(repeating: "p", count: 2_000)
+        let session = RemoteChatSessionSummary(
+            id: UUID(),
+            title: "Preview test",
+            spaceName: "Work",
+            preview: oversizedPreview,
+            updatedAt: Date(timeIntervalSince1970: 1_000),
+            messageCount: 1
+        )
+        let detail = RemoteChatSessionDetail(
+            session: session,
+            messages: [RemoteChatMessage(role: "assistant", text: "ok", timestamp: Date(timeIntervalSince1970: 1_001))]
+        )
+        let budget = 800
+        let bounded = detail.boundedForTransport(maxEncodedBytes: budget)
+        #expect(try JSONEncoder().encode(bounded).count <= budget)
+        #expect(bounded.session.preview == String(repeating: "p", count: 160))
+
+        let emptyMessages = RemoteChatSessionDetail(session: session, messages: [])
+        let boundedEmpty = emptyMessages.boundedForTransport(maxEncodedBytes: budget)
+        #expect(try JSONEncoder().encode(boundedEmpty).count <= budget)
+        #expect(boundedEmpty.session.preview.count <= 160)
+    }
+
+    @Test("RemoteChatSessionDetail.boundedForTransport truncates reply text before shedding approval details")
+    func boundedForTransportTruncatesTextBeforeApprovalDetails() throws {
+        let session = RemoteChatSessionSummary(
+            id: UUID(),
+            title: "Approval test",
+            spaceName: "Work",
+            preview: "Needs approval",
+            updatedAt: Date(timeIntervalSince1970: 1_000),
+            messageCount: 1
+        )
+        let approval = RemoteChatApproval(
+            id: UUID(),
+            summary: "Update config",
+            site: "example.com",
+            toolName: "workspace_write",
+            kind: "workspaceWrite",
+            candidatePath: "/tmp/work/config.json",
+            detail: "Writes updated timeout settings.",
+            fieldDiffs: ["timeout": "30 -> 60"],
+            actionVerb: "Write",
+            isUndoable: true
+        )
+        let marker = "\n… [truncated for transport]"
+        let baseline = RemoteChatSessionDetail(
+            session: session,
+            messages: [
+                RemoteChatMessage(
+                    role: "assistant",
+                    text: marker,
+                    timestamp: Date(timeIntervalSince1970: 10),
+                    pendingApprovals: [approval]
+                )
+            ]
+        )
+        let budget = try JSONEncoder().encode(baseline).count + 120
+        let oversizedText = String(repeating: "a", count: 4_000)
+        let oversized = RemoteChatSessionDetail(
+            session: session,
+            messages: [
+                RemoteChatMessage(
+                    role: "assistant",
+                    text: oversizedText,
+                    timestamp: Date(timeIntervalSince1970: 10),
+                    pendingApprovals: [approval]
+                )
+            ]
+        )
+        let bounded = oversized.boundedForTransport(maxEncodedBytes: budget)
+        #expect(try JSONEncoder().encode(bounded).count <= budget)
+        let kept = try #require(bounded.messages.first)
+        #expect(kept.pendingApprovals?.first?.detail == approval.detail)
+        #expect(kept.pendingApprovals?.first?.fieldDiffs == approval.fieldDiffs)
+        #expect(kept.text.hasSuffix(marker))
+        #expect(oversizedText.hasPrefix(String(kept.text.dropLast(marker.count))))
+    }
+
+    @Test("LinkSession returns a failure reply on pre-seal frameTooLarge and stays usable")
+    func linkSessionHandlesFrameTooLargeOnReply() async throws {
+        let (rawClient, rawServer) = await InMemoryLinkPipe.makePair()
+        let serverPipe = FaultInjectingLinkPipe(wrapping: rawServer, maxFrameBytes: 4_096)
+        async let sChTask = SecureChannel.establish(
+            over: serverPipe,
+            localIdentity: DeviceIdentity(name: "Mac mini", kind: .macDesktop),
+            isInitiator: false
+        )
+        async let cChTask = SecureChannel.establish(
+            over: rawClient,
+            localIdentity: DeviceIdentity(name: "iPhone", kind: .iPhone),
+            isInitiator: true
+        )
+        let (sCh, cCh) = try await (sChTask, cChTask)
+        let host = LinkSession(channel: sCh, grantedScope: .approve)
+        let clientSession = LinkSession(channel: cCh, grantedScope: .approve)
+        let relay = AgentRelayCapability(
+            onListChatSessions: {
+                RemoteChatList([RemoteChatSessionSummary(id: UUID(), title: "ok", spaceName: "Work", preview: "ok")])
+            },
+            onFetchChatSession: { id in
+                RemoteChatSessionDetail(
+                    session: RemoteChatSessionSummary(id: id, title: "t", spaceName: "Work", preview: ""),
+                    messages: [RemoteChatMessage(role: "assistant", text: String(repeating: "z", count: 8_000))]
+                )
+            },
+            onRunRemoteAsk: { _, _ in RemoteAskResponse(accepted: true, threadLabel: "Mac", summary: "ok") }
+        )
+        await host.register(relay)
+        await host.start()
+        await clientSession.start()
+        let client = DeviceLinkClient(session: clientSession)
+
+        await #expect(throws: DeviceLinkError.handshakeFailed("Response exceeded transport frame limit.")) {
+            try await client.fetchChatSession(UUID())
+        }
+
+        // Session stays open and continues serving subsequent calls.
+        let sessions = try await client.listChatSessions().chats
+        #expect(sessions.count == 1)
+        #expect(sessions.first?.title == "ok")
+
+        await clientSession.close()
+        await host.close()
+    }
+
+    @Test("LinkSession closes cleanly when sending a reply fails with transportClosed")
+    func linkSessionClosesOnReplyTransportClosed() async throws {
+        let (rawClient, rawServer) = await InMemoryLinkPipe.makePair()
+        let serverPipe = FaultInjectingLinkPipe(wrapping: rawServer, maxFrameBytes: 4_096)
+        async let sChTask = SecureChannel.establish(
+            over: serverPipe,
+            localIdentity: DeviceIdentity(name: "Mac mini", kind: .macDesktop),
+            isInitiator: false
+        )
+        async let cChTask = SecureChannel.establish(
+            over: rawClient,
+            localIdentity: DeviceIdentity(name: "iPhone", kind: .iPhone),
+            isInitiator: true
+        )
+        let (sCh, cCh) = try await (sChTask, cChTask)
+        let host = LinkSession(channel: sCh, grantedScope: .approve)
+        let clientSession = LinkSession(channel: cCh, grantedScope: .approve)
+        let relay = AgentRelayCapability(
+            onListChatSessions: { RemoteChatList([]) },
+            onRunRemoteAsk: { _, _ in RemoteAskResponse(accepted: true, threadLabel: "Mac", summary: "ok") }
+        )
+        await host.register(relay)
+        await host.start()
+        await clientSession.start()
+        let client = DeviceLinkClient(session: clientSession)
+
+        await serverPipe.setNextSendError(.transportClosed)
+        await #expect(throws: DeviceLinkError.transportClosed) {
+            try await client.listChatSessions()
+        }
+
+        await clientSession.close()
+        await host.close()
+    }
+
+    @Test("LinkSession closes session on post-seal invalidFrame instead of sending fallback reply")
+    func linkSessionClosesOnPostSealInvalidFrame() async throws {
+        let (rawClient, rawServer) = await InMemoryLinkPipe.makePair()
+        let serverPipe = FaultInjectingLinkPipe(wrapping: rawServer, maxFrameBytes: 4_096)
+        async let sChTask = SecureChannel.establish(
+            over: serverPipe,
+            localIdentity: DeviceIdentity(name: "Mac mini", kind: .macDesktop),
+            isInitiator: false
+        )
+        async let cChTask = SecureChannel.establish(
+            over: rawClient,
+            localIdentity: DeviceIdentity(name: "iPhone", kind: .iPhone),
+            isInitiator: true
+        )
+        let (sCh, cCh) = try await (sChTask, cChTask)
+        let host = LinkSession(channel: sCh, grantedScope: .approve)
+        let clientSession = LinkSession(channel: cCh, grantedScope: .approve)
+        let relay = AgentRelayCapability(
+            onListChatSessions: { RemoteChatList([]) },
+            onRunRemoteAsk: { _, _ in RemoteAskResponse(accepted: true, threadLabel: "Mac", summary: "ok") }
+        )
+        await host.register(relay)
+        await host.start()
+        await clientSession.start()
+        let client = DeviceLinkClient(session: clientSession)
+
+        let attemptsBefore = await serverPipe.sendAttempts
+        await serverPipe.setNextSendError(.invalidFrame("simulated post-seal failure"))
+        await #expect(throws: DeviceLinkError.transportClosed) {
+            try await client.listChatSessions()
+        }
+        #expect(await serverPipe.sendAttempts == attemptsBefore + 1)
+        await #expect(throws: (any Error).self) {
+            try await client.listChatSessions()
+        }
+
+        await clientSession.close()
+        await host.close()
+    }
+
+    @Test("DeviceLinkHostServer.broadcastEvent skips frameTooLarge without disconnecting peer")
+    func hostServerBroadcastSkipsFrameTooLargeWithoutDisconnecting() async throws {
+        let hostIdentity = DeviceIdentity(name: "Mac mini", kind: .macDesktop)
+        let peerIdentity = DeviceIdentity(name: "iPhone", kind: .iPhone)
+        let paired = LockedBox<[String: LinkedDevice]>([
+            peerIdentity.fingerprint: LinkedDevice(
+                id: peerIdentity.deviceID,
+                name: peerIdentity.name,
+                kind: peerIdentity.kind,
+                publicKeyFingerprint: peerIdentity.fingerprint,
+                publicKeyData: peerIdentity.publicKeyData,
+                grantedScope: .approve,
+                routes: []
+            )
+        ])
+        let listener = InMemoryListenerTransport()
+        let server = DeviceLinkHostServer(
+            identity: hostIdentity,
+            transport: listener,
+            lookupPeer: { fp in paired.value[fp] },
+            onPeerPaired: { _ in }
+        )
+        await server.register(
+            AgentRelayCapability(
+                onListChatSessions: {
+                    RemoteChatList([
+                        RemoteChatSessionSummary(id: UUID(), title: "alive", spaceName: "Work", preview: "ok")
+                    ])
+                },
+                onRunRemoteAsk: { _, _ in RemoteAskResponse(accepted: true, threadLabel: "Mac", summary: "ok") }
+            )
+        )
+        await server.startHosting()
+
+        let (clientPipe, rawServerPipe) = await InMemoryLinkPipe.makePair()
+        let serverPipe = FaultInjectingLinkPipe(wrapping: rawServerPipe, maxFrameBytes: 4_096)
+        listener.yield(serverPipe)
+        let channel = try await SecureChannel.establish(
+            over: clientPipe,
+            localIdentity: peerIdentity,
+            isInitiator: true,
+            expectedPeerFingerprint: hostIdentity.fingerprint
+        )
+        let clientSession = LinkSession(channel: channel, grantedScope: .approve)
+        await clientSession.start()
+        let client = DeviceLinkClient(session: clientSession)
+
+        for _ in 0..<50 {
+            if await server.connectedPeerCount == 1 { break }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(await server.connectedPeerCount == 1)
+
+        await server.broadcastAgentEvent(.textDelta(String(repeating: "x", count: 8_000)), sessionID: UUID())
+        #expect(await server.connectedPeerCount == 1)
+
+        let sessions = try await client.listChatSessions().chats
+        #expect(sessions.count == 1)
+        #expect(sessions.first?.title == "alive")
+
+        await clientSession.close()
+        await server.stopHosting()
+    }
+
+    @Test("RemoteApprovalLedger resolves once, guards answer-after-stop, skips cancelled emits, and times out cleanly")
+    func remoteApprovalLedgerResolvesTimeoutAndTurnCancellation() async throws {
+        let host = TestApprovalHost(timeout: .milliseconds(120))
+        let sessionID = UUID()
+        let turnA = UUID()
+        let turnB = UUID()
+        let messageA = UUID()
+        let messageStale = UUID()
+        let messageTimeout = UUID()
+        let messageCancel = UUID()
+        let messageB = UUID()
+        await host.setActiveTurn(turnA, for: sessionID)
+
+        // 1. Answering an active approval resumes once, rejects duplicate resolve/cancel, and cleans up exactly once.
+        let answeredID = UUID()
+        let registered = LockedBox<Set<UUID>>([])
+        let answerTask = Task<Bool, Never> {
+            await host.request(
+                approvalID: answeredID,
+                sessionID: sessionID,
+                turnID: turnA,
+                messageID: messageA,
+                onRegistered: { registered.mutate { $0.insert(answeredID) } }
+            )
+        }
+        for _ in 0..<200 {
+            if registered.value.contains(answeredID) { break }
+            try await Task.sleep(for: .milliseconds(1))
+        }
+        #expect(registered.value.contains(answeredID))
+        #expect(await host.isPending(answeredID))
+
+        let first = await host.resolve(approvalID: answeredID, approved: true)
+        #expect(first?.answered == true && first?.sessionID == sessionID && first?.messageID == messageA)
+        #expect(await answerTask.value == true)
+        #expect(await !host.isPending(answeredID))
+        #expect(await host.clearCount(for: messageA) == 1)
+
+        #expect(await host.resolve(approvalID: answeredID, approved: false) == nil)
+        #expect(await host.cancel(approvalID: answeredID) == nil)
+        #expect(await host.clearCount(for: messageA) == 1)
+
+        // 2. Answer-after-stop: resolve returns answered: false and resumes false when isTurnActive is false.
+        let staleID = UUID()
+        let staleTask = Task<Bool, Never> {
+            await host.request(
+                approvalID: staleID,
+                sessionID: sessionID,
+                turnID: turnA,
+                messageID: messageStale,
+                onRegistered: { registered.mutate { $0.insert(staleID) } }
+            )
+        }
+        for _ in 0..<200 {
+            if registered.value.contains(staleID) { break }
+            try await Task.sleep(for: .milliseconds(1))
+        }
+        await host.setActiveTurn(nil, for: sessionID)
+        let staleResult = await host.resolve(approvalID: staleID, approved: true)
+        #expect(
+            staleResult?.answered == false && staleResult?.sessionID == sessionID
+                && staleResult?.messageID == messageStale)
+        #expect(await staleTask.value == false)
+        #expect(await host.clearCount(for: messageStale) == 1)
+        #expect(await host.resolve(approvalID: staleID, approved: true) == nil)
+        #expect(await host.clearCount(for: messageStale) == 1)
+
+        // 3. Unanswered approval times out promptly, resumes false, and cleans up exactly once.
+        await host.setActiveTurn(turnA, for: sessionID)
+        let timedOutID = UUID()
+        let timeoutTask = Task<Bool, Never> {
+            await host.request(
+                approvalID: timedOutID,
+                sessionID: sessionID,
+                turnID: turnA,
+                messageID: messageTimeout,
+                onRegistered: { registered.mutate { $0.insert(timedOutID) } }
+            )
+        }
+        #expect(await timeoutTask.value == false)
+        #expect(await !host.isPending(timedOutID))
+        #expect(await host.clearCount(for: messageTimeout) == 1)
+        #expect(await host.resolve(approvalID: timedOutID, approved: true) == nil)
+        #expect(await host.cancel(approvalID: timedOutID) == nil)
+        #expect(await host.clearCount(for: messageTimeout) == 1)
+
+        // 4. denyAll clears only matching turn approvals synchronously, drops isPending immediately,
+        //    skips queued broadcast emits, and cleans each card exactly once.
+        let cancelID = UUID()
+        let keepID = UUID()
+        let cancelTask = Task<Bool, Never> {
+            await host.request(
+                approvalID: cancelID,
+                sessionID: sessionID,
+                turnID: turnA,
+                messageID: messageCancel,
+                onRegistered: { registered.mutate { $0.insert(cancelID) } }
+            )
+        }
+        for _ in 0..<200 {
+            if registered.value.contains(cancelID) { break }
+            try await Task.sleep(for: .milliseconds(1))
+        }
+        #expect(registered.value.contains(cancelID))
+
+        await host.setActiveTurn(turnB, for: sessionID)
+        let keepTask = Task<Bool, Never> {
+            await host.request(
+                approvalID: keepID,
+                sessionID: sessionID,
+                turnID: turnB,
+                messageID: messageB,
+                onRegistered: { registered.mutate { $0.insert(keepID) } }
+            )
+        }
+        for _ in 0..<200 {
+            if registered.value.contains(keepID) { break }
+            try await Task.sleep(for: .milliseconds(1))
+        }
+        #expect(registered.value.contains(keepID))
+
+        let deniedAndSkipped = await host.denyAndCheckEmitSkipped(
+            sessionID: sessionID, turnID: turnA, approvalID: cancelID)
+        #expect(deniedAndSkipped)
+        #expect(await cancelTask.value == false)
+        #expect(await host.clearCount(for: messageCancel) == 1)
+        #expect(await host.cancel(approvalID: cancelID) == nil)
+        #expect(await host.clearCount(for: messageCancel) == 1)
+        #expect(await host.isPending(keepID))
+        #expect(await host.clearCount(for: messageB) == 0)
+
+        let keptAnswer = await host.resolve(approvalID: keepID, approved: true)
+        #expect(keptAnswer?.answered == true && keptAnswer?.sessionID == sessionID && keptAnswer?.messageID == messageB)
+        #expect(await keepTask.value == true)
+        #expect(await host.clearCount(for: messageB) == 1)
+    }
+
+    @Test(
+        "ApprovalsLinkCapability round-trips detail/isUndoable, answers active requests, and rejects timed-out approvals"
+    )
+    func approvalsCapabilityAnswersAndTimesOutOverSecureChannel() async throws {
+        let approvalHost = TestApprovalHost(timeout: .milliseconds(150))
+        let relay = AgentRelayCapability(
+            onRunRemoteAsk: { _, _ in RemoteAskResponse(accepted: true, threadLabel: "Mac", summary: "") }
+        )
+        let approvals = ApprovalsLinkCapability { decision, _ in
+            await approvalHost.resolve(approvalID: decision.approvalID, approved: decision.approved)?.answered == true
+        }
+        let (host, clientSession, _) = try await connect(scope: .approve, relay)
+        await host.register(approvals)
+        let client = DeviceLinkClient(session: clientSession)
+
+        let sessionID = UUID()
+        let turnID = UUID()
+        let liveMessageID = UUID()
+        let expiredMessageID = UUID()
+        await approvalHost.setActiveTurn(turnID, for: sessionID)
+
+        let frameStream = await client.subscribeAgentFrames(sessionID: sessionID)
+        let frameCollector = Task<RemoteChatApproval?, Never> {
+            for await frame in frameStream {
+                if case .approvalRequired(let approval) = frame.event {
+                    return approval
+                }
+            }
+            return nil
+        }
+
+        let liveID = UUID()
+        let wireApproval = RemoteChatApproval(
+            id: liveID,
+            summary: "Run swift test",
+            site: "",
+            toolName: "workspace_run",
+            detail: "swift test --package-path Packages/OhmDeviceLink",
+            isUndoable: true
+        )
+        let registered = LockedBox<Set<UUID>>([])
+        let liveTask = Task<Bool, Never> {
+            await approvalHost.request(
+                approvalID: liveID,
+                sessionID: sessionID,
+                turnID: turnID,
+                messageID: liveMessageID,
+                onRegistered: { registered.mutate { $0.insert(liveID) } }
+            )
+        }
+        for _ in 0..<200 {
+            if registered.value.contains(liveID) { break }
+            try await Task.sleep(for: .milliseconds(1))
+        }
+        try await host.emit(
+            event: try RemoteAgentStreamEvent.approvalRequired(wireApproval).toLinkEvent(
+                sessionID: sessionID, turnID: turnID.uuidString, sequence: 1),
+            requiredScope: .approve
+        )
+        let receivedApproval = await frameCollector.value
+        #expect(receivedApproval == wireApproval)
+        #expect(receivedApproval?.detail == "swift test --package-path Packages/OhmDeviceLink")
+        #expect(receivedApproval?.isUndoable == true)
+
+        try await client.respondApproval(approvalID: liveID, approved: true)
+        #expect(await liveTask.value == true)
+        #expect(await approvalHost.clearCount(for: liveMessageID) == 1)
+
+        let expiredID = UUID()
+        let expiredTask = Task<Bool, Never> {
+            await approvalHost.request(
+                approvalID: expiredID,
+                sessionID: sessionID,
+                turnID: turnID,
+                messageID: expiredMessageID,
+                onRegistered: { registered.mutate { $0.insert(expiredID) } }
+            )
+        }
+        #expect(await expiredTask.value == false)
+        #expect(await approvalHost.clearCount(for: expiredMessageID) == 1)
+
+        await #expect(throws: (any Error).self) {
+            try await client.respondApproval(approvalID: expiredID, approved: true)
+        }
+        #expect(await approvalHost.clearCount(for: expiredMessageID) == 1)
+
+        await clientSession.close()
+        await host.close()
+    }
+
+    @Test("Control calls (stop, approvals.respond) bypass the 16-slot regular RPC limit and overflow fails cleanly")
+    func controlCallsBypassRegularBackpressure() async throws {
+        let gate = AsyncStream<Void>.makeStream()
+        let startedCount = LockedBox(0)
+        let stopCalled = LockedBox(false)
+        let approvalCalled = LockedBox(false)
+        let allStarted = AsyncStream<Void>.makeStream()
+
+        let relay = AgentRelayCapability(
+            onListChatSessions: {
+                let count = {
+                    var value = 0
+                    startedCount.mutate {
+                        $0 += 1
+                        value = $0
+                    }
+                    return value
+                }()
+                if count == 16 {
+                    allStarted.continuation.yield(())
+                }
+                for await _ in gate.stream {
+                    break
+                }
+                return RemoteChatList([])
+            },
+            onStopChatSession: { _, _, _ in
+                stopCalled.mutate { $0 = true }
+                return true
+            },
+            onRunRemoteAsk: { _, _ in RemoteAskResponse(accepted: false, threadLabel: "", summary: "") }
+        )
+        let approvals = ApprovalsLinkCapability { _, _ in
+            approvalCalled.mutate { $0 = true }
+            return true
+        }
+        let (host, clientSession, _) = try await connect(scope: .approve, relay)
+        await host.register(approvals)
+        let client = DeviceLinkClient(session: clientSession)
+
+        // Fill all 16 regular slots with slow calls.
+        var slowTasks: [Task<[RemoteChatSessionSummary], Error>] = []
+        for _ in 0..<16 {
+            slowTasks.append(Task { try await client.listChatSessions().chats })
+        }
+        var startedIterator = allStarted.stream.makeAsyncIterator()
+        _ = await startedIterator.next()
+
+        // 17th regular call must fail with busy message instead of queueing unboundedly.
+        do {
+            _ = try await client.listChatSessions()
+            Issue.record("17th concurrent regular call must fail with busy error")
+        } catch {
+            #expect(error.localizedDescription.contains("Too many concurrent requests"))
+        }
+
+        // Control calls must still succeed immediately while all 16 regular calls are blocked.
+        #expect(try await client.stopChatSession(UUID()) == true)
+        try await client.respondApproval(approvalID: UUID(), approved: true)
+        #expect(stopCalled.value == true)
+        #expect(approvalCalled.value == true)
+
+        gate.continuation.finish()
+        for task in slowTasks {
+            _ = try await task.value
+        }
+        await clientSession.close()
+        await host.close()
+    }
+
+    @Test("Turn-scoped stop ignores a stale turnID after a newer turn claims the session; nil stops session-wide")
+    func turnScopedStopIgnoresStaleTurnID() async throws {
+        let sessionID = UUID()
+        let activeTurn = LockedBox<String?>("turn-b")
+        let stoppedTurns = LockedBox<[String]>([])
+        let relay = AgentRelayCapability(
+            onStopChatSession: { id, turnID, _ in
+                guard id == sessionID else { return false }
+                if let turnID, activeTurn.value != turnID {
+                    return true
+                }
+                if let current = activeTurn.value {
+                    stoppedTurns.mutate { $0.append(current) }
+                    activeTurn.mutate { $0 = nil }
+                }
+                return true
+            },
+            onRunRemoteAsk: { _, _ in RemoteAskResponse(accepted: false, threadLabel: "", summary: "") }
+        )
+        let (host, clientSession, _) = try await connect(scope: .approve, relay)
+        let client = DeviceLinkClient(session: clientSession)
+
+        // Delayed stop for turn-a must not stop turn-b.
+        #expect(try await client.stopChatSession(sessionID, turnID: "turn-a"))
+        #expect(activeTurn.value == "turn-b")
+        #expect(stoppedTurns.value.isEmpty)
+
+        // Session-wide stop (turnID == nil) still stops the active turn.
+        #expect(try await client.stopChatSession(sessionID))
+        #expect(activeTurn.value == nil)
+        #expect(stoppedTurns.value == ["turn-b"])
+
+        await clientSession.close()
+        await host.close()
+    }
+
+    @Test("DeviceLinkHostServer drops reconnect when hosting stops or peer is revoked mid-handshake")
+    func hostServerRejectsStaleHostingGenerationAndMidHandshakeRevoke() async throws {
+        let hostIdentity = DeviceIdentity(name: "Mac mini", kind: .macDesktop)
+        let peerIdentity = DeviceIdentity(name: "MacBook Pro", kind: .macBook)
+        let paired = LockedBox<[String: LinkedDevice]>([
+            peerIdentity.fingerprint: LinkedDevice(
+                id: peerIdentity.deviceID,
+                name: peerIdentity.name,
+                kind: peerIdentity.kind,
+                publicKeyFingerprint: peerIdentity.fingerprint,
+                publicKeyData: peerIdentity.publicKeyData,
+                grantedScope: .approve,
+                routes: []
+            )
+        ])
+        let looks = LockedBox(0)
+        let reached = AsyncStream<Void>.makeStream()
+        let release = AsyncStream<Void>.makeStream()
+        let listener = InMemoryListenerTransport()
+        let server = DeviceLinkHostServer(
+            identity: hostIdentity,
+            transport: listener,
+            lookupPeer: { fp in
+                looks.mutate { $0 += 1 }
+                if looks.value == 2 {
+                    reached.continuation.yield(())
+                    for await _ in release.stream { break }
+                }
+                return paired.value[fp]
+            },
+            onPeerPaired: { _ in }
+        )
+
+        // Case 1: peer revoked while acceptIncoming is suspended on its second look at the peer.
+        await server.startHosting()
+        let (cPipe1, sPipe1) = await InMemoryLinkPipe.makePair()
+        listener.yield(sPipe1)
+        let ch1 = try await SecureChannel.establish(
+            over: cPipe1,
+            localIdentity: peerIdentity,
+            isInitiator: true,
+            expectedPeerFingerprint: hostIdentity.fingerprint
+        )
+        var reachedIterator = reached.stream.makeAsyncIterator()
+        _ = await reachedIterator.next()
+        paired.mutate { $0.removeAll() }
+        release.continuation.finish()
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(await server.connectedPeerCount == 0)
+        await ch1.close()
+        await server.stopHosting()
+
+        // Case 2: stopHosting + restartHosting during that look must not admit the stale generation.
+        paired.mutate {
+            $0[peerIdentity.fingerprint] = LinkedDevice(
+                id: peerIdentity.deviceID,
+                name: peerIdentity.name,
+                kind: peerIdentity.kind,
+                publicKeyFingerprint: peerIdentity.fingerprint,
+                publicKeyData: peerIdentity.publicKeyData,
+                grantedScope: .approve,
+                routes: []
+            )
+        }
+        let looks2 = LockedBox(0)
+        let reached2 = AsyncStream<Void>.makeStream()
+        let release2 = AsyncStream<Void>.makeStream()
+        let server2 = DeviceLinkHostServer(
+            identity: hostIdentity,
+            transport: listener,
+            lookupPeer: { fp in
+                looks2.mutate { $0 += 1 }
+                if looks2.value == 2 {
+                    reached2.continuation.yield(())
+                    for await _ in release2.stream { break }
+                }
+                return paired.value[fp]
+            },
+            onPeerPaired: { _ in }
+        )
+        await server2.startHosting()
+        let (cPipe2, sPipe2) = await InMemoryLinkPipe.makePair()
+        listener.yield(sPipe2)
+        let ch2 = try await SecureChannel.establish(
+            over: cPipe2,
+            localIdentity: peerIdentity,
+            isInitiator: true,
+            expectedPeerFingerprint: hostIdentity.fingerprint
+        )
+        var reachedIterator2 = reached2.stream.makeAsyncIterator()
+        _ = await reachedIterator2.next()
+        await server2.stopHosting()
+        await server2.startHosting()
+        release2.continuation.finish()
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(await server2.connectedPeerCount == 0)
+        await ch2.close()
+        await server2.stopHosting()
+    }
+}
+
+private actor TestApprovalHost {
+    private let ledger: RemoteApprovalLedger
+    private var activeTurns: [UUID: UUID] = [:]
+    private(set) var clearCounts: [UUID: Int] = [:]
+    private(set) var emittedApprovalIDs: [UUID] = []
+
+    init(timeout: Duration = .milliseconds(120)) {
+        self.ledger = RemoteApprovalLedger(timeout: timeout)
+    }
+
+    func setActiveTurn(_ turnID: UUID?, for sessionID: UUID) {
+        activeTurns[sessionID] = turnID
+    }
+
+    func isPending(_ approvalID: UUID) -> Bool {
+        ledger.isPending(approvalID)
+    }
+
+    func clearCount(for messageID: UUID) -> Int {
+        clearCounts[messageID, default: 0]
+    }
+
+    func request(
+        approvalID: UUID,
+        sessionID: UUID,
+        turnID: UUID,
+        messageID: UUID,
+        onRegistered: @Sendable () -> Void = {}
+    ) async -> Bool {
+        guard !Task.isCancelled, activeTurns[sessionID] == turnID else { return false }
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                guard !Task.isCancelled, self.activeTurns[sessionID] == turnID else {
+                    continuation.resume(returning: false)
+                    return
+                }
+                self.ledger.register(
+                    approvalID: approvalID,
+                    sessionID: sessionID,
+                    turnID: turnID,
+                    messageID: messageID,
+                    continuation: continuation,
+                    onTimeout: { [weak self] id in
+                        await self?.cancel(approvalID: id)
+                    }
+                )
+                onRegistered()
+                Task { [weak self] in
+                    await self?.emitIfPending(approvalID: approvalID, sessionID: sessionID, turnID: turnID)
+                }
+            }
+        } onCancel: {
+            Task { [weak self] in
+                await self?.cancel(approvalID: approvalID)
+            }
+        }
+    }
+
+    func emitIfPending(approvalID: UUID, sessionID: UUID, turnID: UUID) {
+        guard ledger.isPending(approvalID), activeTurns[sessionID] == turnID else { return }
+        emittedApprovalIDs.append(approvalID)
+    }
+
+    func resolve(approvalID: UUID, approved: Bool) -> (answered: Bool, sessionID: UUID, messageID: UUID)? {
+        guard
+            let result = ledger.resolve(
+                approvalID: approvalID,
+                approved: approved,
+                isTurnActive: { sid, tid in self.activeTurns[sid] == tid }
+            )
+        else { return nil }
+        clearCounts[result.messageID, default: 0] += 1
+        return result
+    }
+
+    @discardableResult
+    func cancel(approvalID: UUID) -> (sessionID: UUID, messageID: UUID)? {
+        guard let cleared = ledger.cancel(approvalID: approvalID) else { return nil }
+        clearCounts[cleared.messageID, default: 0] += 1
+        return cleared
+    }
+
+    func denyAndCheckEmitSkipped(sessionID: UUID, turnID: UUID?, approvalID: UUID) -> Bool {
+        let countBefore = emittedApprovalIDs.count
+        for cleared in ledger.denyAll(sessionID: sessionID, turnID: turnID) {
+            clearCounts[cleared.messageID, default: 0] += 1
+        }
+        let stillPending = ledger.isPending(approvalID)
+        emitIfPending(approvalID: approvalID, sessionID: sessionID, turnID: turnID ?? UUID())
+        return !stillPending && emittedApprovalIDs.count == countBefore
+    }
+}
+
+private actor SilentLinkPipe: LinkPipe {
+    let routeKind: LinkRouteKind = .bonjourLAN
+    private var closed = false
+    private var waiter: CheckedContinuation<Data, Error>?
+
+    func sendFrame(_ data: Data) async throws {
+        if closed { throw DeviceLinkError.transportClosed }
+    }
+
+    func receiveFrame() async throws -> Data {
+        if closed { throw DeviceLinkError.transportClosed }
+        return try await withCheckedThrowingContinuation { cont in
+            if closed {
+                cont.resume(throwing: DeviceLinkError.transportClosed)
+            } else {
+                waiter = cont
+            }
+        }
+    }
+
+    func close() async {
+        closed = true
+        waiter?.resume(throwing: DeviceLinkError.transportClosed)
+        waiter = nil
+    }
+}
+
+private actor FaultInjectingLinkPipe: LinkPipe {
+    let routeKind: LinkRouteKind
+    let maxFrameBytes: Int
+    private let wrapped: any LinkPipe
+    private var nextSendError: DeviceLinkError?
+    private(set) var sendAttempts = 0
+
+    init(wrapping wrapped: any LinkPipe, maxFrameBytes: Int = 4 * 1024 * 1024) {
+        self.routeKind = wrapped.routeKind
+        self.maxFrameBytes = maxFrameBytes
+        self.wrapped = wrapped
+    }
+
+    func setNextSendError(_ error: DeviceLinkError?) {
+        nextSendError = error
+    }
+
+    func sendFrame(_ data: Data) async throws {
+        sendAttempts += 1
+        if let error = nextSendError {
+            nextSendError = nil
+            throw error
+        }
+        try await wrapped.sendFrame(data)
+    }
+
+    func receiveFrame() async throws -> Data {
+        try await wrapped.receiveFrame()
+    }
+
+    func close() async {
+        await wrapped.close()
+    }
+}
+
+final class InMemoryListenerTransport: LinkListenerTransport, @unchecked Sendable {
+    let supportedKinds: Set<LinkRouteKind> = [.bonjourLAN]
+    private let lock = NSLock()
+    private var continuation: AsyncThrowingStream<any LinkPipe, Error>.Continuation?
+    var acceptsDials = false
+
+    func listen(serviceName: String, deviceKind: DeviceKind, fingerprintPrefix: String) -> AsyncThrowingStream<
+        any LinkPipe, Error
+    > {
+        AsyncThrowingStream { cont in
+            lock.withLock { continuation = cont }
+        }
+    }
+
+    func yield(_ pipe: any LinkPipe) {
+        let cont = lock.withLock { continuation }
+        cont?.yield(pipe)
+    }
+
+    func dial(_ route: LinkRoute) async throws -> any LinkPipe {
+        guard acceptsDials else { throw DeviceLinkError.transportClosed }
+        let (client, server) = await InMemoryLinkPipe.makePair()
+        yield(server)
+        return client
+    }
+
+    func stopListening() async {
+        let cont = lock.withLock { () -> AsyncThrowingStream<any LinkPipe, Error>.Continuation? in
+            let current = continuation
+            continuation = nil
+            return current
+        }
+        cont?.finish()
+    }
 }
 
 /// Minimal lock-guarded box so `@Sendable` handlers can record calls for assertions.
-private final class LockedBox<Value: Sendable>: @unchecked Sendable {
+final class LockedBox<Value: Sendable>: @unchecked Sendable {
     private let lock = NSLock()
     private var stored: Value
     init(_ value: Value) { stored = value }

@@ -10,7 +10,7 @@ public sealed record OverwriteCloud(IReadOnlyList<SyncRecord> Records) : CloudSy
     #region Actions - Sync
 
     internal override IncomingSyncRecords? Apply(NativeSessionAuthority workspace, CloudSyncTurn turn) {
-        var records = new IncomingSyncRecords(Records);
+        var records = new IncomingSyncRecords(turn.Session(Records, SettingsSource.WholeCloud));
         workspace.Overwriting(turn.Sync, records, turn.Now);
         return records;
     }

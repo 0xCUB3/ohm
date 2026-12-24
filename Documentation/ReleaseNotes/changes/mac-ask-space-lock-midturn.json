@@ -1,0 +1,12 @@
+{
+  "entries": [
+    {
+      "id": "mac-ask-space-lock-midturn",
+      "category": "fixed",
+      "message": "Locking a Space stops running Ask turns from reading that Space's memory.",
+      "platforms": [
+        "mac"
+      ]
+    }
+  ]
+}

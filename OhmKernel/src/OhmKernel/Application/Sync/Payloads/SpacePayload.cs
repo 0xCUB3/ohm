@@ -8,7 +8,8 @@ namespace OhmKernel.Application;
 /// browses, who may open it and when someone last chose, whether it uses
 /// Ohm Passwords once someone chose, its saved tabs' disclosure, the session
 /// it browses with as a Sub-Space or a primary once someone chose, its splits'
-/// metadata and its position among the Spaces. Where it keeps its passwords
+/// metadata, what an earlier version had its chats told, and its position among
+/// the Spaces. Where it keeps its passwords
 /// stays with each device.
 internal sealed partial record SpacePayload(
     Guid Id,
@@ -28,6 +29,8 @@ internal sealed partial record SpacePayload(
     bool? SeparatesPinnedTabs,
     SyncTime? SeparatesPinnedTabsModifiedAt,
     SyncTime? ProtectionModifiedAt,
+    string? Instructions,
+    SyncTime? InstructionsModifiedAt,
     bool IsSavedTabsExpanded,
     SyncTime? SavedTabsExpansionModifiedAt,
     IReadOnlyList<SplitGroupPayload>? SplitGroups,
@@ -42,7 +45,8 @@ internal sealed partial record SpacePayload(
         StoredSessionCodec.Key.AccessPolicy, StoredSessionCodec.Key.AccessPolicyModifiedAt, SyncPayload.Key.CredentialsEnabled,
         StoredSessionCodec.Key.CredentialsEnabledModifiedAt, StoredSessionCodec.Key.PrimarySpaceId, StoredSessionCodec.Key.SharedProfileId,
         StoredSessionCodec.Key.MembershipModifiedAt, StoredSessionCodec.Key.SeparatesPinnedTabs,
-        StoredSessionCodec.Key.SeparatesPinnedTabsModifiedAt, StoredSessionCodec.Key.ProtectionModifiedAt, StoredSessionCodec.Key.IsSavedTabsExpanded,
+        StoredSessionCodec.Key.SeparatesPinnedTabsModifiedAt, StoredSessionCodec.Key.ProtectionModifiedAt,
+        StoredSessionCodec.Key.Instructions, StoredSessionCodec.Key.InstructionsModifiedAt, StoredSessionCodec.Key.IsSavedTabsExpanded,
         StoredSessionCodec.Key.SavedTabsExpansionModifiedAt, StoredSessionCodec.Key.SplitGroups, SyncPayload.Key.OrderToken
     ];
 
@@ -95,6 +99,8 @@ internal sealed partial record SpacePayload(
             separatesPins,
             separatesPinsModifiedAt,
             value.OptionalTime(StoredSessionCodec.Key.ProtectionModifiedAt),
+            value.OptionalText(StoredSessionCodec.Key.Instructions),
+            value.OptionalTime(StoredSessionCodec.Key.InstructionsModifiedAt),
             value.OptionalFlag(StoredSessionCodec.Key.IsSavedTabsExpanded) ?? true,
             value.OptionalTime(StoredSessionCodec.Key.SavedTabsExpansionModifiedAt),
             value.OptionalArray(StoredSessionCodec.Key.SplitGroups) is { } groups ? SplitGroupPayload.Normalized(groups, value.Form) : null,
@@ -129,6 +135,8 @@ internal sealed partial record SpacePayload(
             Put(value, StoredSessionCodec.Key.SeparatesPinnedTabsModifiedAt, pinsModifiedAt, form);
         }
         Put(value, StoredSessionCodec.Key.ProtectionModifiedAt, ProtectionModifiedAt, form);
+        if (Instructions is { } instructions) value[StoredSessionCodec.Key.Instructions] = instructions;
+        Put(value, StoredSessionCodec.Key.InstructionsModifiedAt, InstructionsModifiedAt, form);
         if (SplitGroups is { } groups)
             value[StoredSessionCodec.Key.SplitGroups] = new JsonArray([.. groups.Select(group => (JsonNode?)group.Encode(form))]);
         value[Key.OrderToken] = OrderToken;
@@ -142,6 +150,7 @@ internal sealed partial record SpacePayload(
     public override void Validate() {
         RequireText(Name, SyncedText.SpaceName.Limit);
         RequireText(Symbol, SyncedText.SpaceSymbol.Limit);
+        if (Instructions is { } instructions) RequireText(instructions, SyncedText.SpaceInstructions.Limit);
         if (SplitGroups is { } groups) {
             if (groups.Count > MaximumSplitGroups || groups.Select(group => group.Id).Distinct().Count() != groups.Count)
                 throw new UnreadableSyncPayloadException();

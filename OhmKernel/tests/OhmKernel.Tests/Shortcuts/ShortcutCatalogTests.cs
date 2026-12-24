@@ -23,7 +23,7 @@ public sealed class ShortcutCatalogTests {
         "toggleTranslationToolbar", "openFile", "findNext", "findPrevious", "capturePage",
         "mostRecentTabBackward", "clearSiteCookies", "clearSiteCache", "toggleSelectedTabSaved", "openNextExtension",
         "clearAllTabs", "collapseAllFolders", "copyPageTitle", "showPageQRCode", "openPageInPrivateWindow",
-        "returnToSavedAddress", "toggleAskPanel", "openAsk", "askAboutPage"
+        "returnToSavedAddress", "toggleAskPanel", "openAsk", "askAboutPage", "toggleCommandBar", "toggleReaderFocus"
     ];
 
     private static readonly IReadOnlyList<ShortcutCommand> Offered = ShortcutCommand.All;
@@ -72,6 +72,13 @@ public sealed class ShortcutCatalogTests {
         ShortcutCommand.All.Select(command => command.DefaultShortcut(DevicePlatform.Windows)).OfType<ShortcutDefault>(),
         shortcut => Assert.False(shortcut.Keys.Modifiers.HasFlag(ShortcutModifiers.Control)));
 
+    [Fact]
+    public void ReaderFocusIsOfferedOnlyOnDesktop() {
+        Assert.True(ShortcutCommand.ToggleReaderFocus.SupportsPlatform(DevicePlatform.Desktop));
+        Assert.False(ShortcutCommand.ToggleReaderFocus.SupportsPlatform(DevicePlatform.Windows));
+        Assert.False(ShortcutCommand.ToggleReaderFocus.SupportsPlatform(DevicePlatform.Mobile));
+    }
+
     [Theory]
     [InlineData("newQuickWindow", "newBlankWindow", "n", ShortcutChord.Command | ShortcutChord.Option)]
     [InlineData("newTab", "newQuickWindow", "n", ShortcutChord.Command | ShortcutChord.Option | ShortcutChord.Shift)]
@@ -80,6 +87,10 @@ public sealed class ShortcutCatalogTests {
     [InlineData("newTab", "capturePage", "2", ShortcutChord.Command | ShortcutChord.Shift)]
     [InlineData("newTab", "openNextExtension", "e", ShortcutChord.Command)]
     [InlineData("newTab", "archiveTab", "e", ShortcutChord.Command | ShortcutChord.Shift)]
+    [InlineData("newTab", "toggleAskPanel", "a", ShortcutChord.Command | ShortcutChord.Option)]
+    [InlineData("newTab", "openAsk", "a", ShortcutChord.Command | ShortcutChord.Shift)]
+    [InlineData("newTab", "toggleCommandBar", "k", ShortcutChord.Command)]
+    [InlineData("newTab", "toggleReaderFocus", "r", ShortcutChord.Command | ShortcutChord.Control)]
     public void MacDefaultsAddedLaterYieldToAPersistedCustomChord(string owner, string displaced, string key, int modifiers) {
         var overrides = ShortcutOverrides.Restore([new(owner, Key(key, modifiers)), new("showHistory", null)]);
         var bindings = overrides.Bindings(Offered, DevicePlatform.Desktop).ToDictionary(binding => binding.Command.Name);
@@ -101,5 +112,15 @@ public sealed class ShortcutCatalogTests {
         var bindings = overrides.Bindings(Offered, DevicePlatform.Desktop).ToDictionary(binding => binding.Command.Name);
         Assert.Null(bindings["mostRecentTabBackward"].Keys);
         Assert.NotNull(ShortcutCommand.MostRecentTabBackward.DefaultShortcut(DevicePlatform.Mobile));
+    }
+
+    /// A window lists what it can't run without knowing its page, which the platform's own command then checks, so a
+    /// command on the page is never ruled out for want of one.
+    [Fact]
+    public void AWindowThatNamesNoPageLeavesAskingAboutItToThePlatform() {
+        var facts = new WindowCommandFacts(ShowsSpace: true, IsPrivate: false, ShownTab: null, HasArchivedTabs: false,
+            HasSplitCandidate: false, CardCount: 1, HasOpenFolder: false);
+        Assert.True(ShortcutCommand.AskAboutPage.IsAvailable(facts));
+        Assert.Equal(ShortcutCommand.CopyPageLink.IsAvailable(facts), ShortcutCommand.AskAboutPage.IsAvailable(facts));
     }
 }

@@ -1,0 +1,10 @@
+{
+  "entries": [
+    {
+      "id": "mac-subspace-history-uses-group-history",
+      "category": "fixed",
+      "message": "Show up-to-date browsing history in sub-Spaces in the History menu and Command Palette.",
+      "platforms": ["mac"]
+    }
+  ]
+}

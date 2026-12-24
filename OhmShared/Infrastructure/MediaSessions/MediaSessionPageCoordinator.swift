@@ -10,7 +10,6 @@ protocol BrowserMediaSessionTransport: AnyObject {
     var mediaSessionLocation: String? { get }
     /// Starts reporting the current document under `documentIdentifier`.
     func activateMediaSession(documentIdentifier: String)
-    func performMediaSessionAction(_ action: MediaSessionAction, documentIdentifier: String)
     func setMediaSessionMuted(_ muted: Bool, documentIdentifier: String)
 }
 
@@ -119,17 +118,6 @@ final class BrowserMediaSessionPageCoordinator {
             fallbackTitle: fallbackTitle(),
             endpoint: endpoint
         )
-    }
-
-    func perform(
-        _ action: MediaSessionAction,
-        documentIdentifier: String
-    ) {
-        guard self.documentIdentifier == documentIdentifier,
-            documentIdentifier.count
-                <= BrowserMediaSessionPageEventDecoder.maximumDocumentIdentifierLength
-        else { return }
-        transport?.performMediaSessionAction(action, documentIdentifier: documentIdentifier)
     }
 
     /// Muting is an element property rather than a Media Session action, so it

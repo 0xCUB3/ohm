@@ -1,6 +1,5 @@
 import {
     type ButtonPrompt,
-    EngineKind,
     ExtensionRemovalQuestion,
     performPromptSurface,
     type PromptSurfacePerformer,
@@ -51,9 +50,7 @@ export class ExtensionRemovalRequest implements PromptSurfacePerformer {
             if (space && !core.state.installedExtensions.has(space.profileId)) {
                 await ExtensionRegistry.of(this.session).list(space);
             }
-            const surface = await core.query(
-                ExtensionRemovalQuestion({ spaceId, engine: EngineKind.chromium, extensionId }),
-            );
+            const surface = await core.query(ExtensionRemovalQuestion({ spaceId, extensionId }));
             performPromptSurface(surface, this);
         } catch (error: unknown) {
             if (!(error instanceof CoreRejection)) throw error;

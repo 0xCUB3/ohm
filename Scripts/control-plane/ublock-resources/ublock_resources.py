@@ -10,7 +10,9 @@ the source's digest, with `generate.mjs`, and checks it against the lock's
 digest, so a build always produces the published bytes. `publish` releases it
 with uBlock Origin's licence and a pointer to its source, once per tag; a
 release that holds anything else is never replaced. Node.js runs the
-generator.
+generator. `published --require` downloads what the core downloads and fails
+unless it is the pinned file: without it Ohm runs no scriptlet at all, so sites
+that need them, such as YouTube, show their ads.
 
 The core names the release in `FilterLibrary.ResourcesRelease` and pins the
 asset's digest in `FilterLibrary.ResourcesSHA256`, refusing any other bytes; a
@@ -91,6 +93,23 @@ def build(lock: dict, folder: Path, update: bool) -> tuple[Path, Path]:
     return output, source / "LICENSE.txt"
 
 
+def address(lock: dict) -> str:
+    """The address the core downloads the resources from."""
+    return f"https://github.com/{GITHUB_REPOSITORY}/releases/download/{lock['tag']}/{lock['asset']}"
+
+
+def download_problem(lock: dict) -> str | None:
+    """Why the core can't load what `address` serves, or None when it can."""
+    try:
+        with urllib.request.urlopen(address(lock), timeout=120) as response:
+            digest = hashlib.sha256(response.read()).hexdigest()
+    except OSError as error:
+        return f"{address(lock)} can't be downloaded: {error}"
+    if digest != lock["assetSHA256"]:
+        return f"{address(lock)} hashes to {digest}, not the lock's {lock['assetSHA256']}"
+    return None
+
+
 def published(lock: dict, repository: str) -> list[str] | None:
     """The assets of the lock's release, or None when there is no release."""
     result = subprocess.run(["gh", "release", "view", lock["tag"], "--repo", repository, "--json", "assets"],
@@ -109,13 +128,21 @@ def main():
     publish_command = commands.add_parser("publish", help="Build and release the resources once per tag")
     publish_command.add_argument("--repository", default=GITHUB_REPOSITORY)
     publish_command.add_argument("--dry-run", action="store_true", help="Verify without uploading")
+    published_command = commands.add_parser("published", help="Say whether the core can download the pinned resources")
+    published_command.add_argument("--require", action="store_true", help="Fail when it can't")
     commands.add_parser("url", help="Print the address the core downloads")
     args = parser.parse_args()
 
     lock = read_lock()
     check_core(lock)
     if args.command == "url":
-        print(f"https://github.com/{GITHUB_REPOSITORY}/releases/download/{lock['tag']}/{lock['asset']}")
+        print(address(lock))
+        return
+    if args.command == "published":
+        problem = download_problem(lock)
+        print(f"{lock['tag']}: {problem or 'published'}")
+        if args.require and problem:
+            raise SystemExit("Publish the resources with ublock_resources.py publish; without them Ohm runs no scriptlets.")
         return
     with tempfile.TemporaryDirectory(prefix="ohm-ublock-") as temporary:
         folder = Path(temporary)

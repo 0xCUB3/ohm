@@ -44,6 +44,9 @@ internal sealed class Page {
     /// How the page presents while it has no tab, as it opened.
     public TransientPresentation? Transient { get; }
 
+    /// Whether the page is an agent's hidden copy, which no window shows.
+    internal bool IsHidden => TabId is null && Transient is { IsSeen: false };
+
     /// The desktop shell's handoff for this page, while the Quick Window
     /// owns it or is waiting for it. Shared read models handle adoption directly.
     internal OfferedWindowHandoff? WindowHandoff { get; set; }
@@ -82,7 +85,8 @@ internal sealed class Page {
                 WithCertificate: SiteConnection(security: live.Security, origin: SiteControlOrigin, hasCertificate: true),
                 IsErrorPage: SiteControlShowsError, ListingExtensionId: SiteControlListingExtensionId)
                 : null;
-            return new(Id, WorkspaceId, SpaceId, TabId, Engine.Kind, Phase, live, SiteControlDocument: siteControl, WindowId: WindowId);
+            return new(Id, WorkspaceId, SpaceId, TabId, Engine.Kind, Phase, live, SiteControlDocument: siteControl, WindowId: WindowId,
+                SignIn: SignIn.Stage);
         }
     }
 
@@ -97,12 +101,25 @@ internal sealed class Page {
         History.CanGoForward,
         PageSecurity.Judging(shown.Security, shown.Url), failure, shown.Media) { DisplayedAddress = displayedAddress };
 
+    /// What learns how the person signs in to the page's site with an account
+    /// they have elsewhere, shared with the page that opened this one to.
+    public SignInWatch SignIn { get; }
+
     /// The page's back and forward history across the engines it moved
     /// through, as their reports and the page's moves left it.
     public PageHistory History { get; private set; } = new();
 
     /// The icon the engine last reported for the document the page shows.
     public PageIcon? Icon { get; private set; }
+
+    /// The requests the content filter stopped of the document the page
+    /// shows, by registrable domain.
+    private readonly Dictionary<string, int> blocked = [];
+
+    /// What the content filter stopped of the document the page shows.
+    public PageBlocking Blocking => blocked.Count == 0 ? PageBlocking.None : new(blocked.Values.Sum(),
+        [.. blocked.Select(entry => new BlockedTracker(entry.Key, entry.Value))
+            .OrderByDescending(tracker => tracker.Requests).ThenBy(tracker => tracker.Domain, StringComparer.Ordinal)]);
 
     /// What the page's engine last reported it shows, with the address the
     /// core asked it to load since.
@@ -230,12 +247,30 @@ internal sealed class Page {
     private string? rehostedAddress;
     private Guid? rehostedEntry;
 
+    /// The page moved to an engine that is yet to be asked to create it, and
+    /// what of its history that engine restores.
+    public bool AwaitsCreation { get; private set; }
+    private PageRestoreState? awaitedRestore;
+
+    /// Its engine holds the page, or is making it, so closing it closes that.
+    public bool IsAtEngine => Phase.HoldsEnginePage && !AwaitsCreation;
+
+    /// The site the page stays on its engine for, whatever engine the site is
+    /// chosen for: the one the person moved it there on. Another site's own
+    /// choice still moves the page.
+    private SiteOrigin? keptSite;
+
     /// Why the page moved to another engine, each reason once.
     private readonly HashSet<RehostReason> movedFor = [];
 
     /// The document that already handled a protected-media capability probe,
     /// either by preparing an engine fallback or by reporting it unplayable.
     private long? protectedMediaAttempt;
+
+    /// What the person answered the document `heldFor` names, in the Space it
+    /// names, without asking Ohm to remember it. Never saved or published.
+    private readonly Dictionary<PermissionQuestion, bool> heldAnswers = [];
+    private (long Document, Guid SpaceId) heldFor;
 
 
 
@@ -244,7 +279,7 @@ internal sealed class Page {
     #region Constructors
 
     public Page(Guid id, Engine engine, Guid profileId, Guid workspaceId, Guid spaceId, Guid? tabId, Guid windowId,
-        TransientPresentation? transient, bool openedByPage = false, Guid? openerTabId = null) {
+        TransientPresentation? transient, bool openedByPage = false, Guid? openerTabId = null, SignInWatch? signIn = null) {
         Id = id;
         Engine = engine;
         ProfileId = profileId;
@@ -255,6 +290,7 @@ internal sealed class Page {
         Transient = transient;
         OpenedByPage = openedByPage;
         OpenerTabId = openerTabId;
+        SignIn = signIn is { Stage: not SignInStage.None } ? signIn : new(id);
     }
 
     #endregion
@@ -294,8 +330,33 @@ internal sealed class Page {
     public void Return(Engine engine, string address, Guid? entry) =>
         Arrive(engine, address, load: entry is null ? null : address, entry);
 
+    /// The page's new engine creates it later, restoring `restore`.
+    public void AwaitCreation(PageRestoreState? restore) => (AwaitsCreation, awaitedRestore) = (true, restore);
+
+    /// What the page's engine restores as it creates the page now, taken once.
+    public PageRestoreState? TakeCreation() {
+        var restore = awaitedRestore;
+        (AwaitsCreation, awaitedRestore) = (false, null);
+        return restore;
+    }
+
+    /// The page loads `url` once its engine has created it, in place of what it
+    /// moved there for.
+    public void LoadOnceCreated(string url) => (rehostedAddress, rehostedEntry, awaitedRestore) = (url, null, null);
+
+    /// The page stays on its engine while it stays on `site`.
+    public void KeepEngine(SiteOrigin? site) => keptSite = site;
+
+    /// Whether the page stays on its engine at `url`, a page of the site it
+    /// keeps the engine for.
+    public bool KeepsEngine(string url) => keptSite is not null && new WebAddress(url).Origin == keptSite;
+
     /// Opens the failed view again on the same engine, retaining its owner.
-    public void RetryCreation(string? address) => Arrive(Engine, address, load: address, entry: null);
+    public void RetryCreation(string? address) {
+        var site = keptSite;
+        Arrive(Engine, address, load: address, entry: null);
+        KeepEngine(site);
+    }
 
     /// The page opens anew on `engine`, heading to `address`, and loads
     /// `load` once created, as `entry` when it names one.
@@ -303,6 +364,7 @@ internal sealed class Page {
         Documents++;
         Engine = engine;
         Phase = PagePhase.Opening;
+        keptSite = null;
         rehostedAddress = load;
         rehostedEntry = entry;
         shown = PageSnapshot.Blank with { PendingUrl = address };
@@ -323,6 +385,24 @@ internal sealed class Page {
         if (protectedMediaAttempt == Documents) return false;
         protectedMediaAttempt = Documents;
         return true;
+    }
+
+    /// The person answered `question` for the document the page shows, which
+    /// holds for that document alone while the page stays in its Space.
+    internal void Hold(PermissionQuestion question, bool grants) {
+        if (heldFor != (Documents, SpaceId)) heldAnswers.Clear();
+        heldFor = (Documents, SpaceId);
+        heldAnswers[question] = grants;
+    }
+
+    /// What the person answered the document the page shows when it asked
+    /// `question` before, or null when they have not.
+    internal bool? Held(PermissionQuestion question) =>
+        heldFor == (Documents, SpaceId) && heldAnswers.TryGetValue(question, out var grants) ? grants : null;
+
+    /// Lets go of each answer the page holds that `ends` says no longer does.
+    internal void ReleaseHeld(Func<PermissionQuestion, bool> ends) {
+        foreach (var question in heldAnswers.Keys.Where(ends).ToArray()) heldAnswers.Remove(question);
     }
 
     /// Whether the page ever moved to another engine for `reason`.
@@ -378,6 +458,16 @@ internal sealed class Page {
         isRecorded = false;
         record = null;
         if (!sameDocument) Icon = null;
+    }
+
+    /// Counts the requests the content filter stopped of the page's document,
+    /// by domain, from nothing for a new document. Answers whether the count
+    /// changed.
+    public bool Block(bool startsDocument, IReadOnlyDictionary<string, int> requests) {
+        bool changes = requests.Count > 0 || startsDocument && blocked.Count > 0;
+        if (startsDocument) blocked.Clear();
+        foreach (var (domain, count) in requests) blocked[domain] = blocked.GetValueOrDefault(domain) + count;
+        return changes;
     }
 
     /// A navigation finished at `url`, titled `title`, at `now`. Answers

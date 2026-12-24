@@ -4,7 +4,7 @@ import UIKit
 struct MobileBrowserWindowScene: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.scenePhase) private var scenePhase
-    @Environment(BrowserCloudSyncController.self) private var cloudSync
+    @Environment(BrowserSync.self) private var sync: BrowserSync?
     @Environment(OhmIntelligenceHost.self) private var ohm
 
     private let memoryPressure: BrowserMemoryPressureMonitor
@@ -12,6 +12,7 @@ struct MobileBrowserWindowScene: View {
     @State private var runtime = Runtime()
     private let makeModel: @MainActor () -> MobileBrowserWindowSceneModel
     @State private var workspaceKind: WorkspaceKind = .persistent
+    @State private var pendingPairInviteURL: URL?
 
     init(
         id: UUID,
@@ -63,6 +64,10 @@ struct MobileBrowserWindowScene: View {
 
     var body: some View {
         browserSurface
+            .background {
+                MobileWindowAppearance(
+                    colorScheme: workspaceKind.isPrivate ? .dark : BrowserDeviceAppearanceStore.shared.colorScheme)
+            }
             .environment(model.browser.core)
             .environment(model.browser.core.engines)
             .accessibilityElement(children: .contain)
@@ -73,9 +78,37 @@ struct MobileBrowserWindowScene: View {
                 guard scenePhase == .active else { return }
                 await model.sweepExpiredTabsWhileActive()
             }
-            .onAppear(perform: activateWindow)
-            .onDisappear(perform: closeWindowRuntime)
+            .onAppear { model.activateWindow() }
+            .onDisappear { model.closeWindowRuntime() }
             .onOpenURL(perform: openExternalURL)
+            .modifier(
+                BrowserHandoff(browser: model.browser, access: model.spaceAccess, isActive: scenePhase == .active)
+            )
+            .onContinueUserActivity(NSUserActivityTypeBrowsingWeb) { activity in
+                if let url = activity.webpageURL { openExternalURL(url) }
+            }
+            .alert(
+                pendingPairInviteURL.flatMap { OhmDeviceLinkBridge.inviteHostName(from: $0) }
+                    .map { String(localized: "Connect to “\($0)”?") } ?? String(localized: "Connect to this Mac?"),
+                isPresented: Binding(
+                    get: { pendingPairInviteURL != nil },
+                    set: { isPresented in
+                        if !isPresented { pendingPairInviteURL = nil }
+                    }
+                ),
+                presenting: pendingPairInviteURL
+            ) { url in
+                Button(String(localized: "Cancel"), role: .cancel) {
+                    pendingPairInviteURL = nil
+                }
+                Button(String(localized: "Connect")) {
+                    pendingPairInviteURL = nil
+                    let deviceLink = ohm.activate().deviceLink
+                    deviceLink.link(withInvite: url.absoluteString)
+                }
+            } message: { _ in
+                Text(BrowserDeviceLinkAccess.linkingGrants)
+            }
             .onReceive(
                 NotificationCenter.default.publisher(
                     for: UIApplication.didReceiveMemoryWarningNotification
@@ -86,7 +119,8 @@ struct MobileBrowserWindowScene: View {
             .onChange(of: scenePhase, initial: true) { _, phase in
                 switch phase {
                 case .active:
-                    activateWindow()
+                    model.activateWindow()
+                    sync?.refresh()
                 case .inactive:
                     model.prepareForInactiveScene()
                 case .background:
@@ -98,14 +132,6 @@ struct MobileBrowserWindowScene: View {
             }
     }
 
-    private func activateWindow() {
-        model.activateWindow()
-    }
-
-    private func closeWindowRuntime() {
-        model.closeWindowRuntime()
-    }
-
     @ViewBuilder
     private var browserSurface: some View {
         if workspaceKind.isPrivate {
@@ -113,32 +139,23 @@ struct MobileBrowserWindowScene: View {
                 browser: model.privateBrowser,
                 pages: model.privatePages,
                 dataDeleter: model.privatePages,
-                navigation: model.privateNavigation,
                 transientBrowsing: model.privateTransientBrowsing,
+                spaceAccess: model.spaceAccess,
                 windowState: model.windowState,
-                suspendsCompactPagePresentation: false,
                 startupBehavior: .lastActiveTab,
-                togglePrivateBrowsing: togglePrivateBrowsing,
-                closePrivateBrowsing: closePrivateBrowsing
+                togglePrivateBrowsing: togglePrivateBrowsing
             )
-            .preferredColorScheme(.dark)
         } else {
             MobileBrowserRootView(
                 browser: model.browser,
                 pages: model.pages,
                 dataDeleter: model.pageStoreRegistry,
-                navigation: model.navigation,
                 transientBrowsing: model.transientBrowsing,
                 spaceAccess: model.spaceAccess,
                 windowState: model.windowState,
-                suspendsCompactPagePresentation: false,
-                holdsStartup: false,
-                presentsPageOverSetup: false,
                 startupBehavior: model.startupBehavior,
-                togglePrivateBrowsing: togglePrivateBrowsing,
-                closePrivateBrowsing: closePrivateBrowsing
+                togglePrivateBrowsing: togglePrivateBrowsing
             )
-            .preferredColorScheme(BrowserDeviceAppearanceStore.shared.colorScheme)
             .environment(\.mobileOpenInPrivateBrowsing) { url in openInPrivateBrowsing(url) }
         }
     }
@@ -157,20 +174,17 @@ struct MobileBrowserWindowScene: View {
         }
     }
 
-    private func closePrivateBrowsing() {
-        let destinationMode = model.closePrivateBrowsing()
-        withAnimation(modeAnimation) {
-            workspaceKind = destinationMode
-        }
-    }
-
     private func openExternalURL(_ url: URL) {
         if url.scheme?.lowercased() == "ohm", url.host?.lowercased() == "pair" {
-            let deviceLink = ohm.activate().deviceLink
-            Task { await deviceLink.link(using: url.absoluteString) }
+            guard pendingPairInviteURL == nil else { return }
+            pendingPairInviteURL = url
             return
         }
-        BrowserPlatformDefaultBrowserSystem.noteOpenedLink(url)
+        if let chatID = AgentRun.chatID(in: url) {
+            ohm.activate().ask.requestedChatID = chatID
+            workspaceKind = .persistent
+            return
+        }
         let link = BrowserSharedLink(handOffURL: url)?.url ?? url
         Task {
             guard await model.routeExternalURL(link) else { return }

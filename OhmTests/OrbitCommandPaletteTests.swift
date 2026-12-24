@@ -1,0 +1,612 @@
+import XCTest
+
+@testable import Ohm
+
+@MainActor
+final class OrbitCommandPaletteTests: XCTestCase {
+    func testLocationReturnRequiresVisibleCurrentResultOrExplicitHistorySelection() {
+        let controller = OrbitCommandPaletteController()
+        controller.open(mode: .search)
+        let ids = ["history", "tab"]
+        XCTAssertNil(controller.selection(in: ids))
+        controller.revealsMatches = true
+        controller.query = "  "
+        XCTAssertNil(controller.selection(in: ids))
+        controller.selectedID = "tab"
+        XCTAssertEqual(controller.selection(in: ids), "tab")
+        XCTAssertNil(controller.selection(in: ["history"]))
+        controller.query = "example"
+        controller.selectedID = nil
+        XCTAssertEqual(controller.selection(in: ids), "history")
+        controller.reselectLocation()
+        XCTAssertNil(controller.selection(in: ids))
+        XCTAssertEqual(controller.query, "example")
+        XCTAssertTrue(controller.selectAllOnFocus)
+        controller.dismiss(restoreFocus: false)
+    }
+
+    func testKeepsTheAppIconsBackgroundAndGivesARetiredIconTheDefault() throws {
+        let suite = "app-icon-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        for background in [OhmIconBackground.named("OhmWine"), OhmIconBackground(color: [0.2, 0.6, 1])] {
+            BrowserDeviceAppearanceStore(defaults: defaults).iconBackground = background
+            let kept = BrowserDeviceAppearanceStore(defaults: defaults).iconBackground
+            XCTAssertEqual(kept, background)
+            XCTAssertEqual(kept.color, background.color)
+            XCTAssertNotEqual(kept, .ember)
+        }
+        for retired in ["OhmDragon", "OhmCustom", ""] {
+            defaults.set(retired, forKey: OhmIconBackground.preferenceKey)
+            XCTAssertEqual(BrowserDeviceAppearanceStore(defaults: defaults).iconBackground, .ember)
+        }
+    }
+
+    func testDefaultCommandBarModePersistence() {
+        let suiteName = "ohm.tests.commandbar.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let store = BrowserDeviceAppearanceStore(defaults: defaults)
+        XCTAssertEqual(store.defaultCommandBarMode, .search)
+
+        store.defaultCommandBarMode = .ask
+        let reloaded = BrowserDeviceAppearanceStore(defaults: defaults)
+        XCTAssertEqual(reloaded.defaultCommandBarMode, .ask)
+    }
+
+    func testTabModeTogglePreservesQueryAndRespectsGuards() {
+        let controller = OrbitCommandPaletteController()
+        controller.open(mode: .search, canUseAsk: true, initialQuery: "https://example.com")
+        XCTAssertEqual(controller.mode, .search)
+        XCTAssertTrue(controller.selectAllOnFocus)
+
+        // The page's own address never becomes a question, and Search gets it back selected.
+        XCTAssertTrue(controller.toggleMode(canUseAsk: true))
+        XCTAssertEqual(controller.query, "")
+        XCTAssertTrue(controller.toggleMode(canUseAsk: true))
+        XCTAssertEqual(controller.query, "https://example.com")
+        XCTAssertTrue(controller.selectAllOnFocus)
+
+        controller.query = "compare flight prices"
+        XCTAssertTrue(controller.toggleMode(canUseAsk: true))
+        XCTAssertEqual(controller.mode, .ask)
+        XCTAssertEqual(controller.query, "compare flight prices")
+        XCTAssertFalse(controller.selectAllOnFocus)
+
+        XCTAssertTrue(controller.toggleMode(canUseAsk: true))
+        XCTAssertEqual(controller.mode, .search)
+        XCTAssertEqual(controller.query, "compare flight prices")
+
+        controller.query = "> sidebar"
+        XCTAssertFalse(controller.toggleMode(canUseAsk: true))
+        XCTAssertEqual(controller.mode, .search)
+
+        controller.query = "hello"
+        XCTAssertFalse(controller.toggleMode(canUseAsk: false))
+        XCTAssertEqual(controller.mode, .search)
+    }
+
+    func testOpenHonorsDefaultModeAndExplicitShortcutOverrides() {
+        let controller = OrbitCommandPaletteController()
+
+        // ⌘K / ⌘T (`mode: nil`) respects the persisted default mode when Ask is available.
+        controller.open(mode: nil, canUseAsk: true, defaultMode: .ask, opensInNewTab: true)
+        XCTAssertEqual(controller.mode, .ask)
+        XCTAssertTrue(controller.opensInNewTab)
+
+        // Private / locked windows fall back cleanly to `.search`.
+        controller.open(mode: nil, canUseAsk: false, defaultMode: .ask)
+        XCTAssertEqual(controller.mode, .search)
+
+        // Explicit ⌘L (`mode: .search`) overrides an `.ask` default.
+        controller.open(mode: .search, canUseAsk: true, defaultMode: .ask, initialQuery: "apple.com")
+        XCTAssertEqual(controller.mode, .search)
+        XCTAssertTrue(controller.selectAllOnFocus)
+
+        // Explicit Ask (`mode: .ask`) overrides a `.search` default.
+        controller.open(mode: .ask, canUseAsk: true, defaultMode: .search)
+        XCTAssertEqual(controller.mode, .ask)
+    }
+
+    func testInlineURLAutocompletionFromRecentHistoryAndTabs() {
+        let history = [
+            "https://www.reddit.com/r/swift",
+            "https://github.com/0xCUB3/ohm",
+            "https://news.ycombinator.com/",
+        ]
+
+        // Strips www. and auto-completes recently visited host on 2+ characters.
+        let reddit = OrbitPaletteCompletionHelper.inlineCompletion(for: "red", historyURLs: history, tabURLs: [])
+        XCTAssertEqual(reddit?.typed, "red")
+        XCTAssertEqual(reddit?.suffix, "dit.com")
+        XCTAssertEqual(reddit?.accepted, "https://www.reddit.com")
+
+        // Matches host + path when the user types a slash.
+        let repo = OrbitPaletteCompletionHelper.inlineCompletion(
+            for: "github.com/0x", historyURLs: history, tabURLs: [])
+        XCTAssertEqual(repo?.suffix, "CUB3/ohm")
+        XCTAssertEqual(repo?.accepted, "https://github.com/0xCUB3/ohm")
+
+        // Prefers open tabs over older history entries.
+        let tabPreferred = OrbitPaletteCompletionHelper.inlineCompletion(
+            for: "gi",
+            historyURLs: ["https://gist.github.com/test"],
+            tabURLs: ["https://github.com/0xCUB3/ohm"]
+        )
+        XCTAssertEqual(tabPreferred?.suffix, "thub.com")
+
+        // Single characters and multi-word queries do not inline-complete.
+        XCTAssertNil(OrbitPaletteCompletionHelper.inlineCompletion(for: "r", historyURLs: history, tabURLs: []))
+        XCTAssertNil(OrbitPaletteCompletionHelper.inlineCompletion(for: "red swift", historyURLs: history, tabURLs: []))
+    }
+
+    func testHistoryDedupKeyNormalizesRepeatsWhilePreservingDistinctTargets() {
+        let canonical = OrbitPaletteCompletionHelper.historyDedupKey(for: "https://www.Reddit.com/")
+        XCTAssertEqual(canonical, "reddit.com")
+        XCTAssertEqual(OrbitPaletteCompletionHelper.historyDedupKey(for: "https://reddit.com"), canonical)
+        XCTAssertEqual(OrbitPaletteCompletionHelper.historyDedupKey(for: "http://www.reddit.com/"), canonical)
+        XCTAssertEqual(OrbitPaletteCompletionHelper.historyDedupKey(for: "https://reddit.com/?"), canonical)
+        XCTAssertEqual(OrbitPaletteCompletionHelper.historyDedupKey(for: "https://reddit.com/#top"), canonical)
+
+        XCTAssertEqual(
+            OrbitPaletteCompletionHelper.historyDedupKey(for: "https://www.reddit.com/r/swift/"),
+            OrbitPaletteCompletionHelper.historyDedupKey(for: "https://reddit.com/r/swift#comments")
+        )
+        XCTAssertEqual(
+            OrbitPaletteCompletionHelper.historyDedupKey(for: "https://example.com/search?b=2&a=1"),
+            OrbitPaletteCompletionHelper.historyDedupKey(for: "https://example.com/search?a=1&b=2")
+        )
+        XCTAssertNotEqual(
+            OrbitPaletteCompletionHelper.historyDedupKey(for: "https://youtube.com/watch?v=abc"),
+            OrbitPaletteCompletionHelper.historyDedupKey(for: "https://youtube.com/watch?v=xyz")
+        )
+        XCTAssertNotEqual(
+            OrbitPaletteCompletionHelper.historyDedupKey(for: "https://localhost:3000/"),
+            OrbitPaletteCompletionHelper.historyDedupKey(for: "https://localhost:8080/")
+        )
+        XCTAssertEqual(
+            OrbitPaletteCompletionHelper.historyDedupKey(for: "http://localhost:80/"),
+            OrbitPaletteCompletionHelper.historyDedupKey(for: "http://localhost/")
+        )
+    }
+
+    func testGroupedHistoryDeduplicatesRepeatsPreservesTargetAndSelection() {
+        let older = Date(timeIntervalSince1970: 1_000)
+        let newer = Date(timeIntervalSince1970: 2_000)
+        let redditIcon = Data([0x01, 0x02, 0x03])
+
+        let entries = [
+            HistoryEntryState(
+                id: UUID(), url: "https://www.reddit.com/", title: "",
+                firstVisitedAt: older, lastVisitedAt: newer, visitCount: 3
+            ),
+            HistoryEntryState(
+                id: UUID(), url: "https://reddit.com", title: "Reddit",
+                firstVisitedAt: older, lastVisitedAt: older, visitCount: 1
+            ),
+        ]
+        let meta = OrbitPaletteCompletionHelper.historyMetadata(for: entries)
+        XCTAssertEqual(meta["reddit.com"]?.lastVisitedAt, newer)
+        XCTAssertEqual(meta["reddit.com"]?.title, "Reddit")
+
+        let firstCommit = pick(
+            PaletteOrigin(windowID: UUID(), spaceID: UUID(), tabID: nil, pageID: nil, surface: .location),
+            .paletteAddressTarget(PaletteAddressTarget(address: "https://www.reddit.com/r/swift", httpFallback: nil)))
+        let items = [
+            OrbitPaletteNavigationItem(
+                id: "hist-excluded", title: "Top Hit", subtitle: "top.example", symbol: "clock",
+                faviconData: nil, kind: .history, action: .openAddress("https://www.top.example/")),
+            OrbitPaletteNavigationItem(
+                id: "hist-reddit-1", title: "reddit.com", subtitle: "reddit.com", symbol: "clock",
+                faviconData: nil, kind: .history, action: .openAddress("https://www.reddit.com/")),
+            OrbitPaletteNavigationItem(
+                id: "hist-reddit-2", title: "Reddit: Dive into anything", subtitle: "reddit.com", symbol: "clock",
+                faviconData: redditIcon, kind: .history, action: .openAddress("https://reddit.com")),
+            OrbitPaletteNavigationItem(
+                id: "hist-swift-1", title: "r/swift", subtitle: "reddit.com", symbol: "clock",
+                faviconData: nil, kind: .history,
+                action: .commitPick(firstCommit, fallbackInput: "https://www.reddit.com/r/swift")),
+            OrbitPaletteNavigationItem(
+                id: "hist-swift-2", title: "r/swift", subtitle: "reddit.com", symbol: "clock",
+                faviconData: nil, kind: .history, action: .openAddress("https://reddit.com/r/swift/")),
+            OrbitPaletteNavigationItem(
+                id: "hist-video-a", title: "Video A", subtitle: "youtube.com", symbol: "clock",
+                faviconData: nil, kind: .history, action: .openAddress("https://youtube.com/watch?v=a")),
+            OrbitPaletteNavigationItem(
+                id: "hist-video-b", title: "Video B", subtitle: "youtube.com", symbol: "clock",
+                faviconData: nil, kind: .history, action: .openAddress("https://youtube.com/watch?v=b")),
+        ]
+
+        let grouped = OrbitPaletteCompletionHelper.groupedHistoryItems(
+            from: items,
+            excludedKeys: ["top.example"],
+            metadataByKey: meta,
+            faviconByHost: ["reddit.com": redditIcon],
+            limit: 4
+        )
+
+        XCTAssertEqual(
+            grouped.map(\.key),
+            ["reddit.com", "reddit.com/r/swift", "youtube.com/watch?v=a", "youtube.com/watch?v=b"]
+        )
+        XCTAssertEqual(grouped[0].id, "hist-url-reddit.com")
+        XCTAssertEqual(grouped[0].title, "Reddit: Dive into anything")
+        XCTAssertEqual(grouped[0].faviconData, redditIcon)
+        XCTAssertEqual(grouped[0].lastVisitedAt, newer)
+        XCTAssertEqual(OrbitPaletteCompletionHelper.targetURL(of: grouped[0].action), "https://www.reddit.com/")
+
+        // The winning commitPick action for /r/swift is preserved instead of overwritten by its duplicate.
+        guard case .commitPick(let chosen, _) = grouped[1].action else {
+            return XCTFail("Expected winning commitPick target to be preserved")
+        }
+        XCTAssertEqual(chosen.origin.spaceID, firstCommit.origin.spaceID)
+        XCTAssertEqual(grouped[1].faviconData, redditIcon)
+
+        // A row keeps its ID, and so its selection, when its repeats rank in another order.
+        let reordered = OrbitPaletteCompletionHelper.groupedHistoryItems(
+            from: [items[4], items[3], items[2], items[1], items[5], items[6]],
+            excludedKeys: ["top.example"],
+            metadataByKey: meta,
+            faviconByHost: ["reddit.com": redditIcon],
+            limit: 4
+        )
+        XCTAssertEqual(Set(reordered.map(\.id)), Set(grouped.map(\.id)))
+    }
+
+    func testReturnCannotUseResultsFromAPrefixWhileTheAddressIsStillRanking() async throws {
+        let space = SpaceState.Seed(
+            name: "Main", symbol: "circle", accent: .indigo, folders: [], tabs: [.startPage()]
+        )
+        let browser = BrowserStore.hostingPages(SessionState.Seed(spaces: [space]))
+        let engine = OrbitPaletteSearchEngine()
+        func rank(_ text: String) {
+            engine.queryLocation(
+                text: text, windowID: browser.windowID, spaceID: space.id,
+                tabID: browser.shownTab?.id, pageID: nil, core: browser.core,
+                allowsCompletion: true, allowsRemoteSuggestions: false
+            )
+        }
+
+        rank("ht")
+        try await waitUntil("the prefix to have a search result") { !engine.rows(for: "ht").isEmpty }
+        let address = "https://example.com"
+        XCTAssertTrue(engine.rows(for: address).isEmpty)
+        var origin = PaletteOrigin(
+            windowID: browser.windowID, spaceID: space.id, tabID: browser.shownTab?.id,
+            pageID: nil, surface: .location)
+        rank(address)
+        XCTAssertFalse(engine.displayRows(for: address, origin: origin).isEmpty)
+        XCTAssertTrue(engine.displayRows(for: "different", origin: origin).isEmpty)
+        origin.spaceID = UUID()
+        XCTAssertTrue(engine.displayRows(for: address, origin: origin).isEmpty)
+        XCTAssertTrue(engine.rows(for: address).isEmpty)
+        try await waitUntil("the full address to be ranked") { !engine.rows(for: address).isEmpty }
+        XCTAssertTrue(engine.rows(for: "ht").isEmpty)
+    }
+
+    func testRemoteSuggestionsOnlyReceiveShortSearchText() {
+        XCTAssertTrue(OrbitCommandPaletteController.allowsSuggestions("weather boston", isPrivate: false))
+        XCTAssertFalse(OrbitCommandPaletteController.allowsSuggestions("weather boston", isPrivate: true))
+        for text in ["", "  > open settings", "github.com", "fix this\nbug", String(repeating: "a", count: 81)] {
+            XCTAssertFalse(OrbitCommandPaletteController.allowsSuggestions(text, isPrivate: false))
+        }
+    }
+
+    func testCommandAvailabilityRespectsCoreArchiveAndSplitRules() {
+        let startPage = TabState.Seed.startPage()
+        let extra = TabState.Seed(title: "Example", url: URL(string: "https://example.com"), placement: .current)
+        let space = SpaceState.Seed(
+            name: "Main", symbol: "circle", accent: .indigo, folders: [], tabs: [startPage, extra]
+        )
+        let model = makeModel([space])
+        let browser = model.browser
+
+        guard let spaceID = browser.shownSpace?.id else {
+            return XCTFail("Expected an active space")
+        }
+
+        // Start Page selected, empty archive: neither New Split Pane nor Reopen Closed Tab is offered.
+        browser.selectTab(startPage.id)
+        let initialIDs = Set(
+            OrbitPaletteBrowserCommands.matched(
+                query: "", allowAllWhenEmpty: true, model: model, activeWebPage: nil
+            ).map(\.id)
+        )
+        XCTAssertFalse(initialIDs.contains("cmd-\(ShortcutCommand.splitWithNextTab.name)"))
+        XCTAssertFalse(initialIDs.contains("cmd-\(ShortcutCommand.reopenClosedTab.name)"))
+
+        // Closing a tab archives it; Reopen Closed Tab becomes available.
+        XCTAssertTrue(browser.closeTab(extra.id, in: spaceID))
+        let afterCloseIDs = Set(
+            OrbitPaletteBrowserCommands.matched(
+                query: "", allowAllWhenEmpty: true, model: model, activeWebPage: nil
+            ).map(\.id)
+        )
+        XCTAssertTrue(afterCloseIDs.contains("cmd-\(ShortcutCommand.reopenClosedTab.name)"))
+    }
+
+    func testPaletteExcludesNonPaletteAndWindowlessCommandsAndClosesTabAfterDismiss() {
+        let startPage = TabState.Seed.startPage()
+        let activeTab = TabState.Seed(title: "Example", url: URL(string: "https://example.com"), placement: .current)
+        let space = SpaceState.Seed(
+            name: "Main", symbol: "circle", accent: .indigo, folders: [], tabs: [startPage, activeTab]
+        )
+        let model = makeModel([space])
+        let browser = model.browser
+        let chrome = model.chrome
+
+        browser.selectTab(activeTab.id)
+        let commands = OrbitPaletteBrowserCommands.matched(
+            query: "", allowAllWhenEmpty: true, model: model, activeWebPage: nil, windows: nil
+        )
+        let ids = Set(commands.map(\.id))
+
+        // Core `offersInPalette == false` commands stay out of the palette.
+        for excluded in [
+            ShortcutCommand.toggleCommandBar,
+            ShortcutCommand.newTab,
+            ShortcutCommand.openLocation,
+            ShortcutCommand.toggleReaderFocus,
+        ] {
+            XCTAssertFalse(ids.contains("cmd-\(excluded.name)"))
+        }
+
+        // Window-dependent commands stay out when no window service is available.
+        for windowCommand in [
+            ShortcutCommand.newWindow,
+            ShortcutCommand.newBlankWindow,
+            ShortcutCommand.newPrivateWindow,
+            ShortcutCommand.openPageInPrivateWindow,
+        ] {
+            XCTAssertFalse(ids.contains("cmd-\(windowCommand.name)"))
+        }
+
+        // Running Close Tab from the palette clears palette mode first so it closes the tab.
+        chrome.toggleCommandBar()
+        XCTAssertTrue(chrome.isCommandPalettePresented)
+        guard let closeTab = commands.first(where: { $0.id == "cmd-\(ShortcutCommand.closeTabOrWindow.name)" }) else {
+            return XCTFail("Expected Close Tab command in palette")
+        }
+        closeTab.action()
+        XCTAssertFalse(chrome.isCommandPalettePresented)
+        XCTAssertNotEqual(browser.shownTab?.id, activeTab.id)
+    }
+
+    func testComposerSuggestionsKeepTheirSelectionAcrossUpdates() {
+        let rows = ["tab-a", "tab-b", "tab-c"].map {
+            OrbitAskSuggestion(id: $0, title: $0, symbol: "globe", action: .attachTab(UUID()))
+        }
+        let selectedID = OrbitAskSuggestion.moveSelection(nil, by: 1, in: rows)
+        XCTAssertEqual(selectedID, "tab-b")
+
+        // A row that arrives above the chosen one doesn't take its place.
+        let late = OrbitAskSuggestion(id: "late", title: "Late", symbol: "globe", action: .attachTab(UUID()))
+        XCTAssertEqual(OrbitAskSuggestion.resolvedSelectedID(selectedID, in: [late] + rows), "tab-b")
+
+        // Up from the first wraps to the last, and a row that is gone gives way to the first.
+        XCTAssertEqual(OrbitAskSuggestion.moveSelection("tab-a", by: -1, in: rows), "tab-c")
+        XCTAssertEqual(OrbitAskSuggestion.resolvedSelectedID("gone", in: rows), "tab-a")
+    }
+
+    func testAskDraftPreservedAcrossDismissAndClearedOnReset() {
+        let controller = OrbitCommandPaletteController()
+
+        // Typing a draft in Ask mode and dismissing (Esc / outside click) preserves it.
+        controller.open(mode: .ask, canUseAsk: true, defaultMode: .search)
+        controller.query = "compare swift concurrency and actors"
+        controller.dismiss()
+        XCTAssertEqual(controller.askDraft, "compare swift concurrency and actors")
+
+        // A subsequent ⌘L Search session does not clobber the preserved Ask draft.
+        controller.open(mode: .search, canUseAsk: true, defaultMode: .ask, initialQuery: "https://example.com")
+        XCTAssertEqual(controller.query, "https://example.com")
+        XCTAssertTrue(controller.selectAllOnFocus)
+        controller.dismiss()
+        XCTAssertEqual(controller.askDraft, "compare swift concurrency and actors")
+
+        // Reopening in Ask mode restores the draft without selecting all text.
+        controller.open(mode: .ask, canUseAsk: true, defaultMode: .search)
+        XCTAssertEqual(controller.query, "compare swift concurrency and actors")
+        XCTAssertFalse(controller.selectAllOnFocus)
+
+        // Toggling empty Search mode into Ask mode also restores the preserved draft.
+        controller.dismiss()
+        controller.open(mode: .search, canUseAsk: true, defaultMode: .search)
+        XCTAssertEqual(controller.query, "")
+        XCTAssertTrue(controller.toggleMode(canUseAsk: true))
+        XCTAssertEqual(controller.mode, .ask)
+        XCTAssertEqual(controller.query, "compare swift concurrency and actors")
+
+        // Submitting clears the draft.
+        controller.clearAskDraft()
+        XCTAssertEqual(controller.askDraft, "")
+        XCTAssertEqual(controller.query, "")
+        controller.dismiss()
+
+        controller.open(mode: .ask, canUseAsk: true, defaultMode: .search)
+        XCTAssertEqual(controller.query, "")
+
+        // Reopening while already presented in Ask mode preserves live text instead of a stale draft.
+        controller.query = "live ask draft"
+        controller.open(mode: .ask, canUseAsk: true, defaultMode: .search)
+        XCTAssertEqual(controller.query, "live ask draft")
+        XCTAssertEqual(controller.askDraft, "live ask draft")
+
+        // Tabbing an Ask draft into Search and resetting for a Space change clears both draft and query.
+        XCTAssertTrue(controller.toggleMode(canUseAsk: true))
+        XCTAssertEqual(controller.mode, .search)
+        XCTAssertEqual(controller.query, "live ask draft")
+        controller.resetForSpaceChange()
+        XCTAssertEqual(controller.askDraft, "")
+        XCTAssertEqual(controller.query, "")
+    }
+
+    func testContextualAskReturnRouting() {
+        // When a web page is attached: Return -> Side, Option+Return -> full Tab, Command+Return -> Background.
+        XCTAssertEqual(OrbitAskDispatchDestination.resolve(modifiers: [], hasAttachedPage: true), .sidebar)
+        XCTAssertEqual(OrbitAskDispatchDestination.resolve(modifiers: [.option], hasAttachedPage: true), .fullTab)
+        XCTAssertEqual(OrbitAskDispatchDestination.resolve(modifiers: [.command], hasAttachedPage: true), .background)
+        XCTAssertEqual(
+            OrbitAskDispatchDestination.resolve(modifiers: [.command, .shift], hasAttachedPage: true), .background)
+
+        // Without an attached web page (New Tab / Ask tab): Return and Option+Return both open full Tab cleanly.
+        XCTAssertEqual(OrbitAskDispatchDestination.resolve(modifiers: [], hasAttachedPage: false), .fullTab)
+        XCTAssertEqual(OrbitAskDispatchDestination.resolve(modifiers: [.option], hasAttachedPage: false), .fullTab)
+        XCTAssertEqual(OrbitAskDispatchDestination.resolve(modifiers: [.command], hasAttachedPage: false), .background)
+    }
+
+    func testSteppingBetweenMacsPassesOverOfflineOnes() {
+        let studio = UUID()
+        let mini = UUID()
+        func next(_ id: UUID?, _ step: Int, studioOnline: Bool = true, miniOnline: Bool = true) -> String? {
+            BrowserAskHost.next(
+                from: id, by: step,
+                in: [
+                    BrowserAskHost(id: nil, name: "Here", symbol: "laptopcomputer", isReachable: true),
+                    BrowserAskHost(id: studio, name: "Studio", symbol: "macstudio", isReachable: studioOnline),
+                    BrowserAskHost(id: mini, name: "Mini", symbol: "macmini", isReachable: miniOnline),
+                ])?.name
+        }
+
+        XCTAssertEqual(next(nil, 1), "Studio")
+        XCTAssertEqual(next(mini, 1), "Here")
+        XCTAssertEqual(next(nil, -1), "Mini")
+        XCTAssertEqual(next(nil, 1, studioOnline: false), "Mini")
+        XCTAssertEqual(next(mini, -1, studioOnline: false), "Here")
+        // A Mac that went offline while chosen can still be left.
+        XCTAssertEqual(next(studio, 1, studioOnline: false), "Mini")
+        XCTAssertNil(next(nil, 1, studioOnline: false, miniOnline: false))
+        XCTAssertNil(BrowserAskHost.next(from: nil, by: 1, in: []))
+    }
+
+    func testNavigationItemFilterBlocksLockedSpaceTabsArchivesAndHistory() throws {
+        let openTab = TabState.Seed(title: "Open", url: URL(string: "https://shared.example"), placement: .current)
+        let lockedTab = TabState.Seed(title: "Secret", url: URL(string: "https://vault.example"), placement: .current)
+        let archivedTab = TabState.Seed(
+            title: "Archived Secret", url: URL(string: "https://archived.example"), placement: .current)
+        let openSpace = SpaceState.Seed(
+            name: "Work", symbol: "briefcase", accent: .indigo, folders: [], tabs: [openTab],
+            history: [visit("https://shared.example")])
+        let lockedSpace = SpaceState.Seed(
+            name: "Vault", symbol: "lock", accent: .teal, folders: [], tabs: [lockedTab],
+            archivedTabs: [ArchivedTabState.Seed(tab: archivedTab, archivedAt: Date(), reason: .closed)],
+            history: [visit("https://vault-only.example"), visit("https://shared.example")],
+            accessPolicy: .deviceOwnerAuthentication)
+        let model = makeModel([openSpace, lockedSpace])
+        model.browser.selectSpace(openSpace.id)
+        XCTAssertTrue(model.spaceAccess.isLocked(try XCTUnwrap(model.browser.spaceModel(lockedSpace.id))))
+
+        func origin(_ space: SpaceState.Seed, _ tab: TabState.Seed) -> PaletteOrigin {
+            PaletteOrigin(
+                windowID: model.browser.windowID, spaceID: space.id, tabID: tab.id, pageID: nil, surface: .location)
+        }
+        let here = origin(openSpace, openTab)
+        XCTAssertTrue(
+            OrbitCommandPaletteOverlay.isNavigationItemAllowed(visited("https://shared.example", from: here), in: model)
+        )
+        let blocked = [
+            item(.tab, .switchToTab(lockedTab.id)),
+            item(
+                .archivedTab,
+                .commitDirect(pick(here, .paletteArchiveTarget(PaletteArchiveTarget(tabID: archivedTab.id))))),
+            visited("https://vault-only.example", from: here),
+            // What was ranked for a Space that locked since goes nowhere, though this one has been there too.
+            visited("https://shared.example", from: origin(lockedSpace, lockedTab)),
+            item(
+                .space,
+                .switchToSpace(
+                    lockedSpace.id, pick(here, .paletteSpaceTarget(PaletteSpaceTarget(spaceID: lockedSpace.id))))),
+        ]
+        for item in blocked {
+            XCTAssertFalse(OrbitCommandPaletteOverlay.isNavigationItemAllowed(item, in: model), "\(item.kind)")
+        }
+    }
+
+    func testSubSpaceAllowsGroupHistoryAndSharedPinsWhileBlockingLockedSpace() throws {
+        let sharedPin = TabState.Seed(title: "Pin", url: URL(string: "https://pin.example"), placement: .pinned)
+        let primaryTab = TabState.Seed(
+            title: "Primary Only", url: URL(string: "https://primary.example"), placement: .current)
+        let subSpaceTab = TabState.Seed(
+            title: "Sub-Space Tab", url: URL(string: "https://subspace.example"), placement: .current)
+        let lockedTab = TabState.Seed(title: "Secret", url: URL(string: "https://vault.example"), placement: .current)
+        let primary = SpaceState.Seed(
+            name: "Work", symbol: "briefcase", accent: .indigo, folders: [], tabs: [sharedPin, primaryTab],
+            history: [visit("https://group-visit.example")])
+        var subSpace = SpaceState.Seed(
+            name: "Client", symbol: "folder", accent: .indigo, folders: [], tabs: [subSpaceTab])
+        subSpace.membership = SpaceMembership(
+            primaryID: primary.id, sharedProfileID: primary.ownProfileID,
+            modifiedAt: Date(timeIntervalSince1970: 1_000))
+        let locked = SpaceState.Seed(
+            name: "Vault", symbol: "lock", accent: .teal, folders: [], tabs: [lockedTab],
+            history: [visit("https://vault-only.example")], accessPolicy: .deviceOwnerAuthentication)
+
+        let model = makeModel([primary, subSpace, locked])
+        let browser = model.browser
+        browser.selectSpace(subSpace.id)
+        XCTAssertTrue(model.spaceAccess.isLocked(try XCTUnwrap(browser.spaceModel(locked.id))))
+        let here = PaletteOrigin(
+            windowID: browser.windowID, spaceID: subSpace.id, tabID: subSpaceTab.id, pageID: nil, surface: .location)
+
+        // The group's history and pins stay in reach even while the Space they come from is locked itself.
+        let shown = try XCTUnwrap(browser.spaceModel(subSpace.id))
+        func isAllowed(_ item: OrbitPaletteNavigationItem) -> Bool {
+            item.isAllowed(spaces: browser.spaceModels, shownSpace: shown) { [primary.id, locked.id].contains($0.id) }
+        }
+        for item in [
+            visited("https://group-visit.example", from: here),
+            item(.tab, .switchToTab(sharedPin.id)),
+            item(.tab, .commitDirect(pick(here, .paletteTabTarget(PaletteTabTarget(tabID: sharedPin.id))))),
+        ] {
+            XCTAssertTrue(OrbitCommandPaletteOverlay.isNavigationItemAllowed(item, in: model))
+            XCTAssertTrue(isAllowed(item))
+        }
+        for item in [
+            item(.tab, .switchToTab(lockedTab.id)), visited("https://vault-only.example", from: here),
+        ] {
+            XCTAssertFalse(OrbitCommandPaletteOverlay.isNavigationItemAllowed(item, in: model))
+            XCTAssertFalse(isAllowed(item))
+        }
+        XCTAssertFalse(isAllowed(item(.tab, .switchToTab(primaryTab.id))))
+    }
+}
+
+private func visit(_ url: String) -> HistoryEntryState {
+    HistoryEntryState(id: UUID(), url: url, title: "Visit", firstVisitedAt: .now, lastVisitedAt: .now, visitCount: 1)
+}
+
+private func pick(_ origin: PaletteOrigin, _ target: PalettePickTarget) -> CommitPalettePick {
+    CommitPalettePick(origin: origin, text: "query", target: target, opening: .here, remember: nil)
+}
+
+private func item(_ kind: PaletteRowKind, _ action: OrbitPaletteNavigationAction) -> OrbitPaletteNavigationItem {
+    OrbitPaletteNavigationItem(
+        id: UUID().uuidString, title: "Item", subtitle: nil, symbol: "globe", faviconData: nil, kind: kind,
+        action: action)
+}
+
+/// A row of the history for `address`.
+private func visited(_ address: String, from origin: PaletteOrigin) -> OrbitPaletteNavigationItem {
+    let target = PalettePickTarget.paletteAddressTarget(PaletteAddressTarget(address: address, httpFallback: nil))
+    return item(.history, .commitPick(pick(origin, target), fallbackInput: address))
+}
+
+@MainActor
+private func makeModel(_ spaces: [SpaceState.Seed]) -> BrowserRootModel {
+    let browser = BrowserStore.hostingPages(SessionState.Seed(spaces: spaces))
+    let spaceAccess = BrowserSpaceAccessController(core: browser.core, authenticator: PaletteTestAuthenticator())
+    return BrowserRootModel(
+        browser: browser,
+        pages: BrowserPagePool(browser: browser),
+        chrome: BrowserChromeState(),
+        spaceAccess: spaceAccess,
+        windowState: nil,
+        startupBehavior: .lastActiveTab
+    )
+}
+
+@MainActor
+private final class PaletteTestAuthenticator: BrowserDeviceAuthenticating {
+    func authenticate(reason: String) async throws -> Bool { true }
+}

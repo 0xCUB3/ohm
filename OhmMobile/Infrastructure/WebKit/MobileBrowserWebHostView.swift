@@ -23,6 +23,8 @@ final class MobileBrowserWebHostView: UIView {
 
     private weak var hostedWebView: WKWebView?
     private var viewport = MobileBrowserPageViewport.inline
+    /// The viewport the hosted web view has had applied here.
+    private var appliedViewport: MobileBrowserPageViewport?
     /// When this host claimed `hostedWebView`: the newest claim is the largest.
     private var claim = 0
     /// Whether this host took its web view before SwiftUI gave it a size. The
@@ -57,13 +59,8 @@ final class MobileBrowserWebHostView: UIView {
             hostedWebView.stopLoading()
         }
         if showsHostedWebView {
-            hostedWebView.obscuredContentInsets = .zero
-            hostedWebView.setMinimumViewportInset(
-                .zero,
-                maximumViewportInset: .zero
-            )
-            hostedWebView.scrollView.contentInset = .zero
-            hostedWebView.scrollView.verticalScrollIndicatorInsets = .zero
+            // It keeps its insets, which the next host replaces with its own.
+            // Without them the page would scroll up under the status bar.
             hostedWebView.removeFromSuperview()
         }
         self.hostedWebView = nil
@@ -80,6 +77,7 @@ final class MobileBrowserWebHostView: UIView {
     /// autoresizing mask, and later puts it back here by frame. Constraints
     /// would leave it no size in full screen, and none once it came back.
     private func show(_ webView: WKWebView) {
+        appliedViewport = nil
         webView.removeFromSuperview()
         webView.translatesAutoresizingMaskIntoConstraints = true
         webView.transform = .identity
@@ -106,6 +104,7 @@ final class MobileBrowserWebHostView: UIView {
     override func didAddSubview(_ subview: UIView) {
         super.didAddSubview(subview)
         guard subview === hostedWebView else { return }
+        appliedViewport = nil
         applyViewportInsets()
     }
 
@@ -126,23 +125,6 @@ final class MobileBrowserWebHostView: UIView {
     /// and unshifted: the edges a history swipe comes in from.
     var pageFrame: CGRect {
         bounds.inset(by: viewport.webViewFrameInsets)
-    }
-
-    // MARK: - Actions - History swipe
-
-    /// Moves the page `offset` points sideways while a history swipe follows
-    /// the finger, clipping it to this host so it never slides over what sits
-    /// beside it. Zero puts it back.
-    func shiftPage(by offset: CGFloat) {
-        guard let hostedWebView, hostedWebView.superview === self else { return }
-        clipsToBounds = true
-        hostedWebView.transform = CGAffineTransform(translationX: offset, y: 0)
-    }
-
-    /// Stops clipping once a history swipe has settled the page back in place.
-    func endPageShift() {
-        hostedWebView?.transform = .identity
-        clipsToBounds = false
     }
 
     // MARK: - Actions - Viewport
@@ -168,6 +150,12 @@ final class MobileBrowserWebHostView: UIView {
         // frame or the viewport range WebKit reports to fixed, sticky, svh,
         // and lvh layouts.
         placeHostedWebView()
+        guard
+            scrollView.contentInset != overlayInsets || hostedWebView.obscuredContentInsets != overlayInsets
+                || appliedViewport != viewport
+        else { return }
+        appliedViewport = viewport
+        let restsAtTop = scrollView.contentOffset.y <= -scrollView.contentInset.top
         hostedWebView.setMinimumViewportInset(
             viewportRange.minimum,
             maximumViewportInset: viewportRange.maximum
@@ -176,5 +164,6 @@ final class MobileBrowserWebHostView: UIView {
         scrollView.contentInsetAdjustmentBehavior = .never
         scrollView.contentInset = overlayInsets
         scrollView.verticalScrollIndicatorInsets = overlayInsets
+        if restsAtTop { scrollView.contentOffset.y = -overlayInsets.top }
     }
 }

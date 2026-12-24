@@ -225,10 +225,10 @@ downloads. Launch cleanup and retention run as the core's
 | Search, completion and the palette | `SearchProvider`, the search engine intents, `PaletteSuggestions` |
 | Windows, sidebar and setup | The window intents, the sidebar outline and drop targets, `SelectionPreview`, the setup draft and flow intents and `FinishSetup` |
 | Shortcuts, menus, launch and media | The shortcut intents, `NumberedSelections` and the `ShortcutMenu` layout; `LaunchIsolation`, the launch plan, `LaunchWindows`, `WindowToReopen`, `EngineWindowPlacement` and `PrepareToQuit`; media session arbitration |
-| Behavior preferences | The session's `appPreferences` record behind `SetAppPreferences`, `SetTranslationRule` and `ImportAppPreferences` |
+| Behavior preferences | The session's `appPreferences` record behind `SetAppPreferences` and `ImportAppPreferences` |
 | Links and Quick Window | `LinkNavigation`, `RouteExternalLink`, `RouteLocalDocument`, `ExternalWebLink`, `ChooseExternalLinkDestination`, `RememberQuickWindowSpace` and the link preference intents |
 | Engines | `EnginesChanged`, `EnginePreferencesChanged`, `SelectDefaultEngine`, `EditEngineRule`, `ForgetEngineRule`, `ChooseSiteEngine`, `RehostPage`, `ProtectedMediaUnavailable` |
-| Extensions | `ListExtensions`, `ChangeExtension`, `InstallExtension`, `CancelExtensionInstall`, `AnswerExtensionInstall`, the `ExtensionCopyDestinations` and `CanChangeExtensions` queries, `InstalledExtensionsChanged` and `ExtensionInstallChanged`; the engine extension commands and events |
+| Extensions | `ListExtensions`, `ChangeExtension`, `InstallExtension`, `AnswerExtensionInstall`, the `ExtensionCopyDestinations` query, `InstalledExtensionsChanged` and `ExtensionInstallChanged`; the engine extension commands and events |
 
 The device stores a preferred default engine and exact-origin website rules
 locally. Settings edits the same rules that page-menu choices and protected

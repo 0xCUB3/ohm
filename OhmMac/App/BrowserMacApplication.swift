@@ -2,14 +2,6 @@ import AppKit
 import SwiftUI
 import UserNotifications
 
-struct BrowserSiteControlAnchor: @unchecked Sendable {
-    let makeAnchorView: @MainActor () -> NSView
-}
-
-extension EnvironmentValues {
-    @Entry var browserSiteControlAnchor: BrowserSiteControlAnchor? = nil
-}
-
 /// The application's services, which the Mac shell runs for whichever
 /// engine's product owns the process, and the window content every product
 /// shows.
@@ -17,7 +9,8 @@ extension EnvironmentValues {
 final class BrowserMacApplication {
     let hostedNotificationCenter: BrowserHostedWebNotificationSystemCenter
     let browser: BrowserStore
-    let cloudSync: BrowserCloudSyncController
+    private(set) lazy var sync = BrowserSync(core: browser.core, cloud: cloudSync, ohm: ohm)
+    private let cloudSync: BrowserCloudSyncController
     /// Keeps the filter lists content blocking uses up to date.
     let filterLists: BrowserFilterListUpdater
     let pages: BrowserPagePool
@@ -30,13 +23,41 @@ final class BrowserMacApplication {
     let privateChrome: BrowserChromeState
     let privateTransientBrowsing: BrowserTransientBrowsingCoordinator
     let spaceAccess: BrowserSpaceAccessController
-    /// The app's one passkey controller: pages refresh it and settings show it.
+    /// The app's one passkey controller, for when the system gives Ohm its passkeys.
     let passkeyAccess: BrowserPasskeyAccessController
-    /// Whether agents can reach Ohm now: the agent service keeps it and
-    /// settings show it.
-    let agentEndpoint = BrowserAgentEndpointStatus()
+    /// Ohm Vault: Keychain-backed passkeys, agent access policies, CXF import, and audit log.
+    let vault: OhmAgentVaultController
+    let savedSignIns: SavedSignInWatch
     /// Ohm's Ask and Device Link, which hold nothing until first used.
-    private(set) lazy var ohm = OhmIntelligenceHost.mac(self)
+    private(set) lazy var ohm: OhmIntelligenceHost = {
+        let base = OhmIntelligenceHost.mac(self)
+        return OhmIntelligenceHost { [weak self] in
+            let made = base.activate()
+            made.ask.isSpaceLocked = { [weak self] spaceID in
+                guard let self else { return true }
+                // A Space that is gone locks nothing, so its chats go on; a private window's stays out of reach.
+                return self.browser.spaceModel(spaceID).map(self.spaceAccess.isLocked)
+                    ?? (self.browser.core.state.space(spaceID) != nil)
+            }
+            if let self {
+                made.ask.sites = OrbitAskSites(core: self.browser.core, isLocked: self.spaceAccess.isLocked)
+            }
+            made.ask.onThreadOver = { [weak self] threadID in
+                self?.browser.closeAgentTabs(of: threadID, keepingShown: true)
+            }
+            made.ask.trustDialChanged = { [weak self] in self?.vault.fullAccess.modeChanged(asks: $0) }
+            made.ask.spaceIDForTab = { [weak self] tabID in
+                self?.browser.core.state.spaceID(forTab: tabID)
+            }
+            made.ask.homeSpaceID = { [weak self] spaceID in
+                self.flatMap { spaceID.flatMap($0.browser.spaceModel)?.id ?? $0.browser.workspaceModel?.defaultSpaceID }
+            }
+            if let self {
+                made.deviceLink.attachSync(core: self.browser.core)
+            }
+            return made
+        }
+    }()
     let shortcuts: BrowserShortcutStore
     let softwareUpdates: BrowserSoftwareUpdateService
     let pagePoolRegistry: BrowserPagePoolRegistry
@@ -54,6 +75,8 @@ final class BrowserMacApplication {
     let downloadNotices: BrowserDownloadNotices
     /// Offers a switch to another engine for protected video, and a way back.
     let engineMoveNotices: BrowserEngineMoveNotices
+    /// Lets the toolbar's controls show their own menus.
+    let toolbarItemMenus = BrowserToolbarItemMenus()
     /// Follows the system's memory pressure for every window's pages; nil in
     /// an isolated launch, which leaves its pages alone.
     let memoryPressure: BrowserMemoryPressureMonitor?
@@ -72,8 +95,18 @@ final class BrowserMacApplication {
     let launchesInBackground: Bool
     /// The launch flags as the core reads them.
     let launchEnvironment: LaunchEnvironment
-    /// The view an engine anchors its popups to behind Site Controls.
-    let siteControlAnchor: BrowserSiteControlAnchor?
+
+    /// Normal, non-private window models from front to back, followed by open ones whose native views have not
+    /// attached yet, or only those that can show Space `spaceID`.
+    func normalWindowModels(over spaceID: UUID? = nil) -> [BrowserMacWindowModel] {
+        let stacked = stackedWindowIDs
+        let pending = windowCoordinator.openWindowPages.map(\.windowID).filter { !stacked.contains($0) }
+        return (stacked + pending).compactMap { windowCoordinator.existingModel(for: $0) }
+            .filter { model in
+                guard !model.isTemporary, !model.browser.isPrivateBrowsing else { return false }
+                return spaceID.map { model.browser.spaceModel($0) != nil } ?? true
+            }
+    }
 
     /// The browser windows, frontmost first, by the identity each has in the
     /// core: the order AppKit stacks them in, then any it leaves out, such as
@@ -86,19 +119,17 @@ final class BrowserMacApplication {
     }
 
     /// - Parameters:
-    ///   - defaultEngine: The engine new pages open on; nil makes it WebKit,
-    ///     which every composition registers.
-    ///   - siteControlAnchor: A view an engine anchors its popups to behind
-    ///     each window's Site Controls button.
+    ///   - secondEngine: An engine beside WebKit, which every composition
+    ///     registers and new pages open on. It starts when a page needs it.
     ///   - reviewPersistenceID: The isolated store a review build of this
     ///     composition keeps, so each engine's review app has its own. A test
     ///     run the review build hosts keeps nothing, as in every other host.
+    ///   - vault: The vault a test sets up, in place of the launch's own.
     init(
-        defaultEngine: (any NativeEngineBinding)? = nil,
-        siteControlAnchor: BrowserSiteControlAnchor? = nil,
-        reviewPersistenceID: String = "core-native-ui-review"
+        secondEngine: (any NativeEngineBinding)? = nil,
+        reviewPersistenceID: String = "core-native-ui-review",
+        vault: OhmAgentVaultController? = nil
     ) throws {
-        self.siteControlAnchor = siteControlAnchor
         _ = BrowserPictureInPicturePresenter.installed
         #if OHM_REVIEW_BUILD
             // Tests and paired desktop comparisons each supply their own
@@ -118,9 +149,12 @@ final class BrowserMacApplication {
             launchEnvironment.presentsInstalledApplicationUI
         launchesInBackground = launchEnvironment.launchesInBackground
         let core = try BrowserStore.launchCore(for: launchEnvironment)
-        core.engines.register(
-            WebKitEngineBinding(keepsProfilesInMemory: usesEphemeralProfileStorage), isDefault: defaultEngine == nil)
-        if let defaultEngine { core.engines.register(defaultEngine, isDefault: true) }
+        var runsWebKitExtensions = false
+        if #available(macOS 15.4, *) { runsWebKitExtensions = true }
+        let webKit = WebKitEngineBinding(
+            keepsProfilesInMemory: usesEphemeralProfileStorage, runsExtensions: runsWebKitExtensions)
+        core.engines.register(webKit, isDefault: true)
+        if let secondEngine { core.engines.register(secondEngine, isDefault: false) }
         // The core's device store keeps what an older release kept in its
         // defaults, carried once; the link preferences come first, since every
         // window's store reads them.
@@ -142,21 +176,29 @@ final class BrowserMacApplication {
         BrowserAppPreferenceStore.shared.reconcileWebKitSpellChecking()
         let privateBrowser = BrowserStore.privateBrowsing(core: core)
         let passkeyAccess = BrowserPasskeyAccessController(core: core)
+        let vault = vault ?? OhmAgentVaultController(isolated: usesIsolatedLaunch, locks: core.credentialLocks)
+        OhmAgentVaultController.active = vault
+        savedSignIns = SavedSignInWatch(
+            vault: browser.credentialVault, passkeys: vault.passkeyStore,
+            locks: { [weak core] in core?.spaceLocks ?? [:] })
+        if !usesIsolatedLaunch {
+            savedSignIns.start(
+                came: NSApplication.didBecomeActiveNotification, left: NSApplication.didResignActiveNotification)
+        }
         let cloudSync =
             usesIsolatedLaunch
             ? BrowserCloudSyncController.isolated(core: core)
             : BrowserCloudSyncController(core: core)
-        core.syncJournalChangeHandler = { [weak cloudSync] in
-            Task { await cloudSync?.localChangesDidStage() }
-        }
         let transientBrowsing = BrowserTransientBrowsingCoordinator()
         let privateTransientBrowsing = BrowserTransientBrowsingCoordinator()
-        let spaceAccess = BrowserSpaceAccessController()
-        spaceAccess.announce = { message in
-            BrowserNoticeCenter.shared.post(BrowserNotice(message: message, systemImage: "lock.fill"))
+        let spaceAccess = BrowserSpaceAccessController(core: core)
+        vault.spaceLockChecker = { [weak browser, weak spaceAccess] spaceID in
+            guard let browser, let spaceAccess, let space = browser.spaceModel(spaceID) else { return true }
+            return spaceAccess.isLocked(space)
         }
-        browser.attachSpaceAccess(spaceAccess)
-        privateBrowser.attachSpaceAccess(spaceAccess)
+        Task { [vault, vaultStore = browser.credentialVault, spaces = browser.spaceModels.map(\.id)] in
+            await vault.adoptSpacePolicies(of: vaultStore, spaces: spaces)
+        }
         let permissionCenter = BrowserSitePermissionCenter(core: core)
         permissionCenter.adoptLegacyRecords(legacyDevice.sitePermissions)
         let hostedNotificationCenter = BrowserHostedWebNotificationSystemCenter()
@@ -196,7 +238,6 @@ final class BrowserMacApplication {
             permissionCenter: permissionCenter,
             hostedNotificationCenter: hostedNotificationCenter,
             mediaSessionStore: mediaSessions,
-            passkeyAccess: passkeyAccess,
             loadHTTPAuthenticationCredential: { protectionSpace, spaceID in
                 try await browser.httpAuthenticationCredential(
                     for: protectionSpace,
@@ -229,7 +270,6 @@ final class BrowserMacApplication {
             browser: privateBrowser,
             workspaceKind: .private,
             permissionCenter: permissionCenter,
-            passkeyAccess: passkeyAccess,
             openModifiedLink: { url, spaceID, selecting in
                 privateBrowser.openModifiedLink(url, in: spaceID, selecting: selecting)
             },
@@ -238,8 +278,6 @@ final class BrowserMacApplication {
             splitLinkHost: privateBrowser.splitLinkHost,
             linkDestinationHost: BrowserLinkDestinationHost(browser: privateBrowser, spaceAccess: spaceAccess)
         )
-        browser.tabLinkProvider = pages
-        privateBrowser.tabLinkProvider = privatePages
         browser.tabCopying = pages
         privateBrowser.tabCopying = privatePages
         let windowLayouts = BrowserWindowLayouts(defaults: sidebarDefaults)
@@ -251,17 +289,46 @@ final class BrowserMacApplication {
         windowLayouts.adoptLegacyRecords(into: core)
         browser.sweepAtLaunch()
         self.browser = browser
+        defer {
+            browser.family.spaceWent = { [weak self] in self?.ohm.activate().ask.spaceWent($0, to: $1) }
+        }
+        mediaSessions.silences = { [weak browser] tabID in
+            browser?.core.state.workspaces.values.contains { workspace in
+                workspace.spaces.models.contains { $0.tabs.model(tabID)?.placement == .agent }
+            } == true
+        }
         self.cloudSync = cloudSync
         filterLists = BrowserFilterListUpdater(core: core)
         let initialLayout = windowLayouts.layout(for: BrowserMacWindowRequest.initial.id)
         self.chrome = BrowserChromeState(
-            sidebarIsPresented: initialLayout?.sidebarIsPresented ?? true
+            sidebarIsPresented: initialLayout?.sidebarIsPresented ?? BrowserTabLayout.preferred.showsSidebar
         )
         self.transientBrowsing = transientBrowsing
         let windowCoordinator = BrowserMacWindowCoordinator(
             browser: browser, pages: pages, spaceAccess: spaceAccess, windowLayouts: windowLayouts,
             utilityDefaults: utilityDefaults)
         self.windowCoordinator = windowCoordinator
+        let openWindows: @MainActor () -> [BrowserPagePool] = { [weak windowCoordinator] in
+            windowCoordinator?.orderedWindowPages ?? []
+        }
+        var extensionPlaces: [any BrowserExtensionPlace] = []
+        if #available(macOS 15.4, *) {
+            let store = WebKitExtensionStore(
+                binding: webKit,
+                folder: usesEphemeralProfileStorage
+                    ? nil
+                    : try? BrowserStore.sessionDirectory(for: launchEnvironment)?.deletingLastPathComponent()
+                        .appendingPathComponent("Extensions", isDirectory: true),
+                windows: openWindows, isLocked: { [weak spaceAccess] in spaceAccess?.isLocked($0) ?? true })
+            webKit.extensions = store
+            extensionPlaces.append(store)
+        }
+        extensionPlaces += core.engines.natives.values.compactMap {
+            ($0 as? any BrowserExtensionPlaceProviding)?.extensionPlace
+        }
+        if !extensionPlaces.isEmpty {
+            core.engines.extensions = BrowserExtensions(places: extensionPlaces, core: core, windows: openWindows)
+        }
         pictureInPictureActivity = BrowserMacPictureInPictureActivity(spaceAccess: spaceAccess) {
             [weak privatePages, weak windowCoordinator] window in
             if let privatePages, privatePages.presentationWindow === window { return privatePages }
@@ -275,6 +342,7 @@ final class BrowserMacApplication {
         if let layout = BrowserShortcutKeyboardLayout.current { shortcuts.adoptShiftedDigits(layout.shiftedDigits) }
         self.shortcuts = shortcuts
         self.passkeyAccess = passkeyAccess
+        self.vault = vault
         self.softwareUpdates = softwareUpdates
         self.pages = pages
         self.privatePages = privatePages
@@ -305,11 +373,22 @@ final class BrowserMacApplication {
                 return ([privatePages] + pagePoolRegistry.livePools).lazy.flatMap(\.livePages).first { page in
                     view.isDescendant(of: page.nativeView)
                 }
-            },
-            openSettings: { [weak self] page, window in
-                self?.openPictureInPictureSettings(from: page, in: window)
             })
+        BrowserPageAutofill.openPasswords = { [weak self] in
+            _ = $0
+            self?.openPasswords()
+        }
+        OrbitSettingsPlatform.openPasswords = { [weak self] in self?.openPasswords() }
+        BrowserPage.importPasskeys = { [weak self] page in
+            guard let self, let window = page.host?.windowID, let space = browser.spaceModel(page.spaceID) else {
+                return
+            }
+            openSettings(.passwords, for: BrowserSpaceRuntimeAssignment(space: space), in: window)
+        }
         browser.family.configureSpaceDataCleanup(pagePoolRegistry, from: browser)
+        core.syncJournalChangeHandler = { [weak self] in
+            Task { @MainActor in self?.sync.localChangesDidStage() }
+        }
         memoryPressure?.ohmIntelligence = { [unowned self] in intelligence }
         memoryPressure?.start()
     }
@@ -323,12 +402,11 @@ final class BrowserMacApplication {
             shortcuts: shortcuts, softwareUpdates: softwareUpdates
         )
         .environment(softwareUpdates)
-        .environment(passkeyAccess)
-        .environment(agentEndpoint)
+        .environment(vault)
         .environment(ohm)
         .environment(browser.core)
         .environment(browser.core.engines)
-        .environment(\.browserSiteControlAnchor, siteControlAnchor)
+        .environment(sync)
         .environment(\.filterListUpdater, filterLists)
     }
 
@@ -338,20 +416,16 @@ final class BrowserMacApplication {
             pages: privatePages,
             chrome: privateChrome,
             transientBrowsing: privateTransientBrowsing,
+            spaceAccess: spaceAccess,
             startupBehavior: .lastActiveTab,
             shortcuts: shortcuts
         )
         .environment(softwareUpdates)
-        .environment(passkeyAccess)
-        .environment(agentEndpoint)
+        .environment(vault)
         .environment(privateBrowser.core)
         .environment(privateBrowser.core.engines)
-        .frame(
-            minWidth: BrowserMacWindowKind.browserMinimumContentSize.width,
-            minHeight: BrowserMacWindowKind.browserMinimumContentSize.height
-        )
+        .frame(minHeight: BrowserMacWindowKind.browserMinimumContentSize.height)
         .preferredColorScheme(.dark)
-        .environment(\.browserSiteControlAnchor, siteControlAnchor)
         .environment(\.filterListUpdater, filterLists)
         .background(
             BrowserMacWindowAttachment(

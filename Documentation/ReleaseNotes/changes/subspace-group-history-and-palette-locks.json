@@ -1,0 +1,13 @@
+{
+  "entries": [
+    {
+      "id": "subspace-group-history-and-palette-locks",
+      "category": "fixed",
+      "platforms": [
+        "mac",
+        "ios"
+      ],
+      "message": "Include Sub-Space history and shared pinned tabs in Command Palette search, Ask context, and agent history lookups."
+    }
+  ]
+}

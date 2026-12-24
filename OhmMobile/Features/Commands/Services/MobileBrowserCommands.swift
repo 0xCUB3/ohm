@@ -1,228 +1,161 @@
 import SwiftUI
 
 struct MobileBrowserCommands: Commands {
+    // MARK: - Variables
+
     let shortcuts: BrowserShortcutStore
-    @Environment(\.openWindow) private var openWindow
     @FocusedValue(\.mobileBrowserCommandContext) private var context
+
+    // MARK: - Body
 
     var body: some Commands {
         CommandGroup(replacing: .appSettings) {
-            Button("Settings…", systemImage: "gearshape") {
-                context?.openSettings(.general)
-            }
-            .keyboardShortcut(",", modifiers: .command)
-            .disabled(context == nil)
-        }
-
-        CommandGroup(after: .newItem) {
-            Button(
-                "New Window",
-                systemImage: ShortcutCommand.newWindow.symbol
-            ) {
-                openWindow(value: MobileWindowRequest())
-            }
-            .keyboardShortcut(shortcut(.newWindow))
-
-            Button(
-                "New Tab",
-                systemImage: ShortcutCommand.newTab.symbol
-            ) {
-                context?.openNewTab()
-            }
-            .keyboardShortcut(shortcut(.newTab))
-            .disabled(context == nil)
-
-            Button(
-                context?.isPrivateBrowsing == true
-                    ? "Leave Private Browsing" : "Private Browsing",
-                systemImage: ShortcutCommand.newPrivateWindow.symbol
-            ) {
-                context?.togglePrivateBrowsing()
-            }
-            .keyboardShortcut(shortcut(.newPrivateWindow))
-            .disabled(context == nil)
-
-            button(.closeTabOrWindow)
-        }
-
-        CommandMenu("Navigate") {
-            Button(
-                "Open Location",
-                systemImage: ShortcutCommand.openLocation.symbol
-            ) {
-                context?.openLocation()
-            }
-            .keyboardShortcut(shortcut(.openLocation))
-            .disabled(context == nil)
-
-            Divider()
-
-            // The arrow aliases are second chords for commands the table
-            // already carries, and the store holds exactly one binding per
-            // command. They stay literal on purpose: people with a hardware
-            // keyboard on iPad expect ⌘←/→ for history, and rebinding
-            // "Back" should not take that away.
-            button(.back)
-            alias(.back, "Back (Arrow)", .leftArrow, modifiers: .command)
-            button(.forward)
-            alias(.forward, "Forward (Arrow)", .rightArrow, modifiers: .command)
-            button(.reloadPage)
-            button(.stopLoading)
-            button(.reloadFromOrigin)
-        }
-
-        CommandMenu("Tabs") {
-            button(.toggleSelectedTabPinned)
-            button(.duplicateTab)
-            button(.reopenClosedTab)
-            button(.clearOtherTabs)
-            button(.clearAllTabs)
-            button(.archiveTab)
-
-            Divider()
-
-            button(.previousTab)
-            button(.nextTab)
-            alias(.previousTab, "Previous Tab (Bracket)", "[", modifiers: [.command, .shift])
-            alias(.nextTab, "Next Tab (Bracket)", "]", modifiers: [.command, .shift])
-            button(.mostRecentTab)
-            button(.mostRecentTabBackward)
-
-            Divider()
-
-            button(.splitWithNextTab)
-            button(.focusNextSplitCard)
-            button(.focusPreviousSplitCard)
-            button(.moveSplitCardLeft)
-            button(.moveSplitCardRight)
-            button(.removeTabFromSplit)
-            button(.separateSplitTabs)
-
-            Divider()
-
-            let tabSelections = numberedSelections
-            ForEach(1...9, id: \.self) { number in
-                let command = ShortcutCommand.selecting(.tab, number: number)
-                Button("Select Tab \(number)", systemImage: "\(number).square") {
-                    if let tabID = command.flatMap({ numberedSelections[$0]?.tabID }) {
-                        context?.selectTab(tabID)
-                    }
-                }
-                .keyboardShortcut(tabSelectionShortcut(number))
-                .disabled(command.flatMap { tabSelections[$0] } == nil)
-            }
-        }
-
-        CommandMenu("Spaces") {
-            button(.previousSpace)
-            button(.nextSpace)
-
-            Divider()
-
-            let spaceSelections = numberedSelections
-            ForEach(1...9, id: \.self) { number in
-                let command = ShortcutCommand.selecting(.space, number: number)
-                Button("Select Space \(number)", systemImage: "\(number).square") {
-                    if let selection = command.flatMap({ numberedSelections[$0] }) {
-                        context?.selectSpace(selection.spaceID)
-                    }
-                }
-                .keyboardShortcut(spaceSelectionShortcut(number))
-                .disabled(command.flatMap { spaceSelections[$0] } == nil)
-            }
-        }
-
-        CommandMenu("Page") {
-            button(.toggleReaderMode)
-            button(.toggleContentBlocking)
-            button(.blockElement)
-            button(.showBlockedElements)
-
-            Divider()
-
-            button(.findInPage)
-
-            Divider()
-
-            button(.zoomIn)
-            button(.zoomOut)
-            button(.actualSize)
-
-            Divider()
-
-            button(.copyPageLink)
-            button(.copyPageLinkAsMarkdown)
-        }
-
-        CommandGroup(replacing: .printItem) {
-            button(.printPage)
-        }
-
-        CommandGroup(after: .sidebar) {
-            button(.toggleSidebar)
-            button(.collapseAllFolders)
-            button(.showDownloads)
-
-            if context?.isPrivateBrowsing != true {
-                Divider()
-                Button("Ask Ohm", systemImage: "sparkles") {
-                    context?.askAboutPage()
-                }
-                .keyboardShortcut("j", modifiers: .command)
+            Button("Settings…", systemImage: "gearshape") { context?.model.openSettings() }
+                .keyboardShortcut(",", modifiers: .command)
                 .disabled(context == nil)
-            }
         }
+
+        CommandGroup(after: .newItem) { menu(.file, excluding: .printPage) }
+        CommandMenu(ShortcutMenu.navigate.title) { menu(.navigate) }
+        CommandMenu(ShortcutMenu.tabs.title) { menu(.tabs, selects: .tab) }
+        CommandMenu(ShortcutMenu.spaces.title) { menu(.spaces, selects: .space) }
+        CommandMenu(ShortcutMenu.page.title) { menu(.page) }
+        CommandGroup(replacing: .printItem) {
+            MobileBrowserCommandButton(command: .printPage, shortcuts: shortcuts, context: context)
+        }
+        CommandGroup(after: .sidebar) { menu(.view) }
     }
 
-    /// The menu's item for `command`: its title and symbol, the window's
-    /// action from the platform's command table and the person's chord,
-    /// enabled while the window can run it.
-    @ViewBuilder
-    private func button(_ command: ShortcutCommand) -> some View {
-        if let action = MobileBrowserCommand.of(command) {
-            Button(
-                action.menuTitle(context) ?? command.menuTitle ?? command.title,
-                systemImage: command.symbol
-            ) {
-                if let context { action.run(context) }
-            }
-            .keyboardShortcut(shortcut(command))
-            .disabled(context.map(action.isEnabled) != true)
-        }
-    }
+    // MARK: - Actions - Menus
 
-    /// A second chord for `command`, which runs and enables as the command's
-    /// own item does.
-    @ViewBuilder
-    private func alias(
-        _ command: ShortcutCommand, _ title: LocalizedStringResource, _ key: KeyEquivalent,
-        modifiers: EventModifiers
+    private func menu(
+        _ menu: ShortcutMenu, excluding excluded: ShortcutCommand? = nil, selects target: NumberedSelectionTarget? = nil
     ) -> some View {
-        if let action = MobileBrowserCommand.of(command) {
-            Button(title, systemImage: command.symbol) {
-                if let context { action.run(context) }
+        MobileBrowserCommandMenu(
+            menu: menu, excluded: excluded, target: target, shortcuts: shortcuts, context: context)
+    }
+}
+
+/// One of the core's menus, with the commands iPad supports and offers now.
+private struct MobileBrowserCommandMenu: View {
+    // MARK: - Variables
+
+    let menu: ShortcutMenu
+    let excluded: ShortcutCommand?
+    /// What the menu's numbered commands choose, in a menu that has them.
+    let target: NumberedSelectionTarget?
+    let shortcuts: BrowserShortcutStore
+    let context: MobileBrowserCommandContext?
+
+    /// The menu's groups, without empty ones, so no orphan divider appears.
+    private var groups: [[ShortcutCommand]] {
+        menu.groups.compactMap { group in
+            let commands = group.filter { command in
+                guard command != excluded, command.selects == nil else { return false }
+                if command == .newWindow { return true }
+                guard let action = MobileBrowserCommand.all[command] else { return false }
+                return context.map(action.isAvailable) ?? true
             }
-            .keyboardShortcut(key, modifiers: modifiers)
-            .disabled(context.map(action.isEnabled) != true)
+            return commands.isEmpty ? nil : commands
         }
     }
 
-    private func shortcut(
-        _ command: ShortcutCommand
-    ) -> KeyboardShortcut? {
-        shortcuts.keyboardShortcut(for: command)
+    // MARK: - Body
+
+    var body: some View {
+        let groups = groups
+        ForEach(groups.indices, id: \.self) { index in
+            if index > 0 { Divider() }
+            ForEach(groups[index], id: \.self) {
+                MobileBrowserCommandButton(command: $0, shortcuts: shortcuts, context: context)
+            }
+        }
+        if let target {
+            Divider()
+            numberedButtons(for: target)
+        }
     }
 
-    /// Where each numbered selection command leads right now, per the core.
-    private var numberedSelections: [ShortcutCommand: NumberedSelection] {
-        context?.numberedSelections ?? [:]
+    // MARK: - Actions - Subviews
+
+    private func numberedButtons(for target: NumberedSelectionTarget) -> some View {
+        let selections = context.map { $0.browser.core.numberedSelections(windowID: $0.browser.windowID) } ?? [:]
+        return ForEach(1...9, id: \.self) { number in
+            let command = ShortcutCommand.selecting(target, number: number)
+            let selection = command.flatMap { selections[$0] }
+            Button(
+                target == .tab ? "Select Tab \(number)" : "Select Space \(number)", systemImage: "\(number).square"
+            ) {
+                if let selection { context?.select(selection, as: target) }
+            }
+            .keyboardShortcut(command.flatMap(shortcuts.keyboardShortcut))
+            .disabled(selection == nil)
+        }
+    }
+}
+
+/// The menu's item for a command: its title and symbol, the platform's action
+/// and the person's chord, enabled while the window can run it.
+private struct MobileBrowserCommandButton: View {
+    // MARK: - Types
+
+    private struct Alias {
+        let command: ShortcutCommand
+        let title: LocalizedStringResource
+        let shortcut: KeyboardShortcut
     }
 
-    private func tabSelectionShortcut(_ number: Int) -> KeyboardShortcut? {
-        ShortcutCommand.selecting(.tab, number: number).flatMap(shortcut)
+    // MARK: - Static Variables
+
+    /// Second chords for commands the table already carries; the store holds
+    /// exactly one binding per command, so these stay literal to preserve
+    /// ⌘←/→ and ⇧⌘[/] on iPad hardware keyboards when a person rebinds them.
+    private static let aliases: [ShortcutCommand: [Alias]] = [
+        .back: [.init(command: .back, title: "Back (Arrow)", shortcut: .init(.leftArrow))],
+        .forward: [.init(command: .forward, title: "Forward (Arrow)", shortcut: .init(.rightArrow))],
+        .nextTab: [
+            .init(
+                command: .previousTab, title: "Previous Tab (Bracket)",
+                shortcut: .init("[", modifiers: [.command, .shift])),
+            .init(command: .nextTab, title: "Next Tab (Bracket)", shortcut: .init("]", modifiers: [.command, .shift])),
+        ],
+    ]
+
+    // MARK: - Variables
+
+    let command: ShortcutCommand
+    let shortcuts: BrowserShortcutStore
+    let context: MobileBrowserCommandContext?
+
+    @Environment(\.openWindow) private var openWindow
+
+    // MARK: - Body
+
+    var body: some View {
+        if command == .newWindow {
+            Button("New Window", systemImage: command.symbol) { openWindow(value: MobileWindowRequest()) }
+                .keyboardShortcut(shortcuts.keyboardShortcut(for: command))
+        } else if let action = MobileBrowserCommand.all[command] {
+            button(
+                command, title: action.menuTitle(context) ?? command.menuTitle ?? command.title,
+                shortcut: shortcuts.keyboardShortcut(for: command))
+            ForEach(Self.aliases[command] ?? [], id: \.shortcut) {
+                button($0.command, title: $0.title, shortcut: $0.shortcut)
+            }
+        }
     }
 
-    private func spaceSelectionShortcut(_ number: Int) -> KeyboardShortcut? {
-        ShortcutCommand.selecting(.space, number: number).flatMap(shortcut)
+    // MARK: - Actions - Subviews
+
+    private func button(
+        _ command: ShortcutCommand, title: LocalizedStringResource, shortcut: KeyboardShortcut?
+    ) -> some View {
+        let action = MobileBrowserCommand.all[command]
+        let isEnabled = context.flatMap { action?.isEnabled($0) } == true
+        return Button(title, systemImage: command.symbol) {
+            if let context { action?.run(context) }
+        }
+        .keyboardShortcut(shortcut)
+        .disabled(!isEnabled)
     }
 }

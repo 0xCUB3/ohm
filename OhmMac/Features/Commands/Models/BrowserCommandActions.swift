@@ -30,7 +30,7 @@ struct BrowserCommandActions: BrowserNumberedSelectionPerformer {
     /// The shell's windows, which the window commands open; nil where no
     /// window can open, such as outside a shell window.
     let windows: BrowserMacWindows?
-    var spaceAccess = BrowserSpaceAccessController()
+    var spaceAccess: BrowserSpaceAccessController
     /// The window a Quick Window should hand its result back to, when the
     /// command was issued from a focused browser window.
     var targetWindowID: UUID?
@@ -41,12 +41,6 @@ struct BrowserCommandActions: BrowserNumberedSelectionPerformer {
     /// the screen. Only the split-card moves read it; see
     /// `BrowserSplitCardMoveDirection`.
     var layoutDirection: LayoutDirection = .leftToRight
-
-    /// Reopens the archived tab `id` in the Space it left, and shows it.
-    func reopenArchivedTab(_ id: UUID) {
-        browser.restoreArchivedTab(id)
-        pages.select()
-    }
 
     /// Whether the page the page commands act on shows a site, whose data
     /// the site commands clear.
@@ -115,9 +109,7 @@ struct BrowserCommandActions: BrowserNumberedSelectionPerformer {
 
     /// Shows the stop or Space a numbered selection leads to.
     func select(_ selection: NumberedSelection) {
-        let spaceID = browser.selectedSpaceID
         selection.select(on: self)
-        if browser.selectedSpaceID != spaceID { chrome.requestSpaceShortcutSidebar() }
     }
 
     /// The page the page commands act on: a Quick Window's in front, or else
@@ -142,9 +134,18 @@ struct BrowserCommandActions: BrowserNumberedSelectionPerformer {
         return browser.spaceModel(matching: assignment)
     }
 
+    /// Whether the page the page commands act on supports finding text.
+    var canFind: Bool {
+        commandPageSupports(.find)
+    }
+
     /// Whether the page the page commands act on has a search to find again.
     var canFindAgain: Bool {
         commandPageSupports(.find) && commandPage?.canFindAgain == true
+    }
+
+    func presentFind() {
+        commandPage?.presentFind()
     }
 
     /// Whether the page the page commands act on has loaded a document.
@@ -153,7 +154,7 @@ struct BrowserCommandActions: BrowserNumberedSelectionPerformer {
     }
 
     var canZoom: Bool {
-        commandPageSupports(.zoom) && commandPage?.developerViewport == nil
+        commandPageSupports(.zoom)
     }
 
     /// The same question as `supportsPageCapability` for the page the page
@@ -185,11 +186,11 @@ struct BrowserCommandActions: BrowserNumberedSelectionPerformer {
     // MARK: - Windows
 
     func openNewTab() {
-        chrome.openNewTab(isStartPageSelected: browser.shownTab?.surface == .startPage)
+        chrome.openNewTab(in: browser, pages: pages, spaceAccess: spaceAccess)
     }
 
     func openNewWindow() {
-        windows?.open(.normal(sourceWindowID: targetWindowID), activation: .key)
+        windows?.openNewWindow(beside: targetWindowID)
     }
 
     func openBlankWindow() {
@@ -205,27 +206,20 @@ struct BrowserCommandActions: BrowserNumberedSelectionPerformer {
         windows?.openPrivateWindow()
     }
 
-    func openQuickWindow() {
-        openBlankWindow()
-    }
-
     func closeKeyWindow() {
         NSApp.keyWindow?.performClose(nil)
     }
 
-    /// Closes the palette when it is open, or else the selected tab the way
-    /// the core closes it, or the window when the core says only the window
-    /// is left to close.
+    /// An inline location editor belongs to the tab. Only a floating palette
+    /// takes precedence over closing the tab.
     func closeTabOrWindow() {
-        // An open palette closes alone, as Escape closes it, since it is in
-        // front of everything else.
         if chrome.isCommandPalettePresented {
+            let inline = chrome.isEditingLocation && !BrowserTabLayout.preferred.showsSidebar
             chrome.dismissCommandPalette()
-            return
+            if !inline { return }
         }
         // A Peek open over the tab closes first, as it is what shows.
         if pages.closePeek() { return }
-        if closeSidebarSelection() { return }
         guard let selectedTab = browser.shownTab, let space = browser.shownSpace,
             !browser.closingLeavesOnlyTheWindow(selectedTab.id, in: space.id)
         else {
@@ -251,8 +245,6 @@ struct BrowserCommandActions: BrowserNumberedSelectionPerformer {
         }
     }
 
-    private func closeSidebarSelection() -> Bool { false }
-
     // MARK: - Conditions
 
     /// What the shown page offers for blocking on its site, where its Space blocks.
@@ -264,26 +256,15 @@ struct BrowserCommandActions: BrowserNumberedSelectionPerformer {
         siteContentBlocking?.title ?? "Turn Off Blocking on This Site"
     }
 
-    /// The engines the shown page can move to: every registered engine but
-    /// its own, so the choice is there before any page opens on the others.
-    var pageEngineMoves: [EngineKind] {
-        shownPage?.corePage.otherEngines ?? []
-    }
+    /// The rows for the engine the shown page and its site use.
+    var pageEngineRows: [BrowserEngineRow] { shownPage?.corePage.engineRows ?? [] }
 
     // MARK: - Chrome
 
-    func toggleSidebar() {
-        if chrome.columnVisibility == .detailOnly {
-            chrome.showSidebar()
-        } else {
-            chrome.hideSidebar()
-        }
-    }
+    func toggleSidebar() { chrome.toggleSidebar() }
 
-    /// Edits the shown tab's address, or puts the editor away when it is
-    /// already showing, as pressing its keys again does.
     func openLocation() {
-        chrome.toggleLocation(browser.shownTab?.url ?? "")
+        chrome.openLocation(browser.shownTab?.url ?? "")
     }
 
     /// Opens local documents as ordinary tabs in the Space on screen.
@@ -332,15 +313,9 @@ struct BrowserCommandActions: BrowserNumberedSelectionPerformer {
 
     // MARK: - Page
 
-    /// Moves the shown page to `engine`, which loads what it showed there.
-    func movePage(to engine: EngineKind) {
-        shownPage?.corePage.move(to: engine)
-    }
-
-    /// Translates the whole shown page, which its translation toolbar then
-    /// follows.
-    func translatePage() {
-        shownPage?.translation.present()
+    /// Runs one of the shown page's `pageEngineRows`.
+    func chooseEngine(_ choice: MenuChoice) {
+        shownPage?.choose(choice)
     }
 
     func copyPageLink() {
@@ -357,13 +332,6 @@ struct BrowserCommandActions: BrowserNumberedSelectionPerformer {
     func copyPageTitle() {
         guard let title = commandPage?.live.title, !title.isEmpty else { return }
         chrome.copy(title)
-    }
-
-    /// Opens the Site Controls of the page the page commands act on, on its
-    /// QR code.
-    func showPageQRCode() {
-        guard let page = commandPage else { return }
-        chrome.requestSiteControls(.qrCode, for: page)
     }
 
     /// Opens the address of the page the page commands act on in private
@@ -398,8 +366,10 @@ struct BrowserCommandActions: BrowserNumberedSelectionPerformer {
     /// shows, reloading the page once the rules without it are in force.
     func showBlockedElements() {
         let elements = commandPageBlockedElements
+        let filters = commandPage?.cosmeticFilters
         Task {
-            await elements.show(refresh: { await pages.reloadContentBlocking() }, reload: { pages.reload(.standard) })
+            await elements.show(
+                in: filters, refresh: { await pages.reloadContentBlocking() }, reload: { pages.reload(.standard) })
         }
     }
 
@@ -514,12 +484,6 @@ struct BrowserCommandActions: BrowserNumberedSelectionPerformer {
 
     func selectLeastRecentTab() {
         guard browser.showLeastRecentTab() else { return }
-        pages.select()
-    }
-
-    /// Shows the tab or split a held Most Recent Tab shortcut chose.
-    func selectRecentTab(_ item: RecentTabItem) {
-        guard browser.showRecentTab(item) else { return }
         pages.select()
     }
 
@@ -657,7 +621,6 @@ struct BrowserCommandActions: BrowserNumberedSelectionPerformer {
     func selectAdjacentSpace(_ direction: AdjacentDirection) {
         guard browser.selectAdjacentSpace(direction) != nil else { return }
         pages.selectSpace(accessController: spaceAccess)
-        chrome.requestSpaceShortcutSidebar()
     }
 
     func selectSpace(_ spaceID: UUID) {

@@ -5,6 +5,7 @@ Crest ships these third-party runtime components:
 | Component | Version | Use | License |
 | --- | --- | --- | --- |
 | [Sparkle](https://github.com/sparkle-project/Sparkle) | 2.9.6 | Signed software updates on macOS | MIT-style license with bundled BSD, MIT, and zlib-style notices |
+| [SwiftUIMath](https://github.com/gonzalezreal/swiftui-math) | 0.1.0 | Native math typesetting in Ask answers on macOS and iOS | MIT, with bundled math fonts under SIL OFL 1.1, STIX, and GUST font licenses |
 | [.NET runtime](https://github.com/dotnet/runtime) (Native AOT) | 10.0.5 | Crest's core, compiled ahead of time into every app | MIT, with bundled third-party notices |
 | [adblock-rust](https://github.com/brave/adblock-rust), Brave's ad-block engine | 0.13.5 | Crest's content filter, compiled into the core on every platform | MPL-2.0, built from MIT, Apache-2.0, Unicode-3.0 and Unlicense Rust crates |
 | [Chromium](https://www.chromium.org/), with Crest's patches, some adapted from [ungoogled-chromium](https://github.com/ungoogled-software/ungoogled-chromium) | 156.0.8078.80 | The Chromium engine in Crest's Chromium build for macOS | BSD-3-Clause, with bundled third-party licenses |
@@ -12,9 +13,10 @@ Crest ships these third-party runtime components:
 
 The complete notices are preserved in
 [`ThirdParty/Sparkle-LICENSE.txt`](ThirdParty/Sparkle-LICENSE.txt),
+[`ThirdParty/SwiftUI-Math-LICENSE.txt`](ThirdParty/SwiftUI-Math-LICENSE.txt),
 [`ThirdParty/DotNet-LICENSE.txt`](ThirdParty/DotNet-LICENSE.txt),
 [`ThirdParty/ContentFilter-LICENSES.txt`](ThirdParty/ContentFilter-LICENSES.txt) and
-[`ThirdParty/Chromium-LICENSE.txt`](ThirdParty/Chromium-LICENSE.txt). Allo's license
+[`ThirdParty/Chromium-LICENSE.txt`](ThirdParty/Chromium-LICENSE.txt). SwiftUIMath's bundled math font licenses ship beside the fonts in its `mathFonts.bundle` resource. Allo's license
 ships beside the font, in
 [`CrestShared/Resources/Fonts/AlloVariable-OFL.txt`](CrestShared/Resources/Fonts/AlloVariable-OFL.txt)
 and the Help Center's font folder. The content
@@ -37,15 +39,25 @@ Crest's emoji picker catalog is generated from the official
 The Unicode data notice is preserved in
 [`ThirdParty/Unicode-LICENSE.txt`](ThirdParty/Unicode-LICENSE.txt).
 
-When the person turns on Tidy, Crest downloads, as data and at runtime, the
-MIT-licensed [potion-base-8M](https://huggingface.co/minishlab/potion-base-8M)
-word-vector table by Minish Lab from Hugging Face, at a pinned revision checked
-by SHA-256. It is not shipped with Crest, and it is deleted when Tidy is
-turned off.
+Ask lays out the diagrams in its visuals with MIT-licensed
+[Dagre](https://github.com/dagrejs/dagre) and draws their maps from the
+ISC-licensed [World Atlas](https://github.com/topojson/world-atlas), made from
+public-domain [Natural Earth](https://www.naturalearthdata.com) data. Their
+notices are in [`ThirdParty/Dagre-LICENSE.txt`](ThirdParty/Dagre-LICENSE.txt) and
+[`ThirdParty/WorldAtlas-LICENSE.txt`](ThirdParty/WorldAtlas-LICENSE.txt).
+
+Ask's agent icons come from MIT-licensed
+[T3 Code](https://github.com/pingdotgg/t3code), except the Gemini CLI icon,
+which comes from the Apache-2.0-licensed
+[Agent Client Protocol registry](https://github.com/agentclientprotocol/registry).
+Both licenses ship beside the icons, in
+[`OhmShared/Resources/AskProviderIcons-LICENSE.txt`](OhmShared/Resources/AskProviderIcons-LICENSE.txt).
+The icons are trademarks of their owners and identify the agents a person can
+choose.
 
 Beyond these, the apps link only Apple platform frameworks supplied by the macOS
-and iOS SDKs: AuthenticationServices, CloudKit, FoundationModels,
-LocalAuthentication, Security, SwiftUI, and WebKit.
+and iOS SDKs: AuthenticationServices, CloudKit, LocalAuthentication,
+Security, SwiftUI, and WebKit.
 
 ## Development and release tooling
 

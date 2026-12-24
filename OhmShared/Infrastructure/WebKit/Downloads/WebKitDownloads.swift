@@ -38,6 +38,7 @@ final class WebKitDownloads: NSObject {
         /// a page opened only for the download goes away before WebKit asks
         /// where the file goes.
         let spaceID: UUID?
+        let isPrivate: Bool
         let isUserInitiated: Bool
         var isApprovedRetry = false
         var filename: String
@@ -61,7 +62,7 @@ final class WebKitDownloads: NSObject {
 
         init(
             profileID: UUID, page: WebKitEnginePage, replay: URLRequest?, sourceURL: URL?, origin: SiteOrigin?,
-            spaceID: UUID?, isUserInitiated: Bool, filename: String
+            spaceID: UUID?, isPrivate: Bool, isUserInitiated: Bool, filename: String
         ) {
             self.profileID = profileID
             pageID = page.id
@@ -70,6 +71,7 @@ final class WebKitDownloads: NSObject {
             self.sourceURL = sourceURL
             self.origin = origin
             self.spaceID = spaceID
+            self.isPrivate = isPrivate
             self.isUserInitiated = isUserInitiated
             self.filename = filename
         }
@@ -109,6 +111,7 @@ final class WebKitDownloads: NSObject {
             replay: request?.replayableDownloadRequest,
             sourceURL: request?.url, origin: Self.origin(of: download, in: page.webView),
             spaceID: binding.core?.state.pages[page.id]?.spaceID,
+            isPrivate: page.isPrivate,
             isUserInitiated: Self.isUserInitiated(download) || isUserInitiated,
             filename: request?.url?.lastPathComponent.nilIfEmpty ?? "download")
         transfers[transfer.engineID] = transfer
@@ -282,7 +285,8 @@ final class WebKitDownloads: NSObject {
             return
         }
         let size = try? staging.resourceValues(forKeys: [.fileSizeKey]).fileSize.map(Int64.init)
-        let quarantine = BrowserDownloadQuarantine(sourceURL: transfer.sourceURL)
+        let sourceLink = transfer.isPrivate ? nil : transfer.sourceURL.flatMap { binding.core?.linkToCopy($0) }
+        let quarantine = BrowserDownloadQuarantine(sourceLink: sourceLink)
         transfer.isMovingIn = true
         Task { @MainActor in
             do {

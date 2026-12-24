@@ -238,26 +238,4 @@ public sealed class CredentialImportTests {
                 .Groups[0].Candidates[0].Effect);
         Assert.Equal(CredentialImportEffect.Replaces, Preview(file, Saved("ada", "old")).Groups[0].Candidates[0].Effect);
     }
-
-    [Fact]
-    public void ASavedOriginSpelledOtherwiseThanAPageSpellsItIsRespelled() {
-        Guid[] ids = [.. Enumerable.Range(0, 8).Select(_ => Guid.NewGuid())];
-        SavedCredentialOrigin[] saved = [
-            new(ids[0], new("https", "127.1", 443)),
-            new(ids[1], new("https", "accounts.example", 443)),
-            new(ids[2], new("https", "2001:DB8:0:0:0:0:0:1", 8443)),
-            new(ids[3], new("http", "0x7f.0.0.1.", 80)),
-            new(ids[4], new("https", "08.1.1.1", 443)),
-            new(ids[5], new("https", "::ffff:1.2.3.4", 443)),
-            new(ids[6], new("https", "127.0.0.1", 443)),
-            new(ids[7], new("https", "Accounts.Example", 443))
-        ];
-
-        Assert.Equal([new(ids[0], new("https", "127.0.0.1", 443)), new(ids[2], new("https", "2001:db8::1", 8443)),
-            new(ids[3], new("http", "127.0.0.1", 80)), new(ids[5], new("https", "::ffff:102:304", 443)),
-            new SavedCredentialOrigin(ids[7], new("https", "accounts.example", 443))],
-            Area.Query(new CredentialsToRespell(saved)).Respelled);
-        Assert.Equal(new DuplicateCredential(),
-            Assert.Throws<Rejected>(() => Area.Query(new CredentialsToRespell([saved[0], saved[0]]))).Rejection);
-    }
 }

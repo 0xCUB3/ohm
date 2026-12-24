@@ -1,0 +1,10 @@
+{
+  "entries": [
+    {
+      "id": "prune-unwired-autofill-and-translate",
+      "category": "internal",
+      "message": "Removed unwired credential strip, Always Translate catalog, and session preview code.",
+      "platforms": ["mac", "ios"]
+    }
+  ]
+}

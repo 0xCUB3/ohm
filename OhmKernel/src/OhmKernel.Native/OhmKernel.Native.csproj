@@ -4,10 +4,15 @@
     <NativeLib>Shared</NativeLib>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <IsAotCompatible>true</IsAotCompatible>
-    <!-- The core lives in the app's own process, mostly idle: no background
-         collector thread and its reserve, and a heap that compacts rather than
-         keeping garbage the filter compile leaves committed. -->
-    <ConcurrentGarbageCollection>false</ConcurrentGarbageCollection>
+    <!-- The core lives in the app's own process, mostly idle, so its heap
+         compacts rather than keeping garbage. The background collector is on
+         for the same reason: without it, the runtime keeps nearly all a filter
+         compile committed whatever a collection frees, 94 MB for 4 in use where
+         it otherwise keeps 18. -->
+    <ConcurrentGarbageCollection>true</ConcurrentGarbageCollection>
+    <!-- The compiler's tables stay in the library, read from disk as they are
+         used, rather than being unpacked into 8 MB of memory at launch. -->
+    <IlcDehydrate>false</IlcDehydrate>
     <OhmRuntimeFamily Condition="$(RuntimeIdentifier.StartsWith('osx-')) or $(RuntimeIdentifier.StartsWith('ios'))">apple</OhmRuntimeFamily>
     <OhmRuntimeFamily Condition="$(RuntimeIdentifier.StartsWith('win-'))">windows</OhmRuntimeFamily>
     <OhmRuntimeFamily Condition="$(RuntimeIdentifier.StartsWith('linux-'))">linux</OhmRuntimeFamily>

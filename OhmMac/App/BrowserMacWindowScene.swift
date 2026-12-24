@@ -50,7 +50,6 @@ struct BrowserMacWindowScene: View {
             shortcuts: shortcuts
         )
         .frame(
-            minWidth: BrowserMacWindowKind.browserMinimumContentSize.width,
             idealWidth: BrowserMacWindowKind.browserContentSize.width,
             maxWidth: .infinity,
             minHeight: BrowserMacWindowKind.browserMinimumContentSize.height,
@@ -73,9 +72,10 @@ struct BrowserMacWindowScene: View {
                 close: closeWindowRuntime)
         )
         .onAppear(perform: activateWindow)
+        .modifier(BrowserHandoff(browser: browser, access: spaceAccess, isActive: scenePhase == .active))
         .modifier(BrowserTemporaryWorkspaceReconciliation(coordinator: coordinator))
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didResignActiveNotification)) { _ in
-            spaceAccess.lockAllForInactiveScene()
+            spaceAccess.lockAll(sceneWentInactive: true)
         }
         .onDisappear(perform: closeWindowRuntime)
         .task {

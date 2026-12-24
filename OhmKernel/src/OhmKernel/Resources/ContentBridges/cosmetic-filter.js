@@ -12,16 +12,42 @@
   // page brings things to hide.
   const sliceBudget = 4, maximumFruitless = 64, fruitlessAfter = 60000;
   const prompt = { look: 100, gather: 60 }, slowed = { look: 1000, gather: 500 };
+  // A page that changes this much of its document within this long, as
+  // a script rebuilding a list does, is no longer recorded: the whole
+  // document is looked at again after a rest. What it added and took
+  // away meanwhile is never looked at. A page changing a little at a
+  // time, such as a ticking clock, is looked at as promptly as ever.
+  const burstLimit = { records: 100, within: 250 };
+  // The sweep a changing page keeps asking for runs this long after the
+  // first ask at the latest.
+  const maximumSweepWait = 2000;
+  // The fewest records the survey lets go for a look at the whole
+  // document.
+  const minimumResurvey = 2000;
+  // How long the observer rests once a page outran it, doubling while
+  // the page keeps doing so: the engine recording every change of a page
+  // that rebuilds its document over and over costs the page more than
+  // looking at the whole document now and then. A page that has stayed
+  // calm this long starts again from the shortest rest.
+  const rest = { first: 1000, limit: 4000, calm: 8000 };
+  const watched = { childList: true, subtree: true, attributes: true, attributeFilter: ["class", "id", "src", "data"] };
   // Elements that never carry anything the lists hide.
   const quiet = new Set(["SCRIPT", "STYLE", "LINK", "META", "NOSCRIPT", "TEMPLATE", "BR", "HEAD", "TITLE", "BASE"]);
   const kinds = { IFRAME: "frame", FRAME: "frame", IMG: "image", EMBED: "object", OBJECT: "object" };
   const loading = "iframe,frame,img,embed,object";
+  // What the survey lists: looking at an element that names nothing and loads
+  // nothing would only build an object for it.
+  const telling = "[class],[id]," + loading;
   const seenClasses = new Set(), seenIds = new Set(), seenResources = new Set(), collapsed = new Set();
   const seenStyle = new Set(), seenProcedural = new Set();
   const pending = { classes: [], ids: [], resources: [] };
   const procedural = [];
   const isTop = globalThis.top === globalThis;
   let stopped = false, first = true, blocking = false, surveying = false;
+  // Until when the page opens: what it shows first is asked about at once, so
+  // it is hidden before it is seen, and later names are gathered for a moment.
+  const openingTime = 1000;
+  let openUntil = 0;
   let sendTimer = 0, proceduralTimer = 0, sweepTimer = 0, sheet = null, observer = null, inserted = 0;
   // Whether the survey looked at an element, saw one or text removed,
   // or saw an ad label arrive since it last asked for a sweep.
@@ -29,8 +55,9 @@
   // The first ask goes again if no answer comes, soon at first and then
   // less often, until the app answers or the document stops: the app
   // answers nothing while the filter still compiles, as on a cold start,
-  // and even a slow compile never leaves the document unfiltered.
-  const firstRetryDelays = [250, 500, 1000, 2000, 4000, 8000], maximumFirstRetries = 12;
+  // or while the device waits for its first lists, and neither a slow
+  // compile nor a slow download leaves the document unfiltered.
+  const firstRetryDelays = [250, 500, 1000, 2000, 4000, 8000];
   let firstRetry = 0, firstAsks = 0, pendingRetry = 0, pendingRetries = 0;
   // What the survey still has to look at: the observer's batches of
   // records, the subtrees that appeared, the elements of the current
@@ -44,6 +71,19 @@
   let fruitless = 0, lastHidden = performance.now();
   // The survey's next turn: an idle callback, a frame or a timer.
   let turn = 0, turnKind = "", fallbackTurn = 0;
+  // When the latest burst of changes started, and how many records it
+  // brought so far.
+  let burstStart = -Infinity, burst = 0;
+  // The records waiting, the elements the document held when last
+  // looked at whole, and whether the survey looks at it whole again.
+  let queued = 0, documentSize = 0, resurvey = false;
+  // How long the observer rests now, when it watches again, and when
+  // a page last outran it.
+  let restFor = 0, resumeAt = 0, lastOutrun = -Infinity;
+  // When the sweep is due, when its timer fires and when it was first
+  // asked for; whether only the survey asked for it, and whether it is
+  // already waiting for the page to be idle.
+  let sweepAt = 0, sweepArmedAt = 0, sweepFirstAsk = 0, sweepTrailing = false, sweepQueued = false;
   const idle = globalThis.requestIdleCallback?.bind(globalThis) ?? null;
   // An element is read through the prototypes: a page's named form
   // controls shadow a form's own properties, so a form holding an
@@ -116,10 +156,16 @@
   // callbacks, the survey runs just after the next frame: a frame
   // callback of a frame's document runs in the middle of the frame,
   // after the top document's, which may still be working on it. A page
-  // that has slowed down is looked at a while later.
+  // that has slowed down is looked at a while later, and one that
+  // outran the observer once its rest is over.
   function wake() {
     if (turn || !surveying) return;
-    if (pace() === slowed) {
+    const resting = resurvey && !listed && !roots.length && batchHead >= batches.length && !changed.size
+      ? resumeAt - performance.now() : 0;
+    if (resting > 0) {
+      turnKind = "timer";
+      turn = setTimeout(() => { turn = 0; begin(); }, resting);
+    } else if (pace() === slowed) {
       turnKind = "timer";
       turn = setTimeout(() => { turn = 0; begin(); }, slowed.look);
     } else {
@@ -165,6 +211,15 @@
     const end = performance.now() + Math.max(1, Math.min(sliceBudget, spare));
     const late = () => performance.now() >= end;
     let count = 0;
+    if (resurvey && performance.now() >= resumeAt) {
+      resurvey = false;
+      queued = 0;
+      observer.observe(document, watched);
+      // What went no longer shows, so a slot may be empty.
+      sweepDue = true;
+      const root = document.documentElement;
+      if (root) { look(root); roots.push(root); }
+    }
     slice: while (true) {
       if (listed) {
         if (listedHead < listed.length) {
@@ -179,11 +234,14 @@
         listedHead = 0;
       }
       if (roots.length) {
-        try { listed = selectAll.call(roots.pop(), "*"); } catch (_) {}
+        const root = roots.pop();
+        try { listed = selectAll.call(root, telling); } catch (_) {}
+        if (listed && root === document.documentElement) documentSize = listed.length;
       } else if (batchHead < batches.length) {
         const batch = batches[batchHead];
         if (!take(batch[recordHead], end)) break;
         nodeHead = 0; removedHead = 0; textArrived = false;
+        queued--;
         if (++recordHead >= batch.length) { batchHead++; recordHead = 0; }
       } else if (changed.size) {
         for (const element of changed) {
@@ -196,16 +254,16 @@
       }
       if (late()) break;
     }
-    if (batchHead === batches.length) { batches = []; batchHead = 0; recordHead = 0; }
+    if (batchHead === batches.length) { batches = []; batchHead = 0; recordHead = 0; queued = 0; }
     if (pending.classes.length || pending.ids.length || pending.resources.length) schedule();
     if (procedural.length) rerunProcedural();
     // Only a turn that looked at an element, saw one or text go, or saw
     // an ad label arrive may have left a slot empty: text replaced in
     // place and script churn, such as a ticking clock, never sweep the
     // whole document.
-    if (sweepDue) { sweepDue = false; scheduleSweep(pace() === slowed ? 2000 : 500); }
+    if (sweepDue) { sweepDue = false; scheduleSweep(pace() === slowed ? 2000 : 500, true); }
     adopt();
-    if (listed || roots.length || batchHead < batches.length || changed.size) wake();
+    if (listed || roots.length || batchHead < batches.length || changed.size || resurvey) wake();
   }
 
   // One of the observer's records: an element that appeared is looked
@@ -255,14 +313,33 @@
   // The observer keeps each batch of records as it comes and reads
   // none of it: even looking at a node costs this world a wrapper of
   // its own for it, which the survey makes later. What can't wait is
-  // done here: a collapsed slot that content fills shows again before
-  // the page paints, and WebKit's sheet goes back if the page took it.
+  // done here: WebKit's sheet goes back if the page took it. A collapsed
+  // slot that content fills has an observer of its own, which shows it
+  // again before the page paints.
+  // A burst of records, or more than the document's own size, is let
+  // go, and the observer rests, longer each time the page outruns it
+  // again, until the survey looks at the whole document again: that
+  // costs less than the engine recording, and the survey reading, what
+  // a page that rebuilds its document over and over did meanwhile.
   function observed(records) {
-    batches.push(records);
-    if (sweptCount) {
-      for (const record of records) if (record.type === "childList") restoreIfFilled(record);
+    const now = performance.now();
+    if (now - burstStart > burstLimit.within) { burstStart = now; burst = 0; }
+    burst += records.length;
+    queued += records.length;
+    if (burst >= burstLimit.records || queued > Math.max(minimumResurvey, documentSize)) {
+      observer.disconnect();
+      resurvey = true;
+      restFor = now - lastOutrun > rest.calm ? rest.first : Math.min(restFor * 2, rest.limit);
+      lastOutrun = now;
+      resumeAt = now + restFor;
+      burstStart = -Infinity;
+      batches = []; batchHead = 0; recordHead = 0; nodeHead = 0; removedHead = 0; textArrived = false;
+      changed.clear();
+    } else {
+      batches.push(records);
     }
     if (sheet) adopt();
+    if (hidden.size) keepHidden();
     wake();
   }
 
@@ -275,19 +352,20 @@
     const root = document.documentElement;
     if (root) { look(root); roots.push(root); }
     observer = new MutationObserver(observed);
-    observer.observe(document, { childList: true, subtree: true, attributes: true, attributeFilter: ["class", "id", "src", "data"] });
+    observer.observe(document, watched);
     // A page that moves within itself starts afresh.
     const fresh = () => { sawHidden(); wake(); };
     addEventListener("popstate", fresh);
     try { globalThis.navigation?.addEventListener("currententrychange", fresh); } catch (_) {}
-    wake();
+    openUntil = performance.now() + openingTime;
+    survey();
   }
 
   function schedule() {
-    if (!sendTimer && !stopped) {
-      const gather = pace().gather;
-      sendTimer = setTimeout(() => whenIdle(send, gather), gather);
-    }
+    if (sendTimer || stopped) return;
+    if (performance.now() < openUntil) { send(); return; }
+    const gather = pace().gather;
+    sendTimer = setTimeout(() => whenIdle(send, gather), gather);
   }
 
   function send() {
@@ -306,12 +384,10 @@
     if (!first && names) fruitless++;
     if (first) {
       clearTimeout(firstRetry);
-      if (firstAsks < maximumFirstRetries) {
-        const delay = firstRetryDelays[Math.min(firstAsks, firstRetryDelays.length - 1)];
-        firstRetry = setTimeout(() => {
-          if (!blocking && !stopped) { firstAsks++; first = true; send(); }
-        }, delay);
-      }
+      const delay = firstRetryDelays[Math.min(firstAsks, firstRetryDelays.length - 1)];
+      firstRetry = setTimeout(() => {
+        if (!blocking && !stopped) { firstAsks++; first = true; send(); }
+      }, delay);
     }
     first = false;
     if (pending.classes.length || pending.ids.length || pending.resources.length) schedule();
@@ -495,7 +571,9 @@
       for (const declaration of String(action.arg).split(";")) {
         const colon = declaration.indexOf(":");
         if (colon > 0) {
-          element.style.setProperty(declaration.slice(0, colon).trim(), declaration.slice(colon + 1).trim(), "important");
+          // The value alone: one that says !important itself is none.
+          const value = declaration.slice(colon + 1).replace(/!\s*important\s*$/i, "").trim();
+          element.style.setProperty(declaration.slice(0, colon).trim(), value, "important");
         }
       }
     } else if (action.type === "remove-attr") {
@@ -544,7 +622,15 @@
   // Each collapsed slot's own inline display, which showing it again
   // puts back, and how often each slot was shown again.
   const swept = new WeakMap(), restores = new WeakMap();
-  let sweptCount = 0;
+  // The collapsed slots, each watched on its own, so a change outside
+  // every slot never costs a look.
+  const sweptSlots = new Set();
+  const slotWatch = { childList: true, subtree: true };
+  let slotObserver = null;
+
+  function slotsChanged(records) {
+    for (const record of records) restoreIfFilled(record);
+  }
 
   function namedAsSlot(element) {
     const name = (attribute.call(element, "id") ?? "") + " " + (attribute.call(element, "class") ?? "");
@@ -582,16 +668,18 @@
     const box = element.getBoundingClientRect();
     if (box.height < 40 || box.width < 100 || !showsNothing(element)) return;
     swept.set(element, [element.style.getPropertyValue("display"), element.style.getPropertyPriority("display")]);
-    sweptCount++;
+    sweptSlots.add(new WeakRef(element));
+    slotObserver ??= new MutationObserver(slotsChanged);
+    slotObserver.observe(element, slotWatch);
     hide(element);
   }
 
   // Shows a collapsed slot again once something it may show arrives
   // inside it; the next sweep looks at it afresh, a few times at most.
-  // The slot is found first, so a change outside every slot never reads
-  // what arrived, and one inside a script or a frame never shows it.
+  // The slot is found first, so a change inside a script or a frame
+  // never reads what arrived or shows it.
   function restoreIfFilled(record) {
-    if (!sweptCount || !record.addedNodes.length) return;
+    if (!record.addedNodes.length) return;
     let slot = null;
     for (let node = record.target, level = 0; node && node !== document.body && level < 256; node = parentOf.call(node), level++) {
       if (swept.has(node)) { slot = node; break; }
@@ -608,14 +696,19 @@
     if (!fills) return;
     const kept = swept.get(slot);
     swept.delete(slot);
-    sweptCount--;
+    // The slot shown again is no longer watched; the others still are.
+    slotObserver.disconnect();
+    for (const reference of sweptSlots) {
+      const other = reference.deref();
+      if (other && swept.has(other)) slotObserver.observe(other, slotWatch); else sweptSlots.delete(reference);
+    }
     restores.set(slot, (restores.get(slot) ?? 0) + 1);
     try { slot.style.setProperty("display", kept[0], kept[1]); } catch (_) {}
     scheduleSweep(500);
   }
 
   function sweep() {
-    sweepTimer = 0;
+    sweepQueued = false;
     if (stopped || !blocking || !document.body) return;
     for (const element of document.body.querySelectorAll("[id],[class]")) {
       try { if (namedAsSlot(element)) collapseIfEmpty(element); } catch (_) {}
@@ -634,14 +727,35 @@
 
   // The sweep reads layout, so it runs a while after the change that
   // prompted it, when the page is idle, or just after the next frame
-  // where the engine has no idle callbacks.
-  function scheduleSweep(delay) {
-    if (sweepTimer || stopped || !blocking) return;
-    sweepTimer = setTimeout(() => {
-      if (idle) idle(sweep, { timeout: 1000 });
-      else if (document.visibilityState === "hidden") sweep();
-      else requestAnimationFrame(() => setTimeout(sweep, 0));
-    }, delay);
+  // where the engine has no idle callbacks. It runs no later than the
+  // first ask wants, except that the survey's asks, `trailing`, push it
+  // back while the page keeps changing, up to a limit: a page that
+  // changes all the time is swept every few seconds, not twice a second.
+  function scheduleSweep(delay, trailing = false) {
+    if (sweepQueued || stopped || !blocking) return;
+    const now = performance.now();
+    if (!sweepTimer) { sweepFirstAsk = now; sweepAt = Infinity; sweepTrailing = true; }
+    if (!trailing) {
+      sweepTrailing = false;
+      sweepAt = Math.min(sweepAt, now + delay);
+    } else if (sweepTrailing) {
+      sweepAt = Math.min(now + delay, sweepFirstAsk + Math.max(delay, maximumSweepWait));
+    }
+    // A timer due no later fires and waits again for what is left.
+    if (sweepTimer && sweepArmedAt <= sweepAt) return;
+    clearTimeout(sweepTimer);
+    sweepArmedAt = sweepAt;
+    sweepTimer = setTimeout(sweepWhenDue, sweepAt - now);
+  }
+
+  function sweepWhenDue() {
+    const wait = sweepAt - performance.now();
+    if (wait > 1) { sweepArmedAt = sweepAt; sweepTimer = setTimeout(sweepWhenDue, wait); return; }
+    sweepTimer = 0;
+    sweepQueued = true;
+    if (idle) idle(sweep, { timeout: 1000 });
+    else if (document.visibilityState === "hidden") sweep();
+    else requestAnimationFrame(() => setTimeout(sweep, 0));
   }
 
   function collapseKnown() {
@@ -658,8 +772,9 @@
     observer = null;
     cancelWake();
     batches = []; batchHead = 0; recordHead = 0; roots = []; listed = null; listedHead = 0;
-    nodeHead = 0; removedHead = 0; textArrived = false;
+    nodeHead = 0; removedHead = 0; textArrived = false; queued = 0; resurvey = false;
     changed.clear();
+    slotObserver?.disconnect();
     clearTimeout(sendTimer);
     clearTimeout(firstRetry);
     clearTimeout(pendingRetry);
@@ -667,22 +782,35 @@
     clearTimeout(sweepTimer);
   }
 
-  // A later batch sent while the filter was rebuilding gets `pending`:
-  // once the timer fires, re-survey the live document in budgeted slices
-  // so no element's classes, ids or resources are lost.
+  // Looks at the whole live document again, in budgeted slices, so every
+  // name and resource it shows is asked about afresh.
+  function lookAgain() {
+    seenClasses.clear();
+    seenIds.clear();
+    seenResources.clear();
+    const root = document.documentElement;
+    if (root) { look(root); roots.push(root); }
+    wake();
+  }
+
+  // The app has a new filter, as after a list arrived: the document asks
+  // for its site's rules and about everything it shows again.
+  function refresh() {
+    if (stopped) return;
+    first = true;
+    firstAsks = Math.max(firstAsks, 1);
+    send();
+    if (surveying) lookAgain();
+  }
+
+  // A later batch sent while the filter was rebuilding gets `pending`.
   function retryPending() {
     if (pendingRetry || stopped) return;
     const delay = firstRetryDelays[Math.min(pendingRetries, firstRetryDelays.length - 1)];
     pendingRetries++;
     pendingRetry = setTimeout(() => {
       pendingRetry = 0;
-      if (stopped || !surveying) return;
-      seenClasses.clear();
-      seenIds.clear();
-      seenResources.clear();
-      const root = document.documentElement;
-      if (root) { look(root); roots.push(root); }
-      wake();
+      if (!stopped && surveying) lookAgain();
     }, delay);
   }
 
@@ -727,11 +855,125 @@
     }
   }
 
-  // The element picker, in the top document alone: the person points
-  // at what to hide and the app's bar widens or narrows the choice and
-  // blocks it on this site from now on. The picker outlines what it
-  // offers in a closed shadow root over the page and reports what it
-  // holds; the bar is the app's own.
+  // What the person hid in this document, by the selector of its rule. It
+  // stays apart from the lists' styles, which nothing takes back, so
+  // undoing one shows it again at once. The rule itself is the app's to
+  // keep, and hides the element from the next document on.
+  const hidden = new Map();
+  let hiddenSheet = null;
+  const still = () => matchMedia("(prefers-reduced-motion: reduce)").matches;
+  const gone = { opacity: 0, filter: "blur(10px)", transform: "scale(0.97)" };
+  const there = { opacity: 1, filter: "blur(0)", transform: "scale(1)" };
+
+  function fade(element, from, to) {
+    return element.animate(still() ? [{ opacity: from.opacity }, { opacity: to.opacity }] : [from, to],
+      { duration: still() ? 150 : 320, easing: "ease-out", fill: "forwards" });
+  }
+
+  // Puts the sheet back if the page dropped it, turned it off or emptied it.
+  function keepHidden() {
+    try {
+      hiddenSheet ??= new CSSStyleSheet();
+      if (hiddenSheet.disabled) hiddenSheet.disabled = false;
+      const settled = [...hidden].filter(([, entry]) => entry.settled).map(([selector]) => selector);
+      if (hiddenSheet.cssRules.length !== settled.length || hiddenSheet.holds !== settled.join()) {
+        hiddenSheet.replaceSync(settled.map((selector) => selector + "{display:none!important}").join("\n"));
+        hiddenSheet.holds = settled.join();
+      }
+      if (!document.adoptedStyleSheets.includes(hiddenSheet)) {
+        document.adoptedStyleSheets = [...document.adoptedStyleSheets, hiddenSheet];
+      }
+    } catch (_) {}
+  }
+
+  // What `selector` matches dissolves, then stays hidden.
+  function conceal(selector) {
+    const entry = { settled: false, inline: [], fades: [] };
+    hidden.set(selector, entry);
+    const targets = matching(selector);
+    const settle = () => {
+      if (entry.settled || hidden.get(selector) !== entry) return;
+      entry.settled = true;
+      for (const element of targets) {
+        entry.inline.push([element, element.style.getPropertyValue("display"), element.style.getPropertyPriority("display")]);
+        hide(element);
+      }
+      for (const fade of entry.fades) fade.cancel();
+      keepHidden();
+    };
+    for (const element of targets) { try { entry.fades.push(fade(element, there, gone)); } catch (_) {} }
+    Promise.all(entry.fades.map((fade) => fade.finished)).then(settle, settle);
+    // A page that draws no frames for a while, busy or out of sight, never
+    // ends its fades.
+    setTimeout(settle, 500);
+  }
+
+  // Shows what `selector` matches again. Answers whether it shows now,
+  // which it cannot while a style this document loaded with still hides
+  // it; the app then loads the page again.
+  function reveal(selector) {
+    const entry = hidden.get(selector);
+    hidden.delete(selector);
+    if (entry) {
+      for (const fade of entry.fades) fade.cancel();
+      for (const [element, value, priority] of entry.inline) {
+        try { element.style.setProperty("display", value, priority); } catch (_) {}
+      }
+      keepHidden();
+    }
+    const targets = matching(selector);
+    if (targets.some((element) => getComputedStyle(element).display === "none")) return false;
+    for (const element of targets) {
+      try { fade(element, gone, there).finished.then((shown) => shown.cancel(), () => {}); } catch (_) {}
+    }
+    return true;
+  }
+
+  // What each of `selectors` hides here, for the app to name it: what kind
+  // of thing it is and the words it shows, or null for one not in this
+  // document.
+  const things = { IMG: "image", PICTURE: "image", SVG: "image", CANVAS: "image", VIDEO: "video", AUDIO: "video",
+    IFRAME: "frame", EMBED: "frame", OBJECT: "frame", BUTTON: "button", A: "link", FORM: "form", NAV: "menu",
+    HEADER: "header", FOOTER: "footer", ASIDE: "sidebar", DIALOG: "dialog" };
+  const maximumWords = 80;
+
+  function wordsOf(element) {
+    const named = (from) => ["aria-label", "alt", "title"].map((name) => attribute.call(from, name)?.trim()).find(Boolean);
+    const own = named(element);
+    if (own) return own;
+    const texts = document.createTreeWalker(element, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT, (node) =>
+      node.nodeType === 1 && carriers.has(tagOf.call(node)) ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT);
+    let words = "";
+    while (words.length < maximumWords && texts.nextNode()) {
+      if (texts.currentNode.nodeType === 3) words = (words + " " + texts.currentNode.data).replace(/\s+/g, " ").trim();
+    }
+    if (words) return words;
+    for (const inner of element.querySelectorAll("[aria-label],[alt],[title]")) {
+      const name = named(inner);
+      if (name) return name;
+    }
+    const frame = element.matches("iframe") ? element : element.querySelector("iframe");
+    try { return frame ? new URL(frame.src).hostname : ""; } catch (_) { return ""; }
+  }
+
+  function describe(selectors) {
+    return JSON.stringify(selectors.map((selector) => {
+      const element = matching(selector)[0];
+      if (!element) return null;
+      let only = element;
+      while (!things[tagOf.call(only).toUpperCase()] && only.children.length === 1) only = only.firstElementChild;
+      return { kind: things[tagOf.call(element).toUpperCase()] ?? things[tagOf.call(only).toUpperCase()] ?? "section",
+        words: wordsOf(element).slice(0, maximumWords) };
+    }));
+  }
+
+  // The element picker, in the top document alone. A click hides the item
+  // under the pointer at once. Pressing and dragging away from it takes in
+  // the blocks around it, one after the other, dragging back lets them go,
+  // and letting go hides what is outlined. Each hide can be undone and
+  // redone; the app's own bar shows the buttons, and the app keeps the
+  // rules. A pane over the page, in a closed shadow root, takes the
+  // person's input, so nothing in the page selects, drags or follows a link.
   // The longest selector the core keeps in a rule.
   const maximumSelector = 1024;
   let picker = null, contextTarget = null;
@@ -810,13 +1052,12 @@
   function itemAt(x, y, host) {
     let element = document.elementFromPoint(x, y);
     if (!element || element === host) return null;
-    const viewport = innerWidth * innerHeight;
     for (let node = element; node && node !== document.body && node !== document.documentElement;
          node = node.parentElement) {
       const box = node.getBoundingClientRect();
       const style = getComputedStyle(node);
       const floats = style.position === "fixed" || style.position === "sticky";
-      if (box.width * box.height > viewport * 0.85 && !floats) return element === node ? null : element;
+      if (!floats && isPage(node)) return element === node ? null : element;
       if (style.display !== "inline" && box.width >= 48 && box.height >= 28) return node;
     }
     return element === document.body || element === document.documentElement ? null : element;
@@ -828,10 +1069,48 @@
     return element;
   }
 
+  // Whether hiding `element` would take the page's own content along: the
+  // main part of the page or what holds it, most of the window, or most of
+  // the page's `words`, when given how many it has.
+  function isPage(element, words = Infinity) {
+    if (element.matches("main,[role=main]") || element.querySelector("main,[role=main]")) return true;
+    const box = element.getBoundingClientRect();
+    const wide = Math.min(box.right, innerWidth) - Math.max(box.left, 0);
+    const high = Math.min(box.bottom, innerHeight) - Math.max(box.top, 0);
+    return Math.max(wide, 0) * Math.max(high, 0) > innerWidth * innerHeight * 0.85
+      || element.textContent.length > words / 2;
+  }
+
+  // `element` and the blocks around it that a drag takes in: each clearly
+  // bigger than the one before, up to the page's own content. What floats
+  // over the page, as a pop-up does, may cover it all.
+  function blocksAround(element) {
+    const blocks = [element], words = document.body.textContent.length;
+    const area = (box) => box.width * box.height;
+    let size = area(element.getBoundingClientRect()), overlay = null;
+    for (let node = element; node && node !== document.body; node = node.parentElement) {
+      if (/^(fixed|sticky)$/.test(getComputedStyle(node).position)) overlay = node;
+    }
+    for (let node = element.parentElement; node && node !== document.body && node !== document.documentElement;
+         node = node.parentElement) {
+      if (!overlay?.contains(node) && isPage(node, words)) break;
+      const bigger = area(node.getBoundingClientRect());
+      if (bigger < size * 1.1 || !selectorFor(node)) continue;
+      size = bigger;
+      blocks.push(node);
+    }
+    return blocks;
+  }
+
+  // How far the pointer moves before a press is a drag, how far each block
+  // around takes, and how far back it goes before letting one go. A finger
+  // that holds still this long drags; one that moves sooner scrolls.
+  const drag = { start: 10, step: 44, slack: 8, hold: 250 };
+
   function pick(options) {
     if (!isTop || picker || !document.documentElement || !options) return false;
     const host = document.createElement("ohm-element-picker");
-    host.style.cssText = "all:initial;position:fixed;inset:0;z-index:2147483647;pointer-events:none;";
+    host.style.cssText = "all:initial;position:fixed;inset:0;z-index:2147483647;cursor:crosshair;";
     const root = host.attachShadow({ mode: "closed" });
     try {
       const style = new CSSStyleSheet();
@@ -842,76 +1121,130 @@
         "@media (prefers-reduced-motion:reduce){.mark{transition:none}}");
       root.adoptedStyleSheets = [style];
     } catch (_) {}
-    const marks = make("marks");
-    root.append(marks);
+    const mark = make("mark");
 
-    let chain = [], selector = null, hovered = null, frame = 0;
-    const chosen = () => chain[chain.length - 1] ?? null;
-    const inside = (event) => event.composedPath().includes(host);
+    // The selectors hidden since the picker started, and those undone.
+    const zapped = [], undone = [];
+    let marked = null, press = null, frame = 0;
+
+    // Reads what lies under the pane.
+    function under(read) {
+      host.style.setProperty("pointer-events", "none");
+      try { return read(); } finally { host.style.removeProperty("pointer-events"); }
+    }
 
     function draw() {
       frame = 0;
-      const targets = chosen() ? matching(selector).slice(0, 60) : hovered ? [hovered] : [];
-      while (marks.childElementCount > targets.length) marks.lastElementChild.remove();
-      while (marks.childElementCount < targets.length) marks.append(make("mark"));
-      targets.forEach((target, index) => {
-        const box = target.getBoundingClientRect(), mark = marks.children[index];
-        mark.style.left = box.left - 2 + "px";
-        mark.style.top = box.top - 2 + "px";
-        mark.style.width = box.width + 4 + "px";
-        mark.style.height = box.height + 4 + "px";
-      });
+      if (!marked?.isConnected) { mark.remove(); return; }
+      const box = marked.getBoundingClientRect();
+      mark.style.left = box.left - 2 + "px";
+      mark.style.top = box.top - 2 + "px";
+      mark.style.width = box.width + 4 + "px";
+      mark.style.height = box.height + 4 + "px";
+      if (!mark.isConnected) root.append(mark);
     }
     const redraw = () => { if (!frame) frame = requestAnimationFrame(draw); };
-
-    // The bar the app shows follows what the picker holds.
-    function report() {
-      const parent = chosen()?.parentElement;
-      post({ url: location.href, picker: {
-        active: true, selector,
-        canWiden: !!parent && parent !== document.body && parent !== document.documentElement,
-        canNarrow: chain.length > 1,
-      } });
+    function outline(element) {
+      if (element === marked) return;
+      marked = element;
+      redraw();
     }
 
-    function update() {
-      const element = chosen();
-      selector = element ? selectorFor(element) : null;
-      redraw();
+    // The bar the app shows follows what can be undone and redone.
+    function report() {
+      post({ url: location.href, picker: { active: true, hidden: zapped.length, canRedo: undone.length > 0 } });
+    }
+
+    function zap(element) {
+      const selector = element?.isConnected ? selectorFor(element) : null;
+      outline(null);
+      if (!selector) return;
+      zapped.push(selector);
+      undone.length = 0;
+      conceal(selector);
+      post({ url: location.href, block: selector });
       report();
     }
 
-    function choose(element) {
-      chain = element ? [element] : [];
-      hovered = null;
-      update();
-    }
-
-    // Only the person's own input picks or blocks: an event the page
-    // makes up passes through as if the picker were not there.
+    // Only the person's own input picks: an event the page makes up passes
+    // through as if the picker were not there.
     function swallow(event) {
-      if (!event.isTrusted || inside(event)) return;
+      if (!event.isTrusted) return;
       event.preventDefault();
       event.stopImmediatePropagation();
     }
 
+    function drop() {
+      clearTimeout(press?.holding);
+      press = null;
+      outline(null);
+    }
+
+    // Takes in as many blocks as the pointer went away from where the
+    // press began.
+    function stretch(x, y) {
+      press.at = { x, y };
+      const away = Math.hypot(x - press.x, y - press.y);
+      if (away >= drag.start) press.blocks ??= blocksAround(press.blocks0);
+      if (!press.blocks) return;
+      const edge = (level) => drag.start + (level - 1) * drag.step;
+      while (press.level < press.blocks.length - 1 && away >= edge(press.level + 1)) press.level++;
+      while (press.level > 0 && away < edge(press.level) - drag.slack) press.level--;
+      outline(press.blocks[press.level]);
+    }
+
     const listeners = {
-      pointermove: (event) => {
-        if (!event.isTrusted || chosen() || event.pointerType !== "mouse") return;
-        const element = itemAt(event.clientX, event.clientY, host);
-        if (element !== hovered) { hovered = element; redraw(); }
-      },
-      pointerdown: swallow, pointerup: swallow, mousedown: swallow, mouseup: swallow,
-      auxclick: swallow, dblclick: swallow, contextmenu: swallow,
-      click: (event) => {
-        if (!event.isTrusted || inside(event)) return;
+      pointerdown: (event) => {
+        if (!event.isTrusted) return;
         swallow(event);
-        choose(itemAt(event.clientX, event.clientY, host));
+        if (event.button !== 0 || !event.isPrimary) return;
+        const item = under(() => itemAt(event.clientX, event.clientY, host));
+        if (!item) return;
+        const touch = event.pointerType === "touch";
+        press = { id: event.pointerId, x: event.clientX, y: event.clientY, at: null, blocks0: item, blocks: null, level: 0,
+          held: !touch, holding: 0 };
+        if (touch) press.holding = setTimeout(() => { if (press) { press.held = true; outline(item); } }, drag.hold);
+        else outline(item);
+        try { host.setPointerCapture(event.pointerId); } catch (_) {}
+      },
+      pointermove: (event) => {
+        if (!event.isTrusted) return;
+        event.stopImmediatePropagation();
+        if (press?.id === event.pointerId) {
+          if (press.held) stretch(event.clientX, event.clientY);
+          else if (Math.hypot(event.clientX - press.x, event.clientY - press.y) >= drag.start) drop();
+        } else if (!press && event.pointerType === "mouse") {
+          outline(under(() => itemAt(event.clientX, event.clientY, host)));
+        }
+      },
+      pointerup: (event) => {
+        if (!event.isTrusted) return;
+        swallow(event);
+        if (press?.id !== event.pointerId) return;
+        const element = press.blocks?.[press.level] ?? press.blocks0;
+        drop();
+        zap(element);
+      },
+      pointercancel: (event) => { if (event.isTrusted && press?.id === event.pointerId) drop(); },
+      touchmove: (event) => { if (event.isTrusted && press?.held) swallow(event); },
+      mousedown: swallow, mouseup: swallow, click: swallow, auxclick: swallow, dblclick: swallow, contextmenu: swallow,
+      selectstart: swallow, dragstart: swallow,
+      // The pane keeps the wheel from what scrolls inside the page.
+      wheel: (event) => {
+        if (!event.isTrusted || event.ctrlKey) return;
+        let node = under(() => document.elementFromPoint(event.clientX, event.clientY));
+        for (; node && node !== document.body && node !== document.documentElement; node = node.parentElement) {
+          const style = getComputedStyle(node), before = [node.scrollLeft, node.scrollTop];
+          if (!/auto|scroll/.test(style.overflowX + style.overflowY)) continue;
+          node.scrollBy({ left: event.deltaX, top: event.deltaY, behavior: "instant" });
+          if (node.scrollLeft !== before[0] || node.scrollTop !== before[1]) { swallow(event); return; }
+        }
       },
       keydown: (event) => {
         if (!event.isTrusted) return;
-        if (event.key === "Escape") { swallow(event); close(); }
-        else if (event.key === "Enter" && selector) { swallow(event); commit(); }
+        const undoes = (event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "z";
+        if (event.key === "Escape") { swallow(event); commands.escape(); }
+        else if (undoes) { swallow(event); if (event.shiftKey) commands.redo(); else commands.undo(); }
       },
       scroll: redraw, resize: redraw,
     };
@@ -920,37 +1253,56 @@
       if (picker === null) return;
       globalThis.navigation?.removeEventListener("currententrychange", close);
       for (const [name, listener] of Object.entries(listeners)) removeEventListener(name, listener, true);
+      drop();
       cancelAnimationFrame(frame);
       host.remove();
       picker = null;
       post({ url: location.href, picker: { active: false } });
     }
 
-    // What the person blocked dissolves, then stays hidden by the
-    // rule the app keeps.
-    function commit() {
-      if (!selector) return;
-      const rule = selector, targets = matching(rule);
-      post({ url: location.href, block: rule });
-      close();
-      const still = matchMedia("(prefers-reduced-motion: reduce)").matches;
-      for (const element of targets) {
-        try {
-          element.animate(still
-            ? [{ opacity: 1 }, { opacity: 0 }]
-            : [{ opacity: 1, filter: "blur(0)", transform: "scale(1)" },
-               { opacity: 0, filter: "blur(10px)", transform: "scale(0.97)" }],
-            { duration: still ? 150 : 320, easing: "ease-out" }).finished.then(() => hide(element), () => hide(element));
-        } catch (_) { hide(element); }
-      }
-      addStyle(rule + " { display: none !important; }");
+    function takeBack() {
+      const selector = zapped.pop();
+      if (!selector) return null;
+      reveal(selector);
+      post({ url: location.href, unblock: selector });
+      return selector;
     }
 
     const commands = {
-      wider() { const parent = chosen()?.parentElement; if (parent) { chain.push(parent); update(); } },
-      narrower() { if (chain.length > 1) { chain.pop(); update(); } },
-      block: commit,
-      cancel: close,
+      undo() {
+        const selector = takeBack();
+        if (selector) { undone.push(selector); report(); }
+      },
+      redo() {
+        const selector = undone.pop();
+        if (!selector) return;
+        zapped.push(selector);
+        conceal(selector);
+        post({ url: location.href, block: selector });
+        report();
+      },
+      // Goes back to the item the drag began on, then lets it go, then stops.
+      escape() {
+        if (!press) { close(); return; }
+        if (press.level === 0) { drop(); return; }
+        Object.assign(press, press.at, { level: 0 });
+        outline(press.blocks0);
+      },
+      // Takes back all that was hidden since the picker started.
+      cancel() {
+        while (takeBack());
+        close();
+      },
+      // The app could not keep what `selector` hides, or the newest hide
+      // when it names none, so it shows again. More may be hidden since.
+      refuse(selector = zapped.at(-1)) {
+        const at = zapped.lastIndexOf(selector);
+        if (at < 0) return;
+        zapped.splice(at, 1);
+        reveal(selector);
+        report();
+      },
+      done: close,
     };
 
     // The page leaving, into the back-forward cache or to another
@@ -958,17 +1310,21 @@
     const ends = { pagehide: close, popstate: close, hashchange: close };
     Object.assign(listeners, ends);
     globalThis.navigation?.addEventListener("currententrychange", close);
-    for (const [name, listener] of Object.entries(listeners)) addEventListener(name, listener, true);
+    for (const [name, listener] of Object.entries(listeners)) {
+      addEventListener(name, listener, { capture: true, passive: false });
+    }
     document.documentElement.append(host);
-    picker = { command: (name) => commands[name]?.() };
-    const target = options.fromContextMenu && contextTarget?.isConnected ? contextTarget : null;
-    choose(target && target !== document.body && target !== document.documentElement ? target : null);
+    picker = { command: (name, selector) => commands[name]?.(selector) };
+    // From the context menu, the item right-clicked is outlined first.
+    if (options.fromContextMenu && contextTarget?.isConnected && contextTarget !== document.body
+      && contextTarget !== document.documentElement) outline(contextTarget);
+    report();
     return true;
   }
 
-  function command(name) { picker?.command(name); }
+  function command(name, selector) { picker?.command(name, selector ?? undefined); }
 
-  globalThis.__ohmCosmetics = Object.freeze({ apply, pick, command });
+  globalThis.__ohmCosmetics = Object.freeze({ apply, refresh, pick, command, reveal, describe });
 
   // The first ask names only the document, so the site's filters can
   // apply before it renders; the survey of what it shows starts with

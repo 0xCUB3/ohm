@@ -1,0 +1,164 @@
+/* What a visual looks like before it styles anything. It sits in a layer, so
+   any rule a visual writes wins without a fight over specificity. */
+@layer ohm {
+  #ohm-root {
+    display: flow-root;
+    position: relative;
+    overflow: auto clip;
+    scrollbar-width: none;
+    color: var(--fg);
+    font: var(--font-size) / 1.625 var(--font);
+    -webkit-font-smoothing: antialiased;
+    -webkit-text-size-adjust: 100%;
+    overflow-wrap: break-word;
+    cursor: default;
+  }
+  #ohm-root *, #ohm-root ::before, #ohm-root ::after { box-sizing: border-box; }
+  :where(img, svg, canvas, table, pre, div, section, article, figure) { max-width: 100%; }
+  /* A reply's own measures, from OrbitAskTextMetrics. */
+  :where(h1, h2, h3, h4, h5, h6) { font-weight: 600; line-height: 1.3; text-wrap: balance; }
+  h1 { font-size: 1.43em; margin: .94em 0 .52em; }
+  h2 { font-size: 1.29em; margin: 1.04em 0 .57em; }
+  h3 { font-size: 1.14em; margin: 1.18em 0 .65em; }
+  h4, h5, h6 { font-size: 1em; margin: 1.34em 0 .74em; }
+  h6 { color: var(--muted); }
+  p, ul, ol, dl, blockquote, pre, table, figure { margin: .74em 0; }
+  ul, ol { padding-inline-start: 1.43em; }
+  li + li { margin-top: .28em; }
+  figure { margin-inline: 0; }
+  figcaption, small { color: var(--muted); font-size: .86em; line-height: 1.45; }
+  small { display: inline-block; }
+  a { color: var(--accent); text-decoration: none; }
+  a:hover { text-decoration: underline; }
+  hr { height: .5px; margin: 1em 0; border: 0; background: var(--border); }
+  code, kbd, samp, pre { font-family: var(--mono); font-size: .88em; }
+  :not(pre) > code { background: var(--surface-strong); }
+  pre { padding: 10px 12px; border-radius: var(--radius); background: var(--surface); white-space: pre-wrap; }
+  blockquote { margin-inline: 0; padding-inline-start: 1em; border-inline-start: 2px solid var(--quote); }
+  svg { display: block; height: auto; }
+  svg text { font-family: var(--font); fill: var(--fg); }
+  img { height: auto; }
+  details > summary { cursor: default; font-weight: 500; }
+  [hidden] { display: none; }
+
+  table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+  th, td { padding: 7px 12px; text-align: start; vertical-align: top; }
+  th:first-child, td:first-child { padding-inline-start: 0; }
+  th:last-child, td:last-child { padding-inline-end: 0; }
+  th { font-weight: 600; }
+  tr + tr > *, thead + tbody > tr:first-child > * { border-top: .5px solid var(--border); }
+
+  button, .button {
+    padding: 4px 11px; border: 0; border-radius: 99px; background: var(--surface-strong);
+    color: var(--fg); font: 500 .93em/1.4 var(--font); cursor: default;
+  }
+  button:hover { background: var(--surface-hover); }
+  button:active { background: var(--border); }
+  button[aria-selected="true"], button[aria-pressed="true"] { background: var(--accent); color: var(--accent-fg); }
+  input:not([type="range"], [type="checkbox"], [type="radio"], [type="color"]), select, textarea {
+    padding: 4px 8px; border: .5px solid var(--border); border-radius: 7px; background: var(--surface);
+    color: var(--fg); font: .93em var(--font);
+  }
+  input, select, progress, meter { accent-color: var(--control); }
+  input[type="range"] { display: block; width: calc(100% - 4px); margin: 4px 2px; }
+  output { font-variant-numeric: tabular-nums; }
+  :focus-visible { outline: 3px solid var(--focus); outline-offset: 1px; }
+  ::selection { background: var(--selection); }
+}
+
+/* A visual's own page rules never reach the chat: no ground, no page margins,
+   no height of its own. */
+html, body {
+  display: block !important; width: auto !important; max-width: none !important;
+  height: auto !important; min-height: 0 !important; margin: 0 !important; padding: 0 !important;
+  border: 0 !important; background: transparent !important; box-shadow: none !important;
+}
+html { overflow: clip !important; }
+html.ohm-full { overflow: auto !important; }
+html.ohm-full body { padding: 20px 24px !important; }
+
+.ohm-scroll { max-width: 100%; margin-block: .74em; overflow-x: auto; scrollbar-width: none; }
+.ohm-scroll > table { margin-block: 0; }
+.ohm-scroll { --before: 0px; --after: 0px; }
+.ohm-scroll.more-before { --before: 28px; }
+.ohm-scroll.more-after { --after: 28px; }
+.ohm-scroll.more-before, .ohm-scroll.more-after {
+  mask-image: linear-gradient(to right, transparent, black var(--before), black calc(100% - var(--after)), transparent);
+}
+.ohm-scroll::-webkit-scrollbar, #ohm-root::-webkit-scrollbar { display: none; }
+.ohm-sort { cursor: default; user-select: none; -webkit-user-select: none; }
+.ohm-sort::after { content: ""; position: absolute; margin-inline-start: .3em; color: var(--muted); font-size: .65em; line-height: 2.4; }
+.ohm-sort[aria-sort="ascending"]::after { content: "▲"; }
+.ohm-sort[aria-sort="descending"]::after { content: "▼"; }
+.ohm-moment { cursor: pointer; }
+.ohm-moment:hover { background-color: var(--surface-hover) !important; }
+span.ohm-moment { color: var(--accent); }
+.ohm-diagram text { font-size: 13px; }
+.ohm-diagram .label { fill: var(--muted); font-size: 11.5px; }
+.ohm-diagram .place { fill: var(--fg); paint-order: stroke; stroke: var(--map-line); stroke-width: 2.5px; stroke-linejoin: round; }
+.ohm-figure { display: block; margin-inline: auto; }
+.ohm-legend { display: flex; flex-wrap: wrap; gap: 2px 14px; margin: .2em 0 .74em; color: var(--muted); font-size: .86em; line-height: 1.5; }
+.ohm-legend span::before { content: ""; display: inline-block; width: 9px; height: 9px; margin-inline-end: 6px; border-radius: 50%; background: var(--mark); }
+#ohm-tip {
+  position: absolute; z-index: 2147483647; max-width: min(260px, 90%); padding: 4px 8px; border-radius: 7px;
+  background: var(--tip); color: var(--tip-fg); font: 12px/1.4 var(--font); pointer-events: none;
+  opacity: 0; transition: opacity .12s; white-space: pre-line;
+}
+#ohm-tip.shown { opacity: 1; }
+@media (prefers-reduced-motion: reduce) {
+  *, ::before, ::after { animation-duration: .01ms !important; animation-iteration-count: 1 !important; transition-duration: .01ms !important; }
+}
+
+@layer ohm {
+  .stats { display: flex; gap: .6em 1.8em; flex-wrap: wrap; margin-bottom: 1.55em; padding-inline-end: 3.5em; }
+  .stats > * { display: flex; align-items: baseline; gap: .48em; color: var(--muted); line-height: 1.25; }
+  .stats b, .stats strong { color: var(--fg); font-size: 1.9em; font-weight: 600; font-variant-numeric: tabular-nums; letter-spacing: -.035em; }
+  .stats .lead b, .stats .lead strong { color: var(--accent); font-size: 2.2em; }
+  [data-spark] { display: inline-block; width: 7em; vertical-align: middle; color: var(--accent); }
+  .rows > label { display: flex; align-items: center; justify-content: space-between; gap: .75em; padding: .35em 0; }
+  .rows > label input[type=number] { width: 9em; text-align: end; font-variant-numeric: tabular-nums; }
+  .columns { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 17em), 1fr)); gap: 1.4em 2.2em; }
+  .columns > * { min-width: 0; }
+  .columns h3 { font-size: 1.06em; margin: 0 0 .7em; }
+  .rows > article { padding: .72em 0; border-top: .5px solid var(--border); line-height: 1.45; }
+  .rows > article:last-child { padding-bottom: 0; }
+  .rows > article > p { margin: .18em 0; color: var(--muted); }
+  .rows > article > p:last-child { margin-bottom: 0; }
+  .timeline { display: grid; grid-template-columns: fit-content(30%) 1fr; gap: 1em; line-height: 1.45; }
+  .timeline time { color: var(--muted); font-variant-numeric: tabular-nums; }
+  .timeline article { position: relative; padding-inline-start: 1.15em; }
+  .timeline article::before { content: ""; position: absolute; inset: .7em auto -1.7em 0; border-left: 1px solid var(--border); }
+  .timeline article:last-child::before { display: none; }
+  .timeline article::after { content: ""; position: absolute; left: -.21em; top: .49em; width: .48em; height: .48em; border-radius: 50%; background: var(--accent); }
+  /* The visual's own buttons come up at the other end. */
+  .walkthrough { display: flex; gap: .8em; align-items: center; padding-inline-end: 4.6em; }
+  .sequence { flex: 1; min-width: 0; display: flex; flex-wrap: wrap; gap: .7em; font-weight: 600; }
+  .sequence span { color: var(--muted); font-weight: 400; }
+  .sequence .done { color: var(--fg); }
+  .sequence [aria-current=step] { color: var(--accent); font-weight: 700; }
+  .stepper { flex: none; display: flex; align-items: center; border-radius: 99px; background: var(--surface); }
+  .stepper button { min-width: 2.3em; padding: .3em .5em; background: none; font-size: 1.1em; line-height: 1.1; }
+  .slots { display: grid; grid-auto-columns: minmax(3.25em, 1fr); grid-auto-flow: column; gap: .45em; margin: .95em 0 .65em; overflow-x: auto; }
+  .slots > div { position: relative; text-align: center; padding: .75em .15em; border-radius: .8em; background: var(--surface); border: 1px solid transparent; }
+  .slots .active, .slots .new { color: var(--accent); border-color: var(--accent); background: color-mix(in srgb, var(--accent) 9%, transparent); }
+  .slots .new { color: var(--good); border-color: var(--good); }
+  .slots .empty { border: 1px dashed var(--border); background: transparent; color: var(--muted); }
+  .slots b { display: block; font-size: 1.6em; font-weight: 600; line-height: 1.3; }
+  .slots .leaving { position: absolute; inset: .45em 0 auto; color: var(--bad); }
+  .slots small { display: block; text-wrap: balance; }
+  .change { margin-bottom: .85em; line-height: 1.45; }
+  .stepper small { min-width: 4em; text-align: center; font-variant-numeric: tabular-nums; }
+  .stepper button:disabled { opacity: .45; }
+  canvas { display: block; height: auto; }
+  canvas[data-shader] { width: 100%; aspect-ratio: 16 / 9; border-radius: 10px; cursor: grab; }
+  canvas[data-shader]:active { cursor: grabbing; }
+}
+@media (prefers-reduced-motion: reduce) {
+  #ohm-root *, #ohm-root *::before, #ohm-root *::after { animation: none !important; transition: none !important; }
+}
+.ohm-bar { display: grid; grid-template-columns: minmax(0, 30%) 1fr auto; align-items: center; gap: .75em; margin-top: .55em; font-variant-numeric: tabular-nums; }
+.ohm-bar > div { height: .72em; border-radius: .16em; }
+[data-drag], canvas { touch-action: none; }
+/* A finger turns a shader's scene sideways, and still scrolls the chat past it. */
+canvas[data-shader] { touch-action: pan-y; }
+.ohm-icon { display: inline-block; width: 1.1em; height: 1.1em; vertical-align: -.17em; }

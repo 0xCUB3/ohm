@@ -6,7 +6,8 @@ namespace OhmKernel.Generator;
 ///
 /// `dotnet run --project OhmKernel/tools/OhmKernel.Generator [-- --check] [--root PATH] [--catalog PATH]`
 /// writes the C# codec, the two Swift files, the C tag header, the C++
-/// engine codec and the desktop interface's TypeScript models and codec. With `--check` it writes nothing and fails when any output is
+/// engine codec and the desktop interface's TypeScript models and codec. The
+/// Swift files hold only what the Swift sources use. With `--check` it writes nothing and fails when any output is
 /// stale. Either way it fails when a Swift source other than its own calls a
 /// wire initializer, or when a view source reads a read-model object's whole
 /// record.
@@ -16,6 +17,8 @@ internal static class Program {
     private const string CheckOption = "--check";
     private const string RootOption = "--root";
     private const string CatalogOption = "--catalog";
+    private const string SwiftContracts = "OhmShared/Infrastructure/Core/Generated/CoreContracts.generated.swift";
+    private const string SwiftCodec = "OhmShared/Infrastructure/Core/Generated/CoreCodec.generated.swift";
 
     #endregion
 
@@ -27,16 +30,17 @@ internal static class Program {
             string root = RepositoryRoot(args);
             var catalog = StringCatalog.Load(CatalogPath(args, root));
             var schema = ContractSchema.Load(typeof(Intent).Assembly);
+            var sources = SwiftSources(root).ToList();
+            var use = SwiftUse.Of(schema, sources);
             var outputs = new Dictionary<string, string> {
                 ["OhmKernel/src/OhmKernel.Native/Generated/ContractCodec.g.cs"] = CSharpCodecEmitter.Emit(schema),
-                ["OhmShared/Infrastructure/Core/Generated/CoreContracts.generated.swift"] = SwiftEmitter.EmitContracts(schema),
-                ["OhmShared/Infrastructure/Core/Generated/CoreCodec.generated.swift"] = SwiftEmitter.EmitCodec(schema),
+                [SwiftContracts] = SwiftEmitter.EmitContracts(schema, use),
+                [SwiftCodec] = SwiftEmitter.EmitCodec(schema, use),
                 ["OhmContracts/include/ohm_contracts.h"] = CHeaderEmitter.Emit(schema),
                 ["OhmContracts/include/ohm_engine_contract.h"] = CppCodecEmitter.Emit(schema.Engine),
                 ["OhmDesktop/ui/packages/contracts/src/contracts.generated.ts"] = TypeScriptEmitter.Emit(schema, catalog)
             };
             int result = check ? Check(root, outputs) : Write(root, outputs);
-            var sources = SwiftSources(root, outputs.Keys).ToList();
             var misuses = SwiftEmitter.WireInitializerCalls(schema, sources).Concat(SwiftEmitter.WholeRecordReads(schema, sources)).ToList();
             foreach (var misuse in misuses) Console.Error.WriteLine($"error: {misuse}");
             return misuses.Count == 0 ? result : 1;
@@ -71,15 +75,14 @@ internal static class Program {
     /// Every Swift source under the root except the generator's own outputs,
     /// by its path from the root. Hidden directories, such as `.git` and
     /// `.build`, and linked ones are skipped.
-    private static IEnumerable<(string Path, string Text)> SwiftSources(string root, IEnumerable<string> outputs) {
-        var generated = outputs.ToHashSet(StringComparer.Ordinal);
+    private static IEnumerable<(string Path, string Text)> SwiftSources(string root) {
         var options = new EnumerationOptions {
             RecurseSubdirectories = true,
             AttributesToSkip = FileAttributes.Hidden | FileAttributes.System | FileAttributes.ReparsePoint
         };
         return Directory.EnumerateFiles(root, "*.swift", options)
             .Select(file => Path.GetRelativePath(root, file).Replace(Path.DirectorySeparatorChar, '/'))
-            .Where(path => !generated.Contains(path))
+            .Where(path => path is not (SwiftContracts or SwiftCodec))
             .Order(StringComparer.Ordinal)
             .Select(path => (path, File.ReadAllText(Path.Combine(root, path))));
     }

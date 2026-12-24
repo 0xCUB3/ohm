@@ -1,12 +1,36 @@
 import Foundation
+import Network
 import OhmCore
-import OhmDeviceLink
 import OhmDeviceLinkHost
 import Testing
 
+@testable import OhmDeviceLink
+
 @Suite("OhmDeviceLink Modular Crypto, Privacy Wall, Scopes & RPC")
 struct OhmDeviceLinkTests {
-    @Test("Noise-style P-256 + X25519 + ChaChaPoly handshake succeeds, rejects wrong PSK, and rejects fingerprint mismatch")
+    @Test(
+        "An isolated copy links only with another, though it holds the right invite", arguments: [true, false],
+        [true, false])
+    func isolatedCopiesKeepToThemselves(host: Bool, client: Bool) async throws {
+        let hostID = DeviceIdentity(name: "Host", kind: .macDesktop, isIsolated: host)
+        let clientID = DeviceIdentity(name: "Client", kind: .macDesktop, isIsolated: client)
+        #expect((hostID.serviceType == clientID.serviceType) == (host == client))
+
+        let (clientPipe, hostPipe) = await InMemoryLinkPipe.makePair()
+        let secret = Data("invite".utf8)
+        async let hosted = try? SecureChannel.establish(
+            over: hostPipe, localIdentity: hostID, isInitiator: false, preSharedSecret: secret,
+            timeout: .seconds(5))
+        let dialed = try? await SecureChannel.establish(
+            over: clientPipe, localIdentity: clientID, isInitiator: true, preSharedSecret: secret,
+            timeout: .seconds(5))
+        #expect((dialed != nil) == (host == client))
+        #expect((await hosted != nil) == (host == client))
+    }
+
+    @Test(
+        "Noise-style P-256 + X25519 + ChaChaPoly handshake succeeds, rejects wrong PSK, and rejects fingerprint mismatch"
+    )
     func secureChannelHandshakeAndAuth() async throws {
         let hostID = DeviceIdentity(name: "Mac mini", kind: .macDesktop)
         let phoneID = DeviceIdentity(name: "iPhone 16 Pro", kind: .iPhone)
@@ -43,7 +67,8 @@ struct OhmDeviceLinkTests {
         // 2. Wrong PSK must fail handshake!
         let (cBad, sBad) = await InMemoryLinkPipe.makePair()
         async let sBadTask: Void = {
-            _ = try? await SecureChannel.establish(over: sBad, localIdentity: hostID, isInitiator: false, preSharedSecret: psk)
+            _ = try? await SecureChannel.establish(
+                over: sBad, localIdentity: hostID, isInitiator: false, preSharedSecret: psk)
         }()
         do {
             _ = try await SecureChannel.establish(
@@ -81,21 +106,27 @@ struct OhmDeviceLinkTests {
         await sMitm.close()
     }
 
-    @Test("Private Space structural canary: private tab title never crosses LinkBrowserView or encrypted wire")
-    @MainActor
+    @Test("Private Space canary: private tab title never crosses TabsLinkCapability or encrypted wire")
     func privateSpaceStructuralCanary() async throws {
-        let store = BrowserStore.sample(includeSampleRemoteDevices: false)
-        let workSpace = store.spaces.first { $0.kind != .private }!
-        let privateSpace = store.spaces.first { $0.kind == .private }!
         let canary = "PRIVATE_BANKING_SECRET_CANARY_987654"
-        _ = store.openTab(url: URL(string: "https://github.com/acme/ohm/pull/42")!, title: "PR #42 · Public", space: workSpace.id)
-        _ = store.openTab(url: URL(string: "https://bank.example.com/vault")!, title: canary, space: privateSpace.id)
-
-        // Incoming remote tab while in Private Space MUST land in a regular Space!
-        store.selectSpace(privateSpace.id)
-        let received = store.receiveSharedTab(urlString: "https://swift.org", title: "Swift.org", fromDeviceName: "iPhone 16 Pro")
-        #expect(received != nil)
-        #expect(store.space(received!.spaceID)?.kind != .private)
+        let hostTabs: [(isPrivate: Bool, tab: ShareableTab)] = [
+            (
+                isPrivate: false,
+                tab: ShareableTab(
+                    spaceName: "Work",
+                    title: "PR #42 · Public",
+                    urlString: "https://github.com/acme/ohm/pull/42"
+                )
+            ),
+            (
+                isPrivate: true,
+                tab: ShareableTab(
+                    spaceName: "Private",
+                    title: canary,
+                    urlString: "https://bank.example.com/vault"
+                )
+            ),
+        ]
 
         // End-to-end RPC over encrypted pipe: verify canary never appears in reply OR ciphertext!
         let hostID = DeviceIdentity(name: "Mac mini", kind: .macDesktop)
@@ -105,14 +136,14 @@ struct OhmDeviceLinkTests {
         async let cChTask = SecureChannel.establish(over: cPipe, localIdentity: phoneID, isInitiator: true)
         let (sCh, cCh) = try await (sChTask, cChTask)
 
-        let hostSession = LinkSession(channel: sCh, grantedScope: .tabsOnly, hostTrustDial: .handsFree)
-        let clientSession = LinkSession(channel: cCh, grantedScope: .tabsOnly, hostTrustDial: .handsFree)
+        let hostSession = LinkSession(channel: sCh, grantedScope: .tabsOnly)
+        let clientSession = LinkSession(channel: cCh, grantedScope: .tabsOnly)
         let tabsCap = TabsLinkCapability(
-            fetchShareableTabs: { await MainActor.run { LinkBrowserView(store: store).shareableTabs() } },
-            onReceiveSharedTab: { req, peer in
-                await MainActor.run {
-                    store.receiveSharedTab(urlString: req.urlString, title: req.title, fromDeviceName: peer.peerName) != nil
-                }
+            fetchShareableTabs: {
+                hostTabs.filter { !$0.isPrivate }.map(\.tab)
+            },
+            onReceiveSharedTab: { req, _ in
+                URL(string: req.urlString).map { ["http", "https"].contains($0.scheme?.lowercased() ?? "") } ?? false
             }
         )
         await hostSession.register(tabsCap)
@@ -123,6 +154,11 @@ struct OhmDeviceLinkTests {
         let remoteTabs = try await client.listShareableTabs()
         #expect(remoteTabs.contains { $0.title == "PR #42 · Public" })
         #expect(!remoteTabs.contains { $0.title.contains(canary) })
+
+        try await client.sendTab(urlString: "https://swift.org", title: "Swift.org")
+        await #expect(throws: (any Error).self) {
+            try await client.sendTab(urlString: "javascript:alert(1)", title: "Blocked")
+        }
 
         // Verify raw wire frames contain zero plaintext leak of the private canary.
         let canaryBytes = Data(canary.utf8)
@@ -135,7 +171,7 @@ struct OhmDeviceLinkTests {
         await hostSession.close()
     }
 
-    @Test("Single authorization choke point enforces scope ceiling, host Trust Dial cap, and instant revoke")
+    @Test("Single authorization choke point enforces each device's own scope, and instant revoke")
     func scopeEnforcementAndInstantRevoke() async throws {
         let hostID = DeviceIdentity(name: "Mac mini", kind: .macDesktop)
         let phoneID = DeviceIdentity(name: "iPhone", kind: .iPhone)
@@ -144,13 +180,14 @@ struct OhmDeviceLinkTests {
         async let cChTask = SecureChannel.establish(over: cPipe, localIdentity: phoneID, isInitiator: true)
         let (sCh, cCh) = try await (sChTask, cChTask)
 
-        // Peer granted Tabs Only on a Hands-Free host -> agents.run & approvals.respond MUST be blocked!
-        let hostSession = LinkSession(channel: sCh, grantedScope: .tabsOnly, hostTrustDial: .handsFree)
-        let clientSession = LinkSession(channel: cCh, grantedScope: .tabsOnly, hostTrustDial: .handsFree)
+        // Peer granted Tabs Only -> agents.run & approvals.respond MUST be blocked!
+        let hostSession = LinkSession(channel: sCh, grantedScope: .tabsOnly)
+        let clientSession = LinkSession(channel: cCh, grantedScope: .tabsOnly)
 
-        await hostSession.register(AgentRelayCapability { req, _ in
-            RemoteAskResponse(accepted: true, threadLabel: "Mac mini", summary: "Ran: \(req.prompt)")
-        })
+        await hostSession.register(
+            AgentRelayCapability { req, _ in
+                RemoteAskResponse(accepted: true, threadLabel: "Mac mini", summary: "Ran: \(req.prompt)")
+            })
         await hostSession.register(ApprovalsLinkCapability { _, _ in true })
         await hostSession.start()
         await clientSession.start()
@@ -165,18 +202,15 @@ struct OhmDeviceLinkTests {
             #expect(error.localizedDescription.contains("Full Control"))
         }
 
-        // 2. Upgrade peer to Full Control, but cap host Trust Dial to .ask -> still blocked for Full Control, allowed for Approve!
-        await hostSession.updateScope(.fullControl, hostTrustDial: .ask)
+        // 2. Approve answers questions, and still can't do what needs Full Control.
+        await hostSession.updateScope(.approve)
         try await client.respondApproval(approvalID: UUID(), approved: true)
-        do {
-            _ = try await client.runRemoteAsk(RemoteAskRequest(prompt: "Check Stripe"))
-            Issue.record("Host Trust Dial (.ask) must cap Full Control remote agent execution")
-        } catch {
-            // Expected ceiling block
+        await #expect(throws: (any Error).self) {
+            try await client.runRemoteAsk(RemoteAskRequest(prompt: "Check Stripe"))
         }
 
-        // 3. Raise host Trust Dial to .handsFree -> Full Control now succeeds!
-        await hostSession.updateScope(.fullControl, hostTrustDial: .handsFree)
+        // 3. Full Control does.
+        await hostSession.updateScope(.fullControl)
         let res = try await client.runRemoteAsk(RemoteAskRequest(prompt: "Check Stripe"))
         #expect(res.accepted)
 
@@ -191,11 +225,13 @@ struct OhmDeviceLinkTests {
         await clientSession.close()
     }
 
-    @Test("Pairing ceremony enforces 3-attempt lockout, 2-min TTL expiry, QR universal link round-trip, and universal input parser")
+    @Test(
+        "An invite link round-trips, expires, and is told apart from an address"
+    )
     func pairingCeremonyAndUniversalParser() throws {
         let hostID = DeviceIdentity(name: "Mac mini", kind: .macDesktop)
         let t0 = Date(timeIntervalSince1970: 1_700_000_000)
-        var ceremony = ActivePairingCeremony(
+        let ceremony = ActivePairingCeremony(
             identity: hostID,
             routes: [LinkRoute(kind: .tailscaleHTTPS, endpoint: "https://mini.tailnet.ts.net")],
             now: t0
@@ -207,40 +243,398 @@ struct OhmDeviceLinkTests {
         let decoded = try #require(DeviceInvitePayload.fromUniversalURL(url))
         #expect(decoded == ceremony.invite)
 
-        // Universal paste parser recognizes invite link, Tailscale HTTPS, and bare 6-digit code!
+        // Universal paste parser recognizes an invite link and a Tailscale HTTPS address.
         #expect(UniversalLinkInputParser.parse(url.absoluteString) == .invite(ceremony.invite))
         if case .directRoute(let route)? = UniversalLinkInputParser.parse("https://mini.tailnet.ts.net") {
             #expect(route.kind == .tailscaleHTTPS)
         } else {
             Issue.record("Expected Tailscale direct route")
         }
-        #expect(UniversalLinkInputParser.parse("482 917") == .pairingCode("482917"))
+        #expect(!ceremony.invite.isExpired(now: t0.addingTimeInterval(119)))
+        #expect(ceremony.invite.isExpired(now: t0.addingTimeInterval(120)))
+    }
 
-        // Expiry check (> 120s)
-        do {
-            try ceremony.validateCode(ceremony.invite.code, now: t0.addingTimeInterval(125))
-            Issue.record("Expired code must be rejected")
-        } catch let err as DeviceLinkError {
-            #expect(err == .pairingExpired)
+    @Test("SecureChannel rejects replayed ciphertext even when counter prefix is rewritten to the next expected value")
+    func secureChannelRejectsReplayWithRewrittenCounter() async throws {
+        let hostID = DeviceIdentity(name: "Mac mini", kind: .macDesktop)
+        let phoneID = DeviceIdentity(name: "iPhone", kind: .iPhone)
+        let (cRaw, sPipe) = await InMemoryLinkPipe.makePair()
+        let cIntercept = InterceptingLinkPipe(wrapping: cRaw)
+
+        async let sChTask = SecureChannel.establish(over: sPipe, localIdentity: hostID, isInitiator: false)
+        async let cChTask = SecureChannel.establish(over: cIntercept, localIdentity: phoneID, isInitiator: true)
+        let (serverCh, clientCh) = try await (sChTask, cChTask)
+
+        // Start capturing application frames after the handshake completes.
+        await cIntercept.startRecordingEncryptedFrames()
+
+        let firstDate = Date(timeIntervalSince1970: 1_700_000_001)
+        try await clientCh.send(.ping(firstDate))
+        #expect(try await serverCh.receive() == .ping(firstDate))
+
+        // Capture frame 0 and forge a replay with counter rewritten to 1 (matching recvCounter).
+        let captured = await cIntercept.recordedEncryptedFrames
+        let frame0 = try #require(captured.first)
+        var replayedWithNextCounter = Data(frame0)
+        var nextCounter = UInt64(1).bigEndian
+        replayedWithNextCounter.replaceSubrange(0..<8, with: Data(bytes: &nextCounter, count: 8))
+
+        // Direct injection of the rewritten replay must be rejected.
+        try await cRaw.sendFrame(replayedWithNextCounter)
+        await #expect(throws: DeviceLinkError.self) {
+            _ = try await serverCh.receive()
         }
 
-        // 3 wrong attempts lock out the ceremony permanently!
-        for attempt in 1...3 {
+        // Exact verbatim replay of frame 0 (old counter) must also be rejected.
+        try await cRaw.sendFrame(frame0)
+        await #expect(throws: DeviceLinkError.self) {
+            _ = try await serverCh.receive()
+        }
+
+        await clientCh.close()
+        await serverCh.close()
+    }
+
+    @Test("SecureChannel rejects handshake when peer metadata in Hello1 is tampered in flight")
+    func secureChannelRejectsHello1MetadataTampering() async throws {
+        let hostID = DeviceIdentity(name: "Mac mini", kind: .macDesktop)
+        let otherMacID = DeviceIdentity(name: "Studio Mac", kind: .macDesktop)
+        let (cRaw, sPipe) = await InMemoryLinkPipe.makePair()
+        let tamperingPipe = InterceptingLinkPipe(wrapping: cRaw) { frame in
+            guard var object = (try? JSONSerialization.jsonObject(with: frame)) as? [String: Any],
+                object["role"] as? String == "client"
+            else {
+                return frame
+            }
+            // Tamper with peer metadata (`deviceKind` and `deviceName`) in flight.
+            object["deviceKind"] = DeviceKind.iPhone.rawValue
+            object["deviceName"] = "Spoofed iPhone"
+            return (try? JSONSerialization.data(withJSONObject: object)) ?? frame
+        }
+
+        async let serverTask: Void = {
             do {
-                try ceremony.validateCode("000000" == ceremony.invite.code ? "111111" : "000000", now: t0.addingTimeInterval(10))
-                Issue.record("Wrong code must fail")
-            } catch let err as DeviceLinkError {
-                if attempt == 3 {
-                    #expect(err == .pairingLockedOut)
+                _ = try await SecureChannel.establish(over: sPipe, localIdentity: hostID, isInitiator: false)
+                Issue.record("Host must reject handshake with tampered Hello1 metadata")
+            } catch {
+                // Expected transcript/signature failure
+            }
+        }()
+        do {
+            _ = try await SecureChannel.establish(over: tamperingPipe, localIdentity: otherMacID, isInitiator: true)
+            Issue.record("Client must reject host signature over tampered Hello1 metadata")
+        } catch {
+            // Expected transcript/signature failure
+        }
+        await tamperingPipe.close()
+        await serverTask
+        await sPipe.close()
+    }
+
+    @Test("resolvePSK allows already-paired fingerprint to reconnect with empty secret while ceremony PSK is active")
+    func resolvePSKAllowsPairedReconnectDuringActiveCeremony() async throws {
+        let hostID = DeviceIdentity(name: "Mac mini", kind: .macDesktop)
+        let pairedPhone = DeviceIdentity(name: "Paired iPhone", kind: .iPhone)
+        let newPhone = DeviceIdentity(name: "New iPhone", kind: .iPhone)
+        let ceremonyPSK = Data("ohm-psk:918273:cafebabe".utf8)
+        let resolver: @Sendable (String) async -> Data = { fingerprint in
+            fingerprint == pairedPhone.fingerprint ? Data() : ceremonyPSK
+        }
+
+        // 1. Paired peer reconnects with no PSK while ceremony PSK is active.
+        let (cPaired, sPaired) = await InMemoryLinkPipe.makePair()
+        async let sPairedTask = SecureChannel.establish(
+            over: sPaired,
+            localIdentity: hostID,
+            isInitiator: false,
+            resolvePSK: resolver
+        )
+        async let cPairedTask = SecureChannel.establish(
+            over: cPaired,
+            localIdentity: pairedPhone,
+            isInitiator: true,
+            preSharedSecret: nil
+        )
+        let (sPairedCh, cPairedCh) = try await (sPairedTask, cPairedTask)
+        #expect(sPairedCh.peer.fingerprint == pairedPhone.fingerprint)
+        await cPairedCh.close()
+        await sPairedCh.close()
+
+        // 2. Unpaired peer without ceremony PSK must be rejected.
+        let (cNoPSK, sNoPSK) = await InMemoryLinkPipe.makePair()
+        async let sNoPSKTask: Void = {
+            do {
+                _ = try await SecureChannel.establish(
+                    over: sNoPSK,
+                    localIdentity: hostID,
+                    isInitiator: false,
+                    resolvePSK: resolver
+                )
+                Issue.record("Unpaired peer without ceremony PSK must fail")
+            } catch {
+                // Expected failure
+            }
+        }()
+        do {
+            _ = try await SecureChannel.establish(
+                over: cNoPSK,
+                localIdentity: newPhone,
+                isInitiator: true,
+                preSharedSecret: nil
+            )
+            Issue.record("Unpaired peer without ceremony PSK must fail")
+        } catch {
+            // Expected failure
+        }
+        await cNoPSK.close()
+        await sNoPSKTask
+        await sNoPSK.close()
+
+        // 3. Unpaired peer presenting the active ceremony PSK succeeds.
+        let (cNew, sNew) = await InMemoryLinkPipe.makePair()
+        async let sNewTask = SecureChannel.establish(
+            over: sNew,
+            localIdentity: hostID,
+            isInitiator: false,
+            resolvePSK: resolver
+        )
+        async let cNewTask = SecureChannel.establish(
+            over: cNew,
+            localIdentity: newPhone,
+            isInitiator: true,
+            preSharedSecret: ceremonyPSK
+        )
+        let (sNewCh, cNewCh) = try await (sNewTask, cNewTask)
+        #expect(sNewCh.peer.fingerprint == newPhone.fingerprint)
+        await cNewCh.close()
+        await sNewCh.close()
+    }
+
+    @Test("ResumeOnceBox ignores subsequent resolutions after first success (both after and before install)")
+    func resumeOnceBoxIgnoresDoubleResolution() async throws {
+        // 1. Resolve after install (healthy ready arrives before timeout).
+        let boxAfter = ResumeOnceBox<Void>()
+        try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
+            boxAfter.install(cont)
+            #expect(boxAfter.resume(returning: ()) == true)
+            #expect(boxAfter.resume(throwing: DeviceLinkError.timeout) == false)
+            #expect(boxAfter.resume(throwing: CancellationError()) == false)
+        }
+
+        // 2. Resolve before install (ready arrives before continuation is installed).
+        let boxBefore = ResumeOnceBox<Void>()
+        #expect(boxBefore.resume(returning: ()) == true)
+        #expect(boxBefore.resume(throwing: DeviceLinkError.timeout) == false)
+        try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
+            boxBefore.install(cont)
+        }
+
+        // 3. Real NWConnectionPipe over loopback stays open past waitUntilReady timeout deadline.
+        let listener = try NWListener(using: .tcp)
+        let serverPipeBox = AsyncStream<NWConnection>.makeStream()
+        listener.newConnectionHandler = { conn in
+            conn.start(queue: DispatchQueue(label: "test.loopback.server"))
+            serverPipeBox.continuation.yield(conn)
+        }
+        let portStream = AsyncStream<NWEndpoint.Port>.makeStream()
+        listener.stateUpdateHandler = { state in
+            if case .ready = state, let port = listener.port {
+                portStream.continuation.yield(port)
+            }
+        }
+        let q = DispatchQueue(label: "test.loopback.client")
+        listener.start(queue: q)
+        defer {
+            listener.cancel()
+            serverPipeBox.continuation.finish()
+            portStream.continuation.finish()
+        }
+        var portIterator = portStream.stream.makeAsyncIterator()
+        let port = try #require(await portIterator.next())
+        let clientConn = NWConnection(host: .ipv4(.loopback), port: port, using: .tcp)
+        let clientPipe = NWConnectionPipe(connection: clientConn, routeKind: .bonjourLAN, queue: q)
+        defer { Task { await clientPipe.close() } }
+        try await clientPipe.waitUntilReady(timeoutSeconds: 0.15)
+        var serverIterator = serverPipeBox.stream.makeAsyncIterator()
+        let serverConn = try #require(await serverIterator.next())
+        let serverPipe = NWConnectionPipe(connection: serverConn, routeKind: .bonjourLAN, queue: q)
+        defer { Task { await serverPipe.close() } }
+
+        // Wait well past the 0.15s timeout timer so a regressed ResumeOnceBox would have cancelled clientConn.
+        try await Task.sleep(for: .milliseconds(300))
+        let payload = Data("still-alive".utf8)
+        try await clientPipe.sendFrame(payload)
+        #expect(try await serverPipe.receiveFrame() == payload)
+    }
+
+    @Test("BoundedAcceptBuffer evicts oldest pipe without losing newer accepted pipe")
+    func boundedAcceptBufferEvictionIsAtomic() async throws {
+        let buffer = BoundedAcceptBuffer(capacity: 2)
+        let (c1, s1) = await InMemoryLinkPipe.makePair()
+        let (c2, s2) = await InMemoryLinkPipe.makePair()
+        let (c3, s3) = await InMemoryLinkPipe.makePair()
+        defer {
+            Task {
+                await c1.close()
+                await c2.close()
+                await c3.close()
+            }
+        }
+
+        await buffer.enqueue(s1)
+        await buffer.enqueue(s2)
+        await buffer.enqueue(s3)
+
+        // Oldest pipe (s1) must have been evicted and closed.
+        await #expect(throws: DeviceLinkError.transportClosed) {
+            try await c1.sendFrame(Data("closed".utf8))
+        }
+        let first = try #require(await buffer.next())
+        let second = try #require(await buffer.next())
+        let msg2 = Data("p2".utf8)
+        let msg3 = Data("p3".utf8)
+        try await c2.sendFrame(msg2)
+        try await c3.sendFrame(msg3)
+        #expect(try await first.receiveFrame() == msg2)
+        #expect(try await second.receiveFrame() == msg3)
+        await buffer.finish(throwing: nil)
+    }
+
+    @Test("PairedDevicesFileLock serializes concurrent read-modify-write updates")
+    func pairedDevicesFileLockSerializesUpdates() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("ohm-lock-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let fileURL = dir.appendingPathComponent("paired.json")
+        let iterations = 20
+
+        await withTaskGroup(of: Void.self) { group in
+            for _ in 0..<iterations {
+                group.addTask {
+                    try? PairedDevicesFileLock.withExclusiveLock(for: fileURL) {
+                        let current =
+                            (try? Data(contentsOf: fileURL))
+                            .flatMap { String(data: $0, encoding: .utf8) }
+                            .flatMap(Int.init) ?? 0
+                        try Data(String(current + 1).utf8).write(to: fileURL, options: .atomic)
+                    }
                 }
             }
         }
-        // Even the real code fails once locked out!
+        let finalValue = try Int(String(decoding: Data(contentsOf: fileURL), as: UTF8.self))
+        #expect(finalValue == iterations)
+    }
+
+    @Test("Host close reports transportClosed on client while revokeAndClose reports peerRevoked")
+    func hostCloseVsRevokeAndClose() async throws {
+        let hostID = DeviceIdentity(name: "Mac mini", kind: .macDesktop)
+        let phoneID = DeviceIdentity(name: "iPhone", kind: .iPhone)
+
+        // 1. Ordinary host close -> client is closed, not revoked, invoke throws .transportClosed.
         do {
-            try ceremony.validateCode(ceremony.invite.code, now: t0.addingTimeInterval(12))
-            Issue.record("Locked-out ceremony must reject even valid code")
-        } catch let err as DeviceLinkError {
-            #expect(err == .pairingLockedOut)
+            let (cPipe, sPipe) = await InMemoryLinkPipe.makePair()
+            async let sChTask = SecureChannel.establish(over: sPipe, localIdentity: hostID, isInitiator: false)
+            async let cChTask = SecureChannel.establish(over: cPipe, localIdentity: phoneID, isInitiator: true)
+            let (sCh, cCh) = try await (sChTask, cChTask)
+
+            let (closedStream, closedContinuation) = AsyncStream<Void>.makeStream()
+            let hostSession = LinkSession(channel: sCh, grantedScope: .tabsOnly)
+            let clientSession = LinkSession(
+                channel: cCh,
+                grantedScope: .tabsOnly,
+                onClosed: { closedContinuation.finish() }
+            )
+            await hostSession.start()
+            await clientSession.start()
+
+            await hostSession.close()
+            #expect(await Self.waitForStreamFinish(closedStream))
+
+            #expect(await !clientSession.isOpen)
+            #expect(await !clientSession.isPeerRevoked)
+            await #expect(throws: DeviceLinkError.transportClosed) {
+                _ = try await clientSession.invoke(capability: "tabs", method: "list")
+            }
         }
+
+        // 2. Host revokeAndClose -> client is closed, revoked, invoke throws .peerRevoked.
+        do {
+            let (cPipe, sPipe) = await InMemoryLinkPipe.makePair()
+            async let sChTask = SecureChannel.establish(over: sPipe, localIdentity: hostID, isInitiator: false)
+            async let cChTask = SecureChannel.establish(over: cPipe, localIdentity: phoneID, isInitiator: true)
+            let (sCh, cCh) = try await (sChTask, cChTask)
+
+            let (closedStream, closedContinuation) = AsyncStream<Void>.makeStream()
+            let hostSession = LinkSession(channel: sCh, grantedScope: .tabsOnly)
+            let clientSession = LinkSession(
+                channel: cCh,
+                grantedScope: .tabsOnly,
+                onClosed: { closedContinuation.finish() }
+            )
+            await hostSession.start()
+            await clientSession.start()
+
+            await hostSession.revokeAndClose()
+            #expect(await Self.waitForStreamFinish(closedStream))
+
+            #expect(await !clientSession.isOpen)
+            #expect(await clientSession.isPeerRevoked)
+            await #expect(throws: DeviceLinkError.peerRevoked) {
+                _ = try await clientSession.invoke(capability: "tabs", method: "list")
+            }
+        }
+    }
+
+    private static func waitForStreamFinish(
+        _ stream: AsyncStream<Void>,
+        timeout: Duration = .seconds(5)
+    ) async -> Bool {
+        await withTaskGroup(of: Bool.self) { group in
+            group.addTask {
+                var iterator = stream.makeAsyncIterator()
+                while await iterator.next() != nil {}
+                return true
+            }
+            group.addTask {
+                try? await Task.sleep(for: timeout)
+                return false
+            }
+            let finished = await group.next() ?? false
+            group.cancelAll()
+            return finished
+        }
+    }
+}
+
+private actor InterceptingLinkPipe: LinkPipe {
+    nonisolated let routeKind: LinkRouteKind
+    private let wrapped: any LinkPipe
+    private let transformOutgoing: (@Sendable (Data) -> Data)?
+    private var recordingEncrypted = false
+    private(set) var recordedEncryptedFrames: [Data] = []
+
+    init(wrapping wrapped: any LinkPipe, transformOutgoing: (@Sendable (Data) -> Data)? = nil) {
+        self.routeKind = wrapped.routeKind
+        self.wrapped = wrapped
+        self.transformOutgoing = transformOutgoing
+    }
+
+    func startRecordingEncryptedFrames() {
+        recordingEncrypted = true
+    }
+
+    func sendFrame(_ data: Data) async throws {
+        let outgoing = transformOutgoing?(data) ?? data
+        if recordingEncrypted {
+            recordedEncryptedFrames.append(outgoing)
+        }
+        try await wrapped.sendFrame(outgoing)
+    }
+
+    func receiveFrame() async throws -> Data {
+        try await wrapped.receiveFrame()
+    }
+
+    func close() async {
+        await wrapped.close()
     }
 }

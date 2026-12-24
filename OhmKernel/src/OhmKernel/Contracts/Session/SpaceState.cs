@@ -22,6 +22,10 @@ public sealed record SpaceState(
     SpaceMembership? Membership = null) {
     #region Types
 
+    /// What an earlier version had the Space's chats told, and when someone
+    /// wrote or cleared it.
+    internal sealed record WrittenInstructions(string Text, DateTimeOffset ModifiedAt);
+
     /// An outline with the lists it was resolved from.
     private sealed class ResolvedSidebar(IReadOnlyList<TabState> tabs, IReadOnlyList<FolderState> folders, SidebarOutline outline) {
         public SidebarOutline? Outline(IReadOnlyList<TabState> currentTabs, IReadOnlyList<FolderState> currentFolders) =>
@@ -78,6 +82,10 @@ public sealed record SpaceState(
     /// `SessionState.Viewed`.
     internal Guid? ViewsPinsOf { get; init; }
 
+    /// Nothing reads or changes these now. Files and sync carry them on, so
+    /// the person's words stay where they wrote them and on their older devices.
+    internal WrittenInstructions? Instructions { get; init; }
+
     /// When a tab of the Space was last shown, or the earliest time when it
     /// holds none.
     internal DateTimeOffset LastShownAt => Tabs.Count == 0 ? DateTimeOffset.MinValue : Tabs.Max(tab => tab.LastActivatedAt);
@@ -108,11 +116,12 @@ public sealed record SpaceState(
 
     #region Actions - Sidebar
 
-    /// Whether the Space's sidebar shows the section's rows: a section a person
-    /// may collapse shows them while the Space keeps its saved tabs expanded.
+    /// Whether a person steps through the section's rows: a section they may
+    /// collapse shows them while the Space keeps its saved tabs expanded, and
+    /// the tabs agents opened are never among them.
     public bool Shows(TabPlacement section) {
         ArgumentNullException.ThrowIfNull(section);
-        return !section.IsCollapsible || Settings.IsSavedTabsExpanded;
+        return section.IsPersons && (!section.IsCollapsible || Settings.IsSavedTabsExpanded);
     }
 
     /// The rows a person steps through in the Space's sidebar, in order; see
@@ -131,10 +140,6 @@ public sealed record SpaceState(
     /// The tab beside <paramref name="tabId"/> that <paramref name="available"/> holds,
     /// or null; see <see cref="SidebarOutline.Neighbor"/>.
     public Guid? Neighbor(Guid tabId, IReadOnlySet<Guid> available) => Sidebar.Neighbor(tabId, available, Folders, Shows);
-
-    /// The tab a swipe in <paramref name="direction"/> from the shown tab reaches,
-    /// or null at either end; see <see cref="SidebarOutline.Swipe"/>.
-    public Guid? Swipe(Guid shownTabId, AdjacentDirection direction) => Sidebar.Swipe(shownTabId, direction, Folders, Shows);
 
     /// The Space as a menu row draws it: its ohm, from its symbol and look.
     internal MenuIcon MenuIcon => new SpaceOhmMenuIcon(Settings.Symbol, Settings.Look);
@@ -340,6 +345,36 @@ public sealed record SpaceState(
 
     /// The dates as the stored format's seconds, which the removal policies read.
     private static double[] Seconds(IEnumerable<DateTimeOffset> dates) => dates.Select(StoredSessionCodec.Seconds).ToArray();
+
+    #endregion
+
+    #region Actions - Tabs closed elsewhere
+
+    /// The tabs another device closed while a window here showed them: each is
+    /// in the archive, as every device has it, and stays open here until no
+    /// window shows it. It syncs as the archived tab it is.
+    internal IEnumerable<Guid> ClosedElsewhere => ArchivedTabs.Count == 0 ? []
+        : Tabs.Select(tab => tab.Id).Intersect(ArchivedTabs.Select(archived => archived.Tab.Id));
+
+    /// The Space without its tabs `closed` names, on a Start Page when none is left.
+    internal SpaceState Closing(IReadOnlySet<Guid> closed, DateTimeOffset now) {
+        if (!Tabs.Any(tab => closed.Contains(tab.Id))) return this;
+        IReadOnlyList<TabState> open = [.. Tabs.Where(tab => !closed.Contains(tab.Id))];
+        return this with { Tabs = open.Count > 0 ? open : [TabState.NewStartPage(Guid.NewGuid(), now)] };
+    }
+
+    /// The Space, an edit of `before`, with what the edit did to the tabs
+    /// another device closed settled: one the person went on using, by loading
+    /// a page or placing it, is open again everywhere, and one they closed is
+    /// in the archive once.
+    internal SpaceState Settling(SpaceState before) {
+        var closed = before.ClosedElsewhere.ToHashSet();
+        if (closed.Count == 0) return this;
+        var was = before.Tabs.Where(tab => closed.Contains(tab.Id)).ToDictionary(tab => tab.Id);
+        var used = Tabs.Where(tab => was.TryGetValue(tab.Id, out var old) && (tab.Url != old.Url || tab.Placement != old.Placement
+            || tab.FolderId != old.FolderId || tab.CustomTitle != old.CustomTitle)).Select(tab => tab.Id).ToHashSet();
+        return this with { ArchivedTabs = [.. ArchivedTabs.Where(archived => !used.Contains(archived.Tab.Id)).DistinctBy(archived => archived.Tab.Id)] };
+    }
 
     #endregion
 

@@ -35,19 +35,11 @@ extension BrowserMacApplication {
 
     func openSettings(in window: UUID) {
         let host = hostWindow(window)
-        let space = host?.browser.shownSpace.map(BrowserSpaceRuntimeAssignment.init(space:))
         OrbitSettingsWindowController.shared.show(
             application: self,
-            browser: host?.browser,
-            pages: host?.pages,
-            spaceAssignment: space
+            browser: host?.browser
         )
     }
-
-    func openExtensionSettings(for space: BrowserSpaceRuntimeAssignment, in window: UUID) {
-        openSettings(.extensions, for: space, in: window)
-    }
-
     func openSettings(
         _ destination: BrowserSettingsDestination, for space: BrowserSpaceRuntimeAssignment, in window: UUID
     ) {
@@ -55,31 +47,13 @@ extension BrowserMacApplication {
         OrbitSettingsWindowController.shared.show(
             application: self,
             browser: host?.browser,
-            pages: host?.pages,
-            destination: destination,
-            spaceAssignment: space
+            destination: destination
         )
     }
 
-    func openPictureInPictureSettings(from source: BrowserPage?, in sourceWindow: NSWindow?) {
-        let pools = [privatePages] + windowCoordinator.openWindowPages
-        let sourceWindowID = sourceWindow.flatMap { window in
-            pools.first { $0.presentationWindow === window }?.windowID
-        }
-        let preferredWindowIDs = [source?.host?.windowID, sourceWindowID].compactMap { $0 }
-        let host = (preferredWindowIDs + stackedWindowIDs).lazy.compactMap(hostWindow).first
-        let space = host?.browser.shownSpace.map(BrowserSpaceRuntimeAssignment.init(space:))
-        OrbitSettingsWindowController.shared.show(
-            application: self,
-            browser: host?.browser,
-            pages: host?.pages,
-            destination: .general,
-            spaceAssignment: space
-        )
-    }
-
-    func openGettingStarted(in window: UUID) {
-        openSettings(.general, for: BrowserSpaceRuntimeAssignment(spaceID: browser.selectedSpaceID ?? UUID(), profileID: browser.shownSpace?.profileID ?? UUID()), in: window)
+    /// Shows the saved passwords in the Passwords window.
+    func openPasswords() {
+        OrbitPasswordsWindowController.shared.show(application: self)
     }
 
     func flushPendingPersistenceBeforeQuit() async {

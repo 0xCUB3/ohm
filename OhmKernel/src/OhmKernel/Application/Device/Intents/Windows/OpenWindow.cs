@@ -11,9 +11,11 @@ namespace OhmKernel.Contracts;
 /// `ShowingTabs` then name the tab it shows in those Spaces, and
 /// `ShowingSpaceId` the Space it opens on, keeping what it shows there.
 /// A saved window opens in front of the others the next launch reopens.
+/// A window without a screen (`HasScreen` is false) is an app's own view of
+/// its session, which no person sees: the tab it holds is not on screen for it.
 /// Opening a window that is already open answers what it shows.
 public sealed record OpenWindow(Guid WindowId, Guid WorkspaceId, bool Saved, Guid? CopyingWindowId, Guid? ShowingSpaceId,
-    IReadOnlyList<ShownTab> ShowingTabs, bool RestoresTabs) : WindowIntent {
+    IReadOnlyList<ShownTab> ShowingTabs, bool RestoresTabs, bool HasScreen = true) : WindowIntent {
     #region Actions - Device
 
     internal override void Apply(Device device, DeviceTurn turn) {
@@ -37,6 +39,7 @@ public sealed record OpenWindow(Guid WindowId, Guid WorkspaceId, bool Saved, Gui
             if (!RestoresTabs) window.ForgetTabs();
             foreach (var shown in ShowingTabs) window.Adopt(shown.SpaceId, shown.TabId);
             if (ShowingSpaceId is { } showing && session.Space(showing) is not null) window.MoveTo(showing);
+            window.HasScreen = HasScreen;
             window.Repair(session);
             device.OpenWindows[window.Id] = window;
             if (Saved) device.Reopen(window.Id);

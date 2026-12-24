@@ -196,6 +196,13 @@ export class PracticeActionPerformer implements PlatformActionPerformer {
 
     public stopHostPage(_action: Actions.StopHostPage): void {}
 
+    /** Ask runs in the Mac, iPhone and iPad apps. */
+    public askAboutPage(_action: Actions.AskAboutPage): void {}
+
+    public openAsk(_action: Actions.OpenAsk): void {}
+
+    public toggleAskPanel(_action: Actions.ToggleAskPanel): void {}
+
     public toggleSidebar(_action: Actions.ToggleSidebar): void {}
 
     public toggleUtility(_action: Actions.ToggleUtility): void {}

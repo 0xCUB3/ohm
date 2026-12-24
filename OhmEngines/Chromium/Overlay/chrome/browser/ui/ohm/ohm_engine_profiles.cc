@@ -1,16 +1,22 @@
 #include "chrome/browser/ui/ohm/ohm_engine_profiles.h"
 
+#include <algorithm>
 #include <map>
+#include <memory>
 #include <set>
+#include <string>
 #include <string_view>
 #include <utility>
 
+#include "base/barrier_closure.h"
 #include "base/files/file_path.h"
 #include "base/files/file_util.h"
 #include "base/functional/bind.h"
 #include "base/functional/callback_helpers.h"
 #include "base/location.h"
+#include "base/strings/string_util.h"
 #include "base/task/sequenced_task_runner.h"
+#include "base/time/time.h"
 #include "base/uuid.h"
 #include "chrome/browser/browser_process.h"
 #include "chrome/browser/browsing_data/chrome_browsing_data_model_delegate.h"
@@ -29,9 +35,18 @@
 #include "components/prefs/pref_service.h"
 #include "content/public/browser/browsing_data_filter_builder.h"
 #include "content/public/browser/browsing_data_remover.h"
+#include "content/public/browser/storage_partition.h"
+#include "mojo/public/cpp/bindings/callback_helpers.h"
 #include "net/base/registry_controlled_domains/registry_controlled_domain.h"
 #include "net/base/schemeful_site.h"
+#include "net/cookies/canonical_cookie.h"
+#include "net/cookies/cookie_access_result.h"
+#include "net/cookies/cookie_constants.h"
+#include "net/cookies/cookie_inclusion_status.h"
+#include "net/cookies/cookie_options.h"
+#include "net/cookies/cookie_partition_key.h"
 #include "net/cookies/cookie_partition_key_collection.h"
+#include "services/network/public/mojom/cookie_manager.mojom.h"
 #include "url/gurl.h"
 #include "url/origin.h"
 #include "url/url_constants.h"
@@ -553,6 +568,137 @@ void SiteData::Read(Profile* profile, base::OnceCallback<void(std::vector<engine
             std::move(done).Run(std::move(stored));
           },
           std::move(done)));
+}
+
+namespace {
+
+// The seconds from 1970, which base::Time counts from, to 2001, which the
+// contract's dates count from.
+constexpr double kUnixToReferenceDate = 978307200;
+
+engine::CookieSameSite SameSiteOf(net::CookieSameSite same_site) {
+  switch (same_site) {
+    case net::CookieSameSite::UNSPECIFIED:
+      return engine::CookieSameSite::kUnspecified;
+    case net::CookieSameSite::NO_RESTRICTION:
+      return engine::CookieSameSite::kNone;
+    case net::CookieSameSite::LAX_MODE:
+      return engine::CookieSameSite::kLax;
+    case net::CookieSameSite::STRICT_MODE:
+      return engine::CookieSameSite::kStrict;
+  }
+}
+
+// The engine keeps no cookie for every request that is not secure.
+net::CookieSameSite SameSiteOf(const engine::SiteCookie& cookie) {
+  switch (cookie.same_site) {
+    case engine::CookieSameSite::kUnspecified:
+      return net::CookieSameSite::UNSPECIFIED;
+    case engine::CookieSameSite::kNone:
+      return cookie.secure ? net::CookieSameSite::NO_RESTRICTION : net::CookieSameSite::UNSPECIFIED;
+    case engine::CookieSameSite::kLax:
+      return net::CookieSameSite::LAX_MODE;
+    case engine::CookieSameSite::kStrict:
+      return net::CookieSameSite::STRICT_MODE;
+  }
+}
+
+// `cookie` as another engine can keep it: one of the site `site`, partitioned
+// under it, or sent to one of `sign_in_hosts`. Nothing for any other, one whose
+// partition only this session knows, or one whose bytes are no text.
+std::optional<engine::SiteCookie> Portable(const net::CanonicalCookie& cookie,
+                                           const std::string& site,
+                                           const std::vector<std::string>& sign_in_hosts) {
+  std::optional<std::string> partition;
+  if (const auto& key = cookie.PartitionKey()) {
+    const auto serialized = net::CookiePartitionKey::Serialize(key);
+    if (!serialized.has_value() || SiteOf(key->site().GetURL().host()) != site) {
+      return std::nullopt;
+    }
+    partition = serialized->TopLevelSite();
+  } else if (SiteOf(cookie.DomainWithoutDot()) != site &&
+             std::ranges::none_of(sign_in_hosts, [&](const std::string& host) { return cookie.IsDomainMatch(host); })) {
+    return std::nullopt;
+  }
+  const std::string value = cookie.Value();
+  if (!base::IsStringUTF8(cookie.Name()) || !base::IsStringUTF8(value) || !base::IsStringUTF8(cookie.Path())) {
+    return std::nullopt;
+  }
+  std::optional<engine::Date> expires;
+  if (cookie.IsPersistent()) {
+    expires = engine::Date{cookie.ExpiryDate().InSecondsFSinceUnixEpoch() - kUnixToReferenceDate};
+  }
+  return engine::SiteCookie{.name = cookie.Name(),
+                            .value = value,
+                            .domain = cookie.DomainWithoutDot(),
+                            .host_only = cookie.IsHostCookie(),
+                            .path = cookie.Path(),
+                            .expires = expires,
+                            .secure = cookie.SecureAttribute(),
+                            .http_only = cookie.IsHttpOnly(),
+                            .same_site = SameSiteOf(cookie.SameSite()),
+                            .partition = partition};
+}
+
+}  // namespace
+
+void SiteData::ReadCookies(Profile* profile,
+                           const std::string& host,
+                           const std::vector<std::string>& sign_in_hosts,
+                           base::OnceCallback<void(std::vector<engine::SiteCookie>)> done) {
+  profile->GetDefaultStoragePartition()->GetCookieManagerForBrowserProcess()->GetAllCookies(
+      mojo::WrapCallbackWithDefaultInvokeIfNotRun(
+          base::BindOnce(
+              [](std::string site, std::vector<std::string> sign_in_hosts,
+                 base::OnceCallback<void(std::vector<engine::SiteCookie>)> done,
+                 const std::vector<net::CanonicalCookie>& cookies) {
+                std::vector<engine::SiteCookie> found;
+                for (const net::CanonicalCookie& cookie : cookies) {
+                  if (auto portable = Portable(cookie, site, sign_in_hosts)) {
+                    found.push_back(*std::move(portable));
+                  }
+                }
+                std::move(done).Run(std::move(found));
+              },
+              SiteOf(host), sign_in_hosts, std::move(done)),
+          std::vector<net::CanonicalCookie>()));
+}
+
+void SiteData::WriteCookies(Profile* profile,
+                            const GURL& url,
+                            const std::vector<engine::SiteCookie>& cookies,
+                            base::OnceClosure done) {
+  auto* manager = profile->GetDefaultStoragePartition()->GetCookieManagerForBrowserProcess();
+  const base::RepeatingClosure answered = base::BarrierClosure(cookies.size(), std::move(done));
+  for (const engine::SiteCookie& cookie : cookies) {
+    const GURL source((cookie.secure ? url::kHttpsScheme : url.GetScheme()) + "://" + cookie.domain + "/");
+    std::optional<net::CookiePartitionKey> partition;
+    if (cookie.partition) {
+      auto key = net::CookiePartitionKey::FromUntrustedInput(
+          *cookie.partition, net::SchemefulSite(source) != net::SchemefulSite(GURL(*cookie.partition)));
+      if (!key.has_value()) {
+        answered.Run();
+        continue;
+      }
+      partition = *key;
+    }
+    net::CookieInclusionStatus status;
+    std::unique_ptr<net::CanonicalCookie> kept = net::CanonicalCookie::CreateSanitizedCookie(
+        source, cookie.name, cookie.value, cookie.host_only ? std::string() : "." + cookie.domain, cookie.path,
+        /*creation_time=*/base::Time(), cookie.expires ? base::Time::FromSecondsSinceUnixEpoch(cookie.expires->seconds_since_2001 + kUnixToReferenceDate)
+                       : base::Time(),
+        /*last_access_time=*/base::Time(), cookie.secure, cookie.http_only, SameSiteOf(cookie), net::CookiePriority::COOKIE_PRIORITY_DEFAULT,
+        std::move(partition), &status);
+    if (!kept) {
+      answered.Run();
+      continue;
+    }
+    manager->SetCanonicalCookie(
+        *kept, source, net::CookieOptions::MakeAllInclusive(),
+        mojo::WrapCallbackWithDefaultInvokeIfNotRun(
+            base::BindOnce([](base::RepeatingClosure answered, net::CookieAccessResult) { answered.Run(); }, answered),
+            net::CookieAccessResult()));
+  }
 }
 
 }  // namespace ohm

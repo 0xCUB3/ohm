@@ -108,9 +108,9 @@ export class DefaultBrowserCheck implements DefaultBrowserRequestVisitor<void> {
 
     // #region Actions - Checking
 
-    /** The check of `session`'s window, which asks its shell, or the stand-in for one a snapshot session asked for. */
+    /** The check of `session`'s window, which asks its shell. */
     public static of(session: Session): DefaultBrowserCheck {
-        return new DefaultBrowserCheck(session.shell ?? session.engine?.shellStandIn ?? null, session.core);
+        return new DefaultBrowserCheck(session.shell, session.core);
     }
 
     /** Asks Windows again, as Check Again does. A later check's answer wins over an earlier one's. */

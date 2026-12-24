@@ -1,295 +1,307 @@
 import SwiftUI
 
-/// Orbit's exact `260 pt` frosted Sidebar:
-/// 1. `40 pt` header (`[traffic lights spacer] [sidebar.left]` leading, `[←] [→] [↻]` trailing)
-/// 2. NO permanent URL bar
-/// 3. 2-column Favorites grid (`42 pt` tall, `10 pt` continuous radius) when favorites exist
-/// 4. Quiet Space header + collapsible Folders (`14 pt` indent) & inline split-tab rows + `0.5 pt` hairline
-/// 5. Quiet `+ New Tab` row + vertical `30 pt` tab rows (`matchedGeometryEffect` matching Topbar)
-/// 6. Ultra-quiet bottom footer (tiny Space icon switcher when >1 Space, plus quiet bottom-right `+`)
-struct OrbitSidebarView: View {
-    let model: BrowserRootModel
-    let tabsNamespace: Namespace.ID
-    let isFullScreen: Bool
-    let sidebarOnRight: Bool
-    let onToggleSidebar: () -> Void
-    let onOpenCommandPalette: () -> Void
-    let agentBeads: OrbitAgentBeadsController
-    var activeDrawerThreadID: UUID? = nil
+/// The Space header, folders, actions and tabs share one icon and title column.
+enum OrbitSidebarMetrics {
+    static let iconSize: CGFloat = 16
+    static let iconSpacing: CGFloat = 10
+    static let rowInset: CGFloat = 10
+    static let rowHeight: CGFloat = 34
+    static let rowSpacing: CGFloat = 2
+    static let rowRadius: CGFloat = 10
+    static let titleFont = Font.system(size: 13, weight: .regular)
+    static let rowShape = RoundedRectangle(cornerRadius: rowRadius, style: .continuous)
+}
 
+struct OrbitSidebarView: View {
+    // MARK: - Variables
+
+    let model: BrowserRootModel
     @Environment(OhmIntelligenceHost.self) private var ohm: OhmIntelligenceHost?
+    @Environment(\.layoutDirection) private var layoutDirection
     @Environment(\.colorScheme) private var colorScheme
-    @State private var isNewTabHovered = false
+    var editingLocation = false
+    @AppStorage(BrowserTabLayout.storageKey) private var layout = BrowserTabLayout.standard
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var pageID: UUID?
+    @State private var swipeOrigin: UUID?
 
     private var spaces: [SpaceModel] {
         model.browser.spaceModels.filter { !model.browser.isDeleting($0.id) }
     }
 
-    private var activeSpace: SpaceModel? {
-        model.browser.shownSpace
-    }
+    private var activeID: UUID? { model.browser.shownSpace?.id }
 
-    private var selectedTabID: UUID? {
-        model.browser.shownTab?.id
-    }
-
-    private var activeSplitTabIDs: Set<UUID> {
-        Set(model.browser.shownCards.map(\.id))
-    }
-
-    private var pinnedTabs: [TabStateModel] {
-        activeSpace?.shownPins ?? []
-    }
-
-    private var savedRows: [SidebarRow] {
-        activeSpace?.sidebar.section(.saved).rows ?? []
-    }
-
-    private var currentRows: [SidebarRow] {
-        activeSpace?.sidebar.section(.current).rows ?? []
-    }
+    // MARK: - Body
 
     var body: some View {
-        VStack(spacing: 0) {
-            headerRow
-
-            if let space = activeSpace {
-                ScrollView(.vertical, showsIndicators: false) {
-                    VStack(alignment: .leading, spacing: 8) {
-                        // 2-column Favorites Grid (only when pinned favorites exist).
-                        if !pinnedTabs.isEmpty {
-                            favoritesGrid(in: space)
-                        }
-
-                        // Quiet Space title row (opens Space Picker popover).
-                        OrbitSpacePickerView(model: model, style: .sidebarHeader)
-
-                        // Pinned / Saved Folders & Saved Tabs.
-                        if !savedRows.isEmpty {
-                            VStack(alignment: .leading, spacing: 4) {
-                                OrbitSidebarRowList(
-                                    rows: savedRows,
-                                    space: space,
-                                    model: model,
-                                    tabsNamespace: tabsNamespace,
-                                    selectedTabID: selectedTabID,
-                                    activeSplitTabIDs: activeSplitTabIDs,
-                                    depth: 0
-                                )
-                            }
-                        }
-
-                        // 0.5 pt subtle hairline divider separating Pinned/Saved from Daily Tabs.
-                        if !pinnedTabs.isEmpty || !savedRows.isEmpty {
-                            Rectangle()
-                                .fill(OrbitTokens.hairlineDivider(for: colorScheme))
-                                .frame(height: 0.5)
-                                .padding(.horizontal, 6)
-                                .padding(.vertical, 2)
-                        }
-
-                        // Quiet `+ New Tab` row.
-                        newTabRow
-
-                        // Daily Tabs (`30 pt` rows sharing matchedGeometryEffect with Topbar).
-                        VStack(alignment: .leading, spacing: 4) {
-                            OrbitSidebarRowList(
-                                rows: currentRows,
-                                space: space,
-                                model: model,
-                                tabsNamespace: tabsNamespace,
-                                selectedTabID: selectedTabID,
-                                activeSplitTabIDs: activeSplitTabIDs,
-                                depth: 0
-                            )
-                        }
-                    }
-                    .padding(.horizontal, OrbitTokens.bezel)
-                    .padding(.top, 6)
-                    .padding(.bottom, 12)
+        VStack(spacing: 4) {
+            if let space = model.browser.shownSpace {
+                if layout.showsSidebar {
+                    BrowserLocationButton(model: model, inSidebar: true)
+                        .background(OrbitTokens.hoverFill(for: colorScheme), in: OrbitSidebarMetrics.rowShape)
+                        .padding(.horizontal, 8)
                 }
-                .orbitScrollEdgeFade(top: 10, bottom: 14)
-            } else {
-                Spacer(minLength: 0)
+                if layout.showsSidebar, spaces.count > 1 {
+                    spacePager
+                } else {
+                    spacePage(space)
+                }
             }
-
-            bottomFooter
         }
-        .frame(width: OrbitTokens.sidebarWidth)
-        .frame(maxHeight: .infinity)
     }
 
-    // MARK: - 40 pt Header Row
+    // MARK: - Actions - Spaces
 
-    private var headerRow: some View {
-        let activePage = model.pages.activePage
-        let isLoading = activePage?.live.isLoading == true
-
-        return ZStack {
-            OrbitWindowDragArea()
-
-            HStack(spacing: 2) {
-                // Reserve traffic lights slot at leading edge of the header band.
-                if !isFullScreen {
-                    Color.clear
-                        .frame(width: OrbitTokens.trafficLightsSpacerWidth, height: OrbitTokens.controlHeight)
-                        .allowsHitTesting(false)
+    private var spacePager: some View {
+        ScrollView(.horizontal) {
+            LazyHStack(spacing: 0) {
+                ForEach(spaces) { space in
+                    spacePage(space)
+                        .containerRelativeFrame(.horizontal)
+                        .allowsHitTesting(activeID == space.id)
+                        .accessibilityHidden(activeID != space.id)
                 }
-
-                OrbitButton(
-                    systemImage: "sidebar.left",
-                    accessibilityLabel: "Switch to Topbar",
-                    action: onToggleSidebar
-                )
-
-                Spacer(minLength: 4)
-
-                OrbitButton(
-                    systemImage: "arrow.left",
-                    accessibilityLabel: "Back",
-                    isEnabled: model.pages.canGoBack,
-                    action: { model.pages.goBack() }
-                )
-                OrbitButton(
-                    systemImage: "arrow.right",
-                    accessibilityLabel: "Forward",
-                    isEnabled: model.pages.canGoForward,
-                    action: { model.pages.goForward() }
-                )
-                OrbitButton(
-                    systemImage: isLoading ? "xmark" : "arrow.clockwise",
-                    accessibilityLabel: isLoading ? "Stop Loading" : "Reload",
-                    isEnabled: activePage != nil,
-                    action: {
-                        if isLoading {
-                            activePage?.stopLoading()
-                        } else {
-                            model.pages.reloadOrStop()
-                        }
-                    }
-                )
             }
-            .padding(.horizontal, OrbitTokens.bezel)
+            .scrollTargetLayout()
         }
-        .frame(height: OrbitTokens.topbarHeight)
+        .scrollIndicators(.hidden)
+        .scrollTargetBehavior(.paging)
+        .scrollDisabled(editingLocation)
+        .scrollPosition(id: $pageID, anchor: .center)
+        .onAppear { pageID = activeID }
+        .onChange(of: activeID) { previous, selected in
+            swipeOrigin = nil
+            withAnimation(reduceMotion || previous == nil ? nil : .snappy) { pageID = selected }
+        }
+        // Only commit a user swipe once it settles. A menu or keyboard change cancels the gesture.
+        .onScrollPhaseChange { _, phase in
+            if phase == .interacting { swipeOrigin = activeID }
+            if phase == .idle, let origin = swipeOrigin {
+                swipeOrigin = nil
+                guard origin == activeID, let pageID, spaces.contains(where: { $0.id == pageID }) else {
+                    self.pageID = activeID
+                    return
+                }
+                selectSpace(pageID)
+            }
+        }
     }
 
-    // MARK: - 2-Column Favorites Grid
+    private func selectSpace(_ id: UUID) {
+        guard id != activeID, !editingLocation, !model.browser.isDeleting(id) else {
+            pageID = activeID
+            return
+        }
+        model.commandActions(windows: nil, layoutDirection: layoutDirection).selectSpace(id)
+        if activeID != id { pageID = activeID }
+    }
+
+    @ViewBuilder
+    private func spacePage(_ space: SpaceModel) -> some View {
+        if model.spaceAccess.isLocked(space) {
+            spacePicker(space).padding(8).frame(maxHeight: .infinity, alignment: .top)
+        } else {
+            sidebarList(in: space)
+        }
+    }
+
+    private func spacePicker(_ space: SpaceModel) -> some View {
+        OrbitSpacePickerView(model: model, style: .sidebarHeader, displayedSpace: space)
+            .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    // MARK: - Actions - Tabs
+
+    private func sidebarList(in space: SpaceModel) -> some View {
+        let selectedTabID = model.browser.selectedTabID(in: space.id)
+        let activeSplitTabIDs = Set(model.browser.cards(in: space).map(\.id))
+        let savedRows = space.sidebar.section(.saved).rows
+        let currentRows = space.sidebar.section(.current).rows
+        let hasPins = !space.shownPins.isEmpty
+        let hasSaved = !savedRows.isEmpty
+        return ScrollView {
+            LazyVStack(spacing: OrbitSidebarMetrics.rowSpacing) {
+                if hasPins {
+                    favoritesGrid(in: space)
+                        .padding(.vertical, 4)
+                }
+                spacePicker(space)
+                if hasSaved {
+                    OrbitSidebarRowList(
+                        rows: savedRows,
+                        space: space,
+                        model: model,
+                        selectedTabID: selectedTabID,
+                        activeSplitTabIDs: activeSplitTabIDs
+                    )
+                }
+
+                if hasPins || hasSaved {
+                    OrbitTabTrailingDropZone(
+                        axis: .vertical, placement: .saved, space: space, model: model, length: 20
+                    )
+                    .overlay { sidebarSeparator }
+                }
+
+                newTabRow
+
+                OrbitSidebarRowList(
+                    rows: currentRows,
+                    space: space,
+                    model: model,
+                    selectedTabID: selectedTabID,
+                    activeSplitTabIDs: activeSplitTabIDs
+                )
+
+                OrbitTabTrailingDropZone(
+                    axis: .vertical, placement: .current, space: space, model: model, length: 40)
+
+                let agents = model.agentTabGroups(in: space, ask: ohm?.intelligence?.ask)
+                if !agents.isEmpty { OrbitAgentTabsSection(groups: agents, space: space, model: model) }
+            }
+            .padding(.horizontal, 8)
+            .animation(
+                reduceMotion ? nil : OrbitTokens.tabMotion,
+                value: [savedRows.map(\.id), currentRows.map(\.id), space.shownPins.map(\.id)])
+        }
+    }
+
+    private var sidebarSeparator: some View {
+        Rectangle()
+            .fill(Color(nsColor: .separatorColor).opacity(0.6))
+            .frame(height: 0.5)
+            .padding(.horizontal, OrbitSidebarMetrics.rowInset)
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+    }
 
     private func favoritesGrid(in space: SpaceModel) -> some View {
-        let columns = [
-            GridItem(.flexible(), spacing: 6),
-            GridItem(.flexible(), spacing: 6),
-        ]
-        return LazyVGrid(columns: columns, spacing: 6) {
-            ForEach(pinnedTabs) { tab in
+        let pins = space.shownPins
+        let columns = max(1, min(4, pins.count))
+        return LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: columns), spacing: 8) {
+            ForEach(pins) { tab in
                 OrbitFavoriteTile(
+                    height: 44,
                     tab: tab,
                     space: space,
                     model: model,
-                    isActive: tab.id == selectedTabID
+                    isActive: tab.id == model.browser.selectedTabID(in: space.id)
                 )
             }
         }
-        .padding(.bottom, 2)
     }
-
-    // MARK: - Quiet `+ New Tab` Row
 
     private var newTabRow: some View {
-        Button(action: onOpenCommandPalette) {
-            HStack(spacing: 8) {
+        Button(action: model.openNewTab) {
+            HStack(spacing: OrbitSidebarMetrics.iconSpacing) {
                 Image(systemName: "plus")
-                    .font(.system(size: 12.5, weight: .medium))
-                    .foregroundStyle(OrbitTokens.secondaryInk(for: colorScheme))
-                    .frame(width: 18)
-
+                    .frame(width: OrbitSidebarMetrics.iconSize, height: OrbitSidebarMetrics.iconSize)
                 Text("New Tab")
-                    .font(.system(size: 12.5, weight: .regular))
-                    .foregroundStyle(
-                        isNewTabHovered
-                            ? OrbitTokens.primaryInk(for: colorScheme)
-                            : OrbitTokens.secondaryInk(for: colorScheme)
-                    )
-
-                Spacer(minLength: 0)
             }
-            .padding(.horizontal, 7)
-            .frame(height: OrbitTokens.controlHeight)
-            .background {
-                if isNewTabHovered {
-                    RoundedRectangle(cornerRadius: OrbitTokens.tabCornerRadius, style: .continuous)
-                        .fill(OrbitTokens.hoverFill(for: colorScheme))
-                }
-            }
-            .contentShape(RoundedRectangle(cornerRadius: OrbitTokens.tabCornerRadius, style: .continuous))
+            .font(OrbitSidebarMetrics.titleFont)
+            .padding(.horizontal, OrbitSidebarMetrics.rowInset)
+            .frame(maxWidth: .infinity, minHeight: OrbitSidebarMetrics.rowHeight, alignment: .leading)
+            .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
-        .onHover { hovering in
-            withAnimation(OrbitTokens.microSpring) { isNewTabHovered = hovering }
-        }
+        .buttonStyle(SidebarActionStyle())
+        .foregroundStyle(.secondary)
         .accessibilityIdentifier("orbit-sidebar-new-tab")
-    }
-
-    // MARK: - Ultra-Quiet Bottom Footer
-
-    private var bottomFooter: some View {
-        HStack(spacing: 4) {
-            if spaces.count > 1 {
-                Spacer(minLength: 0)
-                HStack(spacing: 4) {
-                    ForEach(spaces) { space in
-                        OrbitFooterSpaceDot(
-                            space: space,
-                            isActive: space.id == activeSpace?.id
-                        ) {
-                            guard space.id != model.browser.selectedSpaceID else { return }
-                            model.browser.selectSpace(space.id)
-                            model.pages.selectSpace(accessController: model.spaceAccess)
-                        }
-                    }
-                }
-                Spacer(minLength: 0)
-            } else {
-                Spacer(minLength: 0)
-            }
-
-            if !model.browser.isPrivateBrowsing && !model.selectedSpaceIsLocked {
-                OrbitAgentBeadsButton(
-                    ohm: ohm,
-                    controller: agentBeads,
-                    activeDrawerThreadID: activeDrawerThreadID
-                )
-            }
-
-            OrbitButton(
-                systemImage: "plus",
-                accessibilityLabel: "New Tab",
-                action: onOpenCommandPalette
-            )
-        }
-        .padding(.horizontal, OrbitTokens.bezel)
-        .frame(height: 36)
     }
 }
 
-// MARK: - Favorites Tile (42 pt tall, 10 pt continuous radius)
+struct SidebarActionStyle: ButtonStyle {
+    @State private var hovered = false
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .background(
+                .primary.opacity(configuration.isPressed ? 0.12 : hovered ? 0.07 : 0),
+                in: OrbitSidebarMetrics.rowShape
+            )
+            .onHover { hovered = $0 }
+    }
+}
+
+struct SidebarSpaceIndicators: View {
+    @Environment(\.colorScheme) private var colorScheme
+    let model: BrowserRootModel
+    @Environment(\.layoutDirection) private var layoutDirection
+
+    var body: some View {
+        let spaces = model.browser.spaceModels.filter { !model.browser.isDeleting($0.id) }
+        if spaces.count > 1 {
+            ScrollViewReader { reader in
+                ScrollView(.horizontal) {
+                    HStack(spacing: 0) {
+                        ForEach(spaces) { space in
+                            let selected = model.browser.shownSpace?.id == space.id
+                            Button {
+                                model.commandActions(windows: nil, layoutDirection: layoutDirection).selectSpace(
+                                    space.id)
+                            } label: {
+                                Circle()
+                                    .fill(
+                                        selected
+                                            ? (colorScheme == .dark ? Color.white : Color.black)
+                                            : Color.gray.opacity(0.6)
+                                    )
+                                    .frame(width: 6, height: 6)
+                                    .frame(width: 16, height: 24)
+                                    .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .help(space.settings.name)
+                            .accessibilityLabel(space.settings.name)
+                            .accessibilityAddTraits(selected ? .isSelected : [])
+                        }
+                    }
+                }
+                .defaultScrollAnchor(.center, for: .alignment)
+                .scrollIndicators(.hidden)
+                .frame(maxWidth: CGFloat(spaces.count) * 16)
+                .frame(height: 24)
+                .onChange(of: model.browser.shownSpace?.id, initial: true) { _, id in
+                    if let id { reader.scrollTo(id, anchor: .center) }
+                }
+            }
+        }
+    }
+}
+
+// MARK: - Favorites Tile
 
 private struct OrbitFavoriteTile: View {
+    // MARK: - Variables
+
+    let height: CGFloat
     let tab: TabStateModel
     let space: SpaceModel
     let model: BrowserRootModel
     let isActive: Bool
 
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.colorScheme) private var colorScheme
     @State private var isHovered = false
 
     private var isLoading: Bool {
         let assignment = BrowserTabRuntimeAssignment(tabID: tab.id, spaceID: space.id, profileID: space.profileID)
-        return model.pages.residentPage(matching: assignment)?.live.isLoading == true
+        return model.pages.residentPage(matching: assignment)?.showsLoading == true
     }
 
+    private var tileFill: Color {
+        if isActive {
+            return colorScheme == .dark ? Color.white.opacity(0.18) : Color.white.opacity(0.72)
+        }
+        if isHovered {
+            return colorScheme == .dark ? Color.white.opacity(0.14) : Color.white.opacity(0.50)
+        }
+        return OrbitTokens.hoverFill(for: colorScheme)
+    }
+
+    // MARK: - Body
+
     var body: some View {
+        let title = tab.shownTitle(in: model.browser.core.state)
         Button {
             model.browser.selectTab(tab.id)
             model.pages.select()
@@ -297,199 +309,316 @@ private struct OrbitFavoriteTile: View {
             OrbitTabFaviconView(
                 tab: tab,
                 favicons: model.browser.core.state.favicons,
-                size: 20,
-                cornerRadius: 5,
+                size: OrbitSidebarMetrics.iconSize,
+                cornerRadius: 4,
                 isLoading: isLoading
             )
-            .frame(maxWidth: .infinity)
-            .frame(height: OrbitTokens.favoriteTileHeight)
-            .background {
-                RoundedRectangle(cornerRadius: OrbitTokens.favoriteTileRadius, style: .continuous)
-                    .fill(OrbitTokens.favoriteTileFill(for: colorScheme, isActive: isActive, isHovered: isHovered))
-            }
-            .overlay {
-                if isActive {
-                    RoundedRectangle(cornerRadius: OrbitTokens.favoriteTileRadius, style: .continuous)
-                        .strokeBorder(OrbitTokens.activeTabRim(for: colorScheme), lineWidth: 0.5)
-                }
-            }
-            .contentShape(RoundedRectangle(cornerRadius: OrbitTokens.favoriteTileRadius, style: .continuous))
-        }
-        .buttonStyle(.plain)
-        .onHover { hovering in
-            withAnimation(OrbitTokens.microSpring) { isHovered = hovering }
-        }
-        .contextMenu {
-            OrbitTabContextMenuContent(
-                tab: tab,
-                space: space,
-                model: model,
-                onClose: { OrbitTabActions.close(tab: tab, in: space, model: model) }
+            .orbitSidebarFavoriteTileChrome(
+                cornerRadius: OrbitSidebarMetrics.rowRadius,
+                height: height,
+                fill: tileFill,
+                activeRim: isActive
+                    ? (colorScheme == .dark ? Color.white.opacity(0.14) : Color.black.opacity(0.07))
+                    : nil
             )
         }
-        .help(tab.shownTitle(in: model.browser.core.state))
-        .accessibilityLabel(tab.shownTitle(in: model.browser.core.state))
+        .buttonStyle(OrbitFavoriteTileButtonStyle(pressedScale: 0.97))
+        .onHover { hovering in
+            withAnimation(reduceMotion ? nil : OrbitTokens.microSpring) { isHovered = hovering }
+        }
+        .draggable(
+            OrbitTabDragTracker.shared.beginDrag(
+                BrowserTabDragItem(tabID: tab.id, spaceID: space.id, profileID: space.profileID)
+            )
+        )
+        .contextMenu {
+            OrbitTabContextMenuContent(tab: tab, space: space, model: model)
+        }
+        .help(title)
+        .accessibilityLabel(title)
+        .accessibilityAddTraits(isActive ? .isSelected : [])
     }
 }
 
 // MARK: - Recursive Folder & Tab Rows
 
+extension AnyTransition {
+    /// A row leaves at once, and shows once the rows it parts have cleared its place. Fading with them, its title
+    /// would lie over theirs.
+    fileprivate static var sidebarRow: AnyTransition {
+        .asymmetric(
+            insertion: .opacity.animation(.easeOut(duration: 0.12).delay(0.08)),
+            removal: .opacity.animation(.linear(duration: 0.03)))
+    }
+}
+
 private struct OrbitSidebarRowList: View {
+    // MARK: - Variables
+
     let rows: [SidebarRow]
     let space: SpaceModel
     let model: BrowserRootModel
-    let tabsNamespace: Namespace.ID
     let selectedTabID: UUID?
     let activeSplitTabIDs: Set<UUID>
-    let depth: Int
+
+    // MARK: - Body
 
     var body: some View {
         ForEach(rows) { row in
-            if row.kind == .folder, let folder = space.folders.model(row.id) {
-                OrbitSidebarFolderRow(
-                    folder: folder,
-                    space: space,
-                    model: model,
-                    tabsNamespace: tabsNamespace,
-                    selectedTabID: selectedTabID,
-                    activeSplitTabIDs: activeSplitTabIDs,
-                    depth: depth
-                )
-            } else if row.kind == .split {
-                let members = row.members.compactMap { space.shownTab($0) }.filter { !$0.isStartPage }
-                if !members.isEmpty {
-                    OrbitInlineSplitTabRowView(
-                        members: members,
+            Group {
+                if row.kind == .folder, let folder = space.folders.model(row.id) {
+                    OrbitSidebarFolderRow(
+                        folder: folder,
                         space: space,
                         model: model,
-                        tabsNamespace: tabsNamespace,
-                        selectedTabID: selectedTabID
+                        selectedTabID: selectedTabID,
+                        activeSplitTabIDs: activeSplitTabIDs
                     )
-                    .padding(.leading, CGFloat(depth) * OrbitTokens.folderIndent)
+                } else if row.kind == .split {
+                    let members = row.members.compactMap { space.shownTab($0) }
+                    if !members.isEmpty {
+                        OrbitInlineSplitTabRowView(
+                            members: members,
+                            space: space,
+                            model: model,
+                            layoutMode: .sidebar,
+                            selectedTabID: selectedTabID
+                        )
+                    }
+                } else if let tab = space.shownTab(row.id) {
+                    OrbitTabRowView(
+                        tab: tab,
+                        space: space,
+                        model: model,
+                        layoutMode: .sidebar,
+                        isActive: tab.id == selectedTabID,
+                        isPartOfActiveSplit: activeSplitTabIDs.count > 1 && activeSplitTabIDs.contains(tab.id)
+                    )
                 }
-            } else if let tab = space.shownTab(row.id), !tab.isStartPage {
-                OrbitTabRowView(
-                    tab: tab,
-                    space: space,
-                    model: model,
-                    layoutMode: .sidebar,
-                    isActive: tab.id == selectedTabID,
-                    isPartOfActiveSplit: activeSplitTabIDs.count > 1 && activeSplitTabIDs.contains(tab.id)
-                )
-                .padding(.leading, CGFloat(depth) * OrbitTokens.folderIndent)
             }
+            .transition(.sidebarRow)
         }
     }
 }
 
 private struct OrbitSidebarFolderRow: View {
+    // MARK: - Variables
+
     let folder: FolderStateModel
     let space: SpaceModel
     let model: BrowserRootModel
-    let tabsNamespace: Namespace.ID
     let selectedTabID: UUID?
     let activeSplitTabIDs: Set<UUID>
-    let depth: Int
 
-    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var isRenaming = false
+    @State private var renameDraft = ""
+    /// The tabs the person is asked about deleting with their folder.
     @State private var isHovered = false
+    @FocusState private var isRenameFocused: Bool
+
+    private var isSpaceLocked: Bool {
+        model.spaceAccess.isLocked(space)
+    }
+
+    private var spaceAssignment: BrowserSpaceRuntimeAssignment {
+        BrowserSpaceRuntimeAssignment(space: space)
+    }
 
     private var childRows: [SidebarRow] {
         space.sidebar.inside(folder.id).rows
     }
 
+    private var canAddNestedFolder: Bool {
+        !isSpaceLocked && !folder.isGroup && model.browser.canAddFolder(inside: folder.id, matching: spaceAssignment)
+    }
+
+    private var isExpandedBinding: Binding<Bool> {
+        Binding(
+            get: { !folder.isCollapsed },
+            set: { expanded in
+                guard !isSpaceLocked else { return }
+                withAnimation(reduceMotion ? nil : OrbitTokens.disclosureSpring) {
+                    _ = model.browser.setFolderCollapsed(folder.id, in: space.id, isCollapsed: !expanded)
+                }
+            }
+        )
+    }
+
+    // MARK: - Body
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Button {
-                withAnimation(OrbitTokens.disclosureSpring) {
-                    _ = model.browser.setFolderCollapsed(folder.id, in: space.id, isCollapsed: !folder.isCollapsed)
-                }
-            } label: {
-                HStack(spacing: 7) {
-                    Image(systemName: folder.isCollapsed ? "folder" : "folder.fill")
-                        .font(.system(size: 12.5, weight: .medium))
-                        .foregroundStyle(OrbitTokens.secondaryInk(for: colorScheme))
-                        .frame(width: 18)
-
-                    Text(verbatim: folder.title)
-                        .font(.system(size: 12.5, weight: .medium))
-                        .foregroundStyle(OrbitTokens.primaryInk(for: colorScheme))
-                        .lineLimit(1)
-                        .truncationMode(.tail)
-
-                    Spacer(minLength: 4)
-
-                    if isHovered {
-                        Image(systemName: folder.isCollapsed ? "chevron.right" : "chevron.down")
-                            .font(.system(size: 9.5, weight: .semibold))
-                            .foregroundStyle(OrbitTokens.secondaryInk(for: colorScheme))
+        VStack(spacing: OrbitSidebarMetrics.rowSpacing) {
+            if isRenaming {
+                renameFieldRow
+            } else {
+                Button {
+                    isExpandedBinding.wrappedValue.toggle()
+                } label: {
+                    HStack(spacing: OrbitSidebarMetrics.iconSpacing) {
+                        Image(systemName: folder.isCollapsed ? "folder.fill" : "folder")
+                            .foregroundStyle(.secondary)
+                            .frame(width: OrbitSidebarMetrics.iconSize, height: OrbitSidebarMetrics.iconSize)
+                        HStack(spacing: 5) {
+                            Text(verbatim: folder.title)
+                                .lineLimit(1)
+                                .truncationMode(.tail)
+                            Image(systemName: "chevron.right")
+                                .font(.system(size: 10, weight: .semibold))
+                                .foregroundStyle(.secondary)
+                                .rotationEffect(.degrees(folder.isCollapsed ? 0 : 90))
+                                .opacity(isHovered ? 1 : 0)
+                        }
+                        Spacer(minLength: 0)
                     }
+                    .font(OrbitSidebarMetrics.titleFont)
+                    .padding(.horizontal, OrbitSidebarMetrics.rowInset)
+                    .frame(height: OrbitSidebarMetrics.rowHeight)
+                    .contentShape(Rectangle())
                 }
-                .padding(.horizontal, 7)
-                .frame(height: OrbitTokens.controlHeight)
-                .background {
-                    if isHovered {
-                        RoundedRectangle(cornerRadius: OrbitTokens.tabCornerRadius, style: .continuous)
-                            .fill(OrbitTokens.hoverFill(for: colorScheme))
-                    }
-                }
-                .contentShape(RoundedRectangle(cornerRadius: OrbitTokens.tabCornerRadius, style: .continuous))
+                .buttonStyle(SidebarActionStyle())
+                .onHover { isHovered = $0 }
+                .accessibilityValue(folder.isCollapsed ? "Collapsed" : "Expanded")
+                .contextMenu { folderContextMenu }
             }
-            .buttonStyle(.plain)
-            .padding(.leading, CGFloat(depth) * OrbitTokens.folderIndent)
-            .onHover { hovering in
-                withAnimation(OrbitTokens.microSpring) { isHovered = hovering }
-            }
-
-            if !folder.isCollapsed, !childRows.isEmpty {
+            if !folder.isCollapsed {
                 OrbitSidebarRowList(
-                    rows: childRows,
-                    space: space,
-                    model: model,
-                    tabsNamespace: tabsNamespace,
-                    selectedTabID: selectedTabID,
-                    activeSplitTabIDs: activeSplitTabIDs,
-                    depth: depth + 1
+                    rows: childRows, space: space, model: model, selectedTabID: selectedTabID,
+                    activeSplitTabIDs: activeSplitTabIDs
                 )
+                .padding(.leading, 14)
+                .transition(.sidebarRow)
             }
+        }
+        .onChange(of: isSpaceLocked) { _, locked in
+            if locked { cancelRename() }
+        }
+        .onDisappear(perform: cancelRename)
+    }
+
+    // MARK: - Actions - Subviews & Menus
+
+    private var renameFieldRow: some View {
+        HStack(spacing: OrbitSidebarMetrics.iconSpacing) {
+            Image(systemName: folder.isCollapsed ? "folder" : "folder.fill")
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(.secondary)
+                .frame(width: OrbitSidebarMetrics.iconSize, height: OrbitSidebarMetrics.iconSize)
+
+            TextField("Folder Name", text: $renameDraft)
+                .textFieldStyle(.roundedBorder)
+                .controlSize(.small)
+                .font(.system(size: 13, weight: .semibold))
+                .focused($isRenameFocused)
+                .defaultFocus($isRenameFocused, true)
+                .onAppear { isRenameFocused = true }
+                .onSubmit(commitRename)
+                .onExitCommand(perform: cancelRename)
+                .onChange(of: isRenameFocused) { _, focused in
+                    if !focused && isRenaming {
+                        commitRename()
+                    }
+                }
+        }
+        .padding(.horizontal, OrbitSidebarMetrics.rowInset)
+        .frame(height: OrbitSidebarMetrics.rowHeight)
+    }
+
+    @ViewBuilder
+    private var folderContextMenu: some View {
+        if !isSpaceLocked {
+            Group {
+                Button("Rename", systemImage: "pencil", action: beginRename)
+
+                if canAddNestedFolder {
+                    item("New Nested Folder", symbol: "folder.badge.plus") {
+                        let added = model.browser.addFolder(parentID: folder.id, matching: spaceAssignment)
+                        if added != nil, folder.isCollapsed { isExpandedBinding.wrappedValue = true }
+                    }
+                }
+
+                item(
+                    folder.isCollapsed ? "Expand" : "Collapse",
+                    symbol: folder.isCollapsed ? "chevron.right" : "chevron.down"
+                ) { isExpandedBinding.wrappedValue.toggle() }
+
+                Divider()
+
+                if folder.isGroup {
+                    item("Ungroup", symbol: FolderMenuAction.ungroup.symbol, action: deleteFolder)
+                } else {
+                    item(
+                        "Delete Folder", symbol: childRows.isEmpty ? "trash" : "folder.badge.minus",
+                        role: childRows.isEmpty ? .destructive : nil, action: deleteFolder)
+
+                    if !descendantTabIDs(in: folder.id).isEmpty {
+                        item(
+                            "Delete Folder and Tabs", symbol: "trash", role: .destructive, action: deleteFolderAndTabs)
+                    }
+                }
+            }
+            .labelStyle(.titleAndIcon)
         }
     }
-}
 
-private struct OrbitFooterSpaceDot: View {
-    let space: SpaceModel
-    let isActive: Bool
-    let action: () -> Void
+    /// An item that does nothing once its Space locks, as the menu may still be open.
+    private func item(
+        _ title: LocalizedStringKey, symbol: String, role: ButtonRole? = nil, action: @escaping () -> Void
+    ) -> some View {
+        Button(title, systemImage: symbol, role: role) { if !isSpaceLocked { action() } }
+    }
 
-    @Environment(\.colorScheme) private var colorScheme
-    @State private var isHovered = false
+    // MARK: - Actions - Mutations
 
-    var body: some View {
-        Button(action: action) {
-            Image(systemName: space.settings.symbol.isEmpty ? "circle.fill" : space.settings.symbol)
-                .font(.system(size: 12, weight: isActive ? .semibold : .regular))
-                .foregroundStyle(
-                    isActive
-                        ? OrbitTokens.primaryInk(for: colorScheme)
-                        : OrbitTokens.secondaryInk(for: colorScheme).opacity(isHovered ? 0.9 : 0.6)
-                )
-                .frame(width: 26, height: 26)
-                .background {
-                    if isActive || isHovered {
-                        RoundedRectangle(cornerRadius: 6, style: .continuous)
-                            .fill(
-                                isActive
-                                    ? OrbitTokens.activeTabFill(for: colorScheme)
-                                    : OrbitTokens.hoverFill(for: colorScheme)
-                            )
-                    }
+    private func deleteFolder() {
+        _ = model.browser.deleteFolder(folder.id, matching: spaceAssignment)
+    }
+
+    private func deleteFolderAndTabs() {
+        if model.browser.deleteFolderAndContents(folder.id, matching: spaceAssignment) {
+            model.pages.reconcile()
+            model.pages.select()
+        }
+    }
+
+    private func descendantTabIDs(in folderID: UUID) -> Set<UUID> {
+        var result: Set<UUID> = []
+        var visited: Set<UUID> = []
+        var stack: [UUID] = [folderID]
+        while let current = stack.popLast() {
+            guard visited.insert(current).inserted else { continue }
+            for row in space.sidebar.inside(current).rows {
+                if row.kind == .folder {
+                    stack.append(row.id)
+                } else if row.kind == .split {
+                    result.formUnion(row.members)
+                } else {
+                    result.insert(row.id)
                 }
+            }
         }
-        .buttonStyle(.plain)
-        .onHover { hovering in
-            withAnimation(OrbitTokens.microSpring) { isHovered = hovering }
-        }
-        .help(space.settings.name)
-        .accessibilityLabel(space.settings.name)
+        return result
+    }
+
+    private func beginRename() {
+        guard !isSpaceLocked, !isRenaming else { return }
+        renameDraft = folder.title
+        isRenaming = true
+    }
+
+    private func commitRename() {
+        guard isRenaming else { return }
+        let trimmed = renameDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+        isRenaming = false
+        isRenameFocused = false
+        guard !isSpaceLocked, !trimmed.isEmpty, trimmed != folder.title else { return }
+        _ = model.browser.renameFolder(folder.id, matching: spaceAssignment, title: trimmed)
+    }
+
+    private func cancelRename() {
+        guard isRenaming else { return }
+        isRenaming = false
+        isRenameFocused = false
+        renameDraft = folder.title
     }
 }

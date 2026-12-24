@@ -74,13 +74,4 @@ public sealed record PaletteSourceChanged(Guid WindowId) : Rejection;
 /// `Opening`: The opening the pick asked for.
 public sealed record PaletteOpeningUnavailable(PaletteOpening Opening) : Rejection;
 
-/// Localized text for catalog entries. It cannot add destinations or change availability.
-public sealed record PaletteTextAliases(IReadOnlyList<PaletteCommandAlias> Commands, IReadOnlyList<PaletteSettingsAlias> Settings);
-
-/// The localized title and section of a catalog command.
-public sealed record PaletteCommandAlias(ShortcutCommand Command, string Title, string SectionTitle);
-
-/// The localized title and searchable text of a catalog Settings destination.
-public sealed record PaletteSettingsAlias(SettingsDestination Destination, string Title, string Terms);
-
 #endregion

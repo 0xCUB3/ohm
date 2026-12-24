@@ -3,27 +3,33 @@ import Foundation
 // MARK: - Spaces and Import
 
 extension BrowserStore {
-    /// Composition gives the app's one access controller every store whose
-    /// workspace shows Spaces it may unlock, including private browsing. The
-    /// core's own records refuse a locked Space whatever the views believe.
-    func attachSpaceAccess(_ controller: BrowserSpaceAccessController) {
-        controller.attach(self)
-    }
-
-    /// Adds a Space and shows it in this window, in a house's look, which the
-    /// core gives it. Throws the rule that refused it, such as the Space limit.
-    func addSpace() throws(Rejection) {
+    /// Adds a Space in a house's look, which the core gives it, and shows it in
+    /// this window unless `shows` is false. With `partnerID` it is a Sub-Space
+    /// right after that Space and shares its session, but not its pinned tabs,
+    /// unless they are a group that shares them already. Throws the rule that
+    /// refused it, such as the Space limit.
+    func addSpace(_ id: UUID = UUID(), sharingWith partnerID: UUID? = nil, shows: Bool = true) throws(Rejection) {
+        let (workspaceID, windowID) = (family.workspaceID, shows ? self.windowID : UUID())
+        guard let partnerID else {
+            try family.commit(
+                CreateSpace(workspaceID: workspaceID, windowID: windowID, spaceID: id), from: self)
+            return
+        }
+        let primary = spaceModel(partnerID).map(primary)
+        let startsGroup = spaceModels.count { self.primary(of: $0) === primary } == 1
         try family.commit(
-            CreateSpace(workspaceID: family.workspaceID, windowID: windowID, spaceID: UUID()), from: self)
+            AddSubSpace(workspaceID: workspaceID, windowID: windowID, spaceID: id, fromSpaceID: partnerID), from: self)
+        guard startsGroup else { return }
+        try family.commit(
+            SetSeparatePinnedTabs(workspaceID: workspaceID, spaceID: id, separates: true), from: self)
     }
 
     /// Deletes a Space in two steps the core saves before each returns: the
     /// deletion begins, the platform erases the data of the profiles it
-    /// erases and the Space's passwords, then the Space goes. A primary that
-    /// leads Sub-Spaces hands its group to `newPrimaryID`, one of them, or to
-    /// the first, which takes the group's passwords before the primary's are
-    /// erased. A relaunch resumes a deletion that began, with the operation it
-    /// recorded. Throws the rule the core applied or why erasing failed; the
+    /// erases, then the Space goes. Passwords and passkeys are no Space's, so
+    /// all of them stay. A primary that leads Sub-Spaces hands its group to
+    /// `newPrimaryID`, one of them, or to the first. A relaunch resumes a
+    /// deletion that began, with the operation it recorded. Throws the rule the core applied or why erasing failed; the
     /// Space is then kept.
     func deleteSpace(
         _ id: UUID,
@@ -48,17 +54,23 @@ extension BrowserStore {
             throw BrowserSpaceDeletionError.missingSpace
         }
 
-        if let successorID = deletion.successorID {
-            try await credentialVault.copyAll(from: id, to: successorID)
-        }
+        // The core's Space goes once its data has, and its chats follow the person to one that stays.
+        family.spaceWent?(id, deletion.successorID ?? heir(of: id))
         try await dataDeleter.deleteData(for: deletion)
-        try await credentialVault.deleteAll(in: id)
 
         try family.commit(
             FinishDeletingSpace(
                 workspaceID: family.workspaceID, windowID: windowID, spaceID: id,
                 operationID: operationID),
             from: self)
+    }
+
+    /// The Space that takes the chats of the Space `id`, which goes: the default one, or the first that stays.
+    private func heir(of id: UUID) -> UUID? {
+        guard spaceModel(id)?.settings.requiresAuthentication == false else { return nil }
+        let leaving = Set((workspaceModel?.spaceDeletions ?? []).map(\.spaceID))
+        let staying = spaceModels.map(\.id).filter { $0 != id && !leaving.contains($0) }
+        return staying.first { $0 == workspaceModel?.defaultSpaceID } ?? staying.first
     }
 
     func resumePendingSpaceDeletions(dataDeleter: any BrowserSpaceDataDeleting) async {
@@ -74,54 +86,24 @@ extension BrowserStore {
         }
     }
 
-    /// Adds `spaces`, as the core read them from a file, after this
-    /// workspace's own. Throws the rule the core refused them with.
-    func importSpaces(_ spaces: [SpaceState]) throws(Rejection) {
-        guard !spaces.isEmpty else { return }
-        try family.commit(
-            ImportSpaces(workspaceID: family.workspaceID, windowID: windowID, spaces: spaces.map(\.seed)), from: self)
-    }
-
-    /// Imports the review setup holds for this workspace, as the person chose.
-    /// Throws the rule that refused it.
-    func importReviewedSpaces() throws(Rejection) {
-        try family.commit(ImportReviewedSpaces(workspaceID: family.workspaceID, windowID: windowID), from: self)
-    }
-
-    /// The session importing the review setup holds would leave this
-    /// workspace with. Throws the rule that would refuse it.
-    func reviewedImportPreview() throws(Rejection) -> BrowserSessionPreview {
-        try importPreview(ImportReviewedSpaces(workspaceID: family.workspaceID, windowID: windowID))
-    }
-
-    /// The session `intent` would leave this workspace with, wearing the
-    /// images each tab would wear. Nothing changes. Throws the rule that
-    /// would refuse the import.
-    func importPreview(_ intent: some ImportWorkspace) throws(Rejection) -> BrowserSessionPreview {
-        BrowserSessionPreview(importing: try core.query(ImportPreview(import: intent)), images: core.state.favicons)
-    }
-
+    @discardableResult
     func updateSpaceIdentity(
         _ spaceID: UUID,
         name: String,
         symbol: String,
         accent: SpaceAccent
-    ) {
-        sendSpaceSettings(
-            SetSpaceIdentity(
-                workspaceID: profileSettingsBrowser.family.workspaceID, spaceID: spaceID, name: name,
-                symbol: symbol, accent: accent))
-    }
-
-    /// The core applies its branding rules to the look before it keeps it.
-    func updateSpaceBranding(
-        _ branding: SpaceBranding,
-        in spaceID: UUID
-    ) {
-        sendSpaceSettings(
-            SetSpaceBranding(
-                workspaceID: profileSettingsBrowser.family.workspaceID, spaceID: spaceID,
-                branding: branding))
+    ) -> Rejection? {
+        let owner = profileSettingsBrowser
+        do throws(Rejection) {
+            try owner.family.commit(
+                SetSpaceIdentity(
+                    workspaceID: owner.family.workspaceID, spaceID: spaceID, name: name,
+                    symbol: symbol, accent: accent),
+                from: owner)
+            return nil
+        } catch {
+            return error
+        }
     }
 
     func setDefaultSpace(_ spaceID: UUID) {
@@ -129,19 +111,19 @@ extension BrowserStore {
             SetDefaultSpace(workspaceID: profileSettingsBrowser.family.workspaceID, spaceID: spaceID))
     }
 
-    /// Sets who may open a Space through the core, and answers the rule that
-    /// refused it, such as the Space being locked, or nil once the core took
-    /// it. A refusal is the caller's to show; it is no sync failure.
+    /// Sets whether a Space asks for the device's owner before it shows, and
+    /// locks it at once when it does. Answers the rule that refused it, such as
+    /// taking the lock off a Space that is locked.
     @discardableResult
-    func updateSpaceAccessPolicy(
-        _ accessPolicy: SpaceAccessPolicy,
-        in spaceID: UUID
-    ) -> Rejection? {
+    func setSpaceLock(_ asks: Bool, in spaceID: UUID) -> Rejection? {
         let owner = profileSettingsBrowser
         do throws(Rejection) {
             try owner.family.commit(
-                SetSpaceAccess(workspaceID: owner.family.workspaceID, spaceID: spaceID, policy: accessPolicy),
+                SetSpaceAccess(
+                    workspaceID: owner.family.workspaceID, spaceID: spaceID,
+                    policy: asks ? .deviceOwnerAuthentication : .open),
                 from: owner)
+            if asks { try core.send(LockSpace(spaceID: spaceID)) }
             return nil
         } catch {
             return error
@@ -155,6 +137,16 @@ extension BrowserStore {
     func sendSpaceSettings(_ intent: some Intent) -> Bool {
         let owner = profileSettingsBrowser
         return owner.family.send(intent, from: owner)
+    }
+
+    /// The choices the core offers for `item` of `space`'s settings on `tab`,
+    /// or none where it isn't a menu.
+    func settingsOptions(of item: SettingsItem, on tab: SettingsSpaceTab, in space: SpaceModel) -> [SettingsOption] {
+        let page = try? core.query(
+            SettingsSpaceTabContent(tab: tab, workspaceID: family.workspaceID, spaceID: space.id, systemFeatures: []))
+        let row = page?.sections.lazy.flatMap(\.rows).first { $0.item == item }
+        guard case .settingsMenuControl(let menu) = row?.control else { return [] }
+        return menu.options
     }
 
     /// Sets a Space's browsing preferences through the core: when it cleans up
@@ -178,42 +170,11 @@ extension BrowserStore {
                 currentTabCleanup: preferences.currentTabCleanup,
                 contentBlocking: preferences.contentBlocking, dataRetention: preferences.dataRetention))
     }
-
-    /// Makes a Space search with `provider`, or the device's default search for
-    /// nil, and suggest searches as `suggestions` says, or as the default does
-    /// for nil.
-    func setSearch(_ provider: SearchProvider?, suggestions: Bool?, in spaceID: UUID) {
-        let owner = profileSettingsBrowser
-        sendSpaceSettings(
-            SetSpaceSearch(
-                workspaceID: owner.family.workspaceID, spaceID: spaceID, provider: provider?.seed,
-                suggestionsEnabled: suggestions))
-    }
 }
 
 // MARK: - Folders
 
 extension BrowserStore {
-    @discardableResult
-    func setSavedTabsExpanded(
-        _ isExpanded: Bool,
-        in spaceID: UUID
-    ) -> Bool {
-        sendSpaceSettings(
-            ExpandSavedTabs(
-                workspaceID: profileSettingsBrowser.family.workspaceID, spaceID: spaceID,
-                isExpanded: isExpanded))
-    }
-
-    @discardableResult
-    func setSavedTabsExpanded(
-        _ isExpanded: Bool,
-        matching assignment: BrowserSpaceRuntimeAssignment
-    ) -> Bool {
-        guard spaceModel(matching: assignment) != nil else { return false }
-        return setSavedTabsExpanded(isExpanded, in: assignment.spaceID)
-    }
-
     @discardableResult
     func addFolder(
         title: String = BrowserStore.newFolderTitle,
@@ -280,62 +241,6 @@ extension BrowserStore {
     }
 
     @discardableResult
-    func setFolderColor(
-        _ folderID: UUID,
-        in spaceID: UUID,
-        color: BrandColor
-    ) -> Bool {
-        family.send(
-            SetFolderColor(
-                workspaceID: family.workspaceID, spaceID: spaceID, folderID: folderID,
-                color: color),
-            from: self)
-    }
-
-    @discardableResult
-    func setFolderColor(
-        _ folderID: UUID,
-        matching assignment: BrowserSpaceRuntimeAssignment,
-        color: BrandColor
-    ) -> Bool {
-        guard let space = spaceModel(matching: assignment), space.folders.contains(folderID)
-        else { return false }
-        return setFolderColor(
-            folderID,
-            in: assignment.spaceID,
-            color: color
-        )
-    }
-
-    @discardableResult
-    func setFolderSymbol(
-        _ folderID: UUID,
-        in spaceID: UUID,
-        symbol: String
-    ) -> Bool {
-        family.send(
-            SetFolderSymbol(
-                workspaceID: family.workspaceID, spaceID: spaceID, folderID: folderID,
-                symbol: symbol),
-            from: self)
-    }
-
-    @discardableResult
-    func setFolderSymbol(
-        _ folderID: UUID,
-        matching assignment: BrowserSpaceRuntimeAssignment,
-        symbol: String
-    ) -> Bool {
-        guard let space = spaceModel(matching: assignment), space.folders.contains(folderID)
-        else { return false }
-        return setFolderSymbol(
-            folderID,
-            in: assignment.spaceID,
-            symbol: symbol
-        )
-    }
-
-    @discardableResult
     func setFolderCollapsed(
         _ folderID: UUID,
         in spaceID: UUID,
@@ -349,21 +254,6 @@ extension BrowserStore {
             )
         else { return false }
         return true
-    }
-
-    @discardableResult
-    func setFolderCollapsed(
-        _ folderID: UUID,
-        matching assignment: BrowserSpaceRuntimeAssignment,
-        isCollapsed: Bool
-    ) -> Bool {
-        guard let space = spaceModel(matching: assignment), space.folders.contains(folderID)
-        else { return false }
-        return setFolderCollapsed(
-            folderID,
-            in: assignment.spaceID,
-            isCollapsed: isCollapsed
-        )
     }
 
     /// Collapses every open folder of the Space, however deep, as the core's
@@ -389,143 +279,6 @@ extension BrowserStore {
         return collapseAllFolders(matching: BrowserSpaceRuntimeAssignment(space: space))
     }
 
-    /// Whether a folder may move under `parentID`. The core's folder rules
-    /// answer (no cycles, the depth limit including the moving subtree).
-    func canMoveFolder(
-        _ folderID: UUID,
-        in spaceID: UUID,
-        into parentID: UUID?
-    ) -> Bool {
-        guard !isDeleting(spaceID) else { return false }
-        return family.canSend(
-            MoveFolder(
-                workspaceID: family.workspaceID, spaceID: spaceID, folderID: folderID, placement: nil,
-                parentID: parentID, beforeFolderID: nil, beforeTabID: nil),
-            from: self)
-    }
-
-    func canMoveFolder(
-        _ folderID: UUID,
-        matching assignment: BrowserSpaceRuntimeAssignment,
-        into parentID: UUID?
-    ) -> Bool {
-        guard let space = spaceModel(matching: assignment), space.folders.contains(folderID)
-        else { return false }
-        return canMoveFolder(
-            folderID,
-            in: assignment.spaceID,
-            into: parentID
-        )
-    }
-
-    @discardableResult
-    func moveFolder(
-        _ folderID: UUID,
-        in spaceID: UUID,
-        into parentID: UUID?,
-        before siblingID: UUID? = nil
-    ) -> Bool {
-        guard
-            moveSessionFolder(
-                folderID,
-                in: spaceID,
-                into: parentID,
-                before: siblingID
-            )
-        else { return false }
-        return true
-    }
-
-    @discardableResult
-    func moveFolder(
-        _ folderID: UUID,
-        matching assignment: BrowserSpaceRuntimeAssignment,
-        into parentID: UUID?,
-        before siblingID: UUID? = nil
-    ) -> Bool {
-        guard let space = spaceModel(matching: assignment),
-            siblingID == nil
-                || space.folders.models.contains(where: {
-                    $0.id == siblingID && $0.parentID == parentID
-                }),
-            canMoveFolder(
-                folderID,
-                matching: assignment,
-                into: parentID
-            )
-        else { return false }
-        return moveFolder(
-            folderID,
-            in: assignment.spaceID,
-            into: parentID,
-            before: siblingID
-        )
-    }
-
-    @discardableResult
-    func moveFolder(
-        _ item: BrowserFolderDragItem,
-        matching destinationAssignment: BrowserSpaceRuntimeAssignment,
-        into parentID: UUID?,
-        before siblingID: UUID? = nil
-    ) -> Bool {
-        let sourceAssignment = BrowserSpaceRuntimeAssignment(
-            spaceID: item.spaceID,
-            profileID: item.profileID
-        )
-        guard sourceAssignment == destinationAssignment else { return false }
-        return moveFolder(
-            item.folderID,
-            matching: destinationAssignment,
-            into: parentID,
-            before: siblingID
-        )
-    }
-
-    /// Whether the core would move the folder to `destination`.
-    func canMoveFolder(
-        _ folderID: UUID,
-        matching source: BrowserSpaceRuntimeAssignment,
-        toSpace destination: BrowserSpaceRuntimeAssignment
-    ) -> Bool {
-        guard !isDeleting(source.spaceID), !isDeleting(destination.spaceID),
-            let space = spaceModel(matching: source), space.folders.contains(folderID),
-            spaceModel(matching: destination) != nil
-        else { return false }
-        return family.canSend(movingFolder(folderID, from: source, toSpace: destination), from: self)
-    }
-
-    /// Moves a folder, with everything inside it, to the Space `destination`.
-    @discardableResult
-    func moveFolder(
-        _ folderID: UUID,
-        matching source: BrowserSpaceRuntimeAssignment,
-        toSpace destination: BrowserSpaceRuntimeAssignment
-    ) -> Bool {
-        guard !isDeleting(source.spaceID), !isDeleting(destination.spaceID),
-            let space = spaceModel(matching: source), space.folders.contains(folderID),
-            spaceModel(matching: destination) != nil,
-            family.send(movingFolder(folderID, from: source, toSpace: destination), from: self)
-        else { return false }
-        // The core has the window follow the folder's tabs when the person's
-        // link preferences say so, and this window then shows one there.
-        if selectedSpaceID == destination.spaceID, let tabID = selectedTabID(in: destination.spaceID) {
-            pendingMovedTabActivation = BrowserTabRuntimeAssignment(
-                tabID: tabID, spaceID: destination.spaceID, profileID: destination.profileID)
-        }
-        return true
-    }
-
-    private func movingFolder(
-        _ folderID: UUID,
-        from source: BrowserSpaceRuntimeAssignment,
-        toSpace destination: BrowserSpaceRuntimeAssignment
-    ) -> MoveFolderToSpace {
-        MoveFolderToSpace(
-            workspaceID: family.workspaceID, windowID: windowID, spaceID: source.spaceID, folderID: folderID,
-            destinationSpaceID: destination.spaceID)
-    }
-
     @discardableResult
     func deleteFolder(_ folderID: UUID, in spaceID: UUID) -> Bool {
         guard deleteSessionFolder(folderID, in: spaceID) else { return false }
@@ -542,7 +295,7 @@ extension BrowserStore {
         return deleteFolder(folderID, in: assignment.spaceID)
     }
 
-    /// Deletes a folder and everything inside it, its tabs into the archive.
+    /// Deletes a folder and everything inside it, its tabs into the archive, and offers this window's Undo for it.
     @discardableResult
     func deleteFolderAndContents(_ folderID: UUID, matching assignment: BrowserSpaceRuntimeAssignment) -> Bool {
         guard !isDeleting(assignment.spaceID), let space = spaceModel(matching: assignment),
@@ -561,12 +314,18 @@ extension BrowserStore {
             guard let self, self.spaceModel(matching: assignment) != nil,
                 Set((try? self.core.query(deleting).tabIDs) ?? []) == Set(tabIDs)
             else { return false }
-            return self.family.send(
-                DeleteFolderAndContents(
-                    workspaceID: self.family.workspaceID, windowID: self.windowID, spaceID: assignment.spaceID,
-                    folderID: folderID),
-                from: self)
+            let title = space.folders.model(folderID)?.title ?? ""
+            let clearID = UUID()
+            guard
+                self.family.send(
+                    DeleteFolderAndContents(
+                        workspaceID: self.family.workspaceID, windowID: self.windowID, spaceID: assignment.spaceID,
+                        folderID: folderID, clearID: clearID),
+                    from: self)
+            else { return false }
+            self.clearUndo?.offerUndo(
+                of: BrowserTabsClearing(id: clearID, space: assignment, scope: .folder(folderID, title: title)))
+            return true
         }
     }
-
 }

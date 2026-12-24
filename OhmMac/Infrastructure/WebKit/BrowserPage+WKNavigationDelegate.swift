@@ -20,7 +20,7 @@ extension BrowserPage: WKNavigationDelegate {
         // WebKit starts any replacement navigation.
         mediaSessionCoordinator?.prepareForNavigation()
         pictureInPicture?.invalidate()
-        elementPicker.cancel()
+        elementPicker.finish()
         isAwaitingPopupNavigation = false
         beginBlockedPopupNavigation()
         beginGeolocationNavigation()
@@ -42,7 +42,10 @@ extension BrowserPage: WKNavigationDelegate {
             activeNavigation = reload
             return
         }
+        blockedRequests.send()
         if let url = webView.url { webKitAdapter?.reporter?.committed(url) }
+        topColor.committed()
+        blockedRequests.startDocument()
         zoomSession.committed(webView.url)
         linkHover?.didCommitNavigation()
         linkDrag?.didFinishNavigation()
@@ -54,13 +57,18 @@ extension BrowserPage: WKNavigationDelegate {
         navigationHistory.documentDidCommit(in: webView.backForwardList)
         refreshNavigationState()
         webKitAdapter?.webKitPage.resetAutomaticDownloads()
-        Task { [weak self] in
-            guard let self, let passkeyAccess = self.passkeyAccess,
-                self.webKitView?.url?.webScheme?.isSecure == true,
-                self.webKitView?.window?.isKeyWindow == true, NSApp.isActive
-            else { return }
-            await passkeyAccess.prepareForBrowsing()
-        }
+    }
+
+    /// WebKit names this only privately. A system without it reports nothing, and the page shows no count.
+    @objc(_webView:contentRuleListWithIdentifier:performedAction:forURL:)
+    func webView(
+        _ webView: WKWebView, contentRuleListWithIdentifier identifier: String, performedAction action: NSObject,
+        forURL url: URL
+    ) {
+        guard action.responds(to: NSSelectorFromString("blockedLoad")),
+            action.value(forKey: "blockedLoad") as? Bool == true, let host = url.host()
+        else { return }
+        blockedRequests.record(host)
     }
 
     func webView(
@@ -272,6 +280,9 @@ extension BrowserPage: WKNavigationDelegate {
         refreshFavicon()
         Task { [weak self] in
             await self?.refreshReaderModeAvailability()
+        }
+        Task { [weak self] in
+            await self?.translation.look(at: self?.translationDocument)
         }
         Task {
             await httpAuthenticationSession.authenticationSucceeded()

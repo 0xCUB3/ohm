@@ -1,0 +1,10 @@
+{
+  "entries": [
+    {
+      "id": "orbit-settings-grouped-providers-and-memory",
+      "category": "improved",
+      "platforms": ["mac"],
+      "message": "Providers, Permissions, Command Line, and Memory Vault settings now use native macOS grouped form sections matching the rest of Settings."
+    }
+  ]
+}

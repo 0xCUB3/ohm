@@ -291,10 +291,12 @@ const makeBridge = () => {
     root.style.setProperty("overflow-y", overflow, "important");
     root.appendChild(host);
     host.scrollTop = 0;
+    addEventListener("pagehide", deactivate, { once: true });
     return true;
   };
 
   const deactivate = () => {
+    removeEventListener("pagehide", deactivate);
     host?.remove();
     host = null;
     shadow = null;

@@ -19,16 +19,6 @@ public enum DeviceKind: String, Codable, Sendable, Hashable, CaseIterable {
         }
     }
 
-    public var displayLabel: String {
-        switch self {
-        case .macBook: return "MacBook"
-        case .macDesktop: return "Mac"
-        case .macStudio: return "Mac Studio"
-        case .iPhone: return "iPhone"
-        case .iPad: return "iPad"
-        }
-    }
-
     public var isMac: Bool {
         self == .macBook || self == .macDesktop || self == .macStudio
     }
@@ -67,38 +57,11 @@ public enum DeviceLinkScope: String, Codable, Sendable, Hashable, CaseIterable, 
         case .fullControl: return "Start agents, steer browsing, open dev previews"
         }
     }
-
-    /// Combines this device's granted scope with the host's Trust Dial so a remote turn never exceeds local authority.
-    public func effectiveScope(cappedBy trustDial: TrustDialMode) -> DeviceLinkScope {
-        let ceiling: DeviceLinkScope
-        switch trustDial {
-        case .look: ceiling = .tabsOnly
-        case .ask: ceiling = .approve
-        case .handsFree: ceiling = .fullControl
-        }
-        return self < ceiling ? self : ceiling
-    }
-}
-
-/// Plain-English reach state shown in the UI — hides raw transport/IP/port plumbing.
-public enum DeviceReachability: String, Codable, Sendable, Hashable {
-    case nearby
-    case away
-    case asleep
-    case unreachable
-
-    public var displayLabel: String {
-        switch self {
-        case .nearby: return "Nearby"
-        case .away: return "Away"
-        case .asleep: return "Asleep"
-        case .unreachable: return "Can't reach"
-        }
-    }
 }
 
 public enum LinkRouteKind: String, Codable, Sendable, Hashable {
     case bonjourLAN
+    case tailscaleTCP
     case tailscaleHTTPS
     case directURL
     case cloudMailbox
@@ -119,7 +82,7 @@ public struct LinkRoute: Codable, Sendable, Hashable {
 }
 
 /// Compact persisted identity for a paired peer. Stale approvals and other devices' tab titles
-/// are intentionally kept out of this struct and live only in ephemeral `DeviceLiveState`.
+/// are intentionally kept out of this struct.
 public struct LinkedDevice: Identifiable, Codable, Sendable, Hashable {
     public let id: UUID
     public var name: String
@@ -133,6 +96,13 @@ public struct LinkedDevice: Identifiable, Codable, Sendable, Hashable {
     public var routes: [LinkRoute]
     public var pairedAt: Date
     public var lastSeenAt: Date
+
+    private struct LenientRoute: Decodable {
+        let route: LinkRoute?
+        init(from decoder: Decoder) {
+            self.route = try? LinkRoute(from: decoder)
+        }
+    }
 
     public init(
         id: UUID = UUID(),
@@ -156,19 +126,22 @@ public struct LinkedDevice: Identifiable, Codable, Sendable, Hashable {
         self.lastSeenAt = lastSeenAt
     }
 
-    public func lastSeenLabel(now: Date = Date()) -> String {
-        let elapsed = max(0, now.timeIntervalSince(lastSeenAt))
-        if elapsed < 90 { return "Just now" }
-        let mins = Int(elapsed / 60)
-        if mins < 60 { return "Seen \(mins)m ago" }
-        let hrs = Int(elapsed / 3600)
-        if hrs < 48 { return "Seen \(hrs)h ago" }
-        return "Seen \(Int(elapsed / 86400))d ago"
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(UUID.self, forKey: .id)
+        name = try c.decode(String.self, forKey: .name)
+        kind = try c.decode(DeviceKind.self, forKey: .kind)
+        publicKeyFingerprint = try c.decode(String.self, forKey: .publicKeyFingerprint)
+        publicKeyData = try c.decodeIfPresent(Data.self, forKey: .publicKeyData) ?? Data()
+        grantedScope = try c.decode(DeviceLinkScope.self, forKey: .grantedScope)
+        let rawRoutes = try c.decodeIfPresent([LenientRoute].self, forKey: .routes) ?? []
+        routes = rawRoutes.compactMap(\.route)
+        pairedAt = try c.decode(Date.self, forKey: .pairedAt)
+        lastSeenAt = try c.decode(Date.self, forKey: .lastSeenAt)
     }
 }
 
-/// Structural Private Space wall: a tab cannot cross a device link unless constructed through this
-/// failable initializer, which refuses Private Spaces and non-web schemes at the type boundary.
+/// Structural Private Space wall: `validated(...)` refuses Private Spaces and non-web schemes at the boundary.
 public struct ShareableTab: Identifiable, Codable, Sendable, Hashable {
     public let id: UUID
     public let spaceName: String
@@ -177,16 +150,34 @@ public struct ShareableTab: Identifiable, Codable, Sendable, Hashable {
     public let isActive: Bool
     public let lastActiveAt: Date
 
-    public init?(tab: BrowserTab, space: BrowserSpace, isActive: Bool = false) {
-        guard space.kind != .private, tab.archivedAt == nil else { return nil }
-        let trimmedURL = tab.urlString.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard trimmedURL.hasPrefix("http://") || trimmedURL.hasPrefix("https://") else { return nil }
-        self.id = tab.id
-        self.spaceName = space.name
-        self.title = tab.title.isEmpty ? tab.hostDisplay : tab.title
-        self.urlString = trimmedURL
-        self.isActive = isActive
-        self.lastActiveAt = tab.lastActiveAt
+    public static func validated(
+        id: UUID = UUID(),
+        spaceName: String,
+        title: String,
+        urlString: String,
+        isPrivateSpace: Bool = false,
+        isActive: Bool = false,
+        lastActiveAt: Date = Date()
+    ) -> ShareableTab? {
+        guard !isPrivateSpace else { return nil }
+        let trimmedURL = urlString.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let url = URL(string: trimmedURL),
+            let scheme = url.scheme?.lowercased(),
+            scheme == "http" || scheme == "https"
+        else { return nil }
+        let resolvedTitle: String = {
+            guard title.isEmpty else { return title }
+            guard let host = url.host else { return trimmedURL }
+            return host.hasPrefix("www.") ? String(host.dropFirst(4)) : host
+        }()
+        return ShareableTab(
+            id: id,
+            spaceName: spaceName,
+            title: resolvedTitle,
+            urlString: trimmedURL,
+            isActive: isActive,
+            lastActiveAt: lastActiveAt
+        )
     }
 
     public init(
@@ -204,77 +195,4 @@ public struct ShareableTab: Identifiable, Codable, Sendable, Hashable {
         self.isActive = isActive
         self.lastActiveAt = lastActiveAt
     }
-}
-
-/// Read-only browser facade handed to remote link capabilities. Intentionally exposes NO `includePrivate`
-/// parameter so Private Spaces are structurally unrepresentable to remote peers.
-@MainActor
-public struct LinkBrowserView {
-    private let store: BrowserStore
-
-    public init(store: BrowserStore) {
-        self.store = store
-    }
-
-    public func shareableTabs() -> [ShareableTab] {
-        let spacesByID = Dictionary(uniqueKeysWithValues: store.spaces.map { ($0.id, $0) })
-        var out: [ShareableTab] = []
-        for tab in store.tabs {
-            guard let space = spacesByID[tab.spaceID] else { continue }
-            let active = store.activeTabIDBySpace[space.id] == tab.id
-            if let shareable = ShareableTab(tab: tab, space: space, isActive: active) {
-                out.append(shareable)
-            }
-        }
-        return out
-    }
-
-    public func activeRegularSpaceID() -> UUID? {
-        if let active = store.activeSpace, active.kind != .private {
-            return active.id
-        }
-        return store.spaces.first { $0.kind != .private }?.id
-    }
-}
-
-/// Ephemeral in-memory live state for a linked peer (never persisted in snapshots).
-public struct DeviceLiveState: Sendable, Equatable {
-    public var reachability: DeviceReachability
-    public var activeRouteKind: LinkRouteKind?
-    public var memoryFootprintMB: Int
-    public var reclaimableMB: Int
-    public var shareableTabs: [ShareableTab]
-    public var runningAgents: [RemoteAgentSummary]
-    public var pendingApprovals: [RemoteApprovalRequest]
-    public var previewPorts: [RemotePreviewPort]
-    public var updatedAt: Date
-
-    public init(
-        reachability: DeviceReachability = .asleep,
-        activeRouteKind: LinkRouteKind? = nil,
-        memoryFootprintMB: Int = 0,
-        reclaimableMB: Int = 0,
-        shareableTabs: [ShareableTab] = [],
-        runningAgents: [RemoteAgentSummary] = [],
-        pendingApprovals: [RemoteApprovalRequest] = [],
-        previewPorts: [RemotePreviewPort] = [],
-        updatedAt: Date = Date()
-    ) {
-        self.reachability = reachability
-        self.activeRouteKind = activeRouteKind
-        self.memoryFootprintMB = memoryFootprintMB
-        self.reclaimableMB = reclaimableMB
-        self.shareableTabs = shareableTabs
-        self.runningAgents = runningAgents
-        self.pendingApprovals = pendingApprovals
-        self.previewPorts = previewPorts
-        self.updatedAt = updatedAt
-    }
-}
-
-public enum DeviceLinkLifecycle: String, Sendable, Equatable {
-    case off
-    case dormant
-    case live
-    case hosting
 }

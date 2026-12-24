@@ -6,7 +6,7 @@ public sealed class RehostReason {
     #region Static Variables
 
     /// The person chose another engine for the page (`RehostPage`).
-    public static readonly RehostReason PersonAsked = new(name: "personAsked");
+    public static readonly RehostReason PersonAsked = new(name: "personAsked", keepsSite: true);
 
     /// The page headed to a site chosen for another engine.
     public static readonly RehostReason SiteChoice = new(name: "siteChoice");
@@ -24,11 +24,18 @@ public sealed class RehostReason {
 
     public string Name { get; }
 
+    /// Whether a page that moved for this reason stays on its new engine
+    /// while it stays on the site, whatever engine the site is chosen for.
+    internal bool KeepsSite { get; }
+
     #endregion
 
     #region Constructors
 
-    private RehostReason(string name) => Name = name;
+    private RehostReason(string name, bool keepsSite = false) {
+        Name = name;
+        KeepsSite = keepsSite;
+    }
 
     #endregion
 

@@ -33,8 +33,7 @@ internal sealed class PromptRules {
     /// `AnswerDownloadApproval` (`OhmShared/Infrastructure/Downloads/DownloadPrompts.swift:101`),
     /// `AnswerDownloadDestination`
     /// (`OhmShared/Infrastructure/Downloads/BrowserDownloadDestinationChosen.swift:15`),
-    /// and `InstallExtension`, `AnswerExtensionInstall` and `CancelExtensionInstall`
-    /// (`OhmEngines/Chromium/Apple/Extensions/ChromiumExtensionStore.swift:592,637,682,695`).
+    /// and `InstallExtension` and `AnswerExtensionInstall`.
     /// The core's own rule, which no platform reads.
     internal bool AnswersOnlyThroughWindows { get; }
 

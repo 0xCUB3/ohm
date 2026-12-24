@@ -10,6 +10,11 @@ struct BrowserFileInputOptions {
 
 @MainActor
 final class BrowserDialogPresenter {
+    // MARK: - Static Variables
+
+    /// The color of the page a window shows, as its composition knows it.
+    static var colorBehind: (NSWindow) -> NSColor? = { _ in nil }
+
     // MARK: - Variables
 
     /// The window a question attaches to as a sheet: the key or main window,
@@ -124,6 +129,25 @@ final class BrowserDialogPresenter {
         return alert
     }
 
+    // MARK: - Actions - Passkeys
+
+    /// Says why Ohm can't answer a site's passkey request, and answers
+    /// whether the person wants to import theirs.
+    func presentPasskeyRefusal(_ refusal: PasskeyRefusal, site: String, on window: NSWindow) async -> Bool {
+        await withCheckedContinuation { continuation in
+            let alert = NSAlert()
+            alert.messageText = refusal.title(site)
+            alert.informativeText = refusal.message
+            alert.icon = NSImage(systemSymbolName: "person.badge.key.fill", accessibilityDescription: nil)?
+                .withSymbolConfiguration(.init(pointSize: 40, weight: .regular))
+            if refusal.offersImport { alert.addButton(withTitle: String(localized: "Import Passkey…")) }
+            alert.addButton(withTitle: String(localized: PromptLabel.cancel.text)).keyEquivalent = "\u{1b}"
+            present(alert, on: window) {
+                continuation.resume(returning: refusal.offersImport && $0 == .alertFirstButtonReturn)
+            }
+        }
+    }
+
     // MARK: - Actions - Files
 
     func presentFileInput(
@@ -169,7 +193,7 @@ final class BrowserDialogPresenter {
         alert.addButton(withTitle: String(localized: "Open Files and Folders Settings"))
         alert.addButton(withTitle: String(localized: "OK"))
         present(alert) { response in
-            if response == .alertFirstButtonReturn, let url = BrowserSystemPermission.files.settingsURL {
+            if response == .alertFirstButtonReturn, let url = BrowserSystemSettingsPage.files {
                 NSWorkspace.shared.open(url)
             }
             completion()
@@ -278,7 +302,7 @@ final class BrowserDialogPresenter {
     /// The caller keeps the page's original request pending, then rechecks the
     /// system authorization after Ohm becomes active again.
     func recoverGeolocationSystemAuthorization() async {
-        guard let settingsURL = BrowserSystemPermission.location.settingsURL else { return }
+        guard let settingsURL = BrowserSystemSettingsPage.location else { return }
         await presentSystemPermissionRecovery(
             title: String(localized: "Location Access Is Off for Ohm"),
             message: String(
@@ -291,7 +315,7 @@ final class BrowserDialogPresenter {
     }
 
     func recoverNotificationSystemAuthorization() async {
-        guard let settingsURL = BrowserSystemPermission.notifications.settingsURL else { return }
+        guard let settingsURL = BrowserSystemSettingsPage.notifications else { return }
         await presentSystemPermissionRecovery(
             title: String(localized: "Notifications Are Off for Ohm"),
             message: String(
@@ -459,98 +483,42 @@ final class BrowserDialogPresenter {
         }
     }
 
-    /// Whether `agent`, which macOS vouches for by its code signature, may use
-    /// Ohm. The question names the program macOS verified, never what the
-    /// agent says of itself, except for a general interpreter, whose approval
-    /// covers the agent by the name it gives. Ohm comes forward, since the
-    /// person is likely in the agent's terminal when it asks, and declining is
-    /// the default. A `dismissal` closes the question unanswered.
-    func approveAgent(
-        _ agent: BrowserAgentPeer.Program, client: AgentClientInfo?, dismissal: BrowserPromptDismissal? = nil
-    ) async -> Bool {
-        await withCheckedContinuation { continuation in
-            let alert = NSAlert()
-            alert.messageText = String(localized: "Allow “\(agent.name)” to use Ohm?")
-            // A signed program is known by its signer; an unsigned one only by
-            // where it is.
-            var lines =
-                agent.signer.map { [String(localized: "Signed by \($0).")] }
-                ?? [String(localized: "This program isn’t signed by a developer."), agent.path]
-            if agent.isInterpreter, let named = client.map({ Self.shown($0.name) }), !named.isEmpty {
-                lines.append(
-                    String(
-                        localized:
-                            "\(agent.name) runs other programs. Allowing it lets any program it runs that calls itself “\(named)” use Ohm."
-                    ))
-            }
-            lines.append(
-                String(
-                    localized:
-                        "It can read and act on tabs and history in the Spaces you choose in Settings › Agents, and open windows. Every tab it uses shows its badge."
-                ))
-            alert.informativeText = lines.joined(separator: "\n\n")
-            alert.alertStyle = .warning
-            alert.addButton(withTitle: String(localized: "Don’t Allow"))
-            alert.addButton(withTitle: String(localized: "Allow"))
-            if !NSApp.isActive { NSApp.requestUserAttention(.criticalRequest) }
-            present(alert, comesForward: true, dismissal: dismissal) { response in
-                continuation.resume(returning: response == .alertSecondButtonReturn)
-            }
-        }
-    }
-
-    /// Whether the agent may remove every visit to an address from a Space's
-    /// history. Keeping the history is the default, and Ohm comes forward,
-    /// since the person is likely in the agent's terminal when it asks.
-    func approveHistoryDeletion(_ deletion: BrowserAgentHistoryDeletion, dismissal: BrowserPromptDismissal? = nil)
-        async -> Bool
-    {
-        await withCheckedContinuation { continuation in
-            let alert = NSAlert()
-            let agent = Self.shown(deletion.agentName)
-            let space = Self.shown(deletion.spaceName)
-            alert.messageText = String(localized: "Let “\(agent)” delete history?")
-            alert.informativeText = String(
-                localized:
-                    "It removes every visit to \(Self.shown(address: deletion.address)) from the \(space) Space’s history."
-            )
-            alert.alertStyle = .warning
-            alert.addButton(withTitle: String(localized: "Keep History"))
-            alert.addButton(withTitle: String(localized: "Delete"))
-            alert.buttons[1].hasDestructiveAction = true
-            if !NSApp.isActive { NSApp.requestUserAttention(.criticalRequest) }
-            present(alert, comesForward: true, dismissal: dismissal) { response in
-                continuation.resume(returning: response == .alertSecondButtonReturn)
-            }
-        }
-    }
-
-    /// Whether the agent may open a window, and whether it may again without
-    /// asking until it disconnects. Not opening one is the default, and Ohm
-    /// comes forward, since the person is likely in the agent's terminal when
-    /// it asks.
-    func approveWindow(_ opening: BrowserAgentWindowOpening, dismissal: BrowserPromptDismissal? = nil) async
+    /// Whether the agent may do what it asks, this once (or on this site from
+    /// now on when the action is undoable and the user checks the box).
+    /// Refusing is the default, and Ohm comes forward, since the person is
+    /// likely in the agent's terminal when it asks.
+    func approve(_ action: BrowserAgentAction, dismissal: BrowserPromptDismissal? = nil) async
         -> BrowserAgentAnswer
     {
         await withCheckedContinuation { continuation in
             let alert = NSAlert()
-            alert.messageText = opening.kind.question(naming: Self.shown(opening.agentName))
-            if let detail = opening.kind.detail(
-                space: opening.spaceName.map { Self.shown($0) },
-                address: opening.address.map { Self.shown(address: $0) })
-            {
-                alert.informativeText = detail
-            }
+            let agent = Self.shown(action.agentName)
+            alert.messageText =
+                action.isThePersons
+                ? String(localized: "“\(agent)” needs you to sign in") : String(localized: "Let “\(agent)” do this?")
+            let site = Self.shown(address: action.site)
+            // A setup lists all it does, a line each.
+            let lines = action.summary.split(separator: "\n").map { Self.printable(String($0)) }
+            let summary = lines.joined(separator: "\n").prefix(2_200)
+            alert.informativeText = [String(summary), site]
+                .filter { !$0.isEmpty }.joined(separator: "\n\n")
             alert.alertStyle = .warning
-            alert.addButton(withTitle: String(localized: "Don’t Allow"))
-            alert.addButton(withTitle: String(localized: "Allow"))
-            alert.showsSuppressionButton = !opening.kind.asksEachTime
-            alert.suppressionButton?.title = String(localized: "Don’t ask again until it disconnects")
+            alert.addButton(
+                withTitle: action.isThePersons ? String(localized: "Not Now") : String(localized: "Don’t Allow"))
+            alert.addButton(
+                withTitle: action.isThePersons ? String(localized: "Show Page") : String(localized: "Allow"))
+            let canAlwaysAllow = action.isUndoable && !action.site.isEmpty && !site.isEmpty
+            if canAlwaysAllow {
+                alert.showsSuppressionButton = true
+                alert.suppressionButton?.title = String(localized: "Always allow on \(site)")
+            }
             if !NSApp.isActive { NSApp.requestUserAttention(.criticalRequest) }
             present(alert, comesForward: true, dismissal: dismissal) { [weak alert] response in
-                guard response == .alertSecondButtonReturn else { return continuation.resume(returning: .declined) }
-                let lasts = alert?.suppressionButton?.state == .on
-                continuation.resume(returning: lasts ? .whileConnected : .once)
+                guard response == .alertSecondButtonReturn else {
+                    return continuation.resume(returning: .declined)
+                }
+                let alwaysAllow = canAlwaysAllow && alert?.suppressionButton?.state == .on
+                continuation.resume(returning: alwaysAllow ? .always : .once)
             }
         }
     }
@@ -615,7 +583,9 @@ final class BrowserDialogPresenter {
         if comesForward, !NSApp.isActive {
             NSApp.activate(ignoringOtherApps: true)
         }
-        guard let window = preferred ?? hostWindow else {
+        let host = preferred ?? hostWindow
+        Self.adapt(alert, to: host)
+        guard let window = host else {
             dismissal?.attach { [weak alert] in
                 guard let alert, alert.window.isVisible else { return }
                 NSApp.stopModal(withCode: .cancel)
@@ -628,6 +598,13 @@ final class BrowserDialogPresenter {
             window.endSheet(alert.window, returnCode: .cancel)
         }
         alert.beginSheetModal(for: window, completionHandler: completion)
+    }
+
+    /// An alert is glass, which takes on what is behind it, so its text is light over a dark page and dark over a light one.
+    private static func adapt(_ alert: NSAlert, to window: NSWindow?) {
+        guard let window, let behind = colorBehind(window)?.usingColorSpace(.sRGB) else { return }
+        let light = 0.2126 * behind.redComponent + 0.7152 * behind.greenComponent + 0.0722 * behind.blueComponent
+        alert.window.appearance = NSAppearance(named: light < 0.4 ? .darkAqua : .aqua)
     }
 
     private func present(

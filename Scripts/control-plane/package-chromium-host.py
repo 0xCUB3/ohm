@@ -1,12 +1,14 @@
 #!/usr/bin/env python3
 """Assemble a separate, signed Chromium host from built products: an isolated experiment by default, or Ohm's own product identity."""
 import argparse
+import hashlib
 import json
 import os
 import re
 from pathlib import Path
 import plistlib
 import shutil
+import struct
 import subprocess
 import sys
 import tempfile
@@ -140,6 +142,38 @@ def require_package_opens_previous_profiles(output, identity, repo):
     print(f"The package opened {chromium_engine.release_tag(key)}'s profile signed in, with no setting reset.")
 
 
+def keep_languages(frameworks, languages):
+    """Drop the engine's text in every other language, which Ohm's own
+    interface doesn't have either. English stays, as the engine's fallback."""
+    kept = {"en", *languages}
+    for folder in frameworks.glob("*.framework/Versions/*/Resources/*.lproj"):
+        # `pt_BR` and gendered variants such as `fr_FEMININE` follow their language.
+        if (folder / "locale.pak").is_file() and re.split(r"[_-]", folder.stem)[0] not in kept:
+            shutil.rmtree(folder)
+
+
+def strip_local_symbols(output):
+    """Remove the symbols only a debugger reads. Exported ones stay: the
+    launcher and the engine find each other by name."""
+    for path in sorted(output.rglob("*")):
+        if path.is_file() and not path.is_symlink() and is_macho(path):
+            subprocess.run(["strip", "-S", "-x", str(path)], check=True, stderr=subprocess.DEVNULL)
+
+
+def thin_interface(framework):
+    """Leave the interface framework what it runs with. Its resources are the
+    app's own by then, and its modules and headers only serve a compiler."""
+    for name in ("Modules", "Headers", "PrivateHeaders", "Helpers"):
+        for path in (framework / name, *framework.glob(f"Versions/*/{name}")):
+            if path.is_symlink():
+                path.unlink()
+            elif path.is_dir():
+                shutil.rmtree(path)
+    for resource in (framework / "Resources").resolve().iterdir():
+        if resource.name != "Info.plist":
+            shutil.rmtree(resource) if resource.is_dir() else resource.unlink()
+
+
 def remove_engine_alerts_helper(frameworks):
     """Chromium posts alert-style notifications from an alerts helper app, one
     per helper flavor, with its own bundle identifier, which Notification
@@ -193,7 +227,48 @@ def name_engine_helpers(frameworks, product_name):
             {"CFBundleDisplayName": f"{product_name} Helper{suffix}"}, fmt=plistlib.FMT_BINARY))
 
 
-def name_product_in_localized_info(resources, product_name):
+def load_core_at_launch(executable, core="@executable_path/../Frameworks/OhmKernel.Native.dylib"):
+    """Have `executable` load Ohm's core as the system starts it.
+
+    The engine's launcher opens Ohm's interface, and the core with it, once it
+    runs. The system then copies each table of theirs into memory, 8 MB for
+    the core, where it reads those of a library loaded at launch from disk as
+    they are used. The launcher's header has room for one more library; without
+    it, the core loads as before."""
+    with tempfile.TemporaryDirectory(prefix="ohm-launcher-") as temporary:
+        machines = subprocess.check_output(["lipo", "-archs", str(executable)], text=True).split()
+        if len(machines) == 1:
+            executable.write_bytes(loading_library(executable.read_bytes(), core.encode()))
+            return
+        slices = [Path(temporary) / machine for machine in machines]
+        for piece in slices:
+            subprocess.run(["lipo", "-thin", piece.name, "-output", str(piece), str(executable)], check=True)
+            piece.write_bytes(loading_library(piece.read_bytes(), core.encode()))
+        subprocess.run(["lipo", "-create", *map(str, slices), "-output", str(executable)], check=True)
+
+
+def loading_library(image, name):
+    """The 64-bit Mach-O `image` loading the library `name` too, or as it was
+    when its header has no room."""
+    segment, load_library = 0x19, 0xC
+    count, size = struct.unpack_from("<2I", image, 16)
+    end, start = 32, len(image)
+    for _ in range(count):
+        command, length = struct.unpack_from("<2I", image, end)
+        if command == segment:
+            sections, = struct.unpack_from("<I", image, end + 64)
+            offsets = (struct.unpack_from("<I", image, end + 72 + 80 * i + 48)[0] for i in range(sections))
+            start = min([start, *filter(None, offsets)])
+        end += length
+    text = name + bytes(8 - len(name) % 8)
+    added = struct.pack("<6I", load_library, 24 + len(text), 24, 2, 0, 0) + text
+    if end + len(added) > start or any(image[end:end + len(added)]):
+        return image
+    return (image[:16] + struct.pack("<2I", count + 1, size + len(added)) + image[24:end] + added
+            + image[end + len(added):])
+
+
+def name_product_in_localized_info(resources, product_name, own_keys=()):
     """The engine's localized Info.plist strings supply the text macOS shows
     in camera, microphone, location, Bluetooth and passkey prompts, and they
     name Chromium. Name the product there instead and drop Chromium's version
@@ -202,6 +277,9 @@ def name_product_in_localized_info(resources, product_name):
         values = json.loads(subprocess.check_output(
             ["plutil", "-convert", "json", "-o", "-", str(strings)]))
         values.pop("CFBundleGetInfoString", None)
+        # What the product says itself isn't covered by the engine's text.
+        for key in own_keys:
+            values.pop(key, None)
         for key, value in values.items():
             if key.endswith("UsageDescription"):
                 for name in ENGINE_PRODUCT_NAMES:
@@ -223,7 +301,10 @@ def signing_order(output):
     depth = lambda path: len(path.parts)
     code = [path for path in output.rglob("*") if not path.is_symlink()]
     loose = [path for path in code if path.is_file() and is_macho(path) and not is_bundle_executable(path)]
-    bundles = [path for path in code if path.is_dir() and path.suffix in BUNDLE_SUFFIXES]
+    # A bundle of resources alone, such as a package's fonts, holds nothing to
+    # sign; what seals it is the bundle around it.
+    bundles = [path for path in code if path.is_dir() and path.suffix in BUNDLE_SUFFIXES
+               and any(is_macho(file) for file in path.rglob("*") if file.is_file())]
     return sorted(loose, key=depth, reverse=True) + sorted(bundles, key=depth, reverse=True)
 
 
@@ -244,6 +325,61 @@ def sign_for_distribution(output, identity, app_entitlements):
     for path in signing_order(output):
         codesign(path, {JIT_ENTITLEMENT: True} if path.is_dir() and needs_jit(path) else None)
     codesign(output, app_entitlements)
+
+
+def set_engine_apart(output, destination, identity, base_url, codesign_options, key, archive=None):
+    """Move the engine out of the app, into an archive the app fetches once a
+    page first needs Chromium. The engine keeps its signature, in a bundle under
+    the app's identifier, which its helpers read theirs from. The app names the
+    archive and its checksum, so it takes no other. With `archive`, one made
+    before from the same engine, the app names that, and a person who has it
+    downloads nothing again."""
+    framework = next((output / "Contents/Frameworks").glob("* Framework.framework"))
+    binary = next((framework / "Versions").glob(f"[0-9]*/{framework.stem}"))
+    relative = Path("OhmChromium.bundle/Contents/Frameworks") / binary.relative_to(framework.parent)
+    destination.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix="ohm-engine-", dir=destination) as temporary:
+        bundle = Path(temporary) / "OhmChromium.bundle"
+        if archive:
+            shutil.rmtree(framework)
+            subprocess.run(["tar", "-xJf", str(archive), "-C", temporary], check=True)
+            with (bundle / "Contents/Info.plist").open("rb") as stream:
+                made = plistlib.load(stream)
+            if made.get("OhmChromiumEngineKey") != key or made.get("CFBundleIdentifier") != identity:
+                raise SystemExit(f"{archive.name} isn't this app's engine; it was made from {made}")
+        else:
+            (bundle / "Contents/Frameworks").mkdir(parents=True)
+            with (bundle / "Contents/Info.plist").open("wb") as stream:
+                plistlib.dump({"CFBundleIdentifier": identity, "CFBundlePackageType": "BNDL",
+                               "CFBundleShortVersionString": binary.parent.name, "OhmChromiumEngineKey": key}, stream)
+            framework.rename(bundle / "Contents/Frameworks" / framework.name)
+            subprocess.run(["codesign", "--force", *codesign_options, str(bundle)], check=True)
+            archive = Path(temporary) / "engine.tar.xz"
+            subprocess.run(["tar", "--options", "xz:threads=0", "-cJf", str(archive), "-C", temporary, bundle.name],
+                           check=True, env={**os.environ, "COPYFILE_DISABLE": "1"})
+        subprocess.run(["codesign", "--verify", "--deep", "--strict", str(bundle)], check=True)
+        if not (Path(temporary) / relative).is_file():
+            raise SystemExit(f"{archive.name} holds another version of the engine")
+        checksum = hashlib.sha256(archive.read_bytes()).hexdigest()
+        name = f"OhmChromium-{checksum[:20]}.tar.xz"
+        package = {"id": checksum[:20], "version": binary.parent.name, "framework": relative.as_posix(),
+                   "sha256": checksum, "size": archive.stat().st_size,
+                   "sizeOnDisk": sum(path.lstat().st_size for path in bundle.rglob("*") if not path.is_symlink())}
+        if base_url:
+            package["url"] = f"{base_url.rstrip('/')}/{name}"
+        if archive.parent == Path(temporary):
+            archive.rename(destination / name)
+        elif archive.resolve() != (destination / name).resolve():
+            shutil.copy2(archive, destination / name)
+    (output / "Contents/Resources/Ohm-Chromium-Engine.json").write_text(json.dumps(package, indent=2) + "\n")
+    entitlements = subprocess.run(["codesign", "-d", "--entitlements", "-", "--xml", str(output)],
+                                  capture_output=True, check=True).stdout
+    with tempfile.TemporaryDirectory(prefix="ohm-engine-sign-") as temporary:
+        path = Path(temporary) / "entitlements.plist"
+        path.write_bytes(entitlements)
+        subprocess.run(["codesign", "--force", *codesign_options, "--entitlements", str(path), str(output)], check=True)
+    subprocess.run(["codesign", "--verify", "--deep", "--strict", str(output)], check=True)
+    print(f"The engine is apart, in {destination / name}.")
 
 
 def project_setting(repo, name):
@@ -286,6 +422,15 @@ def main():
     parser.add_argument("--output", required=True, type=Path, help="New absolute .app path outside /Applications")
     parser.add_argument("--distribution", action="store_true",
                         help="Sign for notarization: hardened runtime, secure timestamps and the engine's helper entitlements")
+    parser.add_argument("--without-updates", action="store_true",
+                        help="Allow a distribution package with no update feed, for a person's own Macs")
+    parser.add_argument("--engine-apart", type=Path, metavar="FOLDER",
+                        help="Leave Chromium out of a distribution package and write it here, as the archive the app fetches")
+    parser.add_argument("--engine-archive", type=Path, metavar="FILE",
+                        help="An archive --engine-apart made before from this engine, published already, for the app to name")
+    parser.add_argument("--engine-url", metavar="URL", help="Where the archive --engine-apart writes will be published")
+    parser.add_argument("--languages", metavar="CODE,...",
+                        help="Keep the engine's text only in English and these languages (default: every language)")
     args = parser.parse_args()
     if args.signing_identity.strip() in ("", "-"):
         parser.error("Use a stable signing identity so keychain access survives rebuilds")
@@ -302,6 +447,8 @@ def main():
         parser.error("A baseline package must not include host libraries")
     if args.baseline and args.product:
         parser.error("The stock baseline has no Ohm product identity")
+    if args.engine_apart and not (args.product and args.distribution):
+        parser.error("Only a product's distribution package leaves its engine apart")
     if args.entitlements and not args.product:
         parser.error("Entitlements belong to the product identity; review packages preserve the existing signature")
     if not (browser / "Contents/Info.plist").is_file():
@@ -396,6 +543,7 @@ def main():
     if not args.baseline:
         subprocess.run(["ditto", str(ui), str(frameworks / ui.name)], check=True)
         shutil.copy2(core, frameworks / "OhmKernel.Native.dylib")
+        load_core_at_launch(output / "Contents/MacOS/Chromium")
     resources = output / "Contents/Resources"
     resources.mkdir(exist_ok=True)
     if not args.baseline:
@@ -417,16 +565,30 @@ def main():
         plugins = output / "Contents/PlugIns"
         plugins.mkdir(exist_ok=True)
         subprocess.run(["ditto", str(dock_plugin), str(plugins / dock_plugin.name)], check=True)
-        # The helper agents run, ohm-browser, which reaches Ohm over its
-        # agent socket. It lives in Contents/Helpers, where signing treats it
-        # as loose code with the hardened runtime; its embedded Info.plist
-        # names its signing identifier.
-        agent_helper = ui.parent / "ohm-browser"
-        if not agent_helper.is_file():
-            parser.error("The native UI build must supply ohm-browser beside the host framework")
-        helpers = output / "Contents/Helpers"
-        helpers.mkdir(exist_ok=True)
-        shutil.copy2(agent_helper, helpers / agent_helper.name)
+        # What lists Ohm in the system's AutoFill settings and as a place the
+        # Passwords app can export to. An experiment never registers for either.
+        if args.product:
+            provider = ui.parent / "OhmCredentialProviderExtension.appex"
+            if not provider.is_dir():
+                parser.error("The native UI build must supply OhmCredentialProviderExtension.appex")
+            subprocess.run(["ditto", str(provider), str(plugins / provider.name)], check=True)
+        # Ask's agents reach the browser through `ohm`, and other Macs through
+        # `ohmd`. The framework target builds both as the app target does.
+        if args.product:
+            helpers = output / "Contents/Helpers"
+            helpers.mkdir(exist_ok=True)
+            for name in ("ohm", "ohmd"):
+                tool = ui / "Versions/A/Helpers" / name
+                if not tool.is_file():
+                    parser.error(f"The native UI build must supply {name}")
+                shutil.copy2(tool, helpers / name)
+        # A package's resources, such as the fonts of formulas, whose absence
+        # ends the app when it first needs them.
+        packages = sorted(ui.parent.glob("*_*.bundle"))
+        if not packages:
+            parser.error("The native UI build must supply its packages' resource bundles")
+        for package in packages:
+            subprocess.run(["ditto", str(package), str(resources / package.name)], check=True)
         # Chromium's native menus also resolve its legacy app.icns resource.
         shutil.copy2(icon, resources / "app.icns")
     if args.product:
@@ -463,26 +625,33 @@ def main():
         # Apple Event (the updater's relaunch, the Dock's Quit, a logout) found
         # no application to quit; without it, AppKit handles the quit itself.
         info.pop("NSAppleScriptEnabled", None)
+        # Chromium has macOS mark all it writes as downloaded, which its helper
+        # processes inherit: a program Ask's agent builds would then not run.
+        # Both engines mark what the person downloads themselves.
+        info.pop("LSFileQuarantineEnabled", None)
         info.pop("OSAScriptingDefinition", None)
         if "OhmCloudKitContainerIdentifier" in ohm_info:
             info["OhmCloudKitContainerIdentifier"] = ohm_info["OhmCloudKitContainerIdentifier"]
     if args.product:
-        # Ohm's own browser registration, document handling, update feed and
-        # privacy prompt text. The keys stay owned by the app's Info.plist;
+        # Ohm's own browser registration, document handling, handoffs, device
+        # discovery, update feed and privacy prompt text. The keys stay owned by the app's Info.plist;
         # nothing is restated here.
         for key, value in ohm_info.items():
             if isinstance(value, str) and "$(" in value:
                 continue
             if (key.startswith("SU") or key.endswith("UsageDescription")
-                    or key in ("CFBundleURLTypes", "CFBundleDocumentTypes")):
+                    or key in ("CFBundleURLTypes", "CFBundleDocumentTypes", "NSBonjourServices", "NSUserActivityTypes",
+                               "NSAppTransportSecurity", "UTExportedTypeDeclarations", "LSApplicationCategoryType")):
                 info[key] = value
+        info["LSEnvironment"] = {**info.get("LSEnvironment", {}), **ohm_info["LSEnvironment"]}
         # Ohm's Info.plist leaves the channel to its target's build setting;
         # a packaged product follows that same default, read from project.yml
         # unless OHM_DEFAULT_UPDATE_CHANNEL overrides it.
         info["OhmDefaultUpdateChannel"] = default_update_channel(repo)
         # A local product may ship with updates off, as the WebKit app does; a
         # distributed one must be able to update.
-        if args.distribution and ("SUFeedURL" not in info or "SUPublicEDKey" not in info):
+        if args.distribution and not args.without_updates and (
+                "SUFeedURL" not in info or "SUPublicEDKey" not in info):
             parser.error("The Mac app's Info.plist must supply the Sparkle feed and public key for distribution")
     else:
         # This experiment must not register as the system HTTP/HTTPS handler.
@@ -497,7 +666,13 @@ def main():
         remove_engine_alerts_helper(frameworks)
         identify_engine_helpers(frameworks, engine_identity, identity)
         name_engine_helpers(frameworks, info["CFBundleDisplayName"])
-        name_product_in_localized_info(resources, info["CFBundleDisplayName"])
+        name_product_in_localized_info(resources, info["CFBundleDisplayName"], [
+            key for key in ohm_info if args.product and key.endswith("UsageDescription")])
+    if args.product:
+        if args.languages:
+            keep_languages(frameworks, args.languages.split(","))
+        thin_interface(frameworks / ui.name)
+        strip_local_symbols(output)
     if cloud_entitlements:
         shutil.copy2(args.provisioning_profile, output / "Contents/embedded.provisionprofile")
     if args.distribution:
@@ -525,9 +700,19 @@ def main():
         try:
             require_package_renders_pages(output, args.signing_identity)
             require_package_opens_ohm_profile_folder(output, args.signing_identity)
-            require_package_opens_previous_profiles(output, args.signing_identity, repo)
+            try:
+                require_package_opens_previous_profiles(output, args.signing_identity, repo)
+            except ValueError as error:
+                # A person's own build may come before any engine is published.
+                if not (args.without_updates and "is not published" in str(error)):
+                    raise
+                print(f"Did not check a profile upgrade: {error}.")
         except ValueError as error:
             raise SystemExit(str(error)) from None
+    if args.engine_apart:
+        set_engine_apart(output, args.engine_apart.resolve(), identity, args.engine_url,
+                         ["--timestamp", "--options", "runtime", "--sign", args.signing_identity],
+                         chromium_engine.engine_key(repo), args.engine_archive and args.engine_archive.resolve())
     if args.product:
         print(f"Packaged {output} as {identity}. It launches without switches and registers "
               "for HTTP, HTTPS and HTML documents once it is installed and its signature is accepted. "

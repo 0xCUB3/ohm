@@ -35,7 +35,7 @@ public sealed record DropTargets(Guid WorkspaceId, Guid WindowId, Guid SpaceId, 
             return new(refused.Rejection, [], [], Split: null, []);
         }
         var space = basis.Viewed(basis.KnownSpace(spaceId));
-        ListDropTarget[] lists = [.. space.Sidebar.Lists.Select(list => new ListDropTarget(list.Section, list.FolderId))];
+        ListDropTarget[] lists = [.. space.Sidebar.Lists.Where(list => list.Section.IsPersons).Select(list => new ListDropTarget(list.Section, list.FolderId))];
         Guid[] spaces = [.. Window.Showable(basis).Where(other => other.Id != spaceId).Select(other => other.Id)];
         Guid? shown;
         lock (device.Gate) shown = window.Tab(spaceId);
@@ -47,7 +47,7 @@ public sealed record DropTargets(Guid WorkspaceId, Guid WindowId, Guid SpaceId, 
         // answers for all of them what the lift allows.
         var lifted = selection.MemberTabIds.ToHashSet();
         var tabs = space.Tabs.ToDictionary(tab => tab.Id);
-        Guid[] around = [.. space.Sidebar.Lists.Where(list => list.FolderId is null && !list.Section.IsDurable)
+        Guid[] around = [.. space.Sidebar.Lists.Where(list => list.FolderId is null && list.Section == TabPlacement.Current)
             .SelectMany(list => list.Rows)
             .Where(row => row.Kind == SidebarRowKind.Tab && tabs[row.Id].SplitGroupId is null && !lifted.Contains(row.Id))
             .Select(row => row.Id)];

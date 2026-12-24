@@ -322,8 +322,8 @@
 -#if BUILDFLAG(IS_MAC)
 +#if BUILDFLAG(IS_MAC) || BUILDFLAG(IS_WIN)
    // A Ohm page's requests pass its content filter first.
-   ohm::FilterRequests(frame, type, isolation_info, factory_builder);
- #endif
+   ohm::FilterRequests(browser_context, frame, type, request_initiator,
+                       isolation_info, factory_builder);
 --- a/chrome/renderer/chrome_content_renderer_client.cc
 +++ b/chrome/renderer/chrome_content_renderer_client.cc
 @@ -997,8 +997,13 @@

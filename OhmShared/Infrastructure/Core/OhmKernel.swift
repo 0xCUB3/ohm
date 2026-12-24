@@ -1,6 +1,6 @@
-import OhmKernelABI
 import Foundation
 import Observation
+import OhmKernelABI
 import Synchronization
 
 // MARK: - Types
@@ -74,10 +74,14 @@ final class OhmKernel {
     /// memory.
     let storageDirectory: URL?
     /// Called for each save the core started itself and could not finish.
-    @ObservationIgnored var storageFailureHandler: ((StorageFailure) -> Void)?
+    @ObservationIgnored var storageFailureHandler: ((StorageFailure) -> Void)? {
+        didSet { wake.setStorageFailureHandler(storageFailureHandler) }
+    }
     /// Called each time the core staged the session's edits in its sync
     /// journal, so the cloud transport can schedule an upload.
     @ObservationIgnored var syncJournalChangeHandler: (() -> Void)?
+    /// Called with the settings another device set that the app stores itself.
+    @ObservationIgnored var platformSettingsHandler: (([PlatformSettingValue]) -> Void)?
     @ObservationIgnored nonisolated let handle: UInt64
     @ObservationIgnored private let wake = CoreWakeRelay()
     private let changeFollowers = Followers<[Change]>()
@@ -115,9 +119,6 @@ final class OhmKernel {
     /// Who hears each page an engine opened by itself that the core adopted
     /// for a tab, once its batch is applied.
     private let adoptionFollowers = Followers<OfferedPageAdopted>()
-    /// Who hears each set of tabs a window's command opened, once its batch
-    /// is applied.
-    private let openedTabFollowers = Followers<TabsOpened>()
     /// Who hears each window the core brings to the front, once its batch is
     /// applied.
     private let broughtForwardFollowers = Followers<WindowBroughtForward>()
@@ -125,6 +126,9 @@ final class OhmKernel {
     /// Who hears each Quick Window or Peek page the core closed, once its
     /// batch is applied.
     private let transientCloseFollowers = Followers<TransientPageClosed>()
+    /// Who hears each sign-in with an account from elsewhere that worked, once
+    /// its batch is applied.
+    private let providerSignInFollowers = Followers<SignedInWithProvider>()
     /// Who waits for each close preparation to end, by its request.
     @ObservationIgnored private var closeWaiters: [UUID: @MainActor (Bool) -> Void] = [:]
     /// Whether the app prepares to quit, or quits: a quit asked for that the
@@ -181,7 +185,6 @@ final class OhmKernel {
         let installed = ohm_app_set_wake(handle, relayCoreWake, Unmanaged.passUnretained(wake).toOpaque())
         guard installed == OHM_OK else { Self.buildBug(installed, "set its wake callback") }
         state.enginePreferences = try query(GetEnginePreferences())
-        state.agentPreferences = try query(GetAgentPreferences())
         state.filterLists = try query(GetFilterLists())
         state.blockingSites = try query(GetSiteContentBlocking())
         let catalog = SettingsCatalog()
@@ -195,9 +198,12 @@ final class OhmKernel {
     }
 
     deinit {
-        // No wake may reach the relay once the core is gone.
-        ohm_app_set_wake(handle, nil, nil)
+        // Drain pending changes before destroying, then keep the wake callback
+        // live through `ohm_app_destroy` so any final `StorageFailed` emitted
+        // during teardown is drained and delivered before the handle is gone.
+        wake.beginDestroy(handle: handle)
         ohm_app_destroy(handle)
+        wake.finishDestroy()
     }
 
     // MARK: - Actions - Intents
@@ -248,11 +254,14 @@ final class OhmKernel {
     /// Erases what every registered engine keeps for a profile, as `request`
     /// asks, and answers whether each of them erased all of it. A request the
     /// core refuses erases nothing.
-    func deleteData(_ request: some DataDeletionRequest) async -> Bool {
+    func deleteData(_ request: some DataDeletionRequest, onRefused: ((Rejection) -> Void)? = nil) async -> Bool {
         await withCheckedContinuation { continuation in
             dataDeletionWaiters[request.requestID] = { continuation.resume(returning: $0) }
             do {
                 try send(request)
+            } catch let error as Rejection {
+                onRefused?(error)
+                dataDeletionWaiters.removeValue(forKey: request.requestID)?(false)
             } catch {
                 dataDeletionWaiters.removeValue(forKey: request.requestID)?(false)
             }
@@ -384,10 +393,6 @@ final class OhmKernel {
         }
     }
 
-    func followDeviceAppearance(_ owner: AnyObject, _ refresh: @escaping @MainActor (DeviceAppearance) -> Void) {
-        appearanceFollowers.follow(owner, refresh)
-    }
-
     /// Applies the changes the core started itself since the last drain, then
     /// answers the callers waiting for them. Answers the changes it applied.
     @discardableResult
@@ -426,10 +431,10 @@ final class OhmKernel {
         if !batch.movedPages.isEmpty { engines.pagesMoved(batch.movedPages) }
         if !batch.rehostedPages.isEmpty { rehostFollowers.send(batch.rehostedPages) }
         if !batch.adoptedPages.isEmpty { adoptionFollowers.send(batch.adoptedPages) }
-        if !batch.openedTabs.isEmpty { openedTabFollowers.send(batch.openedTabs) }
         if !batch.broughtForward.isEmpty { broughtForwardFollowers.send(batch.broughtForward) }
         if !batch.adoptedWindows.isEmpty { windowAdoptionFollowers.send(batch.adoptedWindows) }
         if !batch.closedTransientPages.isEmpty { transientCloseFollowers.send(batch.closedTransientPages) }
+        if !batch.providerSignIns.isEmpty { providerSignInFollowers.send(batch.providerSignIns) }
         if let appearance = batch.deviceAppearance { appearanceFollowers.send([appearance]) }
         if !changes.isEmpty { changeFollowers.send([changes]) }
         #if DEBUG || OHM_TEST_FIXTURES
@@ -506,18 +511,17 @@ final class OhmKernel {
         rehostFollowers.follow(owner, handler)
     }
 
+    /// Calls `handler` with each sign-in with an account from elsewhere that a
+    /// page proved, for as long as `owner` lives.
+    func followProviderSignIns(_ owner: AnyObject, _ handler: @escaping @MainActor (SignedInWithProvider) -> Void) {
+        providerSignInFollowers.follow(owner, handler)
+    }
+
     /// Calls `handler` with each page an engine opened by itself that the core
     /// adopted for a tab, once its batch is applied, so the window that hosts
     /// the page shows it. The registration lasts as long as `owner`.
     func followAdoptedPages(_ owner: AnyObject, _ handler: @escaping @MainActor (OfferedPageAdopted) -> Void) {
         adoptionFollowers.follow(owner, handler)
-    }
-
-    /// Calls `handler` with each set of tabs a window's command opened, once
-    /// its batch is applied, so that window can bring one into view. The
-    /// registration lasts as long as `owner`.
-    func followOpenedTabs(_ owner: AnyObject, _ handler: @escaping @MainActor (TabsOpened) -> Void) {
-        openedTabFollowers.follow(owner, handler)
     }
 
     /// Calls `handler` with each window a page asked for that the core adopted
@@ -553,7 +557,9 @@ final class OhmKernel {
         guard status == OHM_OK else { Self.buildBug(status, "end the main queue's turn") }
     }
 
-    nonisolated private static func decodeChanges(from reader: inout WireReader, _ source: @autoclosure () -> String)
+    nonisolated fileprivate static func decodeChanges(
+        from reader: inout WireReader, _ source: @autoclosure () -> String
+    )
         -> [Change]
     {
         do {
@@ -627,15 +633,77 @@ final class OhmKernel {
 private final class CoreWakeRelay: Sendable {
     nonisolated(unsafe) weak var core: OhmKernel?
     private let isScheduled = Atomic<Bool>(false)
+    private let stateLock = NSLock()
+    nonisolated(unsafe) private var destroyHandle: UInt64 = 0
+    nonisolated(unsafe) private var storageFailureHandler: ((StorageFailure) -> Void)?
+    nonisolated(unsafe) private var pendingTeardownFailures: [StorageFailure] = []
+
+    func setStorageFailureHandler(_ handler: ((StorageFailure) -> Void)?) {
+        stateLock.withLock {
+            storageFailureHandler = handler
+        }
+    }
+
+    func beginDestroy(handle: UInt64) {
+        stateLock.withLock {
+            destroyHandle = handle
+        }
+        drainFinalChanges(handle: handle)
+    }
+
+    func finishDestroy() {
+        let (handler, failures) = stateLock.withLock { () -> (((StorageFailure) -> Void)?, [StorageFailure]) in
+            let currentHandler = storageFailureHandler
+            let collected = pendingTeardownFailures
+            destroyHandle = 0
+            storageFailureHandler = nil
+            pendingTeardownFailures = []
+            return (currentHandler, collected)
+        }
+        guard let handler, !failures.isEmpty else { return }
+        if Thread.isMainThread {
+            MainActor.assumeIsolated {
+                for failure in failures { handler(failure) }
+            }
+        } else {
+            nonisolated(unsafe) let callback = handler
+            DispatchQueue.main.sync {
+                MainActor.assumeIsolated {
+                    for failure in failures { callback(failure) }
+                }
+            }
+        }
+    }
 
     func schedule() {
+        let teardownHandle = stateLock.withLock { destroyHandle }
+        if teardownHandle != 0 {
+            drainFinalChanges(handle: teardownHandle)
+            return
+        }
         guard !isScheduled.exchange(true, ordering: .acquiringAndReleasing) else { return }
         DispatchQueue.main.async { [self] in
             isScheduled.store(false, ordering: .releasing)
+            // Once teardown starts, only the synchronous teardown path owns final drains.
+            guard stateLock.withLock({ destroyHandle == 0 }) else { return }
             MainActor.assumeIsolated {
                 core?.drain()
                 core?.endTurn()
             }
+        }
+    }
+
+    private func drainFinalChanges(handle: UInt64) {
+        var buffer = ohm_buffer_t()
+        let status = ohm_app_drain(handle, &buffer)
+        defer { ohm_buffer_free(&buffer) }
+        guard status == OHM_OK else { return }
+        var reader = WireReader(buffer.bytes.map { Array(UnsafeBufferPointer(start: $0, count: buffer.length)) } ?? [])
+        let changes = OhmKernel.decodeChanges(from: &reader, "final teardown")
+        let failures = changes.compactMap(\.storageFailed?.reason)
+        guard !failures.isEmpty else { return }
+        stateLock.withLock {
+            pendingTeardownFailures.append(contentsOf: failures)
         }
     }
 }

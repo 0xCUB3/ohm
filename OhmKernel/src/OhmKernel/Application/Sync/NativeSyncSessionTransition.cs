@@ -41,20 +41,23 @@ public sealed record NativeSyncSessionTransition {
         bool replacing, double now, JsonObject? emptySpace, SpaceAccessAuthority? access, IIdSource? ids,
         IReadOnlyDictionary<string, SyncDeletionReason>? removals = null, IReadOnlySet<string>? emptied = null) {
         var prepared = Prepare(journal, StoredSessionCodec.DecodeSession(local), incoming, replacing, StoredSessionCodec.Date(now),
-            emptySpace is null ? null : StoredSessionCodec.DecodeSpace(emptySpace), access, ids ?? new SystemIdSource(), removals, emptied);
+            emptySpace is null ? null : StoredSessionCodec.DecodeSpace(emptySpace), access, ids ?? new SystemIdSource(), new HashSet<Guid>(), removals,
+            emptied);
         return new(prepared.Journal, prepared.Session, prepared.Origins, local.DeepClone().AsObject());
     }
 
     /// Stage local edits, accept incoming records, materialize and repair a typed
     /// session, retaining local deletion work and device preferences throughout.
+    /// A replacement keeps the Spaces locked here, which are nowhere else.
     internal static NativeSyncSessionTransition Prepare(NativeSyncJournal journal, SessionState local, JsonArray incoming,
         bool replacing, DateTimeOffset now, SpaceState? emptySpace, SpaceAccessAuthority? access, IIdSource ids,
-        IReadOnlyDictionary<string, SyncDeletionReason>? removals = null, IReadOnlySet<string>? emptied = null) {
+        IReadOnlySet<Guid> onScreen, IReadOnlyDictionary<string, SyncDeletionReason>? removals = null, IReadOnlySet<string>? emptied = null,
+        bool markPending = false) {
         var seconds = StoredSessionCodec.Seconds(now);
         var next = journal;
         if (!replacing && local.DisposableSeedMarker is null)
             next = next.Stage(StoredSessionCodec.Encode(local), SyncDeletionReason.Superseded, seconds, removals, emptied);
-        next = replacing ? next.Replace(incoming) : next.Merge(incoming);
+        next = replacing ? next.Replace(incoming) : next.Merge(incoming, markPending: markPending);
         var records = NativeSyncEvaluator.Reconcile(next.Records).Select(record => SyncSessionRecord.Read(record!.AsObject())).ToArray();
         // Only accepted explicit Space tombstones authorize erasing a local
         // profile. Cleanup remains pending until that device acknowledges it.
@@ -70,8 +73,11 @@ public sealed record NativeSyncSessionTransition {
             pending.Add(local.Deleting(space, Guid.NewGuid(), leaving));
         }
         local = local with { SpaceDeletions = pending };
-        var raw = replacing && incoming.Count == 0 ? local with { Spaces = [], DisposableSeedMarker = null }
-            : NativeSyncMaterializer.Materialize(local, NativeSyncProjection.Preferences(journal.Preferences), records, now, access);
+        HashSet<Guid> kept = replacing ? [.. local.Spaces.Where(space => space.Settings.RequiresAuthentication).Select(space => space.Id)] : [];
+        var raw = replacing && incoming.Count == 0
+            ? local with { Spaces = [.. local.Spaces.Where(space => kept.Contains(space.Id))], DisposableSeedMarker = null }
+            : NativeSyncMaterializer.Materialize(local, NativeSyncProjection.Preferences(journal.Preferences), records, now, access,
+                journal.Device.Id, kept, onScreen);
         var repaired = NativeSessionMaintenance.Repair(raw, now, emptySpace, ids, out var origins);
         repaired = NativeSessionMaintenance.Retain(repaired, now, out var removed);
         if (pending.Count > 0) {
@@ -98,7 +104,7 @@ public sealed record NativeSyncSessionTransition {
         // and stays out of sight here while it holds nothing. Records can
         // arrive over several batches, so nothing here clears or deletes a
         // folder: the tab that keeps it may not have arrived yet.
-        if (!replacing || removed)
+        if (!replacing || removed || kept.Count > 0)
             next = next.Stage(StoredSessionCodec.Encode(repaired), removed ? SyncDeletionReason.Retention : SyncDeletionReason.Superseded, seconds);
         return new(next, repaired, origins);
     }

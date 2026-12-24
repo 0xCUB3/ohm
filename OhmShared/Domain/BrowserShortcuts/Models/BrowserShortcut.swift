@@ -1,3 +1,5 @@
+import Foundation
+
 struct BrowserShortcut: Codable, Equatable, Hashable, Sendable {
     let key: BrowserShortcutKey
     let modifiers: ShortcutModifiers
@@ -60,7 +62,8 @@ extension BrowserShortcut {
         if modifiers.contains(.command) { out += "⌘" }
         switch key {
         case .character(let ch): out += String(ch).uppercased()
-        case .special(let special): out += special.name
+        case .special(let special):
+            out += special.glyph ?? special.title.map { String(localized: $0) } ?? special.name
         }
         return out
     }

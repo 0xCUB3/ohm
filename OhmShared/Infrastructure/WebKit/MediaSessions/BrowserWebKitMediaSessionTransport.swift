@@ -20,18 +20,6 @@ final class BrowserWebKitMediaSessionTransport: BrowserMediaSessionTransport {
         )
     }
 
-    func performMediaSessionAction(_ action: MediaSessionAction, documentIdentifier: String) {
-        call(
-            """
-            return globalThis.__ohmMediaSessionBridge?.perform(
-              action,
-              documentIdentifier
-            ) === true;
-            """,
-            ["action": action.pageName, "documentIdentifier": documentIdentifier]
-        )
-    }
-
     func setMediaSessionMuted(_ muted: Bool, documentIdentifier: String) {
         call(
             """

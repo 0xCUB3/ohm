@@ -1,0 +1,16 @@
+{
+  "entries": [
+    {
+      "id": "mobile-palette-ask-and-copy-polish",
+      "category": "improved",
+      "message": "Show transient Liquid Glass status notices across iPhone and iPad, open Settings directly from failed inline Ask turns, restore queued drafts immediately on palette reopen, and add haptic feedback when copying palette results.",
+      "platforms": ["ios"]
+    },
+    {
+      "id": "mobile-locked-space-downloads-and-peek-cleanup",
+      "category": "fixed",
+      "message": "Dismiss the Downloads sheet and active notices when a Space locks.",
+      "platforms": ["ios"]
+    }
+  ]
+}

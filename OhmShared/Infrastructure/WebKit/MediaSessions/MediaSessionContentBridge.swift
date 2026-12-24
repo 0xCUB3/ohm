@@ -43,7 +43,6 @@ enum BrowserMediaSessionContentBridge {
           let didObservePlayback = false;
           const qualifiedElements = new Map();
           const interacted = new WeakSet();
-          const observedElements = new WeakSet();
           const observedRoots = new WeakSet();
           let pageActive = true;
           let scheduled = false;
@@ -303,6 +302,8 @@ enum BrowserMediaSessionContentBridge {
           };
 
           const post = extra => {
+            // A player inserted since the last batch counts at once.
+            if (discoveryTimer !== null) flushDiscovery();
             const players = currentPlayers();
             const explicit = hasExplicitNonElementPlayback();
             const active = pageActive && (players.length > 0 || explicit);
@@ -401,44 +402,101 @@ enum BrowserMediaSessionContentBridge {
             }
             claim(media, event.type);
             if (knownElements.size < 32 || knownElements.has(media)) knownElements.add(media);
+            syncObservation();
             post({});
           };
+          // Watching a page that keeps rebuilding its DOM costs it every
+          // insertion, so nothing is watched until the page has a player. One
+          // in the document announces itself through the media events captured
+          // below; the page is walked for those in open shadow roots when it
+          // loads and when the person presses something.
           const observerOptions = { childList:true, subtree:true, attributes:true,
             attributeFilter:["controls", "src", "hidden", "inert", "aria-hidden", "role", "class", "style"] };
-          const discover = root => {
-            if (!root.querySelectorAll) return;
-            currentPlayers();
-            const inspect = element => {
-              if (element instanceof HTMLMediaElement && knownElements.size < 32) {
-                knownElements.add(element);
-                if (!observedElements.has(element)) {
-                  observedElements.add(element);
-                  for (const type of mediaEvents) element.addEventListener(type, observeMedia);
-                }
+          const observedRootList = new Set([document]);
+          let observes = false;
+          const syncObservation = () => {
+            for (const root of observedRootList) {
+              if (root !== document && !root.host?.isConnected) {
+                observedRootList.delete(root);
+                observedRoots.delete(root);
               }
-              if (element.shadowRoot && !observedRoots.has(element.shadowRoot)) {
-                observedRoots.add(element.shadowRoot);
-                observer.observe(element.shadowRoot, observerOptions);
-                discover(element.shadowRoot);
-              }
-            };
-            inspect(root);
-            let visited = 0;
-            for (const element of root.querySelectorAll('*')) {
-              if (++visited > 10000) break;
-              inspect(element);
+            }
+            const needed = knownElements.size > 0;
+            if (needed === observes) return;
+            observes = needed;
+            if (!needed) observer.disconnect();
+            else for (const root of observedRootList) observer.observe(root, observerOptions);
+          };
+          const forgetDisconnected = () => {
+            for (const element of knownElements) {
+              if (element.isConnected) continue;
+              knownElements.delete(element);
+              qualifiedElements.delete(element);
             }
           };
+          const enter = shadow => {
+            if (!observedRoots.has(shadow)) {
+              observedRoots.add(shadow);
+              observedRootList.add(shadow);
+              for (const type of mediaEvents) shadow.addEventListener(type, observeMedia, { capture:true, passive:true });
+              if (observes) observer.observe(shadow, observerOptions);
+            }
+            // A known root is walked again: nothing may have watched it since.
+            discover(shadow);
+          };
+          const discover = root => {
+            if (!root.querySelectorAll) return;
+            const found = Array.from(root.querySelectorAll('video, audio'));
+            if (root instanceof HTMLMediaElement) found.push(root);
+            for (const element of found) if (knownElements.size < 32) knownElements.add(element);
+            for (const host of shadowHosts(root)) enter(host.shadowRoot);
+          };
+          // What the page inserts is looked at once it pauses, as one batch:
+          // the walk for players and shadow roots never runs inside the page's
+          // own mutation, and a subtree removed meanwhile is never walked. The
+          // document's own media events reach the capture listeners at once.
+          const pendingRoots = new Set();
+          let discoveryTimer = null;
+          const flushDiscovery = () => {
+            clearTimeout(discoveryTimer);
+            discoveryTimer = null;
+            const roots = Array.from(pendingRoots);
+            pendingRoots.clear();
+            forgetDisconnected();
+            for (const root of roots) if (root.isConnected) discover(root);
+            syncObservation();
+          };
+          const queueDiscovery = node => {
+            if ((node.nodeType !== Node.ELEMENT_NODE && node !== document) || pendingRoots.has(document)) return;
+            if (pendingRoots.size >= 256) { pendingRoots.clear(); pendingRoots.add(document); }
+            else pendingRoots.add(node);
+            if (discoveryTimer !== null) return;
+            discoveryTimer = setTimeout(() => {
+              flushDiscovery();
+              if (knownElements.size || qualifiedElements.size) schedule();
+            }, 100);
+          };
           const observer = new MutationObserver(records => {
-            const hadMedia = knownElements.size > 0 || qualifiedElements.size > 0;
-            for (const record of records) for (const node of record.addedNodes) discover(node);
-            if (hadMedia || knownElements.size || qualifiedElements.size) schedule();
+            for (const record of records) for (const node of record.addedNodes) queueDiscovery(node);
+            schedule();
           });
-          observer.observe(document, observerOptions);
           discover(document);
+          syncObservation();
+          for (const type of ['DOMContentLoaded', 'load']) {
+            addEventListener(type, () => queueDiscovery(document), { once:true });
+          }
           for (const type of mediaEvents) document.addEventListener(type, observeMedia, { capture:true, passive:true });
           const observeInteraction = event => {
             if (!event.isTrusted || (event.type === 'keydown' && ![' ', 'Enter', 'k', 'K'].includes(event.key))) return;
+            // A press may be the first sign of a player in a shadow root.
+            if (!knownElements.size) {
+              if (event.type === 'keydown') queueDiscovery(document);
+              else {
+                discover(document);
+                for (const node of event.composedPath()) if (node instanceof ShadowRoot) enter(node);
+                syncObservation();
+              }
+            }
             for (const media of knownElements) {
               let container = media;
               for (let depth = 0; container && depth < 4; depth++, container = parentOf(container)) {
@@ -536,6 +594,26 @@ enum BrowserMediaSessionContentBridge {
 /// paused and background playback while the same player still exists.
 enum BrowserMediaPlayerPolicyScript {
     static let source = #"""
+          // The elements in `root` with an open shadow root. The engine finds
+          // those that may have one: custom elements, and boxes with nothing in
+          // them. Looking at every element from here would build an object for
+          // each, megabytes in every frame of a page. The rest are found once
+          // they are pressed.
+          const findElements = Document.prototype.evaluate;
+          const mayHost = "descendant-or-self::*[contains(local-name(), '-')"
+            + " or ((self::div or self::section) and not(node()))]";
+          const shadowHosts = root => {
+            const hosts = [];
+            for (const top of root instanceof ShadowRoot ? root.children : [root]) {
+              const found = findElements.call(document, mayHost, top, null,
+                XPathResult.ORDERED_NODE_SNAPSHOT_TYPE, null);
+              for (let index = 0; index < found.snapshotLength && hosts.length < 10000; index++) {
+                const element = found.snapshotItem(index);
+                if (element.shadowRoot) hosts.push(element);
+              }
+            }
+            return hosts;
+          };
           const parentOf = element => element.parentElement || element.getRootNode()?.host;
           // A player whose own overlay takes the pointer sets pointer-events:
           // none on the video; a caller that knows the video plays with sound

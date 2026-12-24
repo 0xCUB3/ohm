@@ -1,0 +1,10 @@
+{
+  "entries": [
+    {
+      "id": "unify-bridge-space-ownership-and-prune-ohmcore",
+      "category": "internal",
+      "platforms": ["mac", "ios"],
+      "message": "Unified browser bridge thread Space ownership checks, added Device Link host filter tests, and removed remaining unused legacy Swift models."
+    }
+  ]
+}

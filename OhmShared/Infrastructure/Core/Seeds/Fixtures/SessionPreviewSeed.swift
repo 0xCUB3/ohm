@@ -96,11 +96,3 @@ extension SessionState.Seed {
     /// The preview session with a group: Work leads Client A and Client B.
     static let subSpaces = SessionPreviewSeed.makeGrouped()
 }
-
-extension SpaceModel {
-    // MARK: - Static Variables
-
-    /// The preview session's Spaces as the core resolves them, held by no
-    /// workspace: what a preview that draws Spaces without a window shows.
-    static let previewSpaces = SpaceModel.detached(SessionState.Seed.preview)
-}

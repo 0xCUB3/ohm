@@ -1,0 +1,126 @@
+import SwiftUI
+
+/// A chat's turns, or why there can be none. The Ask tab and the address field
+/// both show this one.
+struct OrbitMobileAskConversation: View {
+    // MARK: - Static Variables
+
+    static let readingWidth: CGFloat = 736
+
+    // MARK: - Variables
+
+    let model: MobileBrowserRootModel
+    let chatID: UUID?
+
+    @Environment(OhmIntelligenceHost.self) private var ohm: OhmIntelligenceHost?
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var surfaceID = UUID()
+    @State private var pace = OrbitAskPace()
+    @State private var places = OrbitAskTurnPlaces()
+    /// The size of what is read, which follows the person's text size.
+    @ScaledMetric(relativeTo: .body) private var bodySize: CGFloat = 16
+
+    private var ask: AskSessionStore? { ohm?.intelligence?.ask }
+    private var margin: CGFloat { horizontalSizeClass == .regular ? 24 : 16 }
+
+    /// The chat being read, which clears its unread mark.
+    private var viewedID: UUID? {
+        scenePhase == .active && model.presentation.sheet == nil ? chatID : nil
+    }
+
+    // MARK: - Body
+
+    var body: some View {
+        Group {
+            if model.browser.isPrivateBrowsing {
+                ContentUnavailableView(
+                    "Ask Unavailable", systemImage: "hand.raised",
+                    description: Text("Ask isn’t available in Private Browsing."))
+            } else if ohm?.intelligence != nil, model.pairedMacs.isEmpty {
+                pairingPrompt
+            } else if let ask, let chat = chatID.flatMap(ask.thread), !chat.turns.isEmpty {
+                transcript(of: chat, in: ask)
+            } else {
+                Color.clear
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .task { ohm?.activate() }
+        .task(id: chatID) {
+            guard let chatID else { return }
+            await ask?.loadTurns(of: chatID)
+            await ask?.refreshMemoryReceipts(in: chatID)
+        }
+        .onChange(of: viewedID, initial: true) { _, id in ask?.setViewedThread(id, forSurface: surfaceID) }
+        .onDisappear { ask?.setViewedThread(nil, forSurface: surfaceID) }
+    }
+
+    // MARK: - Actions - Subviews
+
+    private var pairingPrompt: some View {
+        ContentUnavailableView {
+            Label("Connect a Mac for Ask", systemImage: "desktopcomputer")
+        } description: {
+            Text("Pair a Mac running Ohm in Settings → Devices to ask about pages and projects.")
+        } actions: {
+            Button("Open Devices Settings") { model.openSettings(section: .devices) }
+                .buttonStyle(.glass)
+        }
+    }
+
+    private func transcript(of chat: BrowserAskThread, in ask: AskSessionStore) -> some View {
+        OrbitAskTranscriptScrollView(
+            scrollIdentity: chat.id,
+            isRunning: chat.isRunning,
+            bottomInset: 12,
+            scrollToBottomTrigger: chat.turns.count,
+            finder: model.askFinder,
+            quoting: model.askQuoting,
+            pace: pace,
+            places: places
+        ) {
+            OrbitAskTurns(turns: chat.turns, places: places, spacing: 20) { index, turn in
+                VStack(alignment: .leading, spacing: 14) {
+                    if index > 0,
+                        let handoff = OrbitAskHandoffRow.transition(
+                            from: chat.turns[index - 1], to: turn,
+                            fallbackProviderID: chat.providerID
+                                ?? ask.defaultSelection(for: chat.hostDeviceID).providerID,
+                            ask: ask)
+                    {
+                        handoff
+                    }
+                    OrbitAskTurnView(
+                        latest: turn,
+                        thread: chat,
+                        ask: ask,
+                        found: model.askFinder.found(in: turn),
+                        isCompact: horizontalSizeClass != .regular,
+                        bodyFontSize: bodySize,
+                        onEditAndResend: { model.send(.typedPrompt($0)) },
+                        onOpenSettings: { model.openSettings(section: .devices) },
+                        onOpenLink: { model.openLink($0, from: $1) }
+                    )
+                }
+            } footer: {
+                OrbitAskHandoffRow.pendingTransition(for: chat, ask: ask)
+            }
+            .padding(.vertical, 16)
+            .frame(maxWidth: Self.readingWidth, alignment: .leading)
+            .padding(.horizontal, margin)
+            .frame(maxWidth: .infinity)
+            .environment(\.orbitAskQuoting, model.askQuoting)
+            .environment(\.orbitAskPace, pace)
+        }
+        .onChange(of: chat.id, initial: true) { model.askQuoting.open(chat.id, in: ask) }
+        .onChange(of: model.askQuoting.losses) {
+            model.pages.notices.show(
+                BrowserNotice(
+                    message: String(localized: "The quoted words have changed"), systemImage: "text.quote"))
+        }
+        .onChange(of: model.askQuoting.sends) { model.sendPrompt() }
+        .scrollDismissesKeyboard(.interactively)
+        .modifier(OrbitAskFinding(finder: model.askFinder, thread: chat, ask: ask))
+    }
+}

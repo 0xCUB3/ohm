@@ -186,23 +186,6 @@ final class EnginePage: BrowserFindExecuting {
         }
     }
 
-    /// The trust the page's current document was verified with, rebuilt from
-    /// the engine's certificates with an SSL policy for `host`, for the
-    /// certificate sheet; nil when the document came over no verified TLS.
-    func serverTrust(host: String?) -> SecTrust? {
-        guard pages.isReady, !closed else { return nil }
-        let chain = pages.request(PageCertificates(pageID: id)).certificates
-        guard !chain.isEmpty else { return nil }
-        let certificates = chain.compactMap { SecCertificateCreateWithData(nil, $0 as CFData) }
-        guard certificates.count == chain.count else { return nil }
-        var trust: SecTrust?
-        let policy = SecPolicyCreateSSL(true, host as CFString?)
-        guard SecTrustCreateWithCertificates(certificates as CFArray, policy, &trust) == errSecSuccess else {
-            return nil
-        }
-        return trust
-    }
-
     // MARK: - Actions - Inspector
 
     /// Opens the engine's inspector on the page, on `panel` when the engine
@@ -220,12 +203,6 @@ final class EnginePage: BrowserFindExecuting {
     var isInspected: Bool {
         guard pages.isReady, !closed else { return false }
         return pages.request(PageInspected(pageID: id))
-    }
-
-    /// Whether an inspector opened on `panel` starts there, rather than
-    /// wherever it last was.
-    func inspectorStarts(on panel: InspectorPanel) -> Bool {
-        inspectorPanels.contains(panel)
     }
 
     // MARK: - Actions - Sites
@@ -250,36 +227,9 @@ final class EnginePage: BrowserFindExecuting {
         pages.request(ShowBlockedPopups(pageID: id))
     }
 
-    /// The person's answer to a bar the engine raised; false when there is no
-    /// such bar.
-    func answerInfoBar(_ barID: Int, with answer: InfoBarAnswer) -> Bool {
-        pages.request(AnswerInfoBar(pageID: id, infoBarID: barID, answer: answer))
-    }
-
     /// Asks an engine that fetches the page's icon to fetch it again.
     func refreshIcon() {
         pages.request(RefreshPageIcon(pageID: id))
-    }
-
-    // MARK: - Actions - Screen sharing
-
-    /// The person's answer to the engine's offer of tabs to share, `shareID`:
-    /// the tab whose page is `tabPageID` for `.tab`, with its sound when
-    /// `audio`. False when the request already ended, or the tab can no
-    /// longer be shared.
-    @discardableResult
-    func chooseShareSource(
-        _ shareID: UUID, choice: ShareSourceChoice, tabPageID: UUID? = nil, audio: Bool = false
-    ) -> Bool {
-        pages.request(
-            ChooseShareSource(pageID: id, shareID: shareID, choice: choice, tabPageID: tabPageID, audio: audio))
-    }
-
-    /// Stops every tab sharing the page takes part in. False when it takes
-    /// part in none.
-    @discardableResult
-    func stopTabSharing() -> Bool {
-        pages.request(StopTabSharing(pageID: id))
     }
 
     // MARK: - Actions - Notifications

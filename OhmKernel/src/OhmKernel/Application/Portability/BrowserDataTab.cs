@@ -16,7 +16,7 @@ internal sealed record BrowserDataTab(Guid Id, string Title, NativeTabContent? N
 
     /// What a tab showing neither a page nor a native view is called and shows.
     private const string StartPageTitle = "Start Page";
-    private const string StartPageSymbol = "flag.fill";
+    private const string StartPageSymbol = "star";
 
     /// The longest kind of native view a file names.
     private const int MaximumNativeKind = 128;

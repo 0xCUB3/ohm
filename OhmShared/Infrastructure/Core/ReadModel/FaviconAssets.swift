@@ -63,6 +63,9 @@ final class FaviconAssets {
 
     // MARK: - Variables
 
+    /// Whose the icons of pages that haven't opened are, which no Space's data clears.
+    private static let unopened = UUID()
+
     @ObservationIgnored private var slots: [UUID: Slot] = [:]
     /// The image each saved or pinned tab keeps for the page at its saved
     /// address, which it wears again when it returns there. Read only then,
@@ -111,6 +114,17 @@ final class FaviconAssets {
             return nil
         }
         return slot.image
+    }
+
+    // MARK: - Actions - Fetching
+
+    /// Gives a tab that wears none the icon its site keeps at the usual address, for a page that hasn't opened here, such
+    /// as one an agent pinned or another device sent.
+    func fetchIcon(of tabID: UUID, at page: URL) async {
+        guard let data = await BrowserFaviconFallbackLoader.shared.data(for: page, profileID: Self.unopened),
+            slots[tabID]?.data == nil
+        else { return }
+        setImage(data, of: tabID)
     }
 
     // MARK: - Actions - Keeping

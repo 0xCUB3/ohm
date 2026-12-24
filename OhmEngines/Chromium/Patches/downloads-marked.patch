@@ -1,0 +1,28 @@
+# Ohm: a download is marked as one even though the app doesn't have macOS mark
+# every file it writes, which programs built by Ask's agents would inherit.
+
+--- a/components/services/quarantine/quarantine_mac.mm
++++ b/components/services/quarantine/quarantine_mac.mm
+@@ -113,11 +113,17 @@
+ 
+   NSMutableDictionary* properties = [GetQuarantineProperties(file) mutableCopy];
+   if (!properties) {
+-    // If there are no quarantine properties, then either there was some error
+-    // or the file isn't quarantined (e.g. because the user set exclusions for
+-    // certain file types). Don't add any metadata, because that will cause the
+-    // file to be quarantined against the user's wishes.
+-    return;
++    // Ohm: macOS marks nothing Ohm writes by itself, so that a program Ask's
++    // agent builds can run. A download is marked here instead.
++    properties = [NSMutableDictionary dictionary];
++    NSBundle* app = NSBundle.mainBundle;
++    if (NSString* name = [app objectForInfoDictionaryKey:@"CFBundleName"]) {
++      properties[base::apple::CFToNSPtrCast(kLSQuarantineAgentNameKey)] = name;
++    }
++    if (NSString* identifier = app.bundleIdentifier) {
++      properties[base::apple::CFToNSPtrCast(
++          kLSQuarantineAgentBundleIdentifierKey)] = identifier;
++    }
+   }
+ 
+   // kLSQuarantineAgentNameKey, kLSQuarantineAgentBundleIdentifierKey, and

@@ -8,6 +8,7 @@ from pathlib import Path
 import shutil
 import subprocess
 import sys
+import tempfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import content_filter  # noqa: E402
@@ -85,8 +86,14 @@ def main():
             return
         # The Swift models and codecs are generated from the same contract
         # records; a stale copy would misread the core, so refuse to build.
-        subprocess.run([dotnet, "run", "--project", "tools/OhmKernel.Generator", "--nologo", "--",
-                        "--check", "--root", str(repo)], cwd=core, env=environment, check=True)
+        # Parallel macOS and iOS builds share tools/OhmKernel.Generator's
+        # bin/ and obj/ folders, so serialize the generator across the repo.
+        repo_key = hashlib.sha256(str(repo.resolve()).encode()).hexdigest()[:16]
+        generator_lock = Path(tempfile.gettempdir()) / f"ohm-generator-{repo_key}.lock"
+        with generator_lock.open("a") as lock_file:
+            fcntl.flock(lock_file, fcntl.LOCK_EX)
+            subprocess.run([dotnet, "run", "--project", "tools/OhmKernel.Generator", "--nologo", "--",
+                            "--check", "--root", str(repo)], cwd=core, env=environment, check=True)
         if platform == "macosx":
             mac_core.publish(dotnet, output, architectures, environment, cross_checks)
         else:

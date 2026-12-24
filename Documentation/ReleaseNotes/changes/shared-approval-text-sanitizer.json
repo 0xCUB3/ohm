@@ -1,0 +1,10 @@
+{
+  "entries": [
+    {
+      "id": "shared-approval-text-sanitizer",
+      "category": "fixed",
+      "message": "Strip hidden bidirectional and control characters from all Ask approval cards.",
+      "platforms": ["mac", "ios"]
+    }
+  ]
+}

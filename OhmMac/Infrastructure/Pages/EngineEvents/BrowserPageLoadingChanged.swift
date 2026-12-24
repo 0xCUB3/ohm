@@ -9,6 +9,7 @@ struct BrowserPageLoadingChanged: BrowserPageEngineEvent {
 
     func apply(to page: BrowserPage) {
         guard !isLoading else { return }
+        page.topColor.settled()
         page.linkDrag?.didFinishNavigation()
         // A navigation that failed or turned into a download ends here
         // without committing.
@@ -18,6 +19,7 @@ struct BrowserPageLoadingChanged: BrowserPageEngineEvent {
             page.hasCommittedNavigationAwaitingCompletion = false
             page.completedNavigationCount += 1
             Task { [weak page] in await page?.refreshReaderModeAvailability() }
+            Task { [weak page] in await page?.translation.look(at: page?.translationDocument) }
         }
     }
 }

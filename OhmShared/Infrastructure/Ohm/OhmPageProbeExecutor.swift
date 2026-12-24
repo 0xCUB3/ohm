@@ -17,71 +17,97 @@ struct OhmPageScriptFailure: LocalizedError {
     var errorDescription: String? { message }
 }
 
-/// Ohm's page probes, the outline with element refs, acting on a ref, reading
-/// the page, waiting for a selector, highlighting a quote and a site's WebMCP
-/// tools, over any page that runs scripts.
+/// Ohm's page probes: the outline with element refs, acting on a ref, reading
+/// the page, and waiting for a selector, over any page that runs scripts.
 @MainActor
 struct OhmPageProbeExecutor {
     let page: any OhmPageScriptRunning
 
     func snapshot(
         generation: Int, interactiveOnly: Bool, showHidden: Bool, selector: String?, rootRef: String?,
-        previousTree: String?
+        previousTree: String?, frameBase: Int = 0, editors: String = "[]"
     ) async throws -> OhmPageProbe.PageSnapshot {
         let script = ProbeScript.snapshotScript(
             generation: generation, interactiveOnly: interactiveOnly, showHidden: showHidden, selector: selector,
-            previousTree: previousTree, rootRef: rootRef)
-        guard let snapshot = ProbeScript.decodeSnapshot(from: try await run(script), previousTree: previousTree) else {
-            throw OhmPageScriptFailure(message: "The page gave no outline.")
+            previousTree: previousTree, rootRef: rootRef, frameBase: frameBase, editors: editors)
+        let answer = try await run(script)
+        guard let snapshot = ProbeScript.decodeSnapshot(from: answer, previousTree: previousTree) else {
+            throw OhmPageScriptFailure(
+                message: (answer as? [String: Any])?["error"] as? String ?? "The page gave no outline.")
         }
         return snapshot
     }
 
     /// Acts on `ref`, or with `prepareOnly` checks it, scrolls it into view,
     /// focuses a field and answers where it is, for trusted input to follow.
-    func act(ref: String, action: PageActionKind, expectedOrigin: String?, prepareOnly: Bool = false) async throws
-        -> PageActionResult
+    func act(
+        ref: String, action: PageActionKind, expectedOrigin: String?, prepareOnly: Bool = false, point: CGPoint? = nil
+    )
+        async throws -> PageActionResult
     {
         ProbeScript.decodeActionResult(
             from: try await run(
                 ProbeScript.actOnRefScript(
-                    ref: ref, action: action, expectedOrigin: expectedOrigin, prepareOnly: prepareOnly)))
+                    ref: ref, action: action, expectedOrigin: expectedOrigin, prepareOnly: prepareOnly, point: point)))
     }
 
-    /// The page's readable text: its title, blocks and links.
-    func read() async throws -> (title: String, blocks: [String], links: [(text: String, url: String)]) {
-        let answer = try await run(ProbeScript.readableContentScript()) as? [String: Any]
-        let links = (answer?["links"] as? [[String: String]] ?? []).compactMap { link -> (String, String)? in
-            guard let text = link["text"], let url = link["url"], !url.isEmpty else { return nil }
+    /// What one part of a page reads as.
+    struct ReadPart {
+        let title: String
+        var blocks: [String]
+        var links: [(text: String, url: String)]
+        let nextOffset: Int?
+        let startsAtFragment: Bool
+        let media: [PageMediaItem]
+        let metadata: [String: String]
+    }
+
+    /// The page's readable text from `offset` on, with its links and media,
+    /// read without moving it.
+    func read(
+        offset: Int = 0, maxChars: Int? = nil, includesHidden: Bool = false, fromTop: Bool = false,
+        editors: String = "[]"
+    ) async throws -> ReadPart {
+        let script =
+            maxChars.map {
+                ProbeScript.readableContentScript(
+                    maxChars: $0, offset: offset, includesHidden: includesHidden, fromTop: fromTop, editors: editors)
+            }
+            ?? ProbeScript.readableContentScript(
+                offset: offset, includesHidden: includesHidden, fromTop: fromTop, editors: editors)
+        let answer = try await run(script) as? [String: Any]
+        let links = (answer?["links"] as? [[String: Any]] ?? []).compactMap { link -> (String, String)? in
+            guard let text = link["text"] as? String, let url = link["url"] as? String, !url.isEmpty else { return nil }
             return (text, url.lowercased().contains("otpauth") ? ProbeScript.redactedPlaceholder : url)
         }
-        return (answer?["title"] as? String ?? "", answer?["blocks"] as? [String] ?? [], links)
+        let media = (answer?["media"] as? [Any])
+            .flatMap { try? JSONSerialization.data(withJSONObject: $0) }
+            .flatMap { try? JSONDecoder().decode([PageMediaItem].self, from: $0) }
+        return ReadPart(
+            title: answer?["title"] as? String ?? "", blocks: answer?["blocks"] as? [String] ?? [], links: links,
+            nextOffset: answer?["nextOffset"] as? Int, startsAtFragment: answer?["startsAtFragment"] as? Bool ?? false,
+            media: media ?? [],
+            metadata: (answer?["metadata"] as? [String: Any] ?? [:]).compactMapValues { $0 as? String })
     }
 
-    func waitForSelector(_ selector: String, timeoutMs: Int) async throws -> Bool {
-        let deadline = ContinuousClock.now + .milliseconds(max(0, timeoutMs))
-        repeat {
-            if try await run(ProbeScript.waitForSelectorScript(selector)) as? Bool == true { return true }
-            try await Task.sleep(for: .milliseconds(150))
-        } while ContinuousClock.now < deadline
-        return false
+    /// The captions of the page's main media, from the tracks it offers.
+    func transcript(language: String?, offset: Int, maxChars: Int) async throws -> PageTranscript {
+        let answer = try await run(
+            PageMediaScript.transcriptScript(language: language, offset: offset, maxChars: maxChars))
+        guard let transcript = PageTranscript(decoding: answer) else {
+            throw OhmPageScriptFailure(message: "The page gave no transcript.")
+        }
+        return transcript
     }
 
-    func highlight(quote: String) async throws {
-        _ = try await run(ProbeScript.highlightQuoteScript(quote: quote))
+    /// Glides the element `ref` names into view when it isn't there already.
+    func reveal(_ ref: String) async throws -> PageShowOutcome {
+        PageShowOutcome(decoding: try await run(ProbeScript.revealScript(ref: ref)))
     }
 
-    func detectChallenge() async throws -> ChallengeDescriptor? {
-        ProbeScript.decodeChallenge(from: try await run(ProbeScript.challengeDetectionScript))
-    }
-
-    func webMCPTools() async throws -> [WebMCPToolDescriptor] {
-        ProbeScript.decodeWebMCPTools(from: try await run(ProbeScript.webMCPListScript))
-    }
-
-    func callWebMCPTool(name: String, argumentsJSON: String) async throws -> WebMCPCallResult {
-        ProbeScript.decodeWebMCPCallResult(
-            from: try await run(ProbeScript.webMCPCallScript(name: name, argumentsJSON: argumentsJSON)))
+    /// Takes the person to `place` in the page.
+    func show(_ place: PagePlace) async throws -> PageShowOutcome {
+        PageShowOutcome(decoding: try await run(PageShowScript.script(for: place)))
     }
 
     /// Runs `expression` and answers its value as text.

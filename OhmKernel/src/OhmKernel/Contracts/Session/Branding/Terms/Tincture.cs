@@ -82,12 +82,10 @@ public sealed class Tincture {
     /// The sky a Ohm sidebar washes into at its foot.
     public static readonly Tincture OhmSky = new("ohmSky", "Ohm Sky", new(0.353, 0.608, 0.784));
 
-    /// The butter of the front banner in Ohm's mark, which a Ohm Space's
-    /// figure and highlights wear.
+    /// The butter a Ohm Space's figure and highlights wear.
     public static readonly Tincture OhmButter = new("ohmButter", "Butter", new(0.949, 0.757, 0.306));
 
-    /// The coral of the middle banner in Ohm's mark, which a Ohm ohm's
-    /// field wears.
+    /// The coral a Ohm ohm's field wears.
     public static readonly Tincture OhmCoral = new("ohmCoral", "Coral", new(0.914, 0.376, 0.294));
 
     // The simple houses' colors, from Ohm's brand.

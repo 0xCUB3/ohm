@@ -1,0 +1,10 @@
+{
+  "entries": [
+    {
+      "id": "switch-site-engine-to-chromium-mac",
+      "category": "improved",
+      "platforms": ["mac"],
+      "message": "Added per-site engine switching and rule management in the tab menu, Command Palette, Page menu, and Browser Engine settings when Chromium is available."
+    }
+  ]
+}

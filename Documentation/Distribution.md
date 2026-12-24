@@ -269,7 +269,9 @@ Before publishing a stable tag:
    **Deploy ohm.invalid** run in `ohm-browser/ohm.invalid` is green.
    The stable release will validate its exact source again;
 4. confirm the commit's Chromium engine is published:
-   `gh release view "$(python3 Scripts/control-plane/chromium_engine.py tag)"`;
+   `gh release view "$(python3 Scripts/control-plane/chromium_engine.py tag)"`,
+   and that the app can download its scriptlet resources:
+   `python3 Scripts/control-plane/ublock-resources/ublock_resources.py published --require`;
 5. confirm all seven release secrets are available to the production job;
 6. create and push the exact version tag;
 7. inspect the workflow's signature, notarization, Gatekeeper, checksum, and

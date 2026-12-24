@@ -1,0 +1,21 @@
+{
+  "entries": [
+    {
+      "id": "ios-super-copy-and-gesture-navigation",
+      "category": "improved",
+      "platforms": [
+        "ios"
+      ],
+      "message": "Links copied or shared on iPhone and iPad now remove tracking parameters through Super Copy, with refined gestures and command palette controls."
+    },
+    {
+      "id": "settings-safety-search-and-vault-polish",
+      "category": "improved",
+      "platforms": [
+        "mac",
+        "ios"
+      ],
+      "message": "Removing all website data now asks for confirmation, pairing and rename sheets submit with Return, and the Devices Paste button has clearer contrast. Settings on iPhone and iPad now groups sections with live search, and Vault displays readable activity labels and responsive policy pickers."
+    }
+  ]
+}

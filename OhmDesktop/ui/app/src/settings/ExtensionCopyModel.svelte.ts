@@ -1,7 +1,6 @@
 import type { Attachment } from "svelte/attachments";
 
 import {
-    EngineKind,
     type ExtensionCopyDestinationList,
     ExtensionCopyDestinations,
     ExtensionCopyLabel,
@@ -75,7 +74,6 @@ export class ExtensionCopyModel {
         this.text = TextFormat.shared;
         this.question = ExtensionCopyDestinations({
             spaceId: tab.space.id,
-            engine: EngineKind.chromium,
             extensionId: item.id,
         });
         this.answer = $state.raw(null);

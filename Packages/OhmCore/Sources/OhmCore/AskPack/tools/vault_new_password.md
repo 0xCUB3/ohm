@@ -1,0 +1,1 @@
+Make a strong password for the sign-up or change-password form in a tab, save it in Ohm Vault, and fill the form's new password fields. Never returns the password. It fills the current password too, where the form asks for it. Tell the person that a new one was made and saved.

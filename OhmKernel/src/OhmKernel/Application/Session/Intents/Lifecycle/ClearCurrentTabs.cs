@@ -64,7 +64,7 @@ public sealed record ClearCurrentTabs(Guid WorkspaceId, Guid WindowId, Guid Spac
     private static IEnumerable<Guid> Clearing(IReadOnlyList<TabState> tabs, Guid? shown, bool keepsShownTab) {
         var (first, last) = Kept(tabs, shown, keepsShownTab);
         for (int at = 0; at < tabs.Count; at++)
-            if (!tabs[at].Placement.IsDurable && (at < first || at > last)) yield return tabs[at].Id;
+            if (tabs[at].Placement == TabPlacement.Current && (at < first || at > last)) yield return tabs[at].Id;
     }
 
     /// Where the tabs a clear keeps start and end in `tabs`: with

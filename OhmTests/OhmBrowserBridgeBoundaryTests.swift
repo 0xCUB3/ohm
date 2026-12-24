@@ -1,0 +1,857 @@
+import AppKit
+import OhmAgentRuntime
+import OhmCore
+import OhmDeviceLink
+import OhmMemory
+import WebKit
+import XCTest
+
+@testable import Ohm
+
+/// What Ask's agents and the `ohm` command may reach through the browser
+/// bridge: the person's own unlocked Spaces, never a locked Space's tabs or a
+/// private window's, and never Ohm's password suggestions.
+@MainActor
+final class OhmBrowserBridgeBoundaryTests: XCTestCase {
+    // MARK: - Static Variables
+
+    private static let signInAddress = URL(string: "https://login.ohm.test/")!
+    private static let signInDocument = """
+        <!doctype html>
+        <style>input { display: block; width: 220px; height: 32px; margin: 12px; }</style>
+        <form onsubmit="event.preventDefault()">
+          <input id="email" aria-label="Email" autocomplete="username">
+          <input id="password" aria-label="Password" type="password" autocomplete="current-password">
+          <button>Sign In</button>
+        </form>
+        """
+
+    // MARK: - Actions - Targets
+
+    func testAskBridgeTargetsActiveNormalWindowAndRespectsExplicitPageAndLocks() async throws {
+        let app = try BrowserMacApplication()
+        let bridge = OhmOhmBrowserBridge(application: app)
+        let space = try XCTUnwrap(app.browser.shownSpace)
+        let request = BrowserMacWindowRequest.normal(sourceWindowID: app.browser.windowID)
+        let model = try XCTUnwrap(app.windowCoordinator.model(for: request))
+        defer { app.windowCoordinator.closeWindow(request.id) }
+
+        let firstTabID = try XCTUnwrap(
+            model.browser.openNewTab(
+                url: try XCTUnwrap(URL(string: "https://example.com/first")), in: space.id, selecting: true))
+        let videoTabID = try XCTUnwrap(
+            model.browser.openNewTab(
+                url: try XCTUnwrap(URL(string: "https://video.example/watch?v=1")), in: space.id, selecting: true))
+        app.browser.selectSpace(space.id)
+        app.browser.selectTab(firstTabID)
+
+        // Active tab follows the normal window model, not the headless application.browser store.
+        let activeID = await bridge.activeTabID()
+        XCTAssertEqual(activeID, videoTabID)
+        let listed = await bridge.listTabs(includePrivate: false)
+        XCTAssertTrue(listed.contains { $0.id == videoTabID && $0.isActive })
+        XCTAssertFalse(listed.contains { $0.id == firstTabID && $0.isActive })
+
+        // Focusing mutates the normal window model instead of only application.browser.
+        let focused = await bridge.focusTab(id: firstTabID)
+        XCTAssertTrue(focused)
+        XCTAssertEqual(model.browser.selectedTabID(in: space.id), firstTabID)
+
+        // Shared pinned tabs selected in a Sub-Space resolve as active and return metadata.
+        let pinnedID = try XCTUnwrap(
+            model.browser.openNewTab(
+                url: try XCTUnwrap(URL(string: "https://video.example/pinned")), in: space.id, selecting: false))
+        model.browser.selectSpace(space.id)
+        model.browser.pinTab(pinnedID)
+        XCTAssertEqual(space.tabs.model(pinnedID)?.placement, .pinned)
+        let beforeIDs = Set(model.browser.spaceModels.map(\.id))
+        try model.browser.addSpace(sharingWith: space.id)
+        let subSpace = try XCTUnwrap(model.browser.spaceModels.first { !beforeIDs.contains($0.id) })
+        XCTAssertEqual(subSpace.profileID, space.profileID)
+        XCTAssertTrue(subSpace.shownPins.isEmpty, "A new Space starts with none of the pins of the one it shares with.")
+        try model.browser.family.commit(
+            SetSeparatePinnedTabs(
+                workspaceID: model.browser.family.workspaceID, spaceID: subSpace.id, separates: false),
+            from: model.browser)
+        model.browser.selectSpace(subSpace.id)
+        model.browser.selectTab(pinnedID)
+        let subActiveID = await bridge.activeTabID()
+        XCTAssertEqual(subActiveID, pinnedID)
+        let subMeta = bridge.tabMetadata(for: pinnedID, in: subSpace.id)
+        XCTAssertEqual(subMeta.address, "https://video.example/pinned")
+        XCTAssertEqual(bridge.pageToName(ofTab: pinnedID, in: subSpace.id).address, subMeta.address)
+
+        // A page no chip shows, such as a local file, gives nothing away, its title included.
+        let fileID = try XCTUnwrap(
+            model.browser.openNewTab(
+                url: URL(fileURLWithPath: "/tmp/Private Plans.html"), in: subSpace.id, selecting: false))
+        let filePage = bridge.pageToName(ofTab: fileID, in: subSpace.id)
+        XCTAssertNil(filePage.title)
+        XCTAssertNil(filePage.address)
+
+        // Locked Space suppresses activeTabID and tabMetadata.
+        app.browser.setSpaceLock(true, in: subSpace.id)
+        let lockedActiveID = await bridge.activeTabID()
+        XCTAssertNil(lockedActiveID)
+        let lockedMeta = bridge.tabMetadata(for: pinnedID, in: subSpace.id)
+        XCTAssertNil(lockedMeta.title)
+        XCTAssertNil(lockedMeta.address)
+        app.browser.unlockForTesting(subSpace.value.seed)
+        app.browser.setSpaceLock(false, in: subSpace.id)
+
+        // Explicit per-turn attached page overrides a stale thread boundTabID.
+        let explicitLink = app.browser.core.linkToCopy(
+            try XCTUnwrap(URL(string: "https://video.example/watch?v=1")), title: "Video")
+        let explicitPage = BrowserAskPageContext(
+            link: explicitLink, title: "Video", tabID: videoTabID, spaceID: space.id)
+        let turnWithPage = BrowserAskTurnRequest(
+            threadID: UUID(), turnID: UUID(), prompt: "reload", steer: false,
+            providerID: nil, modelID: nil, effortID: nil, workspacePath: nil, clearWorkspace: false,
+            hostDeviceID: nil, remoteSessionID: nil, page: explicitPage,
+            boundTabID: firstTabID, spaceID: space.id)
+        XCTAssertEqual(OhmMacAskBackend.targetTabID(for: turnWithPage), videoTabID)
+        let turnWithoutPage = BrowserAskTurnRequest(
+            threadID: UUID(), turnID: UUID(), prompt: "reload", steer: false,
+            providerID: nil, modelID: nil, effortID: nil, workspacePath: nil, clearWorkspace: false,
+            hostDeviceID: nil, remoteSessionID: nil, page: nil,
+            boundTabID: firstTabID, spaceID: space.id)
+        XCTAssertEqual(OhmMacAskBackend.targetTabID(for: turnWithoutPage), firstTabID)
+
+        // A prompt without a page names no site, however the window looks, so no note for one goes with it.
+        model.browser.selectSpace(space.id)
+        model.browser.selectTab(videoTabID)
+        let turnWithoutAnyPage = BrowserAskTurnRequest(
+            threadID: UUID(), turnID: UUID(), prompt: "hello", steer: false,
+            providerID: nil, modelID: nil, effortID: nil, workspacePath: nil, clearWorkspace: false,
+            hostDeviceID: nil, remoteSessionID: nil, page: nil, spaceID: space.id)
+        XCTAssertNil(OhmMacAskBackend.targetTabID(for: turnWithoutAnyPage))
+        XCTAssertNil(bridge.memoryOrigin(for: turnWithoutAnyPage).access.origin)
+        XCTAssertNotNil(bridge.memoryOrigin(for: turnWithPage).access.origin)
+    }
+
+    /// A chat is told the pages its own Space keeps, and nothing of a locked Space, of a private one, or when it
+    /// names no Space. A paired device's prompt for a Space this Mac has locked starts nothing.
+    func testOnlyAChatsOwnUnlockedSpaceTellsItAnything() async throws {
+        let app = try BrowserMacApplication()
+        let windows = BrowserMacWindows(application: app, engineHost: WebKitShellHost())
+        let space = try XCTUnwrap(app.browser.shownSpace)
+        let kept = try Self.openTab("https://trains.ohm.test/", in: space, of: app.browser)
+        XCTAssertTrue(app.browser.moveSessionTab(kept, in: space.id, to: .saved, folderID: nil))
+        let bridge = OhmOhmBrowserBridge(application: app)
+        func told(_ spaceID: UUID?) -> String? {
+            bridge.spaceContext(
+                for: BrowserAskTurnRequest(
+                    threadID: UUID(), turnID: UUID(), prompt: "Hi", steer: false, providerID: nil, modelID: nil,
+                    effortID: nil, workspacePath: nil, clearWorkspace: false, hostDeviceID: nil,
+                    remoteSessionID: nil, page: nil, spaceID: spaceID))
+        }
+
+        XCTAssertEqual(told(space.id)?.contains("https://trains.ohm.test/"), true)
+        XCTAssertNil(told(nil))
+        windows.openPrivateWindow()
+        defer { app.closePrivateBrowsingWindow() }
+        let privateSpace = try XCTUnwrap(app.privateBrowser.shownSpace)
+        XCTAssertNil(told(privateSpace.id))
+
+        app.browser.setSpaceLock(true, in: space.id)
+        XCTAssertNil(told(space.id))
+        await assertRefused("spaceContents") {
+            _ = try await bridge.spaceContents(of: space.id.uuidString, includingChats: false)
+        }
+        let host = OhmMacDeviceLinkHost(
+            application: app, bridge: OhmDeviceLinkBridge(), ask: { app.ohm.activate().ask })
+        for spaceID in [space.id, UUID()] {
+            let answer = host.send(RemoteChatSendRequest(prompt: "Hi", spaceID: spaceID))
+            XCTAssertNotNil(answer?.messages.last?.errorMessage)
+        }
+        XCTAssertEqual(app.ohm.activate().ask.threads.count, 0)
+    }
+
+    /// An agent's setup makes a Space once, moves the person nowhere, never reaches a locked Space, and goes with Undo.
+    func testASetUpSpaceIsMadeOnceBehindThePersonAndUndoTakesItBack() async throws {
+        let app = try BrowserMacApplication()
+        let request = BrowserMacWindowRequest.normal(sourceWindowID: app.browser.windowID)
+        let model = try XCTUnwrap(app.windowCoordinator.model(for: request))
+        defer { app.windowCoordinator.closeWindow(request.id) }
+        let window = NSWindow()
+        model.pages.bindNativeWindow(window)
+        let home = try XCTUnwrap(model.browser.shownSpace)
+        let mine = try Self.openTab("https://mine.ohm.test/", in: home, of: model.browser)
+        let file = FileManager.default.temporaryDirectory.appending(path: "Big O \(UUID().uuidString).pdf")
+        try Data("%PDF-1.4".utf8).write(to: file)
+        defer { try? FileManager.default.removeItem(at: file) }
+        let dispatcher = AgentToolDispatcher(bridge: OhmOhmBrowserBridge(application: app))
+        func setUp(_ arguments: [String: Any]) async -> AgentToolResult {
+            await dispatcher.dispatch(
+                AgentToolCall(name: "browser_spaces", argumentsJSON: OhmJSON.string(arguments)),
+                context: AgentPolicyContext(trustDialMode: .handsFree))
+        }
+        let setup: [String: Any] = [
+            "space": "Interview Prep", "symbol": "book", "color": "rose",
+            "pages": [
+                ["url": "https://LeetCode.com"], ["url": file.path, "as": "saved"],
+                ["url": "https://neetcode.io/roadmap", "folder": "Reading"],
+            ],
+        ]
+        let first = await setUp(setup)
+        XCTAssertFalse(first.isError, first.contentJSON)
+        // Edit › Undo still has it once the notice is gone.
+        model.chrome.notices.dismiss(try XCTUnwrap(model.chrome.notices.shown))
+        let space = try XCTUnwrap(model.browser.spaceModels.first { $0.settings.name == "Interview Prep" })
+        let made = space.tabs.models.filter { !$0.isStartPage }
+        XCTAssertEqual(made.filter { $0.placement == .pinned }.count, 1)
+        XCTAssertEqual(made.filter { $0.placement == .saved }.count, 2)
+        XCTAssertEqual(space.folders.models.map(\.title), ["Reading"])
+        XCTAssertEqual(space.settings.accent, .rose)
+        XCTAssertEqual(space.settings.symbol, "book")
+
+        let second = await setUp(setup)
+        XCTAssertTrue(second.contentJSON.contains(#""changed":false"#), second.contentJSON)
+        XCTAssertEqual(space.tabs.models.filter { !$0.isStartPage }.map(\.id), made.map(\.id))
+        XCTAssertEqual(model.browser.shownSpace?.id, home.id)
+        XCTAssertEqual(model.browser.selectedTabID(in: home.id), mine)
+
+        app.browser.setSpaceLock(true, in: space.id)
+        let locked = await setUp(["space": "interview prep", "pages": [["url": "https://other.ohm.test"]]])
+        XCTAssertTrue(locked.isError)
+        XCTAssertEqual(model.browser.spaceModels.filter { $0.settings.name == "Interview Prep" }.count, 1)
+        app.browser.unlockForTesting(space.value.seed)
+
+        XCTAssertEqual(window.undoManager?.canUndo, true)
+        window.undoManager?.undo()
+        try await waitUntil("the Space to go") { model.browser.spaceModel(space.id) == nil }
+        XCTAssertEqual(model.browser.selectedTabID(in: home.id), mine)
+    }
+
+    func testAChatsTabsAreItsOwnAndTakeNothingFromThePerson() async throws {
+        let app = try BrowserMacApplication()
+        let request = BrowserMacWindowRequest.normal(sourceWindowID: app.browser.windowID)
+        let model = try XCTUnwrap(app.windowCoordinator.model(for: request))
+        defer { app.windowCoordinator.closeWindow(request.id) }
+        let space = try XCTUnwrap(app.browser.shownSpace)
+        let mine = try XCTUnwrap(
+            model.browser.openNewTab(url: try XCTUnwrap(URL(string: "about:blank")), in: space.id, selecting: true))
+        let order = space.sidebar.section(.current).rows.map(\.id)
+
+        let chat = UUID()
+        let bridge = OhmOhmBrowserBridge(application: app).hand(for: chat)
+        let other = OhmOhmBrowserBridge(application: app).hand(for: UUID())
+        bridge.homeSpaceID = space.id
+        let page = try XCTUnwrap(URL(string: "about:blank"))
+        let first = try XCTUnwrap(model.browser.openAgentTab(page, for: chat, in: space.id))
+        let second = try XCTUnwrap(model.browser.openAgentTab(page, for: chat, in: space.id))
+
+        XCTAssertEqual(model.browser.selectedTabID(in: space.id), mine)
+        XCTAssertEqual(space.sidebar.section(.current).rows.map(\.id), order)
+        let own = await bridge.listTabs(includePrivate: false).filter(\.isAgentTab).map(\.id)
+        XCTAssertEqual(Set(own), [first, second])
+        let seenByOther = await other.listTabs(includePrivate: false).map(\.id)
+        XCTAssertFalse(seenByOther.contains(first), "Another chat's tabs are neither its own nor the person's")
+
+        // The person looks at one and keeps the other: neither closes with the chat.
+        model.browser.selectTab(first)
+        let closedWhileShown = await bridge.closeTab(id: first)
+        XCTAssertFalse(closedWhileShown)
+        XCTAssertTrue(model.browser.keepAgentTab(second, in: space.id))
+        let third = try XCTUnwrap(model.browser.openAgentTab(page, for: chat, in: space.id))
+        XCTAssertTrue(model.browser.closeAgentTabs(of: chat, keepingShown: true))
+        XCTAssertNil(space.tabs.model(third))
+        XCTAssertEqual(space.tabs.model(first)?.placement, .current)
+        XCTAssertEqual(space.tabs.model(second)?.placement, .current)
+        XCTAssertEqual(model.browser.selectedTabID(in: space.id), first)
+        let left = await bridge.listTabs(includePrivate: false).filter(\.isAgentTab)
+        XCTAssertTrue(left.isEmpty)
+    }
+
+    // MARK: - Actions - Locked Spaces
+
+    /// A Space that locks takes its tabs out of every listing and refuses
+    /// every way to read or act on one, whichever ID the agent kept.
+    func testTheBridgeRefusesEveryToolOnALockedSpacesTab() async throws {
+        let app = try BrowserMacApplication()
+        let bridge = OhmOhmBrowserBridge(application: app)
+        let space = try XCTUnwrap(app.browser.shownSpace)
+        let tabID = try Self.openTab("https://locked.ohm.test/", in: space, of: app.browser)
+        let listed = await bridge.listTabs(includePrivate: true)
+        XCTAssertTrue(listed.contains { $0.id == tabID })
+
+        app.browser.setSpaceLock(true, in: space.id)
+
+        await assertOutOfReach(tabID, of: bridge)
+        let spaces = await bridge.listSpaces()
+        XCTAssertFalse(spaces.contains { $0.id == space.id })
+        let before = space.tabs.models.map(\.id)
+        await assertRefused("openTab") {
+            _ = try await bridge.openTab(url: try Self.url("https://opened.ohm.test/"), background: false)
+        }
+        XCTAssertEqual(space.tabs.models.map(\.id), before)
+    }
+
+    // MARK: - Actions - Pages taken out
+
+    /// A tab the person took out of the chat leaves every listing and refuses every tool, until it is back.
+    func testTheBridgeRefusesEveryToolOnATabTakenOutOfTheChat() async throws {
+        let app = try BrowserMacApplication()
+        let space = try XCTUnwrap(app.browser.shownSpace)
+        let tabID = try Self.openTab("https://out.ohm.test/", in: space, of: app.browser)
+        app.browser.selectTab(try Self.openTab("https://in.ohm.test/", in: space, of: app.browser))
+        let bridge = OhmOhmBrowserBridge(application: app).hand(for: UUID())
+        var takenOut: Set<UUID> = [tabID]
+        bridge.takenOut = { takenOut }
+
+        await assertOutOfReach(tabID, of: bridge)
+
+        takenOut = []
+        let listed = await bridge.listTabs(includePrivate: false).map(\.id)
+        XCTAssertTrue(listed.contains(tabID))
+    }
+
+    /// What a step was already reading of the page as the person took it out never reaches the agent.
+    func testAStepUnderWayAsItsTabIsTakenOutAnswersNothingOfIt() async throws {
+        let app = try BrowserMacApplication()
+        let server = try await OhmHiddenCopyTests.Server(html: "<title>Opened</title><p>Private words</p>")
+        defer { server.listener.cancel() }
+        let space = try XCTUnwrap(app.browser.shownSpace)
+        let bridge = OhmOhmBrowserBridge(application: app).hand(for: UUID())
+        var takenOut: Set<UUID> = []
+        bridge.takenOut = { takenOut }
+        let tabID = try await bridge.openTab(url: server.url, background: true).id
+        let dispatcher = AgentToolDispatcher(bridge: bridge)
+        await dispatcher.resetScopeForNewRun(personWords: "", personRequest: "", attachedTabs: [tabID])
+        await dispatcher.startDriving(attachedTabs: 1)
+        let script =
+            "document.title = 'Running'; await new Promise((r) => setTimeout(r, 2000)); return document.body.innerText"
+        let call = AgentToolCall(
+            name: "browser_evaluate",
+            argumentsJSON: OhmJSON.string(["tabID": tabID.uuidString, "expression": script]))
+        let context = AgentPolicyContext(
+            trustDialMode: .ask, approvalHandler: { _ in true }, permissions: { AgentPermissions(mode: .handsFree) })
+
+        let whole = await dispatcher.dispatch(call, context: context)
+        XCTAssertTrue(whole.contentJSON.contains("Private words"), whole.contentJSON)
+
+        let reset = try await bridge.evaluateScript(tabID: tabID, expression: "document.title = 'Waiting'")
+        XCTAssertTrue(reset.contains("Waiting"))
+        try await waitUntil("the title to change back") { space.tabs.model(tabID)?.displayTitle == "Waiting" }
+        let running = Task { await dispatcher.dispatch(call, context: context) }
+        try await waitUntil("the script to start") { space.tabs.model(tabID)?.displayTitle == "Running" }
+        takenOut = [tabID]
+        let refused = await running.value
+        XCTAssertTrue(refused.isError)
+        XCTAssertFalse(refused.contentJSON.contains("Private words"), refused.contentJSON)
+        XCTAssertTrue(refused.contentJSON.contains("You took this page out of the chat."), refused.contentJSON)
+    }
+
+    /// A chat `ohmd` runs reaches Ohm as any command line agent does, and says which chat it is. The pages out of that
+    /// one stay out of it alone.
+    func testAChatOfTheDaemonFollowsThePagesTakenOutOfIt() async throws {
+        let app = try BrowserMacApplication()
+        let (host, socket) = try await commandLine(of: app)
+        defer { host.stop() }
+        let space = try XCTUnwrap(app.browser.shownSpace)
+        let tabID = try Self.openTab("https://out.ohm.test/", in: space, of: app.browser)
+        let address = try XCTUnwrap(
+            OhmMacDeviceLinkHost.openPages(in: app.browser.core).first { $0.id == tabID }?.address)
+        let (chatID, otherID) = (UUID(), UUID())
+        func sees(_ chatID: UUID?) async throws -> Bool {
+            let client = OhmSocketClient(
+                target: OhmLiveTarget(socketPath: socket.path, chatID: chatID), timeoutSeconds: 20)
+            return try await Task.detached { try client.callTool("browser_tabs") }.value.contains(tabID.uuidString)
+        }
+        func takeOut(_ pages: [String], of chatID: UUID) async {
+            let client = OhmSocketClient(target: OhmLiveTarget(socketPath: socket.path), timeoutSeconds: 20)
+            let answered = await Task.detached { client.socket(forChat: chatID, takenOutPages: pages) }.value
+            XCTAssertEqual(answered, socket.path)
+        }
+
+        let unknown = try await sees(chatID)
+        XCTAssertFalse(unknown, "A chat Ohm hasn't heard about reads no tab")
+        await takeOut([], of: otherID)
+        await takeOut([BrowserAskPageContext.fingerprint(of: address)], of: chatID)
+        let seen = try await [sees(chatID), sees(otherID), sees(nil)]
+        XCTAssertEqual(seen, [false, true, true])
+        let client = OhmSocketClient(
+            target: OhmLiveTarget(socketPath: socket.path, chatID: chatID), timeoutSeconds: 20)
+        await assertRefused("browser_read") {
+            _ = try await Task.detached { try client.callTool("browser_read", arguments: ["tabID": tabID.uuidString]) }
+                .value
+        }
+
+        await takeOut([], of: chatID)
+        let back = try await sees(chatID)
+        XCTAssertTrue(back)
+    }
+
+    // MARK: - Actions - Private windows
+
+    /// A private window's tab is never listed, even to an agent that asks for
+    /// private ones, and refuses every way to read or act on it.
+    func testTheBridgeRefusesEveryToolOnAPrivateWindowsTab() async throws {
+        let app = try BrowserMacApplication()
+        let windows = BrowserMacWindows(application: app, engineHost: WebKitShellHost())
+        let bridge = OhmOhmBrowserBridge(application: app)
+        windows.openPrivateWindow()
+        defer { app.closePrivateBrowsingWindow() }
+        let privateSpace = try XCTUnwrap(app.privateBrowser.shownSpace)
+        let tabID = try Self.openTab("https://private.ohm.test/", in: privateSpace, of: app.privateBrowser)
+
+        await assertOutOfReach(tabID, of: bridge)
+        let spaces = await bridge.listSpaces()
+        XCTAssertFalse(spaces.contains { $0.id == privateSpace.id })
+        let before = privateSpace.tabs.models.map(\.id)
+        _ = try? await bridge.openTab(url: try Self.url("https://opened.ohm.test/"), background: false)
+        XCTAssertEqual(
+            privateSpace.tabs.models.map(\.id), before, "An agent's tab must never open in a private window.")
+    }
+
+    // MARK: - Actions - Command line
+
+    /// The `ohm` command reaches the same tabs over its socket: one it can
+    /// list and not once its Space locks, and never a private window's.
+    func testTheCommandLineReachesNeitherALockedSpaceNorAPrivateWindow() async throws {
+        let app = try BrowserMacApplication()
+        let windows = BrowserMacWindows(application: app, engineHost: WebKitShellHost())
+        let (host, socket) = try await commandLine(of: app)
+        defer { host.stop() }
+        let client = OhmSocketClient(target: OhmLiveTarget(socketPath: socket.path), timeoutSeconds: 20)
+        /// Runs a tool as the `ohm` command does, off the main thread that answers it.
+        func ohm(_ tool: String, _ arguments: [String: String] = [:]) async throws -> String {
+            try await Task.detached { try client.callTool(tool, arguments: arguments) }.value
+        }
+
+        let space = try XCTUnwrap(app.browser.shownSpace)
+        let tabID = try Self.openTab("https://locked.ohm.test/", in: space, of: app.browser)
+        windows.openPrivateWindow()
+        defer { app.closePrivateBrowsingWindow() }
+        let privateSpace = try XCTUnwrap(app.privateBrowser.shownSpace)
+        let privateTabID = try Self.openTab("https://private.ohm.test/", in: privateSpace, of: app.privateBrowser)
+
+        let open = try await ohm("browser_tabs")
+        XCTAssertTrue(open.contains(tabID.uuidString))
+        XCTAssertFalse(open.contains(privateTabID.uuidString))
+
+        app.browser.setSpaceLock(true, in: space.id)
+        let locked = try await ohm("browser_tabs")
+        XCTAssertFalse(locked.contains(tabID.uuidString))
+        let spaces = try await ohm("browser_spaces")
+        XCTAssertFalse(spaces.contains(space.id.uuidString))
+        for refused in [tabID, privateTabID] {
+            for tool in [
+                "browser_snapshot", "browser_read", "browser_screenshot", "browser_console", "browser_network",
+            ] {
+                await assertRefused("\(tool) on \(refused)") { _ = try await ohm(tool, ["tabID": refused.uuidString]) }
+            }
+            _ = try? await ohm("browser_close", ["tabID": refused.uuidString])
+        }
+        XCTAssertNotNil(space.tabs.model(tabID))
+        XCTAssertNotNil(privateSpace.tabs.model(privateTabID))
+    }
+
+    /// Each `ohm` command is a connection of its own, so what one opens is an ordinary tab the next one finds. A script's
+    /// borrowed tab never becomes one, and an agent that stays connected keeps its tabs to itself until it hangs up,
+    /// which leaves them to the person.
+    func testATabOneCommandOpensIsThereForTheNextAndALastingAgentLeavesItsOwn() async throws {
+        let app = try BrowserMacApplication()
+        let (host, socket) = try await commandLine(of: app)
+        defer { host.stop() }
+        let client = OhmSocketClient(target: OhmLiveTarget(socketPath: socket.path), timeoutSeconds: 20)
+        func ohm(_ tool: String, _ arguments: [String: any Sendable] = [:]) async throws -> String {
+            try await Task.detached { try client.callTool(tool, arguments: arguments) }.value
+        }
+        let server = try await OhmHiddenCopyTests.Server(
+            html:
+                "<title>Opened</title><main><p>Hello.</p><button onclick=\"document.title='Pressed'\">More</button></main>"
+        )
+        defer { server.listener.cancel() }
+        let space = try XCTUnwrap(app.browser.shownSpace)
+        let known = Set(space.tabs.models.map(\.id))
+        let opened = { space.tabs.models.filter { !known.contains($0.id) } }
+
+        _ = try await ohm("browser_open", ["url": server.url.absoluteString, "returnSnapshot": false])
+        let tab = try XCTUnwrap(opened().first)
+        XCTAssertTrue(tab.placement.isPersons)
+        let id = tab.id.uuidString
+        let tabs = try await ohm("browser_tabs")
+        XCTAssertTrue(tabs.contains(id))
+        let outline = try await ohm("browser_snapshot", ["tabID": id])
+        XCTAssertTrue(outline.contains("More"), outline)
+        _ = try await ohm("browser_act", ["tabID": id, "ref": "e1", "action": "click"])
+        let title = try await ohm("browser_evaluate", ["tabID": id, "query": "title"])
+        XCTAssertTrue(title.contains("Pressed"), title)
+        let picture = try await ohm("browser_screenshot", ["tabID": id])
+        XCTAssertTrue(picture.contains("base64"))
+
+        let read = try await ohm(
+            "browser_repl", ["code": "await withTab('\(server.url.absoluteString)', (p) => p.title())"])
+        XCTAssertTrue(read.contains("Opened"), read)
+        XCTAssertEqual(opened().map(\.id), [tab.id], "A script's borrowed tab goes with it")
+        _ = try await ohm("browser_repl", ["code": "(await openBackgroundTab('\(server.url.absoluteString)')).id"])
+        XCTAssertEqual(opened().map(\.placement.isPersons), [true, true], "A tab a script leaves is the person's")
+        _ = try await ohm("browser_close", ["tabID": id])
+        XCTAssertFalse(opened().contains { $0.id == tab.id })
+
+        // An agent's lasting connection, as `ohm mcp` holds.
+        let left = Set(space.tabs.models.map(\.id))
+        let key = try XCTUnwrap(client.resolvedNonce())
+        let connection = try XCTUnwrap(OhmMCPStdioBridge.connectUnixSocket(path: socket.path))
+        func ask(_ method: String, _ params: [String: Any]) async throws -> String {
+            var line = try JSONSerialization.data(
+                withJSONObject: ["jsonrpc": "2.0", "id": 1, "method": method, "params": params])
+            line.append(0x0A)
+            let request = line
+            return try await Task.detached {
+                XCTAssertTrue(OhmMCPStdioBridge.writeAll(fd: connection, data: request))
+                return try XCTUnwrap(OhmMCPStdioBridge.readLineFromFD(connection))
+            }.value
+        }
+        _ = try await ask("ohm_auth", ["nonce": key, "clientName": "claude-code"])
+        _ = try await ask(
+            "tools/call",
+            ["name": "browser_open", "arguments": ["url": server.url.absoluteString, "returnSnapshot": false]])
+        let own = try XCTUnwrap(space.tabs.models.first { !left.contains($0.id) })
+        XCTAssertFalse(own.placement.isPersons)
+        let mine = try await ask("tools/call", ["name": "browser_tabs", "arguments": [String: Any]()])
+        XCTAssertTrue(mine.contains(own.id.uuidString))
+        let others = try await ohm("browser_tabs")
+        XCTAssertFalse(others.contains(own.id.uuidString))
+        Darwin.close(connection)
+        try await waitUntil("the agent's tab to become the person's") {
+            space.tabs.model(own.id)?.placement.isPersons == true
+        }
+        XCTAssertEqual(Set(space.tabs.models.map(\.id)), left.union([own.id]))
+
+        // It hangs up while a script runs: the tab the script left open stays, the one it borrowed goes.
+        let before = Set(space.tabs.models.map(\.id))
+        let busy = try XCTUnwrap(OhmMCPStdioBridge.connectUnixSocket(path: socket.path))
+        let address = server.url.absoluteString
+        let script =
+            "await openBackgroundTab('\(address)'); await withTab('\(address)', async () => { await openBackgroundTab('\(address)'); await sleep(20000) })"
+        for request: [String: Any] in [
+            ["id": 1, "method": "ohm_auth", "params": ["nonce": key, "clientName": "claude-code"]],
+            [
+                "id": 2, "method": "tools/call",
+                "params": ["name": "browser_repl", "arguments": ["code": script]],
+            ],
+        ] {
+            var line = try JSONSerialization.data(withJSONObject: request.merging(["jsonrpc": "2.0"]) { $1 })
+            line.append(0x0A)
+            XCTAssertTrue(OhmMCPStdioBridge.writeAll(fd: busy, data: line))
+        }
+        let scripts = { space.tabs.models.filter { !before.contains($0.id) } }
+        try await waitUntil("the script's three tabs") {
+            scripts().count == 3 && scripts().allSatisfy { $0.title != "" }
+        }
+        try await Task.sleep(for: .milliseconds(300))
+        XCTAssertEqual(scripts().filter(\.placement.isPersons).count, 0)
+        let borrowed = scripts()[1].id
+        Darwin.close(busy)
+        try await waitUntil("the borrowed tab to close and the others to be the person's") {
+            scripts().count == 2 && scripts().allSatisfy(\.placement.isPersons)
+        }
+        XCTAssertNil(space.tabs.model(borrowed))
+    }
+
+    // MARK: - Actions - Password suggestions
+
+    /// Only the person's own input opens Ohm's password suggestions or answers
+    /// them. Ask's click and typing close the suggestions the person opened and
+    /// open none of their own; the person's next focus opens them again.
+    func testAsksInputNeverOpensPasswordSuggestionsButThePersonsStillDoes() async throws {
+        let app = try BrowserMacApplication()
+        let bridge = OhmOhmBrowserBridge(application: app)
+        let space = try XCTUnwrap(app.browser.shownSpace)
+        let (tabID, page) = try await signInPage(in: space, of: app)
+        let outline = try await bridge.snapshot(tabID: tabID, interactiveOnly: true, showHidden: false, selector: nil)
+            .tree
+        let password = try XCTUnwrap(Self.ref(of: "Password", in: outline), outline)
+        let email = try XCTUnwrap(Self.ref(of: "Email", in: outline), outline)
+
+        // Each is checked on its own: an agent's input closes the suggestions
+        // on show, so a later one would hide an earlier one's.
+        for (ref, action, text) in [
+            (password, "click", nil), (email, "type", "agent@example.com"), (password, "type", "x"),
+        ] {
+            try await waitUntil("the person's suggestions before \(action)") {
+                try await focus("#email", in: page)
+                return page.credentialState.fillRequest != nil
+            }
+            let acted = try await bridge.act(tabID: tabID, ref: ref, action: action, text: text)
+            XCTAssertTrue(acted.ok, acted.detail)
+            try await Task.sleep(for: .milliseconds(500))
+            XCTAssertNil(page.credentialState.fillRequest, "Ask's \(action) must not open Ohm's suggestions.")
+        }
+        let typed = try await page.webView.evaluateJavaScript("document.getElementById('email').value")
+        XCTAssertEqual(typed as? String, "agent@example.com")
+        try await waitUntil("the person's suggestions after Ask's input") {
+            try await focus("#password", in: page)
+            return page.credentialState.fillRequest != nil
+        }
+    }
+
+    /// Stopping the agents ends what one runs and refuses every later command, whatever was allowed before, until the
+    /// person lets them continue.
+    func testStoppedCommandLineAgentsDoNothingUntilThePersonLetsThemContinue() async throws {
+        let app = try BrowserMacApplication()
+        let request = BrowserMacWindowRequest.normal(sourceWindowID: app.browser.windowID)
+        let model = try XCTUnwrap(app.windowCoordinator.model(for: request))
+        defer { app.windowCoordinator.closeWindow(request.id) }
+        let window = NSWindow()
+        model.pages.bindNativeWindow(window)
+        let (host, socket) = try await commandLine(of: app)
+        defer { host.stop() }
+        func ohm(_ tool: String, _ arguments: [String: any Sendable] = [:]) async -> String {
+            let client = OhmSocketClient(target: OhmLiveTarget(socketPath: socket.path), timeoutSeconds: 20)
+            return await Task.detached {
+                do { return try client.callTool(tool, arguments: arguments) } catch { return "refused: \(error)" }
+            }.value
+        }
+        let space = try XCTUnwrap(app.browser.shownSpace)
+        let before = space.tabs.models.map(\.id)
+        let server = try await OhmHiddenCopyTests.Server(html: "<title>Opened</title><p>Hello.</p>")
+        defer { server.listener.cancel() }
+        let open = "await openBackgroundTab('\(server.url.absoluteString)');"
+        let script = Task { await ohm("browser_repl", ["code": "\(open) await sleep(15000); \(open)"]) }
+        try await waitUntil("the script's first tab") { space.tabs.models.count > before.count }
+
+        host.stopAgents()
+        XCTAssertTrue(host.isStopped)
+        let ended = await script.value
+        XCTAssertTrue(ended.contains("stopped"), ended)
+        let left = space.tabs.models.map(\.id)
+        XCTAssertLessThanOrEqual(left.count, before.count + 1)
+        let next = await ohm("browser_open", ["url": server.url.absoluteString])
+        XCTAssertTrue(next.contains("stopped"), next)
+        let listed = await ohm("browser_tabs")
+        XCTAssertTrue(listed.contains("stopped"), listed)
+        XCTAssertEqual(space.tabs.models.map(\.id), left)
+
+        host.letAgentsContinue()
+        XCTAssertFalse(host.isStopped)
+        let again = await ohm("browser_tabs")
+        XCTAssertFalse(again.contains("stopped"), again)
+    }
+
+    // MARK: - Actions - Memory
+
+    /// A note an agent forgets comes back with the window's Undo, once the notice that offers it is gone too.
+    func testUndoBringsBackANoteAnAgentForgot() async throws {
+        let app = try BrowserMacApplication()
+        let request = BrowserMacWindowRequest.normal(sourceWindowID: app.browser.windowID)
+        let model = try XCTUnwrap(app.windowCoordinator.model(for: request))
+        defer { app.windowCoordinator.closeWindow(request.id) }
+        let folder = FileManager.default.temporaryDirectory.appending(path: "ohm-forget-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let vault = MemoryVault(
+            rootDirectory: folder, searchIndex: MemorySearchIndex(databaseURL: folder.appending(path: "index.sqlite")))
+        let access = MemoryAccessContext(spaceID: "space-a", isPrivateSpace: false)
+        _ = try await vault.rememberNote(
+            "Prefers aisle seats", kind: .preference, scope: .space(id: "space-a"), context: access, id: "seats")
+        let bridge = OhmOhmBrowserBridge(application: app)
+        let withoutWindow = await bridge.offersUndo
+        XCTAssertFalse(withoutWindow)
+        let window = NSWindow()
+        model.pages.bindNativeWindow(window)
+
+        let forgot = await AgentToolDispatcher(bridge: bridge, memoryVault: vault).dispatch(
+            AgentToolCall(name: "memory_forget", argumentsJSON: #"{"id":"seats"}"#),
+            context: AgentPolicyContext(memoryAccess: access, approvalHandler: { $0.reversibility == .ohmCanUndo }))
+        XCTAssertFalse(forgot.isError, forgot.contentJSON)
+        let gone = try await vault.readNote(blockID: "seats", context: access)
+        XCTAssertNil(gone)
+        let notice = try XCTUnwrap(model.chrome.notices.shown)
+        XCTAssertNotNil(notice.action)
+        model.chrome.notices.dismiss(notice)
+
+        XCTAssertEqual(window.undoManager?.canUndo, true)
+        window.undoManager?.undo()
+        try await waitUntil("the note to come back") {
+            try await vault.readNote(blockID: "seats", context: access)?.isApproved == true
+        }
+    }
+
+    // MARK: - Actions - Vault
+
+    /// An agent's use of the vault fills only a page of the login's own site, never one its own script ran in, and the
+    /// log keeps each use and refusal without the secret.
+    func testTheVaultFillsOnlyItsOwnSitesPageAndLogsEveryUse() async throws {
+        let suite = "ohm.tests.bridge-vault.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let app = try BrowserMacApplication(vault: OhmAgentVaultController(isolated: true, defaults: defaults))
+        let bridge = OhmOhmBrowserBridge(application: app)
+        let space = try XCTUnwrap(app.browser.shownSpace)
+        let own = try await app.browser.saveCredential(
+            username: "person@example.com", password: "test-only", for: Self.signInAddress, in: space.id)
+        let other = try await app.browser.saveCredential(
+            username: "person", password: "other-only", for: try Self.url("https://other.test/"), in: space.id)
+        try await app.browser.credentialVault.saveExtras(
+            BrowserCredentialExtras(
+                notes: "", codeLink: "otpauth://totp/Ohm:person?secret=JBSWY3DPEHPK3PXP&issuer=Ohm"),
+            for: own)
+        for login in [own, other] { app.vault.setOwnPolicy(.always, of: login.id) }
+        let (tabID, page) = try await signInPage(in: space, of: app)
+        let site = "https://login.ohm.test"
+
+        let target = try bridge.committedVaultTarget(tabID: tabID)
+        let filled = try await bridge.fillLogin(own.id, into: target)
+        XCTAssertTrue(filled)
+        let typed = try await page.webView.evaluateJavaScript("document.getElementById('password').value")
+        XCTAssertEqual(typed as? String, "test-only")
+        // The password field still has focus, and no code goes there.
+        let filledCode = try await bridge.fillCode(own.id, into: target)
+        XCTAssertFalse(filledCode)
+        let kept = try await page.webView.evaluateJavaScript("document.getElementById('password').value")
+        XCTAssertEqual(kept as? String, "test-only")
+        await assertThrows(OhmVaultError.originMismatch(tabOrigin: site, expectedOrigin: "https://other.test")) {
+            _ = try await bridge.fillLogin(other.id, into: target)
+        }
+        app.vault.setOwnPolicy(.never, of: own.id)
+        await assertThrows(OhmVaultError.deniedByPolicy(.never)) {
+            _ = try await bridge.fillLogin(own.id, into: target)
+        }
+        app.vault.setOwnPolicy(.always, of: own.id)
+        let (scriptedTabID, _) = try await signInPage(in: space, of: app)
+        _ = try await bridge.evaluateScript(tabID: scriptedTabID, expression: "1")
+        let scriptedTarget = try bridge.committedVaultTarget(tabID: scriptedTabID)
+        let scripted = OhmVaultError.fillFailed(
+            "Refused to autofill into a document where custom agent JavaScript has run. Reload the page first.")
+        for fill in [bridge.fillLogin, bridge.fillCode] {
+            await assertThrows(scripted) { _ = try await fill(own.id, scriptedTarget) }
+        }
+
+        let log = await app.vault.auditLog.recent()
+        XCTAssertTrue(log.allSatisfy { $0.origin == site && $0.spaceID == space.id && $0.actor == "Ask" })
+        XCTAssertEqual(
+            log.reversed().map { "\($0.action.rawValue) \($0.outcome.rawValue) \($0.detail ?? "")" },
+            [
+                "fill_password allowed filled=username,password", "fill_totp failed filled=",
+                "fill_password denied Origin mismatch",
+                "fill_password denied Policy is never",
+                "fill_password denied Custom script previously ran in document",
+                "fill_totp denied Custom script previously ran in document",
+            ])
+    }
+
+    // MARK: - Mutators
+
+    /// The command line letting agents into `app`, and the socket of this test's own it listens on.
+    private func commandLine(of app: BrowserMacApplication) async throws -> (OhmMacExternalAgentHost, URL) {
+        guard BrowserLaunchEnvironment.current.requiresIsolation else {
+            XCTFail("Only an isolated run may listen, or the test would take the person's own socket.")
+            throw CancellationError()
+        }
+        let folder = FileManager.default.temporaryDirectory.appending(
+            path: "ohm-\(UUID().uuidString.prefix(8))", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(
+            at: folder, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+        let socket = folder.appending(path: "mcp.sock")
+        setenv("OHM_ENABLE_EXTERNAL_CLI", "1", 1)
+        setenv("OHM_MCP_SOCKET", socket.path, 1)
+        addTeardownBlock {
+            unsetenv("OHM_ENABLE_EXTERNAL_CLI")
+            unsetenv("OHM_MCP_SOCKET")
+            try? FileManager.default.removeItem(at: folder)
+        }
+        let host = OhmMacExternalAgentHost(application: app)
+        host.start()
+        try await waitUntil("the command line's socket") { OhmSocketClient.isOwnedLiveSocket(at: socket) }
+        return (host, socket)
+    }
+
+    /// A tab of `space` showing the sign-in page, and its page.
+    private func signInPage(in space: SpaceModel, of app: BrowserMacApplication) async throws -> (UUID, BrowserPage) {
+        let tabID = try Self.openTab(Self.signInAddress.absoluteString, in: space, of: app.browser)
+        let tab = try XCTUnwrap(space.tabs.model(tabID))
+        let page = try XCTUnwrap(app.pages.agentPage(for: tab, in: space))
+        page.webView.loadSimulatedRequest(URLRequest(url: Self.signInAddress), responseHTML: Self.signInDocument)
+        try await waitUntil("the sign-in page") {
+            let shown = try? await page.webView.evaluateJavaScript("document.getElementById('email') !== null")
+            return shown as? Bool == true && !page.live.isLoading
+        }
+        return (tabID, page)
+    }
+
+    /// Fails the test unless `bridge` neither lists tab `tabID` nor lets any
+    /// tool read or act on it.
+    private func assertOutOfReach(
+        _ tabID: UUID, of bridge: OhmOhmBrowserBridge, file: StaticString = #filePath, line: UInt = #line
+    ) async {
+        let listed = await bridge.listTabs(includePrivate: true)
+        XCTAssertFalse(listed.contains { $0.id == tabID }, file: file, line: line)
+        let active = await bridge.activeTabID()
+        XCTAssertNotEqual(active, tabID, file: file, line: line)
+        let closed = await bridge.closeTab(id: tabID)
+        XCTAssertFalse(closed, file: file, line: line)
+        let focused = await bridge.focusTab(id: tabID)
+        XCTAssertFalse(focused, file: file, line: line)
+        let switched = await bridge.switchEngine(tabID: tabID, compatibility: true)
+        XCTAssertFalse(switched, file: file, line: line)
+        let tools: [(String, () async throws -> Void)] = [
+            (
+                "snapshot",
+                {
+                    _ = try await bridge.snapshot(tabID: tabID, interactiveOnly: true, showHidden: false, selector: nil)
+                }
+            ),
+            ("readPage", { _ = try await bridge.readPage(tabID: tabID) }),
+            ("act", { _ = try await bridge.act(tabID: tabID, ref: "e1", action: "click", text: nil) }),
+            ("navigate", { _ = try await bridge.navigate(tabID: tabID, action: "reload", url: nil) }),
+            ("screenshot", { _ = try await bridge.screenshot(tabID: tabID, annotated: false) }),
+            ("evaluateReadOnly", { _ = try await bridge.evaluateReadOnly(tabID: tabID, expression: "title") }),
+            ("evaluateScript", { _ = try await bridge.evaluateScript(tabID: tabID, expression: "1") }),
+            ("console", { _ = try await bridge.consoleEntries(tabID: tabID, level: nil, limit: 10, clear: false) }),
+            (
+                "network",
+                {
+                    _ = try await bridge.networkEntries(
+                        tabID: tabID, statusMin: nil, urlContains: nil, limit: 10, clear: false)
+                }
+            ),
+            ("signIn", { _ = try await bridge.signIn(tabID: tabID, .begin(account: nil)) }),
+        ]
+        for (name, run) in tools { await assertRefused(name, file: file, line: line, run) }
+    }
+
+    /// Fails the test unless `run` throws.
+    private func assertRefused(
+        _ name: String, file: StaticString = #filePath, line: UInt = #line, _ run: () async throws -> Void
+    ) async {
+        do {
+            try await run()
+            XCTFail("\(name) should be refused.", file: file, line: line)
+        } catch {}
+    }
+
+    /// Fails the test unless `run` throws `expected`.
+    private func assertThrows(
+        _ expected: OhmVaultError, file: StaticString = #filePath, line: UInt = #line, _ run: () async throws -> Void
+    ) async {
+        do {
+            try await run()
+            XCTFail("\(expected) should be thrown.", file: file, line: line)
+        } catch { XCTAssertEqual(error as? OhmVaultError, expected, file: file, line: line) }
+    }
+
+    /// Focuses the field `selector` names as the person's own click would,
+    /// which the page counts as theirs.
+    private func focus(_ selector: String, in page: BrowserPage) async throws {
+        _ = try await page.webView.callAsyncJavaScript(
+            "const input = document.querySelector(selector); input.blur(); input.focus();",
+            arguments: ["selector": selector], in: nil, contentWorld: .page)
+    }
+
+    private static func openTab(_ address: String, in space: SpaceModel, of browser: BrowserStore) throws -> UUID {
+        try XCTUnwrap(browser.openNewTab(url: try url(address), in: space.id, selecting: true))
+    }
+
+    private static func url(_ address: String) throws -> URL { try XCTUnwrap(URL(string: address)) }
+
+    /// The ref the outline gives the field named `name`, as in
+    /// `[e2] textbox "Name"`.
+    private static func ref(of name: String, in outline: String) -> String? {
+        guard let line = outline.split(separator: "\n").first(where: { $0.contains("\"\(name)\"") }),
+            let start = line.firstIndex(of: "["), let end = line[start...].firstIndex(of: "]")
+        else { return nil }
+        return String(line[line.index(after: start)..<end])
+    }
+}

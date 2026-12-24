@@ -8,8 +8,11 @@ namespace OhmKernel.Contracts;
 public sealed record NavigationCommitted(Guid PageId, string Url, bool SameDocument) : PageEvent(PageId) {
     #region Actions - Pages
 
-    internal override void Apply(Pages pages, Page page, PageTurn turn) =>
+    internal override void Apply(Pages pages, Page page, PageTurn turn) {
+        var replays = page.History.Replays(Url);
         pages.Update(page, turn.Changes, () => page.Commit(Url, SameDocument));
+        pages.Watch(page, turn.Changes, watch => watch.Head(page, Url, commits: true, replays, pages.Clock.Now));
+    }
 
     #endregion
 }

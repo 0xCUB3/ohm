@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Text.Json.Nodes;
@@ -119,8 +120,13 @@ public sealed unsafe partial class BrowserContractsTests {
             Assert.Equal(27, journal["pendingRecordIDs"]!.AsArray().Count);
         }
 
-        // The launch save found nothing to change, and recovery kept the file as it was.
-        AssertSameParts(original, StoredParts(directory.File));
+        // The launch save changed nothing but whose the open tabs this device wrote are, and recovery kept the file as it was.
+        var launched = StoredParts(directory.File);
+        var records = JsonNode.Parse(launched["journal"])!["records"]!.AsArray();
+        foreach (var record in records.Where(record => record!["payload"]?["value"]?["openOn"] is not null))
+            Assert.Equal(JsonNode.Parse(launched["journal"])!["deviceID"]!.GetValue<string>(), record!["payload"]!["value"]!["openOn"]!["id"]!.GetValue<string>());
+        Assert.Equal(JsonNode.Parse(original["journal"])!["records"]!.AsArray().Count, records.Count);
+        AssertSameParts(original.Where(part => part.Key != "journal").ToDictionary(), launched.Where(part => part.Key != "journal").ToDictionary());
         AssertSameParts(original, StoredParts(directory.Recovery));
     }
 
@@ -133,9 +139,10 @@ public sealed unsafe partial class BrowserContractsTests {
             app.Send(Adoption(document));
             var workspace = TestWorkspaces.OpenStored(app).Workspace;
             for (int edit = 1; edit <= 20; edit++) app.Send(Renaming(workspace, document, $"Edit {edit}"));
-            var announced = DrainUntil(app, changes => changes.OfType<Saved>().Any(saved => saved.Revision == 21));
+            var announced = DrainUntil(app, changes => changes.OfType<Saved>().Any(saved => saved.Revision >= 21));
             var saved = announced.OfType<Saved>().Select(change => change.Revision).ToArray();
-            Assert.Equal(21, saved[^1]);
+            // The settings the document holds are staged to sync once, in a save of their own.
+            Assert.InRange(saved[^1], 21, 22);
             Assert.Equal(saved.Order(), saved);
             Assert.Equal(saved.Distinct(), saved);
             Assert.DoesNotContain(announced, change => change is StorageFailed);
@@ -283,7 +290,7 @@ public sealed unsafe partial class BrowserContractsTests {
         using var app = new OhmApp(new AppConfiguration(directory.Path, DevicePlatform.Desktop));
         app.Send(Adoption(document, journal));
         app.Send(Renaming(TestWorkspaces.OpenStored(app).Workspace, document, "Edited before staging"));
-        app.Send(new AcknowledgeUploads([new(new(SyncRecordKind.Tab, fixture.Tab), new SyncVersion(9, device))]));
+        app.Send(new AcknowledgeUploads([new(new(SyncRecordKind.Tab, fixture.Tab), new SyncVersion(9, device))], []));
 
         // Whichever write came first, the journal is on disk with the session it followed.
         var stored = StoredParts(directory.File);
@@ -394,5 +401,200 @@ public sealed unsafe partial class BrowserContractsTests {
         var opened = Assert.Single(app.Send(new OpenWorkspace(WorkspaceKind.Persistent, Seed: null)).OfType<WorkspaceOpened>());
         Assert.Equal(WorkspaceKind.Persistent, opened.Kind);
         Assert.Equal(CoreStatus.Ok, app.SettleSync());
+    }
+
+    [Fact]
+    public void DisposingStorageAnnouncesStorageFailedWhenFinalPendingWriteFails() {
+        using var directory = new StorageDirectory();
+        var document = SavedSession().Document["session"]!.AsObject();
+        using (var seed = new OhmApp(new AppConfiguration(directory.Path, DevicePlatform.Desktop)))
+            _ = DrainUntil(seed, changes => changes.OfType<Saved>().Any(), seed.Send(Adoption(document)));
+
+        var announced = new ConcurrentQueue<Change>();
+        var storage = SessionStorage.Open(directory.Path, announced.Enqueue, out var loaded);
+        Assert.NotNull(loaded.Session);
+        var session = loaded.Session!;
+        var renamed = session with {
+            Spaces = [session.Spaces[0] with { Settings = session.Spaces[0].Settings with { Name = "Unsaved" } }]
+        };
+
+        // Let the worker fail once so pendingIsNew resets to false while the
+        // revision remains pending; only Dispose's final WriteBehind runs next.
+        RefuseWrites(directory.File, "core");
+        storage.Enqueue(renamed, 2);
+        var deadline = DateTime.UtcNow.AddSeconds(10);
+        while (!announced.OfType<StorageFailed>().Any() && DateTime.UtcNow < deadline) Thread.Sleep(5);
+        Assert.Contains(announced, change => change is StorageFailed);
+
+        announced.Clear();
+        storage.Dispose();
+        Assert.Contains(announced, change => change is StorageFailed);
+    }
+
+    [Fact]
+    public void FinishDeletingSpacePersistsErasedDevicePreferencesBeforeReturning() {
+        using var directory = new StorageDirectory();
+        var (app, workspace, _) = DeviceApp(directory);
+        using var disposal = app;
+        var engines = IdleEngines(app);
+        var spaces = app.Workspace(workspace).Current.Spaces;
+        var (staying, leaving, profile) = (spaces[0].Id, spaces[1].Id, spaces[1].ProfileId);
+        var window = Guid.NewGuid();
+        var origin = new SiteOrigin("https", "example.com", 443);
+        var routeId = Guid.NewGuid();
+        var operation = Guid.NewGuid();
+
+        app.Send(new OpenWindow(window, workspace, Saved: false, null, staying, [], RestoresTabs: true));
+        var (_, leavingPage) = LiveTab(app, engines.WebKit, workspace, window, leaving);
+        app.Send(new DecideSitePermission(leaving, origin, SitePermission.Camera, null, SitePermissionDecision.DenyPersistently));
+        app.Send(new AddLinkRoute(routeId, leaving));
+        app.Send(new SetSpaceDownloads(new SpaceDownloadPreferences(leaving, AsksWhereToSave: true, Folder: null)));
+        app.Send(new SetSiteContentBlocking(leaving, origin, Blocks: false));
+        app.Send(new SetSiteZoom(leavingPage, "https://example.com/", 0.9));
+        _ = DrainUntil(app, _ => app.Query(new PendingSave()).Revision is null);
+
+        using (var before = SqliteConnection.Open(directory.File, Sqlite.OpenReadOnly)) {
+            var stored = before.ReadDevice();
+            Assert.Contains(stored.SitePermissions, record => record.Space == leaving);
+            Assert.Contains(stored.Links.Routes, route => route.Id == routeId && route.DestinationSpaceId == leaving);
+            Assert.Contains(stored.Downloads, download => download.SpaceId == leaving);
+            Assert.Contains(stored.BlockingSites, site => site.SpaceId == leaving && site.Origin == origin);
+            Assert.Contains(stored.SiteZoom, zoom => zoom.ProfileId == profile);
+        }
+
+        app.Send(new BeginDeletingSpace(workspace, window, leaving, operation));
+        app.Send(new DeleteProfileData(Guid.NewGuid(), profile, Ephemeral: false));
+        app.Report(engines.WebKit, new DataErased(
+            Assert.IsType<EraseProfileData>(engines.WebKitBinding.Commands[^1]).ErasureId, Erased: true));
+        app.Report(engines.Chromium, new DataErased(
+            Assert.IsType<EraseProfileData>(engines.ChromiumBinding.Commands[^1]).ErasureId, Erased: true));
+        app.Send(new FinishDeletingSpace(workspace, window, leaving, operation));
+
+        // Reopen directly from disk without waiting for the worker or disposing OhmApp.
+        using var after = SqliteConnection.Open(directory.File, Sqlite.OpenReadOnly);
+        var persisted = after.ReadDevice();
+        Assert.DoesNotContain(persisted.SitePermissions, record => record.Space == leaving);
+        Assert.DoesNotContain(persisted.Links.Routes, route => route.Id == routeId || route.DestinationSpaceId == leaving);
+        Assert.DoesNotContain(persisted.Downloads, download => download.SpaceId == leaving);
+        Assert.DoesNotContain(persisted.SiteZoom, zoom => zoom.ProfileId == profile);
+        // Persistent blocking exemptions intentionally outlive the Space they were added from.
+        Assert.Contains(persisted.BlockingSites, site => site.SpaceId == leaving && site.Origin == origin);
+    }
+
+    [Fact]
+    public void FinishDeletingSpaceRollsBackAtomicallyWhenDeviceWriteFails() {
+        using var directory = new StorageDirectory();
+        var (app, workspace, _) = DeviceApp(directory);
+        using var disposal = app;
+        var engines = IdleEngines(app);
+        var spaces = app.Workspace(workspace).Current.Spaces;
+        var (staying, leaving, profile) = (spaces[0].Id, spaces[1].Id, spaces[1].ProfileId);
+        var window = Guid.NewGuid();
+        var origin = new SiteOrigin("https", "example.com", 443);
+        var routeId = Guid.NewGuid();
+        var operation = Guid.NewGuid();
+
+        app.Send(new OpenWindow(window, workspace, Saved: false, null, staying, [], RestoresTabs: true));
+        var (_, leavingPage) = LiveTab(app, engines.WebKit, workspace, window, leaving);
+        app.Send(new DecideSitePermission(leaving, origin, SitePermission.Camera, null, SitePermissionDecision.DenyPersistently));
+        app.Send(new AddLinkRoute(routeId, leaving));
+        app.Send(new SetSpaceDownloads(new SpaceDownloadPreferences(leaving, AsksWhereToSave: true, Folder: null)));
+        app.Send(new SetSiteZoom(leavingPage, "https://example.com/", 0.9));
+        _ = DrainUntil(app, _ => app.Query(new PendingSave()).Revision is null);
+
+        app.Send(new BeginDeletingSpace(workspace, window, leaving, operation));
+        app.Send(new DeleteProfileData(Guid.NewGuid(), profile, Ephemeral: false));
+        app.Report(engines.WebKit, new DataErased(
+            Assert.IsType<EraseProfileData>(engines.WebKitBinding.Commands[^1]).ErasureId, Erased: true));
+        app.Report(engines.Chromium, new DataErased(
+            Assert.IsType<EraseProfileData>(engines.ChromiumBinding.Commands[^1]).ErasureId, Erased: true));
+
+        // Fail mid-transaction when WriteDevice touches device_space_download, after checkpoint writes core.
+        using (var sabotage = SqliteConnection.Open(directory.File, Sqlite.OpenReadWrite)) {
+            sabotage.Execute("CREATE TRIGGER refuse_download_delete BEFORE DELETE ON device_space_download "
+                + "BEGIN SELECT RAISE(ABORT, 'refused'); END");
+        }
+
+        var rejected = Assert.Throws<Rejected>(() =>
+            app.Send(new FinishDeletingSpace(workspace, window, leaving, operation)));
+        Assert.IsType<SaveFailed>(rejected.Rejection);
+
+        // Both session deletion and device preference cleanup rolled back in memory and on disk.
+        Assert.Contains(app.Workspace(workspace).Current.Spaces, space => space.Id == leaving);
+        Assert.NotNull(app.Workspace(workspace).Current.PendingDeletion(leaving));
+        using (var rolledBack = SqliteConnection.Open(directory.File, Sqlite.OpenReadOnly)) {
+            var stored = rolledBack.ReadDevice();
+            Assert.Contains(stored.SitePermissions, record => record.Space == leaving);
+            Assert.Contains(stored.Links.Routes, route => route.Id == routeId && route.DestinationSpaceId == leaving);
+            Assert.Contains(stored.Downloads, download => download.SpaceId == leaving);
+            Assert.Contains(stored.SiteZoom, zoom => zoom.ProfileId == profile);
+            var storedCore = StoredCore(StoredParts(directory.File));
+            Assert.Contains(storedCore["spaces"]!.AsArray(),
+                node => Guid.Parse(node!["id"]!["rawValue"]!.GetValue<string>()) == leaving);
+        }
+
+        // Clearing the trigger allows retrying FinishDeletingSpace, persisting both atomically.
+        using (var repair = SqliteConnection.Open(directory.File, Sqlite.OpenReadWrite))
+            repair.Execute("DROP TRIGGER refuse_download_delete");
+
+        app.Send(new FinishDeletingSpace(workspace, window, leaving, operation));
+        Assert.DoesNotContain(app.Workspace(workspace).Current.Spaces, space => space.Id == leaving);
+        using var after = SqliteConnection.Open(directory.File, Sqlite.OpenReadOnly);
+        var persisted = after.ReadDevice();
+        Assert.DoesNotContain(persisted.SitePermissions, record => record.Space == leaving);
+        Assert.DoesNotContain(persisted.Links.Routes, route => route.Id == routeId || route.DestinationSpaceId == leaving);
+        Assert.DoesNotContain(persisted.Downloads, download => download.SpaceId == leaving);
+        Assert.DoesNotContain(persisted.SiteZoom, zoom => zoom.ProfileId == profile);
+    }
+
+    private static int teardownWakes;
+    private static AppClient? teardownClient;
+    private static int teardownSawStorageFailed;
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    private static void TeardownWake(nint _) {
+        Interlocked.Increment(ref teardownWakes);
+        if (teardownClient is not { } client) return;
+        foreach (var change in client.Drain()) {
+            if (change is StorageFailed) Volatile.Write(ref teardownSawStorageFailed, 1);
+        }
+    }
+
+    [Fact]
+    public void AppDestroyKeepsHandleLiveForFinalStorageFailedWake() {
+        using var directory = new StorageDirectory();
+        var document = SavedSession().Document["session"]!.AsObject();
+        using (var seed = new OhmApp(new AppConfiguration(directory.Path, DevicePlatform.Desktop)))
+            _ = DrainUntil(seed, changes => changes.OfType<Saved>().Any(), seed.Send(Adoption(document)));
+
+        var client = new AppClient(directory.Path);
+        var opened = client.Send(new OpenWorkspace(WorkspaceKind.Persistent, Seed: null));
+        var workspace = Assert.Single(opened.OfType<WorkspaceOpened>()).WorkspaceId;
+        client.Drain();
+
+        Volatile.Write(ref teardownWakes, 0);
+        Volatile.Write(ref teardownSawStorageFailed, 0);
+        teardownClient = client;
+        Assert.Equal(CoreStatus.Ok, client.SetWake(&TeardownWake, 0));
+
+        // Refuse core writes, queue an edit, drain the initial StorageFailed so pending is empty,
+        // then destroy the app while the wake callback is still installed.
+        RefuseWrites(directory.File, "core");
+        _ = client.Send(new CreateSpace(workspace, Guid.NewGuid(), Guid.NewGuid()));
+
+        var deadline = DateTime.UtcNow.AddSeconds(10);
+        while (Volatile.Read(ref teardownSawStorageFailed) == 0 && DateTime.UtcNow < deadline) Thread.Sleep(5);
+        Assert.Equal(1, Volatile.Read(ref teardownSawStorageFailed));
+
+        // Reset flag and destroy: Dispose's final WriteBehind fails again and wakes with the handle still alive.
+        Volatile.Write(ref teardownSawStorageFailed, 0);
+        Volatile.Write(ref teardownWakes, 0);
+        Assert.Equal(CoreStatus.Ok, client.Destroy());
+        Assert.True(Volatile.Read(ref teardownWakes) > 0);
+        Assert.Equal(1, Volatile.Read(ref teardownSawStorageFailed));
+
+        // Handle is removed once AppDestroy returns.
+        Assert.Equal(CoreStatus.InvalidHandle, client.Destroy());
+        teardownClient = null;
     }
 }

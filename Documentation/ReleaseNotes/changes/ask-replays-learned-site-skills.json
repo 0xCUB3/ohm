@@ -1,0 +1,10 @@
+{
+  "entries": [
+    {
+      "id": "ask-replays-learned-site-skills",
+      "category": "new",
+      "message": "Ask on the Mac learns the read-only steps it took on a site and answers the same question there again instantly, with no AI calls, falling back to the agent whenever the page has changed. Private and locked Spaces never learn or replay anything.",
+      "platforms": ["mac"]
+    }
+  ]
+}

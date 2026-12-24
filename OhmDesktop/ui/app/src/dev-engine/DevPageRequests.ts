@@ -20,7 +20,6 @@ import {
     type SetSitePermission,
     type ShowBlockedPopups,
     SidePanelScope,
-    SitePermission,
     type StopMediaCapture,
     WireReader,
     WireWriter,
@@ -78,19 +77,19 @@ export class DevPageRequests extends PageRequestResponder {
 
     // #region Actions - Pages
 
-    /** Gives the snapshot session its simulated chain for the current document. */
-    public override pageCertificates(request: PageCertificates): CertificateChain {
-        return this.engine.siteControlsSnapshot?.certificates(request.pageId) ?? { certificates: [] };
+    /** A frame gives no certificate chain, so there is none to show. */
+    public override pageCertificates(_request: PageCertificates): CertificateChain {
+        return { certificates: [] };
     }
 
-    /** Reloads only in the snapshot session that observes native reloads. */
-    public override reloadPage(request: ReloadPage): boolean {
-        return this.engine.siteControlsSnapshot?.reload(request.pageId) ?? false;
+    /** The engine reloads no frame in place. */
+    public override reloadPage(_request: ReloadPage): boolean {
+        return false;
     }
 
     /** The engine cannot read a sandboxed frame's text, so it cannot search the page. */
-    public override findInPage(request: FindInPage): boolean {
-        return this.engine.findFixture?.search(request) ?? false;
+    public override findInPage(_request: FindInPage): boolean {
+        return false;
     }
 
     /** A frame moves between windows as it is, since every window of the document draws the engine's frames. */
@@ -110,8 +109,6 @@ export class DevPageRequests extends PageRequestResponder {
 
     /** A sandboxed frame may ask for no permission, so the site's setting has nothing to change. */
     public override setSitePermission(request: SetSitePermission): boolean {
-        if (request.permission === SitePermission.popups)
-            this.engine.siteControlsSnapshot?.wrotePopupPermission(request.pageId);
         return this.engine.pages.has(request.pageId);
     }
 
@@ -167,8 +164,7 @@ export class DevPageRequests extends PageRequestResponder {
     // #region Actions - Pop-ups
 
     /** A sandboxed frame opens no pop-ups, so the engine blocked none. */
-    public override showBlockedPopups(request: ShowBlockedPopups): boolean {
-        this.engine.siteControlsSnapshot?.triedOpeningPopups(request.pageId);
+    public override showBlockedPopups(_request: ShowBlockedPopups): boolean {
         return false;
     }
 

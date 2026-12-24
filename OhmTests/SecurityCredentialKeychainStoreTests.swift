@@ -72,9 +72,8 @@ final class SecurityCredentialKeychainStoreTests: XCTestCase {
         XCTAssertNil(attributes[kSecAttrAccessGroup])
     }
 
-    /// Changing an item's iCloud setting is one update of the item, so no
-    /// step leaves the account without its password.
-    func testSynchronizationChangeUpdatesTheItemInPlace() async throws {
+    /// A write reaches only the item it names, so one on this device never takes the account's other one out of iCloud.
+    func testAWriteNamesTheItemInICloudOrTheOneHere() async throws {
         let replacement = CredentialKeychainItem(
             account: "credential-account",
             metadata: Data("replacement-metadata".utf8),
@@ -90,9 +89,9 @@ final class SecurityCredentialKeychainStoreTests: XCTestCase {
         XCTAssertTrue(client.adds.isEmpty)
         let update = try XCTUnwrap(client.updates.first)
         XCTAssertEqual(client.updates.count, 1)
-        assertBaseQuery(update.query, service: "test.service")
+        assertBaseQuery(update.query, service: "test.service", synchronizable: true)
         XCTAssertEqual(update.query[kSecAttrAccount] as? String, replacement.account)
-        XCTAssertEqual(update.attributes[kSecAttrSynchronizable] as? Bool, true)
+        XCTAssertNil(update.attributes[kSecAttrSynchronizable])
         XCTAssertEqual(update.attributes[kSecAttrGeneric] as? Data, replacement.metadata)
         XCTAssertEqual(update.attributes[kSecValueData] as? Data, replacement.secret)
     }
@@ -111,9 +110,9 @@ final class SecurityCredentialKeychainStoreTests: XCTestCase {
             account: "credential-account",
             in: "test.service"
         )
-        try await store.deleteAll(in: "test.service")
+        try await store.delete(account: "credential-account", in: "test.service")
         do {
-            try await store.deleteAll(in: "test.service")
+            try await store.delete(account: "credential-account", in: "test.service")
             XCTFail("Expected a non-missing Security status to propagate")
         } catch {
             XCTAssertEqual(
@@ -123,16 +122,23 @@ final class SecurityCredentialKeychainStoreTests: XCTestCase {
         }
 
         XCTAssertEqual(client.deletes.count, 3)
-        XCTAssertEqual(
-            client.deletes[0][kSecAttrAccount] as? String,
-            "credential-account"
-        )
-        XCTAssertNil(client.deletes[1][kSecAttrAccount])
-        XCTAssertNil(client.deletes[2][kSecAttrAccount])
         for query in client.deletes {
+            XCTAssertEqual(query[kSecAttrAccount] as? String, "credential-account")
             assertBaseQuery(query, service: "test.service")
             XCTAssertNil(query[kSecAttrAccessGroup])
         }
+    }
+
+    /// Letting go of an item only this device has never reaches the one iCloud holds under the same account.
+    func testRemovingALocalItemLeavesTheOneInICloud() async throws {
+        let client = RecordingSecurityCredentialKeychainClient(deleteStatuses: [errSecSuccess])
+        try await SecurityCredentialKeychainStore(client: client).remove(
+            CredentialKeychainItem(
+                account: "credential-account", metadata: Data(), secret: Data(), isSynchronizable: false),
+            in: "test.service")
+        let query = try XCTUnwrap(client.deletes.first)
+        assertBaseQuery(query, service: "test.service", synchronizable: false)
+        XCTAssertEqual(query[kSecAttrAccount] as? String, "credential-account")
     }
 
     private func assertBaseQuery(

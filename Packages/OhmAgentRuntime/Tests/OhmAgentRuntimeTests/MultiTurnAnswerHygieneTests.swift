@@ -2,6 +2,7 @@ import Darwin
 import Foundation
 import Synchronization
 import Testing
+
 @testable import OhmAgentRuntime
 
 /// Runs `harness` against a fake CLI that prints `lines` (one JSON object per line) and exits.
@@ -49,10 +50,10 @@ struct MultiTurnAnswerHygieneTests {
             claudeAssistant(text: "Refs shifted; check table.", toolUseID: "toolu_1"),
             claudeToolResult("toolu_1"),
             claudeAssistant(text: "Jensen first, Jackson last"),
-            claudeResult("Jensen first, Jackson last")
+            claudeResult("Jensen first, Jackson last"),
         ]) { ClaudeCodeHarness(executablePath: $0) }
         #expect(deltas(events) == ["Jensen first, Jackson last"])
-        #expect(events.contains(.toolCallStarted(name: "mcp__ohm__browser_read", callID: "toolu_1")))
+        #expect(events.contains(.toolCallStarted(name: "browser_read", callID: "toolu_1")))
         #expect(events.last == .completed(finalText: "Jensen first, Jackson last"))
     }
 
@@ -64,7 +65,7 @@ struct MultiTurnAnswerHygieneTests {
             claudeToolResult("toolu_1"),
             claudeDelta("Jensen first, "), claudeDelta("Jackson last"),
             claudeAssistant(text: "Jensen first, Jackson last"),
-            claudeResult("Jensen first, Jackson last")
+            claudeResult("Jensen first, Jackson last"),
         ]) { ClaudeCodeHarness(executablePath: $0) }
         // Narration already streamed live can't be unsent; the answer after the tool streams exactly once.
         #expect(deltas(events) == ["Refs shifted; ", "check table.", "Jensen first, ", "Jackson last"])
@@ -76,7 +77,7 @@ struct MultiTurnAnswerHygieneTests {
         let events = try await runFakeCLI([
             claudeDelta("Hel"), claudeDelta("lo"),
             claudeAssistant(text: "Hello"),
-            claudeResult("Hello")
+            claudeResult("Hello"),
         ]) { ClaudeCodeHarness(executablePath: $0) }
         #expect(deltas(events) == ["Hel", "lo"])
         #expect(events.last == .completed(finalText: "Hello"))
@@ -87,7 +88,7 @@ struct MultiTurnAnswerHygieneTests {
         let events = try await runFakeCLI([
             claudeAssistant(text: "Looking.", toolUseID: "toolu_1"),
             claudeToolResult("toolu_1"),
-            claudeResult("42")
+            claudeResult("42"),
         ]) { ClaudeCodeHarness(executablePath: $0) }
         #expect(deltas(events) == ["42"])
         #expect(events.last == .completed(finalText: "42"))
@@ -100,44 +101,122 @@ struct MultiTurnAnswerHygieneTests {
             #"{"type":"item.started","item":{"id":"i1","type":"mcp_tool_call","tool":"browser_read","status":"in_progress"}}"#,
             #"{"type":"item.completed","item":{"id":"i1","type":"mcp_tool_call","tool":"browser_read","status":"completed"}}"#,
             #"{"type":"item.completed","item":{"id":"i2","type":"agent_message","text":"Jensen first, Jackson last"}}"#,
-            #"{"type":"turn.completed","usage":{"input_tokens":1,"output_tokens":2}}"#
+            #"{"type":"turn.completed","usage":{"input_tokens":1,"output_tokens":2}}"#,
         ]) { CodexHarness(executablePath: $0) }
         #expect(deltas(events) == ["Let me check the table.", "Jensen first, Jackson last"])
         #expect(events.last == .completed(finalText: "Jensen first, Jackson last"))
     }
 
-    @Test("SwiftLite: a planning sentence beside tool calls is not glued onto the next iteration's answer")
-    func swiftLitePlanningSentence() async throws {
-        let anthropicTool = [
-            #"data: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"Let me check..."}}"#,
-            #"data: {"type":"content_block_start","index":1,"content_block":{"type":"tool_use","id":"toolu_1","name":"skills_list","input":{}}}"#,
-            #"data: {"type":"message_delta","delta":{"stop_reason":"tool_use"},"usage":{"output_tokens":3}}"#
+    @Test("Codex app-server: commentary routes to reasoningDelta and stays out of final answer")
+    func codexAppServerCommentaryRoutesToReasoning() {
+        var state = CodexHarness.AppServerTurnState()
+        let started = state.processNotification(
+            method: "item/started",
+            params: ["item": ["id": "c1", "type": "agentMessage", "phase": "commentary"]])
+        #expect(started.isEmpty)
+
+        let delta = state.processNotification(
+            method: "item/agentMessage/delta",
+            params: ["itemId": "c1", "delta": "Checking the table first."])
+        #expect(delta == [.reasoningDelta("Checking the table first.")])
+
+        let completed = state.processNotification(
+            method: "item/completed",
+            params: [
+                "item": [
+                    "id": "c1", "type": "agentMessage", "phase": "commentary", "text": "Checking the table first.",
+                ]
+            ])
+        #expect(completed.isEmpty)
+        #expect(state.finalText.isEmpty)
+
+        let finalCompleted = state.processNotification(
+            method: "item/completed",
+            params: ["item": ["id": "f1", "type": "agentMessage", "phase": "final_answer", "text": "42"]])
+        #expect(finalCompleted == [.textDelta("42")])
+        #expect(state.finalText == "42")
+    }
+
+    @Test("Codex app-server: a picture comes whole however large its line is, and is part of the answer")
+    func codexAppServerPictureIsPartOfTheAnswer() throws {
+        let item: [String: Any] = [
+            "id": "p1", "type": "imageGeneration", "status": "completed", "revisedPrompt": "A [small] robot",
+            "savedPath": "/tmp/made pictures/p1.png", "result": String(repeating: "A", count: 6_000_000),
         ]
-        let anthropicAnswer = [#"data: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"The answer is 42"}}"#]
-        let openAITool = [
-            #"data: {"choices":[{"delta":{"content":"Let me check..."}}]}"#,
-            #"data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_1","function":{"name":"skills_list","arguments":"{}"}}]}}]}"#,
-            "data: [DONE]"
-        ]
-        let openAIAnswer = [#"data: {"choices":[{"delta":{"content":"The answer is 42"}}]}"#, "data: [DONE]"]
-        for (provider, turns) in [(LiteProviderKind.anthropicMessages, [anthropicTool, anthropicAnswer]), (.openAIChatCompletions, [openAITool, openAIAnswer])] {
-            let next = Mutex(0)
-            let transport = MockHTTPTransport { _ in
-                let index = next.withLock { index in
-                    defer { index += 1 }
-                    return min(index, turns.count - 1)
-                }
-                return LiteHTTPResponse(statusCode: 200, lines: makeLineStream(turns[index]))
-            }
-            let harness = SwiftLiteRunnerHarness(
-                config: LiteEndpointConfig(provider: provider, baseURL: URL(string: "https://api.example.com")!, model: "m", apiKey: "sk-test"),
-                dispatcher: AgentToolDispatcher(bridge: MockBrowserBridge()),
-                transport: transport
-            )
-            var events: [HarnessEvent] = []
-            for await event in await harness.start(request: HarnessRequest(prompt: "Go")) { events.append(event) }
-            #expect(events.contains(.toolCallStarted(name: "skills_list", callID: provider == .anthropicMessages ? "toolu_1" : "call_1")))
-            #expect(events.last == .completed(finalText: "The answer is 42"), "\(provider)")
-        }
+        var lines = LineBuffer()
+        lines.append(try JSONSerialization.data(withJSONObject: item) + Data([0x0A]))
+        let next = lines.nextLine()
+        let line = try #require(next)
+        let read = try #require(try JSONSerialization.jsonObject(with: line) as? [String: Any])
+
+        var state = CodexHarness.AppServerTurnState()
+        let shown = state.processNotification(method: "item/completed", params: ["item": read])
+        let picture = "![A small robot](/tmp/made%20pictures/p1.png)"
+        #expect(shown.last == .textDelta(picture))
+        #expect(state.answer == picture)
+        _ = state.processNotification(
+            method: "item/started", params: ["item": ["id": "c1", "type": "commandExecution", "command": "ls"]])
+        _ = state.processNotification(
+            method: "item/completed",
+            params: ["item": ["id": "f1", "type": "agentMessage", "phase": "final_answer", "text": "Here it is."]])
+        #expect(state.answer == picture + "\n\nHere it is.")
+    }
+
+    @Test("Codex app-server: commentary separates from prior reasoning and emits only unseen completion suffix")
+    func codexAppServerCommentarySeparatorAndSuffix() {
+        var state = CodexHarness.AppServerTurnState()
+        let reasoning = state.processNotification(
+            method: "item/reasoning/summaryTextDelta",
+            params: ["itemId": "r1", "delta": "Planning next step."])
+        #expect(reasoning == [.reasoningDelta("Planning next step.")])
+
+        _ = state.processNotification(
+            method: "item/started",
+            params: ["item": ["id": "c1", "type": "agentMessage", "phase": "commentary"]])
+
+        let partial = state.processNotification(
+            method: "item/agentMessage/delta",
+            params: ["itemId": "c1", "delta": "Checking "])
+        #expect(partial == [.reasoningDelta("\n\nChecking ")])
+
+        let completed = state.processNotification(
+            method: "item/completed",
+            params: [
+                "item": ["id": "c1", "type": "agentMessage", "phase": "commentary", "text": "Checking the table."]
+            ])
+        #expect(completed == [.reasoningDelta("the table.")])
+        #expect(state.finalText.isEmpty)
+    }
+
+    @Test(
+        "Codex app-server: commentary completion after missing start phase emits unseen suffix once without duplicating"
+    )
+    func codexAppServerCommentaryMissingStartPhaseNoDuplicate() {
+        var state = CodexHarness.AppServerTurnState()
+        _ = state.processNotification(
+            method: "item/started",
+            params: ["item": ["id": "c2", "type": "agentMessage"]])
+        let streamed = state.processNotification(
+            method: "item/agentMessage/delta",
+            params: ["itemId": "c2", "delta": "Checking "])
+        #expect(streamed == [.textDelta("Checking ")])
+        #expect(state.finalText == "Checking ")
+
+        let completed = state.processNotification(
+            method: "item/completed",
+            params: [
+                "item": ["id": "c2", "type": "agentMessage", "phase": "commentary", "text": "Checking the table."]
+            ])
+        #expect(completed == [.textDelta("the table.")])
+        #expect(state.finalText == "Checking the table.")
+
+        // Re-sending completion emits nothing further.
+        let repeatCompleted = state.processNotification(
+            method: "item/completed",
+            params: [
+                "item": ["id": "c2", "type": "agentMessage", "phase": "commentary", "text": "Checking the table."]
+            ])
+        #expect(repeatCompleted.isEmpty)
+        #expect(state.finalText == "Checking the table.")
     }
 }

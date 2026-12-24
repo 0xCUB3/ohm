@@ -70,13 +70,24 @@ public sealed partial class BrowserContractsTests {
 
         #region Actions - Transitions
 
-        /// Stages `session` as the core writes it, `at` seconds after 1970,
+        /// Stages `session` as a build before devices kept their own open tabs
+        /// writes it, naming no device for one, `at` seconds after 1970,
         /// deleting what it no longer holds, where that authorizes a deletion,
         /// for `reason`, an explicit deletion unless named, and marking the
         /// folders `emptied` names emptied instead.
-        public void Stage(JsonObject session, SyncDeletionReason? reason = null, double at = 100, params Guid[] emptied) =>
-            Journal = Journal.Stage(Canonical(session), reason ?? SyncDeletionReason.ExplicitDelete, At(at),
-                emptied: emptied.Select(SyncRecordKind.Folder.RecordName).ToHashSet(StringComparer.Ordinal));
+        public void Stage(JsonObject session, SyncDeletionReason? reason = null, double at = 100, params Guid[] emptied) {
+            // An edit names the folders of the open tabs it removes.
+            var kept = Canonical(session)["spaces"]!.AsArray().SelectMany(space => space!["folders"]?.AsArray() ?? [])
+                .Select(folder => StoredSessionCodec.Identity(folder!["id"])).Concat(emptied).ToHashSet();
+            var removals = Values(SyncRecordKind.Folder).Select(folder => StoredSessionCodec.Identity(folder["id"])).Where(id => !kept.Contains(id))
+                .ToDictionary(SyncRecordKind.Folder.RecordName, _ => reason ?? SyncDeletionReason.ExplicitDelete, StringComparer.Ordinal);
+            Journal = Journal.Stage(NativeSyncProjection.Project(Canonical(session), Journal.Preferences, Journal.Records),
+                Canonical(session)["spaces"]!.AsArray().SelectMany(space => space!["archivedTabs"]?.AsArray() ?? [])
+                    .ToDictionary(archived => StoredSessionCodec.Identity(archived!["tab"]!["id"]),
+                        archived => ArchiveReason.Named(NativeSyncProjection.ArchiveReasonName(archived!)) ?? ArchiveReason.Closed),
+                new HashSet<Guid>(), reason ?? SyncDeletionReason.ExplicitDelete, At(at), removals,
+                emptied.Select(SyncRecordKind.Folder.RecordName).ToHashSet(StringComparer.Ordinal));
+        }
 
         /// Merges `records`, in the journal's form, as they arrived from the cloud.
         public void Merge(IEnumerable<JsonObject> records) =>
@@ -223,7 +234,7 @@ public sealed partial class BrowserContractsTests {
         public void MarkUploaded() {
             var journal = Journal;
             stored.App.Send(new AcknowledgeUploads([.. journal.Pending.Select(name =>
-                new UploadedRecord(Reference(name), SyncVersionOf(journal.Version(name))))]));
+                new UploadedRecord(Reference(name), SyncVersionOf(journal.Version(name))))], []));
             stored.App.Drain();
         }
 

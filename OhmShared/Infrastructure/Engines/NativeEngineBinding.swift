@@ -26,4 +26,11 @@ protocol NativeEngineBinding: AnyObject {
     /// The icon the engine found for the document `pageID` shows, which the
     /// binding keeps until a tab adopts it.
     func icon(of pageID: UUID) -> Data?
+
+    /// Where the engine comes from, or nil when the app carries it.
+    var download: (any EngineInstallation)? { get }
+}
+
+extension NativeEngineBinding {
+    var download: (any EngineInstallation)? { nil }
 }

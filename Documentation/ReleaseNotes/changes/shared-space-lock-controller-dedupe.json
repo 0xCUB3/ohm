@@ -1,0 +1,10 @@
+{
+  "entries": [
+    {
+      "id": "shared-space-lock-controller-dedupe",
+      "category": "internal",
+      "platforms": ["mac", "ios"],
+      "message": "Centralize locked-Space tracking across all workspaces in BrowserSpaceAccessController and remove duplicated iOS helpers."
+    }
+  ]
+}

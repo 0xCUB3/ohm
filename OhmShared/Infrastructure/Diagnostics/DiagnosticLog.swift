@@ -11,12 +11,8 @@ struct DiagnosticLog: Sendable {
     /// The subsystem every category of Ohm's log is written under.
     static let subsystem = ProductIdentity.bundleIdentifier
 
-    static let agents = DiagnosticLog(category: "Agents")
+    static let credentialLibrary = DiagnosticLog(category: "CredentialLibrary")
     static let downloads = DiagnosticLog(category: "Downloads")
-    /// Why the core refused to preview or apply an import from another
-    /// browser.
-    static let imports = DiagnosticLog(category: "Import")
-    static let links = DiagnosticLog(category: "Links")
     /// Which pages each window shows, the engine told to show or hide a page,
     /// Picture in Picture and what memory pressure takes back. Pages are named
     /// by their identities, never their addresses.
@@ -31,9 +27,6 @@ struct DiagnosticLog: Sendable {
     static let sessionStorage = DiagnosticLog(category: "SessionStorage")
     static let shortcuts = DiagnosticLog(category: "Shortcuts")
     static let sitePermissions = DiagnosticLog(category: "SitePermissions")
-    /// Tidy's word-table downloads and the on-device model's failures, named
-    /// by the error alone, never by a tab.
-    static let tidy = DiagnosticLog(category: "Tidy")
     static let windows = DiagnosticLog(category: "Windows")
     /// A page view's host claiming and letting go of it, timed for
     /// Instruments.

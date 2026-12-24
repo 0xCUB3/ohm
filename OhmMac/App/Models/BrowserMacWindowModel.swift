@@ -41,6 +41,7 @@ final class BrowserMacWindowModel {
         closeGate = BrowserWindowCloseGate(core: browser.core) { [windowID = browser.windowID] in
             PrepareToCloseWindows(requestID: UUID(), windowIDs: [windowID])
         }
-        chrome = BrowserChromeState(sidebarIsPresented: windowState.sidebarIsPresented ?? true)
+        chrome = BrowserChromeState(
+            sidebarIsPresented: windowState.sidebarIsPresented ?? BrowserTabLayout.preferred.showsSidebar)
     }
 }

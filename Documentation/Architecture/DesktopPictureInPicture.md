@@ -78,12 +78,9 @@ page's own seeking when its media session handles it. Ohm resolves the system
 controller at runtime and Chromium declines video PiP when it is unavailable.
 Website-created Document Picture in Picture continues to host the document and
 its page-defined controls. A floating document that asks to share the screen
-asks as the page that opened it, whose Space answers. When that page's tab is
-not on screen, Ohm asks over the tab its window shows, or over the window's
-content when it shows no web page, naming the site that asks, and brings the
-window forward when another window or app is in front. The picker takes the
-keyboard while it shows: Escape or its close button refuses, and closing the
-asking tab withdraws the question.
+asks as the page that opened it, whose Space answers. The system's sharing
+picker then opens over whatever is in front: canceling it refuses, and closing
+the asking tab withdraws it.
 
 ## Ownership and tab transitions
 

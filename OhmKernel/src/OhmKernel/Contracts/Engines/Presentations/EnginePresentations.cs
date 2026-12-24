@@ -85,6 +85,16 @@ public sealed record PeekRequested(Guid PageId, string Url, LinkNavigationDecisi
 /// The engine blocked a pop-up the document at `PageUrl` opened.
 public sealed record PopupBlocked(Guid PageId, string PageUrl) : EnginePagePresentation(PageId);
 
+/// The content filter stopped requests of the document the page shows, by the
+/// host each was for, since the last report about it. Presented a few times a
+/// second at most while a page loads, and once for each new document as it
+/// commits, with `StartsDocument`, though nothing was stopped yet.
+public sealed record RequestsBlocked(Guid PageId, bool StartsDocument, IReadOnlyList<BlockedHost> Hosts)
+    : EnginePagePresentation(PageId);
+
+/// How many requests for `Host` the content filter stopped.
+public sealed record BlockedHost(string Host, int Count);
+
 #endregion
 
 #region Content

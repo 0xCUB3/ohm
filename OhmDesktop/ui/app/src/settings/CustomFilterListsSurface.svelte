@@ -19,7 +19,7 @@
     <div class="settings-row">
         <div class="settings-row-text">
             <span class="settings-row-title settings-truncates">{state.title}</span>
-            <span class="settings-row-subtitle settings-truncates-middle" title={state.list.url}>{state.list.url}</span>
+            {#if state.list.url}<span class="settings-row-subtitle settings-truncates-middle" title={state.list.url}>{state.list.url}</span>{/if}
             {#if note}<span class="settings-row-subtitle">{note}</span>{/if}
         </div>
         <div class="settings-row-control">

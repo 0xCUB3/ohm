@@ -64,12 +64,12 @@ public sealed class SettingsFootnote {
     public static readonly SettingsFootnote CustomFilterListsSubscribe = new(name: "customFilterListsSubscribe",
         text: "Subscribe to any list by its address. It updates with the built-in lists.", platforms: DevicePlatform.All);
 
-    /// How My Filters explains its syntax on Apple platforms, which offer Block Element.
+    /// How My Filters explains its syntax on Apple platforms, which offer Hide Elements.
     public static readonly SettingsFootnote CustomFiltersWithBlockElement = new(name: "customFiltersWithBlockElement",
-        text: "One rule per line, as filter lists write them. Block Element adds its rules here.",
+        text: "One rule per line, as filter lists write them. Hide Elements adds its rules here.",
         platforms: [DevicePlatform.Desktop, DevicePlatform.Mobile]);
 
-    /// How My Filters explains its syntax on Windows, which does not offer Block Element.
+    /// How My Filters explains its syntax on Windows, which does not offer Hide Elements.
     public static readonly SettingsFootnote CustomFiltersPlain = new(name: "customFiltersPlain",
         text: "One rule per line, as filter lists write them.", platforms: [DevicePlatform.Windows]);
 

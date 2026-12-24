@@ -41,7 +41,7 @@ final class MobileBrowserInteropTests: XCTestCase {
         defer {
             server.stop()
             try? FileManager.default.removeItem(at: destination)
-            pages.downloadRiskConfirmation.cancelAll()
+            pages.downloadRiskConfirmation.cancelAll(profileIDs: [privateSpace.profileID])
             pages.closePrivateBrowsingSession(browser.spaceModels.map(BrowserSpaceRuntimeAssignment.init(space:)))
         }
 
@@ -58,7 +58,7 @@ final class MobileBrowserInteropTests: XCTestCase {
         XCTAssertEqual(request.assessment.sanitizedFilename, filename)
         XCTAssertTrue(request.assessment.reasons.contains(.dangerousTypeMismatch))
         XCTAssertEqual(request.spaceName, "Private")
-        XCTAssertEqual(request.sourceLabel, "localhost")
+        XCTAssertEqual(request.sourceHost, "localhost")
         XCTAssertEqual(pages.downloadCenter.items.first?.phase, .awaitingApproval)
         XCTAssertEqual(
             pages.downloadCenter.items.first?.profileID,
@@ -164,11 +164,72 @@ final class MobileBrowserInteropTests: XCTestCase {
         }
     }
 
-    // MARK: - Archived tab state
+    // MARK: - Link context menu Super Copy
 
-    // MARK: - Idle unloading
+    func testSuperCopyLinkActionsSanitizeCopyAndShareAndDropReadingList() throws {
+        let rawURL = try XCTUnwrap(URL(string: "https://example.com/article?utm_source=x&id=7"))
+        let cleanedLink = OhmKernel.hostingPages().linkToCopy(rawURL)
+        let expectedURL = try XCTUnwrap(cleanedLink.url)
+        XCTAssertEqual(expectedURL.absoluteString, "https://example.com/article?id=7")
 
-    // MARK: - Relocking a protected Space
+        let copyAction = UIAction(
+            title: "Copy Link",
+            identifier: MobileBrowserPage.webKitCopyActionIdentifier
+        ) { _ in XCTFail("WebKit copy handler must not run") }
+        let shareAction = UIAction(
+            title: "Share…",
+            identifier: MobileBrowserPage.webKitShareActionIdentifier
+        ) { _ in XCTFail("WebKit share handler must not run") }
+        let readingListAction = UIAction(
+            title: "Add to Reading List",
+            identifier: MobileBrowserPage.webKitAddToReadingListActionIdentifier
+        ) { _ in XCTFail("WebKit reading list handler must not run") }
+        let openAction = UIAction(
+            title: "Open",
+            identifier: UIAction.Identifier("WKElementActionTypeOpen")
+        ) { _ in }
+
+        let nestedMenu = UIMenu(title: "Link Actions", children: [copyAction, shareAction, readingListAction])
+        let readingListOnlyMenu = UIMenu(title: "Safari", children: [readingListAction])
+        let suggested: [UIMenuElement] = [openAction, nestedMenu, readingListOnlyMenu]
+
+        var copiedLink: BrowserCopiedLink?
+        var sharedURL: URL?
+        let filtered = MobileBrowserPage.superCopyLinkActions(
+            suggested,
+            link: cleanedLink,
+            onCopy: { copiedLink = $0 },
+            onShare: { sharedURL = $0 }
+        )
+
+        XCTAssertEqual(filtered.count, 2)
+        let preservedOpen = try XCTUnwrap(filtered[0] as? UIAction)
+        XCTAssertEqual(preservedOpen.identifier, UIAction.Identifier("WKElementActionTypeOpen"))
+
+        let filteredSubmenu = try XCTUnwrap(filtered[1] as? UIMenu)
+        XCTAssertEqual(filteredSubmenu.children.count, 2)
+
+        let replacedCopy = try XCTUnwrap(filteredSubmenu.children[0] as? UIAction)
+        XCTAssertEqual(replacedCopy.identifier, MobileBrowserPage.webKitCopyActionIdentifier)
+        replacedCopy.performWithSender(nil, target: nil)
+        XCTAssertEqual(copiedLink?.url, expectedURL)
+
+        let replacedShare = try XCTUnwrap(filteredSubmenu.children[1] as? UIAction)
+        XCTAssertEqual(replacedShare.identifier, MobileBrowserPage.webKitShareActionIdentifier)
+        replacedShare.performWithSender(nil, target: nil)
+        XCTAssertEqual(sharedURL, expectedURL)
+
+        let failClosed = MobileBrowserPage.superCopyLinkActions(
+            suggested,
+            link: nil,
+            onCopy: { _ in XCTFail("Copy must be dropped when link URL is nil") },
+            onShare: { _ in XCTFail("Share must be dropped when link URL is nil") }
+        )
+        XCTAssertEqual(failClosed.count, 1)
+        let onlyOpen = try XCTUnwrap(failClosed[0] as? UIAction)
+        XCTAssertEqual(onlyOpen.identifier, UIAction.Identifier("WKElementActionTypeOpen"))
+    }
+
 }
 
 private enum MobileBrowserInteropTestError: Error {
@@ -180,8 +241,6 @@ private final class MobileDownloadHTTPServer: @unchecked Sendable {
     private let listener: NWListener
     private let queue = DispatchQueue(label: "com.pauldavis.ohm.tests.mobile-download")
     private let responseData: Data
-    private let unauthorizedResponseData: Data
-    private let requiredAuthorizationHeader: String?
     /// The page `GET /page` answers with, when the server has one.
     private let pageResponseData: Data?
 
@@ -189,7 +248,6 @@ private final class MobileDownloadHTTPServer: @unchecked Sendable {
         payload: Data,
         filename: String,
         mimeType: String = "application/octet-stream",
-        basicAuthentication: (username: String, password: String)? = nil,
         pageHTML: String? = nil
     ) throws {
         listener = try NWListener(using: .tcp, on: .any)
@@ -215,20 +273,6 @@ private final class MobileDownloadHTTPServer: @unchecked Sendable {
 
             """
         responseData = Data(header.utf8) + payload
-        unauthorizedResponseData = Data(
-            """
-            HTTP/1.1 401 Unauthorized\r
-            WWW-Authenticate: Basic realm="Ohm Tests"\r
-            Content-Length: 0\r
-            Connection: close\r
-            \r
-
-            """.utf8
-        )
-        requiredAuthorizationHeader = basicAuthentication.map {
-            let encoded = Data("\($0.username):\($0.password)".utf8).base64EncodedString()
-            return "authorization: basic \(encoded)".lowercased()
-        }
         listener.newConnectionHandler = { [weak self] connection in
             self?.serve(connection)
         }
@@ -273,13 +317,7 @@ private final class MobileDownloadHTTPServer: @unchecked Sendable {
                 }
                 let request = data.flatMap { String(data: $0, encoding: .utf8) }?.lowercased()
                 let response =
-                    if let pageResponseData, request?.hasPrefix("get /page ") == true {
-                        pageResponseData
-                    } else {
-                        requiredAuthorizationHeader.map {
-                            request?.contains($0) == true ? responseData : unauthorizedResponseData
-                        } ?? responseData
-                    }
+                    request?.hasPrefix("get /page ") == true ? pageResponseData ?? responseData : responseData
                 connection.send(
                     content: response,
                     contentContext: .defaultMessage,

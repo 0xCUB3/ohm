@@ -1,0 +1,12 @@
+{
+  "entries": [
+    {
+      "id": "mac-commands-that-did-nothing",
+      "category": "improved",
+      "message": "Ohm's menus no longer list commands that did nothing or repeated another: Show Developer Toolbar, New Quick Window, Getting Started, and the settings button on a floating video.",
+      "platforms": [
+        "mac"
+      ]
+    }
+  ]
+}

@@ -13,27 +13,25 @@ On Mac, each page runs in Chromium or WebKit. Ohm on iPhone and iPad uses WebKit
 
 ## Translate a page
 
-Translate webpages on device using Apple’s Translation framework. Whole-page translation works on iPhone, iPad, and Mac, where it works on both Chromium and WebKit pages. On a Chromium page you can also select text and translate the selection from the page's context menu; it uses the same on-device translation.
+Ohm translates webpages on your device with Apple's Translation framework, on iPhone, iPad and Mac. On Mac it works on both WebKit and Chromium pages. On a Chromium page you can also select text and translate the selection from the page's context menu; it uses the same on-device translation.
 
-On Mac, open the translation toolbar with **Shift-Command-L**. On iPhone and iPad, tap the address bar’s translation button for options, or touch and hold it to translate immediately.
+When a page is in a language that isn't one of your Mac's, iPhone's or iPad's preferred languages, Ohm offers to translate it into the first of them. On Mac, a translate button appears beside the address: choose **Translate to** your language from it, from the **View** menu, or press **Shift-Command-L**. On iPhone and iPad, choose it from the page menu in the address bar. What you see is translated first, then the rest of the page, and then anything the page adds as you scroll.
 
-Choose **Detect Language** or a source language, pick a target language, then translate. **Show Original** restores the page’s original text. Language availability depends on Apple’s support; Apple asks before downloading a language that is needed.
+**View Original**, in the same places, brings back the page's own text, and **Stop Translating** ends a translation that's still running. Following a link or reloading shows the original page again.
 
-**Automatically Translate** is off by default, and on Mac it needs macOS 26 or later. When enabled, Ohm uses your preferred device language and languages already downloaded. Showing the original keeps that page untranslated until you navigate or reload.
+Text in fields, code and pictures isn't translated. Apple asks before it downloads a language your device doesn't have yet. When Apple doesn't translate a language, there is no button, and choosing Translate from the menu says so.
 
 Downloaded language packs are shared with other apps and remain on the device after Private Browsing ends.
 
 ## Read and search
 
-- **Reader** converts a supported article into a focused reading surface. Use the page controls, menu, command palette, or assign a shortcut. Reader works on WebKit pages. On Mac, open a Chromium page in WebKit to read it in Reader.
+- **Reader** converts a supported article into a focused reading surface. Use the page controls, menu, command bar, or assign a shortcut. Reader works on WebKit pages. On Mac, open a Chromium page in WebKit to read it in Reader.
 - **Find in Page** uses **Command-F**. Step through matches and close Find when finished. On a Chromium page, Find shows how many matches there are and which one is selected; on a WebKit page, it shows whether there is a match.
 - **Zoom In**, **Zoom Out**, and **Actual Size** use **Command-+**, **Command--**, and **Command-0**.
 
-Set a default zoom for pages in **Settings → Appearance**, from **50% to 300%**.
-
 ## Video and audio
 
-Use the sidebar’s Now Playing controls for eligible active media. On Mac, supported videos can open in **Picture in Picture**. Drag the player where you want it, or flick it toward a corner to snap it there. Resize it by dragging an edge or corner where the resize cursor appears. Use the gear in the player to open **Settings → General → Picture in Picture**. Choose when videos float automatically, whether they return inline when their tab regains focus, and whether the player shows a border or uses square corners. The preview updates as you make changes. The border uses your window border width and the video’s Space theme. To block automatic PiP for a site in its Space, open **Site Controls → Site Settings**. Availability depends on the website and its player.
+On Mac, supported videos can open in **Picture in Picture**. Drag the player where you want it, or flick it toward a corner to snap it there. Resize it by dragging an edge or corner where the resize cursor appears. Availability depends on the website and its player.
 
 ## Copy and share
 
@@ -49,12 +47,12 @@ Use the sidebar’s Now Playing controls for eligible active media. On Mac, supp
 
 **File → Open File…** offers the archive format of the focused page's engine. Chromium cannot open a `.webarchive`, and WebKit cannot open an `.mhtml` file.
 
-Export and Share are available through menus and the command palette even when no default shortcut is assigned.
+Export and Share are available through menus and the command bar even when no default shortcut is assigned.
 
 ## Reload choices
 
 **Command-R** performs a normal reload. **Shift-Command-R** reloads from the origin when a cached response is not what you need. **Command-.** stops the current load.
 
-## Content and site controls
+## Site permissions
 
-The contextual site controls also expose the page's engine, Reader and turning content blocking off for the site where the engine offers them, permissions, extension actions, and developer status. Decisions for camera, microphone, automatic downloads, popups, or external-app handoff are remembered within the current Space.
+Choices you save for camera, microphone, automatic downloads, popups or opening other apps stay within the current Space. See [Site permissions](../privacy/content-blocking-and-site-permissions.md#site-permissions).

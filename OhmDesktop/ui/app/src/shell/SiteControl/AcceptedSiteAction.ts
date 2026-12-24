@@ -84,7 +84,7 @@ export class AcceptedSiteAction {
     }
 
     /** Whether the current address still names the extension this offer named. */
-    public namesListing(extensionId: string): boolean {
+    private namesListing(extensionId: string): boolean {
         return (
             this.isCurrent &&
             this.core.state.pages.get(this.target.pageId)?.siteControlDocument?.listingExtensionId === extensionId

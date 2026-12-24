@@ -47,6 +47,7 @@ public sealed partial class OhmApp : IQueryAnswers, IDisposable {
     private readonly CloudTransportStore cloudTransport;
     /// What iCloud sync does next on this device.
     private readonly CloudSyncControl cloudSync;
+    private readonly SettingsSync settings;
     /// The time session intents are stamped with.
     private readonly IClock clock;
     /// Where the identities the core gives new records come from.
@@ -109,10 +110,11 @@ public sealed partial class OhmApp : IQueryAnswers, IDisposable {
             CloseBorrower, clock);
         filters = new(configuration.StorageDirectory, configuration.Platform, configuration.Languages, () => device.FilterChoices,
             Announce, clock, configuration.FilterResourcesUrl);
+        settings = new(this, configuration.StorageDirectory, clock);
         engines.Prefer(device.DefaultEngine);
-        pages = new(device, engines, clock, ids);
+        pages = new(device, engines, clock, ids, dataDeletions);
         prompts = new(device, pages);
-        extensions = new(device, engines, prompts);
+        extensions = new(device, engines, prompts, pages, ids, clock);
         engineDownloads = new(downloads, device, pages, ids);
         closePreparations = new(device, pages, prompts, downloads, dataDeletions, ids);
         access = new(device, grants);
@@ -160,8 +162,9 @@ public sealed partial class OhmApp : IQueryAnswers, IDisposable {
     /// again or of a Space this process may not show ends its Picture in
     /// Picture; closed tabs let go of what they kept, a saved or pinned tab's
     /// page forgets the tab that opened it, what a page that went had asked
-    /// no longer waits, and an extension install whose Space went out of
-    /// reach ends. The engine commands the turn caused are delivered once the
+    /// no longer waits, an engine with a new page of a profile catches up with
+    /// its extensions, and an extension install whose Space went out of reach
+    /// ends. The engine commands the turn caused are delivered once the
     /// lock is released. Where the platform refuses them, a page's question
     /// whose page moved to another window or Space is refused to the engine
     /// that still waits for it; a download's question whose window closed
@@ -172,6 +175,8 @@ public sealed partial class OhmApp : IQueryAnswers, IDisposable {
         lock (gate) {
             var changes = new ChangeFeed();
             apply(changes);
+            storedSession?.LeaveClosedTabs();
+            settings.Follow();
             pages.PruneQuickWindowHandoffs(new PageTurn(changes, Issue, closePreparations));
             PublishEngines(changes.Publish);
             // What the folders that show the engines' tab groups hold now.
@@ -187,9 +192,8 @@ public sealed partial class OhmApp : IQueryAnswers, IDisposable {
             // A download's question whose window closed goes to another.
             engineDownloads.Reattach();
             closePreparations.Prune(changes, Issue);
+            extensions.Follow(Issue);
             extensions.Prune(changes, Issue);
-            // Agents let go of the tabs they may no longer use.
-            device.PruneAgents(changes);
             // What the turn asked, or settled, for a read model that starts later.
             foreach (var change in changes.Published) asked.Follow(change);
             published = [.. TakePending(), .. changes.Published];
@@ -227,7 +231,7 @@ public sealed partial class OhmApp : IQueryAnswers, IDisposable {
     /// Whether Ohm blocks content for `origin` in `spaceId`, read under the
     /// core's lock for a query that asks the filters outside it.
     internal bool BlocksContent(Guid spaceId, SiteOrigin? origin) {
-        lock (gate) return device.Blocks(spaceId, origin);
+        lock (gate) return device.Blocks(origin);
     }
 
     /// Runs `change` on the device's filter lists holding no core lock, since
@@ -248,6 +252,48 @@ public sealed partial class OhmApp : IQueryAnswers, IDisposable {
     internal IReadOnlyList<Change> ChangeFilterSubscriptions(Func<bool> mutate) =>
         ChangeFilters(() => filters.ApplySubscriptionChange(mutate));
 
+    /// Changes how the lists update, and makes each due as it then says.
+    internal IReadOnlyList<Change> ChangeFilterSchedule(Func<bool> change) => ChangeFilters(() => {
+        if (!change()) return false;
+        filters.Reschedule();
+        return true;
+    });
+
+    /// Replaces the text of the list the person added without an address as `id`.
+    internal IReadOnlyList<Change> SetFilterListText(Guid id, string text) => ChangeFilterSubscriptions(() => {
+        FilterLibrary.RequireUsable(text);
+        if (!device.FilterChoices.CustomLists.Any(list => list.Id == id && list.Url is null)) return false;
+        filters.Keep(id, "", text);
+        return true;
+    });
+
+    /// Puts what `backup` holds in place of what the person chose.
+    internal IReadOnlyList<Change> ImportFilterBackup(Guid spaceId, FilterBackup backup) {
+        foreach (var (list, text) in backup.CustomLists)
+            if (list.Url is null) FilterLibrary.RequireUsable(text ?? "");
+        var changes = ChangeFilterSubscriptions(() => {
+            device.Restore(backup, filters.StartsOn);
+            foreach (var (list, text) in backup.CustomLists)
+                if (list.Url is null) filters.Keep(list.Id, list.Name ?? "", text!);
+            return true;
+        });
+        filters.Reschedule();
+        return [.. changes, .. Turn(feed => device.ReplaceBlockingSites(spaceId, backup.Sites, feed))];
+    }
+
+    /// Adds the list `added` carries, keeping its text before the list is on.
+    internal IReadOnlyList<Change> AddFilterListText(AddFilterListText added) => ChangeFilterSubscriptions(() => {
+        FilterLibrary.RequireUsable(added.Text);
+        if (!Device.AddCustomFilterList(added.Id, url: null)) return false;
+        try {
+            filters.Keep(added.Id, added.Name, added.Text);
+        } catch (Exception error) when (error is IOException or UnauthorizedAccessException) {
+            Device.RemoveCustomFilterList(added.Id);
+            throw new Rejected(new SaveFailed(StorageFailure.Unavailable));
+        }
+        return true;
+    });
+
     #endregion
 
     #region Actions - Lifetime
@@ -259,6 +305,7 @@ public sealed partial class OhmApp : IQueryAnswers, IDisposable {
     /// no engine binding hears from the core again.
     public void Dispose() {
         lock (gate) engines.Clear();
+        settings.Stop();
         storedSync?.Stop();
         storedSession?.Close();
         storage?.Dispose();

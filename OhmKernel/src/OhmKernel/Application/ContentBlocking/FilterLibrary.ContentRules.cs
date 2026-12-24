@@ -12,7 +12,8 @@ internal sealed partial class FilterLibrary {
     #region Actions - Content rules
 
     /// The content rule lists a page that blocks applies now. The first call
-    /// finds the rules a previous launch converted, or starts converting.
+    /// finds the rules a previous launch converted, or starts converting; the
+    /// ones converted last then hold until the new ones are ready.
     public ContentRuleListSet Rules() {
         lock (gate) if (publishedKey is not null) return published;
         RebuildRules();
@@ -21,21 +22,16 @@ internal sealed partial class FilterLibrary {
 
     /// The source of the compiled list `identifier`, which the current or a
     /// recent set names. Throws `Rejected` for one the core no longer holds.
-    /// A list's source runs to megabytes, which go once the engine read it.
     public ContentRuleList Source(string identifier) {
         ArgumentNullException.ThrowIfNull(identifier);
-        CollectSoon();
         lock (gate) {
             if (folder is null)
                 return heldSources.TryGetValue(identifier, out var held)
-                    ? new(identifier, held) : throw new Rejected(new ContentRuleListUnavailable(identifier));
+                    ? new(identifier, Path: null, held) : throw new Rejected(new ContentRuleListUnavailable(identifier));
         }
         string path = RulesPath(identifier);
-        try {
-            return new(identifier, File.ReadAllText(path));
-        } catch (Exception error) when (error is IOException or UnauthorizedAccessException) {
-            throw new Rejected(new ContentRuleListUnavailable(identifier));
-        }
+        return File.Exists(path) ? new(identifier, path, Source: null)
+            : throw new Rejected(new ContentRuleListUnavailable(identifier));
     }
 
     /// Brings every output up to date with the lists: the content rules, and
@@ -65,6 +61,8 @@ internal sealed partial class FilterLibrary {
                     rebuildWanted = true;
                     return;
                 } else {
+                    // Until they are converted, the rules converted last hold.
+                    if (published.Identifiers.Count == 0 && LastStoredRules() is { } last) published = last;
                     buildingKey = key;
                     StartWorker(() => Build(key, inputs, chosen.CustomFilters, writes));
                 }
@@ -85,10 +83,11 @@ internal sealed partial class FilterLibrary {
 
     /// The lists in force that the device holds a copy of, with their digests,
     /// and the person's own filters. The caller holds the lock.
-    private List<(string Name, string Digest)> Inputs(FilterPreferences chosen) {
-        var inputs = Lists(chosen).Select(source => (source.Name, Digest: copies.GetValueOrDefault(source.Name)?.Digest))
-            .Where(input => input.Digest is not null).Select(input => (input.Name, input.Digest!)).ToList();
-        if (chosen.CustomFilters.Length > 0) inputs.Add((CustomFiltersName, Digest(chosen.CustomFilters)));
+    private List<Input> Inputs(FilterPreferences chosen) {
+        var inputs = new List<Input>();
+        foreach (var source in Lists(chosen))
+            if (copies.GetValueOrDefault(source.Name)?.Digest is { } digest) inputs.Add(new(source.Name, digest, ScopeOf(source.Id, chosen)));
+        if (chosen.CustomFilters.Length > 0) inputs.Add(new(CustomFiltersName, Digest(chosen.CustomFilters)));
         return inputs;
     }
 
@@ -98,15 +97,15 @@ internal sealed partial class FilterLibrary {
     /// replaced a copy, even with the same one again, while it was read: a
     /// compile never keeps one copy's text under another's key. A copy the
     /// device lacks with no write since `writes` is discarded.
-    private List<(string Name, string Text)>? InputTexts(IReadOnlyList<(string Name, string Digest)> inputs,
+    private List<(string Name, FilterListText Text)>? InputTexts(IReadOnlyList<Input> inputs,
         string customFilters, long writes) {
-        var texts = new List<(string Name, string Text)>();
-        foreach (var (name, digest) in inputs) {
+        var texts = new List<(string Name, FilterListText Text)>();
+        foreach (var (name, digest, scope) in inputs) {
             if (name == ResourcesName) continue;
             string? text = name != CustomFiltersName ? VerifiedText(name, digest, writes)
                 : Digest(customFilters) == digest ? customFilters : null;
             if (text is null) return null;
-            texts.Add((name, text));
+            texts.Add((name, new(text, scope)));
         }
         return texts;
     }
@@ -121,7 +120,7 @@ internal sealed partial class FilterLibrary {
     /// them, and puts them in force. A failure leaves the rules in force, as
     /// does a copy that changed while it was read, whose rules are never kept
     /// under the key of the one before; the lists convert again then.
-    private void Build(string key, IReadOnlyList<(string Name, string Digest)> inputs, string customFilters, long writes) {
+    private void Build(string key, IReadOnlyList<Input> inputs, string customFilters, long writes) {
         ContentRuleListSet? built = null;
         bool stale = false, again;
         try {
@@ -154,11 +153,11 @@ internal sealed partial class FilterLibrary {
 
     /// The content rule lists `texts` and Ohm's baseline convert to, kept
     /// under `key`.
-    private ContentRuleListSet Converted(string key, List<(string Name, string Text)> texts) {
+    private ContentRuleListSet Converted(string key, List<(string Name, FilterListText Text)> texts) {
         var resolved = new List<string> { BaselineRules };
         string? own = null;
         foreach (var (name, text) in texts) {
-            resolved.Add(new FilterListText(text).Resolved(conditions));
+            resolved.Add(text.Resolved(conditions));
             if (name == CustomFiltersName) own = resolved[^1];
         }
         var rules = ContentFilter.ContentRulesFor(resolved);
@@ -166,7 +165,7 @@ internal sealed partial class FilterLibrary {
         // engine: the generic rules as elements appear, and the sites' own
         // from its first answer. In the lists, a site's hiding rule matches
         // every address and is weighed on every load the page makes. The
-        // person's own hiding, which Block Element writes, stays here: few
+        // person's own hiding, which Hide Elements writes, stays here: few
         // rules, which WebKit applies before a page first renders and in a
         // sheet the page can neither reach nor outrank.
         // Own filters that only block hide nothing, and are not converted twice.
@@ -231,10 +230,10 @@ internal sealed partial class FilterLibrary {
 
     /// The key of the rules `inputs` convert to on this platform: it changes
     /// with any list's text, with the converter and with the conditions.
-    private string RulesKey(IReadOnlyList<(string Name, string Digest)> inputs) {
+    private string RulesKey(IReadOnlyList<Input> inputs) {
         var description = new StringBuilder(RulesRevision).Append(':').Append(BaselineDigest).Append('\n');
         description.AppendJoin(',', conditions.Order(StringComparer.Ordinal)).Append('\n');
-        foreach (var (name, digest) in inputs) description.Append(name).Append(':').Append(digest).Append('\n');
+        foreach (var input in inputs) description.Append(input).Append('\n');
         return Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(description.ToString())));
     }
 
@@ -255,7 +254,7 @@ internal sealed partial class FilterLibrary {
         }
         // A rules file neither this set, the one before it, nor a conversion in
         // flight names is never asked for again. The one before stays, so
-        // switching back, as between Balanced and Strict, restores it at once.
+        // switching back, as when a list is turned off and on, restores it at once.
         try {
             foreach (var path in Directory.EnumerateFiles(Path.Combine(folder, "rules"))) {
                 string name = Path.GetFileNameWithoutExtension(path);
@@ -275,6 +274,20 @@ internal sealed partial class FilterLibrary {
         if (!int.TryParse(File.ReadAllText(Path.Combine(folder, "rules", key + ".count")), out int count)) return null;
         var identifiers = Enumerable.Range(0, count).Select(index => Identifier(key, index)).ToList();
         return identifiers.All(identifier => File.Exists(RulesPath(identifier))) ? new(identifiers) : null;
+    }
+
+    /// The set an earlier launch converted last, whatever lists it was for,
+    /// when every list of it is still there.
+    private ContentRuleListSet? LastStoredRules() {
+        if (folder is null) return null;
+        try {
+            return new DirectoryInfo(Path.Combine(folder, "rules")).EnumerateFiles("*.count")
+                .OrderByDescending(file => file.LastWriteTimeUtc)
+                .Select(file => StoredRules(Path.GetFileNameWithoutExtension(file.Name)))
+                .FirstOrDefault(stored => stored is { Identifiers.Count: > 0 });
+        } catch (Exception error) when (error is IOException or UnauthorizedAccessException) {
+            return null;
+        }
     }
 
     /// Keeps a compiled list's source and answers its identifier.

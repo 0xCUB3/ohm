@@ -469,7 +469,7 @@
  #include "base/apple/scoped_cftyperef.h"
  #include "base/base64.h"
  #include "base/containers/span.h"
-@@ -38,6 +42,48 @@
+@@ -38,6 +42,56 @@
  const char kDefaultServiceName[] = "Chromium Safe Storage";
  const char kDefaultAccountName[] = "Chromium";
  #endif
@@ -496,6 +496,14 @@
 +// Add a new bundle ID rather than renaming a shipped one.
 +std::string OhmKeychainName(bool service) {
 +  const std::string bundle(base::apple::BaseBundleID());
++  if (constexpr std::string_view kOwn = "app.ohm."; bundle.starts_with(kOwn)) {
++    if (!service) {
++      return bundle;
++    }
++    return bundle == "app.ohm.browser"
++               ? "Ohm Safe Storage"
++               : "Ohm " + bundle.substr(kOwn.size()) + " Safe Storage";
++  }
 +  constexpr std::string_view kOhm = "com.pauldavis.ohm";
 +  if (bundle != kOhm && !bundle.starts_with("com.pauldavis.ohm.")) {
 +    return service ? kDefaultServiceName : kDefaultAccountName;
@@ -518,7 +526,7 @@
  
  // These values are persisted to logs. Entries should not be renumbered and
  // numeric values should never be reused.
-@@ -73,13 +119,13 @@
+@@ -73,13 +127,13 @@
  
  // static
  KeychainPassword::KeychainNameType& KeychainPassword::GetServiceName() {

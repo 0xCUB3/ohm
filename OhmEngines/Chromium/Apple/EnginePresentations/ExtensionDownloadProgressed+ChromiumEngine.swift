@@ -3,7 +3,7 @@
 
     extension ExtensionDownloadProgressed {
         @MainActor func present(on engine: ChromiumEngine) {
-            ChromiumComposition.extensions.downloadProgressed(installID, fraction: fraction)
+            // Only the desktop interface shows how far a package got.
         }
     }
 #endif

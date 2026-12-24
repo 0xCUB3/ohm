@@ -31,19 +31,24 @@ import {
     PageCreationFailed,
     type PauseEngineDownload,
     performEngineCommand,
+    type ReadSiteCookies,
     type ReadSiteData,
     type RecoverPage,
     type RejectOfferedPage,
     type RemoveEngineDownload,
     type ResumeEngineDownload,
+    type SetEngineExtensionSites,
     type SettleAuthentication,
     type SettleDownloadDestination,
     type SettleExtensionInstall,
     type SettlePermission,
     type SettleScriptDialog,
+    SiteCookiesRead,
+    SiteCookiesWritten,
     SiteDataRead,
     StagedLinkUnavailable,
     type StageNavigation,
+    type WriteSiteCookies,
 } from "@ohm/contracts";
 import type { RegisteredEngine } from "@ohm/core-client";
 
@@ -211,6 +216,11 @@ export class DevEngineCommands implements EngineCommandPerformer<RegisteredEngin
         void engine.report(ExtensionsListed({ profileId: command.profileId, extensions: [] }));
     }
 
+    /** The profile has no extension to keep to a site. */
+    public setEngineExtensionSites(command: SetEngineExtensionSites, engine: RegisteredEngine): void {
+        void engine.report(ExtensionsListed({ profileId: command.profileId, extensions: [] }));
+    }
+
     // #endregion
 
     // #region Actions - Downloads
@@ -234,7 +244,6 @@ export class DevEngineCommands implements EngineCommandPerformer<RegisteredEngin
 
     /** The engine keeps nothing of a profile's own, so nothing is left. */
     public eraseBrowsingData(command: EraseBrowsingData, engine: RegisteredEngine): void {
-        if (this.pages.websiteDataSnapshot) return this.pages.websiteDataSnapshot.eraseBrowsing(command, engine);
         void engine.report(DataErased({ erasureId: command.erasureId, erased: true }));
     }
 
@@ -244,14 +253,21 @@ export class DevEngineCommands implements EngineCommandPerformer<RegisteredEngin
     }
 
     public eraseSiteData(command: EraseSiteData, engine: RegisteredEngine): void {
-        if (this.pages.websiteDataSnapshot) return this.pages.websiteDataSnapshot.eraseSites(command, engine);
         void engine.report(DataErased({ erasureId: command.erasureId, erased: true }));
     }
 
-    /** No site keeps data the engine holds, unless a snapshot session asked it to keep some. */
+    /** No site keeps data the engine holds. */
     public readSiteData(command: ReadSiteData, engine: RegisteredEngine): void {
-        if (this.pages.websiteDataSnapshot) return this.pages.websiteDataSnapshot.read(command, engine);
         void engine.report(SiteDataRead({ readingId: command.readingId, sites: [], read: true }));
+    }
+
+    /** A frame's cookies are the browser's own, so a page takes none with it from here. */
+    public readSiteCookies(command: ReadSiteCookies, engine: RegisteredEngine): void {
+        void engine.report(SiteCookiesRead({ readingId: command.readingId, cookies: [] }));
+    }
+
+    public writeSiteCookies(command: WriteSiteCookies, engine: RegisteredEngine): void {
+        void engine.report(SiteCookiesWritten({ writingId: command.writingId }));
     }
 
     // #endregion

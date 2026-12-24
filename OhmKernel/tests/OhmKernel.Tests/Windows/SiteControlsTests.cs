@@ -31,8 +31,6 @@ public sealed partial class BrowserContractsTests {
         Intent[] oldActions = [
             new AllowPagePopups(Target: answer.Target),
             new SetPageBlocking(Target: answer.Target, Blocks: false),
-            new AcceptSiteControl(Target: answer.Target),
-            new CopySiteControlLink(Target: answer.Target),
             new PerformSiteControlAction(SiteControlAction.CopyLink, context, answer.Target),
             answer.DataActions[0].Request with { RequestId = Guid.NewGuid() },
             new ChooseMenuEntry(Choice: choice, Context: context)
@@ -173,17 +171,6 @@ public sealed partial class BrowserContractsTests {
 
     #region Actions - Readings and refreshes
 
-    [Fact]
-    public void APageScopedPanelUsesItsOwningWindowAndRefusesALockedSpace() {
-        using var host = new SiteControlsHost(platform: DevicePlatform.Desktop);
-        var question = new PageSiteControls(host.Page, HasCertificate: false);
-        Assert.Equal(host.Read().Target, host.App.Query(question).Target);
-
-        host.App.Send(new SetSpaceAccess(host.Workspace, host.Space, SpaceAccessPolicy.DeviceOwnerAuthentication));
-
-        Assert.IsType<UnknownPage>(Assert.Throws<Rejected>(() => host.App.Query(question)).Rejection);
-    }
-
     /// Apple surfaces receive their existing page state without a Site Controls document.
     [Theory]
     [InlineData(false)]
@@ -268,8 +255,8 @@ public sealed partial class BrowserContractsTests {
         var blocks = host.App.Send(new SetPageBlocking(Target: target, Blocks: false));
         Refreshes<SiteContentBlockingChanged>(blocks);
         Assert.False(Assert.IsType<SiteBlockingReading>(host.Read().Blocking).Switch.IsOn);
-        var level = host.App.Send(new SetContentBlockingLevel(Level: ContentBlockingLevel.Off));
-        Refreshes<FilterListsChanged>(level);
+        var off = host.App.Send(new SetContentBlocking(IsOn: false));
+        Refreshes<FilterListsChanged>(off);
         Assert.Null(host.Read().Blocking);
 
         var reported = host.Navigate("https://news.example/next");

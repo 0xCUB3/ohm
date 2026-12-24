@@ -20,9 +20,9 @@ extension EnginePresentation {
             .pageNavigationStarted, .pagePasswordControlChanged, .pageRendererGone, .pageThemeChanged, .pageViewClosed,
             .pageViewUnavailable,
             .peekRequested, .popupBlocked, .profileNotificationClosed, .profileNotificationPosted,
-            .profileReleased, .screenCaptureAccessMissing, .shareSourcesOffered, .shareSourcesWithdrawn,
-            .sidePanelRequested, .storeInstallRequested, .storeRemovalRequested, .tabSharingChanged,
-            .webNotificationClosed, .webNotificationPosted:
+            .profileReleased, .requestsBlocked, .screenCaptureAccessMissing, .shareSourcesOffered,
+            .shareSourcesWithdrawn, .sidePanelRequested, .storeInstallRequested, .storeRemovalRequested,
+            .tabSharingChanged, .webNotificationClosed, .webNotificationPosted:
             // The shared page waits for none of these; its engine's own page
             // hears them.
             break

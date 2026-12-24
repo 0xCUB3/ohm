@@ -1,108 +1,79 @@
 ---
 title: Settings reference
-description: Find every major Ohm setting and understand whether it applies globally or to one Space.
+description: Find each Ohm setting on Mac, iPhone and iPad.
 slug: /settings-reference
-keywords: [settings, preferences, General, Tabs, Search, default search, search providers, command palette, Appearance, page zoom, app icon, Links, Quick Window, Peek, Engines, Chromium, WebKit, Shortcuts, Sync, Privacy, system permissions, Spaces, Passwords, Extensions, Advanced, Feature Flags, About, updates]
+keywords: [settings, preferences, General, Tabs, Passwords, Search, search engine, Privacy, Ad Blocker, Spaces, lock, Extensions, Ask, Devices, sync, Shortcuts, Advanced, Chromium, WebKit, Feature Flags]
 ---
 
 # Settings reference
 
-Open **Ohm → Settings** on Mac. On iPhone and iPad, open Settings from the browser interface. Some controls appear only on the platform that supports them.
+On Mac, choose **Ohm → Settings…** or press **Command-,**. Settings opens in its own window, with a button for each page along the top. On iPhone and iPad, open Settings from the Space menu, where you can also search it.
 
-On Mac and wider iPad windows, Settings opens as a browser tab and keeps your place when you switch away. In compact layouts, including iPhone, it opens as a dismissible sheet while your current page stays selected.
+## Mac
 
-On Mac, the Settings sidebar lists General, Tabs, Search, Appearance, Links, Engines, Shortcuts, Sync, and Privacy, then each of your Spaces by name and ohm, then Agents, Advanced and About. iPhone and iPad keep their own layout; see [iPhone and iPad](#iphone-and-ipad).
+### General
 
-## General
+Make Ohm your default browser, choose what shows when Ohm opens, and whether it asks before quitting. **Appearance** follows the system or stays light or dark. **App icon** puts the icon on another background, or on the Mac any color you pick. **Command bar opens with** chooses between Search and Ask.
 
-Make Ohm your default browser, choose what happens when Ohm opens, and pick the default Space. General also holds automatic page translation and spell checking. On Mac, **Picture in Picture** has separate options for switching tabs, switching apps, and leaving the macOS desktop where Ohm is playing video. General also includes **Developer toolbar on local pages**. On iPhone and iPad, **Start on new tab** opens Ohm on a new tab in the default Space, and **Allow floating sidebar** lets the sidebar float over the page instead of filling the screen.
+### Tabs
 
-## Tabs
+**Tab layout** shows tabs in the toolbar (**Compact**), in a row below it (**Separate**) or in a sidebar (**Vertical**). Choose whether a link that opens a new tab also makes it active; hold **Shift** as you open a link to do the opposite. **Group background chats in Working** gathers the Ask chats that are still running.
 
-Choose whether tabs opened from links get focus with **Switch to tabs opened from links**, and whether to **Follow tabs moved to another Space**. Under **Pinned and saved tabs**, choose separately whether pinned tabs and saved tabs resume their last location or return to their saved URL after you close them, and whether clicking the favicon returns to the saved URL. Tabs also holds sidebar widgets and, on Mac, Split View's **Focus follows pointer** and **Show recent tabs while switching**, which shows your recent tabs while you hold Control-Tab.
+### Passwords
 
-## Search
+Open your passwords, and see the websites Ohm doesn't offer to save passwords for. Import from Apple's Passwords app, or export to it on macOS 26 or later. Choose whether agents can use your passwords, and see what they used. See [Ohm Passwords](../spaces/ohm-passwords.md).
 
-- **Default search**: the search engine or AI assistant every Space uses unless it chose its own, the one **Private windows** use, and whether the default gives **Search suggestions**. **Tab to search providers** lets Tab choose a provider by its name or shortcut in the command palette, and **Space to search providers** lets a space after `$` and a shortcut, or after a shortcut alone, choose it.
+### Search
 
-The command palette settings come next:
+Choose your search engine, the one private windows use, and whether suggestions from it show as you type.
 
-- **Results**: show results under a header for each kind or **Blended** into one list, lead with a **Top Hit**, prefer an open tab over history for the same site, and **Show match reasons**, which notes under each result why it is there, such as "Often visited".
-- **Sections**: turn each kind of result on or off, choose how many results each shows, and drag them into the order you want; **Reset Order** puts them back. Before you type, **Recent Tabs** and **Actions** show in this order.
-- **Also show**: **Settings Pages**, **@ Filters** such as `@tabs`, the **Calculator** and, on Mac, **Paste and Go**, which offers the address you copied when the palette opens.
-- **Typing**: complete addresses inline and learn from the results you choose. **Clear Learned Choices** forgets what the palette learned. Learned choices stay on this device.
+### Privacy
 
-The search providers come last:
+Choose a Space, then clear its browsing data, manage its website data, or change what websites may do in it. See [Clear website data](../privacy/clear-website-data.md) and [Site permissions](../privacy/content-blocking-and-site-permissions.md#site-permissions).
 
-- **Search Engines**, **AI Assistants** and **Websites**: every provider Ohm offers, each with its main shortcut. Turn a provider off to stop its shortcut; the default stays on. Click a provider to open it and see its options, such as Google's **Hide AI Overviews** or ChatGPT's **Model**, and to change its shortcuts.
-- **Add Provider…** adds your own search engine, AI assistant or website with a name, shortcuts, search URL and color. **Restore Defaults…** puts the built-in providers' shortcuts and options back; providers you added stay.
+### Ad Blocker
 
-Search providers and their settings stay on this device.
+Choose what Ohm blocks and hides, turn single filter lists on or off, add lists and rules of your own, choose how often the lists update, and manage the sites where blocking is paused. See [Content blocking](../privacy/content-blocking-and-site-permissions.md#content-blocking).
 
-See [Use the command palette](../browsing/command-palette.md).
+### Spaces
 
-## Appearance
+Select a Space in the list to change it. The **+** and **−** buttons add and delete Spaces.
 
-Customize the browser on this device with a live preview. Choose sidebar position, the window border, tab shape and scale, pinned-tab layout, address-field style, folder display, and an app icon palette. With **Follow Space accent** on, selected tabs, pins, and the address field use the current Space's color; turn it off to pick a custom color. **Default page zoom** offers fixed levels from **50% to 300%**. Use presets to get started or reset individual changed settings.
+- **Name**
+- **Keep history**, **Keep archived tabs** and **Keep download list** set how long each stays.
+- **Archive unused tabs** archives open tabs you haven't used for a while.
+- **Download location** is a folder, or **Ask for Each Download**.
+- **Require Touch ID or password** locks the Space. It locks at once, and you can turn this off only while the Space is unlocked.
 
-A Space's ohm, colors, and sidebar background live on the Space's Appearance page. See [Spaces](#spaces) and [Customize and arrange Spaces](../customize-spaces/).
+### Extensions
 
-## Links
+Add an extension, turn it on or off, drag to arrange the list, choose the websites an extension may use, and update, copy or uninstall it. Each Space has its own extensions. See [Manage permissions and website access](../extensions/manage-permissions-site-access.md).
 
-Choose what happens to links from other apps, which Space supplies their signed-in session, and how long Quick Windows remain recoverable. Under Peek, choose whether eligible links from pinned or saved pages open in Peek, which modifier click opens it, and, on Mac, whether to **Drag links to Peek**, **Dim the page behind Peek** and **Peek size**. Link Routing rules live here too.
+### Ask
 
-## Engines
+Set up the providers Ask uses, what agents may do and on which websites, when Ask notifies you, chat titles, saved memory and payments. With linked Macs, **Settings for** chooses which Mac you're changing.
 
-On Mac, choose whether new pages open in Chromium or WebKit, and manage website rules that send particular websites to one engine. Chromium is the recommended default. See [Chromium and WebKit on Mac](../browsing/engines.md).
+### Devices
 
-## Shortcuts
+Turn on **Sync** and choose what syncs, connect to a Mac by checking a number on both screens, and choose what each may do. See [Sync Ohm across devices](../spaces/sync-across-devices.md).
 
-Search the complete Mac command catalog, record a replacement, inspect conflicts, clear an assignment, or restore the default. Choose **Prefer Ohm**, **Use Both** or **Prefer Website** for what happens when a website uses the same keys. The New Quick Window shortcut works from any app while Ohm is open. Extension shortcuts are set on Chromium's extension shortcuts page, opened from **Shortcuts…** on a Space's Extensions page, because they belong to the extension installed in that Space.
+### Shortcuts
 
-## Sync
+Search every command, record a new shortcut, reset one, and choose what happens when a website uses the same keys. See [Keyboard shortcuts](../browsing/keyboard-shortcuts.md).
 
-Enable or disable iCloud sync and review its current state. Private Spaces and transient browsing are intentionally excluded.
+### Advanced
 
-## Privacy
-
-On Mac, Privacy covers the whole device. **System permissions** shows whether macOS lets Ohm use the camera, microphone, location, notifications, passkeys, and files and folders. Below that, select a Space to open its Privacy page, where its data retention, content blocking, and site permissions live.
-
-## Spaces
-
-On Mac, every Space has its own page. Select the Space in the Settings sidebar; the window switches to that Space, and Settings follows. The page header shows the Space's ohm and name. Hover over the name and click the pencil to rename it, or open the **…** menu for more actions.
-
-Each Space's page has these tabs:
-
-- **Appearance**: Ohm Studio for the Space's ohm, colors, and sidebar background.
-- **Browsing**: **Search with** and **Search suggestions**, which follow your default search until you choose for the Space, archiving old tabs with **Archive current tabs** and **Archive Now**, downloads (whether to ask where to save, and the download folder), and **Delete Space**.
-- **Privacy**: **Require Touch ID or password**, how long to keep History, Archived Tabs, and Download Records, content blocking, and saved site permissions.
-- **Passwords**: **Use Ohm Passwords**, **Sync with iCloud Keychain**, and the Space's saved passwords, with **Import Passwords…** and **Export Passwords…**.
-- **Extensions**: available when Chromium is. **Open Chrome Web Store**, **Chromium Extension Manager**, **Shortcuts…**, and the extensions installed in the Space.
-
-### Add, arrange, and remove Spaces
-
-Click **+** next to the Spaces heading to add a Space. Its Appearance page opens with the name ready to type. Click the pencil next to it to rearrange: drag Spaces by their handles, then click the checkmark when done.
-
-Right-click a Space, or use the **…** menu on its page, for **Rename**, **Edit Ohm…**, **Move Up**, **Move Down**, **New Sub-Space**, **Make Sub-Space of**, **Separate from "Primary"…**, **Lock Space**, and **Delete**, or **Delete "Primary" and Its Sub-Spaces…** for a group's primary. Ohm needs at least one Space.
-
-[Sub-Spaces](../spaces/sub-spaces.md) are indented under their primary, and a group's page shows the ohms of its Spaces, with **+** to add one. Drag a Space onto another, or among a group's Sub-Spaces, to add it to that group; drag it out to separate it. The Privacy and Passwords pages of a group say they are shared by its Sub-Spaces, and its Browsing page has **Separate Pinned Tabs**.
-
-## Agents
-
-On Mac, choose whether coding agents on your Mac may use Ohm, which Spaces they reach, and whether they may run scripts in pages; connect an agent, and see the agents connected now and the ones you allowed. See [Let coding agents use Ohm](../browsing/coding-agents.md).
-
-## Advanced
-
-Import and export browser data, access runtime and diagnostic controls, and manage developer-facing behavior. Change advanced options deliberately; many of them exist to diagnose a specific browser or engine condition rather than improve everyday browsing.
-
-On Mac, the **Feature Flags** row opens Chromium's feature flags for the current Space. Use the back arrow to return to Advanced.
-
-Choose **Rerun onboarding** to return to Welcome and go through setup again. Completing setup opens Getting Started in your first Space, reusing its existing guide when available.
-
-## About
-
-**About** shows Ohm’s build information and links to the community. On Mac, it also holds software updates: automatic checks and installs, the update channel, and **Check for Updates…**.
+- **Default engine** chooses WebKit or Chromium for new pages. The **Chromium** row downloads Chromium, cancels the download or removes it. **Manage Site Rules…** lists the websites that always open in one engine. See [Chromium and WebKit on Mac](../browsing/engines.md).
+- **Use Ohm from the command line** lets coding agents reach Ohm, and **Install or Update Skills** teaches them how. See [Let coding agents use Ohm](../browsing/coding-agents.md).
+- Choose whether Ask and command line agents may use your other apps, and which ones.
+- **Show WebKit feature flags** adds a Feature Flags page. Changes there apply after you reopen Ohm.
 
 ## iPhone and iPad
 
-iPhone and iPad keep their own Settings navigation, with the same **Tabs** and **Appearance** pages for the whole device. **Spaces** is a page of its own: choose a Space from its picker to customize it and set its browsing and cleanup choices. **Privacy** also has a Space picker for data retention, content blocking, and site permissions. **Passwords** lists Ohm Passwords by Space; authenticate to reveal or export them, and choose whether eligible credentials sync with iCloud Keychain.
+- **General**: theme, what shows when Ohm opens, whether new tabs from links become active, search engines and search suggestions.
+- **Spaces**: tap a Space to choose how long it keeps history, archived tabs and its download list, when it archives unused tabs, and whether to **Require Face ID, Touch ID or passcode**. The lock works as it does on Mac. Swipe a Space, or touch and hold it, to rename or delete it.
+- **Ad Blocker**: the same choices as on Mac.
+- **Ask & Memory**: the Mac that runs Ask, its providers and permissions, and saved memory.
+- **Devices**: Sync and what it carries, and connecting to a Mac.
+- **Passwords & Vault**: your passwords, import and export, and whether agents can use them.
+- **Privacy**: choose a Space, then clear its browsing data, manage its website data, or change its website permissions.

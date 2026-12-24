@@ -1,0 +1,12 @@
+{
+  "entries": [
+    {
+      "id": "ios-link-menu-super-copy",
+      "category": "fixed",
+      "platforms": [
+        "ios"
+      ],
+      "message": "Clean tracking parameters when copying or sharing links from the long-press menu."
+    }
+  ]
+}

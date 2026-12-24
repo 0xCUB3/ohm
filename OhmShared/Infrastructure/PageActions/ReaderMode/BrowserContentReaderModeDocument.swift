@@ -100,6 +100,7 @@ final class BrowserContentReaderModeDocument: BrowserReaderModeDocument {
             [
                 "action": action.rawValue,
                 "readerModeLabel": String(localized: "Reader Mode"),
+                "readerModePrintLayout": true,
             ]
         )
     }

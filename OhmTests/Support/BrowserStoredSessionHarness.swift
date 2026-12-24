@@ -91,7 +91,7 @@ final class BrowserStoredSessionHarness {
     private static func open(_ core: OhmKernel, favicons: InMemoryBrowserFaviconStore) throws -> BrowserStore {
         let stored = try BrowserCoreSessionAuthority.openStored(in: core, favicons: favicons)
         return BrowserStore.production(
-            stored: stored, core: core, favicons: favicons, credentialVault: InMemoryCredentialVault())
+            stored: stored, core: core, favicons: favicons, credentialVault: KeychainCredentialVault.inMemory())
     }
 
     // MARK: - Actions - Launches
@@ -187,7 +187,7 @@ final class BrowserStoredSessionHarness {
             AcknowledgeUploads(
                 records: records.map {
                     UploadedRecord(record: SyncRecordReference(kind: $0.kind, id: $0.id), version: $0.version)
-                }))
+                }, removed: []))
         return records
     }
 
@@ -216,7 +216,7 @@ final class BrowserStoredSessionHarness {
             AcknowledgeUploads(
                 records: records.map {
                     UploadedRecord(record: SyncRecordReference(kind: $0.kind, id: $0.id), version: $0.version)
-                }))
+                }, removed: []))
     }
 
     /// Whether the journal the file holds is the one the core last told the

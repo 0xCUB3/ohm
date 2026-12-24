@@ -1,0 +1,1 @@
+List non-private Ohm Spaces, or with `space` set one up in one call the user allows once: make, rename or restyle it, pin, save, open or move web pages and local files, start an Ask chat in a project folder, and keep a memory note. Put everything in one call. Nothing doubles, so call it again to check or add. The reply gives IDs and what changed.

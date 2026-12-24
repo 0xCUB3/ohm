@@ -2,13 +2,6 @@ import Foundation
 
 /// A scheme as the starting point of a Space's look.
 extension SpaceScheme {
-    // MARK: - Actions - Lookup
-
-    /// The scheme a look started from, by the name its ohm recorded.
-    static func startingPoint(of branding: SpaceBranding) -> SpaceScheme? {
-        all.first { $0.name == branding.ohm.startingPresetID }
-    }
-
     // MARK: - Actions - Looks
 
     /// `branding` wearing the scheme's sidebar: its colors, gradient, strength,
@@ -33,13 +26,5 @@ extension SpaceScheme {
         updated.ohm.startingPresetID = name
         updated.hasCustomAppearance = false
         return updated.normalized()
-    }
-
-    /// Whether `branding` still wears the scheme's sidebar unchanged.
-    func isWorn(by branding: SpaceBranding) -> Bool {
-        branding.hasCustomAppearance != true && branding.colors == look.colors
-            && branding.themeMode == look.themeMode && branding.gradientAngle == look.gradientAngle
-            && branding.textureStrength == look.textureStrength && branding.iconStyle == look.iconStyle
-            && branding.symbolColor == look.symbolColor
     }
 }

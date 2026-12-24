@@ -7,9 +7,17 @@ public sealed partial class ShortcutCommand {
 
     public static readonly ShortcutCommand ToggleSidebar = new(Kinds.ToggleSidebar, name: "toggleSidebar",
         ShortcutSection.View, title: "Show or Hide Sidebar", symbol: "sidebar.leading",
-        shortcuts: Everywhere(Character("s", Command)), menuTitle: "Toggle Sidebar", paletteRest: 5,
+        shortcuts: Everywhere(Character("s", Command)), menuTitle: "Show Sidebar", paletteRest: 5,
         whenPageUsesKeys: ShortcutPreference.UseBoth,
         perform: run => run.Request(new ToggleSidebar()));
+
+    public static readonly ShortcutCommand ToggleReaderFocus = new(Kinds.ToggleReaderFocus, name: "toggleReaderFocus",
+        ShortcutSection.View, title: "Reader Focus", symbol: "text.alignleft",
+        shortcuts: [new(DevicePlatform.Desktop, Character("r", Command | Control), YieldsToOverrides: true)],
+        searchTerms: "reader focus distraction free hide chrome zen",
+        whenPageUsesKeys: ShortcutPreference.PreferOhm, offersInPalette: false,
+        supportedOn: platform => platform == DevicePlatform.Desktop,
+        perform: _ => { });
 
     // Ctrl+Y is Redo on Windows, which shows history on Ctrl+H.
     public static readonly ShortcutCommand ShowHistory = new(Kinds.ShowHistory, name: "showHistory", ShortcutSection.View,
@@ -61,9 +69,9 @@ public sealed partial class ShortcutCommand {
         });
 
     public static readonly ShortcutCommand ToggleTranslationToolbar = new(Kinds.ToggleTranslationToolbar,
-        name: "toggleTranslationToolbar", ShortcutSection.View, title: "Show or Hide Translation Toolbar", symbol: "translate",
-        shortcuts: Everywhere(Character("l", Command | Shift)), searchTerms: "translate translation language toolbar show hide",
-        menuTitle: "Show Translation Toolbar", requiredCapability: EngineCapability.Translation,
+        name: "toggleTranslationToolbar", ShortcutSection.View, title: "Translate Page or View Original", symbol: "translate",
+        shortcuts: Everywhere(Character("l", Command | Shift)), searchTerms: "translate translation language original",
+        menuTitle: "Translate Page", requiredCapability: EngineCapability.Translation,
         whenPageUsesKeys: ShortcutPreference.UseBoth, actsOnPage: true,
         availableWhen: (_, page) => page is null || (page.HasDocument && !page.IsReaderModeActive),
         perform: run => {

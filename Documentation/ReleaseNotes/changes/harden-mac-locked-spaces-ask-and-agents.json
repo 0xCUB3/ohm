@@ -1,0 +1,52 @@
+{
+  "entries": [
+    {
+      "id": "hide-locked-space-ui-ask-and-downloads-mac",
+      "category": "fixed",
+      "platforms": ["mac"],
+      "message": "Locked Spaces now hide sidebar and topbar tabs, favorites, folders, Command Palette history, downloads, and Ask conversations while locked."
+    },
+    {
+      "id": "hide-locked-space-ask-conversations-ios",
+      "category": "fixed",
+      "platforms": ["ios"],
+      "message": "Locked Spaces now hide their Ask conversations and active agent indicators while locked."
+    },
+    {
+      "id": "isolate-empty-ask-drawer-draft-mac",
+      "category": "fixed",
+      "platforms": ["mac"],
+      "message": "Opening an empty Ask sidebar drawer no longer shows the full Ask tab's conversation."
+    },
+    {
+      "id": "fix-concurrent-ask-page-action-targeting-mac",
+      "category": "fixed",
+      "platforms": ["mac"],
+      "message": "Concurrent Ask threads now keep page actions scoped to the page each thread inspected."
+    },
+    {
+      "id": "cancel-pending-agent-input-on-disconnect-mac",
+      "category": "fixed",
+      "platforms": ["mac"],
+      "message": "Disconnecting an agent now cancels any pending page input."
+    },
+    {
+      "id": "omit-private-window-urls-from-agent-activity-mac",
+      "category": "fixed",
+      "platforms": ["mac"],
+      "message": "Private Window launches no longer record page addresses in agent activity."
+    },
+    {
+      "id": "clean-urls-in-webkit-copy-link-and-drags-mac",
+      "category": "fixed",
+      "platforms": ["mac"],
+      "message": "Copying or dragging links from web pages now removes tracking parameters through Super Copy."
+    },
+    {
+      "id": "keep-external-cli-host-cleanup-scoped-mac",
+      "category": "internal",
+      "platforms": ["mac"],
+      "message": "External CLI host cleanup only removes files it created."
+    }
+  ]
+}

@@ -1,0 +1,12 @@
+{
+  "entries": [
+    {
+      "id": "orbit-native-mac-shell-ergonomics",
+      "category": "improved",
+      "message": "Improved macOS native feel across the Orbit shell: window controls stay top-left when the sidebar is on the right, resize handles show system resize pointers without leaking through overlays, tab and download rows behave as native buttons, approval popovers can be dismissed, and Shift-Tab switches Ask back to Search.",
+      "platforms": [
+        "mac"
+      ]
+    }
+  ]
+}

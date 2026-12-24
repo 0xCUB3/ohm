@@ -1,19 +1,25 @@
 import Foundation
 
 struct BrowserDownloadQuarantine {
-    let sourceURL: URL?
+    // MARK: - Variables
+
+    let sourceLink: BrowserCopiedLink?
     let timestamp: Date
     let agentName: String
     let agentBundleIdentifier: String
 
+    var sourceURL: URL? { sourceLink?.url }
+
+    // MARK: - Initializers
+
     init(
-        sourceURL: URL?,
+        sourceLink: BrowserCopiedLink?,
         timestamp: Date = .now,
         agentName: String = ProductIdentity.name,
         agentBundleIdentifier: String =
             Bundle.main.bundleIdentifier ?? ProductIdentity.bundleIdentifier
     ) {
-        self.sourceURL = sourceURL
+        self.sourceLink = sourceLink
         self.timestamp = timestamp
         self.agentName = agentName
         self.agentBundleIdentifier = agentBundleIdentifier

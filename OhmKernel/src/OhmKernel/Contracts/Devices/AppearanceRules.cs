@@ -57,10 +57,8 @@ internal sealed class AppearanceRules {
     /// core's own rule, which no platform reads.
     internal bool StylesFoldersAndGroups { get; }
 
-    /// Whether the person chooses the app's icon from Ohm's and the houses',
-    /// as the Mac does for the Dock (OhmMac's
-    /// BrowserPlatformAppIconSettingsSection.swift:13-27) and iPhone and iPad
-    /// for the Home Screen (OhmMobile's BrowserPlatformAppIconSettingsSection
+    /// Whether the person chooses what the app's icon lies on, as the Mac does
+    /// for the Dock and iPhone and iPad for the Home Screen (OhmIconPicker
     /// .swift). Windows has no icon to change. The core's own rule, which no
     /// platform reads.
     internal bool ChangesAppIcon { get; }

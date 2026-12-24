@@ -23,7 +23,7 @@ internal sealed class OpenTabFinder : PaletteFinder {
     internal override IEnumerable<PaletteCandidate> Find(PaletteContext context, PaletteSource source, PaletteQuery query,
         PaletteRankingInput question, bool narrowed) {
         if (context.Space is not { } space) yield break;
-        foreach (var tab in space.Tabs.Where(tab => tab.Id != context.ShownTabId && !tab.IsStartPage && !tab.Placement.IsDurable)) {
+        foreach (var tab in space.Tabs.Where(tab => tab.Id != context.ShownTabId && !tab.IsStartPage && tab.Placement == TabPlacement.Current)) {
             var row = PaletteRow.Of(PaletteRowKind.Tab, tab.DisplayTitle, PaletteContext.Host(tab.Url) ?? tab.Url ?? "", tab: tab.Id);
             if (context.Evidence(query, row, tab.DisplayTitle, tab.Url, tab.LastActivatedAt, isOpen: true,
                 pageTitle: tab.DisplayTitle == tab.Title ? null : tab.Title) is not { } evidence) continue;

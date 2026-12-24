@@ -20,6 +20,29 @@ public enum SubprocessLifecycle {
         trackedPIDs.withLock { _ = $0.remove(pid) }
     }
 
+    /// Whether process `pid` came from an agent this app started, however many shells down. A process its parent left
+    /// behind still shares the agent's group, or this app stays the one macOS holds responsible for it.
+    static func belongsToAgent(_ pid: pid_t) -> Bool {
+        let agents = trackedPIDs.withLock { $0 }
+        var current = pid
+        for _ in 0..<64 where current > 1 && current != getpid() {
+            var info = proc_bsdinfo()
+            let size = Int32(MemoryLayout<proc_bsdinfo>.size)
+            guard proc_pidinfo(current, PROC_PIDTBSDINFO, 0, &info, size) == size else { break }
+            if agents.contains(current) || agents.contains(pid_t(info.pbi_pgid)) { return true }
+            current = pid_t(info.pbi_ppid)
+        }
+        return pid != getpid() && responsibleProcess(for: pid) == getpid()
+    }
+
+    private static func responsibleProcess(for pid: pid_t) -> pid_t? {
+        typealias Lookup = @convention(c) (pid_t) -> pid_t
+        let anyImage = UnsafeMutableRawPointer(bitPattern: -2)
+        return dlsym(anyImage, "responsibility_get_pid_responsible_for_pid").map {
+            unsafeBitCast($0, to: Lookup.self)(pid)
+        }
+    }
+
     private static func markExited(_ pid: pid_t) {
         guard pid > 0 else { return }
         reapedPIDs.withLock { set in
@@ -27,14 +50,6 @@ public enum SubprocessLifecycle {
             set.insert(pid)
         }
         trackedPIDs.withLock { _ = $0.remove(pid) }
-    }
-
-    static func isTrackedPID(_ pid: pid_t) -> Bool {
-        trackedPIDs.withLock { $0.contains(pid) }
-    }
-
-    static func hasExited(_ pid: pid_t) -> Bool {
-        reapedPIDs.withLock { $0.contains(pid) }
     }
 
     public static func trackSocketDirectory(_ url: URL) {
@@ -45,8 +60,20 @@ public enum SubprocessLifecycle {
         trackedSocketDirs.withLock { _ = $0.remove(url.standardizedFileURL) }
     }
 
-    static var trackedSocketDirectoryCount: Int {
-        trackedSocketDirs.withLock { $0.count }
+    /// Returns the oldest idle thread IDs to hibernate so at most `maxIdle`
+    /// non-active, non-protected warm transports remain resident.
+    public static func idleIDsToHibernate(
+        lastUsed: [UUID: UInt64],
+        activeIDs: Set<UUID>,
+        protectedIDs: Set<UUID>,
+        maxIdle: Int
+    ) -> [UUID] {
+        let candidates =
+            lastUsed
+            .filter { !activeIDs.contains($0.key) && !protectedIDs.contains($0.key) }
+            .sorted { $0.value < $1.value }
+        let overflow = max(0, candidates.count - max(0, maxIdle))
+        return Array(candidates.prefix(overflow).map(\.key))
     }
 
     /// Synchronously terminates every tracked subprocess group and removes tracked ephemeral socket
@@ -117,6 +144,15 @@ public enum SubprocessLifecycle {
         _ = fcntl(fd, F_SETNOSIGPIPE, 1)
     }
 
+    static func configureBoundedSocket(fd: Int32, sendTimeoutSeconds: Int = 2) {
+        guard fd >= 0 else { return }
+        disableSigpipe(fd: fd)
+        var one: Int32 = 1
+        _ = setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, socklen_t(MemoryLayout<Int32>.size))
+        var timeout = timeval(tv_sec: max(1, sendTimeoutSeconds), tv_usec: 0)
+        _ = setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size))
+    }
+
     /// Gives a child that already delivered its final event a short window to exit on its own
     /// (flushing session state), then tears down whatever is left of its process group.
     static func reapAfterGrace(pid: pid_t, graceSeconds: TimeInterval = 2.0) {
@@ -155,12 +191,14 @@ public enum SubprocessLifecycle {
     /// of the child's stdin (otherwise `/dev/null`); `separateStderr` gives stderr its own pipe (otherwise merged into
     /// stdout). The child inherits only these three descriptors (`POSIX_SPAWN_CLOEXEC_DEFAULT`), and the parent's
     /// pipe ends are close-on-exec, so concurrent spawns can't leak them into each other's children and hold off EOF.
+    /// `ownSession` leaves the child without a terminal, which an interactive shell would stop to wait for.
     static func spawnChild(
         arguments: [String],
         environment: [String: String],
         workingDirectory: URL?,
         pipeStdin: Bool = false,
-        separateStderr: Bool = false
+        separateStderr: Bool = false,
+        ownSession: Bool = false
     ) -> Result<SpawnedChild, SpawnError> {
         guard let executable = arguments.first else { return .failure(SpawnError(status: EINVAL)) }
         // A child given a folder runs there or not at all, never silently in the app's own working directory.
@@ -184,7 +222,7 @@ public enum SubprocessLifecycle {
         let err = separateStderr ? makePipe() : nil
         guard let out, input != nil || !pipeStdin, err != nil || !separateStderr else {
             let status = errno
-            opened.forEach { close($0) }
+            for fd in opened { close(fd) }
             return .failure(SpawnError(status: status))
         }
         let devNull = open("/dev/null", O_RDWR | O_CLOEXEC)
@@ -199,7 +237,7 @@ public enum SubprocessLifecycle {
         if let cwd {
             let status = posix_spawn_file_actions_addchdir_np(&fileActions, cwd)
             guard status == 0 else {
-                opened.forEach { close($0) }
+                for fd in opened { close(fd) }
                 return .failure(SpawnError(status: status))
             }
         }
@@ -207,13 +245,25 @@ public enum SubprocessLifecycle {
         var attr: posix_spawnattr_t?
         posix_spawnattr_init(&attr)
         defer { posix_spawnattr_destroy(&attr) }
-        posix_spawnattr_setflags(&attr, Int16(POSIX_SPAWN_SETPGROUP | POSIX_SPAWN_CLOEXEC_DEFAULT))
+        posix_spawnattr_setflags(
+            &attr,
+            Int16(
+                (ownSession ? POSIX_SPAWN_SETSID : POSIX_SPAWN_SETPGROUP) | POSIX_SPAWN_CLOEXEC_DEFAULT
+                    | POSIX_SPAWN_SETSIGMASK | POSIX_SPAWN_SETSIGDEF))
         posix_spawnattr_setpgroup(&attr, 0)
+        // Swift's worker threads block signals, and a child inherits that. Without SIGCHLD an agent never hears that
+        // a hook or command it ran has ended, and sits out that command's whole time limit.
+        var noSignals = sigset_t()
+        var allSignals = sigset_t()
+        sigemptyset(&noSignals)
+        sigfillset(&allSignals)
+        posix_spawnattr_setsigmask(&attr, &noSignals)
+        posix_spawnattr_setsigdefault(&attr, &allSignals)
 
         let envStrings = environment.map { "\($0.key)=\($0.value)" }
         var pid: pid_t = 0
-        let status = DevSetupScanner.withCStringArray(arguments) { argv in
-            DevSetupScanner.withCStringArray(envStrings) { envp in
+        let status = Self.withCStringArray(arguments) { argv in
+            Self.withCStringArray(envStrings) { envp in
                 posix_spawn(&pid, executable, &fileActions, &attr, argv, envp)
             }
         }
@@ -228,6 +278,26 @@ public enum SubprocessLifecycle {
 
     struct SpawnError: Error {
         let status: Int32
+
+        var reason: String {
+            status == ENOENT ? "the program it runs with is missing" : String(cString: strerror(status))
+        }
+    }
+
+    static func withCStringArray<R>(
+        _ strings: [String],
+        body: (UnsafePointer<UnsafeMutablePointer<CChar>?>) -> R
+    ) -> R {
+        var cStrings: [UnsafeMutablePointer<CChar>?] = strings.map { strdup($0) }
+        cStrings.append(nil)
+        defer {
+            for ptr in cStrings where ptr != nil {
+                free(ptr)
+            }
+        }
+        return cStrings.withUnsafeBufferPointer { buf in
+            body(buf.baseAddress!)
+        }
     }
 
     /// Creates a `0700` per-run temp directory for harness config files (MCP config, instructions) and tracks it
@@ -256,16 +326,27 @@ public enum SubprocessLifecycle {
     }
 
     /// Reads newline-delimited output, touching `clock` on every chunk. Stops at EOF, on task
-    /// cancellation, or as soon as `onLine` reports a terminal event (returns `true`). A final line
-    /// with no trailing newline is still delivered at EOF. Returns `true` when a terminal event ended the read early.
+    /// cancellation, when an incomplete line exceeds `maxLineBytes`, or as soon as `onLine` reports a terminal event
+    /// (returns `true`). A final line with no trailing newline is still delivered at EOF.
+    /// Returns `true` when a terminal event ended the read early.
     static func pumpLines(
         from output: FileHandle,
         clock: ActivityClock,
+        maxLineBytes: Int = LineBuffer.maxIncompleteLineBytes,
+        onOverflow: ((Int) -> Void)? = nil,
         onLine: (Data) -> Bool
     ) -> Bool {
-        var lines = LineBuffer()
-        while !Task.isCancelled, let line = lines.next(from: output.fileDescriptor, clock: clock) {
-            if onLine(line) { return true }
+        var lines = LineBuffer(maxLineBytes: maxLineBytes)
+        while !Task.isCancelled {
+            switch lines.nextResult(from: output.fileDescriptor, clock: clock) {
+            case .line(let line):
+                if onLine(line) { return true }
+            case .exceededLimit(let limit):
+                onOverflow?(limit)
+                return false
+            case .eof:
+                return false
+            }
         }
         return false
     }
@@ -303,24 +384,16 @@ public enum SubprocessLifecycle {
         }
     }
 
-    static func writeJSONLine(_ obj: [String: Any], to fd: Int32) -> Bool {
+    static func jsonLine(_ obj: [String: Any]) -> Data? {
         guard var data = try? JSONSerialization.data(withJSONObject: obj, options: [.withoutEscapingSlashes]) else {
-            return false
+            return nil
         }
         data.append(0x0A)
-        return data.withUnsafeBytes { rawBuf in
-            guard let base = rawBuf.baseAddress else { return true }
-            var sent = 0
-            while sent < data.count {
-                let n = Darwin.write(fd, base.advanced(by: sent), data.count - sent)
-                if n <= 0 {
-                    if n < 0, errno == EINTR { continue }
-                    return false
-                }
-                sent += n
-            }
-            return true
-        }
+        return data
+    }
+
+    static func writeJSONLine(_ obj: [String: Any], to fd: Int32) -> Bool {
+        jsonLine(obj).map { PrivateFile.writeAll($0, to: fd) } ?? false
     }
 
     static func closeAndReap(_ child: PersistentChild) {
@@ -330,33 +403,113 @@ public enum SubprocessLifecycle {
         reap(pid: child.pid, blocking: true)
     }
 
-    /// `kill(pid, 0)` succeeds for zombies; `waitpid(..., WNOHANG) == 0` checks actual liveness.
-    /// Records `exited` (`reapedPIDs`) as soon as a child is reaped so `terminateProcessGroup` never signals a recycled PGID.
+    /// Merges the user's login `PATH` (when `base` isn't explicitly overridden) and attaches `OHM_MCP_NONCE`.
+    static func loginEnvironment(
+        base: [String: String]? = nil,
+        nonce: String? = nil
+    ) -> [String: String] {
+        var env = base ?? ProcessInfo.processInfo.environment
+        if base == nil {
+            let discoveryPath = HarnessDiscovery.captureLoginPATH(shell: HarnessDiscovery.resolveLoginShell())
+            if !discoveryPath.isEmpty {
+                env["PATH"] = discoveryPath.joined(separator: ":")
+            }
+        }
+        if let nonce, !nonce.isEmpty {
+            env["OHM_MCP_NONCE"] = nonce
+        }
+        return env
+    }
+
+    /// Checks liveness without reaping an exited leader (`WNOWAIT`), so a zombie still returns `false` while
+    /// leaving reaping and group termination to `terminateProcessGroup` / `reap`.
     static func isRunning(_ pid: pid_t) -> Bool {
         guard pid > 0 else { return false }
         if reapedPIDs.withLock({ $0.contains(pid) }) { return false }
-        var status: Int32 = 0
-        let res = waitpid(pid, &status, WNOHANG)
-        if res == 0 { return true }
-        markExited(pid)
-        return false
+        while true {
+            var info = siginfo_t()
+            let res = waitid(P_PID, id_t(pid), &info, WEXITED | WNOHANG | WNOWAIT)
+            if res == 0 {
+                return info.si_pid == 0
+            }
+            if errno == EINTR { continue }
+            return false
+        }
+    }
+
+    /// Returns a process-local cache stamp combining resolved path, mtime, ctime, and file size.
+    /// Returns `nil` when the file cannot be stat'd.
+    static func fileStatStamp(_ path: String) -> String? {
+        var st = stat()
+        guard stat(path, &st) == 0 else { return nil }
+        return
+            "\(path)|\(st.st_mtimespec.tv_sec).\(st.st_mtimespec.tv_nsec)|\(st.st_ctimespec.tv_sec).\(st.st_ctimespec.tv_nsec)|\(st.st_size)"
     }
 }
 
 /// Splits a child's stdout into `\n`-terminated lines. Raw bytes are buffered until a newline, so a JSON event split
 /// across reads, mid-codepoint or past 64 KB, reassembles intact; each byte is scanned once however long the line.
+/// A line may be as long as an agent needs, since a picture it makes is one. The cap of `maxLineBytes` only keeps a
+/// subprocess that never ends a line from exhausting memory.
 struct LineBuffer: Sendable {
+    static let maxIncompleteLineBytes = 1 << 30
+
+    enum ReadResult: Sendable, Equatable {
+        case line(Data)
+        case eof
+        case exceededLimit(Int)
+    }
+
+    let maxLineBytes: Int
     private var bytes: [UInt8] = []
     private var lineStart = 0
     private var scanned = 0
+    private var incompleteLineBytes = 0
+    private(set) var didExceedLimit = false
 
-    mutating func append(_ chunk: some Collection<UInt8>) {
+    init(maxLineBytes: Int = LineBuffer.maxIncompleteLineBytes) {
+        self.maxLineBytes = max(1, maxLineBytes)
+    }
+
+    @discardableResult
+    mutating func append(_ chunk: some Collection<UInt8>) -> Bool {
+        guard !didExceedLimit else { return false }
         if lineStart > 0, lineStart * 2 >= bytes.count {
             bytes.removeFirst(lineStart)
             scanned -= lineStart
             lineStart = 0
         }
-        bytes.append(contentsOf: chunk)
+        var slice = chunk[chunk.startIndex...]
+        while !slice.isEmpty {
+            let remaining = maxLineBytes - incompleteLineBytes
+            if let newline = slice.firstIndex(of: 0x0A) {
+                let prefixLen = slice.distance(from: slice.startIndex, to: newline)
+                guard prefixLen <= remaining else {
+                    didExceedLimit = true
+                    bytes.removeAll(keepingCapacity: false)
+                    lineStart = 0
+                    scanned = 0
+                    incompleteLineBytes = 0
+                    return false
+                }
+                bytes.append(contentsOf: slice[...newline])
+                incompleteLineBytes = 0
+                slice = slice[slice.index(after: newline)...]
+            } else {
+                guard slice.count <= remaining else {
+                    didExceedLimit = true
+                    bytes.removeAll(keepingCapacity: false)
+                    lineStart = 0
+                    scanned = 0
+                    incompleteLineBytes = 0
+                    return false
+                }
+                bytes.append(contentsOf: slice)
+                incompleteLineBytes += slice.count
+                return true
+            }
+        }
+        return true
     }
 
     /// The next complete line, without its `\n`.
@@ -365,30 +518,48 @@ struct LineBuffer: Sendable {
             scanned = bytes.count
             return nil
         }
-        defer { lineStart = newline + 1; scanned = lineStart }
+        defer {
+            lineStart = newline + 1
+            scanned = lineStart
+        }
         return Data(bytes[lineStart..<newline])
     }
 
     /// Whatever follows the last newline (a final line the writer never terminated), emptying the buffer.
     mutating func takeRemainder() -> Data? {
-        defer { self = LineBuffer() }
+        let limit = maxLineBytes
+        defer { self = LineBuffer(maxLineBytes: limit) }
         return lineStart < bytes.count ? Data(bytes[lineStart...]) : nil
     }
 
-    /// The next line from `fd`, reading as needed (retrying `EINTR`) and touching `clock` per chunk. At EOF or a read
-    /// error, returns the unterminated remainder once, then `nil`.
-    mutating func next(from fd: Int32, clock: ActivityClock) -> Data? {
+    /// The next line from `fd`, reading as needed (retrying `EINTR`) and touching `clock` per chunk.
+    mutating func nextResult(from fd: Int32, clock: ActivityClock) -> ReadResult {
+        if didExceedLimit { return .exceededLimit(maxLineBytes) }
         var chunk: [UInt8] = []
         while !Task.isCancelled {
-            if let line = nextLine() { return line }
+            if let line = nextLine() { return .line(line) }
             if chunk.isEmpty { chunk = [UInt8](repeating: 0, count: 64 * 1024) }
             let n = chunk.withUnsafeMutableBytes { Darwin.read(fd, $0.baseAddress, $0.count) }
             if n < 0, errno == EINTR { continue }
-            guard n > 0 else { return takeRemainder() }
+            guard n > 0 else {
+                return takeRemainder().map(ReadResult.line) ?? .eof
+            }
             clock.touch()
-            append(chunk[..<n])
+            guard append(chunk[..<n]) else {
+                return .exceededLimit(maxLineBytes)
+            }
         }
-        return nil
+        return .eof
+    }
+
+    /// The next line from `fd`, reading as needed (retrying `EINTR`) and touching `clock` per chunk. At EOF, a read
+    /// error, or buffer overflow (`didExceedLimit == true`), returns the unterminated remainder once (except on
+    /// overflow), then `nil`.
+    mutating func next(from fd: Int32, clock: ActivityClock) -> Data? {
+        switch nextResult(from: fd, clock: clock) {
+        case .line(let line): return line
+        case .eof, .exceededLimit: return nil
+        }
     }
 }
 
@@ -424,7 +595,11 @@ final class LivePIDBox: Sendable {
     }
 
     func takeAndTerminate() {
-        if let pid = state.withLock({ let p = $0; $0 = nil; return p }) {
+        if let pid = state.withLock({
+            let p = $0
+            $0 = nil
+            return p
+        }) {
             SubprocessLifecycle.terminateProcessGroup(pid: pid)
         }
     }
@@ -432,24 +607,104 @@ final class LivePIDBox: Sendable {
 
 /// Thread-safe timestamp tracker shared by subprocess harness watchdogs.
 final class ActivityClock: Sendable {
-    private let lastActivity = Mutex(Date())
-
-    func touch() {
-        lastActivity.withLock { $0 = Date() }
+    enum TimeoutReason: Sendable, Equatable {
+        case idle
+        case maxBusyDuration
     }
 
-    func elapsedSinceLastActivity() -> TimeInterval {
-        lastActivity.withLock { Date().timeIntervalSince($0) }
+    private struct State {
+        var lastActivity = Date()
+        var pausedCount = 0
+        var pauseStartedAt: Date?
+        var timeoutReason: TimeoutReason?
+    }
+
+    private let state = Mutex(State())
+
+    var timeoutReason: TimeoutReason? {
+        state.withLock { $0.timeoutReason }
+    }
+
+    /// What to tell the person when this clock ended the turn.
+    func timeoutMessage(agentName: String) -> String? {
+        switch timeoutReason {
+        case nil: nil
+        case .idle:
+            "\(agentName) stopped responding, so Ohm ended the turn."
+        case .maxBusyDuration:
+            "\(agentName) reached the maximum turn wait time, so Ohm ended the turn."
+        }
+    }
+
+    func touch() {
+        state.withLock { $0.lastActivity = Date() }
+    }
+
+    /// Suspends watchdog timeout firing while awaiting an external decision (for example, user approval),
+    /// then resets the idle clock so the post-approval window starts fresh.
+    func withWatchdogPaused<T>(_ body: () async -> T) async -> T {
+        state.withLock {
+            $0.pausedCount += 1
+        }
+        defer {
+            state.withLock {
+                $0.pausedCount = max(0, $0.pausedCount - 1)
+                $0.lastActivity = Date()
+            }
+        }
+        return await body()
+    }
+
+    /// Watches a turn's process and ends its group once the agent stops responding.
+    func watchTurn(_ request: HarnessRequest, pid: pid_t, timeoutSeconds: TimeInterval) -> Task<Void, Never> {
+        startWatchdog(
+            timeoutSeconds: timeoutSeconds, isBusy: request.isToolCallBusy,
+            isWaitingForPerson: request.isWaitingForPerson
+        ) {
+            SubprocessLifecycle.terminateProcessGroup(pid: pid)
+        }
     }
 
     func startWatchdog(
         timeoutSeconds: TimeInterval,
+        maxBusyPauseSeconds: TimeInterval = 600.0,
+        isBusy: (@Sendable () -> Bool)? = nil,
+        isWaitingForPerson: (@Sendable () -> Bool)? = nil,
         onTimeout: @escaping @Sendable () -> Void
     ) -> Task<Void, Never> {
-        Task.detached {
+        let pollNanoseconds = UInt64(min(0.5, max(0.01, timeoutSeconds / 4)) * 1_000_000_000)
+        return Task.detached {
             while !Task.isCancelled {
-                try? await Task.sleep(nanoseconds: 500_000_000)
-                if self.elapsedSinceLastActivity() >= timeoutSeconds {
+                try? await Task.sleep(nanoseconds: pollNanoseconds)
+                if Task.isCancelled { break }
+                let busy = isBusy?() == true
+                let waiting = isWaitingForPerson?() == true
+                let timedOut = self.state.withLock { state -> Bool in
+                    let now = Date()
+                    // The person takes as long as they like to answer.
+                    if waiting || state.pausedCount > 0 {
+                        state.pauseStartedAt = nil
+                        state.lastActivity = now
+                        return false
+                    }
+                    if busy {
+                        let start = state.pauseStartedAt ?? now
+                        state.pauseStartedAt = start
+                        if now.timeIntervalSince(start) >= maxBusyPauseSeconds {
+                            state.timeoutReason = .maxBusyDuration
+                            return true
+                        }
+                        state.lastActivity = now
+                        return false
+                    }
+                    state.pauseStartedAt = nil
+                    if now.timeIntervalSince(state.lastActivity) >= timeoutSeconds {
+                        state.timeoutReason = .idle
+                        return true
+                    }
+                    return false
+                }
+                if timedOut {
                     onTimeout()
                     break
                 }
@@ -491,18 +746,19 @@ final class StderrTail: Sendable {
         while !state.withLock({ $0.closed }), Date() < deadline { usleep(5_000) }
         let text = state.withLock { String(decoding: $0.tail, as: UTF8.self) }
             .trimmingCharacters(in: .whitespacesAndNewlines)
+        if let program = HarnessDiscovery.missingProgram(in: text) { return "\(message): \(program) is missing" }
         return text.isEmpty ? message : "\(message). stderr: \(text.suffix(1_000))"
     }
 }
 
-public extension HarnessReasoningEffort {
+extension HarnessReasoningEffort {
     /// `claude --effort` accepts low|medium|high|xhigh|max. Claude has no "off".
-    var claudeFlag: String {
+    public var claudeFlag: String {
         self < .low ? Self.low.rawValue : rawValue
     }
 
     /// Codex accepts none|minimal|low|medium|high|xhigh|max.
-    var codexValue: String {
+    public var codexValue: String {
         switch self {
         case .off: return "none"
         default: return rawValue
@@ -511,12 +767,71 @@ public extension HarnessReasoningEffort {
 }
 
 public enum HarnessToolKind: String, Sendable, Codable, Equatable, Hashable {
-    case read, edit, command, webSearch, codeSearch, fetch, browser, reasoning, agent, mcp, other
+    case read, edit, command, webSearch, codeSearch, fetch, browser, memory, reasoning, agent, mcp, other
+
+    private static let ohmToolPrefixes = ["mcp__ohm__", "ohm/", "ohm__"]
+    private static let knownOhmFamilies = ["browser_", "vault_", "memory_", "workspace_"]
+    private static let agentRuntimePathFragments = [
+        "/ohm/ask/providers/",
+        "/antigravity-acp/",
+        "/providers/antigravity/",
+        "/.gemini/antigravity/",
+    ]
+
+    /// Returns whether `rawPath` points inside an agent harness's internal runtime, MCP schema, or provider directory.
+    public static func isAgentRuntimePath(_ rawPath: String) -> Bool {
+        let normalized = rawPath.replacingOccurrences(of: "\\", with: "/").lowercased()
+        return agentRuntimePathFragments.contains(where: { normalized.contains($0) })
+    }
+
+    /// Strips any Ohm MCP server prefix (`mcp__ohm__`, `ohm/`, `ohm__`) and returns the canonical bare tool name.
+    /// Non-Ohm tool names are returned trimmed as-is.
+    public static func canonicalOhmToolName(_ raw: String) -> String {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        let lower = trimmed.lowercased()
+        for prefix in ohmToolPrefixes where lower.hasPrefix(prefix) {
+            let bare = String(lower.dropFirst(prefix.count))
+            return bare.isEmpty ? trimmed : bare
+        }
+        return trimmed
+    }
+
+    /// Returns whether `raw` names an Ohm MCP tool. When `server` is non-nil and non-empty,
+    /// only tools served by `"ohm"` match.
+    public static func isOhmToolName(_ raw: String, server: String? = nil) -> Bool {
+        if let trimmedServer = server?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmedServer.isEmpty {
+            return trimmedServer.lowercased() == "ohm"
+        }
+        let lower = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if ohmToolPrefixes.contains(where: { lower.hasPrefix($0) }) { return true }
+        return knownOhmFamilies.contains(where: { lower.hasPrefix($0) }) || lower == "computer"
+    }
+
+    /// Maps an Ohm MCP tool name (with or without `mcp__ohm__`, `ohm/`, or `ohm__` prefix) to a canonical
+    /// `HarnessToolKind` shared across Claude, Codex, and ACP. Returns `nil` for non-Ohm tools.
+    public static func ohmToolKind(for rawToolName: String, server: String? = nil) -> HarnessToolKind? {
+        guard isOhmToolName(rawToolName, server: server) else { return nil }
+        let name = canonicalOhmToolName(rawToolName).lowercased()
+        switch name {
+        case "browser_search": return .webSearch
+        case "browser_fetch": return .fetch
+        case "workspace_read", "workspace_list", "workspace_locate": return .read
+        case "workspace_write", "workspace_edit", "workspace_create": return .edit
+        case "workspace_run": return .command
+        case "computer": return .other
+        default: break
+        }
+        if name.hasPrefix("browser_") { return .browser }
+        if name.hasPrefix("vault_") || name.hasPrefix("memory_") { return .memory }
+        if name.hasPrefix("workspace_") { return .read }
+        return .mcp
+    }
 
     /// Extracts the leading executable token (basename without path) from a shell command string,
     /// unwrapping outer shell wrappers (`sh`, `bash`, `zsh`, `env`, ...) and skipping `KEY=VALUE` assignments.
     public static func firstProgramToken(from command: String) -> String? {
-        var tokens = shellTokens(from: command)
+        // A folder it only moves to first says nothing of what it did.
+        var tokens = shellTokens(from: AgentStepWork(command: innerCommand(command)).headline ?? command)
         let shellNames: Set<String> = ["sh", "bash", "zsh", "fish", "dash", "ksh"]
         for _ in 0..<4 {
             var idx = 0
@@ -589,6 +904,54 @@ public enum HarnessToolKind: String, Sendable, Codable, Equatable, Hashable {
             return progName
         }
         return nil
+    }
+
+    /// `command` without the shell an agent hands it to, such as `/bin/zsh -lc '…'`.
+    static func innerCommand(_ command: String) -> String {
+        let tokens = shellTokens(from: command)
+        guard tokens.count == 3, ["sh", "bash", "zsh"].contains((tokens[0] as NSString).lastPathComponent),
+            tokens[1].hasPrefix("-"), tokens[1].hasSuffix("c")
+        else { return command }
+        return tokens[2]
+    }
+
+    /// The `intent` an agent gave a tool call, found wherever it hands its arguments over, cut to one short line.
+    static func intent(in call: [String: Any]?) -> String? {
+        guard let call else { return nil }
+        if let raw = call["intent"] as? String {
+            let line = raw.split(whereSeparator: \.isNewline).first.map(String.init) ?? ""
+            let text = ApprovalTextSanitizer.bounded(line, limit: 80).trimmingCharacters(in: .whitespacesAndNewlines)
+            return text.isEmpty ? nil : text
+        }
+        for key in ["arguments", "input", "rawInput", "args", "Arguments", "tool_input"] {
+            if let nested = call[key] as? [String: Any] {
+                if let intent = intent(in: nested) { return intent }
+            } else if let json = call[key] as? String, let intent = intent(in: OhmJSON.parseObject(json)) {
+                return intent
+            }
+        }
+        return nil
+    }
+
+    /// Extracts the first non-empty string (or first element of a `urls` array) from tool arguments and scrubs URLs.
+    static func extractTarget(
+        from input: [String: Any]?,
+        keys: [String]
+    ) -> (target: String?, count: Int?) {
+        guard let input else { return (nil, nil) }
+        for key in keys {
+            if key == "urls", let urls = input["urls"] as? [String] {
+                let clean = urls.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+                if let first = clean.first {
+                    return (scrubURLTarget(first), clean.count > 1 ? clean.count : nil)
+                }
+            } else if let raw = (input[key] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+                !raw.isEmpty
+            {
+                return (scrubURLTarget(raw), nil)
+            }
+        }
+        return (nil, nil)
     }
 
     /// Strips `?query`, `#fragment`, and userinfo from HTTP(S) URLs so secrets in URL targets never leak to UI labels.
@@ -689,22 +1052,66 @@ public enum HarnessEvent: Sendable, Equatable {
     case reasoningDelta(String)
     case modelResolved(String)
     case toolCallStarted(name: String, callID: String)
-    case toolCallDetail(callID: String, kind: HarnessToolKind, target: String?, count: Int?)
-    case toolCallFinished(name: String, callID: String, isError: Bool)
+    /// `intent` is the agent's own short name for what the call is for, shown as it is and never acted on.
+    case toolCallDetail(callID: String, kind: HarnessToolKind, target: String?, count: Int?, intent: String? = nil)
+    /// `failure` is what a failed call told the agent, as `failureText` cuts it.
+    case toolCallFinished(name: String, callID: String, isError: Bool, failure: String? = nil)
+    /// What a call ran, changed or found, as far as its agent has said, for the person to open.
+    case toolCallWork(callID: String, AgentStepWork)
+    /// What a running command printed since the last of these.
+    case toolCallOutput(callID: String, String)
     case approvalRequired(AgentApprovalRequest)
+    /// What the agent counts for its session so far, which `ohm exec --json` prints.
     case usage(inputTokens: Int, outputTokens: Int, costMicros: Int64)
     case completed(finalText: String)
     case failed(message: String)
 }
 
+extension HarnessEvent {
+    /// The message in a failed tool call's `output`, whichever shape an agent hands it on in, short enough for a row.
+    static func failureText(_ output: Any?) -> String? {
+        let text: String?
+        switch output {
+        case let string as String: text = string
+        case let list as [Any]: text = list.lazy.compactMap { failureText($0) }.first
+        case let object as [String: Any]:
+            if let message = object["message"] as? String {
+                text = message
+            } else {
+                text =
+                    ["text", "error", "content", "structured_content"].lazy.compactMap { failureText(object[$0]) }
+                    .first
+            }
+        default: text = nil
+        }
+        guard let text = text?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty else { return nil }
+        if text.hasPrefix("{"), let object = OhmJSON.parseObject(text), let inner = failureText(object) { return inner }
+        return ApprovalTextSanitizer.bounded(text, limit: 600)
+    }
+}
+
+/// How an agent runs, which its chat's folder and the person's permission mode decide together.
 public enum HarnessPermissionMode: String, Sendable, Codable, Equatable, CaseIterable {
+    /// Without a folder: only Ohm's tools.
     case guardMode = "guard"
+    /// In the folder, whose files and rules it reads and never changes.
+    case readFolder = "read-folder"
+    /// In the folder, asking before it changes or runs anything.
+    case askInFolder = "ask-in-folder"
+    /// In the folder, with every tool of its own.
     case fullAccess = "full-access"
+
+    public init(_ gate: AgentFolderGate) {
+        self = gate.changes ? .fullAccess : gate.asks ? .askInFolder : gate.reads ? .readFolder : .guardMode
+    }
 }
 
 public struct HarnessRequest: Sendable {
     public let sessionID: UUID
-    public let prompt: String
+    public private(set) var prompt: String
+    /// Optional handoff-wrapped prompt used only when resuming a saved session fails and the harness
+    /// falls back to a fresh session before producing any output.
+    public let resumeFallbackPrompt: String?
     public let systemPrompt: String?
     /// Optional per-turn dynamic browser context (active tab, snapshot, memory recall) passed in the
     /// user turn when reusing a pre-warmed persistent harness whose static system prompt is already loaded.
@@ -714,38 +1121,99 @@ public struct HarnessRequest: Sendable {
     public let fastMode: Bool
     public let fastTierID: String?
     public let workingDirectory: URL?
+    /// What the folder tells the agent, read once so that everything the turn says of it agrees.
+    public let folderInstructions: FolderInstructions?
     public let policyContext: AgentPolicyContext
     public let permissionMode: HarnessPermissionMode
     public let mcpSocketPath: String?
     public let mcpNonce: String?
     public let resumeSessionID: String?
     public let persistSession: Bool
+    /// The words of the prompt when they run a command of the agent's, which reads one only on its own, and
+    /// everything the prompt says besides.
+    public private(set) var command: (words: String, rest: String)?
+    /// Whether someone is there to see what the agent suggests they say next, which costs it a little work.
+    private let showsSuggestions: Bool
+    /// Whether the turn only writes text: the agent runs with its own tools
+    /// off, no MCP server, and none of the person's instruction files.
+    public let forbidsTools: Bool
+    /// What Ohm tells the agent. A chat's turns share the pack it began with.
+    public let pack: AskPack
+    public let isToolCallBusy: (@Sendable () -> Bool)?
+    /// Whether one of the turn's tool calls waits for the person, which never counts as an agent that stopped.
+    public let isWaitingForPerson: (@Sendable () -> Bool)?
 
-    /// Private Space is always Guard. So is any turn without a bound workspace folder, with or without Ohm's MCP:
-    /// Full Access means a CLI's own unscoped `bypassPermissions` / `danger-full-access` tools, so it needs a folder
-    /// the user bound; otherwise the harness reaches files only through Ohm's host-confined `workspace_*` tools.
+    /// A private Space is always Guard, and so is any turn without a folder: a CLI's own tools need one the person
+    /// chose, and otherwise it reaches files only through Ohm's host-confined `workspace_*` tools. Read only and a turn
+    /// nobody can answer change nothing there.
     public var effectivePermissionMode: HarnessPermissionMode {
-        policyContext.isPrivateSpace || workingDirectory == nil ? .guardMode : permissionMode
+        guard !policyContext.isPrivateSpace, workingDirectory != nil, permissionMode != .guardMode else {
+            return .guardMode
+        }
+        if policyContext.trustDialMode == .look { return .readFolder }
+        return permissionMode == .askInFolder && policyContext.approvalHandler == nil ? .readFolder : permissionMode
     }
+
+    /// What every agent in every mode is told of the chat's folder: where it is, what the agent can do there, and its
+    /// instructions in full. A mode that keeps the agent's tools out of the folder keeps none of this from it.
+    var folderBrief: String? {
+        guard let folder = folderInstructions else { return nil }
+        let access =
+            switch effectivePermissionMode {
+            case .fullAccess, .askInFolder: "Work in it."
+            case .readFolder: "You can read it and can't change or run anything in it."
+            case .guardMode where policyContext.isPrivateSpace:
+                "This is a private Space, where you can't open its files. Say so when the request needs one."
+            case .guardMode: "Only Ohm's workspace_* tools reach its files."
+            }
+        let missing = folder.leftOut.joined(separator: ", ")
+        return [
+            "This chat's folder is \(folder.folder). \(access)",
+            folder.text.map { "Follow the folder's instructions below from your first reply on.\n\n\($0)" },
+            missing.isEmpty ? nil : "Left out, since they may hold secrets, aren't text or are too long: \(missing)",
+        ].compactMap(\.self).joined(separator: "\n\n")
+    }
+
+    /// The same turn with the folder's brief ahead of the person's words, for a session that began without it.
+    func tellingFolder() -> HarnessRequest {
+        guard let folderBrief else { return self }
+        let news = "\(folderBrief)\n\nThis takes the place of anything you were told of this chat's folder before."
+        var request = withPrompt("\(news)\n\n## User Request\n\(prompt)")
+        request.command = command.map { ($0.words, "\(news)\n\n\($0.rest)") }
+        return request
+    }
+
+    /// Whether the person lets the agent's own tool do what `approval` says in the folder, once they answer.
+    func allows(_ approval: AgentApprovalRequest?, clock: ActivityClock) async -> Bool {
+        guard effectivePermissionMode != .readFolder, !policyContext.isPrivateSpace,
+            policyContext.trustDialMode != .look, let handler = policyContext.approvalHandler, var approval
+        else { return false }
+        approval.folder = effectivePermissionMode == .guardMode ? nil : workingDirectory?.path
+        let allowed = await clock.withWatchdogPaused { await handler(approval) }
+        return allowed && !Task.isCancelled
+    }
+
+    /// The saved session the request names, if any.
+    var explicitResumeID: String? { resumeSessionID?.isEmpty == false ? resumeSessionID : nil }
+
+    /// Whether the agent gets Ohm's tools.
+    var hasOhmMCP: Bool { mcpSocketPath?.isEmpty == false }
 
     /// Guard-mode browser turn (Ohm MCP attached, no workspace access): CLI harnesses swap their
     /// coding-agent system prompt and user-global context for `leanBrowserInstructions`.
     var isGuardBrowserTurn: Bool {
-        effectivePermissionMode != .fullAccess && !(mcpSocketPath ?? "").isEmpty
+        effectivePermissionMode == .guardMode && hasOhmMCP
     }
 
-    /// The neutral folder harnesses launch from when no workspace is bound: never the app's own cwd.
-    var neutralLaunchDirectory: URL { FileManager.default.temporaryDirectory }
+    /// Whether the agent runs with Ohm's instructions in place of its own coding ones.
+    var usesLeanProfile: Bool { isGuardBrowserTurn || forbidsTools }
 
-    /// Where a CLI harness runs: the bound workspace in Full Access, else the neutral folder. Guard turns have no
-    /// shell or file tools of their own, so a repo cwd only feeds the CLI's repo context: Codex spends 9-19 s on
-    /// per-thread git work on the first persisted turn, and Claude adds the repo's git status to every model call.
-    var spawnDirectory: URL {
-        guard !isGuardBrowserTurn, effectivePermissionMode == .fullAccess, let workingDirectory else {
-            return neutralLaunchDirectory
-        }
-        return workingDirectory
+    /// Where a CLI harness runs: the chat's folder, or without one a neutral folder, so nothing of another leaks in.
+    public static func spawnDirectory(for folder: URL?, in mode: HarnessPermissionMode) -> URL {
+        folder.flatMap { mode == .guardMode ? nil : $0 } ?? FileManager.default.temporaryDirectory
     }
+
+    var spawnDirectory: URL { Self.spawnDirectory(for: workingDirectory, in: effectivePermissionMode) }
 
     /// Combined `systemPrompt` and `dynamicContextPrompt` for cold spawns that take the full system prompt at startup.
     var combinedSystemPrompt: String? {
@@ -755,34 +1223,26 @@ public struct HarnessRequest: Sendable {
         return parts.isEmpty ? nil : parts.joined(separator: "\n\n")
     }
 
-    private static let browserAgentPreamble = """
-    You are Ohm's browser agent. Complete the user's task end-to-end with the provided tools, then reply concisely with the result. \
-    Format mathematical equations and matrices using Markdown $...$ (inline) and $$...$$ (display) for KaTeX rendering, never raw fenced latex code blocks. \
-    For external or live web facts, dates, counts, or specific pages/sites, verify live instead of answering from training memory; \
-    only skip tools when the exact answer is already visibly present in the provided active-page text. When you do not yet know the exact URL, \
-    ALWAYS call `browser_search(query, grep: ...)` ONCE FIRST (runs in ~700 ms with 0 CAPTCHA and AUTOMATICALLY fetches clean text/PDFs from \
-    the top 3 live hits in the same call with 403 fallback — answer immediately when those fetched excerpts contain the verified facts!). \
-    When you already know exact public URLs (HTML, XML sitemaps, JSON/CSV APIs, PDFs, BLS/SEC/gov, Wikipedia), call `browser_fetch(urls: [...])` \
-    FIRST (up to 10 URLs concurrently in ~200 ms, native PDFKit + optional `grep` across all pages, exact XML root tags, automatic 403 browser fallback). \
-    For multi-page JS/cookie research, use `browser_open(urls: [...], returnRead: true)` (up to 8 parallel background tabs) or `browser_read(tabIDs: [...])`. \
-    For form interactions, use `browser_batch` in one turn. If `browser_challenge` or a bot check appears, stop immediately and tell the user rather than retrying.
-    """
+    private var browserGuide: String { "\(pack[.math]) \(pack[.visuals]) \(pack[.web])" }
 
-    private static let workspacePreamble = """
-    For coding tasks use Ohm's workspace tools: `workspace_create` for a new project; `workspace_locate`, then \
-    `workspace_read`, then `workspace_write` or `workspace_run` for an existing one. Skip them for browser or general questions.
-    """
+    private var fullAccessPreamble: String { "\(pack[.fullAccessAgent]) \(browserGuide)" }
 
     /// The role preamble; Private Space never mentions local project folders.
     private var preamble: String {
-        guard !policyContext.isPrivateSpace else { return Self.browserAgentPreamble }
-        return "\(Self.browserAgentPreamble) \(Self.workspacePreamble)"
+        let agent = "\(pack[.browserAgent]) \(pack[.guardShell]) \(browserGuide)"
+        return policyContext.isPrivateSpace ? agent : "\(agent) \(pack[.codingTask])"
     }
 
     /// Complete system prompt for a Guard browser turn: a concise role preamble plus Ohm's prompt.
     var leanBrowserInstructions: String {
         guard let combined = combinedSystemPrompt else { return preamble }
         return "\(preamble)\n\n\(combined)"
+    }
+
+    /// System prompt for a turn in a folder with Ohm MCP attached: Ohm visuals and browser tools without the Guard shell ban.
+    var fullAccessBrowserInstructions: String {
+        guard let combined = combinedSystemPrompt else { return fullAccessPreamble }
+        return "\(fullAccessPreamble)\n\n\(combined)"
     }
 
     /// Static system instructions for a pre-warmed persistent Guard turn (without `dynamicContextPrompt`).
@@ -793,6 +1253,42 @@ public struct HarnessRequest: Sendable {
         return "\(preamble)\n\n\(sys)"
     }
 
+    /// Static system instructions for a persistent turn in a folder with Ohm MCP attached (without `dynamicContextPrompt`).
+    var staticFullAccessBrowserInstructions: String {
+        guard let sys = systemPrompt?.trimmingCharacters(in: .whitespacesAndNewlines), !sys.isEmpty else {
+            return fullAccessPreamble
+        }
+        return "\(fullAccessPreamble)\n\n\(sys)"
+    }
+
+    /// Everything an agent is told at the start of a cold or single-shot turn, whichever it is.
+    var resolvedSystemInstructions: String? { withFolderBrief(ownInstructions) }
+
+    /// Everything an agent is told at the start of a persistent warm session, whichever it is.
+    var staticResolvedSystemInstructions: String? { withFolderBrief(staticOwnInstructions) }
+
+    private func withFolderBrief(_ instructions: String?) -> String? {
+        let parts = [instructions, folderBrief].compactMap(\.self)
+        return parts.isEmpty ? nil : parts.joined(separator: "\n\n")
+    }
+
+    private var ownInstructions: String? {
+        if isGuardBrowserTurn { return leanBrowserInstructions }
+        if effectivePermissionMode != .guardMode, hasOhmMCP {
+            return fullAccessBrowserInstructions
+        }
+        return combinedSystemPrompt
+    }
+
+    private var staticOwnInstructions: String? {
+        if isGuardBrowserTurn { return staticLeanBrowserInstructions }
+        if effectivePermissionMode != .guardMode, hasOhmMCP {
+            return staticFullAccessBrowserInstructions
+        }
+        return systemPrompt?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
+            ? systemPrompt?.trimmingCharacters(in: .whitespacesAndNewlines) : nil
+    }
+
     /// User-turn message for a pre-warmed persistent session: prepends `dynamicContextPrompt` when present.
     var userMessageForPersistentTurn: String {
         guard let dyn = dynamicContextPrompt?.trimmingCharacters(in: .whitespacesAndNewlines), !dyn.isEmpty else {
@@ -801,9 +1297,32 @@ public struct HarnessRequest: Sendable {
         return "\(dyn)\n\n## User Request\n\(prompt)"
     }
 
+    var fallbackPrompt: String {
+        resumeFallbackPrompt ?? prompt
+    }
+
+    /// The person's command, and what Ohm says beside it in a part of its own. A command can run a shell of its
+    /// own, so only Full Access has them.
+    var commandParts: (words: String, context: String?)? {
+        guard let command, effectivePermissionMode == .fullAccess else { return nil }
+        let context = [dynamicContextPrompt, command.rest]
+            .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+        return (command.words, context.isEmpty ? nil : context.joined(separator: "\n\n"))
+    }
+
+    /// Only a kept session can still say something once its turn is over.
+    var asksForSuggestion: Bool { showsSuggestions && persistSession && !forbidsTools }
+
+    func withPrompt(_ newPrompt: String) -> HarnessRequest {
+        var request = self
+        request.prompt = newPrompt
+        return request
+    }
+
     public init(
         sessionID: UUID = UUID(),
         prompt: String,
+        resumeFallbackPrompt: String? = nil,
         systemPrompt: String? = nil,
         dynamicContextPrompt: String? = nil,
         model: String? = nil,
@@ -816,10 +1335,17 @@ public struct HarnessRequest: Sendable {
         mcpSocketPath: String? = nil,
         mcpNonce: String? = nil,
         resumeSessionID: String? = nil,
-        persistSession: Bool = false
+        persistSession: Bool = false,
+        command: (words: String, rest: String)? = nil,
+        showsSuggestions: Bool = false,
+        forbidsTools: Bool = false,
+        pack: AskPack = .current,
+        isToolCallBusy: (@Sendable () -> Bool)? = nil,
+        isWaitingForPerson: (@Sendable () -> Bool)? = nil
     ) {
         self.sessionID = sessionID
         self.prompt = prompt
+        self.resumeFallbackPrompt = policyContext.isPrivateSpace ? nil : resumeFallbackPrompt
         self.systemPrompt = systemPrompt
         self.dynamicContextPrompt = policyContext.isPrivateSpace ? nil : dynamicContextPrompt
         self.model = model
@@ -827,17 +1353,44 @@ public struct HarnessRequest: Sendable {
         self.fastMode = fastMode
         self.fastTierID = fastTierID
         self.workingDirectory = workingDirectory
+        folderInstructions = forbidsTools ? nil : workingDirectory.map { FolderInstructions(of: $0) }
         self.policyContext = policyContext
         self.permissionMode = permissionMode
         self.mcpSocketPath = mcpSocketPath
         self.mcpNonce = mcpNonce
         self.resumeSessionID = policyContext.isPrivateSpace ? nil : resumeSessionID
         self.persistSession = policyContext.isPrivateSpace ? false : persistSession
+        self.command = command
+        self.showsSuggestions = showsSuggestions
+        self.forbidsTools = forbidsTools
+        self.pack = pack
+        self.isToolCallBusy = isToolCallBusy
+        self.isWaitingForPerson = isWaitingForPerson
     }
 }
 
-public protocol HarnessTransport: Sendable {
+public protocol HarnessTransport: AnyObject, Sendable {
     var kind: HarnessKind { get }
+    /// What the agent offers the person who writes to it.
+    var offers: HarnessOffers { get }
+    var hasWarmSession: Bool { get async }
+    var lastSessionID: String? { get async }
+    func canResumeSession(sessionID: UUID) async -> Bool
+    func prewarm(request: HarnessRequest) async
+    func interrupt() async -> Bool
     func start(request: HarnessRequest) async -> AsyncStream<HarnessEvent>
     func stop() async
+}
+
+extension HarnessTransport {
+    public var offers: HarnessOffers { HarnessOffers() }
+    public var hasWarmSession: Bool {
+        get async { false }
+    }
+    public var lastSessionID: String? {
+        get async { nil }
+    }
+    public func canResumeSession(sessionID: UUID) async -> Bool { false }
+    public func prewarm(request: HarnessRequest) async {}
+    public func interrupt() async -> Bool { false }
 }

@@ -70,17 +70,6 @@ final class BrowserPagePoolRegistry: BrowserSpaceDataDeleting {
         return [primary] + pools.values.compactMap(\.value).filter { $0 !== primary }
     }
 
-    func runtime(for windowID: UUID) -> BrowserPagePoolWindowRuntime? {
-        guard let runtime = windowRuntimes[windowID],
-            let browser = runtime.browser,
-            let pages = runtime.pages
-        else {
-            windowRuntimes.removeValue(forKey: windowID)
-            return nil
-        }
-        return BrowserPagePoolWindowRuntime(browser: browser, pages: pages)
-    }
-
     /// Releases every window's pages in the Space, then its data. The Space's
     /// deletion is already recorded in the session, so the core opens no new
     /// page there while this runs.

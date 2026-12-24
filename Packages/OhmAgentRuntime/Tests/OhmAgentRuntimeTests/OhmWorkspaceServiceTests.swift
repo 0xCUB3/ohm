@@ -655,7 +655,7 @@ struct OhmWorkspaceServiceTests {
     }
 
     @Test(
-        "Harnesses launch from the neutral temp folder unless Full Access binds a workspace; unbound MCP turns stay Guard"
+        "Harnesses launch in the chat's folder in every mode, and from the neutral temp folder without one"
     )
     func neutralLaunchDirectory() async throws {
         let neutral = FileManager.default.temporaryDirectory
@@ -666,15 +666,27 @@ struct OhmWorkspaceServiceTests {
             !ClaudeCodeHarness.buildArguments(executablePath: "claude", request: unbound, mcpConfigPath: "/tmp/m.json")
                 .contains("bypassPermissions"))
         #expect(
-            !CodexHarness.buildArguments(executablePath: "codex", mode: .execJSON, request: unbound).contains(
+            !CodexHarness.buildArguments(executablePath: "codex", request: unbound).contains(
                 "--dangerously-bypass-approvals-and-sandbox"))
-        let codexArgs = CodexHarness.buildArguments(executablePath: "codex", mode: .execJSON, request: unbound)
+        let codexArgs = CodexHarness.buildArguments(executablePath: "codex", request: unbound)
         #expect(codexArgs.contains(#"mcp_servers.ohm.tools.workspace_write.approval_mode="approve""#))
         let bound = HarnessRequest(
             prompt: "Go", workingDirectory: repo, permissionMode: .fullAccess, mcpSocketPath: "/tmp/ohm.sock")
         #expect(bound.effectivePermissionMode == .fullAccess && bound.spawnDirectory == repo)
         #expect(HarnessRequest(prompt: "Go", permissionMode: .fullAccess).spawnDirectory == neutral)
         #expect(HarnessRequest(prompt: "Go", workingDirectory: repo).spawnDirectory == neutral)
+
+        // Read only works in the folder, without what changes it.
+        let readOnly = HarnessRequest(
+            prompt: "Go", workingDirectory: repo, policyContext: AgentPolicyContext(trustDialMode: .look),
+            permissionMode: .fullAccess, mcpSocketPath: "/tmp/ohm.sock")
+        #expect(readOnly.effectivePermissionMode == .readFolder && readOnly.spawnDirectory == repo)
+        #expect(
+            !ClaudeCodeHarness.buildArguments(executablePath: "claude", request: readOnly, mcpConfigPath: "/tmp/m.json")
+                .contains("bypassPermissions"))
+        #expect(
+            !CodexHarness.buildArguments(executablePath: "codex", request: readOnly).contains(
+                "--dangerously-bypass-approvals-and-sandbox"))
 
         // Full Access without a bound folder is Guard even with no MCP attached: no unscoped bypass flags.
         let unboundNoMCP = HarnessRequest(prompt: "Go", permissionMode: .fullAccess)
@@ -683,7 +695,7 @@ struct OhmWorkspaceServiceTests {
             !ClaudeCodeHarness.buildArguments(executablePath: "claude", request: unboundNoMCP, mcpConfigPath: nil)
                 .contains("bypassPermissions"))
         #expect(
-            !CodexHarness.buildArguments(executablePath: "codex", mode: .execJSON, request: unboundNoMCP).contains(
+            !CodexHarness.buildArguments(executablePath: "codex", request: unboundNoMCP).contains(
                 "--dangerously-bypass-approvals-and-sandbox"))
 
         // A child given a folder that doesn't exist fails to spawn instead of running in Ohm's own folder.
@@ -716,7 +728,8 @@ struct OhmWorkspaceServiceTests {
                 print(json.dumps({"jsonrpc": "2.0", "id": rid, "result": {"stopReason": "end_turn"}}), flush=True)
         """.write(to: script, atomically: true, encoding: .utf8)
         let harness = ACPHarness(
-            executablePath: "/usr/bin/python3", arguments: [script.path], displayName: "CwdACP", idleTimeoutSeconds: 10)
+            executablePath: "/usr/bin/python3", arguments: [script.path], displayName: "CwdACP", idleTimeoutSeconds: 10,
+            guardSetup: ACPGuard())
         var final: String?
         for await event in await harness.start(request: HarnessRequest(prompt: "where", permissionMode: .fullAccess)) {
             if case .completed(let text) = event { final = text }

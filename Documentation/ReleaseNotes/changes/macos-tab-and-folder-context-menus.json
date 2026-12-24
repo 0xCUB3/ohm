@@ -1,0 +1,16 @@
+{
+  "entries": [
+    {
+      "id": "macos-tab-context-menu-actions",
+      "category": "improved",
+      "message": "Add Copy Link, Save Tab, Move to Space, and Unload Tab actions to the macOS tab context menu.",
+      "platforms": ["mac"]
+    },
+    {
+      "id": "macos-sidebar-folder-context-menu",
+      "category": "new",
+      "message": "Add a right-click menu to macOS sidebar folders for renaming inline, creating nested folders, and deleting folders.",
+      "platforms": ["mac"]
+    }
+  ]
+}

@@ -33,14 +33,9 @@ export class WindowFindPages extends EnginePresentationResponder {
             void session.coreVersion;
             untrack(() => this.reconcile());
         });
-        $effect(() => {
-            const fixture = session.engine?.findFixture;
-            fixture?.attach(this);
-            return () => {
-                fixture?.detach(this);
-                for (const page of this.pages.values()) page.reset();
-                this.pages.clear();
-            };
+        $effect(() => () => {
+            for (const page of this.pages.values()) page.reset();
+            this.pages.clear();
         });
     }
 

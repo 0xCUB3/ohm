@@ -109,6 +109,11 @@
 	<string>$(CURRENT_PROJECT_VERSION)</string>
 	<key>OhmDefaultUpdateChannel</key>
 	<string>$(OHM_DEFAULT_UPDATE_CHANNEL)</string>
+	<key>LSEnvironment</key>
+	<dict>
+		<key>MallocSpaceEfficient</key>
+		<string>1</string>
+	</dict>
 	<key>LSApplicationCategoryType</key>
 	<string>public.app-category.productivity</string>
 	<key>LSMinimumSystemVersion</key>
@@ -121,6 +126,7 @@
 	<key>NSBonjourServices</key>
 	<array>
 		<string>_ohmlink._tcp</string>
+		<string>_ohmlink-test._tcp</string>
 	</array>
 	<key>NSCameraUsageDescription</key>
 	<string>Websites can request camera access for calls and other browser features.</string>
@@ -145,6 +151,7 @@
 	<key>NSUserActivityTypes</key>
 	<array>
 		<string>NSUserActivityTypeBrowsingWeb</string>
+		<string>ASCredentialExchangeActivity</string>
 	</array>
 	<key>SUAutomaticallyUpdate</key>
 	<false/>
@@ -182,5 +189,7 @@
 			</dict>
 		</dict>
 	</array>
+	<key>OhmCloudKitContainerIdentifier</key>
+	<string>iCloud.app.ohm.browser</string>
 </dict>
 </plist>

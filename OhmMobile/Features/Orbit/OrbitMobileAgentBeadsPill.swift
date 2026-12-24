@@ -1,39 +1,31 @@
 import SwiftUI
 
 /// Borderless-safe mobile agent beads living inside iPad Topbar / Sidebar footer and iPhone bottom capsule.
-/// Renders ZERO pixels when idle (`running + blocked == 0`).
+/// Renders zero pixels when idle (`running + blocked == 0`).
 struct OrbitMobileAgentBeadsPill: View {
-    let ohm: OhmIntelligenceHost?
-    let onOpenAsk: () -> Void
+    let model: MobileBrowserRootModel
+    let onPresentAgents: () -> Void
 
-    @Environment(\.colorScheme) private var colorScheme
-    @State private var isSheetPresented = false
+    @Environment(OhmIntelligenceHost.self) private var ohm: OhmIntelligenceHost?
 
-    private var ask: AskSessionStore? { ohm?.intelligence?.ask }
+    private var isBlocked: Bool {
+        model.browser.isPrivateBrowsing || model.selectedSpaceIsLocked
+    }
 
     private var liveThreads: [BrowserAskThread] {
-        guard let ask else { return [] }
-        return ask.threads
-            .filter { !$0.isArchived && ($0.pendingApproval != nil || $0.isRunning) }
-            .sorted { lhs, rhs in
-                let lp = lhs.pendingApproval != nil ? 1 : 0
-                let rp = rhs.pendingApproval != nil ? 1 : 0
-                if lp != rp { return lp > rp }
-                return lhs.updatedAt > rhs.updatedAt
-            }
+        Self.liveThreads(ohm: ohm, isBlocked: isBlocked)
     }
 
     var body: some View {
-        if !liveThreads.isEmpty {
-            Button {
-                isSheetPresented = true
-            } label: {
+        let threads = liveThreads
+        if !isBlocked, !threads.isEmpty {
+            Button(action: onPresentAgents) {
                 HStack(spacing: 4) {
-                    ForEach(Array(liveThreads.prefix(4))) { thread in
+                    ForEach(Array(threads.prefix(4))) { thread in
                         if thread.pendingApproval != nil {
                             ZStack {
                                 Circle()
-                                    .fill(Color(red: 0.96, green: 0.39, blue: 0.28))
+                                    .fill(OhmStatusTone.danger.color)
                                     .frame(width: 10, height: 10)
                                 Image(systemName: "exclamationmark")
                                     .font(.system(size: 6.5, weight: .heavy))
@@ -41,59 +33,136 @@ struct OrbitMobileAgentBeadsPill: View {
                             }
                         } else {
                             Circle()
-                                .fill(Color(red: 0.96, green: 0.72, blue: 0.18))
+                                .fill(OhmStatusTone.warning.color)
                                 .frame(width: 7, height: 7)
                         }
                     }
                 }
                 .padding(.horizontal, 8)
                 .frame(height: 26)
-                .background(
-                    Capsule().fill(Color.primary.opacity(colorScheme == .dark ? 0.10 : 0.06))
-                )
-                .contentShape(Capsule())
+                .background(.fill.tertiary, in: Capsule())
+                .contentShape(Capsule().inset(by: -9))
             }
             .buttonStyle(.plain)
-            .accessibilityLabel("Active agents")
-            .sheet(isPresented: $isSheetPresented) {
-                NavigationStack {
-                    List(liveThreads) { thread in
-                        VStack(alignment: .leading, spacing: 6) {
-                            Text(verbatim: thread.title)
-                                .font(.headline)
-                            if let approval = thread.pendingApproval {
-                                Text(verbatim: approval.summary)
-                                    .font(.subheadline)
-                                    .foregroundStyle(.secondary)
-                                HStack(spacing: 10) {
-                                    Button("Allow") {
-                                        ask?.answer(approval.id, allowed: true)
+            .accessibilityLabel(
+                threads.count == 1
+                    ? Text("1 active agent")
+                    : Text("\(threads.count) active agents")
+            )
+        }
+    }
+
+    @MainActor
+    fileprivate static func liveThreads(
+        ohm: OhmIntelligenceHost?,
+        isBlocked: Bool
+    ) -> [BrowserAskThread] {
+        guard !isBlocked, let ask = ohm?.intelligence?.ask else { return [] }
+        return ask.visibleThreads
+            .filter { $0.pendingApproval != nil || $0.isRunning }
+            .sorted { lhs, rhs in
+                let lp = lhs.pendingApproval != nil ? 1 : 0
+                let rp = rhs.pendingApproval != nil ? 1 : 0
+                if lp != rp { return lp > rp }
+                return lhs.updatedAt > rhs.updatedAt
+            }
+    }
+}
+
+/// Shell-hosted sheet listing active agent threads and inline approvals.
+/// Supports medium and large detents so the keyboard never dismisses it mid-typing on iPhone.
+struct OrbitMobileAgentsSheet: View {
+    let model: MobileBrowserRootModel
+
+    @Environment(OhmIntelligenceHost.self) private var ohm: OhmIntelligenceHost?
+
+    private var ask: AskSessionStore? { ohm?.intelligence?.ask }
+
+    private var isBlocked: Bool {
+        model.browser.isPrivateBrowsing || model.selectedSpaceIsLocked
+    }
+
+    private var liveThreads: [BrowserAskThread] {
+        OrbitMobileAgentBeadsPill.liveThreads(
+            ohm: ohm, isBlocked: isBlocked)
+    }
+
+    var body: some View {
+        NavigationStack {
+            Group {
+                let threads = liveThreads
+                if threads.isEmpty {
+                    ContentUnavailableView("All Done", systemImage: "checkmark.circle")
+                } else {
+                    List {
+                        ForEach(threads.filter(model.offers)) { thread in
+                            VStack(alignment: .leading, spacing: 8) {
+                                Button {
+                                    model.openChat(thread)
+                                    model.openAskTab()
+                                } label: {
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(verbatim: thread.title)
+                                            .font(.headline)
+                                            .foregroundStyle(.primary)
+                                        if thread.pendingApproval == nil {
+                                            Text(verbatim: thread.shortLiveSummary)
+                                                .font(.subheadline)
+                                                .foregroundStyle(.secondary)
+                                        }
                                     }
-                                    .buttonStyle(.borderedProminent)
-                                    Button("Skip") {
-                                        ask?.answer(approval.id, allowed: false)
-                                    }
-                                    .buttonStyle(.bordered)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .contentShape(Rectangle())
                                 }
-                            } else {
-                                Text(verbatim: thread.shortLiveSummary)
-                                    .font(.subheadline)
-                                    .foregroundStyle(.secondary)
+                                .buttonStyle(.plain)
+
+                                if let approval = thread.pendingApproval, let ask {
+                                    OrbitApprovalCard(
+                                        approval: approval, thread: thread, ask: ask, canAnswer: { !isBlocked }
+                                    )
+                                    .id(approval.id)
+                                }
                             }
+                            .padding(.vertical, 4)
                         }
-                        .padding(.vertical, 4)
-                    }
-                    .navigationTitle("Agents")
-                    .toolbar {
-                        ToolbarItem(placement: .confirmationAction) {
-                            Button("Open Ask") {
-                                isSheetPresented = false
-                                onOpenAsk()
-                            }
-                        }
+                        elsewhere(threads)
                     }
                 }
-                .presentationDetents([.medium])
+            }
+            .navigationTitle("Agents")
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Open Ask", action: model.openAskTab)
+                        .disabled(isBlocked)
+                }
+            }
+        }
+    }
+
+    /// Where else agents are at work. Another Space's chats are named only in
+    /// that Space.
+    @ViewBuilder
+    private func elsewhere(_ threads: [BrowserAskThread]) -> some View {
+        let counts = Dictionary(grouping: threads.filter { !model.offers($0) }, by: \.spaceID).mapValues(\.count)
+        let spaces = model.browser.spaceModels.filter { counts[$0.id] != nil }
+        if !spaces.isEmpty {
+            Section("Other Spaces") {
+                ForEach(spaces) { space in
+                    Button {
+                        model.send(.close)
+                        model.selectSpace(space.id)
+                        model.send(.present(.agents))
+                    } label: {
+                        LabeledContent {
+                            Text(counts[space.id] ?? 0, format: .number)
+                        } label: {
+                            Label(
+                                space.settings.name,
+                                systemImage: OrbitSpacePicker.symbolName(for: space, isLocked: false))
+                        }
+                    }
+                    .tint(.primary)
+                }
             }
         }
     }

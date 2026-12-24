@@ -4,10 +4,9 @@
     import { ElementPickerKeys } from "./ElementPickerKeys";
 
     /**
-     * The bar a page shows while the person picks an element to block, as the
-     * Mac's `BrowserElementPickerBar` floats it over the page: what they
-     * picked, as the rule that blocks it names it, or what to do before they
-     * pick, then Widen, Narrow, Cancel and Block, in Ohm blue.
+     * The bar a page shows while the person hides things in it, as the Mac's
+     * `BrowserElementPickerBar` floats it over the page: what to do, or how
+     * much they hid, then Undo and Redo, and Cancel and Done.
      */
     let { picker }: { picker: ElementPicker } = $props();
 
@@ -18,41 +17,38 @@
 <div
     class="find-bar picker-bar"
     role="region"
-    aria-label="Block Element"
+    aria-label="Hide Elements"
     data-testid="element-picker-bar"
     onkeydown={(event) => keys.keyDown(event)}
 >
-    {#if picker.selector}
-        <div class="selector" data-testid="element-picker-selector">{picker.selector}</div>
-    {:else}
-        <div class="hint">{picker.hint}</div>
-    {/if}
+    <div class="message">
+        <strong data-testid="element-picker-title">{picker.title}</strong>
+        <span class="hint">{picker.hint}</span>
+    </div>
     <div class="controls">
         <button
             type="button"
             class="find-control icon"
-            title="Choose the Element Around It"
-            aria-label="Choose the Element Around It"
-            disabled={!picker.canWiden}
-            onclick={() => picker.widen()}
+            title="Undo"
+            aria-label="Undo"
+            disabled={!picker.canUndo}
+            onclick={() => picker.undo()}
         >
-            <SymbolIcon name="arrow.up.left.and.arrow.down.right" size={13} />
+            <SymbolIcon name="arrow.uturn.backward" size={13} />
         </button>
         <button
             type="button"
             class="find-control icon"
-            title="Choose the Element Inside"
-            aria-label="Choose the Element Inside"
-            disabled={!picker.canNarrow}
-            onclick={() => picker.narrow()}
+            title="Redo"
+            aria-label="Redo"
+            disabled={!picker.canRedo}
+            onclick={() => picker.redo()}
         >
-            <SymbolIcon name="arrow.down.right.and.arrow.up.left" size={13} />
+            <SymbolIcon name="arrow.uturn.forward" size={13} />
         </button>
         <span class="spacer"></span>
-        <button type="button" class="setup-button secondary" onclick={() => picker.cancel()}>Cancel</button>
-        <button type="button" class="setup-button primary" disabled={!picker.selector} onclick={() => picker.block()}>
-            Block
-        </button>
+        <button type="button" class="setup-button secondary" onclick={() => picker.revert()}>Cancel</button>
+        <button type="button" class="setup-button primary" onclick={() => picker.finish()}>Done</button>
     </div>
 </div>
 
@@ -66,25 +62,17 @@
         flex-direction: column;
         align-items: stretch;
         gap: var(--ohm-space-medium);
-        width: min(460px, calc(100% - 2 * var(--ohm-space-large)));
+        width: min(320px, calc(100% - 2 * var(--ohm-space-large)));
         height: auto;
         padding: var(--ohm-space-large);
         border-radius: var(--ohm-radius-panel);
     }
 
-    .selector,
-    .hint {
-        display: -webkit-box;
-        -webkit-box-orient: vertical;
-        -webkit-line-clamp: 4;
-        line-clamp: 4;
-        overflow: hidden;
-        overflow-wrap: anywhere;
-    }
-
-    .selector {
-        font-family: "Cascadia Mono", Consolas, ui-monospace, monospace;
-        user-select: text;
+    .message {
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        text-align: center;
     }
 
     .hint {

@@ -72,7 +72,9 @@ final class WebKitEngineBinding: EngineBinding {
 
     // MARK: - Variables
 
-    let integration = BrowserEngineRegistration.webKit
+    let integration: BrowserAdapterRegistration
+    /// Runs extensions in the binding's pages, on a platform that has them.
+    var extensions: (any WebKitExtensionHosting)?
     private(set) weak var engines: Engines?
     /// Removes a profile's stores, which WebKit keeps on disk across runs.
     let profileStores: any BrowserEngineProfileRemoving
@@ -115,12 +117,16 @@ final class WebKitEngineBinding: EngineBinding {
     /// A binding whose profiles' stores `profileStores` removes, which keeps
     /// every profile in memory when `keepsProfilesInMemory`, and whose pages'
     /// content rules `contentRuleLists` compiles; nil compiles the core's
-    /// rules as the launch allows.
+    /// rules as the launch allows. One that `runsExtensions` tells the core
+    /// so, and its composition gives it `extensions`.
     init(
         profileStores: any BrowserEngineProfileRemoving = WebKitBrowserWebsiteDataStoreRemover(),
         keepsProfilesInMemory: Bool = BrowserLaunchEnvironment.current.usesEphemeralProfileStorage,
-        contentRuleLists: (any BrowserContentRuleListProviding)? = nil
+        contentRuleLists: (any BrowserContentRuleListProviding)? = nil,
+        runsExtensions: Bool = false
     ) {
+        integration =
+            runsExtensions ? BrowserEngineRegistration.webKitWithExtensions : BrowserEngineRegistration.webKit
         self.profileStores = profileStores
         self.keepsProfilesInMemory = keepsProfilesInMemory
         contentRules = WebKitContentRules(provider: contentRuleLists)
@@ -244,8 +250,12 @@ final class WebKitEngineBinding: EngineBinding {
         let url = request.url.map(\.absoluteString).flatMap { $0.isEmpty ? nil : $0 } ?? "about:blank"
         offers[offerID] = Offer(popup: popup, space: space, sourcePageID: opener.id, request: request)
         defer { offers[offerID] = nil }
+        var foreground = foreground
         #if os(macOS)
-            let window = popup.wantsWindow ? source?.spaceID : nil
+            // What an agent's press opens never takes the person's window.
+            let isAgents = enginePages.agents.isActing(in: opener.id)
+            if isAgents { foreground = false }
+            let window = popup.wantsWindow && !isAgents ? source?.spaceID : nil
         #else
             let window: UUID? = nil
         #endif
@@ -271,6 +281,7 @@ final class WebKitEngineBinding: EngineBinding {
         page.binding = self
         pages = pages.filter { $0.value.value != nil }
         pages[page.id] = WeakPage(value: page)
+        extensions?.opened(page)
         return page
     }
 
@@ -283,11 +294,12 @@ final class WebKitEngineBinding: EngineBinding {
     func build(_ creation: CreatePage, in space: SpaceModel?, popup: WebKitPopup?) -> WebKitEnginePage {
         let contentRuleLists =
             space == nil ? [] : contentRules.ruleLists(for: core?.state.contentBlockingPolicy ?? .off)
+        let store = store(for: creation.profileID, isPrivate: creation.isPrivate)
         let configuration =
             popup?.configuration
             ?? BrowserPageConfiguration.make(
                 forProfile: creation.profileID,
-                websiteDataStore: store(for: creation),
+                websiteDataStore: store,
                 contentRuleLists: contentRuleLists,
                 preferredContentMode: BrowserPlatformWebKit.preferredContentMode,
                 decorate: BrowserPlatformWebKit.decorate)
@@ -296,6 +308,12 @@ final class WebKitEngineBinding: EngineBinding {
             // runs in it and posts through the opener's handler.
             _ = WebKitMediaActivityBridge.install(in: configuration.userContentController) { [weak self] message in
                 self?.mediaActivityMayHaveChanged(in: message.webView)
+            }
+            if !creation.isPrivate {
+                extensions?.prepare(configuration, for: creation.profileID, store: store)
+                #if os(macOS)
+                    if let space { BrowserVisitedLinkStyler.share(in: space.id, configuration) }
+                #endif
             }
         }
         let spaceID = space?.id
@@ -311,7 +329,8 @@ final class WebKitEngineBinding: EngineBinding {
             },
             ownsUserContentController: popup == nil,
             isPrivate: creation.isPrivate,
-            restoring: creation.restoreState)
+            restoring: creation.restoreState,
+            popupWindowGeometry: popup?.wantsWindow == true ? popup?.features.geometry : nil)
     }
 
     /// Media in the page whose web view is `webView` started or stopped, so
@@ -327,14 +346,13 @@ final class WebKitEngineBinding: EngineBinding {
         pages.values.lazy.compactMap(\.value).first { $0.webView === webView }
     }
 
-    /// The website data store the page `creation` asks for browses in: its
+    /// The website data store a page of `profileID` browses in: its
     /// profile's store in memory when the page is private or the launch keeps
     /// nothing on disk, made the first time a page of the profile asks for
     /// it; otherwise the profile's store on disk, which its pages share while
     /// one holds it.
-    private func store(for creation: CreatePage) -> WKWebsiteDataStore {
-        let profileID = creation.profileID
-        if creation.isPrivate || keepsProfilesInMemory {
+    func store(for profileID: UUID, isPrivate: Bool = false) -> WKWebsiteDataStore {
+        if isPrivate || keepsProfilesInMemory {
             if let store = memoryStores[profileID] { return store }
             let store = WKWebsiteDataStore.nonPersistent()
             memoryStores[profileID] = store
@@ -459,8 +477,9 @@ extension WebKitEngineBinding: CorePromptHost {
         present(asked.promptID, on: asked.pageID) { $0.ask(asked, dismissal: $1) }
     }
 
-    /// The Chromium engine reviews extension installs; WebKit has none.
-    func ask(_ asked: ExtensionInstallAsked) {}
+    func ask(_ asked: ExtensionInstallAsked) {
+        engines?.extensions?.ask(asked)
+    }
 
     /// The download prompts choose where a download goes.
     func ask(_ asked: DownloadDestinationAsked) {}

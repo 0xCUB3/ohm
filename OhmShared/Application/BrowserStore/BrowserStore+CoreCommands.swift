@@ -25,29 +25,6 @@ extension BrowserStore {
         return spaceModel(spaceID)?.folders.contains(id) == true ? id : nil
     }
 
-    /// Turns a folder into a group, or a group back into a folder, and answers
-    /// whether the core accepted it.
-    @discardableResult
-    func setSessionFolderGroup(_ folderID: UUID, in spaceID: UUID, isGroup: Bool) -> Bool {
-        family.send(setFolderGroup(folderID, in: spaceID, isGroup: isGroup), from: self)
-    }
-
-    /// Whether the core would turn the folder into a group, or back.
-    func canSetSessionFolderGroup(_ folderID: UUID, in spaceID: UUID, isGroup: Bool) -> Bool {
-        family.canSend(setFolderGroup(folderID, in: spaceID, isGroup: isGroup), from: self)
-    }
-
-    private func setFolderGroup(_ folderID: UUID, in spaceID: UUID, isGroup: Bool) -> SetFolderGroup {
-        SetFolderGroup(workspaceID: family.workspaceID, spaceID: spaceID, folderID: folderID, isGroup: isGroup)
-    }
-
-    /// Files the Space's loose open tabs into a Group for each of Tidy's
-    /// `topics`, in one edit. Throws the rule that refused it, such as a tab
-    /// that moved while the topics were found.
-    func tidySessionTabs(into topics: [TidyTopic], in spaceID: UUID) throws(Rejection) {
-        _ = try family.commit(TidyTabs(workspaceID: family.workspaceID, spaceID: spaceID, topics: topics), from: self)
-    }
-
     /// Chooses how a tab's icon is filled, and answers whether the core
     /// accepted the choice. A pulled icon wears `faviconData`, the image this
     /// platform holds for the page, so it needs one.
@@ -60,22 +37,6 @@ extension BrowserStore {
             workspaceID: family.workspaceID, spaceID: spaceID, tabID: tabID, mode: mode, emoji: emoji,
             accent: iconAccent.map { TabIconAccent(red: $0.red, green: $0.green, blue: $0.blue) })
         return family.perform(choice, from: self, offering: faviconData) != nil
-    }
-
-    /// Makes the page a saved or pinned tab shows the one it belongs to, and
-    /// answers whether that changed its saved address.
-    func replaceSessionSavedAddress(tabID: UUID, in spaceID: UUID) -> Bool {
-        family.send(
-            ReplaceSavedAddress(workspaceID: family.workspaceID, spaceID: spaceID, tabID: tabID),
-            from: self)
-    }
-
-    /// Returns a saved or pinned tab to the address it belongs to, and answers
-    /// whether the core accepted it, including for a tab already there.
-    func returnSessionTabToSavedAddress(tabID: UUID, in spaceID: UUID) -> Bool {
-        family.perform(
-            ReturnToSavedAddress(workspaceID: family.workspaceID, spaceID: spaceID, tabID: tabID),
-            from: self) != nil
     }
 
     /// Keeps a Quick Window's or Peek's page as a new tab of `spaceID` at the
@@ -113,6 +74,36 @@ extension BrowserStore {
         return family.perform(opening, from: self) == nil ? nil : id
     }
 
+    /// Opens `url` in Space `spaceID` as a tab of agent `agentID`'s own, which
+    /// no window shows.
+    func openAgentTab(_ url: URL, for agentID: UUID, in spaceID: UUID) -> UUID? {
+        let id = UUID()
+        let opening = OpenAgentTab(
+            workspaceID: family.workspaceID, spaceID: spaceID, tabID: id, agentID: agentID, address: url.absoluteString)
+        return family.perform(opening, from: self) == nil ? nil : id
+    }
+
+    /// Closes agent `agentID`'s tabs in every Space. With `keepingShown`, one
+    /// a window shows becomes the person's.
+    @discardableResult
+    func closeAgentTabs(of agentID: UUID, keepingShown: Bool) -> Bool {
+        family.perform(
+            CloseAgentTabs(
+                workspaceID: family.workspaceID, windowID: windowID, agentID: agentID, keepsShown: keepingShown),
+            from: self) != nil
+    }
+
+    /// Makes an agent's tab an ordinary open tab of the person's, after the
+    /// ones there.
+    @discardableResult
+    func keepAgentTab(_ id: UUID, in spaceID: UUID) -> Bool {
+        family.perform(
+            MoveTab(
+                workspaceID: family.workspaceID, spaceID: spaceID, tabID: id, placement: .current, folderID: nil,
+                beforeTabID: nil, leavesSplit: false),
+            from: self) != nil
+    }
+
     /// Closes a tab the way its section closes one: the core archives an open
     /// tab and puts a saved or pinned tab's page away. A window that showed it
     /// returns to the tab it showed before, which the core's device chooses.
@@ -131,15 +122,6 @@ extension BrowserStore {
         let closing = CloseTab(
             workspaceID: family.workspaceID, windowID: windowID, spaceID: spaceID, tabID: id, returnTabID: nil)
         return family.refusal(of: closing, from: self)?.lastStartPage != nil
-    }
-
-    @discardableResult
-    func deleteSessionTab(_ id: UUID, in spaceID: UUID) -> Bool {
-        family.perform(
-            DeleteTab(
-                workspaceID: family.workspaceID, windowID: windowID, spaceID: spaceID,
-                tabID: id),
-            from: self) != nil
     }
 
     /// Archives the open tabs of `spaceID`, but for the tab this window shows
@@ -171,13 +153,6 @@ extension BrowserStore {
             from: self)
     }
 
-    func setSessionTabResidency(_ keep: Bool, tabID: UUID, in spaceID: UUID) -> Bool {
-        family.send(
-            KeepPageLoaded(
-                workspaceID: family.workspaceID, spaceID: spaceID, tabID: tabID, keeps: keep),
-            from: self)
-    }
-
     func renameSessionFolder(_ id: UUID, in spaceID: UUID, title: String) -> Bool {
         family.send(
             RenameFolder(
@@ -200,18 +175,6 @@ extension BrowserStore {
     func deleteSessionFolder(_ id: UUID, in spaceID: UUID) -> Bool {
         family.send(
             DeleteFolder(workspaceID: family.workspaceID, spaceID: spaceID, folderID: id),
-            from: self)
-    }
-
-    func moveSessionFolder(
-        _ id: UUID, in spaceID: UUID, into parentID: UUID?,
-        before siblingID: UUID? = nil, location: BrowserFolderLocation? = nil, beforeTabID: UUID? = nil
-    ) -> Bool {
-        family.send(
-            MoveFolder(
-                workspaceID: family.workspaceID, spaceID: spaceID, folderID: id,
-                placement: location?.tabPlacement, parentID: parentID, beforeFolderID: siblingID,
-                beforeTabID: beforeTabID),
             from: self)
     }
 

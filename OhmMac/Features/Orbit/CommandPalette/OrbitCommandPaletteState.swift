@@ -2,194 +2,263 @@ import AppKit
 import Observation
 import SwiftUI
 
-/// Window-scoped presentation state for Orbit's unified Command Palette and inline Ask sheet.
+/// Window-scoped state for Orbit's Safari-style address bar editing and Ask switcher.
 @MainActor
 @Observable
 final class OrbitCommandPaletteController {
+    // MARK: - Variables
+
+    let searchEngine = OrbitPaletteSearchEngine()
+    var selectedID: String?
+    // The toolbar and results are separate views. Both need the same reveal
+    // state so Return can only activate a row that was offered to the user.
+    var revealsMatches = false
+    @ObservationIgnored weak var resultsPanel: NSView?
+    var allowsInlineCompletion = false
+    var lastObservedQuery = ""
+    var heldModifiers: NSEvent.ModifierFlags = []
     var isPresented: Bool = false
-    var initialAskMode: Bool = false
+    var mode: OrbitCommandBarMode = .search
     var opensInNewTab: Bool = false
     var query: String = ""
-    var activeAskThreadID: UUID?
-    var isShowingAskSheet: Bool = false
-
-    /// Incremented on every open/mode switch so the native text field reclaims focus reliably.
-    private(set) var focusRevision: Int = 0
+    /// Preserved Ask draft kept across Esc and outside-click dismissal until submitted or cleared.
+    private(set) var askDraft: String = ""
+    /// The page's own address the field opened with, which is never a question for Ask.
+    private var openedAddress = ""
+    /// Whether an Ask dispatch attaches the active web page as context.
+    var attachesActivePage: Bool = true
     /// Preferred host device for Ask when a linked Mac is online; `nil` targets this Mac.
     var selectedAskHostID: UUID? = nil
 
-    func open(askMode: Bool = false, opensInNewTab: Bool = false, initialQuery: String = "") {
-        initialAskMode = askMode
-        self.opensInNewTab = opensInNewTab
-        query = initialQuery
-        if !isShowingAskSheet || !askMode {
-            isShowingAskSheet = false
-            activeAskThreadID = nil
+    /// Incremented on every open or mode change so the native text field reclaims focus.
+    private(set) var focusRevision: Int = 0
+    /// True only when opened with prefilled text (such as `⌘L` editing the current URL).
+    private(set) var selectAllOnFocus: Bool = false
+
+    @ObservationIgnored private weak var previousResponder: NSResponder?
+    @ObservationIgnored private weak var previousWindow: NSWindow?
+    @ObservationIgnored private weak var paletteTextField: NSTextField?
+
+    static func allowsSuggestions(_ query: String, isPrivate: Bool) -> Bool {
+        let text = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        return !isPrivate && !text.isEmpty && text.count <= 80 && !text.hasPrefix(">")
+            && !text.contains(where: \.isNewline) && !looksLikeAddress(text)
+    }
+
+    static func looksLikeAddress(_ text: String) -> Bool {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, !trimmed.contains(where: \.isWhitespace) else { return false }
+        let lower = trimmed.lowercased()
+        if lower.hasPrefix("http://") || lower.hasPrefix("https://")
+            || lower == "localhost" || lower.hasPrefix("localhost:") || lower.hasPrefix("localhost/")
+            || lower.hasPrefix("127.0.0.1")
+        {
+            return true
         }
+        guard trimmed.contains("."), !trimmed.hasPrefix("."), !trimmed.hasSuffix("."), !trimmed.contains("..") else {
+            return false
+        }
+        let hostAndPort = trimmed.split(separator: "/", maxSplits: 1).first.map(String.init) ?? trimmed
+        let host = hostAndPort.split(separator: ":", maxSplits: 1).first.map(String.init) ?? hostAndPort
+        let tld = host.split(separator: ".").last.map(String.init) ?? ""
+        return tld.count >= 2 && tld.allSatisfy(\.isLetter)
+    }
+
+    /// Window coordinates of the complete toolbar item, including its accessories.
+    var toolbarField: CGRect?
+
+    // MARK: - Actions - Presentation
+
+    func setPaletteTextField(_ field: NSTextField?) {
+        paletteTextField = field
+    }
+
+    func open(
+        mode explicitMode: OrbitCommandBarMode? = nil,
+        canUseAsk: Bool = true,
+        defaultMode: OrbitCommandBarMode = BrowserDeviceAppearanceStore.shared.defaultCommandBarMode,
+        opensInNewTab: Bool = false,
+        initialQuery: String = "",
+        attachPage: Bool = true
+    ) {
+        if !isPresented {
+            previousWindow = NSApp.keyWindow
+            let responder = previousWindow?.firstResponder
+            previousResponder = (responder as? NSTextView)?.delegate as? NSControl ?? responder
+        }
+        if isPresented && mode == .ask { askDraft = query }
+
+        let requested = explicitMode ?? defaultMode
+        let resolved: OrbitCommandBarMode = (requested == .ask && canUseAsk) ? .ask : .search
+        mode = resolved
+        self.opensInNewTab = opensInNewTab
+        if initialQuery.isEmpty && resolved == .ask {
+            query = askDraft
+            selectAllOnFocus = false
+        } else {
+            query = initialQuery
+            selectAllOnFocus = !initialQuery.isEmpty
+        }
+        openedAddress = resolved == .search ? initialQuery : ""
+        attachesActivePage = attachPage
         isPresented = true
         focusRevision &+= 1
     }
 
-    func presentAskThread(_ threadID: UUID) {
-        initialAskMode = true
-        opensInNewTab = false
+    func selection(in ids: [String]) -> String? {
+        guard revealsMatches else { return nil }
+        if let selectedID { return ids.contains(selectedID) ? selectedID : nil }
+        return query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : ids.first
+    }
+
+    func reselectLocation() {
+        revealsMatches = false
+        selectedID = nil
+        allowsInlineCompletion = false
+        selectAllOnFocus = true
+        focusRevision &+= 1
+    }
+
+    func clearAskDraft() {
+        askDraft = ""
+        if mode == .ask { query = "" }
+    }
+
+    /// Clears both the Ask draft and any live query when the active Space changes or locks.
+    func resetForSpaceChange() {
+        askDraft = ""
         query = ""
-        activeAskThreadID = threadID
-        isShowingAskSheet = true
-        isPresented = true
+        openedAddress = ""
+        selectAllOnFocus = false
+    }
+
+    func setMode(_ next: OrbitCommandBarMode, canUseAsk: Bool) {
+        let resolved: OrbitCommandBarMode = (next == .ask && canUseAsk) ? .ask : .search
+        guard resolved != mode else { return }
+        selectAllOnFocus = false
+        if mode == .ask {
+            askDraft = query
+            if query.isEmpty, !openedAddress.isEmpty {
+                query = openedAddress
+                selectAllOnFocus = true
+            }
+        } else if query.isEmpty || query == openedAddress {
+            query = askDraft
+        }
+        mode = resolved
         focusRevision &+= 1
     }
 
-    func dismiss() {
+    /// Two-way `Tab` mode switch (`Search <-> Ask`). Returns `false` when unavailable or browsing `>` commands.
+    @discardableResult
+    func toggleMode(canUseAsk: Bool) -> Bool {
+        guard canUseAsk else { return false }
+        if mode == .search && query.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix(">") {
+            return false
+        }
+        setMode(mode.toggled, canUseAsk: canUseAsk)
+        return true
+    }
+
+    func dismiss(restoreFocus: Bool = true) {
+        if mode == .ask { askDraft = query }
+        let window = previousWindow
+        let responder = previousResponder
+        let field = paletteTextField
+        previousWindow = nil
+        previousResponder = nil
         isPresented = false
-        // Keep query/mode intact during the brief dismiss fade so the placeholder never flashes;
-        // `open(...)` and `presentAskThread(...)` always reset them cleanly on next open.
+        toolbarField = nil
+        revealsMatches = false
+
+        guard restoreFocus,
+            let window,
+            window.isKeyWindow,
+            window.attachedSheet == nil,
+            NSApp.modalWindow == nil,
+            let responder,
+            (responder === window) || ((responder as? NSView)?.window === window)
+        else { return }
+        let current = window.firstResponder
+        guard
+            current == nil
+                || current === window
+                || (field != nil && (current === field || current === field?.currentEditor()))
+        else { return }
+        window.makeFirstResponder(responder)
     }
 }
 
-/// Window-scoped local NSEvent monitor that detects a clean double-tap of the Option (`⌥⌥`) key
-/// without interfering with Option-modified shortcuts (`⌥←`, `⌥e`, etc.) or leaking across windows.
-@MainActor
-final class OrbitOptionDoubleTapMonitor {
-    private static let maximumHoldDuration: TimeInterval = 0.35
-    private static let maximumDoubleTapInterval: TimeInterval = 0.40
-    private static let relevantModifiers: NSEvent.ModifierFlags = [.option, .command, .control, .shift]
+/// Hears a clean double-tap of Option (`⌥⌥`) in the window it is in.
+private struct OrbitOptionDoubleTapHost: NSViewRepresentable {
+    // MARK: - Types
 
-    private weak var window: NSWindow?
-    private var monitor: Any?
-    private var onDoubleTap: (@MainActor () -> Void)?
+    final class AnchorView: OrbitEventMonitorView {
+        // MARK: - Static Variables
 
-    private var optionDownTimestamp: TimeInterval?
-    private var lastCleanReleaseTimestamp: TimeInterval?
-    private var interruptedByKey = false
+        private static let maximumHoldDuration: TimeInterval = 0.35
+        private static let maximumDoubleTapInterval: TimeInterval = 0.40
+        private static let relevantModifiers: NSEvent.ModifierFlags = [.option, .command, .control, .shift]
 
-    func start(window: NSWindow?, onDoubleTap: @escaping @MainActor () -> Void) {
-        stop()
-        guard let window else { return }
-        self.window = window
-        self.onDoubleTap = onDoubleTap
-        monitor = NSEvent.addLocalMonitorForEvents(matching: [.flagsChanged, .keyDown]) { [weak self] event in
-            MainActor.assumeIsolated {
-                self?.handle(event)
+        // MARK: - Variables
+
+        var onDoubleTap: @MainActor () -> Void = {}
+        private var optionDownTimestamp: TimeInterval?
+        private var lastCleanReleaseTimestamp: TimeInterval?
+
+        override var events: NSEvent.EventTypeMask { [.flagsChanged, .keyDown] }
+
+        // MARK: - Actions
+
+        override func handle(_ event: NSEvent) -> Bool {
+            hear(event)
+            return false
+        }
+
+        private func hear(_ event: NSEvent) {
+            guard event.type == .flagsChanged, let window, window.isKeyWindow, event.window === window else {
+                reset()
+                return
             }
-            return event
-        }
-    }
 
-    func stop() {
-        if let monitor {
-            NSEvent.removeMonitor(monitor)
-        }
-        monitor = nil
-        window = nil
-        onDoubleTap = nil
-        reset()
-    }
-
-    isolated deinit {
-        if let monitor {
-            NSEvent.removeMonitor(monitor)
-        }
-    }
-
-    private func handle(_ event: NSEvent) {
-        guard let window, window.isKeyWindow, event.window === window else {
-            reset()
-            return
+            let flags = event.modifierFlags.intersection(Self.relevantModifiers)
+            if flags == [.option] {
+                optionDownTimestamp = optionDownTimestamp ?? event.timestamp
+            } else if flags.isEmpty {
+                guard let downTime = optionDownTimestamp else { return }
+                optionDownTimestamp = nil
+                guard event.timestamp - downTime <= Self.maximumHoldDuration else {
+                    lastCleanReleaseTimestamp = nil
+                    return
+                }
+                if let prev = lastCleanReleaseTimestamp, event.timestamp - prev <= Self.maximumDoubleTapInterval {
+                    reset()
+                    onDoubleTap()
+                } else {
+                    lastCleanReleaseTimestamp = event.timestamp
+                }
+            } else {
+                reset()
+            }
         }
 
-        if event.type == .keyDown {
-            interruptedByKey = true
+        private func reset() {
             optionDownTimestamp = nil
             lastCleanReleaseTimestamp = nil
-            return
         }
-
-        guard event.type == .flagsChanged else { return }
-        let flags = event.modifierFlags.intersection(Self.relevantModifiers)
-
-        if flags == [.option] {
-            if optionDownTimestamp == nil {
-                optionDownTimestamp = event.timestamp
-                interruptedByKey = false
-            }
-            return
-        }
-
-        if flags.isEmpty {
-            guard let downTime = optionDownTimestamp else { return }
-            optionDownTimestamp = nil
-            let holdDuration = event.timestamp - downTime
-            guard !interruptedByKey, holdDuration <= Self.maximumHoldDuration else {
-                lastCleanReleaseTimestamp = nil
-                interruptedByKey = false
-                return
-            }
-
-            if let previousRelease = lastCleanReleaseTimestamp,
-                event.timestamp - previousRelease <= Self.maximumDoubleTapInterval
-            {
-                reset()
-                onDoubleTap?()
-            } else {
-                lastCleanReleaseTimestamp = event.timestamp
-            }
-            return
-        }
-
-        // Another modifier (⌘, ⌃, ⇧) was pressed alongside or instead of Option.
-        reset()
     }
 
-    private func reset() {
-        optionDownTimestamp = nil
-        lastCleanReleaseTimestamp = nil
-        interruptedByKey = false
-    }
-}
+    // MARK: - Variables
 
-/// Invisible NSView anchor that scopes an `OrbitOptionDoubleTapMonitor` to the enclosing `NSWindow`.
-struct OrbitOptionDoubleTapHost: NSViewRepresentable {
     let onDoubleTap: @MainActor () -> Void
 
-    func makeNSView(context: Context) -> AnchorView {
-        let view = AnchorView()
-        view.onDoubleTap = onDoubleTap
-        return view
-    }
+    // MARK: - Actions
 
-    func updateNSView(_ nsView: AnchorView, context: Context) {
-        nsView.onDoubleTap = onDoubleTap
-    }
+    func makeNSView(context: Context) -> AnchorView { AnchorView() }
 
-    static func dismantleNSView(_ nsView: AnchorView, coordinator: ()) {
-        nsView.stopMonitoring()
-    }
+    func updateNSView(_ view: AnchorView, context: Context) { view.onDoubleTap = onDoubleTap }
 
-    final class AnchorView: NSView {
-        var onDoubleTap: (@MainActor () -> Void)? {
-            didSet { rebindMonitor() }
-        }
-
-        private let monitor = OrbitOptionDoubleTapMonitor()
-
-        override func viewDidMoveToWindow() {
-            super.viewDidMoveToWindow()
-            rebindMonitor()
-        }
-
-        func stopMonitoring() {
-            monitor.stop()
-        }
-
-        private func rebindMonitor() {
-            guard let window, let onDoubleTap else {
-                monitor.stop()
-                return
-            }
-            monitor.start(window: window, onDoubleTap: onDoubleTap)
-        }
-    }
+    static func dismantleNSView(_ view: AnchorView, coordinator: ()) { view.stop() }
 }
 
 extension View {

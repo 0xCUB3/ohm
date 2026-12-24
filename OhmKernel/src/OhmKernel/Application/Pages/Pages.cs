@@ -38,7 +38,7 @@ internal sealed record PageTurn(ChangeFeed Changes, Action<Engine, EngineCommand
 /// changes the pages through the state and rules kept here. A page's report
 /// is stamped with the core's `clock`, and a visit it records takes its
 /// identity from `ids`.
-internal sealed partial class Pages(Device device, Engines engines, IClock clock, IIdSource ids) {
+internal sealed partial class Pages(Device device, Engines engines, IClock clock, IIdSource ids, DataDeletions deletions) {
     #region Static Variables
 
     /// The most restore states the core holds; past it, the oldest goes.
@@ -86,6 +86,9 @@ internal sealed partial class Pages(Device device, Engines engines, IClock clock
 
     /// The engines pages open on.
     internal Engines Engines => engines;
+
+    /// What takes a site's sign-in along as a page moves between engines.
+    internal SignInCarries SignIns { get; } = new(device, deletions, ids, clock);
 
     /// The core's clock, which stamps what a page records.
     internal IClock Clock => clock;
@@ -166,21 +169,34 @@ internal sealed partial class Pages(Device device, Engines engines, IClock clock
             return;
         }
         var (_, restore, load) = page.History.Return(entryId);
-        if (page.Phase.HoldsEnginePage) turn.Issue(page.Engine, new ClosePage(page.Id, KeepsState: true));
-        Update(page, turn.Changes, () => page.Return(engine, restore?.Url ?? entry.Url, load?.Id));
-        turn.Issue(engine, new CreatePage(page.Id, page.ProfileId, device.Workspace(page.WorkspaceId).IsPrivateBrowsing,
-            page.NativeWindowId, restore));
+        var address = restore?.Url ?? entry.Url;
+        Enter(page, engine, address, restore, turn, () => page.Return(engine, address, load?.Id));
     }
+
+    /// Closes the page on the engine it leaves and creates it on `engine`,
+    /// where it heads to `address`, once `engine` has taken the site's sign-in
+    /// along (see `SignInCarries`). `arrive` is the page's own move.
+    private void Enter(Page page, Engine engine, string? address, PageRestoreState? restore, PageTurn turn, Action arrive) {
+        var (from, document) = (page.Engine, page.DocumentAddress);
+        var carries = page.Phase == PagePhase.Live && SignIns.Begin(page, from, engine, address, document, turn.Issue);
+        if (page.IsAtEngine) turn.Issue(from, new ClosePage(page.Id, KeepsState: true));
+        Update(page, turn.Changes, () => {
+            arrive();
+            page.AwaitCreation(restore);
+        });
+        if (!carries) Create(page, turn.Issue);
+    }
+
+    /// Asks the engine of a page that waits for it to create it.
+    internal void Create(Page page, Action<Engine, EngineCommand> issue) => issue(page.Engine, new CreatePage(page.Id, page.ProfileId,
+        device.Workspace(page.WorkspaceId).IsPrivateBrowsing, page.NativeWindowId, page.TakeCreation()));
 
     /// Closes the page on its engine, which hands back its history for the
     /// run the page leaves, and creates it on `engine`, which loads `address`
     /// once it has created it, then publishes the move and why it happened.
     internal void Rehost(Page page, Engine engine, string? address, RehostReason reason, PageTurn turn) {
         var from = page.Engine;
-        if (page.Phase.HoldsEnginePage) turn.Issue(from, new ClosePage(page.Id, KeepsState: true));
-        Update(page, turn.Changes, () => page.Rehost(engine, address, reason));
-        turn.Issue(engine, new CreatePage(page.Id, page.ProfileId, device.Workspace(page.WorkspaceId).IsPrivateBrowsing,
-            page.NativeWindowId, RestoreState: null));
+        Enter(page, engine, address, restore: null, turn, () => page.Rehost(engine, address, reason));
         turn.Changes.Publish(new PageRehosted(page.Id, page.SpaceId, address is null ? null : new WebAddress(address).Origin, from.Kind,
             engine.Kind, reason));
     }
@@ -215,6 +231,18 @@ internal sealed partial class Pages(Device device, Engines engines, IClock clock
         return ProtectedMediaService.Serving(origin) is not null ? engines.PlayingProtectedMedia(except: null) : null;
     }
 
+    /// The registered engine `page` should move to for `url`: the one chosen
+    /// for its site, unless the page is there already or keeps its own.
+    internal Engine? Destined(Page page, SpaceState space, string url) =>
+        !page.KeepsEngine(url) && Chosen(space, url) is { } chosen && !ReferenceEquals(chosen, page.Engine) ? chosen : null;
+
+    /// The registered engine `origin`'s pages open on in `spaceId` when nobody
+    /// chose one for it there.
+    internal Engine? Usual(Guid spaceId, SiteOrigin origin) =>
+        (device.InheritedEngine(spaceId, origin) is { } kind ? engines.Registered(kind) : null)
+            ?? (ProtectedMediaService.Serving(origin) is not null ? engines.PlayingProtectedMedia(except: null) : null)
+            ?? engines.Default;
+
     #endregion
 
     #region Actions - Workspaces
@@ -229,7 +257,7 @@ internal sealed partial class Pages(Device device, Engines engines, IClock clock
         foreach (var page in open.Values.Where(page => page.WorkspaceId == workspaceId).ToArray()) {
             open.Remove(page.Id);
             changes.Publish(new PageRemoved(page.Id));
-            if (page.Phase.HoldsEnginePage) issue(page.Engine, new ClosePage(page.Id, KeepsState: false));
+            if (page.IsAtEngine) issue(page.Engine, new ClosePage(page.Id, KeepsState: false));
         }
         foreach (var remembered in unloaded.Values.Where(remembered => remembered.WorkspaceId == workspaceId).ToArray())
             unloaded.Remove(remembered.Id);
@@ -366,9 +394,10 @@ internal sealed partial class Pages(Device device, Engines engines, IClock clock
     }
 
     /// Whether a window shows the page: a Quick Window's or Peek's page always,
+    /// a hidden page never,
     /// a tab's page when a window over its workspace shows the tab or a split
     /// it belongs to.
-    internal bool IsShown(Page page) => page.TabId is not { } tabId || device.Shows(page.WorkspaceId, page.SpaceId, tabId);
+    internal bool IsShown(Page page) => page.TabId is { } tabId ? device.Shows(page.WorkspaceId, page.SpaceId, tabId) : !page.IsHidden;
 
     /// Applies `update` to the page, and publishes the page when that changed
     /// what readers see of it.
@@ -376,6 +405,17 @@ internal sealed partial class Pages(Device device, Engines engines, IClock clock
         var before = page.State;
         update();
         if (page.State != before) changes.Publish(new PageChanged(page.State));
+    }
+
+    /// Tells the page's sign-in watch what happened, and publishes the pages
+    /// that share it when it moved on. A private page's teaches nothing.
+    internal void Watch(Page page, ChangeFeed changes, Action<SignInWatch> tell) {
+        if (device.Attached(page.WorkspaceId) is not { IsPrivateBrowsing: false }) return;
+        var before = page.SignIn.Stage;
+        tell(page.SignIn);
+        if (page.SignIn.Stage == before) return;
+        foreach (var watched in open.Values.Where(watched => ReferenceEquals(watched.SignIn, page.SignIn)))
+            changes.Publish(new PageChanged(watched.State));
     }
 
     internal bool Enter(Page page, PagePhase next, ChangeFeed changes) {
@@ -413,8 +453,10 @@ internal sealed partial class Pages(Device device, Engines engines, IClock clock
 
     /// The tab pages the core may unload to give memory back, off screen
     /// longest first: off screen, live on an engine that can bring them back,
-    /// showing a document, owned by a tab that does not keep its page loaded
-    /// and no agent uses, and running no media. A page that has shown no
+    /// showing a document, owned by a tab that does not keep its page
+    /// loaded, and running no media. An agent's own tabs stay until it is done
+    /// with them, since what it did in one is not in the state its engine
+    /// brings back. A page that has shown no
     /// document yet stays: nothing of it could come back, and a popup waiting
     /// for its first document would lose the page that opened it. The caller
     /// stamps the pages first.
@@ -422,7 +464,7 @@ internal sealed partial class Pages(Device device, Engines engines, IClock clock
         [.. open.Values
             .Where(page => page.TabId is not null && page.Phase == PagePhase.Live && page.HiddenSince is not null
                 && page.Live.Url is not null && page.Engine.Supports(EngineCapability.PageResidency) && !page.RunsMedia
-                && Tab(page) is { KeepsPageLoaded: false } && !device.HoldsForAgent(page.TabId.Value))
+                && Tab(page) is { KeepsPageLoaded: false, AgentId: null })
             .OrderBy(page => page.HiddenSince).ThenBy(page => page.Id)];
 
     /// Unloads a tab's page, which closes keeping its state for its tab.
@@ -509,11 +551,11 @@ internal sealed partial class Pages(Device device, Engines engines, IClock clock
     /// state hands back what brings it back, which the tab keeps.
     internal void Close(Page page, bool keepsState, Action<Engine, EngineCommand> issue) {
         if (keepsState && page.TabId is { } tabId) {
-            keeping[page.Id] = (page.Engine, page.WorkspaceId, page.SpaceId, tabId);
+            if (page.IsAtEngine) keeping[page.Id] = (page.Engine, page.WorkspaceId, page.SpaceId, tabId);
             page.History.Release();
             KeepHistory((page.WorkspaceId, tabId), page);
         }
-        issue(page.Engine, new ClosePage(page.Id, keepsState));
+        if (page.IsAtEngine) issue(page.Engine, new ClosePage(page.Id, keepsState));
     }
 
     /// The page `pageId` names closed on `engine`, handing back `state`. When

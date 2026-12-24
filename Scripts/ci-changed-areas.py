@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Say which app builds a change can affect, so CI skips the others.
 
-Prints `mac=true|false`, `ios=true|false` and `desktop=true|false` lines for
+Prints `mac=true|false`, `ios=true|false`, `desktop=true|false`,
+`core_changed=true|false` and `help_center_changed=true|false` lines for
 `$GITHUB_OUTPUT`. A change that touches only documentation builds no app, and
 one confined to one app's own folders leaves the others alone: the Apple apps
 skip a change to the desktop shell for Windows and Linux, and the desktop
@@ -61,7 +62,7 @@ SHARED_METADATA = Area(
 )
 MAC_ONLY = Area(
     name="macOS only",
-    folders=("OhmMac/", "OhmEngines/", "OhmDockTilePlugin/", "OhmTests/", "OhmAgents/", "OhmAgentHelper/"))
+    folders=("OhmMac/", "OhmEngines/", "OhmDockTilePlugin/", "OhmTests/"))
 IOS_ONLY = Area(name="iOS only", folders=("OhmMobile/", "OhmMobileTests/"))
 DESKTOP_ONLY = Area(
     name="desktop only",
@@ -72,14 +73,40 @@ DESKTOP_ONLY = Area(
         ".github/workflows/windows-release.yml",
     ),
 )
+CORE = Area(name="core", folders=("OhmKernel/",))
+HELP_CENTER = Area(name="Help Center", folders=("HelpCenter/",))
+# Assets inside OhmShared/ and OhmMac/ that OhmDesktop/ui/app/vite.config.ts
+# bundles into the desktop UI and Windows build.
+DESKTOP_SHARED_ASSETS = Area(
+    name="desktop shared assets",
+    folders=(
+        "OhmShared/Resources/Fonts/",
+        "OhmShared/Resources/OhmHeraldry.xcassets/",
+        "OhmShared/Resources/SearchProviderLogos.xcassets/",
+        "OhmShared/Resources/GettingStartedLogos.xcassets/",
+    ),
+    files=(
+        "OhmMac/Features/TransientBrowsing/Models/PeekSample.html",
+        "OhmShared/Resources/HeraldicArtworkCredits.txt",
+    ),
+)
+APPLE_PACKAGES_AND_EXTENSIONS = (
+    "OhmCredentialProviderExtension/",
+    "Packages/OhmCore/",
+    "Packages/OhmPageProbe/",
+    "Packages/OhmMemory/",
+    "Packages/OhmDeviceLink/",
+    "Packages/OhmAgentRuntime/",
+)
 # What only the Apple apps read: their Swift, their project, Xcode Cloud, and
 # the engine sources, which the desktop checks don't build.
 APPLE_ONLY = Area(
     name="Apple only",
     folders=(
         "OhmShared/", "OhmMac/", "OhmMobile/", "OhmMobileTests/", "OhmTests/", "OhmEngines/",
-        "OhmNative/", "OhmShareExtension/", "OhmDockTilePlugin/", "OhmAgents/", "OhmAgentHelper/",
+        "OhmNative/", "OhmShareExtension/", "OhmNoticeExtension/", "OhmWidgetExtension/", "OhmDockTilePlugin/",
         "Ohm.xcodeproj/", "Config/", "ci_scripts/",
+        *APPLE_PACKAGES_AND_EXTENSIONS,
     ),
     files=("project.yml",),
 )
@@ -93,8 +120,9 @@ NOT_WINDOWS = Area(
     name="not Windows",
     folders=(
         "OhmShared/", "OhmMac/", "OhmMobile/", "OhmMobileTests/", "OhmTests/", "OhmNative/",
-        "OhmShareExtension/", "OhmDockTilePlugin/", "OhmAgents/", "OhmAgentHelper/", "Ohm.xcodeproj/",
+        "OhmShareExtension/", "OhmNoticeExtension/", "OhmWidgetExtension/", "OhmDockTilePlugin/", "Ohm.xcodeproj/",
         "Config/", "ci_scripts/", "OhmEngines/Chromium/Apple/", ".github/",
+        *APPLE_PACKAGES_AND_EXTENSIONS,
     ),
     files=("project.yml",),
 )
@@ -103,7 +131,8 @@ NOT_WINDOWS = Area(
 def reaches_windows(paths: list[str]) -> bool:
     """Whether a change of `paths` alters what a Windows release ships."""
     return any(not DOCUMENTATION.holds(path) and not SHARED_METADATA.holds(path)
-               and (DESKTOP_ONLY.holds(path) or not NOT_WINDOWS.holds(path)) for path in paths)
+               and (DESKTOP_ONLY.holds(path) or DESKTOP_SHARED_ASSETS.holds(path)
+                    or not NOT_WINDOWS.holds(path)) for path in paths)
 
 
 def published_windows_commit(feed: str) -> str | None:
@@ -176,7 +205,7 @@ def main() -> int:
         return 0
     paths = changed_paths()
     if paths is None:
-        mac = ios = desktop = True
+        mac = ios = desktop = core_changed = help_center_changed = True
         print("Building every app: no file list for this run.", file=sys.stderr)
     else:
         built = [path for path in paths if not DOCUMENTATION.holds(path)]
@@ -186,11 +215,15 @@ def main() -> int:
         else:
             mac = any(not IOS_ONLY.holds(path) and not DESKTOP_ONLY.holds(path) for path in deciding)
             ios = any(not MAC_ONLY.holds(path) and not DESKTOP_ONLY.holds(path) for path in deciding)
-            desktop = any(not APPLE_ONLY.holds(path) for path in deciding)
+            desktop = any(not APPLE_ONLY.holds(path) or DESKTOP_SHARED_ASSETS.holds(path) for path in deciding)
+        core_changed = any(CORE.holds(path) for path in paths)
+        help_center_changed = any(HELP_CENTER.holds(path) for path in paths)
         print(f"{len(paths)} changed files, {len(built)} outside documentation.", file=sys.stderr)
     print(f"mac={str(mac).lower()}")
     print(f"ios={str(ios).lower()}")
     print(f"desktop={str(desktop).lower()}")
+    print(f"core_changed={str(core_changed).lower()}")
+    print(f"help_center_changed={str(help_center_changed).lower()}")
     return 0
 
 

@@ -1,0 +1,191 @@
+import Foundation
+import OhmCore
+
+/// A folder a chat works in, or none, and the Mac it is on: this one while `hostID` is nil.
+struct AskFolder: Hashable, Identifiable {
+    // MARK: - Variables
+
+    var hostID: UUID?
+    var path: String?
+
+    var id: Self { self }
+    var name: String { path.map { ($0 as NSString).lastPathComponent } ?? String(localized: "No Folder") }
+    /// The way to it from its Mac's home folder.
+    var place: String { path.map { Self.short(($0 as NSString).deletingLastPathComponent) } ?? "" }
+
+    // MARK: - Actions
+
+    static func short(_ path: String) -> String { path.replacing(/^\/Users\/[^\/]+/, with: "~") }
+}
+
+/// The folders chats have worked in, which are the ones to choose from.
+extension AskSessionStore {
+    /// Every folder a chat used on `macs`, this one being nil, the one used last first. None is of a locked Space's
+    /// chat, or gone from this Mac.
+    func recentFolders(on macs: Set<UUID?>) -> [AskFolder] {
+        let own = threads.filter { isVisible($0) && (!$0.turns.isEmpty || $0.remoteSessionID != nil) }.map {
+            (folder: AskFolder(hostID: $0.hostDeviceID, path: $0.workspacePath), usedAt: $0.updatedAt)
+        }
+        let told = macModels.flatMap { mac, models in
+            (models.folders ?? [:]).map { (folder: AskFolder(hostID: mac, path: $0.key), usedAt: $0.value) }
+        }
+        var seen = Set<AskFolder>()
+        return (own + told).sorted { $0.usedAt > $1.usedAt }.map { resolved($0.folder) }.filter { folder in
+            guard let path = folder.path, macs.contains(folder.hostID), seen.insert(folder).inserted,
+                entry(of: folder).settings.isRemoved != true
+            else { return false }
+            return folder.hostID != nil || Self.isFolder(path)
+        }
+    }
+
+    /// Reads which folders the chats of each linked Mac use. A device that runs none itself has their chats already.
+    func hearFolders() async {
+        guard runsLocally else { return }
+        await withDiscardingTaskGroup { group in
+            for mac in deviceLink.pairedMacs where mac.isReachable {
+                group.addTask { await self.hearFolders(of: mac.id) }
+            }
+        }
+    }
+
+    func hearFolders(of mac: UUID) async {
+        guard let list = try? await remote.chats(on: mac) else { return }
+        macModels[mac, default: .init()].entries = list.folders
+        macModels[mac]?.folders = Dictionary(
+            list.chats.compactMap { chat in chat.thread.workspacePath.map { ($0, chat.thread.updatedAt) } },
+            uniquingKeysWith: max)
+        saveMacModels()
+    }
+
+    /// Has chat `id` work in `folder`, on that folder's Mac. A running chat stays on its Mac. One nobody wrote in yet
+    /// takes the agent the folder's chats start with.
+    func setFolder(_ folder: AskFolder, for id: UUID) {
+        if thread(id)?.hostDeviceID != folder.hostID { setHost(folder.hostID, for: id) }
+        guard let chat = thread(id), chat.hostDeviceID == folder.hostID else { return }
+        setWorkspace(folder.path, for: id)
+        let settings = entry(of: folder).settings
+        if chat.turns.isEmpty, let providerID = settings.providerID {
+            update(id) { ($0.providerID, $0.modelID, $0.effortID) = (providerID, settings.modelID, settings.effortID) }
+        }
+    }
+}
+
+// MARK: - Entries
+
+/// What each folder is to the person: the name, icon and agent they gave it, and which checkouts are one repository.
+extension AskSessionStore {
+    /// `folder` by the one path every way to it leads to, on this Mac.
+    func resolved(_ folder: AskFolder) -> AskFolder {
+        guard folder.hostID == nil, let path = folder.path else { return folder }
+        if let known = resolvedPaths[path] { return AskFolder(path: known) }
+        let whole = URL(filePath: path).resolvingSymlinksInPath().path
+        resolvedPaths[path] = whole
+        return AskFolder(path: whole)
+    }
+
+    /// What `folder`'s Mac says of it, and what the person chose for it.
+    func entry(of folder: AskFolder) -> ChatFolder {
+        guard let path = resolved(folder).path else { return ChatFolder(path: "") }
+        let known = folder.hostID.map { mac in macModels[mac]?.entries?.first { $0.path == path } } ?? folders[path]
+        return known ?? ChatFolder(path: path)
+    }
+
+    func name(of folder: AskFolder) -> String { entry(of: folder).settings.name ?? resolved(folder).name }
+
+    /// Reads again what this Mac's own folders say of themselves.
+    func readFolders() async {
+        guard let readFolder else { return }
+        resolvedPaths = [:]
+        let used = threads.filter { $0.hostDeviceID == nil }.map { resolved(AskFolder(path: $0.workspacePath)) }
+        for path in Set(used.compactMap(\.path)) where Self.isFolder(path) {
+            var read = await readFolder(path)
+            read.settings = folders[path]?.settings ?? ChatFolderSettings()
+            if folders[path] != read { folders[path] = read }
+        }
+    }
+
+    /// How far agents go on their own in chat `id`: what the person chose for its folder, or else for this Mac. A folder
+    /// an agent chose never lets it go further than it could.
+    func dial(of id: UUID) -> TrustDialMode {
+        guard let chat = thread(id), chat.hostDeviceID == nil, let path = chat.workspacePath,
+            let own = entry(of: AskFolder(path: path)).settings.dial
+        else { return trust.dial }
+        return chat.isFolderAgents ? .strictest(own, trust.dial) : own
+    }
+
+    /// Whether this Mac, or one of its folders, gives agents Full Access.
+    var givesFullAccess: Bool { trust.dial == .handsFree || folders.values.contains { $0.settings.dial == .handsFree } }
+
+    /// Keeps `settings` for this Mac's folder `path`: only what differs from any other folder's.
+    func keep(_ settings: ChatFolderSettings, for path: String) {
+        let path = resolved(AskFolder(path: path)).path ?? path
+        let changesDial = folders[path]?.settings.dial != settings.dial
+        folders[path, default: ChatFolder(path: path)].settings = settings
+        if changesDial { stopFreeAgents() }
+        folderArchive.write(folders.compactMapValues { $0.settings == ChatFolderSettings() ? nil : $0.settings })
+    }
+
+    /// Has `folder`'s own Mac keep `settings`. False when it couldn't be told.
+    func change(_ settings: ChatFolderSettings, of folder: AskFolder) async -> Bool {
+        guard let path = folder.path else { return false }
+        guard let mac = folder.hostID else {
+            keep(settings, for: path)
+            return true
+        }
+        guard await remote.changeFolder(path, settings, on: mac) else { return false }
+        var entry = entry(of: folder)
+        entry.settings = settings
+        macModels[mac, default: .init()].entries = (macModels[mac]?.entries ?? []).filter { $0.path != path } + [entry]
+        saveMacModels()
+        return true
+    }
+}
+
+// MARK: - Groups
+
+/// The chats of one folder, which may be on several Macs, or of none.
+struct AskFolderGroup: Identifiable {
+    /// Where the group's next chat starts: the folder used last. Nil for chats in no folder.
+    let folder: AskFolder?
+    let id: String
+    var chats: [BrowserAskThread]
+    /// Whether its chats work in more than one checkout, which each then names.
+    var isSplit = false
+}
+
+extension AskSessionStore {
+    /// What tells `chat`'s group from others: its repository, or else its folder and Mac. Empty for none, and for a
+    /// folder the person took off the list.
+    func folderKey(of chat: BrowserAskThread) -> String {
+        let folder = resolved(AskFolder(hostID: chat.hostDeviceID, path: chat.workspacePath))
+        guard let path = folder.path else { return "" }
+        let entry = entry(of: folder)
+        if entry.settings.isRemoved == true { return "" }
+        return entry.repository ?? "\(chat.hostDeviceID?.uuidString ?? "")|\(path)"
+    }
+
+    /// `chats` by folder, each group where its first chat was, and those in no folder last.
+    func folderGroups(of chats: [BrowserAskThread]) -> [AskFolderGroup] {
+        var groups: [AskFolderGroup] = []
+        for chat in chats {
+            let key = folderKey(of: chat)
+            if let index = groups.firstIndex(where: { $0.id == key }) {
+                groups[index].chats.append(chat)
+                let folder = AskFolder(hostID: chat.hostDeviceID, path: chat.workspacePath)
+                if let first = groups[index].folder, resolved(folder) != resolved(first) {
+                    groups[index].isSplit = true
+                }
+            } else {
+                let folder = key.isEmpty ? nil : AskFolder(hostID: chat.hostDeviceID, path: chat.workspacePath)
+                groups.append(AskFolderGroup(folder: folder, id: key, chats: [chat]))
+            }
+        }
+        return groups.filter { $0.folder != nil } + groups.filter { $0.folder == nil }
+    }
+
+    /// The folders of Space `spaceID`'s chats, when there is more than one to tell apart.
+    func folderChoices(in spaceID: UUID?) -> [AskFolderGroup] {
+        let groups = folderGroups(of: visibleThreads.filter { self.spaceID(of: $0) == spaceID && !$0.turns.isEmpty })
+        return groups.count { $0.folder != nil } > 1 ? groups : []
+    }
+}

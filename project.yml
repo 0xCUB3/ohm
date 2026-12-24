@@ -75,38 +75,41 @@ targetTemplates:
         product: OhmAgentRuntime
       - package: OhmDeviceLink
         product: OhmDeviceLinkHost
-  # Builds the agent runtime's `ohm` tool, the MCP stdio bridge the coding
-  # agents Ask runs reach the browser through, into Contents/Helpers.
+  # Builds the `ohm` CLI and headless `ohmd` multi-Mac daemon into Contents/Helpers.
   OhmCommandLineTool:
     postBuildScripts:
       - name: Embed ohm command line tool
         basedOnDependencyAnalysis: false
         outputFiles:
           - $(BUILT_PRODUCTS_DIR)/$(CONTENTS_FOLDER_PATH)/Helpers/ohm
+          - $(BUILT_PRODUCTS_DIR)/$(CONTENTS_FOLDER_PATH)/Helpers/ohmd
         script: |
           set -euo pipefail
-          PACKAGE="$SRCROOT/Packages/OhmAgentRuntime"
           CONFIG=$([ "$CONFIGURATION" = "Debug" ] && echo debug || echo release)
           ARCH_FLAGS=()
           for arch in $ARCHS; do ARCH_FLAGS+=(--arch "$arch"); done
-          swiftpm() {
-            env -i HOME="$HOME" PATH="/usr/bin:/bin:/usr/sbin:/sbin" DEVELOPER_DIR="$DEVELOPER_DIR" \
-              xcrun swift build --package-path "$PACKAGE" --product ohm -c "$CONFIG" "${ARCH_FLAGS[@]}" "$@"
-          }
-          swiftpm
-          BUILT="$(swiftpm --show-bin-path)/ohm"
+          PKG="$SRCROOT/Packages/OhmDeviceLink"
+          SWIFT_BUILD=(
+            env -i HOME="$HOME" PATH="/usr/bin:/bin:/usr/sbin:/sbin" DEVELOPER_DIR="$DEVELOPER_DIR"
+            xcrun swift build --package-path "$PKG" -c "$CONFIG" "${ARCH_FLAGS[@]}"
+          )
           DEST_DIR="$BUILT_PRODUCTS_DIR/$CONTENTS_FOLDER_PATH/Helpers"
-          DEST="$DEST_DIR/ohm"
           mkdir -p "$DEST_DIR"
-          if [ ! -f "$DEST" ] || [ "$BUILT" -nt "$DEST" ]; then
-            ditto "$BUILT" "$DEST"
-            IDENTITY="${EXPANDED_CODE_SIGN_IDENTITY:-}"
-            if [ "${CODE_SIGNING_ALLOWED:-NO}" = "YES" ] && [ -n "$IDENTITY" ] && [ "$IDENTITY" != "-" ]; then
-              codesign --force --options runtime --sign "$IDENTITY" "$DEST"
-            else
-              codesign --force --sign - "$DEST"
+          BIN_DIR="$("${SWIFT_BUILD[@]}" --show-bin-path)"
+          for product in ohm ohmd; do
+            "${SWIFT_BUILD[@]}" --product "$product"
+            built="$BIN_DIR/$product"
+            dest="$DEST_DIR/$product"
+            if [ ! -f "$dest" ] || [ "$built" -nt "$dest" ]; then
+              ditto "$built" "$dest"
+              IDENTITY="${EXPANDED_CODE_SIGN_IDENTITY:-}"
+              if [ "${CODE_SIGNING_ALLOWED:-NO}" = "YES" ] && [ -n "$IDENTITY" ] && [ "$IDENTITY" != "-" ]; then
+                codesign --force --options runtime --sign "$IDENTITY" "$dest"
+              else
+                codesign --force --sign - "$dest"
+              fi
             fi
-          fi
+          done
   PortableCoreMac:
     settings:
       base:
@@ -180,22 +183,19 @@ targetTemplates:
       - path: OhmShared
         excludes:
           - Infrastructure/Engines/BrowserEngineRegistration+Composition.swift
-          - Features/Settings/Components/BrowserEngineExtensionSettingsPane.swift
           - Features/Settings/Components/BrowserEngineRegistration+FeatureFlags.swift
       - path: OhmMac
         excludes:
           - App/Composition
-          - Features/SiteSettings/Components/BrowserEngineSiteSections.swift
       - path: OhmEngines/Chromium/Apple
         excludes:
           - OhmChromiumHost.h
-      - path: OhmAgents
     dependencies:
       - target: OhmDockTilePlugin
         link: false
         embed: false
-      # The packager copies the agent helper into Contents/Helpers.
-      - target: OhmBrowserHelper
+      # The packager copies the extension into Contents/PlugIns.
+      - target: OhmCredentialProviderExtension
         link: false
         embed: false
       - package: Sparkle
@@ -207,16 +207,12 @@ targetTemplates:
       - sdk: UserNotifications.framework
       - sdk: WebKit.framework
       - sdk: Security.framework
-      # Tidy's on-device model arrives with macOS 26; older systems run without it.
-      - sdk: FoundationModels.framework
-        weak: true
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: app.ohm.browser.chromium-ui
         PRODUCT_MODULE_NAME: OhmChromiumUI
         GENERATE_INFOPLIST_FILE: YES
         ASSETCATALOG_COMPILER_APPICON_NAME: Ohm
-        ASSETCATALOG_COMPILER_ALTERNATE_APPICON_NAMES: "OhmWinter OhmLion OhmStorm OhmDragon OhmMeadow OhmIron OhmRiver OhmSun OhmVigil"
         SWIFT_ACTIVE_COMPILATION_CONDITIONS: ${hostCompilationConditions}
         SWIFT_OBJC_BRIDGING_HEADER: "$(PROJECT_DIR)/OhmEngines/Chromium/Apple/OhmChromiumHost.h"
         SWIFT_INCLUDE_PATHS: "$(PROJECT_DIR)/OhmContracts/include"
@@ -245,6 +241,7 @@ targets:
   OhmChromiumUIProduct:
     templates:
       - ChromiumHostFramework
+      - OhmCommandLineTool
     templateAttributes:
       hostCompilationConditions: "$(inherited) OHM_CHROMIUM_HOST"
     sources:
@@ -253,74 +250,6 @@ targets:
       - path: OhmEngines/Chromium/Composition/Ohm-Native-Host
         buildPhase: resources
     scheme: {}
-  OhmNativeCore:
-    templates: [OhmMac, OhmCommandLineTool]
-    type: application
-    platform: macOS
-    sources:
-      - path: OhmShared
-      - path: OhmMac
-      - path: OhmAgents
-    dependencies:
-      - target: OhmDockTilePlugin
-        embed: true
-        link: false
-        codeSign: true
-        copy:
-          destination: plugins
-      - target: OhmBrowserHelper
-        embed: true
-        link: false
-        codeSign: true
-        copy:
-          destination: wrapper
-          subpath: Contents/Helpers
-      - package: Sparkle
-        product: Sparkle
-      - sdk: AuthenticationServices.framework
-      - sdk: CloudKit.framework
-      - sdk: CoreLocation.framework
-      - sdk: LocalAuthentication.framework
-      - sdk: UserNotifications.framework
-      - sdk: WebKit.framework
-      - sdk: Security.framework
-      # Tidy's on-device model arrives with macOS 26; older systems run without it.
-      - sdk: FoundationModels.framework
-        weak: true
-    settings:
-      base:
-        OHM_NATIVE_CORE_ENTITLEMENTS: OhmNative/Apple/Composition/ControlPlane.entitlements
-        CODE_SIGN_ENTITLEMENTS: "$(OHM_NATIVE_CORE_ENTITLEMENTS)"
-        # Release scripts supply the app profile without provisioning bundled plug-ins.
-        PROVISIONING_PROFILE_SPECIFIER: "$(OHM_PROVISIONING_PROFILE_SPECIFIER)"
-        GENERATE_INFOPLIST_FILE: NO
-        INFOPLIST_FILE: OhmMac/Configuration/Ohm-Info.plist
-        ASSETCATALOG_COMPILER_APPICON_NAME: Ohm
-        ASSETCATALOG_COMPILER_ALTERNATE_APPICON_NAMES: "OhmWinter OhmLion OhmStorm OhmDragon OhmMeadow OhmIron OhmRiver OhmSun OhmVigil"
-        OHM_NATIVE_CORE_BUNDLE_IDENTIFIER: app.ohm.browser.native-core
-        PRODUCT_BUNDLE_IDENTIFIER: "$(OHM_NATIVE_CORE_BUNDLE_IDENTIFIER)"
-        PRODUCT_MODULE_NAME: Ohm
-        PRODUCT_NAME: OhmNativeCore
-        OHM_DEFAULT_UPDATE_CHANNEL: development
-        SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) OHM_REVIEW_BUILD"
-        SWIFT_INCLUDE_PATHS: "$(PROJECT_DIR)/OhmContracts/include"
-        # Scripts/control-plane/mac_core.py publishes it here.
-        OHM_CORE_LIBRARY_DIR: "$(PROJECT_DIR)/OhmKernel/artifacts/mac-core"
-        OTHER_LDFLAGS: '$(inherited) "$(OHM_CORE_LIBRARY_DIR)/OhmKernel.Native.dylib"'
-        LD_RUNPATH_SEARCH_PATHS: "$(inherited) @executable_path/../Frameworks"
-        SWIFT_EMIT_LOC_STRINGS: NO
-    postBuildScripts:
-      - name: Embed portable control plane
-        script: |
-          set -eu
-          mkdir -p "$TARGET_BUILD_DIR/$FRAMEWORKS_FOLDER_PATH"
-          cp "$OHM_CORE_LIBRARY_DIR/OhmKernel.Native.dylib" "$TARGET_BUILD_DIR/$FRAMEWORKS_FOLDER_PATH/OhmKernel.Native.dylib"
-          codesign --force --sign "${EXPANDED_CODE_SIGN_IDENTITY:--}" "$TARGET_BUILD_DIR/$FRAMEWORKS_FOLDER_PATH/OhmKernel.Native.dylib"
-        basedOnDependencyAnalysis: false
-        inputFiles:
-          - "$(OHM_CORE_LIBRARY_DIR)/OhmKernel.Native.dylib"
-        outputFiles:
-          - "$(TARGET_BUILD_DIR)/$(FRAMEWORKS_FOLDER_PATH)/OhmKernel.Native.dylib"
   Ohm:
     templates: [PortableCoreMac, OhmMac, OhmCommandLineTool]
     type: application
@@ -330,7 +259,6 @@ targets:
     sources:
       - path: OhmShared
       - path: OhmMac
-      - path: OhmAgents
     dependencies:
       - target: OhmDockTilePlugin
         embed: true
@@ -338,25 +266,22 @@ targets:
         codeSign: true
         copy:
           destination: plugins
-      - target: OhmBrowserHelper
+      - target: OhmCredentialProviderExtension
         embed: true
         link: false
         codeSign: true
         copy:
-          destination: wrapper
-          subpath: Contents/Helpers
+          destination: plugins
       - package: Sparkle
         product: Sparkle
       - sdk: AuthenticationServices.framework
+      - sdk: AVKit.framework
       - sdk: CloudKit.framework
       - sdk: CoreLocation.framework
       - sdk: LocalAuthentication.framework
       - sdk: UserNotifications.framework
       - sdk: WebKit.framework
       - sdk: Security.framework
-      # Tidy's on-device model arrives with macOS 26; older systems run without it.
-      - sdk: FoundationModels.framework
-        weak: true
     settings:
       base:
         OHM_MAC_ENTITLEMENTS: OhmMac/Configuration/Ohm.entitlements
@@ -366,27 +291,51 @@ targets:
         GENERATE_INFOPLIST_FILE: NO
         INFOPLIST_FILE: OhmMac/Configuration/Ohm-Info.plist
         ASSETCATALOG_COMPILER_APPICON_NAME: Ohm
-        ASSETCATALOG_COMPILER_ALTERNATE_APPICON_NAMES: "OhmWinter OhmLion OhmStorm OhmDragon OhmMeadow OhmIron OhmRiver OhmSun OhmVigil"
         OHM_MAC_BUNDLE_IDENTIFIER: app.ohm.browser
         PRODUCT_BUNDLE_IDENTIFIER: "$(OHM_MAC_BUNDLE_IDENTIFIER)"
         PRODUCT_MODULE_NAME: Ohm
         PRODUCT_NAME: Ohm
         OHM_DEFAULT_UPDATE_CHANNEL: development
-  # ohm-browser, the helper agents run over stdio to reach the Ohm app it
-  # ships inside (Contents/Helpers). Mac only.
-  OhmBrowserHelper:
-    type: tool
+  OhmCredentialProviderExtension:
+    type: app-extension
     platform: macOS
     sources:
-      - path: OhmAgentHelper
-      - path: OhmAgents
+      - path: OhmCredentialProviderExtension
+      # What it reads the library with. The core, which an extension's memory
+      # budget cannot hold, stays out.
+      - path: OhmShared/Application/Credentials/Keychain/Library
+      - path: OhmShared/Application/Credentials/Keychain/Policies/CredentialKeychainNamespace.swift
+      - path: OhmShared/Application/Credentials/Keychain/CredentialKeychainStoring.swift
+      - path: OhmShared/Application/Credentials/Keychain/CredentialSpaceLock.swift
+      - path: OhmShared/Application/ProductIdentity.swift
+      - path: OhmShared/Domain/BrowserCredential/Keychain/Models
+      - path: OhmShared/Domain/BrowserIdentifiers/StoredIdentity.swift
+      - path: OhmShared/Infrastructure/Credentials/Keychain/CredentialLibraryShelf+Passkeys.swift
+      - path: OhmShared/Infrastructure/Credentials/Keychain/SecurityCredentialKeychainClient.swift
+      - path: OhmShared/Infrastructure/Credentials/Keychain/SystemSecurityCredentialKeychainClient.swift
+      - path: OhmShared/Infrastructure/Credentials/Keychain/SecurityCredentialKeychainStore.swift
+      - path: OhmShared/Infrastructure/Credentials/Keychain/SecurityCredentialKeychainStore+CredentialKeychainStoring.swift
+      - path: OhmShared/Infrastructure/Credentials/AutoFill/AutofillVault.swift
+      - path: OhmShared/Resources/Localizable.xcstrings
+    dependencies:
+      - package: OhmCore
+      - sdk: AuthenticationServices.framework
+      - sdk: LocalAuthentication.framework
+      - sdk: Security.framework
     settings:
       base:
-        PRODUCT_NAME: ohm-browser
-        PRODUCT_MODULE_NAME: OhmBrowserHelper
-        PRODUCT_BUNDLE_IDENTIFIER: app.ohm.browser.browser-helper
-        GENERATE_INFOPLIST_FILE: YES
-        CREATE_INFOPLIST_SECTION_IN_BINARY: YES
+        GENERATE_INFOPLIST_FILE: NO
+        INFOPLIST_FILE: OhmCredentialProviderExtension/Info.plist
+        ENABLE_APP_SANDBOX: YES
+        # Empty by default: macOS kills a build that carries the AutoFill
+        # entitlement without a profile granting it.
+        OHM_CREDENTIAL_PROVIDER_ENTITLEMENTS: ""
+        CODE_SIGN_ENTITLEMENTS: "$(OHM_CREDENTIAL_PROVIDER_ENTITLEMENTS)"
+        PROVISIONING_PROFILE_SPECIFIER: "$(OHM_CREDENTIAL_PROVIDER_PROFILE_SPECIFIER)"
+        OHM_MAC_BUNDLE_IDENTIFIER: app.ohm.browser
+        PRODUCT_BUNDLE_IDENTIFIER: $(OHM_MAC_BUNDLE_IDENTIFIER).credential-provider
+        PRODUCT_MODULE_NAME: OhmCredentialProviderExtension
+        PRODUCT_NAME: OhmCredentialProviderExtension
         SKIP_INSTALL: YES
         SWIFT_EMIT_LOC_STRINGS: NO
   OhmDockTilePlugin:
@@ -394,12 +343,9 @@ targets:
     platform: macOS
     sources:
       - path: OhmDockTilePlugin
-      - path: OhmMac/Features/AppIcon/BrowserMacAppIconAssets.swift
-      - path: OhmShared/Features/Settings/Models/BrowserAppearanceMode.swift
-      - path: OhmMac/Features/AppIcon/BrowserMacCustomAppIcon.swift
-      - path: OhmMac/Features/AppIcon/BrowserMacCustomAppIcon+Drawing.swift
-      - path: OhmMac/Features/AppIcon/BrowserMacCustomAppIconTile.swift
-      - path: OhmMac/Features/AppIcon/BrowserMacDockTileView.swift
+      - path: OhmMac/Features/AppIcon
+      - path: OhmShared/Features/Settings/Models/OhmIconBackground.swift
+      - path: OhmShared/Features/Settings/Models/OhmIconBackground+Drawing.swift
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: app.ohm.browser.docktileplugin
@@ -428,55 +374,6 @@ targets:
         GENERATE_INFOPLIST_FILE: YES
         PRODUCT_BUNDLE_IDENTIFIER: app.ohm.browser.tests
         TEST_HOST: "$(BUILT_PRODUCTS_DIR)/Ohm.app/Contents/MacOS/Ohm"
-  OhmMobileNativeCore:
-    templates: [OhmApple]
-    type: application
-    platform: iOS
-    productName: OhmNativeCore
-    sources:
-      - path: OhmShared
-      - path: OhmMobile
-    dependencies:
-      - sdk: AuthenticationServices.framework
-      - sdk: CloudKit.framework
-      - sdk: CoreLocation.framework
-      - sdk: LocalAuthentication.framework
-      - sdk: WebKit.framework
-      - sdk: Security.framework
-    settings:
-      base:
-        "CODE_SIGN_ENTITLEMENTS[sdk=iphoneos*]": OhmNative/Apple/Composition/MobileCloudReview.entitlements
-        GENERATE_INFOPLIST_FILE: NO
-        INFOPLIST_FILE: OhmMobile/Configuration/OhmMobile-Info.plist
-        IPHONEOS_DEPLOYMENT_TARGET: "26.1"
-        OHM_MOBILE_BUNDLE_IDENTIFIER: app.ohm.browser.mobile-native-core
-        PRODUCT_BUNDLE_IDENTIFIER: "$(OHM_MOBILE_BUNDLE_IDENTIFIER)"
-        PRODUCT_MODULE_NAME: OhmMobile
-        PRODUCT_NAME: OhmNativeCore
-        TARGETED_DEVICE_FAMILY: "1,2"
-        ASSETCATALOG_COMPILER_APPICON_NAME: Ohm
-        ASSETCATALOG_COMPILER_ALTERNATE_APPICON_NAMES: "OhmWinter OhmLion OhmStorm OhmDragon OhmMeadow OhmIron OhmRiver OhmSun OhmVigil"
-        ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
-        SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) OHM_REVIEW_BUILD"
-        SWIFT_INCLUDE_PATHS: "$(PROJECT_DIR)/OhmContracts/include"
-        OHM_CORE_FRAMEWORK_DIR: "$(PROJECT_DIR)/OhmKernel/artifacts/$(PLATFORM_NAME)"
-        FRAMEWORK_SEARCH_PATHS: "$(inherited) $(OHM_CORE_FRAMEWORK_DIR)"
-        OTHER_LDFLAGS: "$(inherited) -framework OhmKernelABI"
-        LD_RUNPATH_SEARCH_PATHS: "$(inherited) @executable_path/Frameworks"
-        SWIFT_EMIT_LOC_STRINGS: NO
-    postBuildScripts:
-      - name: Embed portable control plane
-        script: |
-          set -eu
-          mkdir -p "$TARGET_BUILD_DIR/$FRAMEWORKS_FOLDER_PATH"
-          ditto "$OHM_CORE_FRAMEWORK_DIR/OhmKernelABI.framework" "$TARGET_BUILD_DIR/$FRAMEWORKS_FOLDER_PATH/OhmKernelABI.framework"
-          if [ "$CODE_SIGNING_ALLOWED" != "NO" ]; then
-            codesign --force --sign "${EXPANDED_CODE_SIGN_IDENTITY:--}" "$TARGET_BUILD_DIR/$FRAMEWORKS_FOLDER_PATH/OhmKernelABI.framework"
-          fi
-        inputFiles:
-          - "$(OHM_CORE_FRAMEWORK_DIR)/OhmKernelABI.framework/OhmKernelABI"
-        outputFiles:
-          - "$(TARGET_BUILD_DIR)/$(FRAMEWORKS_FOLDER_PATH)/OhmKernelABI.framework/OhmKernelABI"
   OhmMobile:
     templates: [PortableCoreMobile, OhmApple]
     type: application
@@ -487,7 +384,11 @@ targets:
       - path: OhmMobile
     dependencies:
       - target: OhmShareExtension
+      - target: OhmCredentialProviderExtensionMobile
+      - target: OhmNoticeExtension
+      - target: OhmWidgetExtension
       - sdk: AuthenticationServices.framework
+      - sdk: AVKit.framework
       - sdk: CloudKit.framework
       - sdk: CoreLocation.framework
       - sdk: LocalAuthentication.framework
@@ -495,7 +396,9 @@ targets:
       - sdk: Security.framework
     settings:
       base:
-        CODE_SIGN_ENTITLEMENTS: OhmMobile/Configuration/OhmMobile.entitlements
+        # A team Ohm's iCloud container is closed to names its own here.
+        OHM_MOBILE_ENTITLEMENTS: OhmMobile/Configuration/OhmMobile.entitlements
+        CODE_SIGN_ENTITLEMENTS: "$(OHM_MOBILE_ENTITLEMENTS)"
         GENERATE_INFOPLIST_FILE: NO
         INFOPLIST_FILE: OhmMobile/Configuration/OhmMobile-Info.plist
         IPHONEOS_DEPLOYMENT_TARGET: "26.1"
@@ -505,7 +408,7 @@ targets:
         PRODUCT_NAME: Ohm
         TARGETED_DEVICE_FAMILY: "1,2"
         ASSETCATALOG_COMPILER_APPICON_NAME: Ohm
-        ASSETCATALOG_COMPILER_ALTERNATE_APPICON_NAMES: "OhmWinter OhmLion OhmStorm OhmDragon OhmMeadow OhmIron OhmRiver OhmSun OhmVigil"
+        ASSETCATALOG_COMPILER_ALTERNATE_APPICON_NAMES: "OhmOchre OhmForest OhmTeal OhmIndigo OhmPlum OhmWine OhmGraphite"
         ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
   # The share sheet entry hands shared links to the iOS app. It compiles the
   # hand-off it shares with the app, never the core, which an extension's
@@ -527,6 +430,97 @@ targets:
         PRODUCT_MODULE_NAME: OhmShareExtension
         PRODUCT_NAME: OhmShareExtension
         TARGETED_DEVICE_FAMILY: "1,2"
+  # Words an agent's notification, which iCloud pushes while Ohm is closed.
+  OhmNoticeExtension:
+    type: app-extension
+    platform: iOS
+    sources:
+      - path: OhmNoticeExtension
+      - path: OhmMobile/Features/AgentRuns/AgentNotice.swift
+      - path: OhmShared/Features/Ask/Models/AgentRun.swift
+      - path: OhmShared/Infrastructure/AgentRuns
+      - path: OhmShared/Resources/Localizable.xcstrings
+    dependencies:
+      - sdk: CloudKit.framework
+      - sdk: UserNotifications.framework
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: NO
+        INFOPLIST_FILE: OhmNoticeExtension/Info.plist
+        # As the app's, for a team Ohm's iCloud container is closed to.
+        OHM_NOTICE_ENTITLEMENTS: OhmNoticeExtension/OhmNoticeExtension.entitlements
+        CODE_SIGN_ENTITLEMENTS: "$(OHM_NOTICE_ENTITLEMENTS)"
+        IPHONEOS_DEPLOYMENT_TARGET: "26.1"
+        OHM_MOBILE_BUNDLE_IDENTIFIER: app.ohm.browser
+        PRODUCT_BUNDLE_IDENTIFIER: $(OHM_MOBILE_BUNDLE_IDENTIFIER).notices
+        PRODUCT_MODULE_NAME: OhmNoticeExtension
+        PRODUCT_NAME: OhmNoticeExtension
+        TARGETED_DEVICE_FAMILY: "1,2"
+  # The Live Activity for the agents on the person's Macs.
+  OhmWidgetExtension:
+    type: app-extension
+    platform: iOS
+    sources:
+      - path: OhmWidgetExtension
+      - path: OhmMobile/Features/AgentRuns/AgentActivity.swift
+      - path: OhmShared/Features/Ask/Models/AgentRun.swift
+      - path: OhmShared/Resources/Localizable.xcstrings
+      - path: OhmMobile/Resources/Assets.xcassets
+    dependencies:
+      - sdk: ActivityKit.framework
+      - sdk: SwiftUI.framework
+      - sdk: WidgetKit.framework
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: NO
+        INFOPLIST_FILE: OhmWidgetExtension/Info.plist
+        IPHONEOS_DEPLOYMENT_TARGET: "26.1"
+        OHM_MOBILE_BUNDLE_IDENTIFIER: app.ohm.browser
+        PRODUCT_BUNDLE_IDENTIFIER: $(OHM_MOBILE_BUNDLE_IDENTIFIER).widgets
+        PRODUCT_MODULE_NAME: OhmWidgetExtension
+        PRODUCT_NAME: OhmWidgetExtension
+        ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
+        TARGETED_DEVICE_FAMILY: "1,2"
+  OhmCredentialProviderExtensionMobile:
+    type: app-extension
+    platform: iOS
+    sources:
+      - path: OhmCredentialProviderExtension
+      # What it reads the library with. The core, which an extension's memory
+      # budget cannot hold, stays out.
+      - path: OhmShared/Application/Credentials/Keychain/Library
+      - path: OhmShared/Application/Credentials/Keychain/Policies/CredentialKeychainNamespace.swift
+      - path: OhmShared/Application/Credentials/Keychain/CredentialKeychainStoring.swift
+      - path: OhmShared/Application/Credentials/Keychain/CredentialSpaceLock.swift
+      - path: OhmShared/Application/ProductIdentity.swift
+      - path: OhmShared/Domain/BrowserCredential/Keychain/Models
+      - path: OhmShared/Domain/BrowserIdentifiers/StoredIdentity.swift
+      - path: OhmShared/Infrastructure/Credentials/Keychain/CredentialLibraryShelf+Passkeys.swift
+      - path: OhmShared/Infrastructure/Credentials/Keychain/SecurityCredentialKeychainClient.swift
+      - path: OhmShared/Infrastructure/Credentials/Keychain/SystemSecurityCredentialKeychainClient.swift
+      - path: OhmShared/Infrastructure/Credentials/Keychain/SecurityCredentialKeychainStore.swift
+      - path: OhmShared/Infrastructure/Credentials/Keychain/SecurityCredentialKeychainStore+CredentialKeychainStoring.swift
+      - path: OhmShared/Infrastructure/Credentials/AutoFill/AutofillVault.swift
+      - path: OhmShared/Resources/Localizable.xcstrings
+    dependencies:
+      - package: OhmCore
+      - sdk: AuthenticationServices.framework
+      - sdk: LocalAuthentication.framework
+      - sdk: Security.framework
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: NO
+        INFOPLIST_FILE: OhmCredentialProviderExtension/Info.plist
+        IPHONEOS_DEPLOYMENT_TARGET: "26.1"
+        OHM_MOBILE_BUNDLE_IDENTIFIER: app.ohm.browser
+        PRODUCT_BUNDLE_IDENTIFIER: $(OHM_MOBILE_BUNDLE_IDENTIFIER).credential-provider
+        # As the app's, for a team without Ohm's identifiers.
+        OHM_MOBILE_CREDENTIAL_PROVIDER_ENTITLEMENTS: OhmCredentialProviderExtension/CredentialExchange.entitlements
+        CODE_SIGN_ENTITLEMENTS: "$(OHM_MOBILE_CREDENTIAL_PROVIDER_ENTITLEMENTS)"
+        PRODUCT_MODULE_NAME: OhmCredentialProviderExtensionMobile
+        PRODUCT_NAME: OhmCredentialProviderExtensionMobile
+        TARGETED_DEVICE_FAMILY: "1,2"
+        SWIFT_EMIT_LOC_STRINGS: NO
   OhmMobileTests:
     type: bundle.unit-test
     platform: iOS
@@ -555,12 +549,6 @@ schemes:
     test:
       targets:
         - OhmTests
-  OhmNativeCore:
-    build:
-      targets:
-        OhmNativeCore: all
-    run:
-      customLLDBInit: "$(SRCROOT)/Config/Ohm.lldbinit"
   OhmMobile:
     build:
       targets:
@@ -570,12 +558,6 @@ schemes:
     test:
       targets:
         - OhmMobileTests
-  OhmMobileNativeCore:
-    build:
-      targets:
-        OhmMobileNativeCore: all
-    run:
-      customLLDBInit: "$(SRCROOT)/Config/Ohm.lldbinit"
   OhmMobile Production:
     build:
       targets:

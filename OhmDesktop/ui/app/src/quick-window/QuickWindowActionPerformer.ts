@@ -1,10 +1,5 @@
 import type * as Actions from "@ohm/contracts";
-import {
-    type InspectorPanel,
-    messageOfRejection,
-    type PlatformActionPerformer,
-    RefreshPageIcon,
-} from "@ohm/contracts";
+import { type InspectorPanel, messageOfRejection, type PlatformActionPerformer, RefreshPageIcon } from "@ohm/contracts";
 
 import { Downloads } from "../Downloads.svelte";
 import { DeveloperTools } from "../shell/DeveloperTools/DeveloperTools";
@@ -239,6 +234,13 @@ export class QuickWindowActionPerformer implements PlatformActionPerformer {
     public showPageQrCode(_action: Actions.ShowPageQrCode): void {}
 
     public startElementBlocking(_action: Actions.StartElementBlocking): void {}
+
+    /** Ask runs in the Mac, iPhone and iPad apps. */
+    public askAboutPage(_action: Actions.AskAboutPage): void {}
+
+    public openAsk(_action: Actions.OpenAsk): void {}
+
+    public toggleAskPanel(_action: Actions.ToggleAskPanel): void {}
 
     public toggleSidebar(_action: Actions.ToggleSidebar): void {}
 

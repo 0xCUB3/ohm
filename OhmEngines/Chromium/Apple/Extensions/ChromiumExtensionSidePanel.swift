@@ -12,24 +12,6 @@
 
         // MARK: - Actions - Requests
 
-        /// The action the extension action's context menu should offer, or `nil`
-        /// when this extension has no side panel entry for `page`'s own tab.
-        ///
-        /// The panel document belongs to the engine and the card to `host`, so the
-        /// engine's own dismissal only drops the card and a dismissal from the card
-        /// only releases the document.
-        static func opener(
-            _ action: BrowserExtensionActionPresentation,
-            page: ChromiumNativePage,
-            host: BrowserExtensionSidePanelHost?
-        ) -> (@MainActor () -> Void)? {
-            guard let host, page.sidePanelScope(action.id) != .unavailable else { return nil }
-            return { [weak host, weak page] in
-                guard let host, let page, host.panel(on: page.pageID)?.id != action.id else { return }
-                present(action.id, title: action.displayName, icon: action.icon, page: page, host: host)
-            }
-        }
-
         /// Applies a request the engine made for `page`'s own tab.
         static func route(
             _ request: SidePanelRequest,

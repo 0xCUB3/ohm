@@ -122,12 +122,17 @@ public sealed class AppPreferenceSwitch {
         isOn: preferences => !preferences.HidesNowPlaying,
         setting: (preferences, on) => preferences with { HidesNowPlaying = !on });
 
+    /// Closing the last open tab of a window's Space closes the window too.
+    public static readonly AppPreferenceSwitch ClosesWindowWithLastTab = new(name: "closesWindowWithLastTab",
+        isOn: preferences => preferences.ClosesWindowWithLastTab,
+        setting: (preferences, on) => preferences with { ClosesWindowWithLastTab = on });
+
     public static IReadOnlyList<AppPreferenceSwitch> All { get; } = [
         OffersTranslation, AutomaticallyTranslates, ChecksSpelling, AutomaticallyEntersPictureInPicture, FloatsVideoOnAppSwitch,
         FloatsVideoOnDesktopSwitch, FloatsMutedVideo, RedocksVideoOnFocus, AutomaticallyShowsDeveloperToolbar, ConfirmsQuit,
         NewTabsJoinFolder, UnloadedSavedTabsStay, SavedTabFaviconReturnsToSavedUrl, SplitFocusFollowsMouse, ShowsRecentTabs,
         SearchesSitesWithTab, ShowsPaletteTopHit, PrefersOpenTabs, ShowsPaletteReasons, PrefersSitesOverSearch, CompletesInline,
-        LearnsPaletteChoices, ShowsNowPlaying
+        LearnsPaletteChoices, ShowsNowPlaying, ClosesWindowWithLastTab
     ];
 
     #endregion

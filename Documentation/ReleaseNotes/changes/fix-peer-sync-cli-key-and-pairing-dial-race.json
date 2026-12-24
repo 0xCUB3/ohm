@@ -1,0 +1,16 @@
+{
+  "entries": [
+    {
+      "id": "ohm-sync-cli-session-key-path",
+      "category": "fixed",
+      "platforms": ["mac"],
+      "message": "Fixed `ohm sync` and `ohm devices` CLI commands failing to find Ohm's local session key automatically."
+    },
+    {
+      "id": "device-link-pairing-reconnect-race",
+      "category": "fixed",
+      "platforms": ["mac", "ios"],
+      "message": "Fixed newly paired Macs dropping their Device Link connection and failing subsequent sync or remote tab requests."
+    }
+  ]
+}

@@ -1,0 +1,10 @@
+{
+  "entries": [
+    {
+      "id": "page-probe-svg-links-fixed",
+      "category": "fixed",
+      "message": "Read pages and snapshots reliably when links appear inside inline SVG graphics.",
+      "platforms": ["mac", "ios"]
+    }
+  ]
+}

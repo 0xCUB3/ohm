@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import WebKit
 
@@ -8,7 +9,48 @@ extension BrowserPage {
     /// The page WebKit's binding built for this page, or nil when another
     /// engine hosts it.
     var webKitEnginePage: WebKitEnginePage? { webKitAdapter?.webKitPage }
+    var contentRules: BrowserPageContentRuleSession? { webKitAdapter?.contentRuleSession }
     var webKitView: WKWebView? { webKitAdapter?.webView }
+    /// Pictures what the page shows, for a moment's use. WebKit hands over the image itself, which is
+    /// quicker than the encoded capture any engine makes.
+    func takePicture(_ completion: @escaping @MainActor (NSImage?) -> Void) {
+        guard let webKitView else {
+            let size = nativeView.bounds.size
+            enginePage.capture { data in
+                let picture = data.flatMap(NSImage.init(data:))
+                picture?.size = size
+                completion(picture)
+            }
+            return
+        }
+        let configuration = WKSnapshotConfiguration()
+        configuration.afterScreenUpdates = false
+        webKitView.takeSnapshot(with: configuration) { image, _ in MainActor.assumeIsolated { completion(image) } }
+    }
+
+    /// Runs `completion` once the page has drawn what it was last laid out for. An engine that can't tell runs it now.
+    func whenDrawn(_ completion: @escaping @MainActor () -> Void) {
+        guard let webKitView else { return completion() }
+        webKitView.callAsyncJavaScript(
+            "await new Promise(drawn => requestAnimationFrame(() => setTimeout(drawn)))", in: nil, in: .defaultClient
+        ) { _ in completion() }
+    }
+
+    /// Runs `script` in the agents' world of every document the page starts from now on. An engine that takes no such
+    /// script leaves its caller to run it once a document is there.
+    func runAtDocumentStart(_ script: String) {
+        guard let webKitView, webKitAdapter?.ownsUserContentController == true else { return }
+        webKitView.configuration.userContentController.addUserScript(
+            WKUserScript(
+                source: script, injectionTime: .atDocumentStart, forMainFrameOnly: false,
+                in: WebKitPageAgents.agentWorld))
+    }
+
+    /// Where the page's own content starts in its view.
+    var contentOrigin: CGPoint {
+        guard #available(macOS 26.0, *), let insets = webKitView?.obscuredContentInsets else { return .zero }
+        return CGPoint(x: insets.left, y: insets.top)
+    }
 
     var activeNavigation: WKNavigation? {
         get { webKitAdapter?.activeNavigation }
@@ -28,10 +70,17 @@ extension BrowserPage {
         balancedRuleLists: [WKContentRuleList],
         activation: BrowserContentRuleListActivation = .onNextNavigation
     ) {
-        webKitAdapter?.applyContentBlocking(
+        let reloadsImmediately = activation == .immediately && pageEngine.currentURL != nil
+        guard let webKitAdapter else {
+            // Another engine asks the core about each request, and only has to
+            // load the page again.
+            if reloadsImmediately { performReload(.standard) }
+            return
+        }
+        webKitAdapter.applyContentBlocking(
             policy: policy,
             balancedRuleLists: balancedRuleLists,
-            reloadsImmediately: activation == .immediately && pageEngine.currentURL != nil
+            reloadsImmediately: reloadsImmediately
         )
     }
 
@@ -102,6 +151,27 @@ extension BrowserPage {
                 webView: webView, core: downloadCenter.core, spaceID: spaceID, picker: elementPicker)
         cosmeticFilters = session
         session.receive(scriptMessage)
+    }
+
+    private static let noteWorld = WKContentWorld.ohm
+
+    /// Installs the note bridge in every main document `controller` serves. A popup shares its opener's controller, so
+    /// each message goes to the page that owns the web view it came from.
+    static func installNoteBridge(in controller: WKUserContentController) {
+        controller.add(
+            BrowserScriptMessageProxy { message in
+                guard message.frameInfo.isMainFrame, let webView = message.webView as? BrowserDesktopWebView else {
+                    return
+                }
+                (webView.menuHost as? BrowserPage)?.receiveNoteMessage(message.body) { [weak webView] body, arguments in
+                    try await webView?.callAsyncJavaScript(
+                        body, arguments: arguments, in: message.frameInfo, contentWorld: noteWorld)
+                }
+            },
+            contentWorld: noteWorld, name: noteScript.handlerName)
+        controller.addUserScript(
+            WKUserScript(
+                source: noteScript.source, injectionTime: .atDocumentStart, forMainFrameOnly: true, in: noteWorld))
     }
 
     /// Records the link the person just right-clicked, moments before WebKit

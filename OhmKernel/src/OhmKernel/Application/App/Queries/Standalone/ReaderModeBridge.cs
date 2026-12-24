@@ -46,7 +46,6 @@ public sealed record ReaderModeBridge : StandaloneQuery<ReaderModeSteps> {
                 if (!readerDocument) {
                     globalThis.__ohmReaderDocument = current;
                     addEventListener("pagehide", () => {
-                        reader("deactivate");
                         delete globalThis.__ohmReaderDocument;
                     }, { once: true });
                 }

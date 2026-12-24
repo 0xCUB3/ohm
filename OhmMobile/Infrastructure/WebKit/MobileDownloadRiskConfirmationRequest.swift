@@ -1,11 +1,8 @@
-import Dispatch
-import Observation
-import UIKit
-import UniformTypeIdentifiers
-import WebKit
+import Foundation
 
+/// A download the core judged dangerous, as the window asks about it.
 struct MobileDownloadRiskConfirmationRequest: Identifiable, Equatable, Sendable {
-    let id: UUID
+    let id = UUID()
     let assessment: DownloadRiskAssessment
     /// The host the file came from, when known.
     let sourceHost: String?
@@ -14,32 +11,14 @@ struct MobileDownloadRiskConfirmationRequest: Identifiable, Equatable, Sendable 
     /// the request.
     let profileID: UUID
 
-    init(
-        id: UUID = UUID(),
-        assessment: DownloadRiskAssessment,
-        sourceHost: String?,
-        spaceName: String,
-        profileID: UUID
-    ) {
-        self.id = id
-        self.assessment = assessment
-        self.sourceHost = sourceHost
-        self.spaceName = spaceName
-        self.profileID = profileID
-    }
-
     var title: String {
         PromptLabel.downloadQuestion.formatted(assessment.sanitizedFilename)
     }
 
-    var sourceLabel: String? {
-        sourceHost
-    }
-
     var message: String {
         var paragraphs = assessment.reasons.map { String(localized: $0.message) }
-        if let sourceLabel {
-            paragraphs.append("Source: \(sourceLabel)")
+        if let sourceHost {
+            paragraphs.append("Source: \(sourceHost)")
         }
         paragraphs.append("This request belongs only to the \(spaceName) Space.")
         paragraphs.append("Open this file only if you trust its source.")

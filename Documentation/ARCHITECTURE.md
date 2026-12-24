@@ -2,7 +2,7 @@
 
 Ohm uses SwiftUI on Apple platforms and Svelte for the Windows alpha. It treats a **Space** as the primary privacy and organization boundary.
 
-From Ohm 0.7, browser rules live in a portable .NET core and pages render through engine adapters. On Mac, one app hosts both engines: Chromium is the default, and a person or website rule can choose WebKit. Protected-video requests trigger an automatic switch to WebKit unless the person has chosen an engine for the site. The core validates the document and completes before-unload checks before moving it or remembering a website rule. Cancellation leaves both unchanged. Chromium loads the first time a page or extension needs it. Extensions run only in Chromium. iPhone and iPad use WebKit. Both engines share the same core, UI and sync records. See [Portable browser control plane](Architecture/ControlPlane.md) and [Engine abstraction](Architecture/EngineAbstractionCompletion.md).
+From Ohm 0.7, browser rules live in a portable .NET core and pages render through engine adapters. On Mac, one app hosts both engines: Chromium is the default, and a person or website rule can choose WebKit. Protected-video requests trigger an automatic switch to WebKit unless the person has chosen an engine for the site. The core validates the document and completes before-unload checks before moving it or remembering a website rule. Cancellation leaves both unchanged. Chromium loads the first time a page needs it. Each Space has one list of extensions, which run in both engines on the Mac. iPhone and iPad use WebKit. Both engines share the same core, UI and sync records. See [Portable browser control plane](Architecture/ControlPlane.md) and [Engine abstraction](Architecture/EngineAbstractionCompletion.md).
 
 ## Source map
 
@@ -32,17 +32,24 @@ Every persistent Space owns its own browsing state. A Space boundary includes:
 
 - the engine profile: a WebKit website data store or a Chromium profile, with its cookies, cache, and sessions
 - tabs, pinned sites, folders, history, archive, and appearance
-- Ohm Passwords and credential matching
 - content-blocking and permission state
 - synchronization records and deletion tombstones
 
 Private Spaces use non-persistent engine storage and do not join normal persistence or sync. Quick Window and Peek are transient presentations, but deliberately borrow the selected Space's session boundary when a signed-in preview is useful.
 
-Space deletion is coordinated across browser state, website data, credentials, sync records, and window restoration. A stale synced record must not resurrect a deleted Space.
+Passwords, codes, passkeys and accounts from elsewhere belong to no Space: every Space uses one library, so deleting, replacing or syncing a Space never reaches one. Only the person's own Delete in Passwords removes a secret. A login keeps the Space it was saved in, whose lock goes on covering it: while that Space is locked it shows and fills nowhere.
+
+Passwords, codes and passkeys sync through iCloud Keychain and nothing else. `PasswordSync` is the one switch, on by default, and turning it off deletes nothing on any device. `CredentialLibrary` raises what is only on this device: it writes the iCloud copy, reads it back, and only then removes the local one, so a stop at any point leaves a copy. Two devices that hold the same sign-in converge on the one changed last, and Passwords keeps showing an older, different password as an earlier one. Using a sign-in writes nothing to iCloud: `CredentialUses` keeps when and how often on this device, so a device that is behind never writes an old password over a newer one. A passkey that never counted stays at zero, and one that did counts by the clock, so no website sees a count go back.
+
+`SavedSignInWatch` looks at the Keychain while Ohm is in front, because the system doesn't say when iCloud brings something, and gives the system's AutoFill the names of what is saved. Ohm's credential provider extension reads the same library and fills passwords, codes and passkeys in Ohm and in other apps. A locked Space's sign-ins leave AutoFill, and the extension checks the lock again. On iPhone and iPad the system's suggestions above the keyboard are the only ones for passwords and codes; Ohm's own bar offers what the system can't, which is a strong password, an account from elsewhere, and a passkey while Ohm lacks Apple's browser passkey entitlement.
+
+Space deletion is coordinated across browser state, website data, sync records, and window restoration. A stale synced record must not resurrect a deleted Space.
 
 ## Data and synchronization
 
 Local state is durable first. CloudKit synchronizes portable Space, tab, history, and preference records while secrets remain in the Keychain. Ordered collections use fractional positions so independent devices can insert and reorder without renumbering every record. Merge behavior is deterministic, and deletion wins through tombstones.
+
+While an iPhone or iPad is linked and sync with iCloud is on, a Mac also keeps what its agents are doing in two zones of their own in the same private database, over records of a type sync already uses, so iCloud can push them to a device where Ohm is closed: titles, a few words of what an agent does, asks or came to, all in encrypted values. A chat in a Space that takes unlocking keeps its words to itself, and one in a private Space is never there. A run leaves once the person saw how it went. An answer that comes back that way is signed with the linked device's key, and a payment is never answered from outside its chat.
 
 Ohm can import browser bookmarks and sessions, and its portable archive format keeps migration separate from live CloudKit records. Archive readers validate identifiers and relationships before applying imported state.
 
@@ -72,7 +79,9 @@ The macOS window coordinator, live-page handoff and mirrored preview, Blank Wind
 
 ## Credentials and privacy
 
-Ohm Passwords are stored in the Keychain and matched by origin. Each Space can disable Ohm-owned suggestions, generation, save prompts, and HTTP-auth reuse without deleting its stored credentials. Sensitive reveals and exports require device authentication. Page-to-app credential messages are schema-checked and origin-bound. Ohm's suggestions answer only the person's own input: before an agent's input reaches a page, the credential bridge in each of its documents closes the popup, and until the engine has delivered that input no field offers a fill and no key reaches the popup.
+Ohm Passwords are stored in the Keychain as one library and matched by origin. `CredentialLibraryMigration` brings in what builds before it filed under each Space, item by item and from any stop; what is in iCloud also stays where it was for devices whose builds read only Spaces, which don't see what changes in the library. Each Space can disable Ohm-owned suggestions, generation, save prompts, and HTTP-auth reuse without deleting its stored credentials. Sensitive reveals and exports require device authentication. Page-to-app credential messages are schema-checked and origin-bound. An account the person has elsewhere, such as Google's or their school's, is kept as a login of its own with its provider and account and no password. The core learns it from what happened (`SignInWatch`): the site asked the person to sign in or sent them by itself, the page or a window it opened reached the provider, and it came back to the site signed in. Refused, closed, private and unproven sign-ins leave nothing. Ohm's suggestions answer only the person's own input: before an agent's input reaches a page, the credential bridge in each of its documents closes the popup, and until the engine has delivered that input no field offers a fill and no key reaches the popup.
+
+An agent signs in through one tool. `AgentSignIn` looks at the page, takes the step it asks for with what the person last used on the site, and looks again; it sends nothing to the same form twice, and hands back what only the person can do or allow. `OhmAgentVaultController` decides what an agent may use, and the agent hears the method and account, never a secret.
 
 The privacy manifest is shipped from `OhmShared/Resources/PrivacyInfo.xcprivacy`. The macOS app declares Apple's approved Web Browser Public Key Credential entitlement for system passkey access and the iCloud Passwords helper. Its signing profiles must include that capability; system passkey access also requires the user's authorization. Other managed capabilities remain gated on platform-specific Apple approval.
 

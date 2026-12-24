@@ -121,6 +121,10 @@ cleanup() {
 }
 trap cleanup EXIT INT TERM HUP
 
+# --- Scriptlet resources: the app downloads them at runtime and says nothing
+# when they are missing, so a build that could never fetch them stops here. ---
+python3 Scripts/control-plane/ublock-resources/ublock_resources.py published --require
+
 # --- Chromium engine: resolved first, so a missing engine stops the install
 # before the builds. The published engine is cached by its tag. ---
 if [[ -n "${OHM_CHROMIUM_APP:-}" ]]; then
@@ -219,7 +223,7 @@ ui_framework="$derived_data_path/Build/Products/Release/OhmChromiumUIProduct.fra
 [[ -d "$ui_framework" ]]
 # The engine and launcher resolve these by name; a Release build that drops
 # them from the export table builds cleanly and then cannot start.
-for entry in ohm_chromium_ui_start ohm_native_host_run; do
+for entry in ohm_chromium_ui_start ohm_native_host_run ohm_native_engine_framework; do
   if ! nm -gU "$ui_framework/OhmChromiumUIProduct" | grep -q "_${entry}\$"; then
     print -u2 "OhmChromiumUIProduct does not export $entry."
     exit 1
@@ -236,11 +240,12 @@ OHM_DEFAULT_UPDATE_CHANNEL=development python3 Scripts/control-plane/package-chr
   --entitlements "$exported_entitlements" \
   --provisioning-profile "$profile_path" \
   --signing-identity "$signing_identity_hash" \
+  --engine-apart "$release_root/engine" \
   --output "$built_application_path"
 
 codesign --verify --deep --strict --verbose=2 "$built_application_path"
 [[ "$(defaults read "$built_application_path/Contents/Info" CFBundleIdentifier)" \
-  == "com.pauldavis.ohm" ]]
+  == "$(sed -n 's/^ *OHM_MAC_BUNDLE_IDENTIFIER: //p' project.yml | head -1)" ]]
 [[ "$(defaults read "$built_application_path/Contents/Info" CFBundleVersion)" == "$build_number" ]]
 
 # Match only the installed app's own main executable, whatever it is named:
@@ -266,6 +271,14 @@ if [[ -e "$application_path" ]]; then
 fi
 mv "$installation_staging_path" "$application_path"
 installation_complete=true
+
+# The app names the engine it was packaged with, and fetches a published one
+# when a page needs it. This build's is published nowhere, so put it in place.
+engine_archive=("$release_root"/engine/OhmChromium-*.tar.xz)
+engine_folder="$HOME/Library/Application Support/Ohm/Engines/${${engine_archive[1]:t}#OhmChromium-}"
+engine_folder="${engine_folder%.tar.xz}"
+mkdir -p "$engine_folder"
+tar -xJf "${engine_archive[1]}" -C "$engine_folder"
 
 codesign --verify --deep --strict --verbose=2 "$application_path"
 "$lsregister" -f "$application_path" >/dev/null 2>&1 || true

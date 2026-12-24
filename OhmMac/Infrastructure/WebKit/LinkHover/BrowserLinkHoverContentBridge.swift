@@ -3,7 +3,7 @@ import WebKit
 @MainActor
 enum BrowserLinkHoverContentBridge {
     static let name = "ohmLinkHover"
-    static let world = WKContentWorld.world(name: "com.pauldavis.ohm.link-hover")
+    static let world = WKContentWorld.ohm
 
     static func install(in controller: WKUserContentController) {
         // A popup shares this controller. Route by the sending web view rather
@@ -63,21 +63,40 @@ enum BrowserLinkHoverContentBridge {
               });
             } catch (_) {}
           };
-          const observer = new MutationObserver(() => schedule());
+          // While a link is hovered, a change anywhere in the document may move
+          // it from under the pointer. The first change stops the observer and
+          // one hit test follows a moment later, which watches again, so a page
+          // that rebuilds its DOM every frame costs one record batch and one
+          // layout read per interval rather than per frame.
+          let watching = false, recheck = 0;
+          const observer = new MutationObserver(() => {
+            unwatch();
+            if (!recheck) recheck = setTimeout(() => { recheck = 0; schedule(); }, 100);
+          });
+          const watch = () => {
+            if (watching || !link) return;
+            watching = true;
+            const config = { subtree: true, childList: true, attributes: true,
+              attributeFilter: ["href", "style", "class", "hidden"] };
+            observer.observe(document, config);
+            const root = link.getRootNode();
+            if (root !== document) observer.observe(root, config);
+          };
+          const unwatch = () => {
+            if (!watching) return;
+            watching = false;
+            observer.disconnect();
+          };
           const update = (next) => {
             const value = destination(next);
-            if (next === link && value === href) return;
-            observer.disconnect();
+            if (next === link && value === href) { watch(); return; }
+            unwatch();
+            clearTimeout(recheck);
+            recheck = 0;
             link = value ? next : null;
             href = value;
             post();
-            if (link) {
-              const config = { subtree: true, childList: true, attributes: true,
-                attributeFilter: ["href", "style", "class", "hidden"] };
-              observer.observe(document, config);
-              const root = link.getRootNode();
-              if (root !== document) observer.observe(root, config);
-            }
+            watch();
           };
           const schedule = () => {
             if (scheduled) return;
@@ -91,7 +110,9 @@ enum BrowserLinkHoverContentBridge {
           globalThis.__ohmLinkHover = {
             retire: (expectedDocument, expectedSequence) => {
               if (expectedDocument !== documentID || expectedSequence !== sequence) return;
-              observer.disconnect();
+              unwatch();
+              clearTimeout(recheck);
+              recheck = 0;
               point = null;
               link = null;
               href = null;
@@ -124,12 +145,19 @@ enum BrowserLinkHoverContentBridge {
             if (next !== link) update(null);
             if (!event.relatedTarget) point = null;
           }, options);
-          addEventListener("scroll", () => { update(null); schedule(); }, options);
+          // What the pointer rests on is looked up once the page stands still: a
+          // lookup during a scroll costs each of its frames a layout.
+          const moved = () => {
+            update(null);
+            clearTimeout(recheck);
+            recheck = point ? setTimeout(() => { recheck = 0; schedule(); }, 100) : 0;
+          };
+          addEventListener("scroll", moved, options);
           for (const name of ["pointerdown", "pointercancel", "dragstart", "keydown", "pagehide", "blur"]) {
             addEventListener(name, clear, options);
           }
           addEventListener("visibilitychange", () => { if (document.hidden) clear(); }, options);
-          addEventListener("resize", () => { update(null); schedule(); }, options);
+          addEventListener("resize", moved, options);
         })();
         """#
 }

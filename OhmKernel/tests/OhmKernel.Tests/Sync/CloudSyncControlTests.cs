@@ -116,7 +116,7 @@ public sealed partial class BrowserContractsTests {
     [Fact]
     public void AFirstLaunchReplacesItsDisposableSeedBeforeTheTransportStarts() {
         using var directory = new StorageDirectory();
-        var document = SavedSession().Document["session"]!.AsObject();
+        var document = UntouchedSession().Document["session"]!.AsObject();
         using var app = new OhmApp(new AppConfiguration(directory.Path, DevicePlatform.Desktop));
         app.Send(Adoption(document));
         _ = TestWorkspaces.OpenStored(app);
@@ -130,6 +130,39 @@ public sealed partial class BrowserContractsTests {
         Assert.Equal([CloudSyncStepKind.StartTransport], Kinds(steps));
         Assert.Equal(4, status.ObservedCloudRecords);
         Assert.Null(app.Query(new CloudTransport()).EngineState);
+    }
+
+    [Fact]
+    public void AStaleCloudSeedReplacedLeavesObservedCloudAndTransportStateAlone() {
+        using var directory = new StorageDirectory();
+        var document = UntouchedSession().Document["session"]!.AsObject();
+        using var app = new OhmApp(new AppConfiguration(directory.Path, DevicePlatform.Desktop));
+        app.Send(Adoption(document));
+        _ = TestWorkspaces.OpenStored(app);
+        app.Send(new OpenCloudTransport(TransportSchema, Legacy: null));
+        app.Send(new SaveCloudEngineState([1]));
+        app.Send(new ConfigureCloudSync(CanReachCloud: true));
+        long start = Advance(app, new StartCloudSync()).Steps[0].Attempt;
+        Advance(app, new CloudEntitlementChecked(start, Granted: true));
+        Assert.Equal([CloudSyncStepKind.ReplaceSeed], Kinds(Advance(app, new CloudAccountChecked(start, CloudAccountState.Available)).Steps));
+
+        // Disabling sync makes the in-flight seed replacement stale.
+        Advance(app, new SetCloudSyncEnabled(false));
+        app.Send(new SaveCloudEngineState([2]));
+        var (status, steps) = Advance(app, new CloudSeedReplaced(start, 9));
+        Assert.Null(status.ObservedCloudRecords);
+        Assert.Equal(new byte[] { 2 }, app.Query(new CloudTransport()).EngineState);
+        Assert.Empty(steps);
+
+        // An account change during seed replacement also invalidates the stale attempt.
+        long nextStart = Advance(app, new SetCloudSyncEnabled(true)).Steps[0].Attempt;
+        Advance(app, new CloudEntitlementChecked(nextStart, Granted: true));
+        Assert.Equal([CloudSyncStepKind.ReplaceSeed], Kinds(Advance(app, new CloudAccountChecked(nextStart, CloudAccountState.Available)).Steps));
+        Advance(app, new ObserveCloudAccountAvailability());
+        var (restartedStatus, restartedSteps) = Advance(app, new CloudSeedReplaced(nextStart, 7));
+        Assert.Null(restartedStatus.ObservedCloudRecords);
+        Assert.Equal(new byte[] { 2 }, app.Query(new CloudTransport()).EngineState);
+        Assert.Equal([CloudSyncStepKind.RestartAfterAccountChange], Kinds(restartedSteps));
     }
 
     [Fact]

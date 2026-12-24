@@ -1,0 +1,16 @@
+{
+  "entries": [
+    {
+      "id": "devicelink-confirm-pair-url",
+      "category": "fixed",
+      "message": "Ask for confirmation before pairing a Mac from an ohm://pair link.",
+      "platforms": ["ios"]
+    },
+    {
+      "id": "devicelink-reconnect-dropped-session",
+      "category": "fixed",
+      "message": "Reconnect dropped Device Link sessions cleanly instead of reporting them as revoked on the next send.",
+      "platforms": ["ios"]
+    }
+  ]
+}

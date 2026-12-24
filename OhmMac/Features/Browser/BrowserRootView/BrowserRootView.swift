@@ -3,32 +3,23 @@ import SwiftUI
 struct BrowserRootView: View {
     private let transientBrowsing: BrowserTransientBrowsingCoordinator
     private let shortcuts: BrowserShortcutStore?
-    private let persistSidebarWidth: @MainActor (Double) -> Void
 
     @State private var model: BrowserRootModel
-    @State private var storedSidebarWidth: Double
+
+    private var extensionSpace: SpaceModel? { WebKitExtensionActions(model: model).space }
 
     init(
         browser: BrowserStore,
         pages: BrowserPagePool,
         chrome: BrowserChromeState,
         transientBrowsing: BrowserTransientBrowsingCoordinator,
-        spaceAccess: BrowserSpaceAccessController = BrowserSpaceAccessController(),
+        spaceAccess: BrowserSpaceAccessController,
         windowState: BrowserWindowStateStore? = nil,
         startupBehavior: StartupBehavior = .showStartPage,
-        shortcuts: BrowserShortcutStore? = nil,
-        initialSidebarWidth: Double? = nil,
-        persistSidebarWidth: @escaping @MainActor (Double) -> Void =
-            BrowserRootSidebarWidthPersistence.write
+        shortcuts: BrowserShortcutStore? = nil
     ) {
         self.transientBrowsing = transientBrowsing
         self.shortcuts = shortcuts
-        self.persistSidebarWidth = persistSidebarWidth
-        let fallbackWidth =
-            initialSidebarWidth.map { CGFloat($0) }
-            ?? BrowserRootSidebarWidthPersistence.read()
-        let resolvedWidth = windowState?.sidebarWidth ?? Double(fallbackWidth)
-        _storedSidebarWidth = State(initialValue: resolvedWidth)
         _model = State(
             initialValue: BrowserRootModel(
                 browser: browser,
@@ -36,8 +27,7 @@ struct BrowserRootView: View {
                 chrome: chrome,
                 spaceAccess: spaceAccess,
                 windowState: windowState,
-                startupBehavior: startupBehavior,
-                persistedSidebarWidth: CGFloat(resolvedWidth)
+                startupBehavior: startupBehavior
             )
         )
     }
@@ -48,17 +38,16 @@ struct BrowserRootView: View {
             transientBrowsing: transientBrowsing,
             shortcuts: shortcuts
         )
+        .sheet(item: $model.spaceSheet) { SpaceSheet($0, browser: model.browser, access: model.spaceAccess) }
         .preferredColorScheme(BrowserDeviceAppearanceStore.shared.colorScheme)
-        .modifier(
-            BrowserRootLifecycleModifier(
-                model: model,
-                storedSidebarWidth: $storedSidebarWidth,
-                persistSidebarWidth: persistSidebarWidth
-            )
-        )
+        .modifier(BrowserRootLifecycleModifier(model: model))
         .environment(model.extensionSidePanel)
         .onChange(of: model.isPrepared && !model.pages.showsOnlyNativeContent) { _, showsWeb in
             if showsWeb { model.prepareDeferredContentBlocking() }
+        }
+        // The shown Space's icons are there before any of its pages is.
+        .task(id: extensionSpace?.id) {
+            if let extensionSpace { model.browser.core.engines.macExtensions?.list(extensionSpace) }
         }
         .modifier(BrowserExtensionSidePanelRegistration(host: model.extensionSidePanel, pages: model.pages))
         .modifier(BrowserPopupWindowPresentation(pages: model.pages))

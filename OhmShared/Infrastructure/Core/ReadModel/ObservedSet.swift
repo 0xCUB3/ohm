@@ -5,35 +5,18 @@ import Observation
 /// holds one element observes only that element's slot, so a change notifies
 /// only the readers of the elements that joined or left: a window showing
 /// another tab redraws the two rows it concerns and no list, and a lookup in
-/// an `ObservedList` redraws only when its own record joins or leaves. Each
-/// slot stores its membership before it announces it; see
+/// an `ObservedList` redraws only when its own record joins or leaves. Every
+/// membership is stored before it is announced; see
 /// `BrowserStoreFirstObservable`.
 @MainActor
 final class ObservedSet<Element: Hashable> {
-    // MARK: - Types
-
-    /// Whether one element is a member, observed on its own.
-    @MainActor
-    @Observable
-    fileprivate final class Slot: BrowserStoreFirstObservable {
-        var isMember: Bool {
-            get { observed(\.isMemberStorage, as: \.isMember) }
-            set { publish(newValue, into: \.isMemberStorage, as: \.isMember) }
-        }
-        @ObservationIgnored private var isMemberStorage: Bool
-
-        init(isMember: Bool) {
-            isMemberStorage = isMember
-        }
-    }
-
     // MARK: - Variables
 
     /// The members. Reading them observes nothing.
     private(set) var members: Set<Element> = []
     /// A slot for each element that was read or joined, made the first time
     /// either happens, so a reader hears when an element it read joins later.
-    private var slots: [Element: Slot] = [:]
+    private var slots: [Element: ObservedSlot] = [:]
 
     // MARK: - Initializers
 
@@ -47,7 +30,7 @@ final class ObservedSet<Element: Hashable> {
     /// `element` joins or leaves, and answers from the stored membership, so
     /// a reader told of one element's change reads every other one's too.
     func contains(_ element: Element) -> Bool {
-        _ = slot(element).isMember
+        slot(element).read()
         return members.contains(element)
     }
 
@@ -72,20 +55,31 @@ final class ObservedSet<Element: Hashable> {
     /// announced, and only an element whose membership changes is announced.
     func update(joining: some Sequence<Element>, leaving: some Sequence<Element>) {
         let joining = Set(joining)
-        var announced: [(slot: Slot, isMember: Bool)] = []
+        var changed: [Element] = []
         for element in leaving where !joining.contains(element) && members.remove(element) != nil {
-            if let slot = slots[element] { announced.append((slot, false)) }
+            changed.append(element)
         }
-        for element in joining where members.insert(element).inserted {
-            if let slot = slots[element] { announced.append((slot, true)) }
-        }
-        for (slot, isMember) in announced { slot.isMember = isMember }
+        for element in joining where members.insert(element).inserted { changed.append(element) }
+        for element in changed { slots[element]?.announce() }
     }
 
-    private func slot(_ element: Element) -> Slot {
+    private func slot(_ element: Element) -> ObservedSlot {
         if let slot = slots[element] { return slot }
-        let slot = Slot(isMember: members.contains(element))
+        let slot = ObservedSlot()
         slots[element] = slot
         return slot
     }
+}
+
+/// One thing observed on its own, whose value its owner keeps. It is no
+/// generic type, nor inside one: Swift makes a generic type's key path anew at
+/// every read, which took an eighth of the time the app spent on its views.
+@MainActor
+@Observable
+final class ObservedSlot {
+    private var value: Void { () }
+
+    func read() { access(keyPath: \.value) }
+
+    func announce() { withMutation(keyPath: \.value) {} }
 }

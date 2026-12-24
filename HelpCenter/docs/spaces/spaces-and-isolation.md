@@ -1,6 +1,6 @@
 ---
 title: Spaces and profile isolation
-description: Understand how each Ohm Space separates accounts, history, passwords, permissions, and website data.
+description: Understand how each Ohm Space separates accounts, history, permissions, and website data.
 slug: /spaces-and-isolation
 keywords: [Spaces, profiles, isolation, cookies, history, website data, accounts]
 ---
@@ -15,14 +15,13 @@ A Ohm Space is not only a group of tabs. It is a separate browsing profile with 
 - Current, pinned, saved, grouped, and archived tabs
 - Nested folders and saved locations
 - History, Archive, download records, and their retention choices
-- Ohm Passwords and optional iCloud Keychain participation
 - Site permissions and content-blocking choices
 - Extensions, actions, permissions, and extension settings on Mac
-- Name, symbol, gradient or ohm, and sidebar appearance
+- Name and symbol
 
 That means the same website can be signed into different accounts in Work and Personal without those sessions meeting.
 
-To let several Spaces share sign-ins, history, passwords and extensions while each keeps its own tabs and look, make them [Sub-Spaces](./sub-spaces.md) of one Space.
+The Spaces of a [Sub-Space](./sub-spaces.md) group share sign-ins, history and extensions, while each keeps its own tabs.
 
 ## Switch Spaces
 
@@ -36,7 +35,7 @@ Open the tab’s context menu and choose a destination, or drag it to another Sp
 
 ## Delete a Space carefully
 
-Deleting a Space removes its tabs, pins, folders, Archive, history, Ohm Passwords, cookies, website storage, permissions, downloads records, and extension state. Read the confirmation before continuing. If you only need less clutter, archive or move tabs instead.
+Deleting a Space removes its tabs, pins, folders, Archive, history, cookies, website storage, permissions, downloads records, and extension state. [Ohm Passwords](./ohm-passwords.md) stay, since every Space uses them. Read the confirmation before continuing. If you only need less clutter, archive or move tabs instead.
 
-In a group of Sub-Spaces, deleting a Sub-Space deletes only its tabs, and deleting the primary first asks which Sub-Space keeps the group. See [Delete a Space in a group](./sub-spaces.md#delete-a-space-in-a-group).
+In a group of Sub-Spaces, deleting a Sub-Space deletes only its tabs, and deleting the primary hands the group to its first Sub-Space. See [Delete a Space in a group](./sub-spaces.md#delete-a-space-in-a-group).
 

@@ -2,8 +2,7 @@ using OhmKernel.Application;
 
 namespace OhmKernel.Contracts;
 
-/// An edit of this device's search catalog, which the device store keeps and
-/// never syncs.
+/// An edit of this device's search catalog, which the device store keeps.
 public abstract record SearchCatalogIntent : Intent {
     #region Abstract Methods
 

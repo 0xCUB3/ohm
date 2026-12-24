@@ -15,6 +15,7 @@ struct BrowserPageNavigationCommitted: BrowserPageEngineEvent {
     // MARK: - Actions - Page
 
     func apply(to page: BrowserPage) {
+        page.topColor.committed()
         page.zoomSession.committed(url)
         page.hasCommittedNavigationAwaitingCompletion = isLoading
         page.webContentFailureMessage = nil
@@ -24,10 +25,12 @@ struct BrowserPageNavigationCommitted: BrowserPageEngineEvent {
         if !isLoading {
             page.completedNavigationCount += 1
             Task { [weak page] in await page?.refreshReaderModeAvailability() }
+            Task { [weak page] in await page?.translation.look(at: page?.translationDocument) }
         }
         let authentication = page.httpAuthenticationSession
         Task { await authentication.authenticationSucceeded() }
         page.synchronizePopupPermission(for: url)
         page.sitePermissionSession.synchronize(for: url)
+        Task { [weak page] in await page?.installWebAuthnPageBridgeIfNeeded() }
     }
 }

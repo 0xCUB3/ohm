@@ -1,0 +1,10 @@
+{
+  "entries": [
+    {
+      "id": "orbit-shortcuts-settings-pane",
+      "category": "new",
+      "message": "Added a Shortcuts section in macOS Settings to search, customize, resolve conflicts for, and reset keyboard shortcuts.",
+      "platforms": ["mac"]
+    }
+  ]
+}

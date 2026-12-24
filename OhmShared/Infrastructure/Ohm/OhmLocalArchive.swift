@@ -1,10 +1,17 @@
 import Foundation
+import OhmCore
+import Synchronization
 
 /// A JSON file of Ohm's device-local state, such as Ask threads or paired
 /// devices, under the product's Application Support folder. It is never
 /// synced, and nothing touches the disk until the first read or write.
 struct OhmLocalArchive<Value: Codable & Sendable>: Sendable {
     let url: URL
+
+    /// The same place in the caches folder, for what can be had again.
+    var cachesURL: URL {
+        URL(filePath: url.path().replacing(URL.applicationSupportDirectory.path(), with: URL.cachesDirectory.path()))
+    }
 
     init(url: URL) {
         self.url = url
@@ -14,56 +21,65 @@ struct OhmLocalArchive<Value: Codable & Sendable>: Sendable {
         let base =
             FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
             ?? FileManager.default.temporaryDirectory
-        url = components.reduce(base.appending(path: ProductIdentity.storageDirectoryName, directoryHint: .isDirectory))
-        { $0.appending(path: $1) }
+        var root = base.appending(path: ProductIdentity.storageDirectoryName, directoryHint: .isDirectory)
+        let launch = BrowserLaunchEnvironment.current
+        if launch.requiresIsolation {
+            let id = launch.persistentIsolationID ?? "ephemeral-\(ProcessInfo.processInfo.processIdentifier)"
+            root =
+                root
+                .appending(path: "Isolated", directoryHint: .isDirectory)
+                .appending(path: id, directoryHint: .isDirectory)
+        }
+        let target = components.reduce(root) { $0.appending(path: $1) }
+        if launch.requiresIsolation && launch.resetsSession {
+            try? FileManager.default.removeItem(at: target)
+        }
+        url = target
     }
 
+    /// What is saved, with every write asked for before it done.
     func read() -> Value? {
+        flush()
         guard let data = try? Data(contentsOf: url) else { return nil }
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
         return try? decoder.decode(Value.self, from: data)
     }
 
-    /// Writes `value`, with any credential its text holds, such as an API
-    /// token, a bearer header, a private key or a sudo password, replaced by
-    /// `[REDACTED]`, so none sits on disk in plain text.
+    /// Writes `value`, with any credential its strings hold, such as an API token, a bearer header, a private key
+    /// or a typed password, replaced by `[REDACTED]`, so none sits on disk in plain text.
     func write(_ value: Value) {
+        OhmLocalArchiveQueue.queue.sync { save(value) }
+    }
+
+    /// Writes `value` while the app goes on, unless a newer one is asked for first.
+    func writeSoon(_ value: Value) {
+        let turn = OhmLocalArchiveQueue.latest.withLock { latest in
+            latest[url, default: 0] += 1
+            return latest[url]
+        }
+        OhmLocalArchiveQueue.queue.async {
+            guard OhmLocalArchiveQueue.latest.withLock({ $0[url] }) == turn else { return }
+            save(value)
+        }
+    }
+
+    /// Waits until everything asked for so far is written, as the app quits.
+    func flush() { OhmLocalArchiveQueue.queue.sync {} }
+
+    private func save(_ value: Value) {
         let encoder = JSONEncoder()
         encoder.dateEncodingStrategy = .iso8601
-        encoder.outputFormatting = .withoutEscapingSlashes
-        guard let data = try? encoder.encode(value) else { return }
+        guard let encoded = try? encoder.encode(value), let data = SecretRedactor.redactStrings(inJSON: encoded)
+        else { return }
         try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try? Data(OhmSecretScrubber.scrub(String(decoding: data, as: UTF8.self)).utf8).write(to: url, options: .atomic)
+        try? data.write(to: url, options: .atomic)
     }
 }
 
-/// Finds credentials that are unmistakable in text, the kind a transcript
-/// picks up from a terminal or a page, and redacts them. Every pattern stops
-/// at a quote or backslash, so redacting JSON text keeps it valid JSON.
-enum OhmSecretScrubber {
-    static let redacted = "[REDACTED]"
-
-    private static let patterns: [(NSRegularExpression, String)] = [
-        // PEM private keys, whole, their JSON-escaped line breaks included.
-        (#"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[A-Za-z0-9+/=:,\s\\-]*?-----END [A-Z0-9 ]*PRIVATE KEY-----"#, redacted),
-        // GitHub, Anthropic, OpenAI, Slack and AWS tokens.
-        (#"\b(?:gh[pousr]|github_pat)_[A-Za-z0-9_]{20,}"#, redacted),
-        (#"\bsk-(?:ant-|proj-)?[A-Za-z0-9_-]{20,}"#, redacted),
-        (#"\bxox[abposr]-[A-Za-z0-9-]{10,}"#, redacted),
-        (#"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b"#, redacted),
-        // Bearer and Basic authorization values.
-        (#"\b(Bearer|Basic)[ \t]+(?=[A-Za-z0-9._~+/=-]*[0-9])[A-Za-z0-9._~+/=-]{16,}"#, "$1 \(redacted)"),
-        // What follows a sudo password prompt, and a password echoed into `sudo -S`.
-        (#"(\[sudo\] password for [^:"\\]{1,64}:)[ \t]*[^"\\\s][^"\\]*"#, "$1 \(redacted)"),
-        (#"(?i)\becho[ \t]+(?:'[^'"\\]*'|[^\s'"\\|]+)([ \t]*\|[ \t]*sudo[ \t]+-S)"#, "echo \(redacted)$1"),
-    ].map { (try! NSRegularExpression(pattern: $0.0), $0.1) }
-
-    /// `text` with every credential the patterns find redacted.
-    static func scrub(_ text: String) -> String {
-        patterns.reduce(text) { text, entry in
-            entry.0.stringByReplacingMatches(
-                in: text, range: NSRange(text.startIndex..., in: text), withTemplate: entry.1)
-        }
-    }
+/// Where archives are written, one after another, so an older value never lands on a newer one.
+private enum OhmLocalArchiveQueue {
+    static let queue = DispatchQueue(label: "ohm.local-archive", qos: .userInitiated)
+    /// How often each file was asked for, which tells the newest value.
+    static let latest = Mutex<[URL: Int]>([:])
 }

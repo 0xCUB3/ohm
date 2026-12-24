@@ -239,7 +239,7 @@ public sealed partial class BrowserContractsTests {
     [Fact]
     public void ASeedTakesTheCloudOnceAndIsLeftAloneAfterwards() {
         using var directory = new StorageDirectory();
-        var fixture = SavedSession();
+        var fixture = UntouchedSession();
         Assert.NotNull(fixture.Document["session"]!["disposableSeedMarker"]);
         using var stored = StoredSyncing(directory, fixture.Document, keepsSeed: true);
         var cloud = Guid.NewGuid();
@@ -251,6 +251,29 @@ public sealed partial class BrowserContractsTests {
         Assert.Null(replaced.DisposableSeedMarker);
         Assert.Equal(cloud, Assert.Single(replaced.Spaces).Id);
         Assert.Same(replaced, stored.Session.Current);
+    }
+
+    /// A session still marked as a first launch's seed that a person has used
+    /// is theirs: neither the cloud nor a paired device replaces it, and what
+    /// another device holds joins it.
+    [Fact]
+    public void AUsedSessionStillMarkedAsASeedKeepsWhatItHoldsWhenAnotherDeviceSyncs() {
+        using var directory = new StorageDirectory();
+        var fixture = SavedSession();
+        Assert.NotNull(fixture.Document["session"]!["disposableSeedMarker"]);
+        using var stored = StoredSyncing(directory, fixture.Document, keepsSeed: true);
+        var kept = stored.Session.Current;
+        var (arrived, theirs) = (Guid.NewGuid(), Guid.NewGuid());
+        SyncRecord[] records = [CloudSpace(arrived, Guid.NewGuid(), 5), CloudTab(theirs, arrived, 5)];
+
+        stored.App.Send(new ReplaceSeedWithCloudRecords(records));
+        Assert.Same(kept, stored.Session.Current);
+        stored.App.Send(new MergePeerSyncRecords(records));
+
+        var merged = stored.Session.Current;
+        Assert.Contains(merged.KnownSpace(fixture.Space).Tabs, tab => tab.Id == fixture.Tab);
+        Assert.Equal(kept.Spaces[0].History, merged.KnownSpace(fixture.Space).History);
+        Assert.Contains(merged.KnownSpace(arrived).Tabs, tab => tab.Id == theirs);
     }
 
     /// Turning Ohm Passwords on or off for a Space puts that choice, and when
@@ -345,17 +368,49 @@ public sealed partial class BrowserContractsTests {
     [Fact]
     public void ADisposableSeedUploadsNothingOfTheJournalItCarried() {
         using var directory = new StorageDirectory();
-        var fixture = SavedSession();
+        var fixture = UntouchedSession();
         var carried = SyncTabRecord(Guid.NewGuid(), fixture.Space, 9, Guid.NewGuid());
         using var stored = StoredSyncing(directory, fixture.Document, keepsSeed: true, journal: JournalDocument(carried));
         var reference = new SyncRecordReference(SyncRecordKind.Tab, Guid.Parse(carried["id"]!["value"]!.GetValue<string>()));
 
         Assert.Empty(stored.App.Query(new PendingUploads()).Records);
+        Assert.Empty(stored.App.Query(new SyncJournalManifest()).Entries);
         Assert.Equal([reference], stored.App.Query(new RecordsToUpload([reference])).Gone);
         Assert.Equal(new CloudContentComparison(true, 0, 0, 0, 0), stored.App.Query(new CloudComparison([])));
         stored.App.Drain();
-        stored.App.Send(new AcknowledgeUploads([]));
+        stored.App.Send(new AcknowledgeUploads([], []));
         Assert.Equal(0, stored.App.Drain().OfType<SyncJournalChanged>().Single().PendingRecords);
+    }
+
+    /// What a device offers a linked one is every record of its journal even
+    /// after iCloud uploads were acknowledged, and asking changes nothing of
+    /// what waits to upload.
+    [Fact]
+    public void TheManifestOffersEveryRecordWithoutChangingWhatWaitsToUpload() {
+        using var directory = new StorageDirectory();
+        var fixture = SavedSession();
+        using var stored = StoredSyncing(directory, fixture.Document);
+        var pending = stored.App.Query(new PendingUploads()).Records;
+        var batch = stored.App.Query(new RecordsToUpload(pending)).Records;
+        Assert.NotEmpty(batch);
+
+        stored.App.Send(new AcknowledgeUploads([.. batch.Select(record =>
+            new UploadedRecord(new SyncRecordReference(record.Kind, record.Id), record.Version))], []));
+        Assert.Empty(stored.App.Query(new PendingUploads()).Records);
+
+        var snapshot = stored.App.Query(new SyncJournalManifest()).Entries;
+        Assert.Equal(batch.Count, snapshot.Count);
+        Assert.Equal(
+            batch.Select(record => (record.Kind.Name, record.Id)).Order(),
+            snapshot.Select(entry => (entry.Record.Kind.Name, entry.Record.Id)).Order());
+        Assert.Empty(stored.App.Query(new PendingUploads()).Records);
+
+        // Peer-synced records arriving via MergePeerSyncRecords also mark pending for iCloud upload.
+        var peerTab = Guid.NewGuid();
+        stored.App.Send(new MergePeerSyncRecords([CloudTab(peerTab, fixture.Space, clock: 99)]));
+        Assert.Contains(
+            stored.App.Query(new PendingUploads()).Records,
+            reference => reference.Kind == SyncRecordKind.Tab && reference.Id == peerTab);
     }
 
     #endregion
@@ -384,10 +439,10 @@ public sealed partial class BrowserContractsTests {
     }
 
     private static StoredSync StoredSyncing(StorageDirectory directory, JsonObject document, bool keepsSeed = false,
-        JsonObject? journal = null, IClock? clock = null, IIdSource? ids = null) {
+        JsonObject? journal = null, IClock? clock = null, IIdSource? ids = null, DevicePlatform? platform = null) {
         var session = document["session"]!.AsObject();
         if (!keepsSeed) session.Remove("disposableSeedMarker");
-        var configuration = new AppConfiguration(directory.Path, DevicePlatform.Desktop);
+        var configuration = new AppConfiguration(directory.Path, platform ?? DevicePlatform.Desktop);
         var app = clock is null && ids is null ? new OhmApp(configuration)
             : new OhmApp(configuration, clock ?? new SystemClock(), ids ?? new TestIds());
         var answered = app.Send(Adoption(session, journal));

@@ -39,7 +39,7 @@ public sealed record NavigateTab(Guid WorkspaceId, Guid SpaceId, Guid TabId, str
         tab.ObserveAppearance(url, address.Host.Length > 0 ? address.Host : url);
         tab.BelongToShownAddressIfNone();
         var tabs = space.Tabs.Select(candidate => candidate.Id == TabId ? tab.State : candidate);
-        return new(turn.Basis.Replacing(space with { Tabs = [.. tabs] }), SyncStaging.PageReport);
+        return new(turn.Basis.Replacing(space with { Tabs = [.. tabs] }), stored.IsStartPage ? SyncStaging.Creation : SyncStaging.PageReport);
     }
 
     #endregion

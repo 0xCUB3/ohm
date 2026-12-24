@@ -1,0 +1,10 @@
+{
+  "entries": [
+    {
+      "id": "restore-chromium-apple-host-build",
+      "category": "internal",
+      "platforms": ["mac"],
+      "message": "Update the macOS Chromium host extension and settings views to compile against the Orbit UI."
+    }
+  ]
+}

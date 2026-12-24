@@ -1,563 +1,266 @@
 import Foundation
-import NaturalLanguage
 import Observation
 @preconcurrency import Translation
 
-/// One live document owns its offer, model work, and restoration token. Nothing
-/// here is persisted or shared between pages, Spaces, profiles, or private sessions.
+/// Translating one page: whether its language is one the person doesn't read,
+/// the translation while it runs and after, and the way back to the original.
+/// Nothing here is persisted or shared between pages, Spaces, profiles, or
+/// private sessions, and the words never leave the device.
 @Observable @MainActor
 final class BrowserPageTranslation {
+    // MARK: - Types
+
+    enum Phase: Equatable {
+        /// Nothing is known of the page, or it is in a language the person reads.
+        case none
+        /// The page is in another language, which Apple translates.
+        case offered
+        /// The page is in another language, which Apple doesn't translate.
+        case unavailable
+        /// `completed` of `total` passages are done, none known while the models get ready.
+        case translating(completed: Int, total: Int)
+        case translated
+    }
+
+    /// Why a translation didn't happen, for the person who asked for it.
+    struct Problem: Equatable {
+        let id = UUID()
+        let message: String
+    }
+
+    typealias SupportCheck =
+        @MainActor (_ source: String, _ target: String) async -> BrowserTranslationPreference.Support
+
     // MARK: - Static Variables
 
-    /// How often detection reads the page once it settles, how long it waits
-    /// before the first read, and how long between the others.
-    private static let detectionAttempts = 3
-    private static let firstDetectionDelay: Duration = .milliseconds(1_500)
-    private static let detectionRetryDelay: Duration = .milliseconds(1_000)
-    /// The fewest letters a sample needs before its language is guessed.
-    nonisolated private static let minimumSampleLetters = 8
-    /// A long sample's guess counts at this length and confidence, and a
-    /// short one's at the lower pair when the page declares no language.
-    nonisolated private static let confidentSampleLength = 80
-    nonisolated private static let confidentGuess = 0.8
-    nonisolated private static let shortSampleLength = 20
-    nonisolated private static let shortSampleGuess = 0.6
-    /// How many translated texts, or how long, a delivery to the page waits
-    /// for before it goes.
-    nonisolated private static let deliveryBatchSize = 8
-    nonisolated private static let deliveryInterval: Duration = .milliseconds(60)
-
-    /// Whether pages can translate without the person asking. The sessions
-    /// that translate without their own interface arrived in macOS 26, so
-    /// before it only the Translate action translates.
-    static var canTranslateAutomatically: Bool {
-        if #available(macOS 26, *) {
-            true
-        } else {
-            false
-        }
-    }
+    /// How long a page that changed its address without loading gets to show
+    /// what it went to.
+    private static let routeSettling: Duration = .milliseconds(1500)
+    /// How many passages go to the models at once. Few, so what the reader
+    /// scrolls to is soon next.
+    private static let batchSize = 16
 
     // MARK: - Variables
 
-    /// The unsupported-language notice speaks for Detect Language only; a
-    /// source the person picks from the menu is one Apple translates.
-    var sourceID = "" {
-        didSet {
-            guard let unsupportedSourceID, sourceID != oldValue else { return }
-            let notice = unsupportedNotice(for: unsupportedSourceID)
-            if sourceID.isEmpty {
-                status = notice
-            } else if status == notice {
-                status = ""
-            }
-        }
-    }
-    var targetID = ""
-    private(set) var languages: [Locale.Language] = []
-    @ObservationIgnored private var supportedLanguages = BrowserTranslationPreference.Languages.unloaded
-    private(set) var installedLanguageIDs: Set<String> = []
-    private(set) var downloadRevision = 0
-    @ObservationIgnored private var languageCheckID: String?
-    @ObservationIgnored private var languageLoadTask: Task<BrowserTranslationPreference.Languages, Never>?
-
-    var downloadedLanguages: [Locale.Language] {
-        languages.filter { installedLanguageIDs.contains($0.minimalIdentifier) }
-    }
-    var otherLanguages: [Locale.Language] { languages.filter { !installedLanguageIDs.contains($0.minimalIdentifier) } }
-    var languageStatusID: String { "\(sourceID)|\(targetID)|\(downloadRevision)" }
+    private(set) var phase = Phase.none
+    /// The page's language and the one it is translated to, as identifiers.
+    private(set) var sourceID = ""
+    private(set) var targetID = ""
+    private(set) var problem: Problem?
+    /// Starts Apple's session in the view that shows the page.
     private(set) var configuration: TranslationSession.Configuration?
-    private(set) var documentRevision = 0
-    private(set) var isOffered = false
-    private(set) var isDismissed = false
-    private(set) var isWorking = false
-    private(set) var isTranslated = false
-    private(set) var status = ""
-    /// The page's language when Apple cannot translate it, which no menu
-    /// offers as a source.
-    private(set) var unsupportedSourceID: String?
-    var showsInformation = false
 
+    @ObservationIgnored private let preferredLanguages: () -> [String]
+    @ObservationIgnored private let support: SupportCheck
     @ObservationIgnored private var document: BrowserTranslationDocument?
-    @ObservationIgnored private var isActive = false
-    @ObservationIgnored private var activeHostID: UUID?
+    /// Counts the documents this page has shown, so work for one never
+    /// touches the next.
+    @ObservationIgnored private var revision = 0
     @ObservationIgnored private var token: String?
-    @ObservationIgnored private var session: TranslationSession?
-    @ObservationIgnored private var hasDetected = false
-    @ObservationIgnored private var automaticAttempted = false
-    @ObservationIgnored private var isAutomaticOperation = false
-    @ObservationIgnored private var detectedInstalledPair: String?
-    @ObservationIgnored private var lastConfiguration: TranslationSession.Configuration?
-    @ObservationIgnored private var restorationTask: Task<Void, Error>?
-    private var translatedSourceID = ""
-    private var translatedTargetID = ""
-    private var languageRules: [TranslationRule] = []
-    private var automaticallyTranslates = false
-    private var offersTranslation = true
-    private var isManuallyPresented = false
+    @ObservationIgnored private var translator: (any BrowserPageTranslator)?
+    /// The run that has `translator`.
+    @ObservationIgnored private var runID: UUID?
+    @ObservationIgnored private var restoration: Task<Void, Error>?
+    @ObservationIgnored private var lookAgain: Task<Void, Never>?
 
-    var hasSelectedTranslation: Bool {
-        isTranslated && sourceID == translatedSourceID && targetID == translatedTargetID
+    var isWorking: Bool {
+        if case .translating = phase { return true }
+        return false
     }
 
-    /// Whether Translate can run: a target is chosen, and the source is one
-    /// Apple translates. A page in a language Apple does not translate waits
-    /// for the person to choose a source language themselves.
-    var canTranslate: Bool {
-        !targetID.isEmpty && (unsupportedSourceID == nil || !sourceID.isEmpty)
+    /// Whether a page in another language shows, which its menus then name.
+    var isOffered: Bool { phase != .none }
+
+    /// How much is done, or nil while that isn't known.
+    var progress: Double? {
+        guard case .translating(let completed, let total) = phase, total > 0 else { return nil }
+        return Double(completed) / Double(total)
     }
 
-    var showsToolbar: Bool {
-        isOffered && !isDismissed
-            && (isManuallyPresented || (offersTranslation && !automaticallyTranslates))
+    var sourceName: String { Self.name(of: sourceID) }
+    var targetName: String { Self.name(of: targetID) }
+
+    /// What the page's menus and its shortcut do now.
+    var actionTitle: LocalizedStringResource {
+        switch phase {
+        case .none, .offered, .unavailable: targetID.isEmpty ? "Translate Page" : "Translate to \(targetName)"
+        case .translating: "Stop Translating"
+        case .translated: "View Original"
+        }
     }
 
-    func updatePreferences(
-        automaticallyTranslates: Bool, offersTranslation: Bool,
-        languageRules: [TranslationRule] = []
+    // MARK: - Initializers
+
+    init(
+        preferredLanguages: @escaping () -> [String] = { Locale.preferredLanguages },
+        support: @escaping SupportCheck = BrowserTranslationPreference.support
     ) {
-        if languageRules != self.languageRules {
-            if isAutomaticOperation { cancel() }
-            self.languageRules = languageRules
-            automaticAttempted = false
-        }
-        if automaticallyTranslates && !self.automaticallyTranslates {
-            automaticAttempted = false
-            isDismissed = false
-            isManuallyPresented = false
-        }
-        self.automaticallyTranslates = automaticallyTranslates
-        self.offersTranslation = offersTranslation
-    }
-    var targetName: String { languageName(targetID) }
-
-    func languageName(_ identifier: String) -> String {
-        guard !identifier.isEmpty else { return String(localized: "Detect Language") }
-        return Locale.current.localizedString(forIdentifier: identifier) ?? identifier
+        self.preferredLanguages = preferredLanguages
+        self.support = support
     }
 
-    /// Apple's low-latency models where they cover the pair, and Apple's
-    /// default model for a language they leave out, such as Swedish.
-    private func usesLowLatency(from source: String, to target: String) -> Bool {
-        supportedLanguages.usesLowLatency(from: source, to: target)
-    }
+    // MARK: - Actions - Offering
 
-    private func availabilityStatus(from source: String, to target: String) async -> LanguageAvailability.Status {
-        await BrowserTranslationPreference.status(
-            from: .init(identifier: source), to: .init(identifier: target),
-            lowLatency: usesLowLatency(from: source, to: target))
-    }
-
-    private func unsupportedNotice(for identifier: String) -> String {
-        String(localized: "Apple Translation doesn’t support \(languageName(identifier)).")
-    }
-
-    /// Whole-page translation rewrites the live DOM of `document`, the page's
-    /// main document on whichever engine shows it.
-    func setActive(_ active: Bool, in document: BrowserTranslationDocument, hostID: UUID? = nil) {
-        // Reparenting a live page can mount its next host before the previous
-        // host disappears. Only the current host may end that presentation.
-        if !active, let hostID, activeHostID != hostID { return }
-        activeHostID = active ? hostID : nil
+    /// Finds out what language the page in `document` is in once it has
+    /// loaded, and offers to translate one the person doesn't read.
+    func look(at document: BrowserTranslationDocument?) async {
+        guard let document, phase == .none else { return }
         self.document = document
-        isActive = active
-        if !active { cancel() }
+        let revision = revision
+        guard let sample = try? await document.sample(), let source = await BrowserPageLanguage.identifier(of: sample),
+            revision == self.revision, phase == .none
+        else { return }
+        let preferred = preferredLanguages()
+        guard !BrowserTranslationPreference.reads(source, preferred: preferred) else { return }
+        // Most people's first language is one Apple has; where it isn't, the
+        // next they read may be.
+        var target = preferred.first ?? TranslationChoice.fallbackPreferredLanguage
+        var isAvailable = false
+        for language in preferred.isEmpty ? [target] : preferred {
+            guard await support(source, language) != .unsupported else { continue }
+            target = language
+            isAvailable = true
+            break
+        }
+        guard revision == self.revision, phase == .none else { return }
+        offer(from: source, to: target, in: document, isAvailable: isAvailable)
     }
 
-    /// Detects the page's language once it settles. The page's host cancels
-    /// detection when the page starts loading again and runs it anew.
-    func detect() async {
-        guard isActive, !hasDetected, !isWorking, let document else { return }
-        let revision = documentRevision
+    /// Offers the page in `document`, which is in `source`, in `target`.
+    func offer(
+        from source: String, to target: String, in document: BrowserTranslationDocument, isAvailable: Bool = true
+    ) {
+        self.document = document
+        sourceID = source
+        targetID = target
+        phase = isAvailable ? .offered : .unavailable
+    }
+
+    /// Translates the page, stops doing so, or brings the original back,
+    /// whichever `actionTitle` says.
+    func act() {
+        switch phase {
+        case .none: break
+        case .unavailable: report(Self.unavailableMessage(from: sourceName, to: targetName))
+        case .offered: Task { await start() }
+        case .translating, .translated: showOriginal()
+        }
+    }
+
+    // MARK: - Actions - Translating
+
+    /// Has the view that shows the page begin a session with Apple's models.
+    func start() async {
+        guard phase == .offered else { return }
+        phase = .translating(completed: 0, total: 0)
+        let revision = revision
+        let support = await support(sourceID, targetID)
+        guard revision == self.revision, isWorking else { return }
+        var next = TranslationSession.Configuration(
+            source: .init(identifier: sourceID), target: .init(identifier: targetID))
+        if #available(iOS 26.4, macOS 26.4, *) {
+            let isFast =
+                switch support {
+                case .installed(let isFast), .downloadable(let isFast): isFast
+                case .unsupported: false
+                }
+            next.preferredStrategy = isFast ? .lowLatency : .highFidelity
+        }
+        configuration = next
+    }
+
+    /// Translates with `translator` for as long as the page shows: what it
+    /// has, then what it gains. The view that shows the page calls this, and
+    /// again when the page comes back on screen.
+    func run(using translator: any BrowserPageTranslator) async {
+        guard isWorking || phase == .translated, self.translator == nil, let document else { return }
+        let runID = UUID()
+        self.runID = runID
+        self.translator = translator
+        let revision = revision
+        defer { if self.runID == runID { self.translator = nil } }
         do {
-            for attempt in 0..<Self.detectionAttempts {
-                try await Task.sleep(for: attempt == 0 ? Self.firstDetectionDelay : Self.detectionRetryDelay)
-                guard isActive, revision == documentRevision, !isWorking else { return }
-                let sample = try await document.sample()
-                let detected = await Task.detached(priority: .utility) { Self.detectedLanguage(in: sample) }.value
-                try Task.checkCancellation()
-                guard isActive, revision == documentRevision, !isWorking else { return }
-                guard let detected else { continue }
-                hasDetected = true
-                sourceID = detected
-                await loadLanguages()
-                guard isActive, revision == documentRevision, !isWorking, !Task.isCancelled else { return }
-                let detectedLanguage = Locale.Language(identifier: detected)
-                let supported =
-                    languages.first { $0.minimalIdentifier == detectedLanguage.minimalIdentifier }
-                    ?? languages.first {
-                        $0.languageCode == detectedLanguage.languageCode && $0.script == detectedLanguage.script
-                    }
-                // Apple lists every language it translates, so one missing from
-                // a loaded list is not offered and cannot be chosen. A page in
-                // the person's own language says so too, for when they open
-                // translation themselves.
-                if supported == nil, !languages.isEmpty {
-                    sourceID = ""
-                    unsupportedSourceID = detected
-                    status = unsupportedNotice(for: detected)
-                    return
-                }
-                sourceID = supported?.minimalIdentifier ?? detected
-                guard languageRules.decision(for: detected, preferring: Locale.preferredLanguages.first)?.offers == true
-                else { return }
-                if let target = languageRules.decision(for: sourceID)?.target, automaticallyTranslates {
-                    targetID = target
-                }
-                let availability = await availabilityStatus(from: sourceID, to: targetID)
-                guard isActive, revision == documentRevision, !isWorking, !Task.isCancelled else { return }
-                isOffered = availability != .unsupported
-                detectedInstalledPair = availability == .installed ? "\(sourceID)|\(targetID)" : nil
-                return
+            if isWorking {
+                let token = UUID().uuidString
+                self.token = token
+                // Only the person's own Translate gets here, so this is where
+                // the system may ask to download the models.
+                try await translator.prepare()
+                guard try await document.begin(token: token) else { throw TranslationError.nothingToTranslate }
             }
-            hasDetected = true
+            guard let token else { return }
+            repeat {
+                try await translate(document, under: token, using: translator)
+                if isWorking { phase = .translated }
+            } while try await document.waitForAdditions(token: token)
         } catch {
-            // Detection never interrupts navigation or requests a model download.
+            guard self.runID == runID, revision == self.revision, isWorking else { return }
+            end()
+            if !(error is CancellationError) { report(message(for: error)) }
         }
     }
 
-    nonisolated static func detectedLanguage(in sample: BrowserTranslationDocument.Sample) -> String? {
-        guard sample.text.unicodeScalars.filter({ CharacterSet.letters.contains($0) }).count >= minimumSampleLetters
-        else { return nil }
-        let recognizer = NLLanguageRecognizer()
-        recognizer.processString(sample.text)
-        let dominant = recognizer.dominantLanguage
-        let confidence = dominant.map { recognizer.languageHypotheses(withMaximum: 1)[$0, default: 0] } ?? 0
-        if sample.text.count >= confidentSampleLength, confidence >= confidentGuess { return dominant?.rawValue }
-        // Search pages and other mixed-language interfaces can have a weak
-        // statistical result while explicitly declaring the document language.
-        let declared = Locale.Language(identifier: sample.declaredLanguage)
-        if !sample.declaredLanguage.isEmpty, let code = declared.languageCode?.identifier, code != "und" {
-            return declared.minimalIdentifier
-        }
-        return sample.text.count >= shortSampleLength && confidence >= shortSampleGuess ? dominant?.rawValue : nil
-    }
-
-    func loadLanguages() async {
-        guard languages.isEmpty else { return }
-        let load =
-            languageLoadTask
-            ?? Task { await BrowserTranslationPreference.languages() }
-        languageLoadTask = load
-        let loaded = await load.value
-        supportedLanguages = loaded
-        languages = loaded.all.sorted {
-            languageName($0.minimalIdentifier).localizedStandardCompare(languageName($1.minimalIdentifier))
-                == .orderedAscending
-        }
-        languageLoadTask = nil
-        guard targetID.isEmpty else { return }
-        let preferred = Locale.Language(
-            identifier: Locale.preferredLanguages.first ?? TranslationChoice.fallbackPreferredLanguage)
-        targetID = BrowserTranslationPreference.preferredTarget(in: languages, preferred: preferred).minimalIdentifier
-    }
-
-    func refreshInstalledLanguages(force: Bool = false) async {
-        await loadLanguages()
-        let check = languageStatusID
-        guard force || languageCheckID != check else { return }
-        languageCheckID = check
-        let identifiers = languages.map(\.minimalIdentifier)
-        // Apple reports installed pairs. A positive result confirms both
-        // languages; unsupported/supported pairs do not prove either is absent.
-        var pairs = identifiers.map { [$0, targetID] }
-        if !sourceID.isEmpty { pairs += identifiers.map { [sourceID, $0] } }
-        let installed = await Self.installedLanguages(in: pairs, supported: supportedLanguages)
-        guard !Task.isCancelled, check == languageStatusID else {
-            if languageCheckID == check { languageCheckID = nil }
-            return
-        }
-        installedLanguageIDs = installed
-    }
-
-    private nonisolated static func installedLanguages(
-        in pairs: [[String]], supported: BrowserTranslationPreference.Languages
-    ) async -> Set<String> {
-        await withTaskGroup(of: [String].self, returning: Set<String>.self) { group in
-            var iterator = pairs.makeIterator()
-            func enqueue(_ pair: [String]) {
-                group.addTask {
-                    guard !Task.isCancelled, !pair[0].isEmpty, !pair[1].isEmpty else { return [] }
-                    let lowLatency = supported.usesLowLatency(from: pair[0], to: pair[1])
-                    let status = await BrowserTranslationPreference.status(
-                        from: .init(identifier: pair[0]), to: .init(identifier: pair[1]), lowLatency: lowLatency)
-                    return status == .installed ? pair : []
-                }
-            }
-            for _ in 0..<4 { if let pair = iterator.next() { enqueue(pair) } }
-            var installed: Set<String> = []
-            for await pair in group {
-                installed.formUnion(pair)
-                if !Task.isCancelled, let next = iterator.next() { enqueue(next) }
-            }
-            return installed
-        }
-    }
-
-    func present() {
-        isManuallyPresented = true
-        isOffered = true
-        isDismissed = false
-        Task { await loadLanguages() }
-    }
-
-    func automaticallyTranslateIfAvailable(enabled: Bool) async {
-        if !enabled, isAutomaticOperation { cancel() }
-        guard enabled, isActive, hasDetected, !isDismissed,
-            !automaticAttempted, !isWorking, !isTranslated, !sourceID.isEmpty
-        else { return }
-        let revision = documentRevision
-        let source = Locale.Language(identifier: sourceID)
-        guard let mappedTarget = languageRules.decision(for: sourceID)?.target else { return }
-        let target = Locale.Language(identifier: mappedTarget)
-        let confirmedPair = detectedInstalledPair == "\(sourceID)|\(target.minimalIdentifier)"
-        let availability: LanguageAvailability.Status
-        if confirmedPair {
-            availability = .installed
-        } else {
-            availability = await BrowserTranslationPreference.status(
-                from: source, to: target, lowLatency: usesLowLatency(from: sourceID, to: target.minimalIdentifier))
-        }
-        guard !Task.isCancelled, isActive, revision == documentRevision,
-            source == Locale.Language(identifier: sourceID),
-            languageRules.decision(for: sourceID)?.target == mappedTarget,
-            !isWorking, !isTranslated,
-            !automaticAttempted, !isDismissed
-        else { return }
-        automaticAttempted = true
-        targetID = target.minimalIdentifier
-        guard availability == .installed else {
-            status = String(localized: "Download languages to translate automatically. Tap Translate to continue.")
-            return
-        }
-        #if !targetEnvironment(simulator)
-            // The host asks only where ``canTranslateAutomatically``.
-            guard #available(macOS 26, *) else {
-                status = String(localized: "Automatic translation is unavailable. Tap Translate to try manually.")
-                return
-            }
-            targetID = target.minimalIdentifier
-            isWorking = true
-            isAutomaticOperation = true
-            status = String(localized: "Automatically translating to \(targetName)…")
-            // This session cannot request downloads or present consent UI.
-            let installedSession: TranslationSession
-            if #available(iOS 26.4, macOS 26.4, *), usesLowLatency(from: sourceID, to: target.minimalIdentifier) {
-                installedSession = TranslationSession(
-                    installedSource: source, target: target, preferredStrategy: .lowLatency)
-            } else {
-                installedSession = TranslationSession(installedSource: source, target: target)
-            }
-            await run(using: installedSession, configuration: nil)
-        #endif
-    }
-
-    func setToolbarVisible(_ visible: Bool) {
-        guard visible != showsToolbar else { return }
-        if visible { present() } else { dismiss() }
-    }
-
-    func toggleToolbarVisibility() {
-        setToolbarVisible(!showsToolbar)
-    }
-
-    func dismiss() {
-        automaticAttempted = true
-        isDismissed = true
-        // Hiding chrome must not cancel a running page translation.
-    }
-
-    func start() {
-        guard isActive, !isWorking, canTranslate else { return }
-        isManuallyPresented = true
-        automaticAttempted = true
-        isAutomaticOperation = false
-        isOffered = true
-        isDismissed = false
-        #if targetEnvironment(simulator)
-            status = String(
-                localized: "Apple Translation requires a physical device. It is not available in Simulator.")
-            showsInformation = true
-        #else
-            isWorking = true
-            status = String(localized: "Preparing translation…")
-            var next = lastConfiguration ?? .init()
-            next.source = sourceID.isEmpty ? nil : .init(identifier: sourceID)
-            next.target = .init(identifier: targetID)
-            if #available(iOS 26.4, macOS 26.4, *) {
-                next.preferredStrategy = usesLowLatency(from: sourceID, to: targetID) ? .lowLatency : .highFidelity
-            }
-            next.invalidate()
-            lastConfiguration = next
-            configuration = next
-        #endif
-    }
-
-    func run(using session: TranslationSession, configuration expected: TranslationSession.Configuration?) async {
-        guard expected != nil || isAutomaticOperation,
-            expected == configuration, isActive, isWorking, let document
-        else { return }
-        let automatic = isAutomaticOperation
-        self.session = session
-        let revision = documentRevision
-        let operation = UUID().uuidString
-        token = operation
-        defer {
-            if token == operation {
-                isWorking = false
-                configuration = nil
-                self.session = nil
-                isAutomaticOperation = false
-                downloadRevision &+= 1
-            }
-        }
-        do {
-            if automatic {
-                let ready: Bool
-                if #available(macOS 26, *) {
-                    ready = await session.isReady
-                } else {
-                    ready = false
-                }
-                try validate(operation, revision: revision)
-                guard ready else {
-                    status = String(localized: "Automatic translation is unavailable. Tap Translate to try manually.")
-                    return
-                }
-            }
-            let capture = try await document.capture(token: operation)
-            try validate(operation, revision: revision)
-            isTranslated = false
-            guard !capture.texts.isEmpty else {
-                status = String(
-                    localized:
-                        "No supported page text was found. Editable fields, embedded pages, and images are excluded.")
-                return
-            }
-            // Only an explicit Translate action reaches the framework's model
-            // download consent UI. Auto-detection never prepares a session.
-            if !automatic { try await session.prepareTranslation() }
-            try validate(operation, revision: revision)
-            var applied = 0
-            var completed = 0
-            try await Self.translate(capture.texts, using: session) { updates in
-                try self.validate(operation, revision: revision)
-                applied += try await document.apply(updates, token: operation)
-                try self.validate(operation, revision: revision)
-                completed += updates.count
-                self.isTranslated = applied > 0
-                self.status =
-                    automatic
-                    ? String(localized: "Automatically translating… \(completed) of \(capture.texts.count)")
-                    : String(localized: "Translating… \(completed) of \(capture.texts.count)")
-            }
-            translatedSourceID = sourceID
-            translatedTargetID = targetID
-            if capture.isLimited || applied < capture.texts.count {
-                status =
-                    automatic
-                    ? String(
-                        localized:
-                            "Automatically translated available text to \(targetName). Some content was too large or changed during translation."
-                    )
-                    : String(
-                        localized:
-                            "Translated available text. Some content was too large or changed during translation.")
-            } else {
-                status =
-                    automatic
-                    ? String(localized: "Automatically translated to \(targetName)")
-                    : String(localized: "Translated to \(targetName)")
-            }
-        } catch {
-            guard token == operation, revision == documentRevision else { return }
-            try? await document.restore(token: operation)
-            guard token == operation, revision == documentRevision else { return }
-            isTranslated = false
-            status =
-                error is CancellationError
-                ? String(localized: "Translation cancelled. Original text restored.")
-                : String(localized: "Translation could not finish. \(error.localizedDescription)")
-        }
-    }
-
-    // Build requests and consume responses away from the UI executor. Repeated
-    // text is translated once, and the first result reaches the page immediately.
-    private nonisolated static func translate(
-        _ texts: [String], using session: TranslationSession,
-        receive: @MainActor @Sendable ([BrowserTranslationDocument.Update]) async throws -> Void
+    /// Translates everything `document` has without a translation.
+    private func translate(
+        _ document: BrowserTranslationDocument, under token: String, using translator: any BrowserPageTranslator
     ) async throws {
-        let indices = Dictionary(grouping: texts.indices, by: { texts[$0] })
-        var seen: Set<String> = []
-        let requests = texts.enumerated().compactMap { index, text -> TranslationSession.Request? in
-            guard seen.insert(text).inserted else { return nil }
-            return TranslationSession.Request(sourceText: text, clientIdentifier: String(index))
-        }
-        var pending: [BrowserTranslationDocument.Update] = []
-        var lastDelivery: ContinuousClock.Instant?
-        for try await response in session.translate(batch: requests) {
-            try Task.checkCancellation()
-            guard let identifier = response.clientIdentifier, let index = Int(identifier), texts.indices.contains(index)
-            else { continue }
-            pending += (indices[texts[index]] ?? []).map { .init(index: $0, text: response.targetText) }
-            let now = ContinuousClock.now
-            if lastDelivery == nil || pending.count >= Self.deliveryBatchSize
-                || lastDelivery!.duration(to: now) >= Self.deliveryInterval
-            {
-                try await receive(pending)
-                pending.removeAll(keepingCapacity: true)
-                lastDelivery = now
+        while true {
+            let batch = try await document.next(Self.batchSize, token: token)
+            try check(token)
+            guard let batch else { throw CancellationError() }
+            guard !batch.passages.isEmpty else { return }
+            advance(by: 0, of: batch.total)
+            try await translator.translate(batch.passages) { updates in
+                try self.check(token)
+                try await document.apply(updates, token: token)
+                self.advance(by: updates.count)
             }
         }
-        if !pending.isEmpty { try await receive(pending) }
     }
 
-    private func validate(_ operation: String, revision: Int) throws {
+    /// Throws once the translation under `token` ended.
+    private func check(_ token: String) throws {
         try Task.checkCancellation()
-        guard isActive, token == operation, documentRevision == revision else { throw CancellationError() }
+        guard self.token == token else { throw CancellationError() }
     }
 
-    func suspend() {
-        activeHostID = nil
-        isActive = false
-        cancel()
+    private func advance(by completed: Int, of total: Int? = nil) {
+        guard case .translating(let done, let all) = phase else { return }
+        phase = .translating(completed: done + completed, total: total ?? all)
     }
 
+    // MARK: - Actions - The original
+
+    /// Stops translating, or takes the translation back.
     func showOriginal() {
-        automaticAttempted = true
-        cancel(restoringCompleted: true)
+        guard isWorking || phase == .translated else { return }
+        end()
     }
 
-    func cancel(restoringCompleted: Bool = false) {
-        guard isWorking || restoringCompleted else { return }
-        // Before macOS 26 a session can't be stopped; the cleared token
-        // drops whatever it still returns.
-        if #available(macOS 26, *) { session?.cancel() }
-        session = nil
+    /// The page left the screen. A translation under way ends, since its
+    /// session goes with the view, and one that is done stays.
+    func suspend() {
+        if isWorking { end() }
+    }
+
+    /// Puts the page's own words back and offers the translation again.
+    private func end() {
+        translator?.cancel()
+        translator = nil
+        runID = nil
         configuration = nil
-        isWorking = false
-        isAutomaticOperation = false
-        let previous = token
-        token = nil
-        isTranslated = false
-        status = String(localized: "Original page")
-        if let previous, let document {
-            let revision = documentRevision
-            let restoration = Task { try await document.restore(token: previous) }
-            restorationTask = restoration
-            Task {
-                do { try await restoration.value } catch {
-                    guard token == nil, revision == documentRevision else { return }
-                    status = String(localized: "The page could not be restored. Reload to show the original document.")
-                }
-            }
-        }
+        phase = .offered
+        guard let token, let document else { return }
+        self.token = nil
+        restoration = Task { try await document.restore(token: token) }
     }
 
     func prepareForReaderMode() async throws {
-        reset()
-        try await restorationTask?.value
+        showOriginal()
+        try await restoration?.value
     }
+
+    // MARK: - Actions - Navigation
 
     func documentURLDidChange(from previous: URL?, to next: URL?) {
         // In-document anchors retain their translation; a new route does not.
@@ -565,21 +268,60 @@ final class BrowserPageTranslation {
             previous?.absoluteString.split(separator: "#", maxSplits: 1).first
                 != next?.absoluteString.split(separator: "#", maxSplits: 1).first
         else { return }
+        let document = document
         reset()
+        // A page that goes somewhere without loading has nobody else to say so.
+        lookAgain = Task { [weak self] in
+            guard (try? await Task.sleep(for: Self.routeSettling)) != nil else { return }
+            await self?.look(at: document)
+        }
     }
 
+    /// Forgets the document, which another is about to replace.
     func reset() {
-        cancel(restoringCompleted: true)
-        documentRevision &+= 1
-        hasDetected = false
-        automaticAttempted = false
-        detectedInstalledPair = nil
+        lookAgain?.cancel()
+        showOriginal()
+        revision &+= 1
+        phase = .none
         sourceID = ""
-        unsupportedSourceID = nil
-        isOffered = false
-        isManuallyPresented = false
-        isDismissed = false
-        showsInformation = false
-        status = ""
+        targetID = ""
+        problem = nil
+    }
+
+    // MARK: - Actions - Words
+
+    private func report(_ message: String) { problem = Problem(message: message) }
+
+    private func message(for error: any Error) -> String {
+        switch error {
+        case TranslationError.unsupportedSourceLanguage, TranslationError.unsupportedTargetLanguage,
+            TranslationError.unsupportedLanguagePairing:
+            return Self.unavailableMessage(from: sourceName, to: targetName)
+        case TranslationError.nothingToTranslate:
+            return String(localized: "This page has no text to translate.")
+        default:
+            if #available(iOS 26, macOS 26, *), case TranslationError.notInstalled = error {
+                return String(localized: "\(sourceName) isn’t downloaded yet.")
+            }
+            return String(localized: "This page couldn’t be translated.")
+        }
+    }
+
+    private static func unavailableMessage(from source: String, to target: String) -> String {
+        #if targetEnvironment(simulator)
+            // Simulator has none of Apple's models and says so of every pair.
+            String(localized: "Simulator can’t translate pages.")
+        #else
+            String(localized: "Apple can’t translate \(source) to \(target).")
+        #endif
+    }
+
+    /// The language as the person calls it, without its region, and with its
+    /// script only where the identifier says one, as for Chinese.
+    private static func name(of identifier: String) -> String {
+        let language = Locale.Language.Components(identifier: identifier)
+        let name = [language.languageCode?.identifier, language.script?.identifier].compactMap(\.self).joined(
+            separator: "-")
+        return Locale.current.localizedString(forIdentifier: name) ?? identifier
     }
 }

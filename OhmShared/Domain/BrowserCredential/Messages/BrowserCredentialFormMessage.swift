@@ -17,13 +17,13 @@ struct BrowserCredentialFormFields: Sendable {
     let hasVisiblePasswordField: Bool?
     let fieldRect: BrowserCredentialFieldRect?
     let fieldRectInTopViewport: Bool
+    let signIn: SignInSight?
     let containsKey: Bool
     let containsFields: Bool
     let containsFocusedField: Bool
     let containsValues: Bool
     let containsSubmission: Bool
 
-    var hasInvalidFields: Bool { containsFields && fields == nil }
     var hasInvalidValues: Bool { containsValues && values == nil }
 
     /// Whether every value belongs to one of the message's fields.
@@ -78,6 +78,13 @@ struct BrowserCredentialFormMessage: Sendable, Decodable, CustomStringConvertibl
         let label: String?
     }
 
+    /// What the content script says a page shows about being signed in.
+    private struct WireSignIn: Decodable {
+        let asks: Bool
+        let offersWayOut: Bool
+        let account: String?
+    }
+
     // MARK: - Static Variables
 
     static let contractVersion = 2
@@ -125,6 +132,11 @@ struct BrowserCredentialFormMessage: Sendable, Decodable, CustomStringConvertibl
     /// engine places a frame it draws in its own view.
     private(set) var fieldRectInTopViewport: Bool
 
+    /// What the page showed about being signed in as the person pressed
+    /// `control` on it.
+    let signIn: SignInSight?
+    let control: String?
+
     /// The message with its field placed in the top page's viewport, for a
     /// frame whose own viewport's corner sits `offset` CSS pixels into it.
     func placed(atFrameOffset offset: (x: Double, y: Double)) -> Self {
@@ -155,6 +167,8 @@ struct BrowserCredentialFormMessage: Sendable, Decodable, CustomStringConvertibl
         case hasVisiblePasswordField
         case fieldRect
         case topViewport
+        case signIn
+        case control
     }
 
     // MARK: - Initializers
@@ -195,6 +209,10 @@ struct BrowserCredentialFormMessage: Sendable, Decodable, CustomStringConvertibl
             hasVisiblePasswordField: try? container.decodeIfPresent(Bool.self, forKey: .hasVisiblePasswordField),
             fieldRect: try? container.decodeIfPresent(BrowserCredentialFieldRect.self, forKey: .fieldRect),
             fieldRectInTopViewport: (try? container.decodeIfPresent(Bool.self, forKey: .topViewport)) ?? false,
+            signIn: (try? container.decodeIfPresent(WireSignIn.self, forKey: .signIn)).map {
+                SignInSight(
+                    asks: $0.asks, offersWayOut: $0.offersWayOut, account: $0.account.map { Self.clipped($0) })
+            },
             containsKey: container.contains(.key),
             containsFields: container.contains(.fields),
             containsFocusedField: container.contains(.focusedField),
@@ -217,6 +235,8 @@ struct BrowserCredentialFormMessage: Sendable, Decodable, CustomStringConvertibl
         hasVisiblePasswordField = fieldMessage.hasVisiblePasswordField
         fieldRect = fieldMessage.fieldRect
         fieldRectInTopViewport = fieldMessage.fieldRectInTopViewport
+        signIn = fieldMessage.signIn
+        control = Self.text(.control, in: container, maximumLength: Self.maximumTextLength)
     }
 
     // MARK: - Actions - Reading

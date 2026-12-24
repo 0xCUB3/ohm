@@ -1,0 +1,1 @@
+Run sandboxed Playwright-style JS against Ohm tabs (`page`, `page.locator(cssOrRef)`, `tabs.get(id)`, `withTab`, `withTabs`, `snapshot`, `click`, `fill`, `fs`). `page` is the tab the person is looking at when it is the chat's or attached, else the last one used; the result names it. To read code in an editor, use `page.locator(css).innerText()` or `page.read()`.

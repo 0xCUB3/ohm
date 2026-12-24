@@ -10,7 +10,7 @@ public sealed partial class ShortcutCommand {
     public static readonly ShortcutCommand ToggleSelectedTabPinned = new(Kinds.ToggleSelectedTabPinned,
         name: "toggleSelectedTabPinned", ShortcutSection.Tabs, title: "Pin or Unpin Current Tab", symbol: "pin",
         shortcuts: Everywhere(Character("d", Command)), searchTerms: "favorite bookmark pin unpin",
-        menuTitle: "Pin or Unpin Tab", availableWhen: (facts, _) => facts.ShownTab is not null,
+        menuTitle: "Pin Tab", availableWhen: (facts, _) => facts.ShownTab is not null,
         whenPageUsesKeys: ShortcutPreference.UseBoth,
         perform: run => {
             if (run.ShownSpace is { } space && run.ShownTab is { } tab)
@@ -192,7 +192,7 @@ public sealed partial class ShortcutCommand {
     // It came after people could customize, so it waits for the keys a person chooses.
     public static readonly ShortcutCommand ToggleSelectedTabSaved = new(Kinds.ToggleSelectedTabSaved,
         name: "toggleSelectedTabSaved", ShortcutSection.Tabs, title: "Save or Unsave Current Tab", symbol: "bookmark",
-        searchTerms: "saved tabs keep bookmark unsave current", menuTitle: "Save or Unsave Tab",
+        searchTerms: "saved tabs keep bookmark unsave current", menuTitle: "Save Tab",
         availableWhen: (facts, _) => facts.ShownTab is { IsStartPage: false },
         whenPageUsesKeys: ShortcutPreference.UseBoth,
         perform: run => {

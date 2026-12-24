@@ -29,21 +29,6 @@ struct OhmColorFill: Equatable, Sendable {
 
     var isGradient: Bool { colors.count > 1 }
 
-    var shaded: OhmColorFill {
-        OhmColorFill(
-            colors.map { c in
-                BrandColor(
-                    red: max(0, c.red * 0.85),
-                    green: max(0, c.green * 0.85),
-                    blue: max(0, c.blue * 0.85),
-                    alpha: c.alpha
-                )
-            },
-            kind: kind,
-            degrees: degrees
-        )
-    }
-
     init(_ color: BrandColor) {
         self.colors = [color]
         self.kind = .linear
@@ -54,25 +39,5 @@ struct OhmColorFill: Equatable, Sendable {
         self.colors = colors.isEmpty ? [SpaceBranding.fallbackColor] : colors
         self.kind = kind
         self.degrees = degrees
-    }
-
-    func blended(toward other: OhmColorFill, by amount: Double) -> OhmColorFill {
-        let t = min(max(amount, 0), 1)
-        let count = max(colors.count, other.colors.count)
-        let mixed = (0..<count).map { idx -> BrandColor in
-            let a = colors[min(idx, colors.count - 1)]
-            let b = other.colors[min(idx, other.colors.count - 1)]
-            return BrandColor(
-                red: a.red + (b.red - a.red) * t,
-                green: a.green + (b.green - a.green) * t,
-                blue: a.blue + (b.blue - a.blue) * t,
-                alpha: a.alpha + (b.alpha - a.alpha) * t
-            )
-        }
-        return OhmColorFill(
-            mixed,
-            kind: t < 0.5 ? kind : other.kind,
-            degrees: degrees + (other.degrees - degrees) * t
-        )
     }
 }

@@ -1,5 +1,4 @@
 import {
-    EngineKind,
     ExtensionIcons,
     type InstalledExtension,
     ListExtensions,
@@ -98,7 +97,7 @@ export class ExtensionRegistry {
             accept();
         });
         try {
-            await this.session.core.send(ListExtensions({ spaceId: space.id, engine: EngineKind.chromium }));
+            await this.session.core.send(ListExtensions({ spaceId: space.id }));
             return await reported;
         } finally {
             stop?.();

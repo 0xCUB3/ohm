@@ -106,18 +106,6 @@ final class BrowserWebKitFeatureFlagRegistry:
         }
     }
 
-    func value(
-        forKey key: String,
-        in preferences: WKPreferences
-    ) -> Bool? {
-        guard let featureObject = featureObjectsByKey[key],
-            preferences.responds(to: Self.isEnabledSelector)
-        else { return nil }
-        let implementation = preferences.method(for: Self.isEnabledSelector)
-        let getter = unsafeBitCast(implementation, to: FeatureBooleanGetter.self)
-        return getter(preferences, Self.isEnabledSelector, featureObject)
-    }
-
     private static func feature(
         from object: NSObject
     ) -> BrowserWebKitFeatureFlag? {

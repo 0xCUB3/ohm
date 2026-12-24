@@ -18,6 +18,7 @@ public sealed record ReleasePage(Guid PageId, bool KeepsState) : PageIntent {
             if (!KeepsState) pages.ForgetUnloaded(PageId);
             return;
         }
+        pages.Watch(page, turn.Changes, watch => watch.Close(page, byItself: false, pages.Clock.Now));
         if (page.TabId is null && KeepsState) pages.RememberUnloaded(pages.Transient(page) with { MovesBetweenWindows = false });
         turn.Changes.Publish(new PageRemoved(page.Id));
         if (page.Phase.HoldsEnginePage) pages.Close(page, KeepsState, turn.Issue);

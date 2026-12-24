@@ -3,6 +3,12 @@ import Foundation
 
 /// Stable reference to a live DOM element captured inside an isolated probe world.
 public struct PageRef: Sendable, Codable, Equatable {
+    /// Frames of other sites number theirs from here on, each with as many to itself.
+    public static let otherSiteFrames = 100
+
+    /// Whether it is in a frame of another site than the page's own.
+    public var isInOtherSite: Bool { frameID >= Self.otherSiteFrames }
+
     public let raw: String
     public let generation: Int
     public let frameID: Int
@@ -54,22 +60,6 @@ public struct PageRef: Sendable, Codable, Equatable {
         self.href = href
         self.value = value
         self.actions = actions
-    }
-}
-
-/// Read-only description of an interstitial bot challenge detected on the page.
-public struct ChallengeDescriptor: Sendable, Codable, Equatable {
-    /// `recaptcha`, `turnstile`, `hcaptcha`, `tencent`, or `image_text`.
-    public let kind: String
-    /// Snapshot ref of the widget when the probe map already knows the element, else nil.
-    public let ref: String?
-    /// Widget bounds in viewport CSS pixels, ready for a coordinate click or OCR crop.
-    public let rect: CGRect?
-
-    public init(kind: String, ref: String? = nil, rect: CGRect? = nil) {
-        self.kind = kind
-        self.ref = ref
-        self.rect = rect
     }
 }
 
@@ -148,43 +138,24 @@ public struct PageSnapshot: Sendable, Codable, Equatable {
     }
 }
 
-/// Result of hit-testing a viewport point for Inspector / Pick Element / modified-click routing.
-public struct ElementPickResult: Sendable, Codable, Equatable {
-    public let ref: PageRef
-    public let computedStyles: [String: String]
-    public let cssSelector: String
-    public let textPreview: String
-    public let frameworkHint: String?
-    public let isSensitive: Bool
-
-    public init(
-        ref: PageRef,
-        computedStyles: [String: String],
-        cssSelector: String,
-        textPreview: String,
-        frameworkHint: String? = nil,
-        isSensitive: Bool
-    ) {
-        self.ref = ref
-        self.computedStyles = computedStyles
-        self.cssSelector = cssSelector
-        self.textPreview = textPreview
-        self.frameworkHint = frameworkHint
-        self.isSensitive = isSensitive
-    }
-}
-
 /// Supported actions executed on a validated `PageRef`.
 public enum PageActionKind: Sendable, Equatable, Codable {
     case click
+    case doubleClick
+    case rightClick
+    /// Takes the element to a point of the viewport, or to the middle of another ref.
+    case drag(to: CGPoint?, toRef: String?)
     case type(text: String, clearFirst: Bool)
     case select(value: String)
     case scroll(deltaX: Double, deltaY: Double)
     case focus
     case hover
-    case upload(fileName: String, content: String, mimeType: String)
+    /// Gives a file field the files handed over before it.
+    case upload
     /// Space-separated key names, each optionally with modifiers (`Enter`, `ArrowRight ArrowRight`, `Shift+Tab`).
     case press(keys: String)
+
+    public var isPress: Bool { if case .press = self { true } else { false } }
 }
 
 /// Outcome of executing a `PageActionKind` against a live `PageRef`.
@@ -193,112 +164,20 @@ public struct PageActionResult: Sendable, Equatable, Codable {
     public let error: String?
     public let rect: CGRect?
     public let navigatedURL: String?
+    /// Which of the page's code editors it is, by `PageEditors`, when its model is to be asked to take the text.
+    public let editor: Int?
 
     public init(
         succeeded: Bool,
         error: String? = nil,
         rect: CGRect? = nil,
-        navigatedURL: String? = nil
+        navigatedURL: String? = nil,
+        editor: Int? = nil
     ) {
         self.succeeded = succeeded
         self.error = error
         self.rect = rect
         self.navigatedURL = navigatedURL
-    }
-}
-
-/// Descriptor for a WebMCP tool discovered via `navigator.modelContext`,
-/// `<script type="application/webmcp+json">`, or declarative `<form toolname="...">`.
-public struct WebMCPToolDescriptor: Sendable, Codable, Equatable {
-    public let name: String
-    public let description: String
-    public let inputSchemaJSON: String
-    public let source: String
-    public let readOnlyHint: Bool
-
-    public init(
-        name: String,
-        description: String,
-        inputSchemaJSON: String = #"{"type":"object","properties":{}}"#,
-        source: String,
-        readOnlyHint: Bool = false
-    ) {
-        self.name = name
-        self.description = description
-        self.inputSchemaJSON = inputSchemaJSON
-        self.source = source
-        self.readOnlyHint = readOnlyHint
-    }
-}
-
-/// Outcome of invoking a WebMCP tool or declarative `form[toolname]` in the page context.
-public struct WebMCPCallResult: Sendable, Codable, Equatable {
-    public let succeeded: Bool
-    public let outputJSON: String
-    public let error: String?
-
-    public init(
-        succeeded: Bool,
-        outputJSON: String = "null",
-        error: String? = nil
-    ) {
-        self.succeeded = succeeded
-        self.outputJSON = outputJSON
-        self.error = error
-    }
-}
-
-/// Result of matching a citation quote against extracted document paragraphs.
-public struct QuoteCitationMatch: Sendable, Equatable, Codable {
-    public let paragraphIndex: Int
-    public let matchedText: String
-    public let score: Double
-
-    public init(paragraphIndex: Int, matchedText: String, score: Double) {
-        self.paragraphIndex = paragraphIndex
-        self.matchedText = matchedText
-        self.score = score
-    }
-}
-
-/// Quote-anchored citation matcher that survives DOM reflow and tab hibernation.
-public enum QuoteCitationMatcher {
-    public static func normalize(_ text: String) -> String {
-        text.components(separatedBy: .whitespacesAndNewlines)
-            .filter { !$0.isEmpty }
-            .joined(separator: " ")
-            .lowercased()
-    }
-
-    public static func bestMatch(quote: String, in paragraphs: [String]) -> QuoteCitationMatch? {
-        let normalizedQuote = normalize(quote)
-        guard !normalizedQuote.isEmpty else { return nil }
-
-        // 1. Exact or substring match on normalized text.
-        for (index, paragraph) in paragraphs.enumerated() {
-            let normParagraph = normalize(paragraph)
-            if normParagraph == normalizedQuote {
-                return QuoteCitationMatch(paragraphIndex: index, matchedText: paragraph, score: 1.0)
-            }
-            if normParagraph.contains(normalizedQuote) {
-                return QuoteCitationMatch(paragraphIndex: index, matchedText: paragraph, score: 0.95)
-            }
-        }
-
-        // 2. Token overlap fallback for minor punctuation/reflow edits.
-        let quoteTokens = Set(normalizedQuote.split(whereSeparator: { !$0.isLetter && !$0.isNumber }).map(String.init))
-        guard !quoteTokens.isEmpty else { return nil }
-
-        var best: QuoteCitationMatch?
-        for (index, paragraph) in paragraphs.enumerated() {
-            let pTokens = Set(normalize(paragraph).split(whereSeparator: { !$0.isLetter && !$0.isNumber }).map(String.init))
-            guard !pTokens.isEmpty else { continue }
-            let intersection = quoteTokens.intersection(pTokens).count
-            let score = Double(intersection) / Double(quoteTokens.count)
-            if score >= 0.6, score > (best?.score ?? 0) {
-                best = QuoteCitationMatch(paragraphIndex: index, matchedText: paragraph, score: score)
-            }
-        }
-        return best
+        self.editor = editor
     }
 }

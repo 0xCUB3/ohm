@@ -18,7 +18,7 @@ public sealed partial class OhmApp {
         var session = StoredSyncSession();
         if (device.Identity(session) is null) throw new Rejected(new NoStoredSession());
         try {
-            return session.Handle(intent, clock.Now, ids, gate);
+            return session.Handle(intent, clock.Now, ids, gate, settings, device.SyncPartsOff);
         } finally {
             WakeIfOwed();
             WakeForRequestedTurn();
@@ -38,7 +38,7 @@ public sealed partial class OhmApp {
     internal bool JournalHoldsUploads() {
         var session = StoredSyncSession();
         storedSync?.Flush();
-        return session.Answer(new PendingUploads()).Records.Count > 0;
+        return session.PendingRecords(device.SyncPartsOff).Count > 0;
     }
 
     /// Returns once every stage of the stored session's journal requested
@@ -46,7 +46,20 @@ public sealed partial class OhmApp {
     /// waiting for the host's turn or a coalescing delay, and at once while
     /// the file holds no session. It takes no lock the host's calls wait for,
     /// but it blocks, so the host never calls it on its UI thread.
-    public void SettleSync() => storedSync?.Flush();
+    public void SettleSync() {
+        storedSync?.Flush();
+        settings.Stage();
+    }
+
+    /// The settings the person's devices keep the same.
+    internal SettingsSync Settings => settings;
+
+    /// The device this one is to the others, or null while the core keeps no
+    /// session that syncs.
+    internal Guid? SyncDeviceId => storedSync?.Snapshot.Device.Id;
+
+    /// Tells the transports that something waits to travel.
+    internal void AnnounceSyncChanged() => storedSync?.AnnounceStaged();
 
     /// The session this core keeps in its file, which the cloud transport
     /// syncs. Throws `Rejected` with `NoStoredSession` while the file holds

@@ -8,7 +8,7 @@ import XCTest
 @MainActor
 final class MobileBrowserNavigationTests: XCTestCase {
 
-    func testLockedCompactDetailNeverAutomaticallyRestoresItsPage() throws {
+    func testLockedCompactShellNeverAutomaticallyRestoresItsPage() async throws {
         var locked = makeSpace(index: 195)
         let tab = TabState.Seed(title: "Protected", url: URL(string: "about:blank"), placement: .current)
         locked.tabs = [tab]
@@ -19,42 +19,96 @@ final class MobileBrowserNavigationTests: XCTestCase {
             tabs: shownTabs(in: [locked])
         )
         let pages = MobileBrowserPageStore(browser: browser, usesEphemeralWebsiteDataStores: true)
-        let access = BrowserSpaceAccessController()
-        let detail = MobileBrowserDetailView(
-            browser: browser, pages: pages, spaceAccess: access,
-            address: .constant(""), isAddressEditing: .constant(false),
-            addressFocusRequest: 0, isCommandPalettePresented: false,
-            isCompact: true, obscuresSystemSafeAreas: false,
-            showsCompactToolbar: false, compactToolbarIsHidden: false,
-            handleWebContentInteraction: {}, submitAddress: {}, beginNewTab: {},
-            showTabViewer: {}, hideCompactToolbar: {}, showCompactToolbar: {},
-            showSwipedTab: { _ in },
-            compactTransitionEnded: { _ in }
+        let access = BrowserSpaceAccessController(core: browser.core)
+        let model = MobileBrowserRootModel(
+            browser: browser,
+            pages: pages,
+            spaceAccess: access,
+            windowState: nil,
+            startupBehavior: .lastActiveTab
         )
-        let window = mountBrowserSurface(safeAreaInsets: .zero, content: detail)
+        let transientBrowsing = BrowserTransientBrowsingCoordinator()
+        let shell = OrbitMobileShellView(
+            model: model,
+            dataDeleter: MobileBrowserPageStoreRegistry(primary: pages),
+            transientBrowsing: transientBrowsing,
+            togglePrivateBrowsing: {}
+        )
+        let window = mountBrowserSurface(safeAreaInsets: .zero, content: shell)
         defer {
             window.isHidden = true
             window.rootViewController = nil
         }
 
+        try await waitUntil(timeout: .seconds(5)) { model.hasPreparedBrowser }
         XCTAssertNil(pages.activePage)
         XCTAssertFalse(pages.containsResidentPage(for: tab.id))
+        XCTAssertNil(firstWebHostView(in: window))
 
-        // The same mounted detail must still restore an authorized tab, once
-        // the person authenticated to take the protection away.
+        model.openAskTab()
+        model.openNewTab()
+        XCTAssertEqual(browser.shownTab?.id, tab.id)
+        XCTAssertNil(pages.activePage)
+
+        // The same mounted shell must still restore an authorized tab once
+        // the person authenticates, and drop its web host view again on re-lock.
         browser.unlockForTesting(locked)
-        browser.updateSpaceAccessPolicy(.open, in: locked.id)
-        window.layoutIfNeeded()
-        RunLoop.current.run(until: Date().addingTimeInterval(0.1))
-        XCTAssertEqual(pages.activePage?.tabID, tab.id)
+        try await waitUntil("unlocked page restored", timeout: .seconds(5)) { pages.activePage?.tabID == tab.id }
+        try await waitUntil("web host mounted", timeout: .seconds(5)) {
+            self.flushLayout(in: window)
+            return self.firstWebHostView(in: window) != nil
+        }
 
-        browser.updateSpaceAccessPolicy(.deviceOwnerAuthentication, in: locked.id)
-        pages.relockProtectedSpace(try XCTUnwrap(browser.shownSpace))
-        window.layoutIfNeeded()
-        RunLoop.current.run(until: Date().addingTimeInterval(0.1))
+        access.lockAll()
+        XCTAssertTrue(access.isLocked(try XCTUnwrap(browser.shownSpace)))
+        try await waitUntil("active page cleared on re-lock", timeout: .seconds(5)) { pages.activePage == nil }
+        try await waitUntil("web host removed on re-lock", timeout: .seconds(5)) {
+            self.flushLayout(in: window)
+            return self.firstWebHostView(in: window) == nil
+        }
         XCTAssertNil(pages.activePage)
         XCTAssertTrue(pages.containsResidentPage(for: tab.id))
-        XCTAssertNil(firstWebHostView(in: window))
+    }
+
+    /// A launch into a locked Space shows none of its pages, whether or not
+    /// the content rules have compiled, and unlocking it shows the selected tab.
+    func testUnlockingASpaceWhileRulesCompileActivatesItsSelectedTab() async throws {
+        var locked = makeSpace(index: 196)
+        let tab = TabState.Seed(
+            id: UUID(fixed: 1969),
+            title: "Protected",
+            url: URL(string: "https://unlock-startup.ohm.test/"),
+            placement: .current
+        )
+        locked.tabs = [tab]
+        locked.settings.accessPolicy = .deviceOwnerAuthentication
+        let contentRules = GatedMobileContentRuleListProvider()
+        defer { contentRules.resume() }
+        let browser = BrowserStore.hostingPages(
+            SessionState.Seed(spaces: [locked]),
+            showing: locked.id,
+            tabs: shownTabs(in: [locked]),
+            core: .hostingPages(contentRuleLists: contentRules)
+        )
+        let pages = MobileBrowserPageStore(browser: browser, usesEphemeralWebsiteDataStores: true)
+        let access = BrowserSpaceAccessController(core: browser.core)
+        let model = MobileBrowserRootModel(
+            browser: browser,
+            pages: pages,
+            spaceAccess: access,
+            windowState: nil,
+            startupBehavior: .lastActiveTab
+        )
+
+        model.prepareBrowser()
+        XCTAssertTrue(model.hasPreparedBrowser)
+        XCTAssertNil(pages.activePage)
+
+        browser.unlockForTesting(locked)
+        XCTAssertFalse(model.selectedSpaceIsLocked)
+        model.selectionChanged()
+
+        XCTAssertEqual(pages.activePage?.tabID, tab.id)
     }
 
     /// A private window's website data lives only as long as private
@@ -198,7 +252,7 @@ final class MobileBrowserNavigationTests: XCTestCase {
         XCTAssertEqual(remover.removedProfileIDs, [space.profileID])
     }
 
-    func testPageStoreCriticalPressureUnloadsOnlyTheOldestEligibleTab() async throws {
+    func testPageStoreMemoryPressureRespectsMobileWarningAndCriticalLimits() async throws {
         let tabs = (1...8).map { index in
             TabState.Seed(
                 id: UUID(fixed: 460 + index),
@@ -240,10 +294,19 @@ final class MobileBrowserNavigationTests: XCTestCase {
             try await showDocument(in: try XCTUnwrap(pages.activePage))
         }
 
-        monitor.relieve(.critical, at: squeeze)
+        // Mobile keeps at most 4 live tab pages under its core livePageBudget
+        // (tabs[4...7] remain resident after visiting tabs[0...7]).
+        XCTAssertEqual(pages.residentPageCount, 4)
 
-        XCTAssertEqual(pages.residentPageCount, tabs.count - 1)
-        XCTAssertFalse(pages.containsResidentPage(for: tabs[0].id))
+        // Warning pressure on Mobile releases only the oldest eligible off-screen tab.
+        monitor.relieve(.warning, at: squeeze)
+        XCTAssertEqual(pages.residentPageCount, 3)
+        XCTAssertFalse(pages.containsResidentPage(for: tabs[4].id))
+        XCTAssertTrue(pages.containsResidentPage(for: tabs[7].id))
+
+        // Critical pressure on Mobile releases every eligible off-screen tab, keeping the shown tab.
+        monitor.relieve(.critical, at: squeeze.addingTimeInterval(1))
+        XCTAssertEqual(pages.residentPageCount, 1)
         XCTAssertTrue(pages.containsResidentPage(for: tabs[7].id))
         XCTAssertEqual(pages.activePage?.tabID, tabs[7].id)
     }
@@ -310,13 +373,25 @@ final class MobileBrowserNavigationTests: XCTestCase {
     ) -> UIWindow {
         let controller = UIHostingController(rootView: content)
         controller.additionalSafeAreaInsets = safeAreaInsets
-        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 393, height: 852))
+        let window: UIWindow
+        if let scene = UIApplication.shared.connectedScenes.first as? UIWindowScene {
+            window = UIWindow(windowScene: scene)
+            window.frame = CGRect(x: 0, y: 0, width: 393, height: 852)
+        } else {
+            window = UIWindow(frame: CGRect(x: 0, y: 0, width: 393, height: 852))
+        }
         window.rootViewController = controller
         window.isHidden = false
-        window.layoutIfNeeded()
+        flushLayout(in: window)
         RunLoop.current.run(until: Date().addingTimeInterval(0.05))
-        window.layoutIfNeeded()
+        flushLayout(in: window)
         return window
+    }
+
+    private func flushLayout(in window: UIWindow) {
+        window.rootViewController?.view.setNeedsLayout()
+        window.rootViewController?.view.layoutIfNeeded()
+        window.layoutIfNeeded()
     }
 
     private func firstWebHostView(in view: UIView) -> MobileBrowserWebHostView? {
@@ -325,6 +400,31 @@ final class MobileBrowserNavigationTests: XCTestCase {
             if let host = firstWebHostView(in: subview) { return host }
         }
         return nil
+    }
+}
+
+@MainActor
+private final class GatedMobileContentRuleListProvider: BrowserContentRuleListProviding {
+    private(set) var didStart = false
+    private var continuation: CheckedContinuation<Void, Never>?
+    private var isResumed = false
+
+    func balancedRuleLists() async throws -> [WKContentRuleList] {
+        didStart = true
+        if !isResumed {
+            await withCheckedContinuation { continuation in
+                self.continuation = continuation
+            }
+        }
+        return []
+    }
+
+    func resume() {
+        guard !isResumed else { return }
+        isResumed = true
+        let continuation = self.continuation
+        self.continuation = nil
+        continuation?.resume()
     }
 }
 

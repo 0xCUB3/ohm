@@ -1,0 +1,34 @@
+{
+  "entries": [
+    {
+      "id": "macos-downloads-in-sidebar-and-reader-focus",
+      "category": "fixed",
+      "message": "Show the Downloads button in Sidebar layout and exit Reader Focus when opening Downloads so downloads are always reachable.",
+      "platforms": ["mac"]
+    },
+    {
+      "id": "macos-downloads-native-actions",
+      "category": "improved",
+      "message": "Add file icons, drag-out, Quick Look, pause and resume, and a right-click menu to the macOS Downloads popover.",
+      "platforms": ["mac"]
+    },
+    {
+      "id": "settings-reload-vault-and-privacy-on-unlock",
+      "category": "fixed",
+      "message": "Reload Vault credentials and Privacy website data immediately after unlocking a Space, and add an Unlock button to the locked Vault pane.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "settings-vault-policy-no-list-flash",
+      "category": "fixed",
+      "message": "Keep the Vault credentials list steady without flashing a loading spinner when changing an access policy.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "settings-native-shortcuts-and-sidebar-polish",
+      "category": "improved",
+      "message": "Use native macOS controls for shortcut recording, search empty states, and the Settings window sidebar.",
+      "platforms": ["mac"]
+    }
+  ]
+}

@@ -1,0 +1,1 @@
+Evaluate a safe preset `query` (title, url, selection, headings, status_text, visible_text, links_count) or a JS `expression` in a tab. `world: "page"` reaches the page's own variables. A promise is waited for, so it can also wait for something to happen.

@@ -23,6 +23,11 @@ public sealed class NativeSyncJournal {
         public const string CurrentTabs = "currentTabs";
         public const string HistoryAndArchive = "historyAndArchive";
         public const string ExtensionSettings = "extensionSettings";
+        /// What this device is called and the symbol that stands for it.
+        public const string DeviceName = "deviceName";
+        public const string DeviceSymbol = "deviceSymbol";
+        /// The locked Spaces that opened freely before, so other devices hold them.
+        public const string OpenedSpaces = "openedSpaces";
     }
 
     #endregion
@@ -40,10 +45,14 @@ public sealed class NativeSyncJournal {
     private readonly Dictionary<string, JsonObject> records;
     private readonly HashSet<string> pending;
     private readonly Lazy<byte[]> encoded;
+    private readonly Lazy<HashSet<Guid>> locked;
     internal IEnumerable<JsonObject> Records => records.Values;
     internal JsonNode Preferences => metadata[Key.Preferences]!.DeepClone();
+    /// This device, as the tabs open on it name it.
+    internal SyncDevice Device => new(Id(metadata[SyncJournalRecord.Key.DeviceId]), metadata[Key.DeviceName]?.GetValue<string>() ?? "",
+        metadata[Key.DeviceSymbol]?.GetValue<string>() ?? "");
     /// How many records wait to upload.
-    internal int PendingCount => pending.Count;
+    internal int PendingCount => locked.Value.Count == 0 ? pending.Count : pending.Count(name => Leaves(new(records[name])));
     /// How many records the journal holds, tombstones included.
     internal int RecordCount => records.Count;
 
@@ -68,9 +77,10 @@ public sealed class NativeSyncJournal {
         foreach (var record in records.Values) clock = Math.Max(clock, new SyncJournalRecord(record).Clock);
         metadata[SyncJournalRecord.Key.LogicalClock] = clock;
         encoded = new(Encode, true);
+        locked = new(LockedSpaces);
     }
 
-    private NativeSyncJournal(JsonObject metadata, Dictionary<string, JsonObject> records, HashSet<string> pending) { this.metadata = metadata; this.records = records; this.pending = pending; encoded = new(Encode, true); }
+    private NativeSyncJournal(JsonObject metadata, Dictionary<string, JsonObject> records, HashSet<string> pending) { this.metadata = metadata; this.records = records; this.pending = pending; encoded = new(Encode, true); locked = new(LockedSpaces); }
 
     /// The journal of a device that has staged nothing yet: no records, the
     /// clock at zero, and every record category synced.
@@ -136,7 +146,7 @@ public sealed class NativeSyncJournal {
             .SelectMany(space => NativeSyncProjection.Items(space!, StoredSessionCodec.Key.ArchivedTabs))
             .ToDictionary(archived => Id(archived![StoredSessionCodec.Key.Tab]![StoredSessionCodec.Key.Id]),
                 archived => Known(NativeSyncProjection.ArchiveReasonName(archived!)));
-        return Stage(NativeSyncProjection.Project(session, Preferences, records.Values), archiveReasons, Cleaning(session), reason, now,
+        return Stage(NativeSyncProjection.Project(session, Preferences, records.Values, Device), archiveReasons, Cleaning(session), reason, now,
             removals, emptied);
     }
 
@@ -171,7 +181,7 @@ public sealed class NativeSyncJournal {
             if (record.Payload is not { } payload) continue;
             var type = SyncPayloadType.Of(payload);
             var value = SyncPayload.ValueOf(payload);
-            if (!type.SyncsUnder(Preferences, value) || desired.ContainsKey(name)) continue;
+            if (!type.SyncsUnder(Preferences, value) || desired.ContainsKey(name) || IsOpenElsewhere(type, value)) continue;
             SyncDeletionReason? deletion;
             if (!type.IsPortable(value)) deletion = SyncDeletionReason.Superseded;
             else {
@@ -185,7 +195,9 @@ public sealed class NativeSyncJournal {
                     continue;
                 }
                 if (spaceStays && removal is null && type.HidesWhenEmpty(value)) continue;
-                deletion = type.DeletionReason(value, archiveReasons.GetValueOrDefault(record.Id), spaceStays, removal ?? reason);
+                // A tab that left the archive because it is open again was not deleted, whatever the edit that opened it.
+                deletion = type == SyncPayloadType.Archive && desired.ContainsKey(SyncRecordKind.Tab.RecordName(record.Id)) ? SyncDeletionReason.Superseded
+                    : type.DeletionReason(value, archiveReasons.GetValueOrDefault(record.Id), spaceStays, removal ?? reason);
             }
             if (deletion is null) continue;
             draft.Records[name] = draft.Delete(json, deletion, now);
@@ -196,19 +208,28 @@ public sealed class NativeSyncJournal {
 
     /// The journal after merging `incoming`, records in the journal's form:
     /// a record it lacks is taken, and one it holds resolves with the local
-    /// copy. A resolution that is neither side's waits to upload.
-    internal NativeSyncJournal Merge(JsonArray incoming) {
+    /// copy. A version names one content on every device and never goes back:
+    /// a resolution that is neither side's, or that won over a later version,
+    /// is written as a new version, so a device that holds either side takes
+    /// it. One that is not the incoming copy waits to upload. When
+    /// `markPending` is true (peer-to-peer sync outside iCloud), records taken
+    /// or updated from the peer also wait to upload to iCloud if enabled.
+    internal NativeSyncJournal Merge(JsonArray incoming, bool markPending = false) {
         var draft = new Draft(this);
         foreach (var (name, remote) in draft.Arrive(incoming)) {
             if (!draft.Records.TryGetValue(name, out var local)) {
                 draft.Records[name] = remote;
+                if (markPending) draft.Pending.Add(name);
                 continue;
             }
             var resolved = NativeSyncEvaluator.Resolve(local, remote);
+            var (own, other) = (new SyncJournalRecord(local).Version, new SyncJournalRecord(remote).Version);
+            if (!NativeSyncEvaluator.Equivalent(resolved, own.CompareTo(other) < 0 ? remote : local)) draft.Restamp(resolved);
             draft.Records[name] = resolved;
             // An acknowledged local winner does not become pending merely
             // because a fetch races an older server version.
-            if (!NativeSyncEvaluator.Equivalent(resolved, local) && !NativeSyncEvaluator.Equivalent(resolved, remote)) draft.Pending.Add(name);
+            if (!NativeSyncEvaluator.Equivalent(resolved, local)
+                && (markPending || !NativeSyncEvaluator.Equivalent(resolved, remote))) draft.Pending.Add(name);
         }
         return draft.Finish();
     }
@@ -233,14 +254,14 @@ public sealed class NativeSyncJournal {
         var draft = new Draft(this);
         foreach (var (name, remote) in draft.Arrive(cloud)) draft.Records[name] = remote;
         var cleaning = Cleaning(session);
-        var desired = draft.Desired(NativeSyncProjection.Project(session, Preferences, records.Values), cleaning);
+        var desired = draft.Desired(NativeSyncProjection.Project(session, Preferences, records.Values, Device), cleaning);
         draft.Pending.Clear();
         foreach (string name in draft.Records.Keys.Union(desired.Keys).Order(StringComparer.Ordinal).ToArray()) {
             if (draft.Records.TryGetValue(name, out var held) && cleaning.Contains(new SyncJournalRecord(held).SpaceId)) continue;
             if (desired.TryGetValue(name, out var payload)) draft.Records[name] = draft.Save(payload);
             else {
-                if (new SyncJournalRecord(draft.Records[name]).Payload is { } old
-                    && !SyncPayloadType.Of(old).SyncsUnder(Preferences, SyncPayload.ValueOf(old))) continue;
+                if (new SyncJournalRecord(draft.Records[name]).Payload is { } old && SyncPayloadType.Of(old) is var type
+                    && (!type.SyncsUnder(Preferences, SyncPayload.ValueOf(old)) || IsOpenElsewhere(type, SyncPayload.ValueOf(old)))) continue;
                 draft.Records[name] = draft.Delete(draft.Records[name], removals?.GetValueOrDefault(name) ?? SyncDeletionReason.Superseded, now);
             }
             draft.Pending.Add(name);
@@ -312,11 +333,94 @@ public sealed class NativeSyncJournal {
 
     #endregion
 
+    #region Actions - Open tabs
+
+    /// Whether `value` is a tab open on another device, which this one never
+    /// holds, so its absence here says nothing.
+    private bool IsOpenElsewhere(SyncPayloadType type, JsonObject value) =>
+        type == SyncPayloadType.Tab && TabPayload.Owner(value) is { } owner && owner != Device.Id;
+
+    /// The journal of this device once it is called `name`, with the symbol
+    /// that stands for it, or itself when it is already.
+    internal NativeSyncJournal Named(string name, string symbol) {
+        if (Device is { } device && device.Name == name && device.Symbol == symbol) return this;
+        var fields = metadata.DeepClone().AsObject();
+        fields[Key.DeviceName] = name;
+        fields[Key.DeviceSymbol] = symbol;
+        return new(fields, records, pending);
+    }
+
+    /// The tabs open on other devices, each with when it was last used, but
+    /// none in a Space `shown` leaves out.
+    internal IEnumerable<TabPayload> TabsElsewhere(IReadOnlySet<Guid> shown) => records.Values.Select(json => new SyncJournalRecord(json))
+        .Where(record => record.KindName == SyncRecordKind.Tab.Name && record.Payload is { } payload && shown.Contains(record.SpaceId)
+            && IsOpenElsewhere(SyncPayloadType.Tab, SyncPayload.ValueOf(payload)))
+        .Select(record => (TabPayload)SyncSessionRecord.Read(record.Json).Payload!);
+
+    /// The records that close the tab `id`, open on another device, at `now`,
+    /// as that device closes one: its archive entry, and its tombstone. None
+    /// when it is not open elsewhere.
+    internal IReadOnlyList<SyncRecord> Closing(Guid id, DateTimeOffset now) {
+        string name = SyncRecordKind.Tab.RecordName(id);
+        if (!records.TryGetValue(name, out var open) || new SyncJournalRecord(open).Payload is not { } payload
+            || !IsOpenElsewhere(SyncPayloadType.Of(payload), SyncPayload.ValueOf(payload))) return [];
+        var tab = SyncPayload.ValueOf(payload).DeepClone().AsObject();
+        foreach (var member in new[] { SyncPayload.Key.OpenOn, StoredSessionCodec.Key.FolderId, StoredSessionCodec.Key.SplitGroupId,
+            StoredSessionCodec.Key.SavedUrl }) tab.Remove(member);
+        double at = StoredSessionCodec.Seconds(now);
+        var draft = new Draft(this);
+        draft.Records[name] = draft.Delete(open, SyncDeletionReason.Superseded, at);
+        var archived = SyncPayload.Envelope(SyncRecordKind.Archive, new JsonObject {
+            [StoredSessionCodec.Key.Tab] = tab,
+            [StoredSessionCodec.Key.ArchivedAt] = at,
+            [StoredSessionCodec.Key.Reason] = ArchiveReason.Closed.Name
+        });
+        draft.Records[SyncRecordKind.Archive.RecordName(id)] = draft.Save(archived);
+        var closed = draft.Finish();
+        return [.. new[] { SyncRecordKind.Archive, SyncRecordKind.Tab }.Select(kind => closed.Uploading(new(kind, id))).OfType<SyncRecord>()];
+    }
+
+    #endregion
+
+    #region Actions - Locked Spaces
+
+    /// Whether `record` may leave this device. What a locked Space holds never
+    /// does. The Space itself, its name, its lock and its deletion, does once
+    /// it opened freely, since the other devices hold it and lock it too.
+    private bool Leaves(SyncJournalRecord record) => !locked.Value.Contains(record.SpaceId)
+        || record.KindName == SyncRecordKind.Space.Name && Opened(metadata).Contains(record.SpaceId);
+
+    /// Whether a linked device may write `record` here: never into a Space
+    /// locked here, nor take a record out of one.
+    internal bool TakesFromPeer(SyncRecord record) => record.Kind == SyncRecordKind.Space || !locked.Value.Contains(record.SpaceId)
+        && !(SpaceOf(record.Kind.RecordName(record.Id)) is { } held && locked.Value.Contains(held));
+
+    private HashSet<Guid> LockedSpaces() => [.. SpaceRecords(records).Where(space => !OpensFreely(space)).Select(space => space.SpaceId)];
+
+    private static IEnumerable<SyncJournalRecord> SpaceRecords(Dictionary<string, JsonObject> records) => records
+        .Where(record => record.Key.StartsWith(SyncRecordKind.Space.RecordPrefix, StringComparison.Ordinal)).Select(record => new SyncJournalRecord(record.Value));
+
+    private static bool OpensFreely(SyncJournalRecord space) => space.Payload is not { } payload
+        || SyncPayload.ValueOf(payload)[StoredSessionCodec.Key.AccessPolicy]?.GetValue<string>() is null or "open";
+
+    private static HashSet<Guid> Opened(JsonObject metadata) => [.. (metadata[Key.OpenedSpaces] as JsonArray ?? []).Select(id => Id(id))];
+
+    #endregion
+
     #region Actions - Uploads
 
     /// The records that wait to upload, in the order of their names.
-    internal IReadOnlyList<SyncRecordReference> PendingReferences() =>
-        [.. pending.Order(StringComparer.Ordinal).Select(name => new SyncJournalRecord(records[name]).Reference)];
+    internal IReadOnlyList<SyncRecordReference> PendingReferences() => [.. pending.Order(StringComparer.Ordinal)
+        .Select(name => new SyncJournalRecord(records[name])).Where(Leaves).Select(record => record.Reference)];
+
+    /// What this device offers a linked one: every record that may leave it,
+    /// by version, without what it holds.
+    internal IReadOnlyList<SyncManifestEntry> Manifest() => [.. records.Values.Select(json => new SyncJournalRecord(json)).Where(Leaves)
+        .Select(record => new SyncManifestEntry(record.Reference, record.SpaceId, record.Version, record.IsTombstone))];
+
+    /// Every record of the kinds `takes` that may leave this device.
+    internal IEnumerable<SyncRecord> UploadingKinds(Func<SyncRecordKind, bool> takes) => records.Values.Select(json => new SyncJournalRecord(json).Reference)
+        .Where(record => takes(record.Kind)).Select(Uploading).OfType<SyncRecord>();
 
     /// Whether the journal holds the record `reference` names.
     internal bool Holds(SyncRecordReference reference) => records.ContainsKey(reference.Kind.RecordName(reference.Id));
@@ -329,6 +433,7 @@ public sealed class NativeSyncJournal {
     internal SyncRecord? Uploading(SyncRecordReference reference) {
         if (!records.TryGetValue(reference.Kind.RecordName(reference.Id), out var json)) return null;
         var record = new SyncJournalRecord(json);
+        if (!Leaves(record)) return null;
         try {
             var body = SyncRecordBody.Read(record.Body, record.IsTombstone, SyncPayloadForm.Journal);
             body.RequireSendable(reference.Kind, reference.Id, record.SpaceId);
@@ -364,10 +469,12 @@ public sealed class NativeSyncJournal {
     /// uploaded converts with the same arithmetic, and one it downloaded
     /// converts back exactly. Comparing in the journal's form would see the
     /// last bit of a converted date differ where nothing did.
-    internal CloudContentComparison Comparing(IReadOnlyList<SyncRecord> cloud, bool holdsNothing) {
-        IReadOnlyDictionary<string, JsonObject> device = holdsNothing ? new Dictionary<string, JsonObject>() : records;
+    internal CloudContentComparison Comparing(IReadOnlyList<SyncRecord> cloud, bool holdsNothing, IReadOnlySet<SyncPart> off) {
+        IReadOnlyDictionary<string, JsonObject> device = holdsNothing ? new Dictionary<string, JsonObject>()
+            : records.Where(record => new SyncJournalRecord(record.Value) is var held && Leaves(held) && !off.Contains(SyncPart.Of(held.Reference.Kind)))
+                .ToDictionary(StringComparer.Ordinal);
         var arrived = new Dictionary<string, (Guid Space, bool IsTombstone, JsonNode Body)>(StringComparer.Ordinal);
-        foreach (var record in cloud) {
+        foreach (var record in cloud.Where(record => !off.Contains(SyncPart.Of(record.Kind)))) {
             if (record.Schema is < 1 or > SyncRecordBody.NewestSchema) continue;
             try {
                 var body = SyncRecordBody.Read(record.Body, record.IsTombstone, SyncPayloadForm.Cloud);
@@ -440,6 +547,7 @@ public sealed class NativeSyncJournal {
 
         public Dictionary<string, JsonObject> Records;
         public readonly HashSet<string> Pending;
+        private readonly Dictionary<string, JsonObject> before;
         private readonly JsonObject fields;
         private ulong clock;
 
@@ -449,7 +557,8 @@ public sealed class NativeSyncJournal {
 
         public Draft(NativeSyncJournal journal) {
             fields = journal.metadata.DeepClone().AsObject();
-            Records = new(journal.records, StringComparer.Ordinal);
+            before = journal.records;
+            Records = new(before, StringComparer.Ordinal);
             Pending = new(journal.pending, StringComparer.Ordinal);
             clock = SyncJson.ULong(fields[SyncJournalRecord.Key.LogicalClock]!);
         }
@@ -508,10 +617,18 @@ public sealed class NativeSyncJournal {
             return SyncJournalRecord.Deleted(previous, NextVersion(), reason, now);
         }
 
+        /// Dates `record`, which this update made, at the next version.
+        public void Restamp(JsonObject record) => record[SyncJournalRecord.Key.Version] = NextVersion();
+
         /// The journal the update made.
         public NativeSyncJournal Finish() {
             if (Records.Count > MaximumRecords) throw new BrowserRuleException(BrowserRule.SyncRecordLimit);
             fields[SyncJournalRecord.Key.LogicalClock] = clock;
+            var opened = Opened(fields);
+            opened.UnionWith(SpaceRecords(before).Where(space => space.Payload is not null && OpensFreely(space)).Select(space => space.SpaceId));
+            opened.IntersectWith(SpaceRecords(Records).Where(space => !OpensFreely(space)).Select(space => space.SpaceId));
+            if (opened.Count == 0) fields.Remove(Key.OpenedSpaces);
+            else fields[Key.OpenedSpaces] = new JsonArray([.. opened.Order().Select(id => (JsonNode)StoredSessionCodec.BareIdentity(id))]);
             return new(fields, Records, Pending);
         }
 

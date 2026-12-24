@@ -7,8 +7,8 @@ namespace OhmKernel.Tests;
 
 /// The Ad Blocking, Shortcuts and Feature Flags pages the core describes:
 /// which groups and rows each platform and engine offers in order, how
-/// blocking off disables every row below the level, how customizing a filter
-/// list puts Customized beside the level and gives its row a reset, and what
+/// blocking off disables every row below its switch, how customizing a filter
+/// list puts Customized beside the switch and gives its row a reset, and what
 /// every commit and validation query sends.
 public sealed partial class BrowserContractsTests {
     #region Actions - Ad Blocking
@@ -22,18 +22,13 @@ public sealed partial class BrowserContractsTests {
         var page = SettingsPage(device, SettingsDestination.AdBlocking);
 
         AssertLayout([
-            (SettingsSection.ContentBlockingLevel, [SettingsItem.ContentBlockingLevel]),
-            (SettingsSection.AdsAndTrackers, [SettingsItem.AdsAndTrackersFilterLists]),
-            (SettingsSection.RegionalFilterLists, [SettingsItem.RegionalFilterLists]),
-            (SettingsSection.AnnoyancesFilterLists, [SettingsItem.AnnoyancesFilterLists]),
-            (SettingsSection.FilterListUpdates, [SettingsItem.FilterListUpdates]),
+            (SettingsSection.ContentBlocking, [SettingsItem.ContentBlocking, SettingsItem.FilterKinds]),
+            (SettingsSection.FilterLists, [SettingsItem.FilterLists]),
+            (SettingsSection.FilterListUpdates, [SettingsItem.FilterSchedule, SettingsItem.FilterListUpdates]),
             (SettingsSection.CustomFilterLists, [SettingsItem.CustomFilterLists]),
             (SettingsSection.CustomFilters, [SettingsItem.CustomFilters]),
             (SettingsSection.BlockingSites, [SettingsItem.BlockingSites])
         ], page);
-        Assert.Equal(new SettingsContentBlockingLevelSummaryText(ContentBlockingLevel.Balanced),
-            Section(page, SettingsSection.ContentBlockingLevel).Footer);
-        Assert.Null(Row(page, SettingsItem.ContentBlockingLevel).Subtitle);
         Assert.Equal(new SettingsFootnoteText(SettingsFootnote.CustomFilterListsSubscribe),
             Section(page, SettingsSection.CustomFilterLists).Footer);
         Assert.Equal(
@@ -49,49 +44,34 @@ public sealed partial class BrowserContractsTests {
     }
 
     [Fact]
-    public void AdBlockingLevelCommitsChangeLevelAndDisableRowsBelowWhenOff() {
+    public void TurningBlockingOffDisablesTheRowsBelowIt() {
         using var device = SettingsDevice(DevicePlatform.Windows);
+        SettingsSwitchControl Control(SettingsPageContentAnswer page) =>
+            Assert.IsType<SettingsSwitchControl>(Row(page, SettingsItem.ContentBlocking).Control);
 
         var initial = SettingsPage(device, SettingsDestination.AdBlocking);
-        var levelControl = Assert.IsType<SettingsSegmentedControl>(Row(initial, SettingsItem.ContentBlockingLevel).Control);
-        Assert.Equal([false, true, false], levelControl.Options.Select(option => option.IsSelected));
-        Assert.All(initial.Sections.Skip(1).SelectMany(section => section.Rows), row => Assert.True(row.IsEnabled));
+        Assert.True(Control(initial).IsOn);
+        Assert.All(initial.Sections.SelectMany(section => section.Rows), row => Assert.True(row.IsEnabled));
 
-        // Choosing Strict updates selection and summary footnote.
-        device.Send(Assert.IsType<SettingsImmediateCommit>(levelControl.Options[2].Select).Intent);
-        var strict = SettingsPage(device, SettingsDestination.AdBlocking);
-        Assert.Equal(new SettingsContentBlockingLevelSummaryText(ContentBlockingLevel.Strict),
-            Section(strict, SettingsSection.ContentBlockingLevel).Footer);
-        Assert.Equal([false, false, true],
-            Assert.IsType<SettingsSegmentedControl>(Row(strict, SettingsItem.ContentBlockingLevel).Control).Options
-                .Select(option => option.IsSelected));
-
-        // Choosing Off keeps the level row enabled and disables every row below it.
-        var strictControl = Assert.IsType<SettingsSegmentedControl>(Row(strict, SettingsItem.ContentBlockingLevel).Control);
-        device.Send(Assert.IsType<SettingsImmediateCommit>(strictControl.Options[0].Select).Intent);
+        device.Send(Assert.IsType<SettingsImmediateCommit>(Control(initial).Toggle).Intent);
         var off = SettingsPage(device, SettingsDestination.AdBlocking);
-        Assert.Equal(new SettingsContentBlockingLevelSummaryText(ContentBlockingLevel.Off),
-            Section(off, SettingsSection.ContentBlockingLevel).Footer);
-        Assert.True(Row(off, SettingsItem.ContentBlockingLevel).IsEnabled);
-        Assert.All(off.Sections.Skip(1).SelectMany(section => section.Rows), row => Assert.False(row.IsEnabled));
+        Assert.False(Control(off).IsOn);
+        Assert.All(off.Sections.SelectMany(section => section.Rows),
+            row => Assert.Equal(row.Item == SettingsItem.ContentBlocking, row.IsEnabled));
     }
 
     [Fact]
-    public void CustomizingAFilterListNotesCustomizedOnTheLevelWhoseResetChoosesTheLevelAgain() {
+    public void CustomizingAFilterListNotesCustomizedWithAResetThatRestoresTheLists() {
         using var device = SettingsDevice(DevicePlatform.Windows);
-        var level = Row(SettingsPage(device, SettingsDestination.AdBlocking), SettingsItem.ContentBlockingLevel);
-        Assert.Equal((null, null), (level.Note, level.Reset));
+        var blocking = Row(SettingsPage(device, SettingsDestination.AdBlocking), SettingsItem.ContentBlocking);
+        Assert.Equal((null, null), (blocking.Note, blocking.Reset));
 
         device.Send(new SetFilterList(FilterList.EasyList, IsOn: false));
-        var customized = Row(SettingsPage(device, SettingsDestination.AdBlocking), SettingsItem.ContentBlockingLevel);
-
+        var customized = Row(SettingsPage(device, SettingsDestination.AdBlocking), SettingsItem.ContentBlocking);
         Assert.Equal(new SettingsLabelText(SettingsLabel.Customized), customized.Note);
-        Assert.Null(customized.Subtitle);
-        var resetIntent = Assert.IsType<SettingsImmediateCommit>(customized.Reset).Intent;
-        Assert.Equal(new SetContentBlockingLevel(ContentBlockingLevel.Balanced), resetIntent);
 
-        device.Send(resetIntent);
-        var restored = Row(SettingsPage(device, SettingsDestination.AdBlocking), SettingsItem.ContentBlockingLevel);
+        device.Send(Assert.IsType<SettingsImmediateCommit>(customized.Reset).Intent);
+        var restored = Row(SettingsPage(device, SettingsDestination.AdBlocking), SettingsItem.ContentBlocking);
         Assert.Equal((null, null), (restored.Note, restored.Reset));
     }
 
@@ -111,6 +91,20 @@ public sealed partial class BrowserContractsTests {
         var full = Assert.IsType<CustomFilterListRejected>(device.Query(new CheckCustomFilterList("https://example.com/extra.txt")));
         Assert.Equal(new SettingsCountText(SettingsLabel.CustomFilterListLimitReached, Device.MaximumCustomFilterLists),
             full.Message);
+    }
+
+    /// A phone's own list goes with its kind's switch, there alone.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void AKindsSwitchTurnsOnWhatItsPlatformRecommends(bool isMobile) {
+        using var device = SettingsDevice(isMobile ? DevicePlatform.Mobile : DevicePlatform.Desktop);
+        FilterKindState Ads() => device.Query(new GetFilterLists()).Kinds.Single(state => state.Kind == ContentBlockKind.Ads);
+        Assert.Equal(new(ContentBlockKind.Ads, IsOn: true, IsCustomized: false), Ads());
+        device.Send(new SetFilterKind(ContentBlockKind.Ads, IsOn: false));
+        device.Send(new SetFilterKind(ContentBlockKind.Ads, IsOn: true));
+        Assert.Equal(new(ContentBlockKind.Ads, IsOn: true, IsCustomized: false), Ads());
+        Assert.Equal(isMobile, device.Query(new GetFilterLists()).Lists.Single(state => state.List == FilterList.AdGuardMobile).IsOn);
     }
 
     #endregion

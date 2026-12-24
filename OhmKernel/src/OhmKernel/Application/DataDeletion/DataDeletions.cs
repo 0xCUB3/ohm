@@ -76,6 +76,9 @@ internal sealed class DataDeletions(Engines engines, IIdSource ids, IClock clock
     /// Whether this run erased profile `profileId`'s data on every engine.
     public bool Erased(Guid profileId) => erasedProfiles.Contains(profileId);
 
+    /// Whether the engines are erasing anything now.
+    public bool AnyUnderWay => byErasure.Count > 0;
+
     /// Whether the engines are erasing profile `profileId`'s data now, which
     /// a quit would interrupt. A Space deletion that is not erasing waits for
     /// nothing: it finishes, or a later attempt or launch erases it again.

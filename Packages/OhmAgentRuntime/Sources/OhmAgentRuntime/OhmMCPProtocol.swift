@@ -1,5 +1,6 @@
 import Darwin
 import Foundation
+import OhmCore
 import OhmMemory
 import Synchronization
 
@@ -8,10 +9,11 @@ public enum OhmJSON {
     /// Compact, key-sorted JSON for any `JSONSerialization` object (or fragment); `fallback` when it can't encode.
     public static func string(_ object: Any, fallback: String = "{}") -> String {
         guard JSONSerialization.isValidJSONObject(object) || object is String || object is NSNumber || object is NSNull,
-              let data = try? JSONSerialization.data(
+            let data = try? JSONSerialization.data(
                 withJSONObject: object,
                 options: [.sortedKeys, .withoutEscapingSlashes, .fragmentsAllowed]
-              ) else {
+            )
+        else {
             return fallback
         }
         return String(decoding: data, as: UTF8.self)
@@ -20,7 +22,8 @@ public enum OhmJSON {
     /// `Encodable` value as a `JSONSerialization` object, so typed results can nest inside dictionary replies.
     public static func object<T: Encodable>(_ value: T) -> Any {
         guard let data = try? JSONEncoder().encode(value),
-              let object = try? JSONSerialization.jsonObject(with: data, options: [.fragmentsAllowed]) else {
+            let object = try? JSONSerialization.jsonObject(with: data, options: [.fragmentsAllowed])
+        else {
             return NSNull()
         }
         return object
@@ -42,20 +45,35 @@ public struct MCPClientIdentity: Sendable, Equatable, Hashable, Codable {
     public let clientPID: Int32?
     /// Kernel-verified PID of the process on the other end of the socket (usually `ohm mcp`).
     public let peerPID: Int32
+    /// The chat `ohmd` runs that the connection works for, which has rules of its own about the person's tabs.
+    public let chatID: UUID?
+    /// The Space the connection works in, or nil for the one on screen.
+    public let spaceID: UUID?
 
     public init(
         connectionID: UUID = UUID(),
         clientName: String? = nil,
         clientVersion: String? = nil,
         clientPID: Int32? = nil,
-        peerPID: Int32 = 0
+        peerPID: Int32 = 0,
+        chatID: UUID? = nil,
+        spaceID: UUID? = nil
     ) {
         self.connectionID = connectionID
         self.clientName = clientName
         self.clientVersion = clientVersion
         self.clientPID = clientPID
         self.peerPID = peerPID
+        self.chatID = chatID
+        self.spaceID = spaceID
     }
+
+    /// What each `ohm` command calls itself; `ohm mcp` gives the name of the app that runs it.
+    static let commandName = "ohm-cli"
+
+    /// Whether this is one `ohm` command, whose connection ends with its answer: the next command is another connection,
+    /// so nothing it opens can wait for it.
+    public var isOneCommand: Bool { clientName == Self.commandName }
 
     /// Human name for UI ("Claude Code", "Codex", "Cursor", ...).
     public var displayName: String {
@@ -69,10 +87,11 @@ public struct MCPClientIdentity: Sendable, Equatable, Hashable, Codable {
         let known: [(String, String)] = [
             ("claude", "Claude Code"), ("codex", "Codex"), ("cursor", "Cursor"), ("opencode", "OpenCode"),
             ("antigravity", "Antigravity"), ("agy", "Antigravity"), ("gemini", "Gemini CLI"), ("windsurf", "Windsurf"),
-            ("zed", "Zed"), ("vscode", "VS Code"), ("visual studio code", "VS Code"), ("ohm", "Ohm CLI")
+            ("zed", "Zed"), ("vscode", "VS Code"), ("visual studio code", "VS Code"), ("ohm", "Ohm CLI"),
         ]
         let match = known.first { key, _ in
-            lower == key || lower.hasPrefix(key + "-") || lower.hasPrefix(key + " ") || (key.count >= 5 && lower.contains(key))
+            lower == key || lower.hasPrefix(key + "-") || lower.hasPrefix(key + " ")
+                || (key.count >= 5 && lower.contains(key))
         }
         if let match {
             return match.1
@@ -83,7 +102,9 @@ public struct MCPClientIdentity: Sendable, Equatable, Hashable, Codable {
     /// Name of the nearest ancestor process that looks like an AI client, else the parent's name.
     /// Walks past shells and Node so `zsh -> node -> claude` still reads as Claude Code.
     public static func detectAncestorClientName(startingAt pid: pid_t = getppid()) -> String? {
-        let passThrough: Set<String> = ["zsh", "bash", "sh", "fish", "dash", "node", "bun", "env", "login", "sudo", "npx", "uv", "python3"]
+        let passThrough: Set<String> = [
+            "zsh", "bash", "sh", "fish", "dash", "node", "bun", "env", "login", "sudo", "npx", "uv", "python3",
+        ]
         var current = pid
         var firstName: String?
         for _ in 0..<5 where current > 1 {
@@ -101,7 +122,7 @@ public struct MCPClientIdentity: Sendable, Equatable, Hashable, Codable {
     static func processName(pid: pid_t) -> String? {
         var buffer = [CChar](repeating: 0, count: Int(MAXPATHLEN) * 4)
         guard proc_pidpath(pid, &buffer, UInt32(buffer.count)) > 0 else { return nil }
-        let path = String(cString: buffer)
+        let path = String(decoding: buffer.prefix { $0 != 0 }.map { UInt8(bitPattern: $0) }, as: UTF8.self)
         // `/Applications/Cursor.app/Contents/MacOS/Cursor Helper` -> "Cursor"
         if let appRange = path.range(of: ".app/", options: .backwards) {
             return URL(fileURLWithPath: String(path[..<appRange.lowerBound])).lastPathComponent
@@ -128,11 +149,6 @@ public struct MCPConnectedClient: Sendable, Equatable, Identifiable {
     public var id: UUID { identity.connectionID }
     public let identity: MCPClientIdentity
     public let connectedAt: Date
-
-    public init(identity: MCPClientIdentity, connectedAt: Date) {
-        self.identity = identity
-        self.connectedAt = connectedAt
-    }
 }
 
 /// MCP protocol pieces shared by `OhmUnixMCPServer` and the `ohm mcp` stdio bridge, so the bridge can answer
@@ -143,16 +159,11 @@ public enum OhmMCPProtocol {
     public static let serverName = "ohm"
     public static let serverVersion = "1.0.0"
 
-    public static let instructions = """
-        Ohm is the user's own Mac browser. Fast loop: call browser_fetch(urls: [...]) first for public pages, \
-        sitemaps, and XML/JSON APIs (up to 10 parallel URLs, 0 tabs). For JS/cookie pages use browser_open(urls: [...], \
-        returnRead: true) or browser_snapshot -> browser_act / browser_batch; act results carry the post-action diff. \
-        Use browser_repl for multi-step JS (fetchAll, openAll, page.locator(ref).fill). For localhost debugging read \
-        browser_console and browser_network; arrange windows with browser_split and browser_space. Private Space tabs \
-        are off-limits. If a call returns kind "stopped_by_user", stop immediately.
-        """
-
-    public static let stoppedByUserKind = "stopped_by_user"
+    /// Tells Ohm which pages the person took out of a chat `ohmd` runs, as fingerprints of their addresses.
+    static let chatPagesMethod = "ohm_chat_pages"
+    static let stoppedByUserKind = "stopped_by_user"
+    public static let stoppedByUserMessage =
+        "The user stopped this agent's access to Ohm. Don't retry; tell the user and wait for new instructions."
     public static let accessOffMessage =
         "Ohm external agent access is turned off. Open Ohm Settings -> AI Apps -> Other Apps and enable 'Let other AI apps use Ohm'."
 
@@ -161,90 +172,99 @@ public enum OhmMCPProtocol {
         return requested
     }
 
-    public static func initializeResult(params: [String: Any]?) -> [String: Any] {
+    public static func initializeResult(params: [String: Any]?, pack: AskPack = .current) -> [String: Any] {
         [
             "protocolVersion": negotiateProtocolVersion(params?["protocolVersion"] as? String),
             "serverInfo": ["name": serverName, "version": serverVersion],
             "capabilities": [
                 "tools": ["listChanged": false],
-                "resources": ["listChanged": false, "subscribe": false]
+                "resources": ["listChanged": false, "subscribe": false],
             ],
-            "instructions": instructions
+            "instructions": pack[.mcp],
         ]
     }
 
     /// `includeWorkspaceTools` adds the `workspace_*` tools that only Ohm's own Ask harnesses may call.
-    public static func toolsListResult(includeWorkspaceTools: Bool = false) -> [String: Any] {
+    public static func toolsListResult(includeWorkspaceTools: Bool = false, pack: AskPack = .current) -> [String: Any] {
         let catalog = includeWorkspaceTools ? AgentToolCatalog.askMCPTools : AgentToolCatalog.mcpTools
         let tools: [[String: Any]] = catalog.map { def in
             let schema = (try? JSONSerialization.jsonObject(with: Data(def.inputSchemaJSON.utf8))) ?? ["type": "object"]
             return [
                 "name": def.name,
-                "description": def.description,
+                "description": pack.description(ofTool: def.name),
                 "inputSchema": schema,
                 "annotations": [
                     "readOnlyHint": def.isReadOnly,
                     "destructiveHint": def.isDestructive,
                     "idempotentHint": def.isIdempotent,
-                    "openWorldHint": false
-                ]
+                    "openWorldHint": false,
+                ],
             ]
         }
         return ["tools": tools]
     }
 
     public static func resourcesListResult() -> [String: Any] {
-        var resources: [[String: Any]] = [
-            ["uri": "ohm://tabs", "name": "Open tabs", "mimeType": "application/json",
-             "description": "Open non-private tabs with Space and split info."],
-            ["uri": "ohm://spaces", "name": "Spaces", "mimeType": "application/json",
-             "description": "Non-private Spaces and their tab counts."]
+        let resources: [[String: Any]] = [
+            [
+                "uri": "ohm://tabs", "name": "Open tabs", "mimeType": "application/json",
+                "description": "Open non-private tabs with Space and split info.",
+            ],
+            [
+                "uri": "ohm://spaces", "name": "Spaces", "mimeType": "application/json",
+                "description": "Non-private Spaces and their tab counts.",
+            ],
         ]
-        for skill in SkillsCatalog.list() {
-            resources.append([
-                "uri": "ohm://skills/\(skill.name)", "name": "Skill: \(skill.name)", "mimeType": "text/markdown",
-                "description": skill.summary
-            ])
-        }
         return ["resources": resources]
     }
 
     public static func resourceTemplatesListResult() -> [String: Any] {
         [
             "resourceTemplates": [
-                ["uriTemplate": "ohm://tab/{id}/text", "name": "Tab text", "mimeType": "text/markdown",
-                 "description": "Clean readable text of a non-private tab (ids from ohm://tabs)."],
-                ["uriTemplate": "ohm://skills/{name}", "name": "Site skill", "mimeType": "text/markdown",
-                 "description": "Markdown site skill by name."]
+                [
+                    "uriTemplate": "ohm://tab/{id}/text", "name": "Tab text", "mimeType": "text/markdown",
+                    "description": "Clean readable text of a non-private tab (ids from ohm://tabs).",
+                ]
             ]
         ]
     }
 
-    public static func stoppedPayload(kind: String = stoppedByUserKind) -> [String: Any] {
-        [
-            "kind": kind,
-            "message": "The user stopped this agent's access to Ohm. Don't retry; tell the user and wait for new instructions."
-        ]
+    /// What a call of `method` gets once the person stopped its agent.
+    static func stoppedReply(id: Any, method: String) -> [String: Any] {
+        let payload = ["kind": stoppedByUserKind, "message": stoppedByUserMessage]
+        return method == "tools/call"
+            ? result(id: id, toolTextResult(OhmJSON.string(payload), isError: true))
+            : error(id: id, code: -32004, message: stoppedByUserMessage, data: payload)
     }
 
     /// `tools/call` result for a dispatched tool. Screenshots become a native MCP image block plus a metadata text
     /// block, never base64 stuffed in a string.
     public static func toolCallResult(_ result: AgentToolResult) -> [String: Any] {
         if !result.isError, result.toolName == "browser_screenshot",
-           var meta = OhmJSON.parseObject(result.contentJSON),
-           let key = ["base64JPEG", "base64PNG"].first(where: { meta[$0] is String }),
-           let base64 = meta.removeValue(forKey: key) as? String {
+            var meta = OhmJSON.parseObject(result.contentJSON),
+            let key = ["base64JPEG", "base64PNG"].first(where: { meta[$0] is String }),
+            let base64 = meta.removeValue(forKey: key) as? String
+        {
             let mimeType = (meta["mimeType"] as? String) ?? (key == "base64JPEG" ? "image/jpeg" : "image/png")
             meta["mimeType"] = mimeType
             return [
                 "content": [
                     ["type": "image", "data": base64, "mimeType": mimeType],
-                    ["type": "text", "text": OhmJSON.string(meta)]
+                    ["type": "text", "text": OhmJSON.string(meta)],
                 ],
-                "isError": false
+                "isError": false,
             ]
         }
-        return toolTextResult(result.contentJSON, isError: result.isError)
+        var reply = toolTextResult(result.contentJSON, isError: result.isError)
+        // The picture itself saves an agent the call that opens its file.
+        if !result.isError, result.toolName == "computer", let meta = OhmJSON.parseObject(result.contentJSON),
+            let path = meta["path"] as? String, let mimeType = meta["mimeType"] as? String,
+            let picture = FileManager.default.contents(atPath: path)
+        {
+            let image = ["type": "image", "data": picture.base64EncodedString(), "mimeType": mimeType]
+            reply["content"] = [image] + (reply["content"] as? [[String: String]] ?? [])
+        }
+        return reply
     }
 
     public static func toolTextResult(_ text: String, isError: Bool) -> [String: Any] {
@@ -269,9 +289,13 @@ enum MCPRequestID: Sendable, Hashable {
     case null
 
     init(raw: Any?) {
-        if let i = raw as? Int { self = .int(i) }
-        else if let s = raw as? String { self = .string(s) }
-        else { self = .null }
+        if let i = raw as? Int {
+            self = .int(i)
+        } else if let s = raw as? String {
+            self = .string(s)
+        } else {
+            self = .null
+        }
     }
 
     var foundationValue: Any {
@@ -292,7 +316,9 @@ final class MCPFrameWriter: Sendable {
 
     @discardableResult
     func send(_ obj: [String: Any], useContentLength: Bool) -> Bool {
-        guard let body = try? JSONSerialization.data(withJSONObject: obj, options: [.withoutEscapingSlashes]) else { return false }
+        guard let body = try? JSONSerialization.data(withJSONObject: obj, options: [.withoutEscapingSlashes]) else {
+            return false
+        }
         return sendPayload(body, useContentLength: useContentLength)
     }
 

@@ -7,6 +7,7 @@ public sealed partial class ShortcutCommand {
 
     public static readonly ShortcutCommand ToggleReaderMode = new(Kinds.ToggleReaderMode, name: "toggleReaderMode",
         ShortcutSection.Page, title: "Show or Hide Reader", symbol: "doc.plaintext", searchTerms: "reader reading mode",
+        menuTitle: "Show Reader",
         requiredCapability: EngineCapability.Reader, actsOnPage: true,
         availableWhen: (_, page) => page?.CanToggleReaderMode ?? true,
         pageToggle: (platform, page, _) => {
@@ -29,19 +30,19 @@ public sealed partial class ShortcutCommand {
         perform: run => run.ShownPage?.ToggleContentBlocking(run));
 
     public static readonly ShortcutCommand BlockElement = new(Kinds.BlockElement, name: "blockElement",
-        ShortcutSection.Page, title: "Block Element", symbol: "eye.slash",
-        searchTerms: "hide remove ads annoyance picker filter", requiredCapability: EngineCapability.ContentBlocking,
+        ShortcutSection.Page, title: "Hide Elements", symbol: "eye.slash",
+        searchTerms: "block element zapper remove ads annoyance picker filter", requiredCapability: EngineCapability.ContentBlocking,
         supportedOn: platform => platform.SupportsElementBlocking,
         availableWhen: ShowingWebPage, actsOnPage: true,
         perform: run => {
-            if (run.CommandPage is { ShowsSite: true } page && run.App.Device.ContentBlockingLevel.BlocksContent
+            if (run.CommandPage is { ShowsSite: true } page && run.App.Device.BlocksContent
                 && page.Supports(EngineCapability.ContentBlocking)) {
                 run.Request(new StartElementBlocking(page.Id, FromContextMenu: false));
             }
         });
 
     public static readonly ShortcutCommand ShowBlockedElements = new(Kinds.ShowBlockedElements,
-        name: "showBlockedElements", ShortcutSection.Page, title: "Show Blocked Elements", symbol: "eye",
+        name: "showBlockedElements", ShortcutSection.Page, title: "Show Hidden Elements", symbol: "eye",
         searchTerms: "unhide restore undo picker filter", requiredCapability: EngineCapability.ContentBlocking,
         availableWhen: ShowingWebPage, actsOnPage: true,
         perform: run => run.CommandPage?.ShowBlockedElements(run));
@@ -131,13 +132,14 @@ public sealed partial class ShortcutCommand {
                 run.Request(new PrintHostPage(page.Id));
         });
 
-    // The Mac steps through matches from its menus, and Windows with F3, as its
-    // browsers do; iPad has neither. The Mac's came after people could
+    // The Mac and iPad step through matches with Command-G, and Windows with
+    // F3, as its browsers do. The Apple chords came after people could
     // customize, so they yield to keys someone already chose.
     public static readonly ShortcutCommand FindNext = new(Kinds.FindNext, name: "findNext", ShortcutSection.Page,
         title: "Find Next", symbol: "chevron.down", searchTerms: "next match search again",
         shortcuts: [
             new(DevicePlatform.Desktop, Character("g", Command), YieldsToOverrides: true),
+            new(DevicePlatform.Mobile, Character("g", Command), YieldsToOverrides: true),
             new(DevicePlatform.Windows, Special(ShortcutSpecialKey.F3, ShortcutModifiers.None), YieldsToOverrides: false)
         ],
         availableWhen: (facts, page) => ShowingWebPage(facts, page) && (page?.CanFindAgain ?? true),
@@ -153,6 +155,7 @@ public sealed partial class ShortcutCommand {
         title: "Find Previous", symbol: "chevron.up", searchTerms: "previous match search again back",
         shortcuts: [
             new(DevicePlatform.Desktop, Character("g", Command | Shift), YieldsToOverrides: true),
+            new(DevicePlatform.Mobile, Character("g", Command | Shift), YieldsToOverrides: true),
             new(DevicePlatform.Windows, Special(ShortcutSpecialKey.F3, Shift), YieldsToOverrides: false)
         ],
         availableWhen: (facts, page) => ShowingWebPage(facts, page) && (page?.CanFindAgain ?? true),

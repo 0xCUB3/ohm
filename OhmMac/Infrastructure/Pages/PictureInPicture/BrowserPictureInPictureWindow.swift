@@ -167,7 +167,6 @@ final class BrowserPictureInPictureWindow: NSPanel {
     /// Moves within the video by an interval in seconds, back when negative.
     var onSkip: (TimeInterval) -> Void = { _ in }
     var onRestore: () -> Void = {}
-    var onSettings: () -> Void = {}
     var onClose: () -> Void = {}
 
     var restingFrame: CGRect { isPresenting || frameAnimation != nil ? destination : frame }
@@ -410,13 +409,11 @@ final class BrowserPictureInPictureWindow: NSPanel {
                 onSkip(interval)
             },
             restore: { [weak self] in self?.onRestore() },
-            settings: { [weak self] in self?.onSettings() },
             close: { [weak self] in self?.onClose() })
     }
 
     /// Lays the control groups out in `area`, the video's frame less a margin:
-    /// Close, Return to Tab and Settings at the top's middle, playback in the
-    /// middle and the timeline along the bottom. Playback stays centred while
+    /// Close and Return to Tab at the top's middle, playback in the middle and the timeline along the bottom. Playback stays centred while
     /// that leaves the groups room, and otherwise sits between them; a player
     /// too small for all three leaves the timeline out, then the top group.
     private func layoutControls(in area: CGRect) {
@@ -680,8 +677,12 @@ final class BrowserPictureInPictureWindow: NSPanel {
             return
         }
         let dropped = drag.original.offsetBy(dx: mouse.x - drag.start.x, dy: mouse.y - drag.start.y)
+        let settleBounds =
+            (visible.width > dropped.width + Self.inset * 2 && visible.height > dropped.height + Self.inset * 2)
+            ? visible.insetBy(dx: Self.inset, dy: Self.inset)
+            : visible
         let settled = Self.resized(
-            dropped, to: dropped.width, in: visible,
+            dropped, to: dropped.width, in: settleBounds,
             borderWidth: borderWidth, aspect: aspect, backingScale: backingScaleFactor)
         guard let velocity = drag.flick(at: sample) else {
             if Self.framesNearlyEqual(frame, settled) {

@@ -51,6 +51,25 @@ public sealed partial class BrowserContractsTests {
         [.. binding.Commands.OfType<ClosePage>().Where(closing => closing.KeepsState).Select(closing => closing.PageId)];
 
     [Fact]
+    public void PressureLeavesAnAgentsOwnPagesUntilThePersonTakesThem() {
+        var (app, engine, binding, clock, workspace, window, space, _) = ResidentHost();
+        using var disposal = app;
+        var (tab, page) = (Guid.NewGuid(), Guid.NewGuid());
+        app.Send(new OpenAgentTab(workspace, space, tab, Guid.NewGuid(), "https://agent.example/"));
+        app.Send(new OpenPage(page, workspace, space, tab, window));
+        app.Report(engine, new PageCreated(page));
+        app.Report(engine, new PageStateChanged(page, Showing("https://agent.example/")));
+        ShowNewTab(app, engine, clock, workspace, window, space, "https://shown.example/");
+        app.Send(new ReportMemoryPressure(MemoryPressureLevel.Critical));
+        Assert.DoesNotContain(page, UnloadedPages(binding));
+
+        app.Send(new MoveTab(workspace, space, tab, TabPlacement.Current, null, null, LeavesSplit: false));
+        clock.Now += TimeSpan.FromMinutes(1);
+        app.Send(new ReportMemoryPressure(MemoryPressureLevel.Critical));
+        Assert.Contains(page, UnloadedPages(binding));
+    }
+
+    [Fact]
     public void PressureUnloadsThePagesOffScreenLongestAndNeverOneShownPlayingOrKeptLoaded() {
         var (app, engine, binding, clock, workspace, window, space, keptTab) = ResidentHost();
         using var disposal = app;
@@ -58,7 +77,6 @@ public sealed partial class BrowserContractsTests {
         app.Send(new OpenPage(kept, workspace, space, keptTab, window));
         app.Report(engine, new PageCreated(kept));
         var (_, blank) = ShowNewTab(app, engine, clock, workspace, window, space, "https://blank.example/", blank: true);
-        var (_, first) = ShowNewTab(app, engine, clock, workspace, window, space, "https://first.example/");
         var (_, playing) = ShowNewTab(app, engine, clock, workspace, window, space, "https://playing.example/");
         app.Report(engine, new PageStateChanged(playing, Showing("https://playing.example/") with { Media = PageMediaActivity.Playing }));
         // A video paused in its Picture in Picture window, and a screen being
@@ -74,9 +92,8 @@ public sealed partial class BrowserContractsTests {
         app.Send(new JoinSplit(workspace, window, space, right, left, null));
         app.Drain();
 
-        // The ninth tab page took the desktop past its eight live pages, which
-        // unloaded the one off screen longest that it may take.
-        Assert.Equal([first], UnloadedPages(binding));
+        // Eight pages fit every computer's budget.
+        Assert.Empty(UnloadedPages(binding));
 
         // A warning takes back a quarter of the eligible pages on the desktop,
         // at least one: the one off screen longest that shows a document and
@@ -134,18 +151,27 @@ public sealed partial class BrowserContractsTests {
         app.Report(engine, new PageStateChanged(playing, Showing("https://playing.example/") with { Media = PageMediaActivity.Playing }));
         var protectedPages = new[] { kept, blank, playing };
 
-        // However many tabs open, the desktop keeps eight tab pages loaded:
-        // the three it may not take, the one on screen, and those off screen
-        // the shortest.
+        // However many tabs open, the desktop keeps to its budget: the three
+        // pages it may not take, the one on screen, and those off screen the
+        // shortest.
+        int budget = DevicePlatform.Desktop.Tabs.LivePageBudget!.Value;
         var opened = new List<Guid>();
-        for (int index = 0; index < 12; index++) {
+        for (int index = 0; index < budget + 4; index++) {
             opened.Add(ShowNewTab(app, engine, clock, workspace, window, space, $"https://page{index}.example/").Page);
             var unloaded = UnloadedPages(binding);
-            Assert.InRange(protectedPages.Length + opened.Count(page => !unloaded.Contains(page)), 1, 8);
-            Assert.Equal(opened.Take(Math.Max(0, opened.Count + protectedPages.Length - 8)), opened.Where(unloaded.Contains));
+            Assert.InRange(protectedPages.Length + opened.Count(page => !unloaded.Contains(page)), 1, budget);
+            Assert.Equal(opened.Take(Math.Max(0, opened.Count + protectedPages.Length - budget)), opened.Where(unloaded.Contains));
         }
         Assert.DoesNotContain(UnloadedPages(binding), protectedPages.Contains);
     }
+
+    [Theory]
+    [InlineData(4, 8)]
+    [InlineData(16, 8)]
+    [InlineData(24, 12)]
+    [InlineData(128, 64)]
+    public void AComputerWithMoreMemoryKeepsMorePagesLoaded(long gigabytes, int pages) =>
+        Assert.Equal(pages, TabRules.LivePagesFor(gigabytes << 30));
 
     [Fact]
     public void APageOffScreenPastTheIdleLimitUnloadsWhenAnotherBecomesLive() {

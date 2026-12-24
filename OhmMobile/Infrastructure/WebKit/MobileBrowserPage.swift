@@ -1,8 +1,6 @@
-import Dispatch
 import Observation
 import SwiftUI
 import UIKit
-import UniformTypeIdentifiers
 import WebKit
 
 @Observable
@@ -43,7 +41,7 @@ final class MobileBrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
     /// What the page shows as the core holds it: its address, title,
     /// loading, history, security, failure and media. Presentation that
     /// changes constantly, such as progress, find and zoom, stays here.
-    var live: PageLiveState { corePage.live }
+    var live: PageLiveStateModel { corePage.live }
     private(set) var estimatedProgress = 0.0
     private(set) var faviconData: Data?
     private(set) var themeColor: UIColor?
@@ -64,10 +62,6 @@ final class MobileBrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
         get { pageEngine.history }
         set { pageEngine.history = newValue }
     }
-    var isFindPresented: Bool { findSession.isPresented }
-    var findQuery: String { findSession.query }
-    var findMatchState: FindBarStatus { findSession.matchState }
-    var findFocusRequest: Int { findSession.focusRequest }
     var pageZoom: CGFloat { zoomSession.factor }
     /// The page's zoom: its site's in the page's profile, or the default.
     let zoomSession: BrowserPageZoomSession
@@ -75,22 +69,10 @@ final class MobileBrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
     /// The document whole-page translation rewrites.
     var translationDocument: BrowserTranslationDocument? { BrowserTranslationDocument(webView: webView) }
     var readerModeState: BrowserReaderModeState { readerModeSession.state }
-    var isContentBlockingActive: Bool { contentRuleSession.isActive }
-    private(set) var isRequestingDesktopSite = false
-    /// The fill request whose full offer shows in the band at the top of the
-    /// page. A phone shows its offers in the strip above the keyboard and
-    /// opens the band only when the strip asks.
-    private(set) var credentialOfferRequestID: UUID?
-
-    /// Whether the page shows its fill offers in the strip above the keyboard.
-    var usesCredentialStrip: Bool { credentialStripHost != nil }
-
-    @ObservationIgnored private var credentialStripHost: UIHostingController<MobileCredentialStrip>?
 
     @ObservationIgnored private var observations: [NSKeyValueObservation] = []
     @ObservationIgnored private let pullToRefreshControl = UIRefreshControl()
     @ObservationIgnored let linkDestinationHost: BrowserLinkDestinationHost
-    @ObservationIgnored private let openModifiedLink: MobileBrowserPageStore.ModifiedLinkOpener
     @ObservationIgnored let downloadCenter: BrowserDownloadCenter
     let sitePermissionRequests = BrowserPagePermissionController()
     /// Carries Ohm's site permission decisions to the page as they change.
@@ -111,15 +93,11 @@ final class MobileBrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
     /// The URL Ohm asked this page to load, as opposed to one web content
     /// asked for. Only an app-initiated load may reach a `file:` URL.
     @ObservationIgnored var appInitiatedURL: URL?
-    @ObservationIgnored let openPeek: (BrowserPeekRequest) -> Void
-    @ObservationIgnored private let stagePeek: ((BrowserPeekRequest) -> Void)?
-    @ObservationIgnored private let commitPeek: ((BrowserPeekRequest) -> Void)?
-    @ObservationIgnored private let cancelStagedPeek: ((UUID) -> Void)?
     @ObservationIgnored var contextMenuPreviewCommit: (() -> Void)?
     @ObservationIgnored var navigationContext: BrowserPageNavigationContext?
     @ObservationIgnored var activeNavigation: WKNavigation?
     @ObservationIgnored let spaceName: String
-    @ObservationIgnored private let findSession = BrowserFindSession()
+    @ObservationIgnored private(set) lazy var find = MobilePageFind(webView: webView)
     @ObservationIgnored lazy var readerModeSession = BrowserReaderModeSession(
         document: BrowserContentReaderModeDocument(webView: webView, translation: translation)
     )
@@ -150,24 +128,30 @@ final class MobileBrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
     var credentialEvaluator: BrowserCredentialSession.Evaluate? {
         BrowserCredentialSession.evaluator(in: webView)
     }
-    @ObservationIgnored private var credentialMessageProxy: BrowserScriptMessageProxy?
-    @ObservationIgnored private var cosmeticFilterMessageProxy: BrowserScriptMessageProxy?
+    var credentialMainFrameEvaluator: BrowserCredentialSession.EvaluateInMainFrame? {
+        BrowserCredentialSession.mainFrameEvaluator(in: webView)
+    }
+    /// WebKit presses from a script as the person's own press would.
+    var pressesThroughEngine: Bool { false }
+    func press(at point: CGPoint) async -> Bool { false }
+    /// Offers the Space's logins in the page's sign-in fields, on a page that
+    /// may use passwords.
+    @ObservationIgnored private(set) lazy var autofill = MobilePageAutofill(page: self)
+    @ObservationIgnored var isWebAuthnRequestInFlight = false
+    /// The document whose unanswered passkey request was explained.
+    @ObservationIgnored var explainedPasskeyDocument: Int?
     /// Answers the page's cosmetic bridge, once it first posts.
     @ObservationIgnored var cosmeticFilters: BrowserCosmeticFilterSession?
     /// The element picker the page's bar shows while the person picks
     /// something to block.
     @ObservationIgnored let elementPicker = BrowserElementPicker()
-    /// Runs the content filter's scriptlets in the page's own world.
-    @ObservationIgnored private lazy var scriptlets = BrowserPageScriptletSession(
+    @ObservationIgnored private(set) lazy var blockedRequests = BrowserBlockedRequests(page: corePage)
+    /// Runs the content filter's scriptlets in the page's documents.
+    @ObservationIgnored private(set) lazy var scriptlets = BrowserPageScriptletSession(
         core: downloadCenter.core, spaceID: spaceID)
-    @ObservationIgnored private var linkActivationMessageProxy: MobileLinkActivationScriptMessageProxy?
-    @ObservationIgnored var linkActivationSourceStore = MobileLinkActivationSourceStore()
     @ObservationIgnored let linkPeekPressCoordinator = MobileLinkPeekPressCoordinator()
     @ObservationIgnored var downloadSourceStore = BrowserDownloadSourceStore()
-    @ObservationIgnored private var userActivityMessageProxy: BrowserScriptMessageProxy?
-    @ObservationIgnored private var geolocationMessageProxy: BrowserScriptMessageProxy?
-    @ObservationIgnored private var blockedPopupMessageProxy: BrowserScriptMessageProxy?
-    @ObservationIgnored private var mediaSessionMessageProxy: BrowserScriptMessageProxy?
+    @ObservationIgnored private var monitorsUserActivity = false
     @ObservationIgnored var mediaSessionCoordinator: BrowserMediaSessionPageCoordinator?
     @ObservationIgnored var geolocationCoordinator: BrowserGeolocationCoordinator?
     /// The system's consent the page asks before it sends the person's Allow
@@ -183,13 +167,11 @@ final class MobileBrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
     /// every popup does. Installing the same script message handler twice on it
     /// throws, and removing one would strip it from the opener.
     @ObservationIgnored private let ownsUserContentController: Bool
-    var allowsPageZoomChange: Bool { true }
 
     // MARK: - Initializers
 
     /// The page hosting what WebKit's binding built as `webKitPage`, for
-    /// `tab` in `space`. `contentRuleList` is a rule list the page applies
-    /// beside its Space's.
+    /// `tab` in `space`.
     init(
         corePage: CorePage,
         webKitPage: WebKitEnginePage,
@@ -197,13 +179,8 @@ final class MobileBrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
         space: SpaceModel,
         downloadCenter: BrowserDownloadCenter = BrowserDownloadCenter(),
         permissionCenter: BrowserSitePermissionCenter = BrowserSitePermissionCenter(),
-        geolocationService: any BrowserGeolocationServicing =
-            BrowserGeolocationSystemService(),
-        recoverGeolocationSystemAuthorization:
-            BrowserGeolocationCoordinator.RecoverSystemAuthorization? = nil,
         serverTrustOverrides: BrowserServerTrustOverrideStore = BrowserServerTrustOverrideStore(),
         mediaSessionStore: BrowserMediaSessionStore? = nil,
-        contentRuleList: WKContentRuleList? = nil,
         allowsCredentialAccess: Bool = true,
         isCredentialAccessEnabled: Bool = true,
         defaultPageZoom: CGFloat = BrowserDefaultPageZoomStore.defaultLevel,
@@ -212,15 +189,7 @@ final class MobileBrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
             @escaping BrowserHTTPAuthenticationSession.LoadCredential = { _ in nil },
         saveHTTPAuthenticationCredential:
             @escaping BrowserHTTPAuthenticationSession.SaveCredential = { _ in },
-        linkDestinationHost: BrowserLinkDestinationHost = .unavailable,
-        openModifiedLink: @escaping MobileBrowserPageStore.ModifiedLinkOpener = {
-            _, _, _ in nil
-        },
-        openPeek: @escaping (BrowserPeekRequest) -> Void = { _ in },
-        stagePeek: ((BrowserPeekRequest) -> Void)? = nil,
-        commitPeek: ((BrowserPeekRequest) -> Void)? = nil,
-        cancelStagedPeek: ((UUID) -> Void)? = nil,
-        opensExternalURL: @escaping (URL) -> Void = { UIApplication.shared.open($0) }
+        linkDestinationHost: BrowserLinkDestinationHost = .unavailable
     ) {
         self.corePage = corePage
         tabID = tab.id
@@ -231,14 +200,9 @@ final class MobileBrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
         self.permissionCenter = permissionCenter
         self.serverTrustOverrides = serverTrustOverrides
         self.linkDestinationHost = linkDestinationHost
-        self.openModifiedLink = openModifiedLink
-        self.openPeek = openPeek
-        self.stagePeek = stagePeek
-        self.commitPeek = commitPeek
-        self.cancelStagedPeek = cancelStagedPeek
         contentRuleSession = BrowserPageContentRuleSession(
             ruleLists: webKitPage.contentRuleLists,
-            additionalRuleList: contentRuleList,
+            additionalRuleList: nil,
             blocksSite: webKitPage.blocksSite
         )
         spaceName = space.settings.name
@@ -262,7 +226,7 @@ final class MobileBrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
                     spaceName: requestedSpaceName
                 )
             },
-            opensExternalURL: opensExternalURL
+            opensExternalURL: { UIApplication.shared.open($0) }
         )
         self.externalSchemeCoordinator = externalSchemeCoordinator
         popupCoordinator = BrowserPopupCoordinator(
@@ -301,11 +265,6 @@ final class MobileBrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
         enginePage = webKitPage.makeEnginePage()
         webView = webKitPage.webView
         pageEngine = webKitPage.engine
-        if ownsUserContentController {
-            linkActivationMessageProxy = MobileLinkActivationContentBridge.install(
-                in: webView.configuration.userContentController
-            )
-        }
 
         super.init()
         zoomSession.apply = { [weak self] zoom in self?.enginePage.zoom(to: zoom) }
@@ -343,61 +302,23 @@ final class MobileBrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
                 }
             )
             mediaSessionCoordinator = coordinator
-            if ownsUserContentController {
-                mediaSessionMessageProxy =
-                    BrowserMediaSessionContentBridge.install(
-                        in: webView.configuration.userContentController
-                    ) { [weak self] message in
-                        self?.receiveMediaSessionMessage(message)
-                    }
-            }
-        }
-        linkActivationMessageProxy?.receive = { [weak self] message in
-            self?.receiveLinkActivationMessage(message)
         }
         geolocationCoordinator = BrowserGeolocationCoordinator(
             webView: webView,
             permissionCenter: permissionCenter,
-            service: geolocationService,
+            service: BrowserGeolocationSystemService(),
             spaceID: space.id,
             askSite: { [webKitPage] origin, topLevelOrigin in
                 await webKitPage.ask(
                     PermissionQuestion(permission: .location, origin: origin, topLevelOrigin: topLevelOrigin))
             },
-            recoverSystemAuthorization:
-                recoverGeolocationSystemAuthorization
-                ?? {
-                    await MobileBrowserDialogPresenter
-                        .recoverGeolocationSystemAuthorization()
-                }
+            recoverSystemAuthorization: {
+                await MobileBrowserDialogPresenter.recoverGeolocationSystemAuthorization()
+            }
         )
-        if ownsUserContentController {
-            blockedPopupMessageProxy = BrowserBlockedPopupContentBridge.install(
-                in: webView.configuration.userContentController
-            ) { [weak self] message in
-                self?.receiveBlockedPopupMessage(message)
-            }
-            geolocationMessageProxy = BrowserGeolocationContentBridge.install(
-                in: webView.configuration.userContentController
-            ) { [weak self] message in
-                self?.receiveGeolocationMessage(message)
-            }
-        }
         installObservations()
-        if allowsCredentialAccess, ownsUserContentController {
-            credentialMessageProxy = BrowserCredentialContentBridge.install(
-                in: webView.configuration.userContentController
-            ) { [weak self] message in
-                self?.receiveCredentialMessage(message)
-            }
-        }
-        if ownsUserContentController {
-            cosmeticFilterMessageProxy = BrowserCosmeticFilterContentBridge.install(
-                in: webView.configuration.userContentController
-            ) { [weak self] message in
-                self?.receiveCosmeticFilterMessage(message)
-            }
-        }
+        if allowsCredentialAccess { autofill.start() }
+        installBridges(allowsCredentialAccess: allowsCredentialAccess)
         pullToRefreshControl.addTarget(
             self,
             action: #selector(refreshFromPull),
@@ -412,6 +333,40 @@ final class MobileBrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
         webKitPage.attach(self)
         if loadsInitialURL, webView.url == nil, let url = tab.url {
             load(url)
+        }
+    }
+
+    // MARK: - Actions - Bridges
+
+    /// Installs what the page's scripts post to. A popup posts to its
+    /// opener's, whose controller it shares.
+    private func installBridges(allowsCredentialAccess: Bool) {
+        guard ownsUserContentController else { return }
+        let controller = webView.configuration.userContentController
+        _ = MobileLinkActivationContentBridge.install(in: controller) { [weak self] in
+            self?.receiveLinkActivationMessage($0)
+        }
+        _ = BrowserBlockedPopupContentBridge.install(in: controller) { [weak self] in
+            self?.receiveBlockedPopupMessage($0)
+        }
+        _ = BrowserGeolocationContentBridge.install(in: controller) { [weak self] in
+            self?.receiveGeolocationMessage($0)
+        }
+        _ = BrowserCosmeticFilterContentBridge.install(in: controller) { [weak self] in
+            self?.receiveCosmeticFilterMessage($0)
+        }
+        if mediaSessionCoordinator != nil {
+            _ = BrowserMediaSessionContentBridge.install(in: controller) { [weak self] in
+                self?.receiveMediaSessionMessage($0)
+            }
+        }
+        if allowsCredentialAccess {
+            _ = BrowserCredentialContentBridge.install(in: controller) { [weak self] in
+                self?.receiveCredentialMessage($0)
+            }
+            if !Self.systemAnswersPasskeys() {
+                _ = Self.installPasskeyBridge(in: controller) { [weak self] in self?.receiveWebAuthnScriptMessage($0) }
+            }
         }
     }
 
@@ -449,16 +404,14 @@ final class MobileBrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
     /// The page WebKit's binding built for this page, which hosts every page
     /// on iPhone and iPad.
     var webKitEnginePage: WebKitEnginePage? { webKitPage }
-
-    func routeModifiedLink(_ url: URL, selecting: Bool) {
-        routeModifiedLink(URLRequest(url: url), selecting: selecting)
-    }
+    var contentRules: BrowserPageContentRuleSession? { contentRuleSession }
 
     func routeModifiedLink(_ request: URLRequest, selecting: Bool) {
-        guard let url = request.url,
-            let registration = openModifiedLink(url, linkNavigationContext?.spaceID ?? spaceID, selecting)
+        guard let url = request.url, let host,
+            let registration = host.browser.openModifiedLink(
+                url, in: linkNavigationContext?.spaceID ?? spaceID, selecting: selecting)
         else { return }
-        host?.loadOpenedLink(registration, request: request, selecting: selecting, opener: corePage.id)
+        host.loadOpenedLink(registration, request: request, selecting: selecting, opener: corePage.id)
     }
 
     /// WebKit's own opaque per-view session state: the back/forward list and the
@@ -495,20 +448,19 @@ final class MobileBrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
 
     func monitorUserActivity(_ handler: @escaping () -> Void) {
         userActivityHandler = handler
-        guard ownsUserContentController, userActivityMessageProxy == nil else { return }
-        userActivityMessageProxy = BrowserUserActivityBridge.install(
-            in: webView.configuration.userContentController
-        ) { [weak self] in
+        guard ownsUserContentController, !monitorsUserActivity else { return }
+        monitorsUserActivity = true
+        _ = BrowserUserActivityBridge.install(in: webView.configuration.userContentController) { [weak self] in
             self?.userActivityHandler?()
         }
     }
 
-    func styleVisitedLinks(history: [HistoryEntryState]) async {
-        await BrowserVisitedLinkStyler.apply(history: history, to: webView)
-    }
-
     func stopMonitoringUserActivity() {
         userActivityHandler = nil
+    }
+
+    func styleVisitedLinks(history: [HistoryEntryState]) async {
+        await BrowserVisitedLinkStyler.apply(history: history, to: webView)
     }
 
     // MARK: - Actions - Lifecycle
@@ -573,6 +525,7 @@ final class MobileBrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
         mediaSessionCoordinator?.prepareForRemoval()
         linkPeekPressCoordinator.end()
         webKitPage.resetAutomaticDownloads()
+        autofill.hide()
         webView.stopLoading()
         webView.removeFromSuperview()
         // Whoever still holds the web view, the ended page loads and plays
@@ -584,78 +537,6 @@ final class MobileBrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
         }
         observations.removeAll()
         removeGeolocationRequests()
-        guard ownsUserContentController else {
-            // A popup shares its opener's content controller. Removing handlers
-            // here would silence them for the opener too.
-            credentialMessageProxy = nil
-            linkActivationMessageProxy = nil
-            userActivityMessageProxy = nil
-            geolocationMessageProxy = nil
-            blockedPopupMessageProxy = nil
-            mediaSessionMessageProxy = nil
-            cosmeticFilterMessageProxy = nil
-            mediaSessionCoordinator = nil
-            geolocationCoordinator = nil
-            userActivityHandler = nil
-            return
-        }
-        if credentialMessageProxy != nil {
-            webView.configuration.userContentController
-                .removeScriptMessageHandler(
-                    forName: BrowserCredentialContentBridge.messageHandlerName,
-                    contentWorld: BrowserCredentialContentBridge.contentWorld
-                )
-        }
-        credentialMessageProxy = nil
-        if linkActivationMessageProxy != nil {
-            webView.configuration.userContentController
-                .removeScriptMessageHandler(
-                    forName: MobileLinkActivationContentBridge.messageHandlerName,
-                    contentWorld: MobileLinkActivationContentBridge.contentWorld
-                )
-        }
-        linkActivationMessageProxy?.receive = { _ in }
-        linkActivationMessageProxy = nil
-        if userActivityMessageProxy != nil {
-            webView.configuration.userContentController
-                .removeScriptMessageHandler(
-                    forName: BrowserUserActivityBridge.messageHandlerName,
-                    contentWorld: BrowserUserActivityBridge.contentWorld
-                )
-        }
-        userActivityMessageProxy = nil
-        if geolocationMessageProxy != nil {
-            webView.configuration.userContentController
-                .removeScriptMessageHandler(
-                    forName: BrowserGeolocationContentBridge.messageHandlerName,
-                    contentWorld: BrowserGeolocationContentBridge.contentWorld
-                )
-        }
-        geolocationMessageProxy = nil
-        if blockedPopupMessageProxy != nil {
-            webView.configuration.userContentController
-                .removeScriptMessageHandler(
-                    forName: BrowserBlockedPopupContentBridge.messageHandlerName,
-                    contentWorld: BrowserBlockedPopupContentBridge.contentWorld
-                )
-        }
-        blockedPopupMessageProxy = nil
-        if mediaSessionMessageProxy != nil {
-            webView.configuration.userContentController
-                .removeScriptMessageHandler(
-                    forName: BrowserMediaSessionContentBridge.messageHandlerName,
-                    contentWorld: BrowserMediaSessionContentBridge.contentWorld
-                )
-        }
-        mediaSessionMessageProxy = nil
-        if cosmeticFilterMessageProxy != nil {
-            webView.configuration.userContentController
-                .removeScriptMessageHandler(
-                    forName: BrowserCosmeticFilterContentBridge.messageHandlerName,
-                    contentWorld: BrowserCosmeticFilterContentBridge.contentWorld
-                )
-        }
-        cosmeticFilterMessageProxy = nil
         mediaSessionCoordinator = nil
         geolocationCoordinator = nil
         userActivityHandler = nil
@@ -665,14 +546,6 @@ final class MobileBrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
 
     func reloadOrStop() {
         performReload(.standard)
-    }
-
-    func togglePreferredContentMode() {
-        isRequestingDesktopSite.toggle()
-        webView.configuration.defaultWebpagePreferences.preferredContentMode =
-            isRequestingDesktopSite ? .desktop : .recommended
-        guard webView.url != nil else { return }
-        webView.reloadFromOrigin()
     }
 
     func applyContentBlocking(
@@ -691,19 +564,7 @@ final class MobileBrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
     // MARK: - Actions - Find & Reader Mode
 
     func presentFind() {
-        findSession.present(hasLoadedPage: webView.url != nil)
-    }
-
-    func invalidateFindDocument() {
-        findSession.invalidateDocument()
-    }
-
-    func dismissFind() {
-        findSession.dismiss(using: enginePage)
-    }
-
-    func find(_ query: String, direction: BrowserFindDirection = .forward) {
-        findSession.find(query, direction: direction, using: enginePage)
+        find.present()
     }
 
     func refreshReaderModeAvailability() async {
@@ -714,7 +575,7 @@ final class MobileBrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
         readerModeSession.toggle()
     }
 
-    // MARK: - Actions - Printing & export
+    // MARK: - Actions - Printing
 
     func printPage() {
         guard webView.url != nil else { return }
@@ -738,140 +599,6 @@ final class MobileBrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
             } else {
                 controller.present(animated: true, completionHandler: nil)
             }
-        }
-    }
-
-    /// Whether Apple's Add to Home Screen can take the page: a web page, not a
-    /// blank, internal or file one.
-    var canAddToHomeScreen: Bool {
-        webView.url?.webScheme != nil
-    }
-
-    /// Opens Apple's Add to Home Screen for the page, where the person adds it
-    /// as a web app or as a bookmark that opens in their default browser. On
-    /// iPad its sheet points at `source`, the control that asked, a frame in
-    /// the window.
-    func addToHomeScreen(from source: CGRect?) {
-        guard canAddToHomeScreen else { return }
-        MobileBrowserDialogPresenter.present(
-            MobileBrowserHomeScreenActivityController(webView: webView, title: live.title, favicon: faviconData),
-            from: source, fallback: {})
-    }
-
-    func pdfData() async throws -> Data {
-        guard webView.url != nil else { throw BrowserPageExportError.pageUnavailable }
-        return try await enginePage.export(.pdf)
-    }
-
-    func exportPDF(to destination: MobileBrowserFileExportDestination) {
-        guard webView.url != nil else { return }
-        let suggestedFilename = live.suggestedFilename(pathExtension: "pdf")
-        Task { [weak self] in
-            guard let self else { return }
-            do {
-                let data = try await pdfData()
-                try await MobileBrowserDialogPresenter.exportDocument(
-                    data,
-                    filename: suggestedFilename,
-                    to: destination
-                )
-            } catch {
-                MobileBrowserDialogPresenter.presentError(
-                    title: "The page couldn’t be exported.",
-                    message: error.localizedDescription
-                )
-            }
-        }
-    }
-
-    /// The page's document and resources, in the archive WebKit keeps.
-    func webArchiveData() async throws -> Data {
-        guard webView.url != nil else { throw BrowserPageExportError.pageUnavailable }
-        return try await enginePage.export(BrowserPageArchiveFormat.webArchive.exportFormat)
-    }
-
-    func exportWebArchive(to destination: MobileBrowserFileExportDestination) {
-        guard webView.url != nil else { return }
-        let suggestedFilename = live.suggestedFilename(
-            pathExtension: BrowserPageArchiveFormat.webArchive.pathExtension)
-        Task { [weak self] in
-            guard let self else { return }
-            do {
-                let data = try await webArchiveData()
-                try await MobileBrowserDialogPresenter.exportDocument(
-                    data,
-                    filename: suggestedFilename,
-                    to: destination
-                )
-            } catch {
-                MobileBrowserDialogPresenter.presentError(
-                    title: "The page couldn’t be saved as a web archive.",
-                    message: error.localizedDescription
-                )
-            }
-        }
-    }
-
-    // MARK: - Actions - Credentials
-
-    /// Puts Ohm's strip above the keyboard in place of WebKit's bar, on a
-    /// phone, once per page.
-    func installCredentialStrip(browser: BrowserStore) {
-        guard UIDevice.current.userInterfaceIdiom == .phone, credentialStripHost == nil,
-            let webView = webView as? MobilePageWebView
-        else { return }
-        let spaceID = spaceID
-        let actions = MobileCredentialStripActions(
-            fill: { [weak self, weak browser] login, requestID in
-                Task { @MainActor in
-                    guard let self, let browser else { return }
-                    do {
-                        guard let credential = try await browser.credential(id: login.id, in: spaceID) else {
-                            throw BrowserCredentialFillError.staleOrMismatchedRequest
-                        }
-                        try await self.fillCredential(credential, for: requestID)
-                    } catch {
-                        self.credentialFillFailed()
-                    }
-                }
-            },
-            fillValues: { [weak self] values, requestID in
-                Task { @MainActor in
-                    guard let self else { return }
-                    do { try await self.fillAutofillValues(values, for: requestID) } catch {
-                        self.credentialFillFailed()
-                    }
-                }
-            },
-            showOffer: { [weak self] requestID in self?.credentialOfferRequestID = requestID },
-            focusAdjacentField: { [weak self] step in self?.focusAdjacentField(step) },
-            done: { [weak webView] in webView?.endEditing(true) })
-        let host = UIHostingController(
-            rootView: MobileCredentialStrip(state: credentialState, browser: browser, actions: actions))
-        host.view.backgroundColor = .clear
-        host.view.frame = CGRect(x: 0, y: 0, width: webView.bounds.width, height: MobileCredentialStrip.height)
-        host.view.autoresizingMask = [.flexibleWidth]
-        credentialStripHost = host
-        webView.formAccessory = host.view
-    }
-
-    /// A fill from the strip that the page's form no longer fits: the person
-    /// hears so, and the stale offer goes.
-    private func credentialFillFailed() {
-        BrowserNoticeCenter.shared.post(.failure(String(localized: "Ohm couldn’t fill this form.")))
-        credentialState.dismissFillRequest()
-    }
-
-    /// Moves focus to the field before, -1, or after, 1, the focused one, in
-    /// the frame that holds it, or the page's own when no field has said.
-    private func focusAdjacentField(_ step: Int) {
-        Task { @MainActor [weak self, webView] in
-            if await self?.credentialSession.focusAdjacentField(step, in: webView) != nil { return }
-            _ = try? await webView.callAsyncJavaScript(
-                "return globalThis.__ohmCredentialBridge?.focusAdjacent(step) === true;",
-                arguments: ["step": step],
-                in: nil,
-                contentWorld: BrowserCredentialContentBridge.contentWorld)
         }
     }
 
@@ -927,10 +654,6 @@ final class MobileBrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
                     let themeColor = webView.themeColor
                     self?.themeColor = themeColor
                     self?.reporter.themeChanged(self?.siteThemeIconAccent)
-                    // A standards-provided theme color owns the browser's
-                    // overscroll atmosphere. Nil restores WebKit's derived
-                    // html/body background instead of inventing a Ohm color.
-                    self?.updateUnderPageBackground()
                 }
             },
             webView.observe(\.underPageBackgroundColor, options: [.initial, .new]) { [weak self] webView, _ in
@@ -998,10 +721,6 @@ final class MobileBrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
         faviconSession.refresh()
     }
 
-    func pullFavicon() async -> Data? {
-        await faviconSession.pull()
-    }
-
     var siteThemeIconAccent: BrowserTabIconAccent? {
         guard let themeColor else { return nil }
         var red: CGFloat = 0
@@ -1042,16 +761,18 @@ final class MobileBrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
         readerModeSession.invalidate()
         mediaSessionCoordinator?.prepareForNavigation()
         // The picker belongs to the document the page leaves.
-        elementPicker.cancel()
+        elementPicker.finish()
         beginBlockedPopupNavigation()
         synchronizePopupPermission(for: url)
         faviconSession.invalidate()
         reporter.heading(to: url)
     }
 
+    /// Around a page is the color of its own background, as in Safari, which
+    /// leaves the theme color a site names alone: many name one that suits
+    /// neither the page nor what is over it. Nil has WebKit find it.
     func updateUnderPageBackground() {
-        webView.underPageBackgroundColor =
-            completedNavigationCount == 0 ? .clear : themeColor
+        webView.underPageBackgroundColor = completedNavigationCount == 0 ? .clear : nil
     }
 
     /// Tells the core the page's current navigation failed with `error`,
@@ -1134,12 +855,6 @@ final class MobileBrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
         session.receive(scriptMessage)
     }
 
-    /// Whether the page's bridge can start the element picker: Ohm blocks,
-    /// it shows a site on the web and its bridge has posted.
-    var canPickElementToBlock: Bool {
-        cosmeticFilters?.blocksContent == true && webView.url?.webScheme != nil
-    }
-
     /// Whether this page's own web view sent `scriptMessage`.
     ///
     /// A popup shares its opener's `WKUserContentController`, so the opener's
@@ -1157,34 +872,14 @@ final class MobileBrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
             let event = MobileLinkActivationEvent(body: message.body)
         else { return }
 
-        if message.frameInfo.isMainFrame,
-            let destinationURL = event.destinationURL,
-            let normalizedSourceRect = event.normalizedSourceRect
+        if message.frameInfo.isMainFrame, let destinationURL = event.destinationURL,
+            let sourceRect = event.normalizedSourceRect
         {
             downloadSourceStore.record(
                 BrowserDownloadSourceCapture(
                     destinationURL: destinationURL,
-                    normalizedSourceRect: normalizedSourceRect,
-                    normalizedTouchPoint:
-                        event.normalizedTouchPoint
-                        ?? CGPoint(
-                            x: normalizedSourceRect.midX,
-                            y: normalizedSourceRect.midY
-                        )
-                )
-            )
-        }
-        let sourcePresentation =
-            message.frameInfo.isMainFrame
-            ? sourcePresentation(for: event)
-            : nil
-        if let destinationURL = event.destinationURL,
-            let sourcePresentation
-        {
-            linkActivationSourceStore.record(
-                destinationURL: destinationURL,
-                sourcePresentation: sourcePresentation
-            )
+                    normalizedSourceRect: sourceRect,
+                    normalizedTouchPoint: CGPoint(x: sourceRect.midX, y: sourceRect.midY)))
         }
         guard event.phase == .began else {
             if event.phase == .held {
@@ -1195,33 +890,27 @@ final class MobileBrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
             return
         }
         // A held press on a link opens its Peek.
-        guard let request = event.peekRequest(context: linkNavigationContext, sourcePresentation: sourcePresentation)
+        guard let request = event.peekRequest(context: linkNavigationContext),
+            let transientBrowsing = host?.transientBrowsing
         else { return }
         let frame = message.frameInfo
         linkPeekPressCoordinator.begin(
             pressID: event.pressID,
             request: request,
-            stage: { [weak self] request in
-                guard request.sourcePresentation != nil else { return }
-                self?.stagePeek?(request)
-            },
-            commit: { [weak self] request in
-                guard let self else { return }
-                dismissLinkMenu()
+            stage: { [weak transientBrowsing] in if frame.isMainFrame { transientBrowsing?.stagePeek($0) } },
+            commit: { [weak self, weak transientBrowsing] request in
+                self?.dismissLinkMenu()
                 let feedback = UIImpactFeedbackGenerator(style: .soft)
                 feedback.prepare()
                 feedback.impactOccurred(intensity: 0.82)
-                // Only a link with its place in the page grew a Peek to
-                // commit; one in a frame opens its Peek outright.
-                if request.sourcePresentation != nil, stagePeek != nil, let commitPeek {
-                    commitPeek(request)
+                // A link in a frame staged no Peek to commit, and opens one outright.
+                if frame.isMainFrame {
+                    transientBrowsing?.commitPeek(request)
                 } else {
-                    openPeek(request)
+                    transientBrowsing?.presentPeek(request)
                 }
             },
-            cancelStaged: { [weak self] requestID in
-                self?.cancelStagedPeek?(requestID)
-            }
+            cancelStaged: { [weak transientBrowsing] in transientBrowsing?.cancelStagedPeek(id: $0) }
         )
         // The page holds only a press Ohm heard.
         MobileLinkActivationContentBridge.heardPress(event.pressID, in: webView, frame: frame)
@@ -1239,54 +928,8 @@ final class MobileBrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
             views.append(contentsOf: view.subviews)
         }
     }
-
-    func sourcePresentation(
-        for event: MobileLinkActivationEvent
-    ) -> BrowserPeekSourcePresentation? {
-        guard let normalizedSourceRect = event.normalizedSourceRect else { return nil }
-
-        let rectInWebView = CGRect(
-            x: normalizedSourceRect.minX * webView.bounds.width,
-            y: normalizedSourceRect.minY * webView.bounds.height,
-            width: normalizedSourceRect.width * webView.bounds.width,
-            height: normalizedSourceRect.height * webView.bounds.height
-        )
-        let normalizedTouchPoint =
-            event.normalizedTouchPoint
-            ?? CGPoint(
-                x: normalizedSourceRect.midX,
-                y: normalizedSourceRect.midY
-            )
-        let touchPointInWebView = CGPoint(
-            x: normalizedTouchPoint.x * webView.bounds.width,
-            y: normalizedTouchPoint.y * webView.bounds.height
-        )
-        guard let window = webView.window,
-            window.bounds.width > 0,
-            window.bounds.height > 0
-        else {
-            return BrowserPeekSourcePresentation(
-                normalizedMinX: normalizedSourceRect.minX,
-                normalizedMinY: normalizedSourceRect.minY,
-                normalizedWidth: normalizedSourceRect.width,
-                normalizedHeight: normalizedSourceRect.height,
-                normalizedTouchX: normalizedTouchPoint.x,
-                normalizedTouchY: normalizedTouchPoint.y,
-                label: event.label
-            )
-        }
-        let rectInWindow = webView.convert(rectInWebView, to: window)
-        let touchPointInWindow = webView.convert(touchPointInWebView, to: window)
-        return BrowserPeekSourcePresentation(
-            normalizedMinX: rectInWindow.minX / window.bounds.width,
-            normalizedMinY: rectInWindow.minY / window.bounds.height,
-            normalizedWidth: rectInWindow.width / window.bounds.width,
-            normalizedHeight: rectInWindow.height / window.bounds.height,
-            normalizedTouchX: touchPointInWindow.x / window.bounds.width,
-            normalizedTouchY: touchPointInWindow.y / window.bounds.height,
-            label: event.label
-        )
-    }
 }
 
-extension MobileBrowserPage: WebKitPageHosting {}
+extension MobileBrowserPage: WebKitPageHosting {
+    func openPeek(_ request: BrowserPeekRequest) { host?.transientBrowsing?.presentPeek(request) }
+}

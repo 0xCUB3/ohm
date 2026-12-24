@@ -27,9 +27,9 @@ public sealed partial class NativeSessionAuthority {
         Uri.TryCreate(address, UriKind.Absolute, out var parsed) ? parsed : throw new Rejected(new UnsupportedAddress(address));
 
     /// What a page is called until it reports its own title: `title`, or its
-    /// host, or its whole address when it has no host.
+    /// host without `www.`, or its whole address when it has no host.
     private static string PageTitle(Uri address, string? title) =>
-        !string.IsNullOrEmpty(title) ? title : address.Host.Length > 0 ? address.Host : address.OriginalString;
+        !string.IsNullOrEmpty(title) ? title : address.Host.Length > 0 ? PaletteMemory.WithoutWww(address.Host) : address.OriginalString;
 
     /// Where among the open tabs a new tab the person opens goes.
     internal NewTabPosition PositionForNewTabs(SessionState basis) => Preferences(basis).NewTabPosition;

@@ -11,27 +11,6 @@ extension BrowserStore {
         selectDismissalFallback(afterDismissing: id)
     }
 
-    @discardableResult
-    func openGettingStarted() -> UUID? {
-        openNativeTab(.gettingStarted)
-    }
-
-    /// Opens the guide in the Space the core's finish of setup names.
-    @discardableResult
-    func openGettingStartedAfterSetup(matching assignment: BrowserSpaceRuntimeAssignment)
-        -> BrowserTabRuntimeAssignment?
-    {
-        guard spaceModel(matching: assignment) != nil else { return nil }
-        selectSpace(assignment.spaceID)
-        guard let tabID = openGettingStarted() else { return nil }
-        return BrowserTabRuntimeAssignment(tabID: tabID, spaceID: assignment.spaceID, profileID: assignment.profileID)
-    }
-
-    @discardableResult
-    func openSettings() -> UUID? {
-        openNativeTab(.settings)
-    }
-
     /// Opens Ohm's Ask workbench in the shown Space.
     @discardableResult
     func openAsk() -> UUID? {

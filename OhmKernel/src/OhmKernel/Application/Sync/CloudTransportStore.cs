@@ -85,8 +85,9 @@ internal sealed class CloudTransportStore {
         }
     }
 
-    /// Starts the transport's state over, as `ResetCloudTransport` does.
-    /// Throws `Rejected` with `SaveFailed`, keeping what was there.
+    /// Starts the transport's state over. With `overwritesCloud`, this
+    /// device's copy then overwrites the cloud's until everything it staged has
+    /// uploaded. Throws `Rejected` with `SaveFailed`, keeping what was there.
     public void Reset(bool overwritesCloud) {
         lock (gate) StartOver(overwritesCloud);
     }
@@ -104,8 +105,8 @@ internal sealed class CloudTransportStore {
     /// No cursor, no server fields, no full pull and no account decision
     /// waiting, in one save. The caller holds the lock.
     internal void StartOver(bool overwritesCloud) {
-        NeedsRecovery = false;
         Save(CloudTransportRecord.Initial(Record.RecordSchema) with { OverwritesCloud = overwritesCloud }, CloudFieldWrite.Cleared);
+        NeedsRecovery = false;
     }
 
     /// Starts over from a full pull, keeping an account decision that waits,

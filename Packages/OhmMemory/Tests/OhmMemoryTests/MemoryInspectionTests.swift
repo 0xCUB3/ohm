@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 import Testing
 
 @testable import OhmMemory
@@ -31,9 +32,10 @@ struct MemoryInspectionTests {
         let hits = try await vault.recall(query: "thesis", context: a)
         #expect(Set(hits.map(\.id)) == ["memory:a-thesis", "memory:shared-thesis"])
         #expect(hits.allSatisfy { $0.source == .memoryBlock })
-        #expect(try await vault.recall(query: "thesis", context: b).map(\.id).sorted() == [
-            "memory:b-thesis", "memory:shared-thesis",
-        ])
+        #expect(
+            try await vault.recall(query: "thesis", context: b).map(\.id).sorted() == [
+                "memory:b-thesis", "memory:shared-thesis",
+            ])
     }
 
     @Test("Listings and counts include pending notes but never another Space's")
@@ -48,13 +50,7 @@ struct MemoryInspectionTests {
         #expect(try await vault.noteSummaries(context: a, query: "latexmk").map(\.id) == ["a-thesis"])
         #expect(try await vault.noteSummaries(context: a, owner: .shared).map(\.id) == ["shared-thesis"])
 
-        let stats = try await vault.statistics(context: a)
-        #expect(stats.countsByOwner[.space("space-a")]?.total == 2)
-        #expect(stats.countsByOwner[.space("space-a")]?.pending == 1)
-        #expect(stats.countsByOwner[.space("space-a")]?.pinned == 1)
-        #expect(stats.countsByOwner[.shared]?.total == 1)
-        #expect(stats.countsByOwner[.space("space-b")] == nil)
-        #expect(stats.indexBytes > 0)
+        #expect(try await vault.noteCounts(context: a) == [.space("space-a"): 2, .shared: 1])
     }
 
     @Test("A Private Space inspects nothing and never opens SQLite")
@@ -65,7 +61,30 @@ struct MemoryInspectionTests {
         let hidden = MemoryAccessContext(spaceID: "space-a", isPrivateSpace: true)
         #expect(try await vault.recall(query: "thesis", context: hidden).isEmpty)
         #expect(try await vault.noteSummaries(context: hidden).isEmpty)
-        #expect(try await vault.statistics(context: hidden) == .empty)
+        #expect(try await vault.noteCounts(context: hidden).isEmpty)
         #expect(await index.isOpen == false)
+    }
+
+    @Test("Expired approved notes are excluded by deliverable summary filtering just like readApprovedNote")
+    func expiredNoteExcludedFromDeliverableSummary() async throws {
+        defer { try? FileManager.default.removeItem(at: root) }
+        let start = Date(timeIntervalSince1970: 1_700_000_000)
+        let clock = Mutex(start)
+        let index = MemorySearchIndex(databaseURL: root.appendingPathComponent(".index/memory-fts5.sqlite"))
+        let vault = MemoryVault(
+            rootDirectory: root, searchIndex: index, nowProvider: { clock.withLock { $0 } })
+        try await vault.rememberNote(
+            "Temporary note.", kind: .note, scope: .space(id: "space-a"), context: a, id: "temp-note", ttlDays: 1)
+        try await vault.rememberNote(
+            "Pinned note.", kind: .note, scope: .space(id: "space-a"), context: a, id: "pinned-note", ttlDays: 1,
+            pin: true)
+
+        let later = start.addingTimeInterval(2 * 86_400)
+        clock.withLock { $0 = later }
+        let summaries = try await vault.noteSummaries(context: a)
+        #expect(Set(summaries.map(\.id)) == ["temp-note", "pinned-note"])
+        #expect(summaries.filter { $0.isDeliverableApproved(at: later) }.map(\.id) == ["pinned-note"])
+        #expect(try await vault.readApprovedNote(blockID: "temp-note", context: a) == nil)
+        #expect(try await vault.readApprovedNote(blockID: "pinned-note", context: a) != nil)
     }
 }

@@ -43,10 +43,11 @@ internal sealed record SyncSessionRecord(SyncRecordKind Kind, Guid Id, Guid Spac
 
     private static JsonObject ReadTab(JsonObject value) {
         var prepared = Placed(StoredSessionCodec.Encode(StoredSessionCodec.DecodeTab(value)), value);
-        // The address a saved title was written for travels only in the
-        // record, which the stored tab codec leaves out.
+        // The address a saved title was written for and the device an open tab
+        // is open on travel only in the record, which the stored tab codec leaves out.
         if (value[StoredSessionCodec.Key.SavedTitleUrl] is { } titled)
             prepared[StoredSessionCodec.Key.SavedTitleUrl] = titled.DeepClone();
+        if (value[SyncPayload.Key.OpenOn] is { } device) prepared[SyncPayload.Key.OpenOn] = device.DeepClone();
         return prepared;
     }
 

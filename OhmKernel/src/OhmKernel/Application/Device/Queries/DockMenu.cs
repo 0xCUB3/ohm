@@ -20,7 +20,8 @@ public sealed record DockMenu(IReadOnlyList<Guid> WindowIds) : Query<DockMenuCon
     /// The window commands, the persistent session's Spaces with the one the
     /// frontmost window shows checked, and the window a chosen Space shows in.
     internal override DockMenuContent Answer(OhmApp app) {
-        if (app.Device.Persistent() is not (var workspaceId, var authority)) return new(DockMenuCommand.All, [], null);
+        var commands = DockMenuCommand.Offered(app.Device.Platform);
+        if (app.Device.Persistent() is not (var workspaceId, var authority)) return new(commands, [], null);
         Guid? shown, target;
         lock (app.Device.Gate) {
             var stacked = WindowIds.Select(id => app.Device.OpenWindows.GetValueOrDefault(id)).OfType<Window>().ToList();
@@ -31,7 +32,7 @@ public sealed record DockMenu(IReadOnlyList<Guid> WindowIds) : Query<DockMenuCon
         var spaces = authority.Current.Spaces.Where(space => !authority.IsDeleting(space.Id))
             .Select(space => new DockMenuSpace(space.Id, space.ProfileId, space.Settings.Name, space.Settings.Symbol,
                 space.Settings.Accent, space.Settings.Look, IsShown: space.Id == shown, IsLocked: authority.IsLocked(space)));
-        return new(DockMenuCommand.All, [.. spaces], target);
+        return new(commands, [.. spaces], target);
     }
 
     #endregion

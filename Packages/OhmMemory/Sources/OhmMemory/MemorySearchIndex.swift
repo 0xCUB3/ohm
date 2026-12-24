@@ -4,10 +4,10 @@ import SQLite3
 public enum MemorySearchIndexError: Error, Sendable, Equatable {
     case sqlite(code: Int32, message: String)
 
-    /// The file is unreadable as SQLite (garbage header or damaged pages) and only a rebuild can recover it.
+    /// Whether SQLite can't make sense of the file.
     var isCorruption: Bool {
         guard case .sqlite(let code, _) = self else { return false }
-        return code & 0xFF == SQLITE_CORRUPT || code & 0xFF == SQLITE_NOTADB
+        return [SQLITE_CORRUPT, SQLITE_NOTADB].contains(code & 0xFF)
     }
 }
 
@@ -18,10 +18,23 @@ public protocol MemorySearchIndexSpy: Sendable {
 
 final class SQLiteHandleBox: @unchecked Sendable {
     var pointer: OpaquePointer?
-    deinit {
-        if let pointer {
-            sqlite3_close_v2(pointer)
+    /// Prepared hot-path statements owned alongside `pointer` so `deinit` finalizes them before closing.
+    var statementCache: [String: OpaquePointer] = [:]
+
+    @discardableResult
+    func close() -> Bool {
+        for statement in statementCache.values {
+            sqlite3_finalize(statement)
         }
+        statementCache.removeAll()
+        guard let pointer else { return false }
+        sqlite3_close_v2(pointer)
+        self.pointer = nil
+        return true
+    }
+
+    deinit {
+        close()
     }
 }
 
@@ -32,35 +45,12 @@ public actor MemorySearchIndex {
     let spy: (any MemorySearchIndexSpy)?
     let handleBox = SQLiteHandleBox()
     let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
-    /// Prepared hot-path statements, finalized by `close()`.
-    var statementCache: [String: OpaquePointer] = [:]
-    /// Owner -> FTS5 table name, cleared by `close()`.
+    /// Owner -> FTS5 table name, cleared by `close()` and transaction rollback.
     var ftsTableCache: [MemoryOwner: String] = [:]
 
     public init(databaseURL: URL, spy: (any MemorySearchIndexSpy)? = nil) {
         self.databaseURL = databaseURL.standardizedFileURL
         self.spy = spy
-    }
-
-    /// Indexes all parsed blocks for a verified Markdown file.
-    /// Returns immediately with zero SQLite I/O when `isPrivateSpace == true` or when the path is excluded.
-    public func indexDocument(
-        relativePath: String,
-        blocks: [MemoryBlock],
-        isPrivateSpace: Bool
-    ) throws {
-        guard !isPrivateSpace else { return }
-        guard !MemoryVault.isExcludedPath(relativePath) else { return }
-
-        let handle = try openIfNeeded()
-        spy?.recordIndexOperation("indexDocument:\(relativePath)")
-
-        try inImmediateTransaction(handle) {
-            try write(handle, "DELETE FROM doc_fts WHERE path = ?") { stmt in
-                bindText(stmt, 1, relativePath)
-            }
-            try insert(handle, [(relativePath, blocks)])
-        }
     }
 
     /// Searches accepted memories using SQLite FTS5 (`porter unicode61 remove_diacritics 2`) + `bm25`.
@@ -90,76 +80,29 @@ public actor MemorySearchIndex {
     }
 
     private func match(_ handle: OpaquePointer, _ expression: String, limit: Int32) throws -> [MemorySearchHit] {
+        // The limit is a literal: SQLite re-prepares a statement on every run when its LIMIT is a bound parameter.
         let sql = """
             SELECT path, section, block_id, snippet(doc_fts, 3, '[', ']', '...', 16), bm25(doc_fts)
             FROM doc_fts
             WHERE doc_fts MATCH ?
             ORDER BY bm25(doc_fts) ASC
-            LIMIT ?
+            LIMIT \(limit)
             """
-        return try queryRows(handle, sql, bind: { stmt in
-            bindText(stmt, 1, expression)
-            sqlite3_bind_int(stmt, 2, limit)
-        }) { stmt in
-            MemorySearchHit(
-                relativePath: textColumn(stmt, 0),
-                section: textColumn(stmt, 1),
-                blockID: textColumn(stmt, 2),
-                snippet: textColumn(stmt, 3),
-                rank: sqlite3_column_double(stmt, 4)
-            )
-        }
-    }
-
-    /// Rebuilds the disposable FTS5 index from scratch strictly from verified accepted documents.
-    /// A corrupt index file is deleted and recreated; the Markdown vault is never touched.
-    public func rebuild(
-        documents: [(relativePath: String, blocks: [MemoryBlock])],
-        isPrivateSpace: Bool
-    ) throws {
-        guard !isPrivateSpace else { return }
-        let accepted = documents.filter { !MemoryVault.isExcludedPath($0.relativePath) }
-        do {
-            try rebuildRows(accepted)
-        } catch let error as MemorySearchIndexError where error.isCorruption {
-            discardDatabase()
-            try rebuildRows(accepted)
-        }
-    }
-
-    private func rebuildRows(_ documents: [(relativePath: String, blocks: [MemoryBlock])]) throws {
-        let handle = try openIfNeeded()
-        spy?.recordIndexOperation("rebuild")
-        try inImmediateTransaction(handle) {
-            try exec(handle, "DELETE FROM doc_fts;")
-            try insert(handle, documents)
-        }
-    }
-
-    /// Closes the connection and deletes the index file plus its WAL/SHM sidecars.
-    private func discardDatabase() {
-        close()
-        for suffix in ["", "-wal", "-shm"] {
-            try? FileManager.default.removeItem(atPath: databaseURL.path + suffix)
-        }
-    }
-
-    /// Erases every indexed row and compacts the SQLite file with `VACUUM`; a corrupt file is simply deleted.
-    public func eraseAll(isPrivateSpace: Bool) throws {
-        guard !isPrivateSpace else { return }
-        do {
-            let handle = try openIfNeeded()
-            spy?.recordIndexOperation("eraseAll")
-            let ftsTables = try queryRows(
-                handle, "SELECT fts FROM owners", bind: { _ in }, row: { textColumn($0, 0) })
-            close()
-            let reopened = try openIfNeeded()
-            let drops = ftsTables.map { "DROP TABLE IF EXISTS \($0);" }.joined()
-            let clears = ["doc_fts", "routes", "blocks", "files", "owners"].map { "DELETE FROM \($0);" }.joined()
-            try exec(reopened, "\(drops) \(clears) VACUUM;")
-        } catch let error as MemorySearchIndexError where error.isCorruption {
-            discardDatabase()
-        }
+        return try queryRows(
+            handle, sql,
+            bind: { stmt in
+                bindText(stmt, 1, expression)
+            },
+            row: { stmt in
+                MemorySearchHit(
+                    relativePath: textColumn(stmt, 0),
+                    section: textColumn(stmt, 1),
+                    blockID: textColumn(stmt, 2),
+                    snippet: textColumn(stmt, 3),
+                    rank: sqlite3_column_double(stmt, 4)
+                )
+            }
+        )
     }
 
     // MARK: - SQLite Helpers
@@ -180,11 +123,18 @@ public actor MemorySearchIndex {
             throw MemorySearchIndexError.sqlite(code: code, message: message)
         }
         // busy_timeout first so switching to WAL waits out another connection's lock instead of failing fast.
+        // The index is disposable (rebuilt from the vault, and from scratch when corrupt), so checkpoints use plain
+        // fsync instead of F_FULLFSYNC, which cost about 1 ms on every fresh open and every closing checkpoint.
+        // The schema is one deferred transaction: one commit, and no write lock when every table already exists.
         do {
-            try exec(handle, """
+            try exec(
+                handle,
+                """
                 PRAGMA busy_timeout=5000;
+                PRAGMA checkpoint_fullfsync=OFF;
                 PRAGMA journal_mode=WAL;
                 PRAGMA synchronous=NORMAL;
+                BEGIN;
                 CREATE VIRTUAL TABLE IF NOT EXISTS doc_fts USING fts5(
                     path,
                     section,
@@ -192,8 +142,9 @@ public actor MemorySearchIndex {
                     content,
                     tokenize='porter unicode61 remove_diacritics 2'
                 );
+                \(Self.noteSchema)
+                COMMIT;
                 """)
-            try exec(handle, Self.noteSchema)
         } catch {
             sqlite3_close_v2(handle)
             throw error
@@ -209,6 +160,7 @@ public actor MemorySearchIndex {
             try exec(handle, "COMMIT;")
         } catch {
             try? exec(handle, "ROLLBACK;")
+            ftsTableCache.removeAll()
             throw error
         }
     }
@@ -223,45 +175,33 @@ public actor MemorySearchIndex {
         }
     }
 
+    /// The cached prepared statement for `sql`, prepared on first use. `handleBox.close()` finalizes every cached
+    /// statement; callers reset it after use so no read or write lock outlives the call.
+    func preparedStatement(_ handle: OpaquePointer, _ sql: String) throws -> OpaquePointer {
+        if let cached = handleBox.statementCache[sql] { return cached }
+        var stmt: OpaquePointer?
+        let code = sqlite3_prepare_v3(handle, sql, -1, UInt32(SQLITE_PREPARE_PERSISTENT), &stmt, nil)
+        guard code == SQLITE_OK, let stmt else {
+            throw MemorySearchIndexError.sqlite(code: code, message: String(cString: sqlite3_errmsg(handle)))
+        }
+        handleBox.statementCache[sql] = stmt
+        return stmt
+    }
+
     func write(
         _ handle: OpaquePointer,
         _ sql: String,
         bind: (OpaquePointer) -> Void
     ) throws {
-        var stmt: OpaquePointer?
-        let prepCode = sqlite3_prepare_v2(handle, sql, -1, &stmt, nil)
-        guard prepCode == SQLITE_OK, let stmt else {
-            throw MemorySearchIndexError.sqlite(code: prepCode, message: String(cString: sqlite3_errmsg(handle)))
+        let stmt = try preparedStatement(handle, sql)
+        defer {
+            sqlite3_reset(stmt)
+            sqlite3_clear_bindings(stmt)
         }
-        defer { sqlite3_finalize(stmt) }
         bind(stmt)
         let stepCode = sqlite3_step(stmt)
         guard stepCode == SQLITE_DONE else {
             throw MemorySearchIndexError.sqlite(code: stepCode, message: String(cString: sqlite3_errmsg(handle)))
-        }
-    }
-
-    /// Inserts every block through one prepared statement instead of re-preparing per row.
-    private func insert(_ handle: OpaquePointer, _ documents: [(relativePath: String, blocks: [MemoryBlock])]) throws {
-        var stmt: OpaquePointer?
-        let sql = "INSERT INTO doc_fts (path, section, block_id, content) VALUES (?, ?, ?, ?)"
-        let prepCode = sqlite3_prepare_v2(handle, sql, -1, &stmt, nil)
-        guard prepCode == SQLITE_OK, let stmt else {
-            throw MemorySearchIndexError.sqlite(code: prepCode, message: String(cString: sqlite3_errmsg(handle)))
-        }
-        defer { sqlite3_finalize(stmt) }
-        for doc in documents {
-            for block in doc.blocks {
-                sqlite3_reset(stmt)
-                bindText(stmt, 1, doc.relativePath)
-                bindText(stmt, 2, block.hostSection ?? "")
-                bindText(stmt, 3, block.id)
-                bindText(stmt, 4, block.content)
-                let stepCode = sqlite3_step(stmt)
-                guard stepCode == SQLITE_DONE else {
-                    throw MemorySearchIndexError.sqlite(code: stepCode, message: String(cString: sqlite3_errmsg(handle)))
-                }
-            }
         }
     }
 
@@ -271,12 +211,11 @@ public actor MemorySearchIndex {
         bind: (OpaquePointer) -> Void,
         row: (OpaquePointer) -> T
     ) throws -> [T] {
-        var stmt: OpaquePointer?
-        let prepCode = sqlite3_prepare_v2(handle, sql, -1, &stmt, nil)
-        guard prepCode == SQLITE_OK, let stmt else {
-            throw MemorySearchIndexError.sqlite(code: prepCode, message: String(cString: sqlite3_errmsg(handle)))
+        let stmt = try preparedStatement(handle, sql)
+        defer {
+            sqlite3_reset(stmt)
+            sqlite3_clear_bindings(stmt)
         }
-        defer { sqlite3_finalize(stmt) }
         bind(stmt)
         var results: [T] = []
         while true {
@@ -329,7 +268,7 @@ public actor MemorySearchIndex {
         let candidates = [
             phrases.joined(separator: " "),
             phrases.map { $0 + "*" }.joined(separator: " "),
-            anyWord.joined(separator: " OR ")
+            anyWord.joined(separator: " OR "),
         ]
         var unique = Set<String>()
         return candidates.filter { unique.insert($0).inserted }.map { "\(columns) : (\($0))" }
@@ -337,8 +276,9 @@ public actor MemorySearchIndex {
 
     /// Filler words dropped from the any-word fallback so questions rank by their meaningful words.
     private static let stopwords: Set<String> = [
-        "a", "about", "an", "and", "are", "as", "at", "be", "by", "can", "did", "do", "does", "for", "from", "had", "has",
+        "a", "about", "an", "and", "are", "as", "at", "be", "by", "can", "did", "do", "does", "for", "from", "had",
+        "has",
         "have", "how", "i", "in", "is", "it", "me", "my", "of", "on", "or", "our", "should", "that", "the", "this",
-        "to", "was", "we", "were", "what", "when", "where", "which", "who", "why", "will", "with", "you", "your"
+        "to", "was", "we", "were", "what", "when", "where", "which", "who", "why", "will", "with", "you", "your",
     ]
 }

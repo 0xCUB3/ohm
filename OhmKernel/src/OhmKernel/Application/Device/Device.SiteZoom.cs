@@ -50,9 +50,9 @@ internal sealed partial class Device {
 
     /// A finished deletion erased the data of `profiles`, so they keep no
     /// zoom. No page browses with them any more.
-    internal void ForgetSiteZoom(IReadOnlyList<Guid> profiles) {
+    internal void ForgetSiteZoom(IReadOnlyList<Guid> profiles, bool enqueue = true) {
         lock (gate) {
-            if (keptSiteZoom.Forget(profiles.Contains)) storage?.EnqueueDevice(Records());
+            if (keptSiteZoom.Forget(profiles.Contains) && enqueue) storage?.EnqueueDevice(Records());
             passingSiteZoom.Forget(profiles.Contains);
         }
     }

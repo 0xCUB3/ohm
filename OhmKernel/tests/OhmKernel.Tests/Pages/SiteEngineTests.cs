@@ -92,6 +92,7 @@ public sealed partial class BrowserContractsTests {
         Assert.Equal(new CheckBeforeUnload(opened), webKitBinding.Commands[^1]);
         app.Report(webKit, new BeforeUnloadAnswered(opened, Proceeds: true));
         Assert.Equal(new ClosePage(opened, KeepsState: true), webKitBinding.Commands[^1]);
+        CarryNothing(app, (webKit, webKitBinding), (chromium, chromiumBinding));
         Assert.Equal(opened, Assert.IsType<CreatePage>(chromiumBinding.Commands[^1]).PageId);
 
         // A page the person opens follows the site's choice, as does one whose opener the core no longer hosts.

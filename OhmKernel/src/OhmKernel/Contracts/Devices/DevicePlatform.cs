@@ -36,7 +36,7 @@ public sealed class DevicePlatform {
         supportsMenuSelectionActions: false,
         supportsCompactHeaderActions: false,
         supportsDeveloperTools: true,
-        supportsDeveloperToolbar: true,
+        supportsDeveloperToolbar: false,
         supportsPageCapture: true,
         supportsHardReload: true,
         supportsMultipleEngines: true,
@@ -128,7 +128,7 @@ public sealed class DevicePlatform {
             keepsSplitProportions: true,
             preparesTabDismissal: false,
             managesTabPageResidency: false,
-            livePageBudget: 8,
+            livePageBudget: TabRules.LivePagesFor(GC.GetGCMemoryInfo().TotalAvailableMemoryBytes),
             idleUnloadAfter: TimeSpan.FromMinutes(30)),
         peek: new PeekRules(
             supportsDraggingLinks: true,

@@ -63,11 +63,6 @@ final class BrowserPagePool:
     @ObservationIgnored private(set) weak var presentationWindow: NSWindow?
     private(set) var isWindowFocused = true
     var publishesPageMetadataCentrally: Bool { runtimeStore.publishesPageMetadataCentrally }
-    /// Small pictures of the tabs this pool's pages showed, which a tab's
-    /// preview and the recent tabs draw.
-    @ObservationIgnored private(set) lazy var tabPictures = BrowserTabPictures(pages: self) {
-        BrowserAppPreferenceStore.shared.showsRecentTabs || BrowserDeviceAppearanceStore.shared.previewsTabsOnHover
-    }
     let downloadCenter: BrowserDownloadCenter
     /// Mirrors the runtime's console capture: web pages then report their
     /// calls into an installed extension to the diagnostics log.
@@ -82,9 +77,6 @@ final class BrowserPagePool:
     /// The certificate exceptions every window pool of this store family
     /// shares, by profile.
     @ObservationIgnored let serverTrustOverrides: BrowserServerTrustOverrideStore
-    /// The app's passkey access, refreshed as pages navigate. Nil where no
-    /// composition supplied one.
-    @ObservationIgnored private let passkeyAccess: BrowserPasskeyAccessController?
     @ObservationIgnored private let workspaceKind: WorkspaceKind
     @ObservationIgnored let usesEphemeralWebsiteDataStores: Bool
     @ObservationIgnored private let pageZoomPreferences: BrowserDefaultPageZoomStore
@@ -130,7 +122,6 @@ final class BrowserPagePool:
             (any BrowserHostedWebNotificationCentering)? = nil,
         mediaSessionStore: BrowserMediaSessionStore? = nil,
         downloadCenter: BrowserDownloadCenter? = nil,
-        passkeyAccess: BrowserPasskeyAccessController? = nil,
         loadHTTPAuthenticationCredential:
             @escaping HTTPAuthenticationCredentialLoader = { _, _ in nil },
         saveHTTPAuthenticationCredential:
@@ -158,7 +149,6 @@ final class BrowserPagePool:
             )
         self.runtimeStore = owner
         self.serverTrustOverrides = serverTrustOverrides ?? BrowserServerTrustOverrideStore()
-        self.passkeyAccess = passkeyAccess
         self.permissionCenter = permissionCenter
         self.hostedNotificationCenter = hostedNotificationCenter
         self.mediaSessionStore = workspaceKind.isPrivate ? nil : mediaSessionStore
@@ -193,7 +183,6 @@ final class BrowserPagePool:
             self?.host.livePages.first { $0.corePage.id == started.pageID }?.showDownloadStarted(started)
         }
         followAdoptedPages()
-        followOpenedTabs()
         followPutAwayPages()
         core.followWindowsBroughtForward(self) { [weak self] brought in
             guard let self, self.browser.isOpen(as: brought.windowID) else { return }
@@ -231,15 +220,6 @@ final class BrowserPagePool:
         _ = host.residentTabIDs.contains(tabID)
         guard presentedTabIDs.contains(tabID), let runtime = tabRuntimes[tabID] else { return false }
         return runtime.presentationWindowID != nil && runtime.presentationWindowID != windowID
-    }
-
-    func mirroredPageSnapshot(for tabID: UUID) -> NSImage? {
-        _ = host.residentTabIDs.contains(tabID)
-        return tabRuntimes[tabID]?.snapshot
-    }
-
-    func claimPresentedPage(for tabID: UUID) {
-        runtimeStore.claim(tabID, for: self)
     }
 
     func removeTransferredPresentation(_ tabID: UUID) {
@@ -338,7 +318,7 @@ final class BrowserPagePool:
 
             permissionCenter: permissionCenter,
             hostedNotificationCenter: hostedNotificationCenter, mediaSessionStore: mediaSessionStore,
-            downloadCenter: downloadCenter, passkeyAccess: passkeyAccess,
+            downloadCenter: downloadCenter,
             loadHTTPAuthenticationCredential: { [weak browser] protectionSpace, spaceID in
                 try await browser?.httpAuthenticationCredential(for: protectionSpace, in: spaceID)
             },
@@ -358,7 +338,6 @@ final class BrowserPagePool:
                 browser?.selectSpace(spaceID)
                 browser?.selectTab(tabID)
             })
-        browser.tabLinkProvider = pool
         browser.tabCopying = pool
         pool.setWindowFocused(false)
         return pool
@@ -605,7 +584,6 @@ final class BrowserPagePool:
     /// Spaces `spaces` names, as its last window closes.
     func closePrivateBrowsingSession(_ spaces: [BrowserSpaceRuntimeAssignment]) {
         guard workspaceKind.isPrivate else { return }
-        tabPictures.removeAll()
         releasePrivateBrowsingData(in: spaces)
     }
 
@@ -736,11 +714,6 @@ final class BrowserPagePool:
 
     // MARK: - Actions - Peek
 
-    /// Opens `request` in Peek over its source tab, as a page's link does.
-    func presentPeek(_ request: BrowserPeekRequest) {
-        openPeek(request)
-    }
-
     /// Closes the Peek open over the active tab, which Close Tab closes
     /// before the tab under it; false when no Peek is open.
     func closePeek() -> Bool {
@@ -761,14 +734,6 @@ final class BrowserPagePool:
             responder.isDescendant(of: peek.nativeView)
         else { return }
         page.focusRestoration.requestPageFocus(displacing: peek.nativeView)
-    }
-
-    // MARK: - Actions - Media sessions
-
-    /// The engine's measure of the sound the tab's page plays, when its engine
-    /// measures it.
-    func audioSpectrum(matching assignment: BrowserTabRuntimeAssignment) -> BrowserAudioSpectrumFeed? {
-        residentPage(matching: assignment)?.pageEngine.audioSpectrum
     }
 
     // MARK: - Actions - Popup windows
@@ -805,16 +770,37 @@ final class BrowserPagePool:
             page.release(keepingState: false)
             return
         }
+        let geometry = (opened.built as? WebKitEnginePage)?.popupWindowGeometry
         present(
             BrowserQuickWindowRequest(
                 url: url, spaceAssignment: BrowserSpaceRuntimeAssignment(space: space), targetWindowID: windowID,
-                openedPageID: adopted.pageID))
+                openedPageID: adopted.pageID, geometry: geometry))
         Task { @MainActor [weak host] in
             try? await Task.sleep(for: Self.popupWindowWait)
             guard let page = host?.takePopupWindowPage(adopted.pageID) else { return }
             DiagnosticLog.popups.notice("No Quick Window took popup page \(adopted.pageID); it goes")
             page.release(keepingState: false)
         }
+    }
+
+    /// Claims the parked popup page `pageID` and wraps it in a transient lease
+    /// without loading `url`, so WebKit keeps owning `window.opener` and the
+    /// popup's initial `about:blank` or redirect navigation.
+    func takePopupWindowPageLease(pageID: UUID, url: URL) -> BrowserTransientPageLease? {
+        guard let page = host.takePopupWindowPage(pageID) else { return nil }
+        let lease = BrowserTransientPageLease(
+            page: page,
+            url: url,
+            contentBlockingPolicy: browser.core.state.contentBlockingPolicy,
+            balancedContentRuleLists: contentBlocking.balancedRuleLists ?? [],
+            rebuild: { nil },
+            userActivity: {},
+            onDownloadOnlyNavigation: nil,
+            loadsURL: false
+        )
+        lease.setActive(true)
+        host.keep(lease)
+        return lease
     }
 
     /// Whether this pool is the one to host the window `adopted` names: the
@@ -825,32 +811,6 @@ final class BrowserPagePool:
             let router = source.host
         else { return browser.isOpen(as: adopted.windowID) }
         return router === self
-    }
-
-    /// A lease on the page the core adopted for a popup window, `pageID`, for
-    /// the Quick Window that shows it in `space`. Nil when the host keeps no
-    /// such page, or it went. The page is already heading where the window
-    /// asked, so the lease loads nothing; `url` is what it loads again after
-    /// memory pressure.
-    func makePopupWindowLease(
-        for pageID: UUID, url: URL, in space: SpaceModel, onUserActivity: @escaping () -> Void
-    ) -> BrowserTransientPageLease? {
-        guard let page = host.takePopupWindowPage(pageID) else {
-            DiagnosticLog.popups.notice("Popup page \(pageID) is gone before its Quick Window took it")
-            return nil
-        }
-        guard page.spaceID == space.id, page.profileID == space.profileID else {
-            DiagnosticLog.popups.notice("Popup page \(pageID) belongs to another Space than its Quick Window")
-            page.release(keepingState: false)
-            return nil
-        }
-        let lease = BrowserTransientPageLease(
-            page: page, url: url, contentBlockingPolicy: browser.core.state.contentBlockingPolicy,
-            balancedContentRuleLists: contentBlocking.balancedRuleLists ?? [],
-            rebuild: { [weak self] in self?.makePage(space: space, presentation: .quickWindow) },
-            userActivity: onUserActivity, loadsURL: false)
-        host.keep(lease)
-        return lease
     }
 
     /// Brings this window and the app to the front, as the core asks when the
@@ -873,15 +833,12 @@ final class BrowserPagePool:
         activateHostedNotificationSource(page.spaceID, tabID)
     }
 
-    /// Ends focus restoration, Picture in Picture and any unanswered share
-    /// request for a Space's live pages before relocking it.
+    /// Ends focus restoration and Picture in Picture for a Space's live pages
+    /// before relocking it.
     func prepareRelock(of space: SpaceModel) {
         for page in host.livePages where page.spaceID == space.id {
             page.focusRestoration.invalidate()
             page.pictureInPicture?.invalidate()
-            // An unanswered share request is refused, as a newer request
-            // refuses one, so no picker lists a locked Space's tabs.
-            if let offer = page.shareSourceOffer { page.answer(offer, with: .cancel) }
         }
     }
 
@@ -893,15 +850,6 @@ final class BrowserPagePool:
 
     func reloadOrStop() {
         reload(.standard)
-    }
-
-    func forceReload() {
-        guard canReloadShownPage() else { return }
-        activePage?.reload()
-    }
-
-    func reloadFromOrigin() {
-        reload(.fromOrigin)
     }
 
     /// Hosts `opened`, a page an engine opened by itself that the core
@@ -979,7 +927,6 @@ final class BrowserPagePool:
             downloadCenter: downloadCenter,
             permissionCenter: permissionCenter,
             hostedNotificationCenter: hostedNotificationCenter,
-            passkeyAccess: passkeyAccess,
             serverTrustOverrides: serverTrustOverrides,
             mediaSessionStore: tabID == nil ? nil : mediaSessionStore,
             spaceID: space.id,
@@ -1208,5 +1155,4 @@ final class BrowserPagePool:
             displacing: source.nativeView
         )
     }
-
 }

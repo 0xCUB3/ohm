@@ -1,56 +1,36 @@
 ---
-title: Use the command palette
-description: Search, navigate, switch tabs, revisit history, search any site or ask an AI assistant, and run Ohm commands from one field.
+title: Use the command bar
+description: Search, open addresses, switch tabs, revisit history, ask, and run Ohm commands from one field.
 slug: /command-palette
-keywords: [command palette, address bar, search, commands, tabs, history, top hit, recent tabs, search providers, site search, AI assistant, Tab, autocomplete, scopes, calculator]
+keywords: [command palette, command bar, address bar, search, commands, tabs, history, Ask, autocomplete]
 ---
 
-# Use the command palette
+# Use the command bar
 
-Click the address display or press **Command-L**. The same palette can resolve a web address, search query, open tab, saved page, history entry, Space, settings page, or Ohm command.
-
-In a Quick Window on Mac, the palette opens from the Quick Window's address field: the address stays where it was, ready to edit, and the results drop below it. What you choose opens in the Quick Window, and a tab opens in the browser window. On iPhone, tap the address bar: the palette rises from the bar, with the best match just above it.
+Click the address or press **Command-L**. The same field takes a web address, a search, the name of an open tab, a page from your history, a Space or an Ohm command. On iPhone and iPad, tap the address bar.
 
 ## Read the results
 
-The first row is what **Return** does. When one result clearly fits what you typed, it leads as the Top Hit: the address the field is completing, a tab or page you use often whose title or address starts with your text, or the result you chose before for the same text. Otherwise the first row opens the address you typed or searches for it with the Space's search engine, and it always follows a Top Hit.
+The first row is what **Return** does. It is the address the field is completing or the best match for what you typed. If nothing fits, it opens what you typed as an address or searches for it.
 
-Below it, the palette lists tabs, pinned and saved tabs, history, actions, and other Spaces from the current Space under their own headers, then search suggestions last. Pages you visit often and recently, and open tabs you used recently, rank higher. A page that is open shows once, as its tab. Set the order, how many results each section shows, and whether results blend into one list in **Settings → Search**.
-
-Before you type, the palette shows **Recent Tabs**, the tabs you used most recently, and a few actions, in the order you set in **Settings → Search**. With Recent Tabs first, **Return** goes straight back to the tab you were on before.
+On Mac, search suggestions, open tabs, history, recent chats, Spaces and closed tabs follow, each under its own header.
 
 ## Complete addresses
 
-As you type the start of a site you've typed or opened before, or one a tab shows, the palette fills in the rest of its address in gray. It completes the site name, without `www.`, and once you type a `/`, the next part of the path. **Return** opens what the field shows. Press **Tab**, **Right Arrow**, or **End** to accept the completion and keep typing, or **Escape** or **Delete** to reject it, which makes **Return** run what you typed.
+As you type the start of a site you know, the field fills in the rest. **Return** opens what the field shows. Press **Right Arrow** to accept the completion and keep typing, or **Delete** to reject it.
 
-## Search a site or ask an assistant
+## Search or ask
 
-Type a provider's shortcut, such as **g** for Google, **ddg** for DuckDuckGo, **yt** for YouTube, **w** for Wikipedia, or **claude**, and press **Tab**; this needs **Tab to search providers**, which is on unless you turn it off. While you type the first word, every provider it names or starts to name shows as a chip under the field, with its shortcut; the first is the one **Tab** chooses, and you can click any of them. Once a provider is chosen, a chip with its icon and color appears beside the field. Type your search and press **Return** to search that provider, or to ask an AI assistant. When what you typed is exactly a shortcut, **Tab** chooses the provider even while the field completes an address. Type `$` before a shortcut, such as `$yt`, and a space to choose the provider without pressing **Tab**. **Space to search providers** in **Settings → Search** turns this off, or lets a shortcut alone, such as `yt`, and a space choose the provider too. Its suggestions, where it offers them, come only from that provider. Press **Escape**, **Delete** in an empty field, or the chip's close control to leave and keep your text.
+On Mac, press **Tab** to switch the field between Search and Ask. **Command bar opens with**, in **Settings → General**, chooses which one comes first. With a page open, Ask can use it as context.
 
-Press **Return** with the provider selected and the field empty to open its home page. For example, press **g**, **Tab**, then **Return** to open Google.
-
-Ohm offers search engines such as Google, DuckDuckGo, Bing, Brave Search and Startpage; AI assistants such as ChatGPT, Claude and Perplexity; and websites such as YouTube, Wikipedia, GitHub, Reddit and Amazon. Turn providers on or off, change their shortcuts, set their options, choose your default search and the one private windows use, and add your own in **Settings → Search**. Search providers stay on this device.
-
-## Narrow to one kind of result
-
-Type `@tabs`, `@history`, `@saved`, `@actions`, or `@spaces` and press **Space** or **Tab** to list every match of that kind and nothing else. Leave the same way you leave a provider. Turn these off with **@ Filters** in **Settings → Search**.
+Choose your search engine, the one private windows use, and whether suggestions show in **Settings → Search** on Mac, or **Settings → General** on iPhone and iPad. Suggestions are never fetched in a private window.
 
 ## Run commands by name
 
-Type a verb or feature name such as "archive," "downloads," "reader," "split," or "copy Markdown." Initials work too, such as "tsv" for Toggle Split View. The palette uses the same command catalog as the Mac menus and shortcut settings, so an action stays discoverable even when it has no key equivalent. Settings pages appear the same way.
-
-Type arithmetic such as `24 * 7` to see the answer; **Return** copies it.
+Type a command's name, such as "downloads," "reader" or "split." On Mac, type `>` first to list commands and nothing else. They are the same commands as in the menus and in **Settings → Shortcuts**, so you can find one even when it has no shortcut.
 
 ## Keyboard
 
-- **Up** and **Down** arrows, or **Control-N** and **Control-P**, move the selection; **Option-Up** and **Option-Down** jump between sections.
-- **Tab** chooses the provider whose shortcut you typed, accepts a completion, or moves to the next result. **Shift-Tab** moves back.
-- **Return** runs the selected result. Hold **Command** to open it in a background tab, **Shift-Command** for a new tab, **Shift** for Split View, or **Option** for a Quick Window; the selected row shows where it will open while you hold the keys.
-- **Shift-Delete** on a history result removes it from history, and on a result the palette learned, forgets it.
-- **Escape** leaves a provider or scope, then rejects a completion, then closes the palette.
-
-## What the palette remembers
-
-The palette learns which result you choose for what you type, so the result you usually pick for "gi" leads next time. It remembers this for each Space, or each Sub-Space group, on this device only, never syncs it, and never learns in a private window. Clearing a Space's history forgets it too, and **Settings → Search → Clear Learned Choices** forgets everything it learned.
-
-Search suggestions from your search engine are optional, never fetched in a private window, and separate from the tabs, history, and actions the palette finds on your device.
+- **Up** and **Down** move the selection.
+- **Return** runs the selected result. Hold **Command** to open it in a new tab.
+- **Escape** closes the command bar.

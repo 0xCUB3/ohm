@@ -43,17 +43,24 @@ public sealed record FinishDeletingSpace(Guid WorkspaceId, Guid WindowId, Guid S
     /// except the site choices a primary kept for the group it handed over,
     /// which its successor keeps, and the profiles it erased keep no zoom.
     internal override void Commit(OhmApp app, ChangeFeed changes) {
-        var deletion = app.Device.Workspace(WorkspaceId).Current.PendingDeletion(SpaceId);
+        var workspace = app.Device.Workspace(WorkspaceId);
+        var deletion = workspace.Current.PendingDeletion(SpaceId);
         if (deletion is not null && deletion.Erasing.Any(profile => !app.DataDeletions.Erased(profile)))
             throw new Rejected(new SpaceDataNotErased(SpaceId));
-        base.Commit(app, changes);
-        if (deletion?.SuccessorId is { } successor) app.Device.HandOverSitePermissions(SpaceId, successor, changes);
-        app.Device.ForgetSitePermissions(SpaceId, changes);
-        app.Device.ForgetLinks(SpaceId, changes);
-        app.Device.ForgetAgents(SpaceId, changes);
-        app.Device.ForgetDownloads(SpaceId, changes);
-        app.Device.ForgetBlockingSites(SpaceId, changes);
-        if (deletion is not null) app.Device.ForgetSiteZoom(deletion.Erasing);
+        var stagedDevice = app.Storage is not null && ReferenceEquals(workspace.Storage, app.Storage)
+            ? app.Device.RecordsAfterDeletingSpace(SpaceId, deletion)
+            : null;
+        var enqueue = stagedDevice is null;
+        workspace.Handle(this, app.Clock.Now, app.Ids, app.Pages, stagedDevice, onSaved: () => {
+            if (deletion?.SuccessorId is { } successor) app.Device.HandOverSitePermissions(SpaceId, successor, changes, enqueue);
+            app.Device.ForgetSitePermissions(SpaceId, changes, enqueue);
+            app.Device.ForgetLinks(SpaceId, changes, enqueue);
+            app.Device.ForgetDownloads(SpaceId, changes, enqueue);
+            app.Device.ForgetBlockingSites(SpaceId, changes);
+            if (deletion is not null) app.Device.ForgetSiteZoom(deletion.Erasing, enqueue);
+            if (deletion is not null) app.Device.ForgetPrivacyReport(deletion.Erasing, since: null, enqueue);
+            if (deletion is not null) app.Device.ForgetExtensions(deletion.Erasing, enqueue);
+        });
     }
 
     #endregion

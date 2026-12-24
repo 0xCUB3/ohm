@@ -8,6 +8,7 @@
 
 #include "base/files/file_util.h"
 #include "base/functional/bind.h"
+#include "base/functional/callback_helpers.h"
 #include "base/location.h"
 #include "base/strings/utf_string_conversions.h"
 #include "base/task/sequenced_task_runner.h"
@@ -24,7 +25,9 @@
 #include "extensions/browser/extension_system.h"
 #include "extensions/browser/extension_util.h"
 #include "extensions/browser/management_policy.h"
+#include "extensions/browser/permissions/scripting_permissions_modifier.h"
 #include "extensions/browser/permissions/site_permissions_helper.h"
+#include "extensions/browser/permissions_manager.h"
 #include "extensions/browser/pref_names.h"
 #include "extensions/browser/uninstall_reason.h"
 #include "extensions/common/api/extension_action/action_info.h"
@@ -33,7 +36,9 @@
 #include "extensions/common/manifest_handlers/icons_handler.h"
 #include "extensions/common/manifest_handlers/options_page_info.h"
 #include "extensions/common/permissions/permission_message.h"
+#include "extensions/common/permissions/permission_set.h"
 #include "extensions/common/permissions/permissions_data.h"
+#include "extensions/common/url_pattern.h"
 #include "ui/gfx/codec/png_codec.h"
 #include "ui/gfx/image/image_skia.h"
 #include "ui/gfx/image/image_skia_rep.h"
@@ -61,6 +66,30 @@ std::optional<std::vector<uint8_t>> IconPNG(const gfx::Image& image) {
 
 bool Listed(const extensions::Extension& extension) {
   return extension.is_extension() && !extensions::Manifest::IsComponentLocation(extension.location());
+}
+
+// Where `extension` may use websites: every one it asks for, or the hosts the
+// person allowed. Nothing for an extension that asks for none, or whose access
+// a policy decides.
+std::optional<engine::ExtensionSiteAccess> SiteAccess(Profile* profile, const extensions::Extension& extension) {
+  const auto* permissions = extensions::PermissionsManager::Get(profile);
+  if (!permissions->HasRequestedHostPermissions(extension) || !permissions->CanAffectExtension(extension)) {
+    return std::nullopt;
+  }
+  engine::ExtensionSiteAccess access{.only_on_sites = permissions->HasWithheldHostPermissions(extension)};
+  if (!access.only_on_sites) {
+    return access;
+  }
+  std::set<std::string> sites;
+  if (const auto granted = permissions->GetRuntimePermissionsFromPrefs(extension)) {
+    for (const auto& pattern : granted->explicit_hosts()) {
+      if (!pattern.host().empty()) {
+        sites.insert(pattern.match_subdomains() ? "*." + pattern.host() : pattern.host());
+      }
+    }
+  }
+  access.sites.assign(sites.begin(), sites.end());
+  return access;
 }
 
 }  // namespace
@@ -375,6 +404,12 @@ std::vector<engine::InstalledExtension> EngineExtensions::Installed(Profile* pro
   auto* actions = extensions::ExtensionActionManager::Get(profile);
   auto* policy = extensions::ExtensionSystem::Get(profile)->management_policy();
   auto& state = For(profile, profile_id);
+  std::vector<std::string> pinned;
+  for (const base::Value& entry : profile->GetPrefs()->GetList(extensions::pref_names::kPinnedExtensions)) {
+    if (const std::string* id = entry.GetIfString()) {
+      pinned.push_back(*id);
+    }
+  }
   for (const auto& extension : registry->GenerateInstalledExtensionsSet()) {
     if (!Listed(*extension)) {
       continue;
@@ -390,7 +425,9 @@ std::vector<engine::InstalledExtension> EngineExtensions::Installed(Profile* pro
                                     .version = extension->version().GetString(),
                                     .enabled = registry->enabled_extensions().Contains(extension->id()),
                                     .changeable = policy && policy->UserMayModifySettings(extension.get(), nullptr),
-                                    .from_web_store = extension->from_webstore()};
+                                    .from_web_store = extension->from_webstore(),
+                                    .pinned = std::ranges::find(pinned, extension->id()) != pinned.end(),
+                                    .site_access = SiteAccess(profile, *extension)};
     if (const std::string* description = extension->manifest()->FindStringPath("description")) {
       item.description = *description;
     }
@@ -402,6 +439,10 @@ std::vector<engine::InstalledExtension> EngineExtensions::Installed(Profile* pro
     }
     list.push_back(std::move(item));
   }
+  // The pinned ones come first, in the order the person left them.
+  std::ranges::stable_sort(list, {}, [&pinned](const engine::InstalledExtension& item) {
+    return std::ranges::find(pinned, item.id) - pinned.begin();
+  });
   return list;
 }
 
@@ -454,6 +495,33 @@ void EngineExtensions::Change(Profile* profile, const std::string& extension_id,
       return;
     }
   }
+}
+
+// The sites replace those allowed before. Chromium keeps a grant only for a
+// site the extension asked for.
+void EngineExtensions::SetSites(Profile* profile, const std::string& profile_id, const std::string& extension_id,
+                                const engine::ExtensionSiteAccess& access) {
+  if (profile->IsOffTheRecord()) {
+    return;
+  }
+  const scoped_refptr<const extensions::Extension> extension =
+      extensions::ExtensionRegistry::Get(profile)->GetInstalledExtension(extension_id);
+  if (!extension || !SiteAccess(profile, *extension) ||
+      !extensions::ExtensionSystem::Get(profile)->management_policy()->UserMayModifySettings(extension.get(), nullptr)) {
+    return;
+  }
+  extensions::ScriptingPermissionsModifier modifier(profile, extension);
+  modifier.SetWithholdHostPermissions(access.only_on_sites);
+  if (access.only_on_sites) {
+    modifier.RemoveAllGrantedHostPermissions();
+    for (const std::string& site : access.sites) {
+      URLPattern pattern(extensions::Extension::kValidHostPermissionSchemes);
+      if (pattern.Parse("*://" + site + "/*") == URLPattern::ParseResult::kSuccess) {
+        modifier.GrantHostPermission(pattern, base::DoNothing());
+      }
+    }
+  }
+  Changed(profile_id);
 }
 
 // The toolbar button's own rule: an action the extension turned off for the

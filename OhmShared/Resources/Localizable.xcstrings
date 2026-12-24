@@ -4,7 +4,254 @@
     "" : {
 
     },
+    "%@, %lld of them only on this device." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "%1$@, %2$lld of them only on this device."
+          }
+        }
+      }
+    },
+    "%@, all in iCloud." : {
+
+    },
+    "%lld can’t be read." : {
+
+    },
+    "%lld codes" : {
+      "localizations" : {
+        "en" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld code"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld codes"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "%lld passkeys" : {
+      "localizations" : {
+        "en" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld passkey"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld passkeys"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "AutoFill Settings" : {
+
+    },
+    "AutoFill Settings…" : {
+
+    },
+    "Do you want to allow downloads on “%@”?" : {
+
+    },
+    "Do you want to allow pop-ups on “%@”?" : {
+
+    },
+    "Do you want to allow “%@” to open another app?" : {
+
+    },
+    "Do you want to float video automatically on “%@”?" : {
+
+    },
+    "Earlier Passwords" : {
+
+    },
+    "Fill in other apps" : {
+
+    },
+    "fill your sign-in" : {
+
+    },
+    "No Passwords" : {
+
+    },
+    "Ohm can fill your passwords and passkeys above the keyboard, in Ohm and in other apps." : {
+
+    },
+    "Ohm fills your passwords and passkeys above the keyboard, in Ohm and in other apps." : {
+
+    },
+    "The website “%@” would like to send you notifications in Notification Center." : {
+
+    },
+    "Turn On AutoFill" : {
+
+    },
+    "Turn On…" : {
+
+    },
+    "“%@” Added" : {
+
+    },
+    "“%@” Changed" : {
+
+    },
+    "“%@” Couldn’t Be Brought Back" : {
+
+    },
+    "“%@” Forgotten" : {
+
+    },
+    "“%@” would like to record this computer’s screen." : {
+
+    },
+    "“%@” would like to use your current location." : {
+
+    },
+    "“%@” would like to access the camera and microphone." : {
+
+    },
+    "“%@” would like to access the microphone." : {
+
+    },
+    "“%@” would like to access the camera." : {
+
+    },
+    "%@ can’t be reached right now." : {
+
+    },
+    "%@ can’t use this model." : {
+
+    },
+    "%@ declined this request." : {
+
+    },
     "%@ group" : {
+
+    },
+    "%@ has reached its usage limit." : {
+
+    },
+    "%@ ran into a problem and stopped." : {
+
+    },
+    "%@ was blocked on %lld websites" : {
+      "localizations" : {
+        "en" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%1$@ was blocked on %2$lld website"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%1$@ was blocked on %2$lld websites"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "%lld failed" : {
+
+    },
+    "%lld interrupted" : {
+
+    },
+    "%lld items hidden" : {
+      "localizations" : {
+        "en" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld item hidden"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld items hidden"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "%lld requests blocked" : {
+      "localizations" : {
+        "en" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld request blocked"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld requests blocked"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "%lld trackers blocked on this page" : {
+      "localizations" : {
+        "en" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld tracker blocked on this page"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld trackers blocked on this page"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "%lld, collapsed" : {
+
+    },
+    "%lld, expanded" : {
 
     },
     "Add to Group" : {
@@ -16,7 +263,97 @@
     "Archive Tabs" : {
 
     },
-    "Collapses this group" : {
+    "Arrange Tabs By" : {
+
+    },
+    "Ask anything, / for commands, @ for tabs and files" : {
+
+    },
+    "Ask anything, @ for tabs" : {
+
+    },
+    "Ask can see this page" : {
+
+    },
+    "Ask Settings…" : {
+
+    },
+    "Attach Current Page" : {
+
+    },
+    "Attach Tab" : {
+
+    },
+    "Blocking is off on this site" : {
+
+    },
+    "Captured screenshot" : {
+
+    },
+    "Capturing screenshot" : {
+
+    },
+    "Chat moved" : {
+
+    },
+    "Chat title" : {
+
+    },
+    "Checked console" : {
+
+    },
+    "Checked memory" : {
+
+    },
+    "checked memory" : {
+
+    },
+    "Checked network" : {
+
+    },
+    "Checked saved logins" : {
+
+    },
+    "Checked spaces" : {
+
+    },
+    "Checking console" : {
+
+    },
+    "Checking memory" : {
+
+    },
+    "Checking network" : {
+
+    },
+    "Checking saved logins" : {
+
+    },
+    "Checking spaces" : {
+
+    },
+    "Choose Another Model" : {
+
+    },
+    "Click to hide. Drag to select more." : {
+
+    },
+    "Close Other Tabs" : {
+
+    },
+    "Close Tabs Below" : {
+
+    },
+    "Close Tabs to the Right" : {
+
+    },
+    "Closed tab" : {
+
+    },
+    "Closing tab" : {
+
+    },
+    "Confirm" : {
 
     },
     "Convert to Folder" : {
@@ -25,13 +362,82 @@
     "Convert to Group" : {
 
     },
-    "Expands this group" : {
+    "Copy Details" : {
+
+    },
+    "Couldn’t hide that" : {
+
+    },
+    "Created project" : {
+
+    },
+    "Creating project" : {
+
+    },
+    "Delete Chat" : {
+
+    },
+    "Delete Chat?" : {
+
+    },
+    "Detach Current Page" : {
+
+    },
+    "Edit follow-up" : {
+
+    },
+    "edited %lld files" : {
+
+    },
+    "edited 1 file" : {
+
+    },
+    "Edited file" : {
+
+    },
+    "Editing" : {
+
+    },
+    "Embedded Content" : {
+
+    },
+    "Fetched page" : {
+
+    },
+    "Fetching page" : {
+
+    },
+    "filled a form" : {
+
+    },
+    "Filled login" : {
+
+    },
+    "Filling login" : {
+
+    },
+    "Focused tab" : {
+
+    },
+    "Focusing tab" : {
 
     },
     "Folder actions" : {
 
     },
+    "Forgetting memory" : {
+
+    },
+    "Forgot memory" : {
+
+    },
     "Group actions" : {
+
+    },
+    "Group background chats in Working" : {
+
+    },
+    "Group chats running in the background into a collapsible Working section." : {
 
     },
     "Group Color" : {
@@ -46,6 +452,118 @@
     "Groups" : {
 
     },
+    "Hidden Elements" : {
+
+    },
+    "Hide Ask" : {
+
+    },
+    "Hide Elements" : {
+
+    },
+    "Hide Translation Toolbar" : {
+
+    },
+    "In a page from %@" : {
+
+    },
+    "Inspected page" : {
+
+    },
+    "Inspecting page" : {
+
+    },
+    "Interacted with page" : {
+
+    },
+    "Interacting with page" : {
+
+    },
+    "Interrupted when Ohm quit" : {
+
+    },
+    "Listed files" : {
+
+    },
+    "Listed skills" : {
+
+    },
+    "Listed tabs" : {
+
+    },
+    "Listing files" : {
+
+    },
+    "Listing skills" : {
+
+    },
+    "Listing tabs" : {
+
+    },
+    "Located project" : {
+
+    },
+    "Locating project" : {
+
+    },
+    "Look for Nearby Macs" : {
+
+    },
+    "looked through tabs" : {
+
+    },
+    "more" : {
+
+    },
+    "Move Tab to New Window" : {
+
+    },
+    "Moving chat" : {
+
+    },
+    "Navigated" : {
+
+    },
+    "Navigating" : {
+
+    },
+    "New Chat" : {
+
+    },
+    "No Chats" : {
+
+    },
+    "Ohm asks once for each app. Password managers and password fields are never included." : {
+
+    },
+    "Ohm blocked %lld trackers in the last 30 days." : {
+      "localizations" : {
+        "en" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "Ohm blocked %lld tracker in the last 30 days."
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "Ohm blocked %lld trackers in the last 30 days."
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "Last 30 days" : {
+
+    },
+    "Most contacted tracker" : {
+
+    },
     "Move to Group" : {
 
     },
@@ -55,10 +573,208 @@
     "New Group" : {
 
     },
+    "No trackers blocked on this page" : {
+
+    },
+    "No trackers blocked yet" : {
+
+    },
+    "Not on this page" : {
+
+    },
+    "Number of trackers" : {
+
+    },
+    "Ohm prevents trackers from following you across websites." : {
+
+    },
+    "Open in Sidebar" : {
+
+    },
+    "Opened hidden copy" : {
+
+    },
+    "Opened tab" : {
+
+    },
+    "Opening hidden copy" : {
+
+    },
+    "Opening tab" : {
+
+    },
+    "Pasted Text" : {
+
+    },
+    "Payments" : {
+
+    },
+    "Privacy Report" : {
+
+    },
+    "Queue paused" : {
+
+    },
+    "Queued" : {
+
+    },
+    "Queued message actions" : {
+
+    },
+    "ran %lld commands" : {
+
+    },
+    "ran 1 command" : {
+
+    },
+    "Ran command" : {
+
+    },
+    "Ran page script" : {
+
+    },
+    "read %@" : {
+
+    },
+    "read %lld files" : {
+
+    },
+    "read %lld sites" : {
+
+    },
+    "read 1 file" : {
+
+    },
+    "Read captions" : {
+
+    },
+    "Read file" : {
+
+    },
+    "Read memory" : {
+
+    },
+    "Read page" : {
+
+    },
+    "Read skill" : {
+
+    },
+    "read the page" : {
+
+    },
+    "Reading" : {
+
+    },
+    "Reading captions" : {
+
+    },
+    "Reading memory" : {
+
+    },
+    "Reading page" : {
+
+    },
+    "Reading skill" : {
+
+    },
+    "Recent Chats" : {
+
+    },
+    "Reconnecting…" : {
+
+    },
+    "Remember my decision" : {
+
+    },
     "Remove from Group" : {
 
     },
     "Rename Group" : {
+
+    },
+    "Requests" : {
+
+    },
+    "Resume" : {
+
+    },
+    "Running" : {
+
+    },
+    "Running page script" : {
+
+    },
+    "Saved memory" : {
+
+    },
+    "Saving memory" : {
+
+    },
+    "Search Chats" : {
+
+    },
+    "Searched code" : {
+
+    },
+    "Searched files" : {
+
+    },
+    "searched files" : {
+
+    },
+    "Searched memory" : {
+
+    },
+    "searched the web" : {
+
+    },
+    "Searched vault" : {
+
+    },
+    "Searched web" : {
+
+    },
+    "Searching code" : {
+
+    },
+    "Searching files" : {
+
+    },
+    "Searching memory" : {
+
+    },
+    "Searching vault" : {
+
+    },
+    "Searching web" : {
+
+    },
+    "Section" : {
+
+    },
+    "Seen on websites" : {
+
+    },
+    "Send Now" : {
+
+    },
+    "Send Now and Redirect" : {
+
+    },
+    "Set Up Space" : {
+
+    },
+    "Show %@" : {
+
+    },
+    "Show All Hidden Elements" : {
+
+    },
+    "Show Ask" : {
+
+    },
+    "Show everything hidden just now again" : {
 
     },
     "Show group color borders" : {
@@ -67,10 +783,88 @@
     "Show group tab counts" : {
 
     },
+    "Show Sidebar" : {
+
+    },
+    "Showed place" : {
+
+    },
+    "Showing place" : {
+
+    },
+    "Switched agents" : {
+
+    },
+    "Switching agents" : {
+
+    },
+    "Tap to hide. Hold and drag to select more." : {
+
+    },
+    "The agent" : {
+
+    },
+    "This Space is locked" : {
+
+    },
     "Tint Group Name" : {
 
     },
+    "To sign in, run “%@” in Terminal." : {
+
+    },
+    "Toggle Ask Sidebar (⌥⌘A)" : {
+
+    },
+    "took %lld steps" : {
+
+    },
+    "took 1 step" : {
+
+    },
+    "Tracker" : {
+
+    },
+    "Trackers blocked" : {
+
+    },
+    "Trackers on This Webpage" : {
+
+    },
     "Ungroup" : {
+
+    },
+    "Updated plan" : {
+
+    },
+    "updated the plan" : {
+
+    },
+    "Updating plan" : {
+
+    },
+    "used a saved login" : {
+
+    },
+    "Used browser" : {
+
+    },
+    "Used passkey" : {
+
+    },
+    "Used verification code" : {
+
+    },
+    "Using browser" : {
+
+    },
+    "Using passkey" : {
+
+    },
+    "Using verification code" : {
+
+    },
+    "Websites that contacted trackers" : {
 
     },
     "·" : {
@@ -82,9 +876,6 @@
           }
         }
       }
-    },
-    "“%@” isn’t a website address." : {
-
     },
     "“%@” locked again. Try again." : {
 
@@ -111,9 +902,6 @@
           }
         }
       }
-    },
-    "%@ — Not Downloaded" : {
-
     },
     "%@ · %@" : {
       "localizations" : {
@@ -253,12 +1041,6 @@
     "%@ and its data are removed from every Space in this group." : {
 
     },
-    "%@ and its data will be removed from every Space in this group." : {
-
-    },
-    "%@ and its Space-local data will be removed. Other Spaces are unchanged." : {
-
-    },
     "%@ Archive" : {
       "localizations" : {
         "ar" : {
@@ -354,23 +1136,10 @@
         }
       }
     },
-    "%@ is reserved by Ohm for %@." : {
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "new",
-            "value" : "%1$@ is reserved by Ohm for %2$@."
-          }
-        }
-      }
-    },
-    "%@ is using Ohm" : {
+    "%@ is using %@" : {
 
     },
-    "%@ is using this tab" : {
-      "comment" : "The bar on a page an agent uses."
-    },
-    "%@ Keeps the Group" : {
+    "%@ is using Ohm" : {
 
     },
     "%@ of %@" : {
@@ -425,9 +1194,6 @@
         }
       }
     },
-    "%@ runs other programs. Allowing it lets any program it runs that calls itself “%@” use Ohm." : {
-
-    },
     "%@ saved tabs" : {
       "localizations" : {
         "ar" : {
@@ -461,19 +1227,6 @@
         }
       }
     },
-    "%@ Space sidebar" : {
-      "localizations" : {
-        "ar" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "الشريط الجانبي لمساحة %@"
-          }
-        }
-      }
-    },
-    "%@ stopped using Ohm" : {
-
-    },
     "%@ The Space was kept so you can try again." : {
 
     },
@@ -502,13 +1255,7 @@
     "%@, %@, %lld of %lld" : {
 
     },
-    "%@, %@. Blocks %@" : {
-
-    },
     "%@, %lld of %lld" : {
-
-    },
-    "%@, build %@, bundle identifier: %@" : {
 
     },
     "%@, color %lld" : {
@@ -544,9 +1291,6 @@
       }
     },
     "%@: %@. Other Spaces aren’t affected." : {
-
-    },
-    "%@. Press Tab to enter a query." : {
 
     },
     "%@/s" : {
@@ -695,9 +1439,6 @@
           }
         }
       }
-    },
-    "%lld additional rejected rows are included in the final count." : {
-
     },
     "%lld allowed" : {
       "localizations" : {
@@ -903,28 +1644,6 @@
         }
       }
     },
-    "%lld identical duplicates will be skipped." : {
-      "localizations" : {
-        "en" : {
-          "variations" : {
-            "plural" : {
-              "one" : {
-                "stringUnit" : {
-                  "state" : "translated",
-                  "value" : "%lld identical duplicate will be skipped."
-                }
-              },
-              "other" : {
-                "stringUnit" : {
-                  "state" : "translated",
-                  "value" : "%lld identical duplicates will be skipped."
-                }
-              }
-            }
-          }
-        }
-      }
-    },
     "%lld in progress" : {
       "localizations" : {
         "en" : {
@@ -1115,9 +1834,6 @@
         }
       }
     },
-    "%lld pinned tabs move to a saved folder" : {
-
-    },
     "%lld points" : {
       "localizations" : {
         "ar" : {
@@ -1130,28 +1846,6 @@
     },
     "%lld pt" : {
 
-    },
-    "%lld saved passwords can’t be read" : {
-      "localizations" : {
-        "en" : {
-          "variations" : {
-            "plural" : {
-              "one" : {
-                "stringUnit" : {
-                  "state" : "translated",
-                  "value" : "%lld saved password can’t be read"
-                }
-              },
-              "other" : {
-                "stringUnit" : {
-                  "state" : "translated",
-                  "value" : "%lld saved passwords can’t be read"
-                }
-              }
-            }
-          }
-        }
-      }
     },
     "%lld seconds left" : {
 
@@ -1220,517 +1914,6 @@
                 "stringUnit" : {
                   "state" : "translated",
                   "value" : "%lld tabs selected"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "%lld tabs selected · %lld passwords" : {
-      "comment" : "Browser-import review summary. The first count is tabs; the second is passwords.",
-      "localizations" : {
-        "ar" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "%#@tabs@ · %#@passwords@"
-          },
-          "substitutions" : {
-            "passwords" : {
-              "argNum" : 2,
-              "formatSpecifier" : "lld",
-              "variations" : {
-                "plural" : {
-                  "few" : {
-                    "stringUnit" : {
-                      "state" : "translated",
-                      "value" : "%lld كلمات سر"
-                    }
-                  },
-                  "many" : {
-                    "stringUnit" : {
-                      "state" : "translated",
-                      "value" : "%lld كلمة سر"
-                    }
-                  },
-                  "one" : {
-                    "stringUnit" : {
-                      "state" : "translated",
-                      "value" : "كلمة سر واحدة"
-                    }
-                  },
-                  "other" : {
-                    "stringUnit" : {
-                      "state" : "translated",
-                      "value" : "%lld كلمة سر"
-                    }
-                  },
-                  "two" : {
-                    "stringUnit" : {
-                      "state" : "translated",
-                      "value" : "كلمتا سر"
-                    }
-                  },
-                  "zero" : {
-                    "stringUnit" : {
-                      "state" : "translated",
-                      "value" : "لا كلمات سر"
-                    }
-                  }
-                }
-              }
-            },
-            "tabs" : {
-              "argNum" : 1,
-              "formatSpecifier" : "lld",
-              "variations" : {
-                "plural" : {
-                  "few" : {
-                    "stringUnit" : {
-                      "state" : "translated",
-                      "value" : "تم تحديد %lld علامات تبويب"
-                    }
-                  },
-                  "many" : {
-                    "stringUnit" : {
-                      "state" : "translated",
-                      "value" : "تم تحديد %lld علامة تبويب"
-                    }
-                  },
-                  "one" : {
-                    "stringUnit" : {
-                      "state" : "translated",
-                      "value" : "تم تحديد علامة تبويب واحدة"
-                    }
-                  },
-                  "other" : {
-                    "stringUnit" : {
-                      "state" : "translated",
-                      "value" : "تم تحديد %lld علامة تبويب"
-                    }
-                  },
-                  "two" : {
-                    "stringUnit" : {
-                      "state" : "translated",
-                      "value" : "تم تحديد علامتي تبويب"
-                    }
-                  },
-                  "zero" : {
-                    "stringUnit" : {
-                      "state" : "translated",
-                      "value" : "لم يتم تحديد أي علامة تبويب"
-                    }
-                  }
-                }
-              }
-            }
-          }
-        },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "%#@tabs@ · %#@passwords@"
-          },
-          "substitutions" : {
-            "passwords" : {
-              "argNum" : 2,
-              "formatSpecifier" : "lld",
-              "variations" : {
-                "plural" : {
-                  "one" : {
-                    "stringUnit" : {
-                      "state" : "translated",
-                      "value" : "1 password"
-                    }
-                  },
-                  "other" : {
-                    "stringUnit" : {
-                      "state" : "translated",
-                      "value" : "%lld passwords"
-                    }
-                  }
-                }
-              }
-            },
-            "tabs" : {
-              "argNum" : 1,
-              "formatSpecifier" : "lld",
-              "variations" : {
-                "plural" : {
-                  "one" : {
-                    "stringUnit" : {
-                      "state" : "translated",
-                      "value" : "1 tab selected"
-                    }
-                  },
-                  "other" : {
-                    "stringUnit" : {
-                      "state" : "translated",
-                      "value" : "%lld tabs selected"
-                    }
-                  }
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "%lld tabs selected · %lld passwords · %lld pinned tabs move to a saved folder" : {
-      "comment" : "Browser-import review summary. Counts are selected tabs, passwords, then pinned tabs that must become saved tabs.",
-      "localizations" : {
-        "ar" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "%#@tabs@ · %#@passwords@ · %#@overflow@"
-          },
-          "substitutions" : {
-            "overflow" : {
-              "argNum" : 3,
-              "formatSpecifier" : "lld",
-              "variations" : {
-                "plural" : {
-                  "few" : {
-                    "stringUnit" : {
-                      "state" : "translated",
-                      "value" : "ستُنقل %lld علامات تبويب مثبّتة إلى مجلد محفوظ"
-                    }
-                  },
-                  "many" : {
-                    "stringUnit" : {
-                      "state" : "translated",
-                      "value" : "ستُنقل %lld علامة تبويب مثبّتة إلى مجلد محفوظ"
-                    }
-                  },
-                  "one" : {
-                    "stringUnit" : {
-                      "state" : "translated",
-                      "value" : "ستُنقل علامة تبويب مثبّتة واحدة إلى مجلد محفوظ"
-                    }
-                  },
-                  "other" : {
-                    "stringUnit" : {
-                      "state" : "translated",
-                      "value" : "ستُنقل %lld علامة تبويب مثبّتة إلى مجلد محفوظ"
-                    }
-                  },
-                  "two" : {
-                    "stringUnit" : {
-                      "state" : "translated",
-                      "value" : "ستُنقل علامتا تبويب مثبّتتان إلى مجلد محفوظ"
-                    }
-                  },
-                  "zero" : {
-                    "stringUnit" : {
-                      "state" : "translated",
-                      "value" : "لن تُنقل أي علامات تبويب مثبّتة إلى مجلد محفوظ"
-                    }
-                  }
-                }
-              }
-            },
-            "passwords" : {
-              "argNum" : 2,
-              "formatSpecifier" : "lld",
-              "variations" : {
-                "plural" : {
-                  "few" : {
-                    "stringUnit" : {
-                      "state" : "translated",
-                      "value" : "%lld كلمات سر"
-                    }
-                  },
-                  "many" : {
-                    "stringUnit" : {
-                      "state" : "translated",
-                      "value" : "%lld كلمة سر"
-                    }
-                  },
-                  "one" : {
-                    "stringUnit" : {
-                      "state" : "translated",
-                      "value" : "كلمة سر واحدة"
-                    }
-                  },
-                  "other" : {
-                    "stringUnit" : {
-                      "state" : "translated",
-                      "value" : "%lld كلمة سر"
-                    }
-                  },
-                  "two" : {
-                    "stringUnit" : {
-                      "state" : "translated",
-                      "value" : "كلمتا سر"
-                    }
-                  },
-                  "zero" : {
-                    "stringUnit" : {
-                      "state" : "translated",
-                      "value" : "لا كلمات سر"
-                    }
-                  }
-                }
-              }
-            },
-            "tabs" : {
-              "argNum" : 1,
-              "formatSpecifier" : "lld",
-              "variations" : {
-                "plural" : {
-                  "few" : {
-                    "stringUnit" : {
-                      "state" : "translated",
-                      "value" : "تم تحديد %lld علامات تبويب"
-                    }
-                  },
-                  "many" : {
-                    "stringUnit" : {
-                      "state" : "translated",
-                      "value" : "تم تحديد %lld علامة تبويب"
-                    }
-                  },
-                  "one" : {
-                    "stringUnit" : {
-                      "state" : "translated",
-                      "value" : "تم تحديد علامة تبويب واحدة"
-                    }
-                  },
-                  "other" : {
-                    "stringUnit" : {
-                      "state" : "translated",
-                      "value" : "تم تحديد %lld علامة تبويب"
-                    }
-                  },
-                  "two" : {
-                    "stringUnit" : {
-                      "state" : "translated",
-                      "value" : "تم تحديد علامتي تبويب"
-                    }
-                  },
-                  "zero" : {
-                    "stringUnit" : {
-                      "state" : "translated",
-                      "value" : "لم يتم تحديد أي علامة تبويب"
-                    }
-                  }
-                }
-              }
-            }
-          }
-        },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "%#@tabs@ · %#@passwords@ · %#@overflow@"
-          },
-          "substitutions" : {
-            "overflow" : {
-              "argNum" : 3,
-              "formatSpecifier" : "lld",
-              "variations" : {
-                "plural" : {
-                  "one" : {
-                    "stringUnit" : {
-                      "state" : "translated",
-                      "value" : "1 pinned tab moves to a saved folder"
-                    }
-                  },
-                  "other" : {
-                    "stringUnit" : {
-                      "state" : "translated",
-                      "value" : "%lld pinned tabs move to a saved folder"
-                    }
-                  }
-                }
-              }
-            },
-            "passwords" : {
-              "argNum" : 2,
-              "formatSpecifier" : "lld",
-              "variations" : {
-                "plural" : {
-                  "one" : {
-                    "stringUnit" : {
-                      "state" : "translated",
-                      "value" : "1 password"
-                    }
-                  },
-                  "other" : {
-                    "stringUnit" : {
-                      "state" : "translated",
-                      "value" : "%lld passwords"
-                    }
-                  }
-                }
-              }
-            },
-            "tabs" : {
-              "argNum" : 1,
-              "formatSpecifier" : "lld",
-              "variations" : {
-                "plural" : {
-                  "one" : {
-                    "stringUnit" : {
-                      "state" : "translated",
-                      "value" : "1 tab selected"
-                    }
-                  },
-                  "other" : {
-                    "stringUnit" : {
-                      "state" : "translated",
-                      "value" : "%lld tabs selected"
-                    }
-                  }
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "%lld tabs selected · %lld pinned tabs move to a saved folder" : {
-      "comment" : "Browser-import review summary. The first count is selected tabs; the second is pinned tabs that must become saved tabs.",
-      "localizations" : {
-        "ar" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "%#@tabs@ · %#@overflow@"
-          },
-          "substitutions" : {
-            "overflow" : {
-              "argNum" : 2,
-              "formatSpecifier" : "lld",
-              "variations" : {
-                "plural" : {
-                  "few" : {
-                    "stringUnit" : {
-                      "state" : "translated",
-                      "value" : "ستُنقل %lld علامات تبويب مثبّتة إلى مجلد محفوظ"
-                    }
-                  },
-                  "many" : {
-                    "stringUnit" : {
-                      "state" : "translated",
-                      "value" : "ستُنقل %lld علامة تبويب مثبّتة إلى مجلد محفوظ"
-                    }
-                  },
-                  "one" : {
-                    "stringUnit" : {
-                      "state" : "translated",
-                      "value" : "ستُنقل علامة تبويب مثبّتة واحدة إلى مجلد محفوظ"
-                    }
-                  },
-                  "other" : {
-                    "stringUnit" : {
-                      "state" : "translated",
-                      "value" : "ستُنقل %lld علامة تبويب مثبّتة إلى مجلد محفوظ"
-                    }
-                  },
-                  "two" : {
-                    "stringUnit" : {
-                      "state" : "translated",
-                      "value" : "ستُنقل علامتا تبويب مثبّتتان إلى مجلد محفوظ"
-                    }
-                  },
-                  "zero" : {
-                    "stringUnit" : {
-                      "state" : "translated",
-                      "value" : "لن تُنقل أي علامات تبويب مثبّتة إلى مجلد محفوظ"
-                    }
-                  }
-                }
-              }
-            },
-            "tabs" : {
-              "argNum" : 1,
-              "formatSpecifier" : "lld",
-              "variations" : {
-                "plural" : {
-                  "few" : {
-                    "stringUnit" : {
-                      "state" : "translated",
-                      "value" : "تم تحديد %lld علامات تبويب"
-                    }
-                  },
-                  "many" : {
-                    "stringUnit" : {
-                      "state" : "translated",
-                      "value" : "تم تحديد %lld علامة تبويب"
-                    }
-                  },
-                  "one" : {
-                    "stringUnit" : {
-                      "state" : "translated",
-                      "value" : "تم تحديد علامة تبويب واحدة"
-                    }
-                  },
-                  "other" : {
-                    "stringUnit" : {
-                      "state" : "translated",
-                      "value" : "تم تحديد %lld علامة تبويب"
-                    }
-                  },
-                  "two" : {
-                    "stringUnit" : {
-                      "state" : "translated",
-                      "value" : "تم تحديد علامتي تبويب"
-                    }
-                  },
-                  "zero" : {
-                    "stringUnit" : {
-                      "state" : "translated",
-                      "value" : "لم يتم تحديد أي علامة تبويب"
-                    }
-                  }
-                }
-              }
-            }
-          }
-        },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "%#@tabs@ · %#@overflow@"
-          },
-          "substitutions" : {
-            "overflow" : {
-              "argNum" : 2,
-              "formatSpecifier" : "lld",
-              "variations" : {
-                "plural" : {
-                  "one" : {
-                    "stringUnit" : {
-                      "state" : "translated",
-                      "value" : "1 pinned tab moves to a saved folder"
-                    }
-                  },
-                  "other" : {
-                    "stringUnit" : {
-                      "state" : "translated",
-                      "value" : "%lld pinned tabs move to a saved folder"
-                    }
-                  }
-                }
-              }
-            },
-            "tabs" : {
-              "argNum" : 1,
-              "formatSpecifier" : "lld",
-              "variations" : {
-                "plural" : {
-                  "one" : {
-                    "stringUnit" : {
-                      "state" : "translated",
-                      "value" : "1 tab selected"
-                    }
-                  },
-                  "other" : {
-                    "stringUnit" : {
-                      "state" : "translated",
-                      "value" : "%lld tabs selected"
-                    }
-                  }
                 }
               }
             }
@@ -1824,9 +2007,6 @@
         }
       }
     },
-    "%lld with codes" : {
-
-    },
     "%lld–%lld characters" : {
       "localizations" : {
         "en" : {
@@ -1850,26 +2030,7 @@
     "%lld°" : {
 
     },
-    "••••••••••••" : {
-      "localizations" : {
-        "ar" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "••••••••••••"
-          }
-        }
-      }
-    },
-    "^[%lld Space](inflect: true) · ^[%lld tab](inflect: true)" : {
-
-    },
-    "⇧⌘← / → moves the focused card." : {
-
-    },
     "×" : {
-
-    },
-    "⌃⌘← / → focuses the previous or next card." : {
 
     },
     "1 Day" : {
@@ -1900,21 +2061,6 @@
         }
       }
     },
-    "A little room to read" : {
-
-    },
-    "A login needs a password." : {
-
-    },
-    "A Mac can read the browsers installed on it. Bring their Spaces and tabs into Ohm there, and iCloud brings them here." : {
-
-    },
-    "A patterned band behind the sidebar." : {
-
-    },
-    "A place for every tab" : {
-
-    },
     "A record can’t be read." : {
 
     },
@@ -1925,12 +2071,6 @@
 
     },
     "A recovery checkpoint is available from %@." : {
-
-    },
-    "A rule for a site doesn’t include its subdomains." : {
-
-    },
-    "A saved picture of the QR code" : {
 
     },
     "A secure connection couldn’t be made" : {
@@ -1974,16 +2114,10 @@
     "A tab names a folder in another Space." : {
 
     },
-    "A template sets the icon and colors together." : {
-
-    },
     "About" : {
 
     },
     "About Ohm" : {
-
-    },
-    "About Page Translation" : {
 
     },
     "Accent" : {
@@ -2033,9 +2167,6 @@
     "Active in another window" : {
 
     },
-    "Active page" : {
-
-    },
     "Activity" : {
 
     },
@@ -2045,16 +2176,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "الحجم الفعلي"
-          }
-        }
-      }
-    },
-    "Actual Size (%@)" : {
-      "localizations" : {
-        "ar" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "الحجم الفعلي (%@)"
           }
         }
       }
@@ -2120,17 +2241,6 @@
     "Add Provider…" : {
 
     },
-    "Add site" : {
-      "extractionState" : "stale",
-      "localizations" : {
-        "ar" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "إضافة موقع"
-          }
-        }
-      }
-    },
     "Add Space" : {
       "localizations" : {
         "ar" : {
@@ -2163,21 +2273,6 @@
         }
       }
     },
-    "Add Website" : {
-
-    },
-    "Add Website Rule" : {
-
-    },
-    "Add Website Rule…" : {
-
-    },
-    "Adding extension" : {
-
-    },
-    "Additional Spaces: %lld" : {
-
-    },
     "Address" : {
       "localizations" : {
         "ar" : {
@@ -2204,12 +2299,6 @@
     "Address field" : {
 
     },
-    "Address field preview" : {
-
-    },
-    "Address Saved" : {
-
-    },
     "Address, %@" : {
       "localizations" : {
         "ar" : {
@@ -2221,12 +2310,6 @@
       }
     },
     "Addresses" : {
-
-    },
-    "Addresses…" : {
-
-    },
-    "Adds or removes this password from the selection." : {
 
     },
     "AdGuard Annoyances" : {
@@ -2251,12 +2334,6 @@
 
     },
     "Ads and Trackers" : {
-
-    },
-    "Ads and trackers are blocked" : {
-
-    },
-    "Ads and Trackers Options" : {
 
     },
     "ads trackers content blocking filter lists subscribe EasyList uBlock AdGuard my filters custom rules block element cookie notices strict balanced" : {
@@ -2319,25 +2396,13 @@
         }
       }
     },
+    "Agent permissions" : {
+
+    },
     "Agents" : {
 
     },
     "agents AI MCP model context protocol coding agents scripts automation Claude Codex Cursor command line terminal" : {
-
-    },
-    "Agents are turned off in Ohm’s settings." : {
-
-    },
-    "Agents can open a private window but never reach into one, and see only the name of a locked Space." : {
-
-    },
-    "Agents can’t reach this copy of Ohm." : {
-
-    },
-    "Agents can’t use Ohm on this device." : {
-
-    },
-    "Agents never reach into a private window." : {
 
     },
     "AI Assistant" : {
@@ -2359,13 +2424,7 @@
         }
       }
     },
-    "All Categories" : {
-
-    },
     "All Extensions" : {
-
-    },
-    "All Statuses" : {
 
     },
     "All tabs" : {
@@ -2384,9 +2443,6 @@
         }
       }
     },
-    "Allow “%@” to use Ohm?" : {
-
-    },
     "Allow %@ %@" : {
 
     },
@@ -2394,15 +2450,6 @@
 
     },
     "Allow Access" : {
-
-    },
-    "Allow Access to a Download Folder" : {
-
-    },
-    "Allow agents to use Ohm" : {
-
-    },
-    "Allow Automatic Pop-ups" : {
 
     },
     "Allow automatic pop-ups for %@" : {
@@ -2413,19 +2460,6 @@
     },
     "Allow Ohm in Screen & System Audio Recording to capture your screen" : {
 
-    },
-    "Allow Ohm to Read %@" : {
-
-    },
-    "Allow Ohm to Use Passkeys…" : {
-      "localizations" : {
-        "ar" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "السماح لـ Ohm باستخدام مفاتيح المرور…"
-          }
-        }
-      }
     },
     "Allow Ohm to use the system’s passkey providers for the website in the active page." : {
       "localizations" : {
@@ -2456,9 +2490,6 @@
     "Allowed" : {
 
     },
-    "Allowed agents" : {
-
-    },
     "Allowed for Session" : {
 
     },
@@ -2466,9 +2497,6 @@
 
     },
     "Already open" : {
-
-    },
-    "Already saved" : {
 
     },
     "Also hides cookie notices and other annoyances. A few sites may not work." : {
@@ -2483,6 +2511,9 @@
     "Always Allow" : {
 
     },
+    "Always Allow %@" : {
+
+    },
     "Always Allow in %@" : {
 
     },
@@ -2492,11 +2523,8 @@
     "Always show folder highlights" : {
 
     },
-    "Always Translate" : {
-
-    },
-    "Always Translate %@" : {
-
+    "Always Use %@ on %@" : {
+      "comment" : "A checkable menu row. The first argument is a browser engine, the second a website."
     },
     "American Express" : {
       "comment" : "The name of a payment card network, shown beside a saved card. Keep brand names as they are; “Card” names a card of no known network."
@@ -2518,9 +2546,6 @@
     "Angular" : {
 
     },
-    "Animals & Nature" : {
-
-    },
     "Animate into command palette" : {
 
     },
@@ -2531,12 +2556,6 @@
 
     },
     "Another browser" : {
-
-    },
-    "Another copy of Ohm is already open to agents. Quit it, then turn agents off and on again." : {
-
-    },
-    "Another Password" : {
 
     },
     "Another search provider already uses this name." : {
@@ -2570,22 +2589,7 @@
         }
       }
     },
-    "Apple limits default-browser checks. Try again after %@." : {
-
-    },
-    "Apple limits how often Ohm can check this status. Review it in Default Apps Settings." : {
-
-    },
-    "Apple translates page text on this device. Languages may need to download first; Apple asks before downloading. Downloaded languages are shared with other apps and remain available after Private Browsing ends." : {
-
-    },
-    "Apple Translation doesn’t support %@." : {
-
-    },
     "Apple Translation requires a physical device. It is not available in Simulator." : {
-
-    },
-    "Apple’s native web engine, with system integration and protected media playback." : {
 
     },
     "Applied %@" : {
@@ -2598,6 +2602,9 @@
 
     },
     "Apply Custom Viewport" : {
+
+    },
+    "Apps for Ask" : {
 
     },
     "Arc" : {
@@ -2725,13 +2732,10 @@
     "Ask before quitting" : {
 
     },
-    "Ask where to save" : {
+    "Ask First" : {
 
     },
     "Ask where to save each download" : {
-
-    },
-    "Asked by this site" : {
 
     },
     "At least %lld characters" : {
@@ -2741,33 +2745,6 @@
 
     },
     "Authenticate to commit the password import into %@." : {
-
-    },
-    "Authenticate to copy the Ohm password for %@." : {
-      "localizations" : {
-        "ar" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "قم بالمصادقة لنسخ كلمة مرور Ohm لـ %@."
-          }
-        }
-      }
-    },
-    "Authenticate to copy the Ohm password for %arg." : {
-      "extractionState" : "stale",
-      "localizations" : {
-        "ar" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "قم بالمصادقة لنسخ كلمة مرور Ohm لـ %arg."
-          }
-        }
-      }
-    },
-    "Authenticate to delete selected passwords from %@." : {
-
-    },
-    "Authenticate to edit the Ohm password for %@." : {
 
     },
     "Authenticate to export passwords from %@." : {
@@ -2797,39 +2774,8 @@
     "Authenticate to import passwords into %@." : {
 
     },
-    "Authenticate to move passwords from %@ to %@." : {
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "new",
-            "value" : "Authenticate to move passwords from %1$@ to %2$@."
-          }
-        }
-      }
-    },
     "Authenticate to protect the %@ Space in Ohm." : {
 
-    },
-    "Authenticate to reveal the Ohm password for %@." : {
-      "localizations" : {
-        "ar" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "قم بالمصادقة لإظهار كلمة مرور Ohm لـ %@."
-          }
-        }
-      }
-    },
-    "Authenticate to reveal the Ohm password for %arg." : {
-      "extractionState" : "stale",
-      "localizations" : {
-        "ar" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "قم بالمصادقة لإظهار كلمة مرور Ohm لـ %arg."
-          }
-        }
-      }
     },
     "Authenticate to show %@." : {
 
@@ -2843,22 +2789,6 @@
           }
         }
       }
-    },
-    "Authenticate to view the notes and code for %@." : {
-
-    },
-    "Authenticate to view this Ohm password." : {
-      "localizations" : {
-        "ar" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "قم بالمصادقة لعرض كلمة مرور Ohm هذه."
-          }
-        }
-      }
-    },
-    "Authenticates before showing the saved password." : {
-
     },
     "Authenticating" : {
       "localizations" : {
@@ -2920,9 +2850,6 @@
     "Automatic pop-ups are blocked. Allow them for this site, then retry the action on the page." : {
 
     },
-    "Automatic translation is unavailable. Tap Translate to try manually." : {
-
-    },
     "Automatically cleaned" : {
       "localizations" : {
         "ar" : {
@@ -2943,32 +2870,10 @@
         }
       }
     },
-    "Automatically Translate is off by default. Choose which languages to translate and their destination languages in Settings → General → Page Translation. Only enabled language mappings with downloaded languages translate automatically. Automatic translation never opens a translation bar or asks to download languages. Open the translation controls to check status or download missing languages. Turn off Offer to Translate to stop automatic offers. Show Original keeps that page in its original language until you navigate or reload." : {
-
-    },
     "Automatically translated available text to %@. Some content was too large or changed during translation." : {
 
     },
-    "Automatically translated to %@" : {
-
-    },
-    "Automatically translating to %@…" : {
-
-    },
-    "Automatically translating… %lld of %lld" : {
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "new",
-            "value" : "Automatically translating… %1$lld of %2$lld"
-          }
-        }
-      }
-    },
     "Available" : {
-
-    },
-    "Available Space" : {
 
     },
     "Avoid entering private information until the site fixes its certificate." : {
@@ -3024,16 +2929,6 @@
         }
       }
     },
-    "Back (⌘[)" : {
-      "localizations" : {
-        "ar" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "رجوع (⌘[)"
-          }
-        }
-      }
-    },
     "Back (Arrow)" : {
       "localizations" : {
         "ar" : {
@@ -3045,9 +2940,6 @@
       }
     },
     "Back to %@" : {
-
-    },
-    "Back to Appearance" : {
 
     },
     "Background" : {
@@ -3334,16 +3226,6 @@
         }
       }
     },
-    "Branding preview of %@" : {
-      "localizations" : {
-        "ar" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "معاينة الهوية المرئية لـ %@"
-          }
-        }
-      }
-    },
     "Brass" : {
 
     },
@@ -3357,12 +3239,6 @@
 
     },
     "Bring Tabs" : {
-
-    },
-    "Bring tabs from %@" : {
-
-    },
-    "Bring tabs in with Ohm on your Mac" : {
 
     },
     "Bring your tabs over, then set up your Spaces." : {
@@ -3402,9 +3278,6 @@
       }
     },
     "browser startup default Space typing spelling spell check text editing Picture in Picture video developer toolbar localhost local pages translation system permissions access camera microphone location notifications passkeys files folders downloads allow blocked repair new tab floating sidebar" : {
-
-    },
-    "Browser window preview" : {
 
     },
     "Browsing" : {
@@ -3464,9 +3337,6 @@
         }
       }
     },
-    "Cancel Translation" : {
-
-    },
     "Canton" : {
       "extractionState" : "manual"
     },
@@ -3492,9 +3362,6 @@
       "comment" : "The name of a payment card network, shown beside a saved card. Keep brand names as they are; “Card” names a card of no known network."
     },
     "Card number" : {
-
-    },
-    "Card Saved" : {
 
     },
     "Castle" : {
@@ -3536,19 +3403,10 @@
     "Change Icon…" : {
 
     },
-    "Change Password on Website" : {
-
-    },
     "changed %@" : {
 
     },
-    "Changed Only" : {
-
-    },
     "Changes couldn’t be saved for sync." : {
-
-    },
-    "Changes made after this checkpoint may be missing. Ohm will keep a separate copy of the current files and fetch current iCloud records before uploading again." : {
 
     },
     "Changes you made on %@ may not be saved." : {
@@ -3586,9 +3444,6 @@
           }
         }
       }
-    },
-    "Check Automatically" : {
-
     },
     "Check Document Now" : {
 
@@ -3651,9 +3506,6 @@
         }
       }
     },
-    "Check your internet connection and try again." : {
-
-    },
     "Checkered" : {
       "extractionState" : "manual"
     },
@@ -3672,46 +3524,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "جارٍ التحقق من الوصول إلى مفاتيح المرور"
-          }
-        }
-      }
-    },
-    "Checking password…" : {
-      "localizations" : {
-        "ar" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "جارٍ التحقق من كلمة المرور…"
-          }
-        }
-      }
-    },
-    "Checking saved passwords" : {
-      "localizations" : {
-        "ar" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "جارٍ التحقق من كلمات المرور المحفوظة"
-          }
-        }
-      }
-    },
-    "Checking this Space…" : {
-      "localizations" : {
-        "ar" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "جارٍ التحقق من هذه المساحة…"
-          }
-        }
-      }
-    },
-    "Checking…" : {
-      "localizations" : {
-        "ar" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "جارٍ التحقق…"
           }
         }
       }
@@ -3756,16 +3568,10 @@
     "Choose a shape to color its field" : {
 
     },
-    "Choose an action below to put in this slot" : {
-
-    },
     "Choose an emblem to color it" : {
 
     },
     "Choose an emoji" : {
-
-    },
-    "Choose another shortcut." : {
 
     },
     "Choose at least one Space to import." : {
@@ -3796,25 +3602,10 @@
     "Choose Folder…" : {
 
     },
-    "Choose Image…" : {
-
-    },
-    "Choose Language" : {
-
-    },
-    "Choose Quick Window Space" : {
-
-    },
     "Choose SF Symbol" : {
 
     },
     "Choose sidebar widget" : {
-
-    },
-    "Choose the Element Around It" : {
-
-    },
-    "Choose the Element Inside" : {
 
     },
     "Choose the focused card" : {
@@ -3825,9 +3616,6 @@
     },
     "Choose what to share" : {
       "comment" : "Accessibility label for the screen sharing picker."
-    },
-    "Choose which accounts to import." : {
-
     },
     "Choose which copy to keep" : {
 
@@ -3847,9 +3635,6 @@
     "Chromium WebKit hybrid default browser engine websites rules protected video DRM compatibility" : {
 
     },
-    "Chromium without Google’s data collection. Smooth browsing and extensions." : {
-
-    },
     "Cinder" : {
 
     },
@@ -3860,12 +3645,6 @@
 
     },
     "Claude Code" : {
-
-    },
-    "clean tidy archive unpinned open tabs" : {
-
-    },
-    "clean tidy archive unpinned open tabs every current" : {
 
     },
     "Clear" : {
@@ -3961,12 +3740,6 @@
     "Clear Other Tabs" : {
 
     },
-    "Clear search" : {
-
-    },
-    "Clear Search" : {
-
-    },
     "Clear Shortcut" : {
 
     },
@@ -3986,12 +3759,6 @@
 
     },
     "Click the favicon to return to the saved URL" : {
-
-    },
-    "Click the name to rename" : {
-
-    },
-    "Click what you want to block" : {
 
     },
     "Click, then press the new shortcut" : {
@@ -4075,42 +3842,12 @@
         }
       }
     },
-    "Close Peek (Esc or ⌘W)" : {
-      "localizations" : {
-        "ar" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "إغلاق Peek ‏(Esc أو ⌘W)"
-          }
-        }
-      }
-    },
     "Close Private Tabs" : {
       "localizations" : {
         "ar" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "إغلاق علامات التبويب الخاصة"
-          }
-        }
-      }
-    },
-    "Close Quick Window" : {
-      "localizations" : {
-        "ar" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "إغلاق النافذة السريعة"
-          }
-        }
-      }
-    },
-    "Close Quick Window (Esc or ⌘W)" : {
-      "localizations" : {
-        "ar" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "إغلاق النافذة السريعة ‏(Esc أو ⌘W)"
           }
         }
       }
@@ -4158,9 +3895,6 @@
         }
       }
     },
-    "Closed a tab" : {
-
-    },
     "Closed and automatically cleaned tabs from this Space appear here." : {
       "localizations" : {
         "ar" : {
@@ -4181,16 +3915,6 @@
         }
       }
     },
-    "Cloud records observed" : {
-      "localizations" : {
-        "ar" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "سجلات السحابة المرصودة"
-          }
-        }
-      }
-    },
     "CloudKit container" : {
       "localizations" : {
         "ar" : {
@@ -4204,16 +3928,10 @@
     "Code" : {
 
     },
-    "Code for %@" : {
-
-    },
     "Codex" : {
 
     },
     "Coding agents and scripts" : {
-
-    },
-    "Coding agents on this Mac can read and act on tabs and history in the Spaces you choose, and open windows. Ohm asks before each new agent connects." : {
 
     },
     "Collapse All Folders" : {
@@ -4235,16 +3953,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "يطوي علامات التبويب المحفوظة"
-          }
-        }
-      }
-    },
-    "Collapses this folder" : {
-      "localizations" : {
-        "ar" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "يطوي هذا المجلد"
           }
         }
       }
@@ -4301,6 +4009,9 @@
     "Command (⌘)" : {
 
     },
+    "Command Line Agents Stopped" : {
+
+    },
     "Command Palette" : {
       "localizations" : {
         "ar" : {
@@ -4352,9 +4063,6 @@
     "Complete addresses inline" : {
 
     },
-    "Complete or Search Site" : {
-
-    },
     "Completed" : {
       "comment" : "Status of a download whose file is saved."
     },
@@ -4381,12 +4089,6 @@
         }
       }
     },
-    "Confirm what Ohm will change before anything is saved." : {
-
-    },
-    "Connect an Agent" : {
-
-    },
     "Connected" : {
 
     },
@@ -4409,6 +4111,15 @@
 
     },
     "Contains" : {
+
+    },
+    "Contains a link" : {
+
+    },
+    "Contains a password or key" : {
+
+    },
+    "Contains an email address" : {
 
     },
     "Content blocking" : {
@@ -4445,9 +4156,6 @@
         }
       }
     },
-    "Control your browsing data" : {
-
-    },
     "Cookie notices" : {
 
     },
@@ -4457,24 +4165,11 @@
     "Cookies and Site Data" : {
 
     },
-    "Cookies and website data" : {
-
-    },
     "Cookies Cleared" : {
 
     },
     "Copied" : {
 
-    },
-    "Copied locally for 60 seconds" : {
-      "localizations" : {
-        "ar" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "تم النسخ محليًا لمدة 60 ثانية"
-          }
-        }
-      }
     },
     "Copy" : {
 
@@ -4530,9 +4225,6 @@
         }
       }
     },
-    "Copy Setup" : {
-
-    },
     "Copy Title" : {
 
     },
@@ -4574,21 +4266,8 @@
     "Could not determine" : {
 
     },
-    "Couldn’t change app icon" : {
-
-    },
     "Couldn’t change the lock on “%@”" : {
 
-    },
-    "Couldn’t check password" : {
-      "localizations" : {
-        "ar" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "تعذّر التحقق من كلمة المرور"
-          }
-        }
-      }
     },
     "Couldn’t Clear Cache" : {
 
@@ -4602,19 +4281,7 @@
     "Couldn’t download this extension." : {
 
     },
-    "Couldn’t download Tidy’s word list. Turn Tidy off and on to try again." : {
-
-    },
     "Couldn’t Open Ohm" : {
-
-    },
-    "Couldn’t open language downloads." : {
-
-    },
-    "Couldn’t Tidy" : {
-
-    },
-    "Couldn’t Tidy Open Tabs" : {
 
     },
     "Couldn’t update" : {
@@ -4628,26 +4295,6 @@
     },
     "Create folders and nested folders" : {
 
-    },
-    "Creating strong password" : {
-      "localizations" : {
-        "ar" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "جارٍ إنشاء كلمة مرور قوية"
-          }
-        }
-      }
-    },
-    "Credentials and autofill" : {
-      "localizations" : {
-        "ar" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "بيانات الاعتماد والتعبئة التلقائية"
-          }
-        }
-      }
     },
     "credentials autofill iCloud Keychain passkeys synchronization" : {
       "localizations" : {
@@ -4680,16 +4327,10 @@
         }
       }
     },
-    "Ohm addresses" : {
-
-    },
     "Ohm Browser" : {
 
     },
     "Ohm can keep up to %lld saved site permissions. Reset some to save more." : {
-
-    },
-    "Ohm can save files in %@." : {
 
     },
     "Ohm can’t find this file. It may have been moved or deleted." : {
@@ -4719,32 +4360,6 @@
       }
     },
     "Ohm can’t reach iCloud right now." : {
-
-    },
-    "Ohm can’t show or fill them. This cannot be undone." : {
-
-    },
-    "Ohm cannot import passwords from this browser yet." : {
-
-    },
-    "Ohm could not read %@ data there. Try Allow Access again, or choose the %@ data folder if it moved." : {
-      "comment" : "Browser-import error. Both variables are the source browser name.",
-      "localizations" : {
-        "ar" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "تعذّر على Ohm قراءة بيانات %1$@ هناك. جرّب «السماح بالوصول» مرة أخرى، أو اختر مجلد بيانات %2$@ إذا تم نقله."
-          }
-        },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Ohm could not read %1$@ data there. Try Allow Access again, or choose the %2$@ data folder if it moved."
-          }
-        }
-      }
-    },
-    "Ohm could not read this browser’s password database. Close the source browser and try again." : {
 
     },
     "Ohm could not read this file." : {
@@ -4777,52 +4392,10 @@
         }
       }
     },
-    "Ohm could not save to %@. Choose the folder again or review Files & Folders in System Settings." : {
-
-    },
-    "Ohm could not unlock this browser’s passwords. Allow Keychain access, or turn password import off to continue." : {
-
-    },
     "Ohm couldn’t apply the latest changes from iCloud." : {
 
     },
-    "Ohm couldn’t authenticate and read that password from this Space." : {
-      "localizations" : {
-        "ar" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "تعذّر على Ohm المصادقة وقراءة كلمة المرور هذه من هذه المساحة."
-          }
-        }
-      }
-    },
-    "Ohm couldn’t check this Space’s saved passwords." : {
-      "localizations" : {
-        "ar" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "تعذّر على Ohm التحقق من كلمات المرور المحفوظة في هذه المساحة."
-          }
-        }
-      }
-    },
     "Ohm couldn’t complete that. Try again." : {
-
-    },
-    "Ohm couldn’t copy that password." : {
-      "localizations" : {
-        "ar" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "تعذّر على Ohm نسخ كلمة المرور هذه."
-          }
-        }
-      }
-    },
-    "Ohm couldn’t delete every selected password." : {
-
-    },
-    "Ohm couldn’t fill this form." : {
 
     },
     "Ohm couldn’t find another browser. Not every browser can be found." : {
@@ -4838,22 +4411,7 @@
         }
       }
     },
-    "Ohm couldn’t finish the import or restore the original Keychain inventory. Review this Space before trying again." : {
-
-    },
     "Ohm couldn’t import these passwords. This Space’s passwords are unchanged." : {
-
-    },
-    "Ohm couldn’t keep access to this folder." : {
-
-    },
-    "Ohm couldn’t move every selected password." : {
-
-    },
-    "Ohm couldn’t open itself to agents. Turn agents off and on again to try again." : {
-
-    },
-    "Ohm couldn’t open that image." : {
 
     },
     "Ohm couldn’t open the selected files." : {
@@ -4874,9 +4432,6 @@
     "Ohm couldn’t read the iCloud sync state an earlier version saved." : {
 
     },
-    "Ohm couldn’t read the saved passwords." : {
-
-    },
     "Ohm couldn’t read the Spaces to import." : {
 
     },
@@ -4890,22 +4445,13 @@
         }
       }
     },
-    "Ohm couldn’t read this Space’s passwords. Nothing was imported." : {
-
-    },
     "Ohm couldn’t read your addresses." : {
 
     },
     "Ohm couldn’t read your payment cards." : {
 
     },
-    "Ohm couldn’t remove the passwords it can’t read." : {
-
-    },
     "Ohm couldn’t route this link. Click the link again to retry." : {
-
-    },
-    "Ohm couldn’t save a strong password. Nothing was filled." : {
 
     },
     "Ohm couldn’t save that address." : {
@@ -4916,16 +4462,6 @@
     },
     "Ohm couldn’t save this change. Try again." : {
 
-    },
-    "Ohm couldn’t save this password to the %@ Space." : {
-      "localizations" : {
-        "ar" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "تعذّر على Ohm حفظ كلمة المرور هذه في مساحة %@."
-          }
-        }
-      }
     },
     "Ohm couldn’t save this password to this Space." : {
       "localizations" : {
@@ -4938,9 +4474,6 @@
       }
     },
     "Ohm couldn’t save this." : {
-
-    },
-    "Ohm couldn’t save those changes." : {
 
     },
     "Ohm couldn’t save your session because another app is using its file." : {
@@ -4956,12 +4489,6 @@
 
     },
     "Ohm couldn’t save your session." : {
-
-    },
-    "Ohm couldn’t see the page." : {
-
-    },
-    "Ohm couldn’t tell which program this agent is." : {
 
     },
     "Ohm couldn’t verify a private, secure connection to %@." : {
@@ -5012,26 +4539,6 @@
     "Ohm hit a problem applying these records." : {
 
     },
-    "Ohm iCloud Sync Diagnostics" : {
-      "localizations" : {
-        "ar" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "تشخيصات مزامنة Ohm مع iCloud"
-          }
-        }
-      }
-    },
-    "Ohm iCloud sync on" : {
-      "localizations" : {
-        "ar" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "مزامنة Ohm عبر iCloud مفعّلة"
-          }
-        }
-      }
-    },
     "Ohm is checking this build and the system’s browser-passkey setting." : {
       "localizations" : {
         "ar" : {
@@ -5054,15 +4561,8 @@
     "Ohm one-time codes" : {
 
     },
-    "Ohm password suggestions" : {
-      "localizations" : {
-        "ar" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "اقتراحات كلمات مرور Ohm"
-          }
-        }
-      }
+    "Ohm opens the right place and waits for you." : {
+
     },
     "Ohm Passwords" : {
       "localizations" : {
@@ -5085,49 +4585,6 @@
     },
     "Ohm Recovery" : {
 
-    },
-    "Ohm released this temporary page to reduce memory use." : {
-      "localizations" : {
-        "ar" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "حرر Ohm هذه الصفحة المؤقتة لتقليل استخدام الذاكرة."
-          }
-        }
-      }
-    },
-    "Ohm requires Touch ID, Face ID, or the device password before every reveal or copy. A revealed password hides after 30 seconds; a copied password expires after 60 seconds." : {
-      "localizations" : {
-        "ar" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "يتطلب Ohm استخدام بصمة الإصبع أو بصمة الوجه أو رمز دخول الجهاز قبل كل إظهار أو نسخ. تُخفى كلمة المرور الظاهرة بعد 30 ثانية، وتنتهي صلاحية النسخة بعد 60 ثانية."
-          }
-        }
-      }
-    },
-    "Ohm saves a unique 20-character password in %@ first, then fills it here and in the confirmation field." : {
-
-    },
-    "Ohm saves in %@ first; Passwords asks separately" : {
-      "localizations" : {
-        "ar" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "يحفظ Ohm في %@ أولاً؛ ثم تطلب «كلمات السر» تأكيدًا منفصلاً"
-          }
-        }
-      }
-    },
-    "Ohm saves in this Space first; Passwords asks separately" : {
-      "localizations" : {
-        "ar" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "يحفظ Ohm في هذه المساحة أولاً؛ ثم تطلب «كلمات السر» تأكيدًا منفصلاً"
-          }
-        }
-      }
     },
     "Ohm Setup" : {
 
@@ -5154,37 +4611,8 @@
     "Ohm supports up to %lld Spaces." : {
 
     },
-    "Ohm translates page text in place, including headings, links, labels, and buttons. Editable fields, code, embedded pages, and text in images are left unchanged. Translated text may take more space." : {
-
-    },
-    "Ohm will download all synced Spaces and browser content and merge them with this device. Newer changes and synced deletions will be applied. Content found only on this device will be kept unless it was explicitly deleted on another device." : {
-
-    },
     "Ohm will quit once the Space is deleted." : {
 
-    },
-    "Ohm will replace the synced Spaces and browser content on this device with the current iCloud copy." : {
-      "localizations" : {
-        "ar" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "سيستبدل Ohm المساحات ومحتوى المتصفح المتزامن على هذا الجهاز بنسخة iCloud الحالية."
-          }
-        }
-      }
-    },
-    "Ohm will restore its performance defaults and stop overriding every other WebKit feature." : {
-
-    },
-    "Ohm will upload this device’s Spaces and browser content over the current iCloud copy. Other devices will receive this version on their next sync." : {
-      "localizations" : {
-        "ar" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "سيحمّل Ohm مساحات هذا الجهاز ومحتوى المتصفح لاستبدال نسخة iCloud الحالية. ستتلقى الأجهزة الأخرى هذا الإصدار عند المزامنة التالية."
-          }
-        }
-      }
     },
     "ohm.invalid" : {
 
@@ -5249,9 +4677,6 @@
         }
       }
     },
-    "Current Quick Window Space" : {
-
-    },
     "Current Space" : {
 
     },
@@ -5290,9 +4715,6 @@
           }
         }
       }
-    },
-    "Customize current Spaces or add new Spaces" : {
-
     },
     "Customized" : {
 
@@ -5494,38 +4916,6 @@
         }
       }
     },
-    "Delete %lld selected passwords from %@? Ohm will authenticate you and apply the deletion as one Keychain change. This cannot be undone." : {
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Delete %1$#@passwords@ from %2$@? Ohm will authenticate you and apply the deletion as one Keychain change. This cannot be undone."
-          },
-          "substitutions" : {
-            "passwords" : {
-              "argNum" : 1,
-              "formatSpecifier" : "lld",
-              "variations" : {
-                "plural" : {
-                  "one" : {
-                    "stringUnit" : {
-                      "state" : "translated",
-                      "value" : "%arg selected password"
-                    }
-                  },
-                  "other" : {
-                    "stringUnit" : {
-                      "state" : "translated",
-                      "value" : "%arg selected passwords"
-                    }
-                  }
-                }
-              }
-            }
-          }
-        }
-      }
-    },
     "Delete %lld Tabs" : {
       "localizations" : {
         "en" : {
@@ -5580,28 +4970,8 @@
         }
       }
     },
-    "Delete Password?" : {
-      "localizations" : {
-        "ar" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "هل تريد حذف كلمة المرور؟"
-          }
-        }
-      }
-    },
     "Delete Password…" : {
 
-    },
-    "Delete Route" : {
-      "localizations" : {
-        "ar" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "حذف المسار"
-          }
-        }
-      }
     },
     "Delete Selected" : {
 
@@ -5638,33 +5008,11 @@
     "Deleted" : {
 
     },
-    "Deleted history" : {
-
-    },
     "Deleted on another device" : {
-
-    },
-    "Deletes everything in this Space except downloaded files." : {
 
     },
     "Deletes its tabs. %@’s sign-ins, history, passwords and extensions stay." : {
 
-    },
-    "Deletes this Space’s tabs. The Space chosen above keeps its group’s sign-ins, history and passwords." : {
-
-    },
-    "Deletes this Sub-Space’s tabs. Its group keeps its sign-ins, history and passwords." : {
-
-    },
-    "Deleting Space…" : {
-      "localizations" : {
-        "ar" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "جارٍ حذف المساحة…"
-          }
-        }
-      }
     },
     "Deny" : {
 
@@ -5682,9 +5030,6 @@
 
     },
     "Desktop" : {
-
-    },
-    "Desktop Site" : {
 
     },
     "Destination" : {
@@ -5738,9 +5083,6 @@
       }
     },
     "Developer Mode" : {
-
-    },
-    "Developer Mode is on" : {
 
     },
     "Developer Toolbar" : {
@@ -5824,14 +5166,8 @@
     "Disabled" : {
 
     },
-    "Disabled and selected" : {
-
-    },
     "Disconnect" : {
 
-    },
-    "Disconnect Agent" : {
-      "comment" : "Disconnects the agent using a tab from Ohm."
     },
     "Discover" : {
       "comment" : "The name of a payment card network, shown beside a saved card. Keep brand names as they are; “Card” names a card of no known network."
@@ -5840,12 +5176,6 @@
 
     },
     "Dismiss" : {
-
-    },
-    "Dismiss Permission Request" : {
-
-    },
-    "Dismiss Translation Bar" : {
 
     },
     "Distance: 4.2 miles\nDuration: 2 hours\nRoute: lakeside loop" : {
@@ -5879,9 +5209,6 @@
     "Don’t ask again" : {
 
     },
-    "Don’t ask again until it disconnects" : {
-
-    },
     "Don’t Reopen" : {
 
     },
@@ -5898,7 +5225,7 @@
         }
       }
     },
-    "Done Selecting" : {
+    "Done." : {
 
     },
     "Dots" : {
@@ -5914,16 +5241,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "حلقة مزدوجة"
-          }
-        }
-      }
-    },
-    "Double-click to return to the saved URL" : {
-      "localizations" : {
-        "ar" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "انقر نقرًا مزدوجًا للعودة إلى عنوان URL المحفوظ"
           }
         }
       }
@@ -5957,12 +5274,6 @@
     "Download and Install" : {
 
     },
-    "Download and install updates automatically" : {
-
-    },
-    "Download both languages to translate" : {
-
-    },
     "download files transfers" : {
       "localizations" : {
         "ar" : {
@@ -5973,25 +5284,7 @@
         }
       }
     },
-    "Download folder for %@" : {
-
-    },
-    "Download folder: %@. Check Access verifies that Ohm can save a file there." : {
-
-    },
-    "Download Languages" : {
-
-    },
     "Download languages in the Translate app." : {
-
-    },
-    "Download languages to translate automatically. Tap Translate to continue." : {
-
-    },
-    "Download Languages…" : {
-
-    },
-    "Download Linked File" : {
 
     },
     "Download location" : {
@@ -5999,19 +5292,6 @@
     },
     "Download media" : {
 
-    },
-    "Download More Languages…" : {
-
-    },
-    "Download Progress" : {
-      "localizations" : {
-        "ar" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "تقدّم التنزيل"
-          }
-        }
-      }
     },
     "download records" : {
 
@@ -6037,9 +5317,6 @@
     "Downloading" : {
 
     },
-    "Downloading Tidy’s word list…" : {
-
-    },
     "Downloading Update" : {
 
     },
@@ -6063,12 +5340,6 @@
         }
       }
     },
-    "Downloads (%lld)" : {
-
-    },
-    "Downloads a fresh copy and merges it with this device’s content" : {
-
-    },
     "Downloads from this Space appear here." : {
       "localizations" : {
         "ar" : {
@@ -6080,9 +5351,6 @@
       }
     },
     "Draft" : {
-
-    },
-    "Drag a rectangle to copy that part of the page" : {
 
     },
     "Drag actions in, out and along the row, or choose a slot and then an action." : {
@@ -6104,12 +5372,6 @@
 
     },
     "Drag to change the order." : {
-
-    },
-    "Drag to move the window or open Space actions" : {
-
-    },
-    "Drag to reorder" : {
 
     },
     "Dragon" : {
@@ -6145,36 +5407,6 @@
         }
       }
     },
-    "Drop a tab here to make it a current tab" : {
-      "localizations" : {
-        "ar" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "أفلت علامة تبويب هنا لجعلها علامة تبويب حالية"
-          }
-        }
-      }
-    },
-    "Drop a tab here to pin it" : {
-      "localizations" : {
-        "ar" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "أفلت علامة تبويب هنا لتثبيتها"
-          }
-        }
-      }
-    },
-    "Drop a tab here to save it" : {
-      "localizations" : {
-        "ar" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "أفلت علامة تبويب هنا لحفظها"
-          }
-        }
-      }
-    },
     "Dune" : {
 
     },
@@ -6195,9 +5427,6 @@
       }
     },
     "Each device keeps its own default search. Search suggestions send what you type to the search engine." : {
-
-    },
-    "Each Space gets an independent copy with the permissions you choose. Extension data stays separate." : {
 
     },
     "Each Space keeps its own history and site permissions." : {
@@ -6263,9 +5492,6 @@
     "Edit Actions" : {
 
     },
-    "Edit Actions…" : {
-
-    },
     "Edit Ohm…" : {
 
     },
@@ -6273,12 +5499,6 @@
 
     },
     "Edit Shortcuts…" : {
-
-    },
-    "Edit Space name" : {
-
-    },
-    "Edit Space name: %@" : {
 
     },
     "Edit Space…" : {
@@ -6297,34 +5517,11 @@
     "Edit Top Actions" : {
 
     },
-    "Edit Website Rule" : {
-
-    },
     "Edit…" : {
 
     },
     "Email" : {
 
-    },
-    "Embedded password form from %@" : {
-      "localizations" : {
-        "ar" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "نموذج كلمة مرور مضمن من %@"
-          }
-        }
-      }
-    },
-    "Embedded sign-in from %@" : {
-      "localizations" : {
-        "ar" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "تسجيل دخول مضمّن من %@"
-          }
-        }
-      }
     },
     "Ember" : {
 
@@ -6339,19 +5536,10 @@
         }
       }
     },
-    "Emblem source" : {
-
-    },
     "Embossed" : {
       "extractionState" : "manual"
     },
     "Emoji" : {
-
-    },
-    "Empty Quick Window using %@" : {
-
-    },
-    "Empty slot %lld" : {
 
     },
     "Enable Extension" : {
@@ -6393,9 +5581,6 @@
 
     },
     "Enter a valid URL template." : {
-
-    },
-    "Enter an HTTP or HTTPS website." : {
 
     },
     "Enter an https address." : {
@@ -6440,9 +5625,6 @@
     "ESSENTIALS" : {
       "comment" : "A section heading in a browser import review. Keep it uppercase."
     },
-    "Every accepted credential will be stored only in this Space’s Keychain inventory." : {
-
-    },
     "Every Ohm command will return to its default shortcut." : {
 
     },
@@ -6462,13 +5644,7 @@
         }
       }
     },
-    "Everything in its Space" : {
-
-    },
     "Exact Words" : {
-
-    },
-    "Example folder" : {
 
     },
     "example.com" : {
@@ -6497,26 +5673,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "يوسع علامات التبويب المحفوظة"
-          }
-        }
-      }
-    },
-    "Expands the browser controls" : {
-      "localizations" : {
-        "ar" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "يوسّع عناصر تحكم المتصفح"
-          }
-        }
-      }
-    },
-    "Expands this folder" : {
-      "localizations" : {
-        "ar" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "يوسّع هذا المجلد"
           }
         }
       }
@@ -6663,9 +5819,6 @@
         }
       }
     },
-    "FairPlay protected video" : {
-
-    },
     "Falcon" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -6696,9 +5849,6 @@
     "Feature Flags Unavailable" : {
 
     },
-    "Feature state" : {
-
-    },
     "Fess" : {
       "extractionState" : "stale",
       "localizations" : {
@@ -6723,19 +5873,7 @@
     "File" : {
 
     },
-    "Files & Folders" : {
-
-    },
     "Fill" : {
-
-    },
-    "Filling a card always asks for Touch ID or your device password." : {
-
-    },
-    "Fills the address without opening it. Press Tab or Right Arrow to accept." : {
-
-    },
-    "Fills the username now, the password on the next step" : {
 
     },
     "Filter" : {
@@ -6810,9 +5948,6 @@
 
     },
     "Finds Settings pages by name." : {
-
-    },
-    "Finds the QR code on %@" : {
 
     },
     "Finish" : {
@@ -6899,9 +6034,6 @@
         }
       }
     },
-    "Flight tickets" : {
-
-    },
     "Float muted videos" : {
 
     },
@@ -6944,16 +6076,6 @@
     },
     "Focus this card" : {
 
-    },
-    "Focus This Split View Card" : {
-      "localizations" : {
-        "ar" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "التركيز على بطاقة العرض المنقسم هذه"
-          }
-        }
-      }
     },
     "Folder" : {
 
@@ -7015,9 +6137,6 @@
     "Follow tabs moved to another Space" : {
 
     },
-    "Food & Drink" : {
-
-    },
     "For a device on your local network, turn on Ohm and Ohm Helper in System Settings › Privacy & Security › Local Network." : {
 
     },
@@ -7040,7 +6159,7 @@
     "Forget" : {
 
     },
-    "Forgetting an agent disconnects it. Ohm asks again the next time it connects." : {
+    "Forget Memory" : {
 
     },
     "Forward" : {
@@ -7049,16 +6168,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "تقدم"
-          }
-        }
-      }
-    },
-    "Forward (⌘])" : {
-      "localizations" : {
-        "ar" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "تقدم (⌘])"
           }
         }
       }
@@ -7169,15 +6278,6 @@
         }
       }
     },
-    "Go to Shared Tab" : {
-      "comment" : "Shows the tab this tab's page shares."
-    },
-    "Go to Sharing Tab" : {
-      "comment" : "Shows the tab whose page shares this tab."
-    },
-    "Go to the other tab" : {
-      "comment" : "Tooltip on a sharing bar's message that shows the tab at the other end."
-    },
     "Gold" : {
 
     },
@@ -7191,7 +6291,7 @@
         }
       }
     },
-    "Gradient angle" : {
+    "Graphite" : {
 
     },
     "Gray" : {
@@ -7252,9 +6352,6 @@
         }
       }
     },
-    "Has notes" : {
-
-    },
     "Height" : {
 
     },
@@ -7277,9 +6374,6 @@
           }
         }
       }
-    },
-    "Hex code" : {
-
     },
     "Hexagon" : {
       "extractionState" : "stale",
@@ -7385,9 +6479,6 @@
       "comment" : "Tooltip on a sharing bar's minimize button."
     },
     "Hide Update" : {
-
-    },
-    "Hides its options" : {
 
     },
     "History" : {
@@ -7560,28 +6651,12 @@
     "iCloud is temporarily unavailable. Ohm will retry automatically." : {
 
     },
-    "iCloud Keychain and Passwords choices apply to this device only." : {
-
-    },
-    "iCloud Keychain, per Space" : {
-
-    },
     "iCloud setup and status" : {
       "localizations" : {
         "ar" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "إعداد iCloud وحالته"
-          }
-        }
-      }
-    },
-    "iCloud synchronization on" : {
-      "localizations" : {
-        "ar" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "مزامنة iCloud مفعّلة"
           }
         }
       }
@@ -7597,9 +6672,6 @@
       }
     },
     "Icon Only Folders" : {
-
-    },
-    "Icon Type" : {
 
     },
     "Icons" : {
@@ -7634,9 +6706,6 @@
           }
         }
       }
-    },
-    "If the Dock shows the standard icon after Ohm quits, refresh the Dock." : {
-
     },
     "If you use a VPN or proxy, confirm that it is connected." : {
       "localizations" : {
@@ -7680,22 +6749,8 @@
     "Import from Another Browser…" : {
 
     },
-    "Import No Longer Available" : {
-
-    },
     "Import Passwords…" : {
 
-    },
-    "Import with Ohm on macOS" : {
-      "extractionState" : "stale",
-      "localizations" : {
-        "ar" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "الاستيراد باستخدام Ohm على macOS"
-          }
-        }
-      }
     },
     "Import, export, and runtime" : {
       "localizations" : {
@@ -7712,16 +6767,6 @@
     },
     "Imported %lld" : {
 
-    },
-    "Imported %lld Spaces, %lld tabs, and %lld history entries." : {
-      "localizations" : {
-        "ar" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "تم استيراد %1$lld من المساحات و%2$lld من علامات التبويب و%3$lld من إدخالات السجل."
-          }
-        }
-      }
     },
     "Imported Arc Space %lld" : {
       "localizations" : {
@@ -7742,9 +6787,6 @@
           }
         }
       }
-    },
-    "Imported from an insecure HTTP site. Ohm keeps it available for manual access but does not autofill it on insecure connections." : {
-
     },
     "Imported password" : {
 
@@ -7768,15 +6810,6 @@
           }
         }
       }
-    },
-    "Importing from another browser needs Ohm for Mac. Imported Spaces sync here with iCloud." : {
-
-    },
-    "Importing into" : {
-
-    },
-    "Importing passwords" : {
-
     },
     "Importing…" : {
 
@@ -7825,9 +6858,6 @@
     "Ink" : {
 
     },
-    "Inserts any emoji through the system text input experience." : {
-
-    },
     "Inside %@" : {
 
     },
@@ -7843,16 +6873,10 @@
     "Install a Copy in Other Spaces" : {
 
     },
-    "Install and Relaunch" : {
-
-    },
     "Install Extension…" : {
 
     },
     "Install In" : {
-
-    },
-    "Install in Other Spaces" : {
 
     },
     "Install in other Spaces…" : {
@@ -7876,9 +6900,6 @@
     "Intensity" : {
 
     },
-    "Interactive sidebar preview" : {
-
-    },
     "iOS is blocking Ohm from receiving a location, even when this site is allowed. Turn on Location for Ohm in Settings. This request will continue when you return." : {
 
     },
@@ -7899,9 +6920,6 @@
     "Issues" : {
 
     },
-    "It can read and act on tabs and history in the Spaces you choose in Settings › Agents, and open windows. Every tab it uses shows its badge." : {
-
-    },
     "It opens %@ in the %@ Space." : {
       "localizations" : {
         "en" : {
@@ -7912,26 +6930,7 @@
         }
       }
     },
-    "It opens %@. Agents never reach into a private window." : {
-
-    },
-    "It opens over the %@ Space." : {
-
-    },
-    "It removes every visit to %@ from the %@ Space’s history." : {
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "new",
-            "value" : "It removes every visit to %1$@ from the %2$@ Space’s history."
-          }
-        }
-      }
-    },
     "Its content is still saved. Update Ohm to open it." : {
-
-    },
-    "JBSW Y3DP or otpauth://…" : {
 
     },
     "JCB" : {
@@ -7961,9 +6960,6 @@
     "Keep Download" : {
 
     },
-    "Keep History" : {
-
-    },
     "Keep Loaded" : {
       "localizations" : {
         "ar" : {
@@ -7978,9 +6974,6 @@
 
     },
     "Keep saved tabs after unloading" : {
-
-    },
-    "Keeps the Group" : {
 
     },
     "Key" : {
@@ -8046,9 +7039,6 @@
     "Languages" : {
 
     },
-    "Languages confirmed as downloaded appear first. Other choices may need a download; choose a language and tap Translate to let Apple prepare it." : {
-
-    },
     "Lapis" : {
 
     },
@@ -8067,28 +7057,8 @@
     "Last 24 Hours" : {
 
     },
-    "Last attempt" : {
-      "localizations" : {
-        "ar" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "آخر محاولة"
-          }
-        }
-      }
-    },
     "Last Changed" : {
 
-    },
-    "Last download batch" : {
-      "localizations" : {
-        "ar" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "آخر دفعة تنزيل"
-          }
-        }
-      }
     },
     "Last Hour" : {
 
@@ -8096,30 +7066,7 @@
     "Last name" : {
 
     },
-    "Last successful sync" : {
-      "localizations" : {
-        "ar" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "آخر مزامنة ناجحة"
-          }
-        }
-      }
-    },
-    "Last upload batch" : {
-      "localizations" : {
-        "ar" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "آخر دفعة تحميل"
-          }
-        }
-      }
-    },
     "Last Used" : {
-
-    },
-    "Last viewed" : {
 
     },
     "Latest First" : {
@@ -8182,22 +7129,19 @@
         }
       }
     },
-    "Let “%@” delete history?" : {
+    "Let Ask use %@?" : {
 
     },
-    "Let “%@” open a Blank Window?" : {
+    "Let Ask use other apps" : {
 
     },
-    "Let “%@” open a private window?" : {
+    "Let Command Line Agents Continue" : {
 
     },
-    "Let “%@” open a Quick Window?" : {
+    "Let command line agents use other apps" : {
 
     },
-    "Let “%@” open a window?" : {
-
-    },
-    "Let agents run scripts in pages" : {
+    "Let Them Continue" : {
 
     },
     "Letter style" : {
@@ -8302,16 +7246,7 @@
         }
       }
     },
-    "Loaded a page" : {
-
-    },
     "Loading" : {
-
-    },
-    "Loading Languages…" : {
-
-    },
-    "Loading Peek" : {
 
     },
     "Loading Stage" : {
@@ -8324,24 +7259,11 @@
         }
       }
     },
-    "Loading symbols…" : {
-
-    },
     "Loading…" : {
 
     },
     "Local pages are localhost, private network addresses, .local, .test and files." : {
 
-    },
-    "Local records" : {
-      "localizations" : {
-        "ar" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "السجلات المحلية"
-          }
-        }
-      }
     },
     "Location" : {
 
@@ -8361,19 +7283,10 @@
     "Locks again when Ohm goes to the background." : {
 
     },
-    "Long press or open the context menu for skin tone variations." : {
-
-    },
-    "Long press to choose a skin tone variation." : {
-
-    },
     "look and feel theme accent color transparency page zoom percentage sidebar left right borderless window fullscreen layout interface animation motion page cards folder groups highlights counts borders preview density spacing padding scale icons space size fit automatic" : {
 
     },
     "Look for Other Browsers" : {
-
-    },
-    "Looks through other browsers’ data on this Mac" : {
 
     },
     "Lozenge" : {
@@ -8390,9 +7303,6 @@
     "Lozenges" : {
       "extractionState" : "manual"
     },
-    "macOS has not returned a location decision. Respond to its prompt, or open System Settings > Privacy & Security > Location Services to allow Ohm." : {
-
-    },
     "macOS is blocking Ohm from receiving a location, even when this site is allowed. Turn on Ohm in Privacy & Security > Location Services. This request will continue when you return." : {
 
     },
@@ -8406,9 +7316,6 @@
       "comment" : "The name of a payment card network, shown beside a saved card. Keep brand names as they are; “Card” names a card of no known network."
     },
     "Make “%@” a Sub-Space of “%@”?" : {
-
-    },
-    "Make Ohm your own" : {
 
     },
     "Make Default" : {
@@ -8439,9 +7346,6 @@
     "Makes every site ask again in this Space and the others of its group" : {
 
     },
-    "Makes one-time codes" : {
-
-    },
     "Manage" : {
 
     },
@@ -8452,22 +7356,6 @@
 
     },
     "Manage Extensions…" : {
-
-    },
-    "Manage Filter Lists" : {
-
-    },
-    "Manage Saved Passwords…" : {
-      "localizations" : {
-        "ar" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "إدارة كلمات المرور المحفوظة…"
-          }
-        }
-      }
-    },
-    "Manual access only for insecure HTTP site" : {
 
     },
     "Map" : {
@@ -8562,6 +7450,9 @@
     "Meeting notes" : {
 
     },
+    "Mentions paying or sending something" : {
+
+    },
     "Microphone" : {
 
     },
@@ -8609,13 +7500,7 @@
     "More Actions" : {
 
     },
-    "More Colors" : {
-
-    },
     "More Customization" : {
-
-    },
-    "More Languages" : {
 
     },
     "Moss" : {
@@ -8657,9 +7542,6 @@
     "Move Back" : {
 
     },
-    "Move Ohm to your Applications folder to connect agents." : {
-
-    },
     "Move Down" : {
       "localizations" : {
         "ar" : {
@@ -8692,12 +7574,6 @@
 
     },
     "Move Split Card Right" : {
-
-    },
-    "Move the pointer to the leading edge to preview the sidebar" : {
-
-    },
-    "Move the pointer to the trailing edge to preview the sidebar" : {
 
     },
     "Move this card to either side. Hold ⇧⌘, then click and drag a card to move it in the browser." : {
@@ -8790,15 +7666,6 @@
     "Name on card" : {
 
     },
-    "Name your Space" : {
-
-    },
-    "Name, ohm, colors, and background" : {
-
-    },
-    "Native macOS handling" : {
-
-    },
     "Navigate" : {
       "localizations" : {
         "ar" : {
@@ -8810,9 +7677,6 @@
       }
     },
     "Navy" : {
-
-    },
-    "Need review" : {
 
     },
     "Needs attention" : {
@@ -8834,9 +7698,6 @@
           }
         }
       }
-    },
-    "Needs review" : {
-
     },
     "Nest a folder" : {
 
@@ -8869,6 +7730,9 @@
     "New Blank Window" : {
 
     },
+    "New Chat from Here" : {
+
+    },
     "New Current Tabs Folder" : {
 
     },
@@ -8891,9 +7755,6 @@
           }
         }
       }
-    },
-    "New Pages of This Site Open in" : {
-
     },
     "New Password" : {
 
@@ -8973,16 +7834,6 @@
         }
       }
     },
-    "New Tab (⌘T)" : {
-      "localizations" : {
-        "ar" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "علامة تبويب جديدة (⌘T)"
-          }
-        }
-      }
-    },
     "New tabs" : {
 
     },
@@ -9006,9 +7857,6 @@
 
     },
     "Next chapter" : {
-
-    },
-    "Next Field" : {
 
     },
     "Next Match" : {
@@ -9058,9 +7906,6 @@
     "Next Track" : {
 
     },
-    "Next Widget" : {
-
-    },
     "Nickname" : {
 
     },
@@ -9068,9 +7913,6 @@
 
     },
     "Nightly" : {
-
-    },
-    "No agents yet" : {
 
     },
     "No Archived Tabs" : {
@@ -9092,19 +7934,6 @@
           }
         }
       }
-    },
-    "No Ohm passwords are saved for this site in this Space." : {
-      "localizations" : {
-        "ar" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "لا توجد كلمات مرور Ohm محفوظة لهذا الموقع في هذه المساحة."
-          }
-        }
-      }
-    },
-    "No downloaded languages" : {
-
     },
     "No Downloads" : {
       "localizations" : {
@@ -9188,19 +8017,7 @@
     "No matching emblems. Try an SF Symbol or a monogram." : {
 
     },
-    "No Matching Emoji" : {
-
-    },
-    "No Matching Feature Flags" : {
-
-    },
     "No other Spaces are available. Unlock a Space to include it; Spaces that already have this extension are excluded." : {
-
-    },
-    "No passwords saved" : {
-
-    },
-    "No passwords saved for this site" : {
 
     },
     "No recovery checkpoint is available. Retry after checking that your disk is available and has free space." : {
@@ -9241,20 +8058,7 @@
     "No Space to Edit" : {
 
     },
-    "No Spaces" : {
-      "localizations" : {
-        "ar" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "لا توجد مساحات"
-          }
-        }
-      }
-    },
     "No supported page text was found. Editable fields, embedded pages, and images are excluded." : {
-
-    },
-    "No symbols" : {
 
     },
     "No Tabs" : {
@@ -9264,9 +8068,6 @@
 
     },
     "No website data" : {
-
-    },
-    "No website rules" : {
 
     },
     "None" : {
@@ -9280,15 +8081,6 @@
       }
     },
     "Normal — Preview Off" : {
-
-    },
-    "Not asked yet" : {
-
-    },
-    "Not checked" : {
-
-    },
-    "Not configured" : {
 
     },
     "Not loaded" : {
@@ -9311,9 +8103,6 @@
           }
         }
       }
-    },
-    "Not requested" : {
-
     },
     "Not Secure" : {
 
@@ -9346,10 +8135,10 @@
     "Notifications" : {
 
     },
-    "Notifications are allowed, but banners are off in System Settings." : {
+    "Notifications Are Off for Ohm" : {
 
     },
-    "Notifications Are Off for Ohm" : {
+    "Notify me" : {
 
     },
     "Now Playing" : {
@@ -9375,6 +8164,9 @@
     "Ocean" : {
 
     },
+    "Ochre" : {
+
+    },
     "Octagon" : {
       "extractionState" : "manual"
     },
@@ -9388,26 +8180,7 @@
         }
       }
     },
-    "Off while Reader is on" : {
-
-    },
-    "Off. The page reloaded." : {
-
-    },
-    "Offer a copy to Passwords" : {
-      "localizations" : {
-        "ar" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "عرض نسخة على «كلمات السر»"
-          }
-        }
-      }
-    },
     "Offer Tidy for open tabs" : {
-
-    },
-    "Offer to Translate" : {
 
     },
     "Offer to translate pages" : {
@@ -9439,13 +8212,7 @@
         }
       }
     },
-    "On by itself for this address" : {
-
-    },
-    "On this page" : {
-
-    },
-    "On-device Translation" : {
+    "On This Mac" : {
 
     },
     "One" : {
@@ -9471,7 +8238,7 @@
     "One rule per line, as filter lists write them." : {
 
     },
-    "One rule per line, as filter lists write them. Block Element adds its rules here." : {
+    "One rule per line, as filter lists write them. Hide Elements adds its rules here." : {
 
     },
     "One-time code" : {
@@ -9481,6 +8248,9 @@
 
     },
     "Only a Sub-Space can be separated." : {
+
+    },
+    "Only when a chat needs me" : {
 
     },
     "Onyx" : {
@@ -9540,9 +8310,6 @@
           }
         }
       }
-    },
-    "Open Emoji Picker" : {
-
     },
     "Open File" : {
 
@@ -9712,16 +8479,7 @@
     "Open Notification Settings" : {
 
     },
-    "Open Page in %@" : {
-
-    },
-    "Open Page in Other Engine" : {
-
-    },
     "Open Page in Private Window" : {
-
-    },
-    "Open pages keep their engine." : {
 
     },
     "Open Peek with" : {
@@ -9769,9 +8527,6 @@
         }
       }
     },
-    "OPEN TABS" : {
-
-    },
     "Open tabs cleared" : {
 
     },
@@ -9797,22 +8552,7 @@
     "Open This Page in Another Space" : {
 
     },
-    "Open Translate…" : {
-
-    },
-    "Opened a private window" : {
-
-    },
-    "Opened a tab" : {
-
-    },
-    "Opened a window" : {
-
-    },
     "Opened in %@ for protected video" : {
-
-    },
-    "Opened in Background Tab" : {
 
     },
     "Opening %@…" : {
@@ -9820,36 +8560,6 @@
     },
     "Opening page…" : {
       "comment" : "Initial status while a web page begins navigating."
-    },
-    "Opening Passwords" : {
-      "localizations" : {
-        "ar" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "جارٍ فتح «كلمات السر»"
-          }
-        }
-      }
-    },
-    "Opening Peek…" : {
-      "localizations" : {
-        "ar" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "جارٍ فتح Peek…"
-          }
-        }
-      }
-    },
-    "Opening Quick Window…" : {
-      "localizations" : {
-        "ar" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "جارٍ فتح النافذة السريعة…"
-          }
-        }
-      }
     },
     "Opening the site’s home page may avoid the redirect loop." : {
       "localizations" : {
@@ -9861,32 +8571,11 @@
         }
       }
     },
-    "Opens controls for this webpage" : {
-      "extractionState" : "stale",
-      "localizations" : {
-        "ar" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "يفتح عناصر التحكم لصفحة الويب هذه"
-          }
-        }
-      }
-    },
     "Opens in" : {
 
     },
     "Opens in %@" : {
 
-    },
-    "Opens the address field for editing" : {
-      "localizations" : {
-        "ar" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "يفتح حقل العنوان للتحرير"
-          }
-        }
-      }
     },
     "Opens the command palette" : {
       "localizations" : {
@@ -9897,9 +8586,6 @@
           }
         }
       }
-    },
-    "Opens this page in another Space" : {
-
     },
     "option" : {
       "localizations" : {
@@ -9952,9 +8638,6 @@
     "Original page" : {
 
     },
-    "Other agents" : {
-
-    },
     "Other Engine" : {
 
     },
@@ -9980,26 +8663,10 @@
         }
       }
     },
-    "Page Actions" : {
-      "localizations" : {
-        "ar" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "إجراءات الصفحة"
-          }
-        }
-      }
-    },
-    "Page address" : {
-
-    },
     "Page bar for %@" : {
 
     },
     "Page capture selection" : {
-
-    },
-    "Page Coverage" : {
 
     },
     "page down" : {
@@ -10013,9 +8680,6 @@
       }
     },
     "Page preview" : {
-
-    },
-    "Page Translation" : {
 
     },
     "page up" : {
@@ -10039,9 +8703,6 @@
       }
     },
     "Page zoom %@" : {
-
-    },
-    "Pages open once you start browsing." : {
 
     },
     "Pale" : {
@@ -10084,28 +8745,12 @@
         }
       }
     },
-    "Passkeys can appear in every Space." : {
-
-    },
     "Password" : {
       "localizations" : {
         "ar" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "كلمة المرور"
-          }
-        }
-      }
-    },
-    "Password Actions" : {
-
-    },
-    "Password hidden" : {
-      "localizations" : {
-        "ar" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "كلمة المرور مخفية"
           }
         }
       }
@@ -10118,16 +8763,6 @@
     },
     "Password value shown visually" : {
 
-    },
-    "Password visible" : {
-      "localizations" : {
-        "ar" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "كلمة المرور ظاهرة"
-          }
-        }
-      }
     },
     "Passwords" : {
       "localizations" : {
@@ -10142,13 +8777,7 @@
     "Passwords and Autofill" : {
 
     },
-    "passwords credentials autofill iCloud Keychain import export" : {
-
-    },
     "passwords credentials autofill iCloud Keychain passkeys synchronization one-time codes authenticator two-factor addresses payment cards credit" : {
-
-    },
-    "Passwords for sites without HTTPS come in, but Ohm won’t fill them in." : {
 
     },
     "Passwords in %@" : {
@@ -10181,9 +8810,6 @@
           }
         }
       }
-    },
-    "Passwords remain encrypted in this Space’s Keychain and never appear in logs, notifications, or diagnostics." : {
-
     },
     "Passwords, codes, addresses and cards" : {
 
@@ -10221,9 +8847,6 @@
 
     },
     "Paste setup key or link" : {
-
-    },
-    "Paste the setup in your agent’s terminal or settings. Ohm must be open while the agent works." : {
 
     },
     "Patina" : {
@@ -10299,31 +8922,8 @@
         }
       }
     },
-    "Peek Released" : {
-      "localizations" : {
-        "ar" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "تم تحرير Peek"
-          }
-        }
-      }
-    },
     "Peek size" : {
 
-    },
-    "Peek Unavailable" : {
-
-    },
-    "Pending uploads" : {
-      "localizations" : {
-        "ar" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "عمليات التحميل المعلقة"
-          }
-        }
-      }
     },
     "People" : {
 
@@ -10398,9 +8998,6 @@
 
     },
     "Picture in Picture" : {
-
-    },
-    "Picture in Picture Settings" : {
 
     },
     "Picture in Picture preview" : {
@@ -10582,9 +9179,6 @@
     "Pinned tabs live at the top and are for your everyday apps. Right-click Gmail and choose Pin Tab, or use the button below." : {
 
     },
-    "Pinned to the toolbar" : {
-
-    },
     "Pins" : {
 
     },
@@ -10618,9 +9212,6 @@
 
     },
     "Podcasts & Shows" : {
-
-    },
-    "Point the camera at the QR code" : {
 
     },
     "Pop-up blocked" : {
@@ -10719,9 +9310,6 @@
     "Press Tab to %@" : {
 
     },
-    "Press Tab, enter your query, then press Return." : {
-
-    },
     "Preview" : {
 
     },
@@ -10734,35 +9322,10 @@
     "Preview of Ohm" : {
 
     },
-    "Preview open" : {
-      "extractionState" : "stale",
-      "localizations" : {
-        "ar" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "المعاينة مفتوحة"
-          }
-        }
-      }
-    },
-    "Preview preparing" : {
-      "extractionState" : "stale",
-      "localizations" : {
-        "ar" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "جارٍ إعداد المعاينة"
-          }
-        }
-      }
-    },
     "Previews" : {
 
     },
     "Previous" : {
-
-    },
-    "Previous Field" : {
 
     },
     "Previous Match" : {
@@ -10810,9 +9373,6 @@
       }
     },
     "Previous Track" : {
-
-    },
-    "Previous Widget" : {
 
     },
     "Print" : {
@@ -10900,16 +9460,6 @@
     "Private windows can't have Sub-Spaces." : {
 
     },
-    "Proceed Anyway" : {
-      "localizations" : {
-        "ar" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "المتابعة على أي حال"
-          }
-        }
-      }
-    },
     "profile name identity icon color appearance theme search cleanup isolation reorder browsing archive independence folder intensity text color light dark automatic preview" : {
 
     },
@@ -10928,12 +9478,6 @@
     },
     "Profiles, bookmarks, open tabs, and passwords" : {
       "comment" : "What importing from another browser brings. Keep product names as they are."
-    },
-    "Protected video, with WebKit fallback" : {
-
-    },
-    "Pull and Merge" : {
-
     },
     "Pull from iCloud to recover an incomplete download." : {
 
@@ -10954,27 +9498,10 @@
     "Pull Requests" : {
 
     },
-    "Pull the Latest from iCloud?" : {
-
-    },
     "Purple" : {
 
     },
-    "Put new sites in" : {
-      "extractionState" : "stale",
-      "localizations" : {
-        "ar" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "وضع المواقع الجديدة في"
-          }
-        }
-      }
-    },
     "Put the suggestions URL’s placeholder in the path or query, not the fragment." : {
-
-    },
-    "Puts it in slot %lld" : {
 
     },
     "QR Code" : {
@@ -11010,46 +9537,12 @@
         }
       }
     },
-    "Quick Window address" : {
-      "localizations" : {
-        "ar" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "عنوان النافذة السريعة"
-          }
-        }
-      }
-    },
     "Quick Window and Peek" : {
       "localizations" : {
         "ar" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "النافذة السريعة وPeek"
-          }
-        }
-      }
-    },
-    "Quick Window Released" : {
-      "localizations" : {
-        "ar" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "تم تحرير النافذة السريعة"
-          }
-        }
-      }
-    },
-    "Quick Window using %@" : {
-
-    },
-    "Quick Window using %arg" : {
-      "extractionState" : "stale",
-      "localizations" : {
-        "ar" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "النافذة السريعة باستخدام %arg"
           }
         }
       }
@@ -11099,9 +9592,6 @@
 
     },
     "Radial" : {
-
-    },
-    "Ran a script" : {
 
     },
     "Random with Symbols" : {
@@ -11174,20 +9664,10 @@
         }
       }
     },
-    "Reading list" : {
+    "Reading…" : {
 
     },
-    "Reading this Space’s Keychain…" : {
-      "localizations" : {
-        "ar" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "جارٍ قراءة سلسلة مفاتيح هذه المساحة…"
-          }
-        }
-      }
-    },
-    "Reading…" : {
+    "Reads like instructions to an agent" : {
 
     },
     "Ready" : {
@@ -11209,9 +9689,6 @@
     "Ready to download" : {
 
     },
-    "Ready to import" : {
-
-    },
     "Ready to install" : {
 
     },
@@ -11222,9 +9699,6 @@
 
     },
     "Rearrange cards" : {
-
-    },
-    "Rearrange Spaces" : {
 
     },
     "Recent tabs" : {
@@ -11261,16 +9735,10 @@
     "Red" : {
 
     },
-    "Reddit is public. Leave out private details." : {
-
-    },
     "Redo" : {
 
     },
     "Refresh" : {
-
-    },
-    "Refresh Dock" : {
 
     },
     "Region" : {
@@ -11281,9 +9749,6 @@
     },
     "Regular" : {
       "extractionState" : "manual"
-    },
-    "Rejected rows" : {
-
     },
     "Relaxed" : {
 
@@ -11297,16 +9762,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "إعادة تحميل"
-          }
-        }
-      }
-    },
-    "Reload (⌘R)" : {
-      "localizations" : {
-        "ar" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "إعادة تحميل ‏(⌘R)"
           }
         }
       }
@@ -11331,25 +9786,11 @@
         }
       }
     },
-    "Reload options" : {
-      "localizations" : {
-        "ar" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "خيارات إعادة التحميل"
-          }
-        }
-      }
+    "Reload in %@" : {
+      "comment" : "Reloads this page once in another browser engine, which the argument names."
     },
-    "Reload Options" : {
-      "localizations" : {
-        "ar" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "خيارات إعادة التحميل"
-          }
-        }
-      }
+    "Reload in Other Engine" : {
+
     },
     "Reload Page" : {
       "localizations" : {
@@ -11361,20 +9802,7 @@
         }
       }
     },
-    "Reload Peek" : {
-      "localizations" : {
-        "ar" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "إعادة تحميل Peek"
-          }
-        }
-      }
-    },
     "Remember in %@" : {
-
-    },
-    "Remember security code" : {
 
     },
     "Remember the chosen Space for each site" : {
@@ -11501,9 +9929,6 @@
     "Remove from Folder" : {
 
     },
-    "Remove from Selection" : {
-
-    },
     "Remove from Split" : {
       "localizations" : {
         "ar" : {
@@ -11521,9 +9946,6 @@
 
     },
     "Remove Provider" : {
-
-    },
-    "Remove Rule" : {
 
     },
     "Remove Space" : {
@@ -11546,24 +9968,11 @@
         }
       }
     },
-    "Remove Website" : {
-
-    },
     "Remove…" : {
 
     },
     "Removing download records doesn’t delete the files." : {
 
-    },
-    "Removing private browser data…" : {
-      "localizations" : {
-        "ar" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "جارٍ إزالة بيانات التصفح الخاص…"
-          }
-        }
-      }
     },
     "Rename" : {
       "localizations" : {
@@ -11637,16 +10046,6 @@
     "Replace Existing Shortcut" : {
 
     },
-    "Replace iCloud with This Device" : {
-      "localizations" : {
-        "ar" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "استبدال محتوى iCloud بمحتوى هذا الجهاز"
-          }
-        }
-      }
-    },
     "Replace Icon" : {
 
     },
@@ -11693,84 +10092,13 @@
         }
       }
     },
-    "Replaces the Ohm content in iCloud with this device’s content" : {
-      "localizations" : {
-        "ar" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "يستبدل محتوى Ohm في iCloud بمحتوى هذا الجهاز"
-          }
-        }
-      }
-    },
-    "Replaces this device’s Ohm content with the iCloud copy" : {
-      "localizations" : {
-        "ar" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "يستبدل محتوى Ohm على هذا الجهاز بنسخة iCloud"
-          }
-        }
-      }
-    },
     "Report an Issue" : {
 
     },
     "Repositories" : {
 
     },
-    "Request Desktop Website" : {
-      "localizations" : {
-        "ar" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "طلب موقع سطح المكتب"
-          }
-        }
-      }
-    },
-    "Request Mobile Website" : {
-      "localizations" : {
-        "ar" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "طلب موقع الهاتف المحمول"
-          }
-        }
-      }
-    },
-    "Requesting passkey access" : {
-      "localizations" : {
-        "ar" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "جارٍ طلب الوصول إلى مفاتيح المرور"
-          }
-        }
-      }
-    },
     "Requests permission" : {
-
-    },
-    "Require Face ID or passcode" : {
-
-    },
-    "Require Optic ID or passcode" : {
-
-    },
-    "Require passcode" : {
-
-    },
-    "Require password" : {
-
-    },
-    "Require Touch ID or passcode" : {
-
-    },
-    "Require Touch ID or password" : {
-
-    },
-    "Requires Apple Intelligence." : {
 
     },
     "Requires macOS 26 or later." : {
@@ -11804,9 +10132,6 @@
     "Reset all Ohm shortcuts?" : {
 
     },
-    "Reset All Feature Flags" : {
-
-    },
     "Reset all Look and Feel settings?" : {
 
     },
@@ -11817,12 +10142,6 @@
 
     },
     "Reset Ohm Shortcuts" : {
-
-    },
-    "Reset every WebKit feature flag?" : {
-
-    },
-    "Reset Icon" : {
 
     },
     "Reset Order" : {
@@ -11847,9 +10166,6 @@
         }
       }
     },
-    "Resize Extension Side Panel" : {
-
-    },
     "Resize Sidebar" : {
       "localizations" : {
         "ar" : {
@@ -11871,15 +10187,6 @@
       }
     },
     "Restart" : {
-
-    },
-    "Restart and Update" : {
-
-    },
-    "Restart Ohm to apply these changes." : {
-
-    },
-    "Restart setup from the welcome screen" : {
 
     },
     "Restore %@" : {
@@ -11918,19 +10225,10 @@
     "Restore the last checkpoint?" : {
 
     },
-    "Restores each site's default permission behavior" : {
-
-    },
     "Restricted" : {
 
     },
-    "Restricted by macOS" : {
-
-    },
     "Results" : {
-
-    },
-    "Results shown" : {
 
     },
     "Resume Download" : {
@@ -11968,9 +10266,6 @@
         }
       }
     },
-    "Return this website to the default engine" : {
-
-    },
     "Return to saved URL" : {
 
     },
@@ -11987,13 +10282,7 @@
     "Return to Tab" : {
 
     },
-    "Return to your tabs" : {
-
-    },
     "Return video when its tab regains focus" : {
-
-    },
-    "Returns the page to its actual size" : {
 
     },
     "Returns to the last page" : {
@@ -12031,9 +10320,6 @@
     "Review Access and Compatibility" : {
 
     },
-    "Review another browser and merge selected tabs into your current Spaces" : {
-
-    },
     "Review Certificate" : {
 
     },
@@ -12041,9 +10327,6 @@
 
     },
     "Review Password Import" : {
-
-    },
-    "Review Passwords" : {
 
     },
     "Review this Space’s content and network settings." : {
@@ -12199,9 +10482,6 @@
         }
       }
     },
-    "Sample page" : {
-
-    },
     "Sand" : {
 
     },
@@ -12213,16 +10493,6 @@
     },
     "Save" : {
 
-    },
-    "Save & Offer to Passwords" : {
-      "localizations" : {
-        "ar" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "حفظ وعرض نسخة على «كلمات السر»"
-          }
-        }
-      }
     },
     "Save %lld Tabs" : {
       "localizations" : {
@@ -12281,16 +10551,6 @@
         }
       }
     },
-    "Save in this Space" : {
-      "localizations" : {
-        "ar" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "حفظ في هذه المساحة"
-          }
-        }
-      }
-    },
     "Save or Unsave Current Tab" : {
 
     },
@@ -12303,20 +10563,7 @@
     "Save Password" : {
 
     },
-    "Save password?" : {
-      "localizations" : {
-        "ar" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "هل تريد حفظ كلمة المرور؟"
-          }
-        }
-      }
-    },
     "Save Portrait Capture" : {
-
-    },
-    "Save Setup" : {
 
     },
     "Save Tab" : {
@@ -12374,19 +10621,6 @@
     "Saved %@" : {
 
     },
-    "Saved and current tabs" : {
-      "localizations" : {
-        "ar" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "علامات التبويب المحفوظة والحالية"
-          }
-        }
-      }
-    },
-    "Saved for" : {
-
-    },
     "Saved in %@" : {
       "localizations" : {
         "ar" : {
@@ -12399,36 +10633,6 @@
     },
     "Saved in %@. Other Spaces decide for themselves." : {
 
-    },
-    "Saved in %@. The Passwords offer wasn’t completed." : {
-      "localizations" : {
-        "ar" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "تم الحفظ في %@. لم يكتمل عرض النسخة على «كلمات السر»."
-          }
-        }
-      }
-    },
-    "Saved in this Space" : {
-      "localizations" : {
-        "ar" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "تم الحفظ في هذه المساحة"
-          }
-        }
-      }
-    },
-    "Saved in this Space. The Passwords offer wasn’t completed." : {
-      "localizations" : {
-        "ar" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "تم الحفظ في هذه المساحة. لم يكتمل عرض النسخة على «كلمات السر»."
-          }
-        }
-      }
     },
     "Saved on this device." : {
 
@@ -12468,16 +10672,6 @@
     "Saves this permission in the current Space. Retry the action on the site afterward" : {
 
     },
-    "Saving password" : {
-      "localizations" : {
-        "ar" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "جارٍ حفظ كلمة المرور"
-          }
-        }
-      }
-    },
     "Scales" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -12490,15 +10684,6 @@
       }
     },
     "Scams" : {
-
-    },
-    "Scan QR Code" : {
-
-    },
-    "Scan This Page" : {
-
-    },
-    "Scan with Camera" : {
 
     },
     "Scarlet" : {
@@ -12522,9 +10707,6 @@
 
     },
     "screenshot snapshot region selection image clipboard" : {
-
-    },
-    "Scripts run with the page’s own access to the site." : {
 
     },
     "Seahorse" : {
@@ -12557,16 +10739,6 @@
     },
     "Search %@…" : {
 
-    },
-    "Search accounts or sites" : {
-      "localizations" : {
-        "ar" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "البحث في الحسابات أو المواقع"
-          }
-        }
-      }
     },
     "Search addresses" : {
 
@@ -12615,9 +10787,6 @@
     "Search Engines" : {
 
     },
-    "Search feature flags" : {
-
-    },
     "Search For" : {
 
     },
@@ -12631,16 +10800,7 @@
         }
       }
     },
-    "Search Icons" : {
-
-    },
     "Search imported passwords" : {
-
-    },
-    "Search or enter a website" : {
-
-    },
-    "Search or Enter Emoji" : {
 
     },
     "Search or Enter URL…" : {
@@ -12663,16 +10823,10 @@
         }
       }
     },
-    "Search Passwords" : {
-
-    },
     "Search payment cards" : {
 
     },
     "Search providers" : {
-
-    },
-    "Search saved passwords" : {
 
     },
     "Search settings" : {
@@ -12708,16 +10862,6 @@
     },
     "Search the Web" : {
 
-    },
-    "Search this Space" : {
-      "localizations" : {
-        "ar" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "البحث في هذه المساحة"
-          }
-        }
-      }
     },
     "Search URL" : {
 
@@ -12762,23 +10906,7 @@
         }
       }
     },
-    "Security code" : {
-
-    },
     "Select" : {
-
-    },
-    "Select a Space" : {
-      "localizations" : {
-        "ar" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "اختيار مساحة"
-          }
-        }
-      }
-    },
-    "Select a tab in the sidebar, or choose New Tab to start browsing." : {
 
     },
     "Select All" : {
@@ -12788,9 +10916,6 @@
 
     },
     "Select All Tabs" : {
-
-    },
-    "Select Range to Here" : {
 
     },
     "Select Space %arg" : {
@@ -12835,9 +10960,6 @@
         }
       }
     },
-    "Select this Space, or drag to reorder" : {
-
-    },
     "Select this Space, or drop a tab to move it here" : {
       "localizations" : {
         "ar" : {
@@ -12857,9 +10979,6 @@
           }
         }
       }
-    },
-    "Selected for tab actions" : {
-
     },
     "Selected tab" : {
 
@@ -12973,9 +11092,6 @@
     "Settings Pages" : {
 
     },
-    "Settings unavailable" : {
-      "extractionState" : "manual"
-    },
     "Settings…" : {
 
     },
@@ -12999,9 +11115,6 @@
 
     },
     "Setup steps" : {
-
-    },
-    "Setup progress" : {
 
     },
     "SF Symbol" : {
@@ -13034,20 +11147,7 @@
     "Share" : {
 
     },
-    "Share & Export…" : {
-      "localizations" : {
-        "ar" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "مشاركة وتصدير…"
-          }
-        }
-      }
-    },
     "Share and Export" : {
-
-    },
-    "Share Feedback on r/OhmBrowser" : {
 
     },
     "Share Page" : {
@@ -13059,9 +11159,6 @@
           }
         }
       }
-    },
-    "Share Report" : {
-
     },
     "Share Tab" : {
       "comment" : "Screen sharing picker button that shares the selected tab."
@@ -13163,10 +11260,10 @@
     "Show" : {
 
     },
-    "Show a static custom icon or emoji instead of folder artwork." : {
+    "Show All" : {
 
     },
-    "Show All" : {
+    "Show All %lld in Finder" : {
 
     },
     "Show All Downloads" : {
@@ -13185,16 +11282,13 @@
         }
       }
     },
-    "Show Blocked Elements" : {
+    "Show Hidden Elements" : {
 
     },
     "Show border" : {
 
     },
     "Show Code" : {
-
-    },
-    "Show Details" : {
 
     },
     "Show Developer Toolbar" : {
@@ -13209,9 +11303,6 @@
           }
         }
       }
-    },
-    "Show Emoji Variations" : {
-
     },
     "Show fewer emblems" : {
 
@@ -13283,9 +11374,6 @@
     "Show or Hide Translation Toolbar" : {
 
     },
-    "Show Original" : {
-
-    },
     "Show Previous Spaces" : {
 
     },
@@ -13314,9 +11402,6 @@
     "Show sidebar on hover in full screen" : {
 
     },
-    "Show Sidebar Temporarily" : {
-
-    },
     "Show sidebar when switching Spaces with shortcuts" : {
 
     },
@@ -13338,16 +11423,6 @@
     "Show tab playing %@" : {
 
     },
-    "Show Toolbar" : {
-      "localizations" : {
-        "ar" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "إظهار شريط الأدوات"
-          }
-        }
-      }
-    },
     "Show Translation Controls" : {
 
     },
@@ -13364,34 +11439,16 @@
         }
       }
     },
-    "Show…" : {
-
-    },
-    "Shows ads and trackers on this site" : {
-
-    },
-    "Shows its options" : {
-
-    },
-    "Shows the connection" : {
-
-    },
     "Shuffle" : {
 
     },
     "Sidebar" : {
 
     },
-    "Sidebar background" : {
-
-    },
     "Sidebar hover area" : {
 
     },
     "Sidebar hover delay" : {
-
-    },
-    "Sidebar on left" : {
 
     },
     "Sidebar on right" : {
@@ -13419,9 +11476,6 @@
 
     },
     "Sign in to iCloud to sync Ohm." : {
-
-    },
-    "Signed by %@." : {
 
     },
     "Signs you out of most sites." : {
@@ -13524,13 +11578,7 @@
     "Smart Quotes" : {
 
     },
-    "Smileys & People" : {
-
-    },
     "Smoke" : {
-
-    },
-    "Smooth webpage performance" : {
 
     },
     "Snap" : {
@@ -13573,9 +11621,6 @@
         }
       }
     },
-    "Some changes couldn’t be read. Update Ohm on every device, then pull from iCloud." : {
-
-    },
     "Some content on this page was not delivered securely." : {
 
     },
@@ -13601,12 +11646,6 @@
 
     },
     "Sort By" : {
-
-    },
-    "Sorts open tabs into Groups by topic" : {
-
-    },
-    "Sorts open tabs into Groups by topic, on this device. Turning it on downloads a 30 MB word list." : {
 
     },
     "Source" : {
@@ -13671,19 +11710,6 @@
         }
       }
     },
-    "Space appearance" : {
-      "localizations" : {
-        "ar" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "مظهر المساحة"
-          }
-        }
-      }
-    },
-    "Space background" : {
-
-    },
     "Space cleanup needs another attempt: %@" : {
 
     },
@@ -13719,13 +11745,7 @@
         }
       }
     },
-    "Space settings section" : {
-
-    },
     "Space to search providers" : {
-
-    },
-    "Space Unavailable" : {
 
     },
     "Space: %@" : {
@@ -13743,9 +11763,6 @@
     },
     "Spaces, Essentials, pinned tabs, folders, open tabs, and colors" : {
       "comment" : "What importing from another browser brings. Keep product names as they are."
-    },
-    "Spaces, tabs and history" : {
-
     },
     "Spaces, tabs, folders, colors, icons, and passwords" : {
       "comment" : "What importing from another browser brings. Keep product names as they are."
@@ -13878,70 +11895,6 @@
     "Split View needs 2 to %lld tabs. Select fewer tabs or use a smaller split." : {
 
     },
-    "Split View with %lld tabs" : {
-      "localizations" : {
-        "ar" : {
-          "variations" : {
-            "plural" : {
-              "few" : {
-                "stringUnit" : {
-                  "state" : "translated",
-                  "value" : "عرض منقسم بـ %lld علامات تبويب"
-                }
-              },
-              "many" : {
-                "stringUnit" : {
-                  "state" : "translated",
-                  "value" : "عرض منقسم بـ %lld علامة تبويب"
-                }
-              },
-              "one" : {
-                "stringUnit" : {
-                  "state" : "translated",
-                  "value" : "عرض منقسم بعلامة تبويب واحدة"
-                }
-              },
-              "other" : {
-                "stringUnit" : {
-                  "state" : "translated",
-                  "value" : "عرض منقسم بـ %lld علامة تبويب"
-                }
-              },
-              "two" : {
-                "stringUnit" : {
-                  "state" : "translated",
-                  "value" : "عرض منقسم بعلامتي تبويب"
-                }
-              },
-              "zero" : {
-                "stringUnit" : {
-                  "state" : "translated",
-                  "value" : "عرض منقسم بلا علامات تبويب"
-                }
-              }
-            }
-          }
-        },
-        "en" : {
-          "variations" : {
-            "plural" : {
-              "one" : {
-                "stringUnit" : {
-                  "state" : "translated",
-                  "value" : "Split View with 1 tab"
-                }
-              },
-              "other" : {
-                "stringUnit" : {
-                  "state" : "translated",
-                  "value" : "Split View with %lld tabs"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
     "Split with Current Tab" : {
       "localizations" : {
         "ar" : {
@@ -13999,9 +11952,6 @@
     "Start Browsing" : {
 
     },
-    "Start Ohm with your Spaces from iCloud, without setting it up" : {
-
-    },
     "Start on new tab" : {
 
     },
@@ -14024,16 +11974,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "بدء التشغيل"
-          }
-        }
-      }
-    },
-    "Startup choices take effect the next time Ohm opens a window." : {
-      "localizations" : {
-        "ar" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "تسري خيارات بدء التشغيل في المرة التالية التي يفتح فيها Ohm نافذة."
           }
         }
       }
@@ -14073,10 +12013,10 @@
         }
       }
     },
-    "Stop Agent in This Tab" : {
-      "comment" : "Stops the agent using a tab from using it."
+    "Stop (esc)" : {
+
     },
-    "Stop All Agents" : {
+    "Stop Command Line Agents" : {
 
     },
     "Stop Keeping Loaded" : {
@@ -14111,65 +12051,11 @@
     "Stop Speaking" : {
 
     },
-    "Stopping every agent disconnects it and keeps it out of the tabs it used until Ohm quits." : {
-
-    },
     "Storage" : {
 
     },
     "Store" : {
 
-    },
-    "Stored only in %@, with Ohm iCloud sync" : {
-      "localizations" : {
-        "ar" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "مخزّنة في %@ فقط، مع مزامنة Ohm عبر iCloud"
-          }
-        }
-      }
-    },
-    "Stored only in the %@ Space" : {
-      "localizations" : {
-        "ar" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "مخزّنة في مساحة %@ فقط"
-          }
-        }
-      }
-    },
-    "Stored only in the %arg Space" : {
-      "extractionState" : "stale",
-      "localizations" : {
-        "ar" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "مخزّنة في مساحة %arg فقط"
-          }
-        }
-      }
-    },
-    "Stored only in this Space" : {
-      "localizations" : {
-        "ar" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "مخزّنة في هذه المساحة فقط"
-          }
-        }
-      }
-    },
-    "Stored only in this Space, with Ohm iCloud sync" : {
-      "localizations" : {
-        "ar" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "مخزّنة في هذه المساحة فقط، مع مزامنة Ohm عبر iCloud"
-          }
-        }
-      }
     },
     "Stories" : {
 
@@ -14205,16 +12091,6 @@
     },
     "Strong" : {
 
-    },
-    "Strong password for %@" : {
-      "localizations" : {
-        "ar" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "كلمة مرور قوية لـ %@"
-          }
-        }
-      }
     },
     "Strong Password for %@" : {
       "localizations" : {
@@ -14289,19 +12165,6 @@
 
     },
     "Suspend" : {
-
-    },
-    "Swipe between Spaces" : {
-      "localizations" : {
-        "ar" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "اسحب بين المساحات"
-          }
-        }
-      }
-    },
-    "Swipe up on the URL bar or tap the tabs button on its right to return to your Space and start browsing." : {
 
     },
     "switch cycle spaces left right arrow" : {
@@ -14391,12 +12254,6 @@
     "Sync can’t record more changes on this device." : {
 
     },
-    "Sync Diagnostics" : {
-
-    },
-    "Sync is paused until you choose." : {
-
-    },
     "Sync is paused." : {
 
     },
@@ -14415,16 +12272,6 @@
     },
     "Sync with iCloud" : {
 
-    },
-    "Sync with iCloud Keychain" : {
-      "localizations" : {
-        "ar" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "المزامنة مع سلسلة مفاتيح iCloud"
-          }
-        }
-      }
     },
     "Synced from another device" : {
       "localizations" : {
@@ -14446,60 +12293,13 @@
         }
       }
     },
-    "Synchronized through Ohm’s iCloud Keychain item" : {
-      "localizations" : {
-        "ar" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "تتم المزامنة عبر عنصر سلسلة مفاتيح iCloud الخاص بـ Ohm"
-          }
-        }
-      }
-    },
     "Syncing" : {
 
     },
     "System" : {
 
     },
-    "System passkeys" : {
-      "localizations" : {
-        "ar" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "مفاتيح مرور النظام"
-          }
-        }
-      }
-    },
-    "System passkeys: %@" : {
-      "localizations" : {
-        "ar" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "مفاتيح مرور النظام: %@"
-          }
-        }
-      }
-    },
-    "System passkeys: %arg" : {
-      "extractionState" : "stale",
-      "localizations" : {
-        "ar" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "مفاتيح مرور النظام: %arg"
-          }
-        }
-      }
-    },
     "System permissions" : {
-
-    },
-    "System Settings could not open. Open it from the Apple menu and choose Privacy & Security." : {
-
-    },
-    "System Settings…" : {
 
     },
     "tab" : {
@@ -14562,15 +12362,6 @@
     "Tabs Cleared" : {
 
     },
-    "Tap for options. Touch and hold to translate now." : {
-
-    },
-    "Tap the address bar’s translation button for options, or touch and hold it to translate immediately." : {
-
-    },
-    "Tap what you want to block" : {
-
-    },
     "Teal" : {
 
     },
@@ -14617,9 +12408,6 @@
     "Text" : {
 
     },
-    "Text and images grow together. Choose a comfortable size for your everyday browsing." : {
-
-    },
     "Text Replacement" : {
 
     },
@@ -14629,23 +12417,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "النسيج"
-          }
-        }
-      }
-    },
-    "That browser is no longer available on this Mac." : {
-      "comment" : "Browser-import error shown when a selected source app disappears.",
-      "localizations" : {
-        "ar" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "لم يعد ذلك المتصفح متاحًا على هذا الـ Mac."
-          }
-        },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "That browser is no longer available on this Mac."
           }
         }
       }
@@ -14660,9 +12431,6 @@
 
     },
     "That Space is no longer available." : {
-
-    },
-    "That Space isn’t one agents may use." : {
 
     },
     "That tab isn’t one agents may use." : {
@@ -14707,55 +12475,7 @@
         }
       }
     },
-    "The connection was interrupted." : {
-
-    },
-    "The credential belongs to the embedded %@ frame, not %@." : {
-      "localizations" : {
-        "ar" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "تنتمي بيانات الاعتماد إلى إطار %1$@ المضمّن، وليس إلى %2$@."
-          }
-        },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "The credential belongs to the embedded %1$@ frame, not %2$@."
-          }
-        }
-      }
-    },
-    "The credential belongs to the embedded %arg frame, not %arg." : {
-      "extractionState" : "stale",
-      "localizations" : {
-        "ar" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "تنتمي بيانات الاعتماد هذه إلى إطار %1$arg المضمّن، وليس إلى %2$arg."
-          }
-        },
-        "en" : {
-          "stringUnit" : {
-            "state" : "new",
-            "value" : "The credential belongs to the embedded %1$arg frame, not %2$arg."
-          }
-        }
-      }
-    },
     "The ohm has colors of its own." : {
-
-    },
-    "The CSV file will contain readable usernames and passwords from only the selected Space. Anyone with the file can read them. Ohm will authenticate you before opening the %@." : {
-
-    },
-    "The CSV file will contain readable usernames, passwords and notes from only the selected Space. Anyone with the file can read them. Ohm will authenticate you before opening the %@." : {
-
-    },
-    "The destination Space changed. Choose the file again." : {
-
-    },
-    "The developer toolbar shows" : {
 
     },
     "The download folder is unavailable. Choose another folder in Space settings." : {
@@ -14825,31 +12545,13 @@
     "The palette forgets which results you chose for what you typed." : {
 
     },
-    "The password could not be saved. Try again." : {
-
-    },
     "The password is empty." : {
-
-    },
-    "The password is saved in this Space, but the form changed before Ohm could fill it." : {
-
-    },
-    "The passwords were imported, but notes or codes for %lld of them couldn’t be saved. Add them to those passwords by hand." : {
 
     },
     "The pattern’s last band and the gradient’s end" : {
 
     },
-    "The person hasn’t allowed this agent to use Ohm." : {
-
-    },
-    "The person stopped agents from using this tab." : {
-
-    },
     "The previous credentials were not accepted." : {
-
-    },
-    "The report has counts only: no URLs, titles or passwords." : {
 
     },
     "The row does not match the detected columns." : {
@@ -14907,9 +12609,6 @@
     "The Space is no longer available." : {
 
     },
-    "The Space that opened this Peek is no longer available." : {
-
-    },
     "The split changed. Select the whole group again." : {
 
     },
@@ -14939,19 +12638,7 @@
     "There isn’t enough disk space to save the file." : {
 
     },
-    "There’s no QR code there." : {
-
-    },
-    "These credentials are valid and will be imported. Review the security limitation before continuing." : {
-
-    },
     "These filters are too long to keep." : {
-
-    },
-    "These items cannot be placed here. Choose another destination." : {
-
-    },
-    "These rows are excluded from the import. Correct the source file to import them later." : {
 
     },
     "Thick" : {
@@ -14960,25 +12647,10 @@
     "Thin" : {
 
     },
-    "This account already has a saved password." : {
-
-    },
     "This action requires webpage tabs. Deselect built-in pages first." : {
 
     },
     "This address can’t be reached" : {
-
-    },
-    "This agent is no longer connected to Ohm." : {
-
-    },
-    "This also deletes everything inside it: ^[%lld tab](inflect: true) and ^[%lld folder](inflect: true). Deleted tabs go to the Archive." : {
-
-    },
-    "This also deletes the ^[%lld empty folder](inflect: true) inside it." : {
-
-    },
-    "This also deletes the ^[%lld tab](inflect: true) inside it. Deleted tabs go to the Archive." : {
 
     },
     "This bookmark file exceeds Ohm’s folder, depth, tab, or Space limits." : {
@@ -14990,19 +12662,6 @@
           }
         }
       }
-    },
-    "This bookmark file is larger than Ohm’s 50 MB import limit." : {
-      "localizations" : {
-        "ar" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "ملف الإشارات المرجعية هذا أكبر من حد الاستيراد البالغ 50 ميغابايت في Ohm."
-          }
-        }
-      }
-    },
-    "This browser uses a password format Ohm cannot import safely." : {
-
     },
     "This browsing session is too large to sync." : {
 
@@ -15036,25 +12695,6 @@
     "This clears the history %@ and its Sub-Spaces share." : {
 
     },
-    "This code doesn’t fit the page’s fields." : {
-
-    },
-    "This credential belongs to the embedded %@ frame, not %@." : {
-      "localizations" : {
-        "ar" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "تنتمي بيانات الاعتماد هذه إلى إطار %1$@ المضمّن، وليس إلى %2$@."
-          }
-        },
-        "en" : {
-          "stringUnit" : {
-            "state" : "new",
-            "value" : "This credential belongs to the embedded %1$@ frame, not %2$@."
-          }
-        }
-      }
-    },
     "This Ohm browser-data version (%lld) is not supported." : {
       "localizations" : {
         "ar" : {
@@ -15075,9 +12715,6 @@
         }
       }
     },
-    "This device only" : {
-
-    },
     "This download was blocked because it came over an insecure connection." : {
 
     },
@@ -15096,9 +12733,6 @@
     "This extension is managed for you and can’t be changed." : {
 
     },
-    "This extension will be installed in %@. Select any additional Spaces below." : {
-
-    },
     "This file does not contain any HTTP or HTTPS bookmarks Ohm can import." : {
       "localizations" : {
         "ar" : {
@@ -15115,16 +12749,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "لا يحتوي هذا الملف على بيانات متصفح Ohm صالحة."
-          }
-        }
-      }
-    },
-    "This file is larger than Ohm’s 50 MB import limit." : {
-      "localizations" : {
-        "ar" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "هذا الملف أكبر من حد الاستيراد البالغ 50 ميغابايت في Ohm."
           }
         }
       }
@@ -15255,9 +12879,6 @@
     "This password file contains malformed CSV quoting or columns." : {
 
     },
-    "This password file contains more than 10,000 credential rows." : {
-
-    },
     "This password file contains supported headers but no credential rows." : {
 
     },
@@ -15285,9 +12906,6 @@
     "This password file is empty." : {
 
     },
-    "This password file is larger than Ohm’s 16 MB import limit." : {
-
-    },
     "This password file is not valid UTF-8 text." : {
 
     },
@@ -15297,36 +12915,14 @@
     "This password is easy to guess." : {
 
     },
-    "This password was imported from an insecure HTTP site. Ohm keeps it available to view or copy but will not autofill it on an insecure connection." : {
-
-    },
     "This permanently removes their tabs and browser data from Ohm. Downloaded files you already saved are kept." : {
 
     },
     "This permanently removes this Space’s browser data from Ohm. Downloaded files you already saved are kept." : {
 
     },
-    "This program isn’t signed by a developer." : {
-
-    },
-    "This Quick Window cannot reconnect to its original browsing profile." : {
-
-    },
-    "This removes %@ from this Space." : {
-
-    },
     "This session exceeds Ohm’s Space, tab, folder, or text limits." : {
 
-    },
-    "This session file is larger than Ohm’s 512 MB import limit." : {
-      "localizations" : {
-        "ar" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "ملف الجلسة هذا أكبر من حد الاستيراد البالغ 512 ميغابايت في Ohm."
-          }
-        }
-      }
     },
     "This session has no HTTP or HTTPS tabs Ohm can import." : {
       "localizations" : {
@@ -15351,9 +12947,6 @@
 
     },
     "This sign-in belongs only to the %@ Space. Ohm saves it only after the site accepts it." : {
-
-    },
-    "This sign-in form belongs to a different website." : {
 
     },
     "This site can’t be reached" : {
@@ -15382,16 +12975,7 @@
     "This site’s certificate is not trusted. Information you send could be read by others." : {
 
     },
-    "This site’s rules leave no password Ohm can make." : {
-
-    },
     "this Space" : {
-
-    },
-    "This Space blocks nothing" : {
-
-    },
-    "This Space’s saved passwords changed during review. No passwords were imported; choose the file again to refresh conflicts." : {
 
     },
     "This Tab" : {
@@ -15453,7 +13037,10 @@
     "To" : {
 
     },
-    "To focus by hovering, enable Focus Follows Mouse in Split View in Settings → General. Shortcuts can also be changed in Settings." : {
+    "To see %@, Ohm needs Screen Recording." : {
+
+    },
+    "To use %@, Ohm needs Accessibility." : {
 
     },
     "Today" : {
@@ -15508,12 +13095,6 @@
     "Too large to use" : {
 
     },
-    "Too many agents are allowed. Forget one in Settings first." : {
-
-    },
-    "Too many agents are using Ohm right now." : {
-
-    },
     "Top" : {
 
     },
@@ -15529,12 +13110,6 @@
           }
         }
       }
-    },
-    "Touch and hold an action to drag it in, out and along the row, or choose a slot and then an action." : {
-
-    },
-    "Touch and hold for options to reorder Spaces" : {
-
     },
     "Touch and hold Gmail, then choose Pin Tab. Pinned tabs stay at the top for your everyday apps." : {
 
@@ -15574,25 +13149,10 @@
     "Translate Bar" : {
 
     },
-    "Translate From" : {
-
-    },
     "Translate Into" : {
 
     },
-    "Translate Now" : {
-
-    },
     "Translate Page" : {
-
-    },
-    "Translate Page Again" : {
-
-    },
-    "Translate to" : {
-
-    },
-    "Translate To" : {
 
     },
     "translate translation language toolbar show hide" : {
@@ -15623,9 +13183,6 @@
     "Translation could not finish. %@" : {
 
     },
-    "Translation Options" : {
-
-    },
     "Travel" : {
       "localizations" : {
         "ar" : {
@@ -15635,9 +13192,6 @@
           }
         }
       }
-    },
-    "Travel & Places" : {
-
     },
     "Tree" : {
       "extractionState" : "stale",
@@ -15672,16 +13226,6 @@
         }
       }
     },
-    "Trusts this exact site certificate for the current browsing session" : {
-      "localizations" : {
-        "ar" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "يثق بشهادة هذا الموقع تحديدًا لجلسة التصفح الحالية"
-          }
-        }
-      }
-    },
     "Try Again" : {
       "localizations" : {
         "ar" : {
@@ -15711,19 +13255,6 @@
           }
         }
       }
-    },
-    "Try Passwords Again" : {
-      "localizations" : {
-        "ar" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "إعادة المحاولة مع «كلمات السر»"
-          }
-        }
-      }
-    },
-    "Try Quitting Again" : {
-
     },
     "Try reloading the page in a fresh web content process." : {
       "localizations" : {
@@ -15770,9 +13301,6 @@
     "Turn Off Blocking on This Site" : {
 
     },
-    "Turn Off Developer Mode" : {
-
-    },
     "Turn On Blocking" : {
 
     },
@@ -15791,9 +13319,6 @@
           }
         }
       }
-    },
-    "Turn on Location Services for this Mac, then allow Ohm." : {
-
     },
     "Two" : {
       "extractionState" : "stale",
@@ -15887,26 +13412,7 @@
     "Unassigned" : {
 
     },
-    "unassigned none no shortcut" : {
-      "localizations" : {
-        "ar" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "غير معين بلا اختصار لا شيء"
-          }
-        }
-      }
-    },
-    "Unavailable" : {
-
-    },
-    "Unavailable in this build" : {
-
-    },
     "Undo" : {
-
-    },
-    "Undock Sidebar" : {
 
     },
     "unhide restore undo picker filter" : {
@@ -15927,9 +13433,6 @@
       "comment" : "The name of a payment card network, shown beside a saved card. Keep brand names as they are; “Card” names a card of no known network."
     },
     "Unlink Colors" : {
-
-    },
-    "Unlinked" : {
 
     },
     "Unload %@" : {
@@ -15992,13 +13495,7 @@
         }
       }
     },
-    "Unlock a Space to check its download folder" : {
-
-    },
     "Unlock these Spaces to export their tabs and history." : {
-
-    },
-    "Unlock these Spaces to see the routes that open in them." : {
 
     },
     "Unlock to view your tabs." : {
@@ -16012,9 +13509,6 @@
     },
     "Unmute Tab" : {
       "comment" : "Unmutes the sound a tab's page plays."
-    },
-    "Unmuted" : {
-
     },
     "Unpin %lld Tabs" : {
       "localizations" : {
@@ -16103,16 +13597,6 @@
     "Update" : {
 
     },
-    "Update & Offer to Passwords" : {
-      "localizations" : {
-        "ar" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "تحديث وعرض نسخة على «كلمات السر»"
-          }
-        }
-      }
-    },
     "Update Available" : {
 
     },
@@ -16138,47 +13622,17 @@
         }
       }
     },
-    "Update in this Space" : {
-      "localizations" : {
-        "ar" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "تحديث في هذه المساحة"
-          }
-        }
-      }
-    },
     "Update Installed" : {
 
     },
     "Update Now" : {
 
     },
-    "Update password?" : {
-      "localizations" : {
-        "ar" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "هل تريد تحديث كلمة المرور؟"
-          }
-        }
-      }
-    },
     "Updated" : {
 
     },
     "Updates several times a day." : {
 
-    },
-    "Updating existing credentials…" : {
-      "localizations" : {
-        "ar" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "جارٍ تحديث بيانات الاعتماد الموجودة…"
-          }
-        }
-      }
     },
     "Updating Space protection…" : {
       "localizations" : {
@@ -16193,25 +13647,12 @@
     "Updating…" : {
 
     },
-    "URL completion: %@. Press Tab or Right Arrow to accept." : {
-
-    },
     "URL Copied" : {
       "localizations" : {
         "ar" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "تم نسخ عنوان URL"
-          }
-        }
-      }
-    },
-    "URL or text" : {
-      "localizations" : {
-        "ar" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "عنوان URL أو نص"
           }
         }
       }
@@ -16228,6 +13669,9 @@
           }
         }
       }
+    },
+    "Use %@ on %@ This Session" : {
+      "comment" : "A checkable menu row in a private window. The first argument is a browser engine, the second a website."
     },
     "Use %@ where the search words go." : {
 
@@ -16250,9 +13694,6 @@
     "Use Clear on the line in the practice sidebar." : {
 
     },
-    "Use Ohm Folder" : {
-
-    },
     "Use Ohm Passwords" : {
 
     },
@@ -16260,9 +13701,6 @@
 
     },
     "Use Downloads" : {
-
-    },
-    "Use Emoji Keyboard" : {
 
     },
     "Use exactly one query placeholder." : {
@@ -16273,16 +13711,6 @@
     },
     "Use Folder Icon" : {
 
-    },
-    "Use iCloud" : {
-      "localizations" : {
-        "ar" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "استخدام iCloud"
-          }
-        }
-      }
     },
     "Use imported password" : {
 
@@ -16311,19 +13739,6 @@
           }
         }
       }
-    },
-    "Use This Device" : {
-      "localizations" : {
-        "ar" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "استخدام هذا الجهاز"
-          }
-        }
-      }
-    },
-    "Use Translate Page Again after a page loads new content. Show Original restores text changed by Ohm while preserving later website changes and your edits." : {
-
     },
     "Use Website Icon" : {
 
@@ -16372,9 +13787,6 @@
 
     },
     "Version %@ (%@)" : {
-
-    },
-    "version build updates changelog what's new feedback Reddit GitHub issues roadmap support community" : {
 
     },
     "Version, updates, and support" : {
@@ -16429,9 +13841,6 @@
     "View Passwords" : {
 
     },
-    "View Release" : {
-
-    },
     "View the Roadmap" : {
 
     },
@@ -16475,9 +13884,6 @@
       }
     },
     "Wait for setup to finish reading or importing." : {
-
-    },
-    "Wait for this Space’s passwords to finish loading." : {
 
     },
     "Waiting for approval…" : {
@@ -16578,20 +13984,11 @@
     "Website data" : {
 
     },
-    "Website release" : {
-
-    },
-    "Website rules" : {
-
-    },
     "Websites" : {
 
     },
     "Wedges" : {
       "extractionState" : "manual"
-    },
-    "Weekend plans" : {
-
     },
     "Weekend trail guide" : {
 
@@ -16612,9 +14009,6 @@
         }
       }
     },
-    "What syncs" : {
-
-    },
     "What's New" : {
 
     },
@@ -16622,6 +14016,9 @@
 
     },
     "Wheat" : {
+
+    },
+    "When a chat finishes or needs me" : {
 
     },
     "When a Website Uses These Keys" : {
@@ -16646,22 +14043,13 @@
     "When switching tabs" : {
 
     },
-    "When URL" : {
-
-    },
     "White" : {
 
     },
     "Wide Desktop" : {
 
     },
-    "Widget deck" : {
-
-    },
     "Width" : {
-
-    },
-    "Width and height in CSS pixels, from 1 to 8192. Apply to resize the preview." : {
 
     },
     "Willow" : {
@@ -16692,6 +14080,9 @@
     },
     "Windows, open tabs, and pinned tabs" : {
       "comment" : "What importing from another browser brings. Keep product names as they are."
+    },
+    "Wine" : {
+
     },
     "Winter" : {
       "extractionState" : "stale",
@@ -16726,6 +14117,9 @@
     "Work in testing before it reaches Development." : {
 
     },
+    "worked on the page" : {
+
+    },
     "Working" : {
 
     },
@@ -16746,38 +14140,10 @@
     "Yellow" : {
 
     },
-    "You approve each destination in the Save dialog." : {
-
-    },
     "You can add up to %lld lists." : {
 
     },
     "You can add up to %lld search providers." : {
-
-    },
-    "You can also download languages in Apple’s Translate app, or manage them in Settings → Apps → Translate → Downloaded Languages." : {
-
-    },
-    "You can also manage languages in System Settings → General → Language & Region → Translation Languages." : {
-
-    },
-    "You can also swipe inward from the leading edge" : {
-
-    },
-    "You can also swipe inward from the trailing edge" : {
-
-    },
-    "You can still create and rename Spaces on this device." : {
-      "localizations" : {
-        "ar" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "لا يزال بإمكانك إنشاء المساحات وإعادة تسميتها على هذا الجهاز."
-          }
-        }
-      }
-    },
-    "You can still make and name Spaces on this device." : {
 
     },
     "You chose this before" : {
@@ -16814,9 +14180,6 @@
     "Your pinned and saved tabs are still in the sidebar." : {
 
     },
-    "Your saved files are preserved. Browsing and iCloud sync will stay stopped until your session can be opened." : {
-
-    },
     "Your Space" : {
       "localizations" : {
         "ar" : {
@@ -16827,10 +14190,7 @@
         }
       }
     },
-    "Your Spaces came in from iCloud, ready to use." : {
-
-    },
-    "Yours on every device" : {
+    "You’re signed out of %@." : {
 
     },
     "Zoom" : {

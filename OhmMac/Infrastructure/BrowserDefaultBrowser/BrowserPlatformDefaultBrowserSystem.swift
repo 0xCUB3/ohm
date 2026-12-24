@@ -3,8 +3,6 @@ import Foundation
 
 @MainActor
 enum BrowserPlatformDefaultBrowserSystem {
-    static let platform = DevicePlatform.desktop
-
     static func checkStatus() throws -> Bool {
         let workspace = NSWorkspace.shared
         let applicationBundleID = Bundle.main.bundleIdentifier
@@ -35,20 +33,5 @@ enum BrowserPlatformDefaultBrowserSystem {
         for scheme in WebScheme.all {
             try await NSWorkspace.shared.setDefaultApplication(at: applicationURL, toOpenURLsWithScheme: scheme.name)
         }
-    }
-
-    /// macOS has no answer of its own to add, so an error shows its own
-    /// description.
-    static func userFacingDescription(for error: any Error) -> String? {
-        nil
-    }
-
-    static func openSettings() {
-        NSWorkspace.shared.open(
-            URL(
-                fileURLWithPath:
-                    "/System/Applications/System Settings.app"
-            )
-        )
     }
 }

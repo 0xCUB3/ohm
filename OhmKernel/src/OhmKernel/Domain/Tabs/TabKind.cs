@@ -13,7 +13,7 @@ public sealed record TabKind {
     #region Static Variables
 
     public static TabKind Web { get; } = new("New tab", TabRenderType.WebRender, null, "globe");
-    public static TabKind StartPage { get; } = new("Start Page", TabRenderType.UiNative, null, "flag.fill", true);
+    public static TabKind StartPage { get; } = new("Start Page", TabRenderType.UiNative, null, "star", true);
 
     /// The content of each native view this build knows, titled and drawn as the
     /// view is.

@@ -1,0 +1,104 @@
+import AppKit
+
+/// Reads the color along the top of a page as it is drawn, whatever draws it,
+/// so a compact toolbar can blend into it. A site shows its last color as
+/// soon as its page arrives, and the first paint corrects it.
+@MainActor
+final class BrowserTopColorSampler {
+    // MARK: - Static Variables
+
+    /// How many places across the page are compared.
+    private static let samples = 16
+    /// How much a channel may differ between them, of 255, and still count as one color.
+    private static let tolerance = 10
+    /// A page settles this long after it finishes loading or moves within itself.
+    private static let settling: Duration = .milliseconds(250)
+    private static let maximumSites = 200
+    /// The last color of each site a page of this launch showed. Never saved.
+    private static var colors: [String: NSColor] = [:]
+
+    // MARK: - Variables
+
+    private weak var page: BrowserPage?
+    private var sampling: Task<Void, Never>?
+
+    // MARK: - Initializers
+
+    init(page: BrowserPage) { self.page = page }
+
+    deinit { sampling?.cancel() }
+
+    // MARK: - Actions - Navigation
+
+    /// A new document arrived, which has drawn nothing yet.
+    func committed() {
+        guard let site, let color = Self.colors[site] else { return }
+        receive(color)
+    }
+
+    /// The document drew for the first time.
+    func painted() { sample(after: .zero) }
+
+    /// The document finished loading, or moved within itself.
+    func settled() { sample(after: Self.settling) }
+
+    // MARK: - Actions - Sampling
+
+    private func sample(after delay: Duration) {
+        sampling?.cancel()
+        sampling = Task { [weak self] in
+            if delay > .zero { try? await Task.sleep(for: delay) }
+            guard !Task.isCancelled, let self, let page = self.page, page.nativeView.bounds.width > 1 else { return }
+            let top = CGRect(x: 0, y: 0, width: page.nativeView.bounds.width, height: 1)
+            let picture = await withCheckedContinuation { done in
+                page.enginePage.capture(area: top) { done.resume(returning: $0) }
+            }
+            guard !Task.isCancelled, let picture, let image = NSImage(data: picture) else { return }
+            let color = Self.color(of: image)
+            if let site = self.site {
+                if Self.colors.count >= Self.maximumSites { Self.colors.removeAll() }
+                Self.colors[site] = color
+            }
+            self.receive(color)
+        }
+    }
+
+    /// The site whose color is remembered. Private pages leave none behind.
+    private var site: String? {
+        guard let page, !page.isPrivateBrowsing else { return nil }
+        return page.pageEngine.currentURL?.host()
+    }
+
+    private func receive(_ color: NSColor?) {
+        page?.sampledTopColor = color
+        page?.hasSampledTop = true
+    }
+
+    /// The color most of `image` shows from side to side, whatever small thing sits on it, or nil when
+    /// no color does.
+    private static func color(of image: NSImage) -> NSColor? {
+        guard let source = image.cgImage(forProposedRect: nil, context: nil, hints: nil),
+            let space = CGColorSpace(name: CGColorSpace.sRGB)
+        else { return nil }
+        var pixels = [UInt8](repeating: 0, count: samples * 4)
+        let drawn = pixels.withUnsafeMutableBytes { bytes in
+            guard
+                let context = CGContext(
+                    data: bytes.baseAddress, width: samples, height: 1, bitsPerComponent: 8, bytesPerRow: samples * 4,
+                    space: space, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+            else { return false }
+            context.interpolationQuality = .none
+            context.draw(source, in: CGRect(x: 0, y: 0, width: samples, height: 1))
+            return true
+        }
+        guard drawn else { return nil }
+        let colors = (0..<samples).map { place in (0..<4).map { Int(pixels[place * 4 + $0]) } }
+        func matches(_ color: [Int]) -> Int {
+            colors.count { zip($0, color).allSatisfy { abs($0 - $1) <= tolerance } }
+        }
+        guard let most = colors.max(by: { matches($0) < matches($1) }), matches(most) > samples / 2, most[3] == 255
+        else { return nil }
+        let channels = most.map { CGFloat($0) / 255 }
+        return NSColor(srgbRed: channels[0], green: channels[1], blue: channels[2], alpha: 1)
+    }
+}

@@ -19,4 +19,17 @@ public sealed record ClearHistory(Guid WorkspaceId, Guid? SpaceId, BrowsingDataR
     }
 
     #endregion
+
+    #region Actions - Routing
+
+    /// Clears the history, then what the privacy report says of those Spaces'
+    /// websites since, which would tell of the same visits.
+    internal override void Commit(OhmApp app, ChangeFeed changes) {
+        base.Commit(app, changes);
+        var workspace = app.Device.Workspace(WorkspaceId);
+        var spaces = SpaceId is { } spaceId ? workspace.GroupEditable(workspace.Current, spaceId) : workspace.EditableSpaces(workspace.Current);
+        app.Device.ForgetPrivacyReport([.. spaces.Select(space => space.ProfileId)], Range.Since(app.Clock.Now));
+    }
+
+    #endregion
 }
