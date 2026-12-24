@@ -69,6 +69,9 @@ final class BrowserMacShell {
     /// continues from there once it can. A retry runs `factory` again.
     func start(launching factory: @escaping @MainActor () throws -> BrowserMacApplication) {
         guard launch == nil else { return }
+        // Info.plist has the system's allocator pack Ohm's memory tightly, a
+        // sixth less of it. That isn't for the programs its agents run.
+        unsetenv("MallocSpaceEfficient")
         let launch = BrowserApplicationLaunch(factory)
         self.launch = launch
         if let application = launch.value {

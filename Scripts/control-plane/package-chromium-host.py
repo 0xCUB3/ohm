@@ -643,6 +643,7 @@ def main():
                     or key in ("CFBundleURLTypes", "CFBundleDocumentTypes", "NSBonjourServices", "NSUserActivityTypes",
                                "NSAppTransportSecurity", "UTExportedTypeDeclarations", "LSApplicationCategoryType")):
                 info[key] = value
+        info["LSEnvironment"] = {**info.get("LSEnvironment", {}), **ohm_info["LSEnvironment"]}
         # Ohm's Info.plist leaves the channel to its target's build setting;
         # a packaged product follows that same default, read from project.yml
         # unless OHM_DEFAULT_UPDATE_CHANNEL overrides it.
