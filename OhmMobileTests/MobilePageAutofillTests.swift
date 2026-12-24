@@ -1,0 +1,246 @@
+import UIKit
+import WebKit
+import XCTest
+
+@testable import OhmMobile
+
+/// What Ohm adds to the system's AutoFill on a page of iPhone and iPad. Each rule breaks without a sign: a page
+/// would only hold a password nobody chose to give it, or keep one from the person.
+@MainActor
+final class MobilePageAutofillTests: XCTestCase {
+    // MARK: - Static Variables
+
+    private static let document = """
+        <!doctype html><form onsubmit="event.preventDefault()">
+          <input id="email" autocomplete="username">
+          <input id="password" type="password" autocomplete="current-password">
+        </form>
+        """
+
+    // MARK: - Variables
+
+    private var access: BrowserSpaceAccessController!
+    private var browser: BrowserStore!
+    private var pages: MobileBrowserPageStore!
+    private var page: MobileBrowserPage!
+    private var window: UIWindow!
+    private var space: SpaceState.Seed!
+
+    // MARK: - Initializers
+
+    override func setUp() async throws {
+        let tab = TabState.Seed(title: "Sign in", url: URL(string: "about:blank"), placement: .current)
+        space = SpaceState.Seed(name: "Work", tabs: [tab], accessPolicy: .deviceOwnerAuthentication)
+        let other = SpaceState.Seed(name: "Home", tabs: [.startPage()])
+        browser = .hostingPages(SessionState.Seed(spaces: [space, other]))
+        access = BrowserSpaceAccessController(core: browser.core)
+        browser.unlockForTesting(space)
+        pages = MobileBrowserPageStore(
+            browser: browser, usesEphemeralWebsiteDataStores: true,
+            linkDestinationHost: BrowserLinkDestinationHost(browser: browser, spaceAccess: access))
+        pages.present(space: space.id)
+        try await waitUntil("the page") { self.pages.activePage != nil }
+        page = try XCTUnwrap(pages.activePage)
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        window = UIWindow(windowScene: scene)
+        window.rootViewController = UIViewController()
+        page.webView.frame = CGRect(x: 0, y: 0, width: 390, height: 600)
+        window.rootViewController?.view.addSubview(page.webView)
+        window.makeKeyAndVisible()
+    }
+
+    override func tearDown() async throws {
+        window.isHidden = true
+        window = nil
+        page = nil
+        pages = nil
+        browser = nil
+    }
+
+    // MARK: - Actions - Offering
+
+    /// Saved logins are the system's to offer, so nobody is offered one twice.
+    func testOnlyAnAccountFromElsewhereIsOfferedOverTheKeyboard() async throws {
+        try await save("mine")
+        try await browser.rememberProviderSignIn(
+            ProviderSignIn(
+                site: try candidate("any").origin, otherSites: [], provider: "google", account: "ada@mail.test",
+                page: "/", control: "Continue with Google"), in: space.id)
+        try await focusField()
+        try await waitUntil("the account") { !self.offered.isEmpty }
+        XCTAssertEqual(offered.map(\.mark), [.provider])
+    }
+
+    func testAnotherSitesFrameAndOtherFieldsAreOfferedNothing() throws {
+        let site = try XCTUnwrap(CredentialOrigin(url: try XCTUnwrap(URL(string: "https://login.ohm.test/"))))
+        let host = try XCTUnwrap(CredentialOrigin(url: try XCTUnwrap(URL(string: "https://host.test/"))))
+        func offers(
+            in top: CredentialOrigin, isFrame: Bool = false, _ kind: CredentialPasswordKind = .current
+        ) -> Bool {
+            page.autofill.store(
+                offering: BrowserCredentialFillRequest(
+                    id: UUID(), origin: site, topLevelOrigin: top, usernameHint: nil, passwordKind: kind,
+                    isCrossOriginFrame: isFrame, requestedAt: .now)) != nil
+        }
+        XCTAssertTrue(offers(in: site))
+        XCTAssertFalse(offers(in: host, isFrame: true))
+        XCTAssertFalse(offers(in: host))
+        XCTAssertTrue(offers(in: site, .new))
+        XCTAssertFalse(offers(in: host, isFrame: true, .new))
+        access.lock(space.id)
+        XCTAssertFalse(offers(in: site))
+        XCTAssertFalse(offers(in: site, .new))
+    }
+
+    // MARK: - Actions - Saving
+
+    func testASignInIsSavedOnceThePersonSaysSoAndThenAsksNothing() async throws {
+        var questions: [SavePasswordQuestion] = []
+        var answer = SavePasswordQuestion.Answer.notNow
+        page.autofill.answersInPlace = { question, reply in
+            questions.append(question)
+            reply(answer)
+        }
+        try await signIn("new", password: "first")
+        try await waitUntil("the question") { questions.count == 1 }
+        try await waitUntil("the password to be let go") { self.page.credentialState.saveCandidate == nil }
+        var saved = try await savedPasswords()
+        XCTAssertEqual(saved, [])
+
+        answer = .save
+        try await signIn("new", password: "first")
+        try await waitUntil("the save") { try await self.savedPasswords() == ["first"] }
+        try await signIn("new", password: "second")
+        try await waitUntil("the update") { try await self.savedPasswords() == ["second"] }
+        XCTAssertEqual(questions.map(\.offersNever), [true, true, false])
+
+        await page.autofill.offerSaving(try candidate("new", password: "second"))
+        XCTAssertEqual(questions.count, 3)
+
+        answer = .never
+        await page.autofill.offerSaving(try candidate("other"))
+        try await waitUntil("the answer") {
+            !self.browser.offersToSaveCredentials(for: try self.candidate("other").origin, in: self.space.id)
+        }
+        await page.autofill.offerSaving(try candidate("other"))
+        XCTAssertEqual(questions.count, 4)
+        saved = try await savedPasswords()
+        XCTAssertEqual(saved, ["second"])
+    }
+
+    /// What the save keeps is the shared owner's, which the Mac's tests cover.
+    func testAStrongPasswordFillsANewPasswordFieldAndIsNotAskedAbout() async throws {
+        page.autofill.answersInPlace = { _, _ in XCTFail("A password Ohm made is saved already") }
+        try await focusField(Self.document.replacing("current-password", with: "new-password"), "#password")
+        try await waitUntil("the suggestion") { self.page.autofill.offer == .newPassword }
+
+        await page.autofill.takeStrongPassword()
+
+        let made = try XCTUnwrap(page.autofill.strongPassword)
+        let values = try await fieldValues()
+        XCTAssertEqual(values, ["", made.password])
+        XCTAssertNil(page.autofill.offer)
+        await page.autofill.offerSaving(try candidate("newcomer", password: made.password))
+    }
+
+    func testNothingIsSavedFromAnotherSitesFrameOrOnceTheSpaceLocks() async throws {
+        var reply: (@MainActor (SavePasswordQuestion.Answer) -> Void)?
+        var asked = 0
+        page.autofill.answersInPlace = {
+            asked += 1
+            reply = $1
+        }
+        await page.autofill.offerSaving(try candidate("framed", in: "https://host.test/"))
+        XCTAssertEqual(asked, 0)
+
+        await page.autofill.offerSaving(try candidate("mine"))
+        XCTAssertEqual(asked, 1)
+        access.lock(space.id)
+        reply?(.save)
+        await page.autofill.offerSaving(try candidate("mine"))
+        XCTAssertEqual(asked, 1)
+        try await Task.sleep(for: .milliseconds(300))
+
+        browser.unlockForTesting(space)
+        let saved = try await savedPasswords()
+        XCTAssertEqual(saved, [])
+    }
+
+    func testAPrivateWindowSavesNothing() async throws {
+        let open = SpaceState.Seed(name: "Open", tabs: [.startPage()])
+        let hidden = BrowserStore.hostingPages(SessionState.Seed(spaces: [open]), workspaceKind: .private)
+        let hiddenPages = MobileBrowserPageStore(
+            browser: hidden, usesEphemeralWebsiteDataStores: true,
+            linkDestinationHost: BrowserLinkDestinationHost(browser: hidden, spaceAccess: access))
+        hiddenPages.present(space: open.id)
+        try await waitUntil("the page") { hiddenPages.activePage != nil }
+        let autofill = try XCTUnwrap(hiddenPages.activePage).autofill
+        XCTAssertNil(autofill.store(saving: try candidate("mine")))
+        XCTAssertNotNil(page.autofill.store(saving: try candidate("mine")))
+    }
+
+    // MARK: - Mutators
+
+    private var offered: [AutofillAccount] {
+        if case .accounts(let accounts) = page.autofill.offer { accounts } else { [] }
+    }
+
+    private func candidate(
+        _ username: String, password: String = "secret", in top: String = "https://login.ohm.test/"
+    ) throws -> BrowserCredentialSaveCandidate {
+        let site = try XCTUnwrap(CredentialOrigin(url: try XCTUnwrap(URL(string: "https://login.ohm.test/"))))
+        let host = try XCTUnwrap(CredentialOrigin(url: try XCTUnwrap(URL(string: top))))
+        return BrowserCredentialSaveCandidate(
+            id: UUID(), origin: site, topLevelOrigin: host, username: username, password: password,
+            passwordKind: .current, isCrossOriginFrame: site != host, submittedAt: .now)
+    }
+
+    /// Types the password, since only one the person entered is offered, and
+    /// sends the form, which the page then takes away as one signed in does.
+    private func signIn(_ username: String, password: String) async throws {
+        try await focusField()
+        _ = try await page.webView.evaluateJavaScript(
+            """
+            document.querySelector('#email').value = '\(username)';
+            document.querySelector('#password').focus();
+            document.execCommand('insertText', false, '\(password)');
+            document.querySelector('form').requestSubmit();
+            setTimeout(() => document.querySelector('form').remove(), 50); 0
+            """)
+    }
+
+    private func savedPasswords() async throws -> [String] {
+        let origin = try candidate("any").origin
+        var passwords: [String] = []
+        for login in try await browser.credentialSuggestions(for: origin, in: space.id) {
+            passwords.append(try await browser.credentialVault.credential(id: login.id)?.password ?? "")
+        }
+        return passwords
+    }
+
+    @discardableResult
+    private func save(
+        _ username: String, at address: String = "https://login.ohm.test/", in spaceID: UUID? = nil
+    ) async throws -> CredentialDescriptor {
+        try await browser.saveCredential(
+            username: username, password: "\(username)-secret", for: try XCTUnwrap(URL(string: address)),
+            in: spaceID ?? space.id)
+    }
+
+    private func focusField(_ document: String = MobilePageAutofillTests.document, _ field: String = "#email")
+        async throws
+    {
+        let address = try XCTUnwrap(URL(string: "https://login.ohm.test/"))
+        page.webView.loadSimulatedRequest(URLRequest(url: address), responseHTML: document)
+        try await waitUntil("the form") {
+            try await self.page.webView.evaluateJavaScript("document.querySelector('\(field)') !== null") as? Bool
+                == true
+        }
+        _ = try await page.webView.evaluateJavaScript("document.querySelector('\(field)').focus(); 0")
+    }
+
+    private func fieldValues() async throws -> [String]? {
+        try await page.webView.evaluateJavaScript(
+            "Array.from(document.querySelectorAll('input'), (input) => input.value)") as? [String]
+    }
+}

@@ -1,0 +1,12 @@
+{
+  "entries": [
+    {
+      "id": "mac-chromium-screen-sharing",
+      "category": "fixed",
+      "message": "Sharing your screen from a page in Chromium opens the macOS picker every time. It used to do nothing while another Chromium tab was open in the same Space.",
+      "platforms": [
+        "mac"
+      ]
+    }
+  ]
+}

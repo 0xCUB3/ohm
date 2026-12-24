@@ -17,9 +17,7 @@ import WebKit
 @MainActor
 enum BrowserLinkContextContentBridge {
     static let messageHandlerName = "ohmLinkContext"
-    static let contentWorld = WKContentWorld.world(
-        name: "com.pauldavis.ohm.link-context"
-    )
+    static let contentWorld = WKContentWorld.ohm
 
     static func install(
         in userContentController: WKUserContentController,

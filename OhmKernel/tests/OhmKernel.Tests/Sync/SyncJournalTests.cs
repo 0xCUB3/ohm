@@ -50,7 +50,11 @@ public sealed partial class BrowserContractsTests {
         desired["value"]!["positionModifiedAt"] = JsonNode.Parse("811615335.98000002");
         var unchanged = Staging(journal, SyncDeletionReason.Superseded, 100, desired);
         Assert.Equal(1UL, JsonNode.Parse(unchanged.Read())!["logicalClock"]!.GetValue<ulong>());
+        // The last bits a date loses between the journal's epoch and the cloud's are no edit either.
         desired["value"]!["positionModifiedAt"] = Math.BitIncrement(811615335.98);
+        unchanged = Staging(unchanged, SyncDeletionReason.Superseded, 100, desired);
+        Assert.Equal(1UL, JsonNode.Parse(unchanged.Read())!["logicalClock"]!.GetValue<ulong>());
+        desired["value"]!["positionModifiedAt"] = 811615335.981;
         Assert.Equal(2UL, JsonNode.Parse(Staging(unchanged, SyncDeletionReason.Superseded, 100, desired).Read())!["logicalClock"]!.GetValue<ulong>());
     }
 

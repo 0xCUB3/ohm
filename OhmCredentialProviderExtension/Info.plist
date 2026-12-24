@@ -26,6 +26,8 @@
 		<dict>
 			<key>ASCredentialProviderExtensionCapabilities</key>
 			<dict>
+				<key>ProvidesOneTimeCodes</key>
+				<true/>
 				<key>ProvidesPasskeys</key>
 				<true/>
 				<key>ProvidesPasswords</key>
@@ -41,9 +43,11 @@
 			</dict>
 		</dict>
 		<key>NSExtensionPointIdentifier</key>
-		<string>com.apple.authentication-services-credential-provider</string>
+		<string>com.apple.authentication-services-credential-provider-ui</string>
 		<key>NSExtensionPrincipalClass</key>
 		<string>$(PRODUCT_MODULE_NAME).OhmCredentialProviderViewController</string>
 	</dict>
+	<key>NSFaceIDUsageDescription</key>
+	<string>Ohm fills your saved passwords and passkeys once you prove it’s you.</string>
 </dict>
 </plist>

@@ -1,5 +1,6 @@
 import Darwin
 import Foundation
+import OhmCore
 import Security
 import Synchronization
 
@@ -169,6 +170,7 @@ public actor OhmUnixMCPServer {
     public let allowWorkspaceTools: Bool
     private let dispatcherSource: DispatcherSource
     private let clientAuthorizationHandler: (@Sendable (MCPClientIdentity) async -> MCPClientAuthDecision)?
+    private let onChatPages: (@Sendable (_ chatID: UUID, _ takenOut: [String]) async -> Void)?
     private let onClientConnectionsChanged: (@Sendable ([MCPConnectedClient]) -> Void)?
     private var policyContextProvider: @Sendable () async -> AgentPolicyContext
     private var targetTabPolicyContextProvider: (@Sendable (UUID?) async -> AgentPolicyContext)?
@@ -220,6 +222,7 @@ public actor OhmUnixMCPServer {
         self.targetTabPolicyContextProvider = targetTabPolicyContextProvider
         self.clientAuthorizationHandler = clientAuthorizationHandler
         self.onClientConnectionsChanged = onClientConnectionsChanged
+        onChatPages = nil
     }
 
     /// Per-client mode for external apps. Binding allocates no dispatcher, REPL, or memory state; `dispatcherFactory`
@@ -233,6 +236,7 @@ public actor OhmUnixMCPServer {
         dispatcherFactory: @escaping @Sendable (_ clientInfo: MCPClientIdentity) async -> AgentToolDispatcher,
         clientAuthorizationHandler: (@Sendable (MCPClientIdentity) async -> MCPClientAuthDecision)? = nil,
         onClientConnectionsChanged: (@Sendable ([MCPConnectedClient]) -> Void)? = nil,
+        onChatPages: (@Sendable (_ chatID: UUID, _ takenOut: [String]) async -> Void)? = nil,
         policyContextProvider: @escaping @Sendable () async -> AgentPolicyContext = { AgentPolicyContext() },
         targetTabPolicyContextProvider: (@Sendable (UUID?) async -> AgentPolicyContext)? = nil
     ) {
@@ -247,6 +251,7 @@ public actor OhmUnixMCPServer {
         self.targetTabPolicyContextProvider = targetTabPolicyContextProvider
         self.clientAuthorizationHandler = clientAuthorizationHandler
         self.onClientConnectionsChanged = onClientConnectionsChanged
+        self.onChatPages = onChatPages
     }
 
     public static func generate256BitNonce() -> String {
@@ -311,13 +316,6 @@ public actor OhmUnixMCPServer {
         return stored
     }
 
-    /// Replaces the persistent key so every external client must re-read it (for "reset access").
-    @discardableResult
-    public static func rotatePersistentKey(at url: URL = OhmUnixMCPServer.defaultKeyURL) throws -> String {
-        unlink(url.path)
-        return try loadOrCreatePersistentKey(at: url)
-    }
-
     static func isValidKey(_ key: String) -> Bool {
         key.utf8.count == 64 && key.utf8.allSatisfy { (0x30...0x39).contains($0) || (0x61...0x66).contains($0) }
     }
@@ -351,10 +349,8 @@ public actor OhmUnixMCPServer {
         guard serverFD < 0 else { return }
         try Self.ensurePrivateDirectory(socketURL.deletingLastPathComponent())
 
-        let pathBytes = Array(socketURL.path.utf8CString)
-        let maxLen = MemoryLayout.size(ofValue: sockaddr_un().sun_path)
-        guard pathBytes.count <= maxLen else {
-            throw OhmUnixMCPError.socketPathTooLong(pathBytes.count)
+        guard UnixSocket.fits(socketURL.path) else {
+            throw OhmUnixMCPError.socketPathTooLong(socketURL.path.utf8CString.count)
         }
 
         var existingSockStat = stat()
@@ -366,7 +362,7 @@ public actor OhmUnixMCPServer {
                 throw OhmUnixMCPError.bindFailed(EPERM)
             }
             let staleIdentity = (dev: existingSockStat.st_dev, ino: existingSockStat.st_ino)
-            if Self.isListeningSocket(at: pathBytes) {
+            if Self.isListeningSocket(at: socketURL.path) {
                 throw OhmUnixMCPError.bindFailed(EADDRINUSE)
             }
             _ = Self.unlinkIfMatching(path: socketURL.path, identity: staleIdentity)
@@ -377,20 +373,7 @@ public actor OhmUnixMCPServer {
             throw OhmUnixMCPError.socketCreationFailed(errno)
         }
 
-        var addr = sockaddr_un()
-        addr.sun_family = sa_family_t(AF_UNIX)
-        withUnsafeMutableBytes(of: &addr.sun_path) { buf in
-            for i in 0..<pathBytes.count {
-                buf[i] = UInt8(bitPattern: pathBytes[i])
-            }
-        }
-
-        let bindResult = withUnsafePointer(to: &addr) { ptr in
-            ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { sockPtr in
-                Darwin.bind(fd, sockPtr, socklen_t(MemoryLayout<sockaddr_un>.size))
-            }
-        }
-        guard bindResult == 0 else {
+        guard UnixSocket.bind(fd, to: socketURL.path) else {
             let err = errno
             close(fd)
             throw OhmUnixMCPError.bindFailed(err)
@@ -422,6 +405,8 @@ public actor OhmUnixMCPServer {
             guard let self else { return }
             Task { await self.acceptPendingClients() }
         }
+        // The descriptor may go only once nothing watches it, which `cancel` alone doesn't wait for.
+        source.setCancelHandler { close(fd) }
         source.resume()
         self.acceptSource = source
     }
@@ -434,10 +419,7 @@ public actor OhmUnixMCPServer {
     public func stop() {
         acceptSource?.cancel()
         acceptSource = nil
-        if serverFD >= 0 {
-            close(serverFD)
-            serverFD = -1
-        }
+        serverFD = -1
         registry.shutdownAllAndAdvanceGeneration()
         unlinkBoundSocket()
     }
@@ -463,24 +445,12 @@ public actor OhmUnixMCPServer {
         return unlink(path) == 0
     }
 
-    private static func isListeningSocket(at pathBytes: [CChar]) -> Bool {
+    private static func isListeningSocket(at path: String) -> Bool {
         let fd = socket(AF_UNIX, SOCK_STREAM, 0)
         guard fd >= 0 else { return true }
         defer { close(fd) }
         _ = fcntl(fd, F_SETFL, O_NONBLOCK)
-        var addr = sockaddr_un()
-        addr.sun_family = sa_family_t(AF_UNIX)
-        withUnsafeMutableBytes(of: &addr.sun_path) { buf in
-            for i in 0..<pathBytes.count {
-                buf[i] = UInt8(bitPattern: pathBytes[i])
-            }
-        }
-        let result = withUnsafePointer(to: &addr) { ptr in
-            ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { sockPtr in
-                Darwin.connect(fd, sockPtr, socklen_t(MemoryLayout<sockaddr_un>.size))
-            }
-        }
-        if result == 0 { return true }
+        if UnixSocket.connect(fd, to: path) { return true }
         // Only treat ECONNREFUSED/ENOENT as a confirmed stale socket; any other error stays fail-closed.
         return errno != ECONNREFUSED && errno != ENOENT
     }
@@ -493,17 +463,20 @@ public actor OhmUnixMCPServer {
     /// True while any client session currently has at least one in-flight MCP request.
     public nonisolated var hasActiveRequests: Bool { registry.hasActiveRequests() }
 
-    /// Stop / `⌥⌘.`: answers every in-flight call with `{"kind": reason, ...}`, drops every connection, and keeps
-    /// answering later calls the same way (so agents stop retrying) until `resumeClients()` or the next `start()`.
-    public nonisolated func revokeAllClients(reason: String = OhmMCPProtocol.stoppedByUserKind) {
-        registry.revokeAll(kind: reason)
+    /// Whether the person stopped every client.
+    public nonisolated var isStopped: Bool { registry.isEveryoneStopped }
+
+    /// Answers every in-flight call with `stopped_by_user`, drops every connection, and keeps answering later calls the
+    /// same way (so agents stop retrying) until `resumeClients()` or the next `start()`.
+    public nonisolated func stopAllClients() {
+        registry.stopEveryone()
         notifyClientsChanged()
     }
 
     /// Drops one client; its later calls (same `ohm mcp` process) get `stopped_by_user` until `resumeClients()`.
     @discardableResult
-    public nonisolated func disconnectClient(id: UUID, reason: String = OhmMCPProtocol.stoppedByUserKind) -> Bool {
-        let found = registry.revoke(connectionID: id, kind: reason)
+    public nonisolated func disconnectClient(id: UUID) -> Bool {
+        let found = registry.stop(connectionID: id)
         notifyClientsChanged()
         return found
     }
@@ -553,12 +526,21 @@ public actor OhmUnixMCPServer {
                 policyContextProvider: policyContextProvider,
                 targetTabPolicyContextProvider: targetTabPolicyContextProvider,
                 clientAuthorizationHandler: clientAuthorizationHandler,
-                onClientConnectionsChanged: onClientConnectionsChanged
+                onClientConnectionsChanged: onClientConnectionsChanged,
+                onChatPages: onChatPages
             )
             acceptQueue.async {
                 Self.serveClient(session: session, context: context)
             }
         }
+    }
+
+    /// Keeps an agent Ohm started from reaching the person's tabs around its chat's rules, through a shell of its own
+    /// that runs `ohm`. Its chat has tools of its own for that.
+    public static func admission(of client: MCPClientIdentity) -> MCPClientAuthDecision {
+        guard SubprocessLifecycle.belongsToAgent(client.peerPID) else { return .allow }
+        return .deny(
+            reason: "This shell belongs to an Ask chat in Ohm. Use the chat's own `ohm` tools instead of the command.")
     }
 
     /// Verifies same-UID peer via `getpeereid`, `LOCAL_PEERPID`, and `LOCAL_PEERTOKEN`.
@@ -592,7 +574,7 @@ public actor OhmUnixMCPServer {
     }
 
     private static func serveClient(session: ClientSession, context: ServeContext) {
-        let clientFD = session.fd
+        let clientFD = session.socket.fd
         // Ensure blocking reads on accepted socket; a client that hangs up mid-reply must not SIGPIPE the app.
         let flags = fcntl(clientFD, F_GETFL, 0)
         if flags >= 0 {
@@ -693,7 +675,9 @@ public actor OhmUnixMCPServer {
                             $0.isEmpty ? nil : String($0.prefix(60))
                         },
                         clientPID: (params?["clientPID"] as? NSNumber)?.int32Value,
-                        peerPID: session.peerPID
+                        peerPID: session.peerPID,
+                        chatID: (params?["chatID"] as? String).flatMap(UUID.init(uuidString:)),
+                        spaceID: (params?["spaceID"] as? String).flatMap(UUID.init(uuidString:))
                     )
                     if let handler = context.clientAuthorizationHandler,
                         case .deny(let reason) = blockingAwait({ await handler(identity) })
@@ -780,14 +764,22 @@ public actor OhmUnixMCPServer {
         let params = (try? JSONSerialization.jsonObject(with: paramsData)) as? [String: Any]
         switch method {
         case "initialize":
-            return OhmMCPProtocol.result(id: id, OhmMCPProtocol.initializeResult(params: params))
+            return OhmMCPProtocol.result(id: id, OhmMCPProtocol.initializeResult(params: params, pack: context.pack))
 
         case "notifications/initialized", "initialized", "ping":
             return OhmMCPProtocol.result(id: id, [String: Any]())
 
+        case OhmMCPProtocol.chatPagesMethod where context.onChatPages != nil:
+            guard let chatID = (params?["chatID"] as? String).flatMap(UUID.init(uuidString:)),
+                let pages = params?["pages"] as? [String]
+            else { return OhmMCPProtocol.error(id: id, code: -32602, message: "Missing chatID or pages") }
+            await context.onChatPages?(chatID, pages)
+            return OhmMCPProtocol.result(id: id, [String: Any]())
+
         case "tools/list":
             return OhmMCPProtocol.result(
-                id: id, OhmMCPProtocol.toolsListResult(includeWorkspaceTools: context.allowWorkspaceTools))
+                id: id,
+                OhmMCPProtocol.toolsListResult(includeWorkspaceTools: context.allowWorkspaceTools, pack: context.pack))
 
         case "resources/list":
             return OhmMCPProtocol.result(id: id, OhmMCPProtocol.resourcesListResult())
@@ -802,12 +794,8 @@ public actor OhmUnixMCPServer {
             guard context.toolNames.contains(name) else {
                 return OhmMCPProtocol.error(id: id, code: -32601, message: "Tool not found: \(name)")
             }
-            if let kind = context.registry.stopKind(forPeer: session.peerPID) {
-                return OhmMCPProtocol.result(
-                    id: id,
-                    OhmMCPProtocol.toolTextResult(
-                        OhmJSON.string(OhmMCPProtocol.stoppedPayload(kind: kind)), isError: true
-                    ))
+            guard !context.registry.isStopped(peer: session.peerPID) else {
+                return OhmMCPProtocol.stoppedReply(id: id, method: method)
             }
             var args = (params?["arguments"] as? [String: Any]) ?? [:]
             // MCP clients get compact JPEG screenshots unless they ask for PNG.
@@ -826,10 +814,8 @@ public actor OhmUnixMCPServer {
             return OhmMCPProtocol.result(id: id, OhmMCPProtocol.toolCallResult(result))
 
         case "resources/read":
-            if let kind = context.registry.stopKind(forPeer: session.peerPID) {
-                let payload = OhmMCPProtocol.stoppedPayload(kind: kind)
-                return OhmMCPProtocol.error(
-                    id: id, code: -32004, message: (payload["message"] as? String) ?? kind, data: payload)
+            guard !context.registry.isStopped(peer: session.peerPID) else {
+                return OhmMCPProtocol.stoppedReply(id: id, method: method)
             }
             guard let uri = params?["uri"] as? String, !uri.isEmpty else {
                 return OhmMCPProtocol.error(id: id, code: -32602, message: "Missing resource uri")
@@ -895,6 +881,15 @@ private struct ServeContext: Sendable {
     let targetTabPolicyContextProvider: (@Sendable (UUID?) async -> AgentPolicyContext)?
     let clientAuthorizationHandler: (@Sendable (MCPClientIdentity) async -> MCPClientAuthDecision)?
     let onClientConnectionsChanged: (@Sendable ([MCPConnectedClient]) -> Void)?
+    let onChatPages: (@Sendable (_ chatID: UUID, _ takenOut: [String]) async -> Void)?
+
+    /// What this socket says its tools do: a chat's own pack, or the current one for other apps.
+    var pack: AskPack {
+        switch dispatcherSource {
+        case .shared(let dispatcher): dispatcher.pack
+        case .factory: .current
+        }
+    }
 
     /// The tools this socket lists and accepts.
     var toolNames: Set<String> {
@@ -917,18 +912,10 @@ private struct ServeContext: Sendable {
 /// dispatcher, and the tasks of its in-flight requests, so cancellation and Stop can settle each request exactly once.
 final class ClientSession: Sendable {
     let id = UUID()
-    let fd: Int32
+    let socket: SharedSocket
     let peerPID: pid_t
     let connectedAt = Date()
-    private let writeLock = Mutex<Void>(())
-    private let socketState = Mutex(SocketState())
     private let state = Mutex(State())
-
-    private struct SocketState: Sendable {
-        var closed = false
-        var shutdown = false
-        var activeOps = 0
-    }
 
     private struct InFlight: Sendable {
         let token: UUID
@@ -944,7 +931,7 @@ final class ClientSession: Sendable {
     }
 
     init(fd: Int32, peerPID: pid_t) {
-        self.fd = fd
+        socket = SharedSocket(fd: fd)
         self.peerPID = peerPID
         SubprocessLifecycle.configureBoundedSocket(fd: fd, sendTimeoutSeconds: 10)
     }
@@ -956,69 +943,12 @@ final class ClientSession: Sendable {
         state.withLock { $0.identity = identity }
     }
 
-    private func beginWrite() -> Int32? {
-        socketState.withLock { s in
-            guard !s.closed, !s.shutdown else { return nil }
-            s.activeOps += 1
-            return fd
-        }
-    }
-
-    private func endOp() {
-        let shouldClose = socketState.withLock { s -> Bool in
-            s.activeOps -= 1
-            return s.closed && s.activeOps == 0
-        }
-        if shouldClose {
-            _ = Darwin.close(fd)
-        }
-    }
-
     func send(_ object: [String: Any], useContentLength: Bool) {
         guard let body = try? JSONSerialization.data(withJSONObject: object, options: [.withoutEscapingSlashes]) else {
             return
         }
         let frame = MCPJSONRPCFraming.encodeFrame(payload: body, useContentLength: useContentLength)
-        writeLock.withLock { _ in
-            guard let targetFD = beginWrite() else { return }
-            defer { endOp() }
-            if !OhmMCPStdioBridge.writeAll(fd: targetFD, data: frame) {
-                shutdownSocket()
-            }
-        }
-    }
-
-    func shutdownSocket() {
-        let targetFD = socketState.withLock { s -> Int32? in
-            guard !s.closed, !s.shutdown else { return nil }
-            s.shutdown = true
-            s.activeOps += 1
-            return fd
-        }
-        guard let targetFD else { return }
-        defer { endOp() }
-        _ = Darwin.shutdown(targetFD, SHUT_RDWR)
-    }
-
-    func closeSocket() {
-        let action = socketState.withLock { s -> (shouldShutdown: Bool, shouldClose: Bool)? in
-            guard !s.closed else { return nil }
-            s.closed = true
-            let shouldShutdown = !s.shutdown
-            s.shutdown = true
-            if shouldShutdown {
-                s.activeOps += 1
-                return (true, false)
-            }
-            return (false, s.activeOps == 0)
-        }
-        guard let action else { return }
-        if action.shouldShutdown {
-            defer { endOp() }
-            _ = Darwin.shutdown(fd, SHUT_RDWR)
-        } else if action.shouldClose {
-            _ = Darwin.close(fd)
-        }
+        socket.write(frame)
     }
 
     fileprivate func dispatcher(from source: DispatcherSource) async -> AgentToolDispatcher {
@@ -1080,34 +1010,32 @@ final class ClientSession: Sendable {
     }
 
     /// Answers every in-flight request with the stop payload, cancels their work, and hangs up.
-    func revoke(kind: String) {
+    func stop() {
         let pending = state.withLock { s -> [MCPRequestID: InFlight] in
             defer { s.inFlight.removeAll() }
             return s.inFlight
         }
-        let payload = OhmMCPProtocol.stoppedPayload(kind: kind)
         for (requestID, entry) in pending {
             entry.task.cancel()
-            let reply: [String: Any] =
-                entry.method == "tools/call"
-                ? OhmMCPProtocol.result(
-                    id: requestID.foundationValue, OhmMCPProtocol.toolTextResult(OhmJSON.string(payload), isError: true)
-                )
-                : OhmMCPProtocol.error(
-                    id: requestID.foundationValue, code: -32004, message: (payload["message"] as? String) ?? kind,
-                    data: payload)
-            send(reply, useContentLength: entry.useContentLength)
+            send(
+                OhmMCPProtocol.stoppedReply(id: requestID.foundationValue, method: entry.method),
+                useContentLength: entry.useContentLength)
         }
-        shutdownSocket()
+        socket.shutdown()
     }
 }
 
 private final class ClientRegistry: Sendable {
+    /// Whom the person stopped, by the process that connects, until they let them go on.
+    private enum Stopped {
+        case peers(Set<pid_t>)
+        case everyone
+    }
+
     private struct State: Sendable {
         var generation: UInt64 = 0
         var sessions: [UUID: ClientSession] = [:]
-        var stopAllKind: String?
-        var stoppedPeers: [pid_t: String] = [:]
+        var stopped = Stopped.peers([])
     }
 
     private let state = Mutex(State())
@@ -1126,7 +1054,7 @@ private final class ClientRegistry: Sendable {
 
     func close(_ session: ClientSession) {
         state.withLock { _ = $0.sessions.removeValue(forKey: session.id) }
-        session.closeSocket()
+        session.socket.close()
     }
 
     /// Shuts live sessions down (a session's descriptor is closed only by `close`, so it can't be recycled under us);
@@ -1136,11 +1064,18 @@ private final class ClientRegistry: Sendable {
             s.generation &+= 1
             return Array(s.sessions.values)
         }
-        for session in sessions { session.shutdownSocket() }
+        for session in sessions { session.socket.shutdown() }
     }
 
-    func stopKind(forPeer pid: pid_t) -> String? {
-        state.withLock { $0.stopAllKind ?? $0.stoppedPeers[pid] }
+    var isEveryoneStopped: Bool { state.withLock { if case .everyone = $0.stopped { true } else { false } } }
+
+    func isStopped(peer: pid_t) -> Bool {
+        state.withLock {
+            switch $0.stopped {
+            case .peers(let peers): peers.contains(peer)
+            case .everyone: true
+            }
+        }
     }
 
     func cancelAllInFlight() {
@@ -1148,30 +1083,25 @@ private final class ClientRegistry: Sendable {
         for session in sessions { session.cancelAllInFlight() }
     }
 
-    func revokeAll(kind: String) {
+    func stopEveryone() {
         let sessions = state.withLock { s -> [ClientSession] in
-            s.stopAllKind = kind
+            s.stopped = .everyone
             return Array(s.sessions.values)
         }
-        for session in sessions { session.revoke(kind: kind) }
+        for session in sessions { session.stop() }
     }
 
-    func revoke(connectionID: UUID, kind: String) -> Bool {
+    func stop(connectionID: UUID) -> Bool {
         let session = state.withLock { s -> ClientSession? in
             guard let session = s.sessions[connectionID] else { return nil }
-            s.stoppedPeers[session.peerPID] = kind
+            if case .peers(let peers) = s.stopped { s.stopped = .peers(peers.union([session.peerPID])) }
             return session
         }
-        session?.revoke(kind: kind)
+        session?.stop()
         return session != nil
     }
 
-    func resume() {
-        state.withLock { s in
-            s.stopAllKind = nil
-            s.stoppedPeers.removeAll()
-        }
-    }
+    func resume() { state.withLock { $0.stopped = .peers([]) } }
 
     func connectedClients() -> [MCPConnectedClient] {
         let sessions = state.withLock { Array($0.sessions.values) }

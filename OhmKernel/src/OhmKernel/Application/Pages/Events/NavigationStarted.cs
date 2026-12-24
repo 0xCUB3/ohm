@@ -15,9 +15,10 @@ public sealed record NavigationStarted(Guid PageId, string Url, bool SameDocumen
     /// it off from the page that opened it, as a sign-in window's redirects
     /// would. A navigation that replays the page's history stays on the
     /// engine that holds it: going back or forward is not a new navigation.
+    /// So does one within the site the person moved the page's engine on.
     internal override void Apply(Pages pages, Page page, PageTurn turn) {
-        if (!SameDocument && !page.OpenedByPage && !page.History.Replays(Url) && pages.Shown(page) is { } space && pages.Chosen(space, Url) is { } chosen
-            && !ReferenceEquals(chosen, page.Engine))
+        if (!SameDocument && !page.OpenedByPage && !page.History.Replays(Url) && pages.Shown(page) is { } space
+            && pages.Destined(page, space, Url) is { } chosen)
             pages.Rehost(page, chosen, Url, RehostReason.SiteChoice, turn);
     }
 

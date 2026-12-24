@@ -27,6 +27,7 @@ public abstract record DataDeletionIntent(Guid RequestId) : Intent {
     internal sealed override IReadOnlyList<Change> Route(OhmApp app) =>
         app.Turn(changes => {
             Guard(app.Device);
+            app.Pages.SignIns.Abandon(app.Pages, app.Issue);
             app.DataDeletions.Handle(this, changes, app.Issue);
         });
 

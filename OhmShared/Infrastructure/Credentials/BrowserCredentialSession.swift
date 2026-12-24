@@ -34,6 +34,10 @@ final class BrowserCredentialSession {
 
     let state: BrowserCredentialPageState<FillTarget>
     private(set) var isEnabled: Bool
+    /// Hears what the person pressed, and in which frame.
+    @ObservationIgnored var pressed: ((BrowserCredentialFormMessage, BrowserContentFrame, CredentialOrigin) -> Void)?
+    /// The latest frame of the page that is a provider's own, as Google's button is.
+    @ObservationIgnored private(set) var providerFrame: BrowserContentFrame?
     @ObservationIgnored private let supportsAccess: Bool
     @ObservationIgnored private let httpAuthentication: BrowserHTTPAuthenticationSession
     /// The request whose popup holds its field's keys, where that field is,
@@ -44,6 +48,8 @@ final class BrowserCredentialSession {
     /// documents were told each by, with the documents told besides the
     /// main one, which hear when it is through whatever they became since.
     @ObservationIgnored private var agentInputs: [UUID: [BrowserContentFrame]] = [:]
+    /// Whether an agent's input is on its way to the page.
+    var isAgentActing: Bool { !agentInputs.isEmpty }
     /// The documents the bridge reported from that the engine names, newest
     /// last, which hear of each agent's input.
     @ObservationIgnored private var documents: [BrowserContentFrame] = []
@@ -71,7 +77,7 @@ final class BrowserCredentialSession {
 
     func receive(_ body: Any, from frame: BrowserContentFrame, topLevelURL: URL?, evaluate: Evaluate? = nil) {
         guard isEnabled,
-            let decoded = BrowserCredentialFormMessage(body: body),
+            let message = BrowserCredentialFormMessage(body: body),
             let frameOrigin = CredentialOrigin(
                 securityProtocol: frame.securityProtocol,
                 host: frame.host,
@@ -81,15 +87,24 @@ final class BrowserCredentialSession {
             let topLevelOrigin = CredentialOrigin(url: topLevelURL)
         else { return }
         remember(frame)
+        if !frame.isMainFrame, frameOrigin.host != topLevelOrigin.host,
+            SignInProvider.all.contains(where: { $0.addresses.contains(frameOrigin.host) })
+        {
+            providerFrame = frame
+        }
+        if message.event == .press {
+            pressed?(message, frame, frameOrigin)
+            return
+        }
         // What an agent's input set off is not the person's: it neither opens
         // the popup nor answers it.
-        guard agentInputs.isEmpty || !decoded.event.drivesPopup else { return }
+        guard agentInputs.isEmpty || !message.event.drivesPopup else { return }
         // A frame the engine draws in its own view can't measure where it
         // sits in the page; the engine does, so its field can be pointed at.
-        let message = frame.viewportOffset.map { decoded.placed(atFrameOffset: $0) } ?? decoded
+        let placed = frame.viewportOffset.map { message.placed(atFrameOffset: $0) } ?? message
 
         state.receive(
-            message,
+            placed,
             frameOrigin: frameOrigin,
             topLevelOrigin: topLevelOrigin,
             isMainFrame: frame.isMainFrame,
@@ -118,7 +133,9 @@ final class BrowserCredentialSession {
     /// Fills a saved login into the fields the core chose: its username, and
     /// its password where the form asks for one, so a username step takes
     /// the username alone.
-    func fill(_ credential: BrowserCredential, for requestID: UUID, evaluate: Evaluate) async throws {
+    func fill(
+        _ credential: BrowserCredential, for requestID: UUID, evaluate: Evaluate
+    ) async throws {
         guard isEnabled else {
             throw BrowserCredentialFillError.staleOrMismatchedRequest
         }
@@ -143,6 +160,20 @@ final class BrowserCredentialSession {
         try await fill(
             entries, generated: true, into: context.target, expectedOrigin: context.request.origin, evaluate: evaluate)
         state.completeGeneratedPasswordFill(requestID: requestID)
+    }
+
+    /// Fills the pieces the core spread a one-time code into, each into the
+    /// field it named.
+    func fillCode(_ entries: [OneTimeCodeEntry], for requestID: UUID, evaluate: Evaluate) async throws {
+        guard isEnabled, let request = state.fillRequest, request.id == requestID, request.codeFields != nil,
+            let target = state.fillTarget(for: requestID)
+        else {
+            throw BrowserCredentialFillError.staleOrMismatchedRequest
+        }
+        try await fill(
+            entries.map { ["index": $0.field, "value": $0.text] }, generated: false, into: target,
+            expectedOrigin: request.origin, evaluate: evaluate)
+        state.dismissFillRequest()
     }
 
     /// What the form's username field holds now, empty when the person

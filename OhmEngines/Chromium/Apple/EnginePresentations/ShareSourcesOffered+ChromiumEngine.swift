@@ -2,16 +2,14 @@
     import Foundation
 
     extension ShareSourcesOffered {
-        /// The page asks the person which tab to share, or to go on to the
-        /// system's picker. A page nobody shows refuses the request, so it
-        /// never waits for an answer that cannot come.
+        /// Goes straight to the system's picker of windows and displays, as
+        /// Safari does. The engine answers the page with what the person picks
+        /// there, or with a refusal when they pick nothing, and macOS shows
+        /// that sharing is on and stops it. A page nobody shows is refused.
         @MainActor func present(on engine: ChromiumEngine) {
-            guard let page = engine.presentedPage(pageID) else {
-                engine.pages?.request(
-                    ChooseShareSource(pageID: pageID, shareID: shareID, choice: .cancel, tabPageID: nil, audio: false))
-                return
-            }
-            page.observer(BrowserPageShareSourcesOffered(offer: BrowserShareSourceOffer(self)))
+            let choice: ShareSourceChoice = engine.presentedPage(pageID) == nil ? .cancel : .windowOrScreen
+            engine.pages?.request(
+                ChooseShareSource(pageID: pageID, shareID: shareID, choice: choice, tabPageID: nil, audio: false))
         }
     }
 #endif

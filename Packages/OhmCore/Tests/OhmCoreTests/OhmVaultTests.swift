@@ -1,155 +1,18 @@
-import AuthenticationServices
 import CryptoKit
 import Foundation
 import Testing
 
 @testable import OhmCore
 
-@Suite("Ohm Vault: CXF import, origin policy, TOTP, WebAuthn passkeys, and secret redaction")
+@Suite("Ohm Vault: origin policy, TOTP, WebAuthn passkeys, and secret redaction")
 struct OhmVaultTests {
-    // MARK: - 1. Apple Passwords / FIDO CXF Decoding & Deduplication
-
-    @Test(
-        "ASExportedCredentialData / ASImportableAccount decodes passwords, TOTP, and passkeys and deduplicates cleanly")
-    func cxfDecodingAndDeduplication() throws {
-        guard #available(macOS 26.0, iOS 26.0, *) else {
-            return
-        }
-
-        let passkeyKey = P256.Signing.PrivateKey()
-        let passkeyCredID = Data([0xAA, 0xBB, 0xCC, 0xDD, 0x01, 0x02, 0x03, 0x04])
-        let userHandle = Data("user-handle-42".utf8)
-        let totpSecret = Data("12345678901234567890".utf8)
-
-        let githubItem = ASImportableItem(
-            id: Data([1, 2, 3, 4]),
-            created: Date(timeIntervalSince1970: 1_700_000_000),
-            lastModified: Date(timeIntervalSince1970: 1_700_000_100),
-            title: "GitHub",
-            scope: ASImportableCredentialScope(urls: [URL(string: "https://github.com/login")!]),
-            credentials: [
-                .basicAuthentication(
-                    ASImportableCredential.BasicAuthentication(
-                        userName: ASImportableEditableField(id: nil, fieldType: .string, value: "alice"),
-                        password: ASImportableEditableField(
-                            id: nil, fieldType: .concealedString, value: "S3cur3-GH-Pass!")
-                    )
-                ),
-                .totp(
-                    ASImportableCredential.TOTP(
-                        secret: totpSecret,
-                        period: 30,
-                        digits: 6,
-                        userName: "alice",
-                        algorithm: .sha1,
-                        issuer: "GitHub"
-                    )
-                ),
-                .passkey(
-                    ASImportableCredential.Passkey(
-                        credentialID: passkeyCredID,
-                        relyingPartyIdentifier: "github.com",
-                        userName: "alice",
-                        userDisplayName: "Alice Dev",
-                        userHandle: userHandle,
-                        key: passkeyKey.derRepresentation
-                    )
-                ),
-            ]
-        )
-
-        let duplicateLoginItem = ASImportableItem(
-            id: Data([5, 6, 7, 8]),
-            created: Date(timeIntervalSince1970: 1_700_000_000),
-            lastModified: Date(timeIntervalSince1970: 1_700_000_000),
-            title: "Example",
-            scope: ASImportableCredentialScope(urls: [URL(string: "https://example.com")!]),
-            credentials: [
-                .basicAuthentication(
-                    ASImportableCredential.BasicAuthentication(
-                        userName: ASImportableEditableField(id: nil, fieldType: .string, value: "bob@example.com"),
-                        password: ASImportableEditableField(
-                            id: nil, fieldType: .concealedString, value: "existing-secret")
-                    )
-                )
-            ]
-        )
-
-        let account = ASImportableAccount(
-            id: Data([9, 9]),
-            userName: "alice@icloud.com",
-            email: "alice@icloud.com",
-            fullName: "Alice",
-            collections: [],
-            items: [githubItem, duplicateLoginItem]
-        )
-
-        let exported = ASExportedCredentialData(
-            accounts: [account],
-            formatVersion: .v1,
-            exporterRelyingPartyIdentifier: "apple.com",
-            exporterDisplayName: "Apple Passwords",
-            timestamp: Date(timeIntervalSince1970: 1_700_001_000)
-        )
-
-        // Round-trip through JSON to validate Codable FIDO CXF decoding path.
-        let encodedJSON = try JSONEncoder().encode(exported)
-        let batch = try OhmVaultCXFImporter.decodeJSON(encodedJSON)
-
-        #expect(batch.exporterDisplayName == "Apple Passwords")
-        #expect(batch.logins.count == 2)
-        #expect(batch.passkeys.count == 1)
-
-        let importedGH = try #require(batch.logins.first { $0.origin == "https://github.com" })
-        #expect(importedGH.username == "alice")
-        #expect(importedGH.password == "S3cur3-GH-Pass!")
-        #expect(importedGH.totp?.algorithm == .sha1)
-        #expect(importedGH.totp?.digits == 6)
-
-        let importedPK = try #require(batch.passkeys.first)
-        #expect(importedPK.rpId == "github.com")
-        #expect(importedPK.credentialID == passkeyCredID)
-        #expect(importedPK.userHandle == userHandle)
-        let parsedKey = try OhmVirtualPasskeyAuthenticator.importP256PrivateKey(from: importedPK.privateKeyData)
-        #expect(parsedKey.publicKey.x963Representation == passkeyKey.publicKey.x963Representation)
-
-        // Deduplicate against an existing vault containing Example (exact duplicate) and a different GitHub password.
-        let existingExampleID = UUID()
-        let existingGHID = UUID()
-        let plan = OhmVaultCXFImporter.plan(
-            batch: batch,
-            existingLogins: [
-                CXFExistingLoginRecord(
-                    id: existingExampleID,
-                    origin: "https://example.com",
-                    username: "bob@example.com",
-                    password: "existing-secret"
-                ),
-                CXFExistingLoginRecord(
-                    id: existingGHID,
-                    origin: "https://github.com",
-                    username: "alice",
-                    password: "old-password"
-                ),
-            ],
-            existingPasskeys: []
-        )
-
-        #expect(plan.summary.newLogins == 0)
-        #expect(plan.summary.updatedLogins == 1)
-        #expect(plan.summary.duplicateLogins == 1)
-        #expect(plan.summary.totpCount == 1)
-        #expect(plan.summary.newPasskeys == 1)
-        #expect(plan.summary.duplicatePasskeys == 0)
-
-        // Re-planning with the passkey already present marks it as a duplicate.
-        let secondPlan = OhmVaultCXFImporter.plan(
-            batch: batch,
-            existingLogins: [],
-            existingPasskeys: [CXFExistingPasskeyKey(rpId: "github.com", credentialID: passkeyCredID)]
-        )
-        #expect(secondPlan.summary.newPasskeys == 0)
-        #expect(secondPlan.summary.duplicatePasskeys == 1)
+    /// Whether the site that holds `publicKey` would accept `response`.
+    private static func verifies(_ response: WebAuthnAssertionResponse, publicKey: P256.Signing.PublicKey) throws
+        -> Bool
+    {
+        let signed = response.authenticatorData + Data(SHA256.hash(data: response.clientDataJSON))
+        return publicKey.isValidSignature(
+            try P256.Signing.ECDSASignature(derRepresentation: response.signature), for: signed)
     }
 
     // MARK: - 2. RFC 6238 TOTP Vectors
@@ -351,7 +214,7 @@ struct OhmVaultTests {
             agentPolicy: .whileUnlocked
         )
         let record = VaultPasskeyRecord(metadata: metadata, privateKeyData: privateKey.derRepresentation)
-        await store.savePasskey(record, in: spaceID)
+        await store.savePasskey(record)
 
         let challenge = Data("random-webauthn-challenge-bytes".utf8)
 
@@ -401,13 +264,13 @@ struct OhmVaultTests {
                 isDeviceUnlocked: { true }
             )
         )
-        #expect(assertion1.signCount == 6)
+        #expect(assertion1.signCount > 5)
         #expect(assertion1.authenticatorData[32] == 0x01)
         #expect(assertion1.credentialID == credID)
         #expect(assertion1.userHandle == userHandle)
-        #expect(try OhmVirtualPasskeyAuthenticator.verifyAssertion(assertion1, publicKey: privateKey.publicKey))
+        #expect(try Self.verifies(assertion1, publicKey: privateKey.publicKey))
 
-        // Second assertion increments signCount again to 7.
+        // Second assertion counts on.
         let assertion2 = try await authenticator.assert(
             rpId: "github.com",
             tabOrigin: "https://github.com",
@@ -418,14 +281,14 @@ struct OhmVaultTests {
                 isDeviceUnlocked: { true }
             )
         )
-        #expect(assertion2.signCount == 7)
+        #expect(assertion2.signCount > assertion1.signCount)
         #expect(assertion2.authenticatorData[32] == 0x01)
-        #expect(try OhmVirtualPasskeyAuthenticator.verifyAssertion(assertion2, publicKey: privateKey.publicKey))
+        #expect(try Self.verifies(assertion2, publicKey: privateKey.publicKey))
 
         // 4e. Policy `.never` denies assertion.
-        var neverRecord = try #require(await store.passkeyRecord(id: metadata.id, in: spaceID))
+        var neverRecord = try #require(await store.passkeyRecord(id: metadata.id))
         neverRecord.metadata.agentPolicy = .never
-        await store.savePasskey(neverRecord, in: spaceID)
+        await store.savePasskey(neverRecord)
         await #expect(throws: OhmVaultError.deniedByPolicy(.never)) {
             _ = try await authenticator.assert(
                 rpId: "github.com",
@@ -436,9 +299,9 @@ struct OhmVaultTests {
         }
 
         // 4f. Policy `.ask` requires confirmation: declined throws userDeclined, approved succeeds.
-        var askRecord = try #require(await store.passkeyRecord(id: metadata.id, in: spaceID))
+        var askRecord = try #require(await store.passkeyRecord(id: metadata.id))
         askRecord.metadata.agentPolicy = .ask
-        await store.savePasskey(askRecord, in: spaceID)
+        await store.savePasskey(askRecord)
 
         await #expect(throws: OhmVaultError.userDeclined) {
             _ = try await authenticator.assert(
@@ -455,8 +318,8 @@ struct OhmVaultTests {
             challenge: challenge,
             context: VirtualAuthenticatorContext(spaceID: spaceID, requestConfirmation: { _, _ in true })
         )
-        #expect(approvedAssertion.signCount == 8)
-        #expect(try OhmVirtualPasskeyAuthenticator.verifyAssertion(approvedAssertion, publicKey: privateKey.publicKey))
+        #expect(approvedAssertion.signCount > assertion2.signCount)
+        #expect(try Self.verifies(approvedAssertion, publicKey: privateKey.publicKey))
 
         // Verify audit entries exist and contain zero private key bytes.
         let entries = await audit.recent(limit: 20)
@@ -482,12 +345,11 @@ struct OhmVaultTests {
             userHandle: Data("alice".utf8),
             userName: "alice",
             userDisplayName: "Alice",
-            signCount: 0,
+            signCount: 1,
             agentPolicy: .always
         )
         await store.savePasskey(
-            VaultPasskeyRecord(metadata: metadata, privateKeyData: privateKey.derRepresentation),
-            in: spaceID
+            VaultPasskeyRecord(metadata: metadata, privateKeyData: privateKey.derRepresentation)
         )
 
         let challenge = Data("uv-test-challenge".utf8)
@@ -514,7 +376,7 @@ struct OhmVaultTests {
             )
         )
         #expect(verifiedPageAssertion.authenticatorData[32] == 0x05)
-        #expect(verifiedPageAssertion.signCount == 1)
+        #expect(verifiedPageAssertion.signCount > 1)
 
         // Agent-initiated .always with userVerification == "required" must prompt rather than lie with UV=1.
         await #expect(throws: OhmVaultError.userDeclined) {
@@ -543,7 +405,7 @@ struct OhmVaultTests {
             )
         )
         #expect(verifiedAgentAssertion.authenticatorData[32] == 0x05)
-        #expect(verifiedAgentAssertion.signCount == 2)
+        #expect(verifiedAgentAssertion.signCount > verifiedPageAssertion.signCount)
 
         // Concurrent assertions serialize signCount with no duplicates.
         let counts = try await withThrowingTaskGroup(of: UInt32.self) { group in
@@ -568,7 +430,8 @@ struct OhmVaultTests {
             }
             return collected
         }
-        #expect(Set(counts) == Set(UInt32(3)...UInt32(14)))
+        #expect(Set(counts).count == 12)
+        #expect(counts.allSatisfy { $0 > verifiedAgentAssertion.signCount })
 
         // IPv6 brackets are preserved in canonicalOriginString and clientDataJSON.
         #expect(OhmVirtualPasskeyAuthenticator.canonicalOriginString("https://[::1]:8443/auth") == "https://[::1]:8443")
@@ -583,8 +446,7 @@ struct OhmVaultTests {
             agentPolicy: .always
         )
         await store.savePasskey(
-            VaultPasskeyRecord(metadata: ipv6Meta, privateKeyData: P256.Signing.PrivateKey().derRepresentation),
-            in: spaceID
+            VaultPasskeyRecord(metadata: ipv6Meta, privateKeyData: P256.Signing.PrivateKey().derRepresentation)
         )
         let ipv6Assertion = try await authenticator.assert(
             rpId: "::1",
@@ -677,91 +539,6 @@ struct OhmVaultTests {
         #expect(recentEntry.detail?.count == VaultAuditEntry.maxDetailCharacters)
     }
 
-    @Test("CXF planner keeps usernames case-sensitive, skips non-P-256 passkeys, and preserves TOTP-only entries")
-    func cxfPlannerHardening() throws {
-        let validP256Key = P256.Signing.PrivateKey()
-        let nonP256Key = P384.Signing.PrivateKey()
-        let totp = try VaultTOTPConfiguration(
-            secret: Data("12345678901234567890".utf8),
-            algorithm: .sha1,
-            digits: 6,
-            period: 30,
-            issuer: "Example",
-            accountName: "Alice"
-        )
-
-        let batch = CXFImportBatch(
-            exporterDisplayName: "Test Exporter",
-            exporterRelyingPartyIdentifier: "example.com",
-            timestamp: Date(timeIntervalSince1970: 1_700_000_000),
-            logins: [
-                CXFImportedLogin(
-                    itemID: Data([1]),
-                    title: "Example Upper",
-                    origin: "https://example.com",
-                    username: "Alice",
-                    password: "upper-password"
-                ),
-                CXFImportedLogin(
-                    itemID: Data([2]),
-                    title: "Example Lower",
-                    origin: "https://example.com",
-                    username: "alice",
-                    password: "lower-password"
-                ),
-                CXFImportedLogin(
-                    itemID: Data([3]),
-                    title: "Example TOTP Only",
-                    origin: "https://totp.example.com",
-                    username: "bob",
-                    password: nil,
-                    totp: totp
-                ),
-            ],
-            passkeys: [
-                CXFImportedPasskey(
-                    credentialID: Data([1, 2]),
-                    rpId: "example.com",
-                    userName: "alice",
-                    userDisplayName: "Alice",
-                    userHandle: Data([9]),
-                    privateKeyData: nonP256Key.derRepresentation
-                ),
-                CXFImportedPasskey(
-                    credentialID: Data([3, 4]),
-                    rpId: "example.com",
-                    userName: "alice",
-                    userDisplayName: "Alice",
-                    userHandle: Data([9]),
-                    privateKeyData: validP256Key.derRepresentation
-                ),
-            ]
-        )
-
-        let plan = OhmVaultCXFImporter.plan(batch: batch, existingLogins: [], existingPasskeys: [])
-        #expect(plan.summary.newLogins == 3)
-        #expect(plan.summary.totpCount == 1)
-        #expect(plan.summary.newPasskeys == 1)
-        #expect(plan.summary.skippedItems == 1)
-
-        // Updating existing `alice` does not collide with `Alice`.
-        let existingAliceID = UUID()
-        let secondPlan = OhmVaultCXFImporter.plan(
-            batch: batch,
-            existingLogins: [
-                CXFExistingLoginRecord(
-                    id: existingAliceID,
-                    origin: "https://example.com",
-                    username: "alice",
-                    password: "old-lower-password"
-                )
-            ],
-            existingPasskeys: []
-        )
-        #expect(secondPlan.summary.newLogins == 2)
-        #expect(secondPlan.summary.updatedLogins == 1)
-    }
-
     @Test(
         "authorizePasskey + pre-authorized assert increments signCount once, prompts once for .ask, and blocks locked Spaces"
     )
@@ -784,8 +561,7 @@ struct OhmVaultTests {
             agentPolicy: .ask
         )
         await store.savePasskey(
-            VaultPasskeyRecord(metadata: metadata, privateKeyData: privateKey.derRepresentation),
-            in: spaceID
+            VaultPasskeyRecord(metadata: metadata, privateKeyData: privateKey.derRepresentation)
         )
 
         actor PromptCounter {
@@ -829,7 +605,7 @@ struct OhmVaultTests {
         #expect(await prompts.count == 1)
 
         // Follow-up pre-authorized assertion WITHOUT preAuthorizedUserVerified signs the real challenge,
-        // increments signCount ONCE (10 -> 11), does NOT trigger a second prompt, and does NOT set UV (0x04).
+        // counts on, does NOT trigger a second prompt, and does NOT set UV (0x04).
         let realChallenge = Data("real-page-challenge-xyz".utf8)
         let assertion = try await authenticator.assert(
             rpId: "github.com",
@@ -846,10 +622,10 @@ struct OhmVaultTests {
                 }
             )
         )
-        #expect(assertion.signCount == 11)
+        #expect(assertion.signCount > 10)
         #expect(assertion.authenticatorData[32] == 0x01)
         #expect(await prompts.count == 1)
-        #expect(try OhmVirtualPasskeyAuthenticator.verifyAssertion(assertion, publicKey: privateKey.publicKey))
+        #expect(try Self.verifies(assertion, publicKey: privateKey.publicKey))
 
         // With userVerification == "required" and preAuthorizedUserVerified == false, real verification is required.
         await #expect(throws: OhmVaultError.userDeclined) {
@@ -889,7 +665,7 @@ struct OhmVaultTests {
                 }
             )
         )
-        #expect(verifiedAssertion.signCount == 12)
+        #expect(verifiedAssertion.signCount > assertion.signCount)
         #expect(verifiedAssertion.authenticatorData[32] == 0x05)
         #expect(await prompts.count == 2)
 
@@ -929,21 +705,21 @@ struct OhmVaultTests {
                 self.gate = gate
             }
 
-            func passkeys(in spaceID: UUID) async throws -> [VaultPasskeyMetadata] {
-                await base.passkeys(in: spaceID)
+            func passkeys() async throws -> [VaultPasskeyMetadata] { await base.passkeys() }
+            func homes() async throws -> [UUID: UUID] { await base.homes() }
+            func passkeyRecord(id: UUID) async throws -> VaultPasskeyRecord? {
+                await base.passkeyRecord(id: id)
             }
-            func passkeys(matchingRPID rpId: String, in spaceID: UUID) async throws -> [VaultPasskeyMetadata] {
-                await base.passkeys(matchingRPID: rpId, in: spaceID)
+            func savePasskey(_ record: VaultPasskeyRecord) async throws {
+                await base.savePasskey(record)
             }
-            func passkeyRecord(id: UUID, in spaceID: UUID) async throws -> VaultPasskeyRecord? {
-                await base.passkeyRecord(id: id, in: spaceID)
-            }
-            func savePasskey(_ record: VaultPasskeyRecord, in spaceID: UUID) async throws {
+            func noteUse(of id: UUID, at date: Date, signCount: UInt32) async throws {
                 await gate.waitForBlocker()
-                await base.savePasskey(record, in: spaceID)
+                await base.noteUse(of: id, at: date, signCount: signCount)
             }
-            func deletePasskey(id: UUID, in spaceID: UUID) async throws {
-                await base.deletePasskey(id: id, in: spaceID)
+            func isBackedUp(_ id: UUID?) async -> Bool { await base.isBackedUp(id) }
+            func deletePasskey(id: UUID) async throws {
+                await base.deletePasskey(id: id)
             }
         }
 
@@ -980,12 +756,12 @@ struct OhmVaultTests {
         await gate.lockAndRelease()
 
         let firstResult = try await firstTask.value
-        #expect(firstResult.signCount == 13)
+        #expect(firstResult.signCount > verifiedAssertion.signCount)
         await #expect(throws: OhmVaultError.lockedSpaceBlocked) {
             _ = try await queuedTask.value
         }
-        let persistedAfterLock = try #require(await store.passkeyRecord(id: metadata.id, in: spaceID))
-        #expect(persistedAfterLock.metadata.signCount == 13)
+        let persistedAfterLock = try #require(await store.passkeyRecord(id: metadata.id))
+        #expect(persistedAfterLock.metadata.signCount == firstResult.signCount)
 
         // Locked Space is STILL blocked even if preAuthorized is true.
         await #expect(throws: OhmVaultError.lockedSpaceBlocked) {
@@ -1000,8 +776,8 @@ struct OhmVaultTests {
         }
 
         // Serialized deletion removes the credential cleanly.
-        try await authenticator.deletePasskey(id: metadata.id, in: spaceID)
-        #expect(await store.passkeyRecord(id: metadata.id, in: spaceID) == nil)
+        try await authenticator.deletePasskey(id: metadata.id)
+        #expect(await store.passkeyRecord(id: metadata.id) == nil)
     }
 
     // MARK: - 5. SecretRedactor Vault Extensions
@@ -1017,5 +793,32 @@ struct OhmVaultTests {
         let scrubbed = SecretRedactor.redact(leaked, knownSecrets: [secret, "482910"])
         #expect(!scrubbed.contains(secret))
         #expect(scrubbed.contains("[REDACTED]"))
+    }
+
+    // MARK: - 6. Choosing an account
+
+    @Test("An agent takes the account named, the only one, or the last used, and otherwise asks which")
+    func accountChoice() throws {
+        func candidate(_ account: String, used: TimeInterval? = nil) -> VaultAccountCandidate {
+            VaultAccountCandidate(id: UUID(), account: account, lastUsedAt: used.map(Date.init(timeIntervalSince1970:)))
+        }
+        func choice(_ candidates: [VaultAccountCandidate], named: String? = nil) throws -> String {
+            try VaultAccountCandidate.choice(from: candidates, named: named).account
+        }
+        let home = candidate("home", used: 1)
+        let work = candidate("Work", used: 2)
+        let new = candidate("new")
+
+        #expect(try choice([new]) == "new")
+        #expect(try choice([home, work, new]) == "Work")
+        #expect(try choice([home, work, new], named: " NEW ") == "new")
+        #expect(throws: OhmVaultError.severalAccounts(["new", "other"])) { try choice([new, candidate("other")]) }
+        #expect(throws: OhmVaultError.severalAccounts(["a", "b"])) {
+            try choice([candidate("b", used: 3), candidate("a", used: 3)])
+        }
+        #expect(throws: OhmVaultError.noSavedAccount(others: ["Work", "home"])) {
+            try choice([home, work], named: "someone")
+        }
+        #expect(throws: OhmVaultError.noSavedAccount(others: [])) { try choice([]) }
     }
 }

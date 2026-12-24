@@ -1,6 +1,7 @@
 import Foundation
 import OhmCore
 import OhmPageProbe
+import Synchronization
 import Testing
 
 @testable import OhmAgentRuntime
@@ -9,8 +10,6 @@ import Testing
 struct OhmVaultRuntimeTests {
     private actor MockVaultBridge: OhmBrowserBridge {
         let tabID = UUID()
-        let spaceID = UUID()
-        let credID = UUID()
 
         func listTabs(includePrivate: Bool) async -> [AgentTabSummary] {
             [
@@ -44,105 +43,104 @@ struct OhmVaultRuntimeTests {
         func screenshot(tabID: UUID, annotated: Bool) async throws -> Data { Data() }
         func evaluateReadOnly(tabID: UUID, expression: String) async throws -> String { "" }
 
-        func vaultList(origin: String?) async throws -> [VaultCredentialSummary] {
-            [
-                VaultCredentialSummary(
-                    id: credID,
-                    spaceID: spaceID,
-                    origin: "https://github.com",
-                    rpId: "github.com",
-                    username: "alice",
-                    hasPassword: true,
-                    hasTOTP: true,
-                    hasPasskey: true,
-                    policy: .whileUnlocked,
-                    passkeyCredentialID: "cred-abc"
-                )
-            ]
+        /// What the page answers each turn of a sign-in with, in order.
+        private var outcomes: [SignInOutcome] = []
+        private(set) var turns: [SignInTurn] = []
+        private(set) var isWaiting = true
+
+        func answer(_ outcomes: [SignInOutcome]) { (self.outcomes, turns, isWaiting) = (outcomes, [], true) }
+        func finishWaiting() { isWaiting = false }
+
+        func signIn(tabID: UUID, _ turn: SignInTurn) async throws -> SignInOutcome {
+            turns.append(turn)
+            return outcomes.removeFirst()
         }
 
-        func vaultFill(tabID: UUID, credentialID: UUID) async throws -> VaultFillResult {
-            VaultFillResult(ok: true, filled: ["username", "password"])
-        }
+        func isWaiting(for need: SignInNeed, tabID: UUID) async -> Bool? { isWaiting }
+        func signInHint(tabID: UUID) async -> String? { SignInWay(method: "Google", account: "ada@mail.example").hint }
+    }
 
-        func vaultTOTP(tabID: UUID, credentialID: UUID) async throws -> VaultFillResult {
-            VaultFillResult(ok: true, filled: ["totp"])
-        }
+    private static let google = SignInWay(method: "Google", account: "ada@mail.example")
 
-        func vaultPasskey(tabID: UUID, credentialID: UUID) async throws -> VaultPasskeyResult {
-            VaultPasskeyResult(ok: true, rpId: "github.com", credentialID: "cred-abc", signCount: 3)
+    /// One call of `browser_sign_in` where `answer` is the person's, with what they were asked and what the chat heard.
+    private func signIn(
+        _ bridge: MockVaultBridge, mode: TrustDialMode, isPrivate: Bool = false,
+        answer: @escaping @Sendable (AgentApprovalRequest) async -> Bool = { _ in true }
+    ) async -> (result: AgentToolResult, asked: [AgentApprovalRequest], uses: [VaultUse]) {
+        let asked = Mutex<[AgentApprovalRequest]>([])
+        let uses = Mutex<[VaultUse]>([])
+        let context = AgentPolicyContext(
+            isPrivateSpace: isPrivate, trustDialMode: mode,
+            approvalHandler: { request in
+                asked.withLock { $0.append(request) }
+                return await answer(request)
+            }, onVaultUsed: { use in uses.withLock { $0.append(use) } })
+        let result = await AgentToolDispatcher(bridge: bridge).dispatch(
+            AgentToolCall(name: "browser_sign_in", argumentsJSON: "{}"), context: context)
+        return (result, asked.withLock { $0 }, uses.withLock { $0 })
+    }
+
+    @Test("A sign-in needs the person's yes where it has none, and nothing signs in after their no")
+    func signInAsksOnce() async {
+        let bridge = MockVaultBridge()
+        let id = UUID()
+        let ask = SignInOutcome.asksFirst(id: id, way: Self.google, site: "github.com")
+
+        await bridge.answer([ask, .signedIn(Self.google)])
+        let allowed = await signIn(bridge, mode: .ask)
+        #expect(!allowed.result.isError && allowed.result.contentJSON.contains("signedIn"))
+        #expect(allowed.asked.map(\.domain) == ["github.com"])
+        #expect(await bridge.turns == [.begin(account: nil), .allowed(id)])
+        #expect(
+            allowed.uses == [
+                VaultUse(kind: .signIn(method: "Google"), site: "github.com", account: Self.google.account)
+            ])
+
+        // A chat in Full Access is asked too, once the vault says this Mac isn't in it.
+        await bridge.answer([ask, .signedIn(Self.google)])
+        #expect(await signIn(bridge, mode: .handsFree).asked.count == 1)
+
+        await bridge.answer([ask])
+        let declined = await signIn(bridge, mode: .ask) { _ in false }
+        #expect(declined.result.isError && declined.uses.isEmpty)
+        #expect(await bridge.turns == [.begin(account: nil)])
+
+        await bridge.answer([])
+        #expect(await signIn(bridge, mode: .handsFree, isPrivate: true).result.isError)
+        #expect(await bridge.turns.isEmpty)
+    }
+
+    @Test("What only the person can do waits for them in every mode, goes on by itself, and is asked for once")
+    func signInWaitsForThePerson() async {
+        for mode in [TrustDialMode.ask, .handsFree] {
+            let bridge = MockVaultBridge()
+            await bridge.answer([.needsPerson(.code), .signedIn(Self.google)])
+            let run = await signIn(bridge, mode: mode) { _ in
+                await bridge.finishWaiting()
+                // Nobody presses anything: the wait withdraws the question.
+                try? await Task.sleep(for: .seconds(60))
+                return false
+            }
+            #expect(!run.result.isError)
+            #expect(run.asked.map(\.toolName) == [AgentToolDispatcher.signInTool])
+            #expect(await bridge.turns == [.begin(account: nil), .personDone])
+
+            await bridge.answer([.needsPerson(.page), .needsPerson(.page)])
+            let stuck = await signIn(bridge, mode: mode)
+            #expect(stuck.asked.count == 1 && stuck.uses.isEmpty)
+            #expect(stuck.result.contentJSON.contains(SignInNeed.page.request))
+
+            await bridge.answer([.needsPerson(.page)])
+            #expect(await signIn(bridge, mode: mode) { _ in false }.result.isError)
         }
     }
 
-    @Test(
-        "AgentToolDispatcher blocks all vault tools in Private Spaces and returns secret-free metadata in normal Spaces"
-    )
-    func vaultToolsDispatchAndPrivateBlock() async throws {
-        let bridge = MockVaultBridge()
-        let dispatcher = AgentToolDispatcher(bridge: bridge)
-        let privateCtx = AgentPolicyContext(isPrivateSpace: true, trustDialMode: .handsFree)
-        let normalCtx = AgentPolicyContext(isPrivateSpace: false, trustDialMode: .handsFree)
-
-        // Private Space structurally blocks every vault tool.
-        for (toolName, argsJSON) in [
-            ("vault_list", "{}"),
-            ("vault_fill", #"{"credentialID":"\#(bridge.credID.uuidString)"}"#),
-            ("vault_totp", #"{"credentialID":"\#(bridge.credID.uuidString)"}"#),
-            ("vault_passkey", #"{"credentialID":"\#(bridge.credID.uuidString)"}"#),
-        ] {
-            let res = await dispatcher.dispatch(
-                AgentToolCall(id: UUID().uuidString, name: toolName, argumentsJSON: argsJSON),
-                context: privateCtx
-            )
-            #expect(res.isError, "Expected Private Space to block \(toolName)")
-        }
-
-        // Normal Space returns safe metadata and blind fill confirmations.
-        let listRes = await dispatcher.dispatch(
-            AgentToolCall(id: "c1", name: "vault_list", argumentsJSON: "{}"),
-            context: normalCtx
-        )
-        #expect(!listRes.isError, "\(listRes.contentJSON)")
-        let items = try JSONDecoder().decode([VaultCredentialSummary].self, from: Data(listRes.contentJSON.utf8))
-        #expect(items.count == 1)
-        #expect(items[0].username == "alice")
-        #expect(items[0].hasPassword && items[0].hasTOTP && items[0].hasPasskey)
-
-        let fillRes = await dispatcher.dispatch(
-            AgentToolCall(
-                id: "c2",
-                name: "vault_fill",
-                argumentsJSON: #"{"tabID":"\#(bridge.tabID.uuidString)","credentialID":"\#(bridge.credID.uuidString)"}"#
-            ),
-            context: normalCtx
-        )
-        #expect(!fillRes.isError, "\(fillRes.contentJSON)")
-        let fillResult = try JSONDecoder().decode(VaultFillResult.self, from: Data(fillRes.contentJSON.utf8))
-        #expect(fillResult == VaultFillResult(ok: true, filled: ["username", "password"]))
-
-        let totpRes = await dispatcher.dispatch(
-            AgentToolCall(
-                id: "c3",
-                name: "vault_totp",
-                argumentsJSON: #"{"tabID":"\#(bridge.tabID.uuidString)","credentialID":"\#(bridge.credID.uuidString)"}"#
-            ),
-            context: normalCtx
-        )
-        #expect(!totpRes.isError, "\(totpRes.contentJSON)")
-        let totpResult = try JSONDecoder().decode(VaultFillResult.self, from: Data(totpRes.contentJSON.utf8))
-        #expect(totpResult == VaultFillResult(ok: true, filled: ["totp"]))
-
-        let pkRes = await dispatcher.dispatch(
-            AgentToolCall(
-                id: "c4",
-                name: "vault_passkey",
-                argumentsJSON: #"{"tabID":"\#(bridge.tabID.uuidString)","credentialID":"\#(bridge.credID.uuidString)"}"#
-            ),
-            context: normalCtx
-        )
-        #expect(!pkRes.isError, "\(pkRes.contentJSON)")
-        let pkResult = try JSONDecoder().decode(VaultPasskeyResult.self, from: Data(pkRes.contentJSON.utf8))
-        #expect(pkResult.ok && pkResult.rpId == "github.com" && pkResult.signCount == 3)
+    @Test("A signed-out page says how the person signs in there, without spelling out the account")
+    func signedOutPageSaysHow() async {
+        let result = await AgentToolDispatcher(bridge: MockVaultBridge()).dispatch(
+            AgentToolCall(name: "browser_read", argumentsJSON: "{}"), context: AgentPolicyContext())
+        #expect(result.contentJSON.contains("Google, a…@mail.example"))
+        #expect(!result.contentJSON.contains("ada@"))
     }
 
     @Test("OhmJSREPL redacts passwords, otpauth URIs, and private keys from valueJSON and console logs")
@@ -163,29 +161,5 @@ struct OhmVaultRuntimeTests {
         #expect(!result.valueJSON.contains("ABCDEF234567"))
         #expect(result.valueJSON.contains("[REDACTED]"))
         #expect(result.logs.allSatisfy { !$0.contains("MySecretPass!42") && !$0.contains("JBSWY3DPEHPK3PXP") })
-    }
-
-    @Test("OhmCLIArgParser parses ohm vault subcommands cleanly")
-    func cliVaultArgParsing() throws {
-        let tabID = UUID()
-        let credID = UUID()
-
-        let list = try OhmCLIArgParser.parseVault(["list", "--origin", "https://github.com", "--json"])
-        #expect(list == .list(origin: "https://github.com", asJSON: true))
-
-        let fill = try OhmCLIArgParser.parseVault([
-            "fill", "--tab", tabID.uuidString, "--credential", credID.uuidString,
-        ])
-        #expect(fill == .fill(tabID: tabID, credentialID: credID, asJSON: false))
-
-        let totp = try OhmCLIArgParser.parseVault([
-            "totp", "--tab", tabID.uuidString, "--credential", credID.uuidString, "--json",
-        ])
-        #expect(totp == .totp(tabID: tabID, credentialID: credID, asJSON: true))
-
-        let passkey = try OhmCLIArgParser.parseVault([
-            "passkey", "--credential", credID.uuidString,
-        ])
-        #expect(passkey == .passkey(tabID: nil, credentialID: credID, asJSON: false))
     }
 }

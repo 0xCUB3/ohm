@@ -3,9 +3,7 @@ import WebKit
 @MainActor
 enum BrowserUserActivityBridge {
     static let messageHandlerName = "ohmUserActivity"
-    static let contentWorld = WKContentWorld.world(
-        name: "com.pauldavis.ohm.user-activity"
-    )
+    static let contentWorld = WKContentWorld.ohm
 
     static func install(
         in userContentController: WKUserContentController,

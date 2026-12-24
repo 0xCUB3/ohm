@@ -1,8 +1,5 @@
-import Dispatch
 import Observation
 import UIKit
-import UniformTypeIdentifiers
-import WebKit
 
 @Observable
 @MainActor
@@ -89,18 +86,6 @@ final class MobileDownloadRiskConfirmationCoordinator {
 
     func cancel() {
         resolveCurrent(with: false)
-    }
-
-    func cancelAll() {
-        let activeContinuation = current?.continuation
-        let queuedContinuations = queued.map(\.continuation)
-        current = nil
-        queued.removeAll()
-        request = nil
-        activeContinuation?.resume(returning: false)
-        for continuation in queuedContinuations {
-            continuation.resume(returning: false)
-        }
     }
 
     /// Cancels the requests of the given profiles, such as one window's

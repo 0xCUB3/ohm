@@ -1,66 +1,21 @@
 import OhmCore
 import SwiftUI
 
-// MARK: - Devices (Device Link)
+// MARK: - Devices
 
 struct OrbitDevicesSettingsPane: View {
     // MARK: - Types
 
-    private struct CloudSyncConfirmation: Equatable {
-        enum Operation: Equatable {
-            case replaceCloud(token: UUID)
-            case replaceDevice(token: UUID)
-            case pullFromICloud
+    /// Which copy stays after the iCloud account changed, before the person is sure.
+    private struct CloudCopyChoice {
+        let usesCloud: Bool
+        let token: UUID
 
-            @MainActor
-            func perform(on cloudSync: BrowserCloudSyncController) async {
-                switch self {
-                case .replaceCloud(let token): await cloudSync.resolveUsingThisDevice(matching: token)
-                case .replaceDevice(let token): await cloudSync.resolveUsingICloud(matching: token)
-                case .pullFromICloud: await cloudSync.pullFromICloud()
-                }
-            }
-        }
-
-        let title: LocalizedStringKey
-        let message: LocalizedStringKey
-        let confirmTitle: LocalizedStringKey
-        let isDestructive: Bool
-        let operation: Operation
-
-        static func replaceCloud(token: UUID) -> Self {
-            Self(
-                title: "Replace the iCloud Copy?",
-                message: "Replace Ohm’s iCloud data with the copy on this device.",
-                confirmTitle: "Keep This Device",
-                isDestructive: true,
-                operation: .replaceCloud(token: token)
-            )
-        }
-
-        static func replaceDevice(token: UUID) -> Self {
-            Self(
-                title: "Replace This Device’s Copy?",
-                message: "Replace Ohm’s data on this device with the copy in iCloud.",
-                confirmTitle: "Replace This Device",
-                isDestructive: true,
-                operation: .replaceDevice(token: token)
-            )
-        }
-
-        static var pullFromICloud: Self {
-            Self(
-                title: "Pull from iCloud?",
-                message: "Pull from iCloud to recover an incomplete download.",
-                confirmTitle: "Pull from iCloud",
-                isDestructive: false,
-                operation: .pullFromICloud
-            )
-        }
-
-        @MainActor
-        func perform(on cloudSync: BrowserCloudSyncController) async {
-            await operation.perform(on: cloudSync)
+        var title: LocalizedStringKey { usesCloud ? "Use What’s in iCloud?" : "Keep What’s on This Device?" }
+        var message: LocalizedStringKey {
+            usesCloud
+                ? "This replaces Ohm’s Spaces, tabs and history on this device."
+                : "This replaces Ohm’s Spaces, tabs and history in iCloud, on every device that syncs with it."
         }
     }
 
@@ -68,480 +23,289 @@ struct OrbitDevicesSettingsPane: View {
 
     let ohm: OhmIntelligenceHost?
 
-    @Environment(BrowserCloudSyncController.self) private var cloudSync: BrowserCloudSyncController?
-    @Environment(\.colorScheme) private var colorScheme
-    @State private var pairingNearbyMac: BrowserNearbyDevice?
-    @State private var pairingCode = ""
+    @Environment(BrowserSync.self) private var sync: BrowserSync?
     @State private var pendingRemoveDevice: BrowserLinkedDevice?
-    @State private var pendingCloudSyncAction: CloudSyncConfirmation?
-    @State private var inviteAccess: BrowserDeviceLinkAccess = .askAndTabs
+    @State private var pendingCopy: CloudCopyChoice?
+    #if os(macOS)
+        @State private var hasCopiedInvite = false
+    #endif
 
-    private var sanitizedPairingCode: String {
-        pairingCode.filter(\.isNumber)
+    private var isLinking: Binding<Bool> {
+        Binding(
+            get: { (ohm?.intelligence?.deviceLink.linking ?? .idle) != .idle },
+            set: { if !$0 { ohm?.intelligence?.deviceLink.stopLinking() } })
     }
 
     var body: some View {
-        Form {
-            if let cloudSync {
-                cloudSyncSection(cloudSync)
+        content
+            .sheet(isPresented: isLinking) {
+                if let deviceLink = ohm?.intelligence?.deviceLink { BrowserDeviceLinkingView(deviceLink: deviceLink) }
             }
-
-            if let deviceLink = ohm?.intelligence?.deviceLink {
-                if deviceLink.canHost {
-                    Section("Host on This Mac") {
-                        Toggle(
-                            "Allow Linked Devices",
-                            isOn: Binding(
-                                get: { deviceLink.isHosting },
-                                set: { isOn in Task { await deviceLink.setHosting(isOn) } }
-                            )
-                        )
-                        if deviceLink.isHosting {
-                            if let tailscale = deviceLink.tailscaleEndpoint {
-                                LabeledContent("Tailscale") {
-                                    Text(
-                                        deviceLink.listeningPort.map { "\(tailscale):\($0)" } ?? tailscale
-                                    )
-                                    .font(.caption.monospaced())
-                                    .foregroundStyle(.secondary)
-                                }
-                            }
-                            if let invite = deviceLink.invite {
-                                LabeledContent("Pairing Code", value: invite.code)
-                                LabeledContent("Access", value: invite.access.title)
-                                LabeledContent("Expires") {
-                                    Text(invite.expiresAt, style: .timer)
-                                        .font(.caption.monospacedDigit())
-                                        .foregroundStyle(.secondary)
-                                }
-                                HStack {
-                                    Text(invite.url.absoluteString)
-                                        .font(.caption.monospaced())
-                                        .lineLimit(1)
-                                        .truncationMode(.middle)
-                                    Spacer()
-                                    Button("Copy Link") {
-                                        OrbitSettingsPlatform.copyToPasteboard(invite.url.absoluteString)
-                                    }
-                                    Button("Cancel") {
-                                        Task { await deviceLink.cancelPairing() }
-                                    }
-                                }
-                            } else {
-                                Picker("Invite Access", selection: $inviteAccess) {
-                                    ForEach(BrowserDeviceLinkAccess.allCases) { access in
-                                        Label(access.title, systemImage: access.symbol).tag(access)
-                                    }
-                                }
-                                Button("Show Pairing Invite") {
-                                    Task { await deviceLink.beginPairing(access: inviteAccess) }
-                                }
-                            }
+            .confirmationDialog(
+                pendingCopy?.title ?? "Keep What’s on This Device?",
+                isPresented: .isPresent($pendingCopy),
+                titleVisibility: .visible,
+                presenting: pendingCopy
+            ) { choice in
+                Button("Replace", role: .destructive) {
+                    guard let cloud = sync?.cloud else { return }
+                    Task {
+                        if choice.usesCloud {
+                            await cloud.resolveUsingICloud(matching: choice.token)
+                        } else {
+                            await cloud.resolveUsingThisDevice(matching: choice.token)
                         }
                     }
                 }
-
-                Section {
-                    Toggle(
-                        "Sync Spaces & Tabs Over Device Link",
-                        isOn: Binding(
-                            get: { deviceLink.isPeerSyncEnabled },
-                            set: { isOn in Task { await deviceLink.setPeerSyncEnabled(isOn) } }
-                        )
-                    )
-                    if deviceLink.isPeerSyncEnabled {
-                        if let tailscale = deviceLink.tailscaleEndpoint {
-                            LabeledContent("Tailscale Node") {
-                                Text(tailscale)
-                                    .font(.caption.monospaced())
-                                    .foregroundStyle(.secondary)
-                            }
-                        }
-                        if let summary = deviceLink.lastPeerSyncSummary {
-                            LabeledContent("Last Peer Sync") {
-                                Text(summary.syncedAt.formatted(date: .abbreviated, time: .shortened))
-                                    .foregroundStyle(.secondary)
-                            }
-                        }
-                        if let error = deviceLink.lastPeerSyncError {
-                            Text(error)
-                                .font(.caption)
-                                .foregroundStyle(.red)
-                        }
-                        if !deviceLink.syncEligibleMacs.isEmpty {
-                            Button(deviceLink.isSyncingPeers ? "Syncing…" : "Sync Now") {
-                                Task { _ = await deviceLink.syncNow() }
-                            }
-                            .disabled(deviceLink.isSyncingPeers)
-                        }
+            } message: { choice in
+                Text(choice.message)
+            }
+            .onChange(of: sync?.cloud.reconciliationToken) { _, _ in
+                pendingCopy = nil
+            }
+            .confirmationDialog(
+                "Remove Linked Device?",
+                isPresented: .isPresent($pendingRemoveDevice),
+                titleVisibility: .visible
+            ) {
+                if let device = pendingRemoveDevice {
+                    Button("Remove", role: .destructive) {
+                        pendingRemoveDevice = nil
+                        guard let deviceLink = ohm?.intelligence?.deviceLink else { return }
+                        Task { await deviceLink.revoke(device.id) }
                     }
-                } header: {
-                    Text("Direct Sync (LAN & Tailscale)")
-                } footer: {
+                }
+                Button("Cancel", role: .cancel) { pendingRemoveDevice = nil }
+            } message: {
+                if let device = pendingRemoveDevice {
                     Text(
-                        "Syncs unlocked Spaces, folders, tabs, archived tabs, and history directly with approved devices over your local network or Tailscale. Private and protected Spaces never leave this device."
+                        "“\(device.name)” stops syncing with this device. Everything on both stays. You can connect it again later."
                     )
                 }
+            }
+            .task {
+                ohm?.activate()
+            }
+            .onDisappear {
+                ohm?.intelligence?.deviceLink.stopLinking()
+            }
+    }
 
-                let pairedIDStrings = Set(deviceLink.paired.map { $0.id.uuidString.lowercased() })
-                let unlinkedNearby = deviceLink.nearby.filter {
-                    !pairedIDStrings.contains($0.id.lowercased())
-                }
-                Section {
-                    if unlinkedNearby.isEmpty {
-                        OrbitSettingsProgressRow("Looking for nearby Macs running Ohm…")
-                    } else {
-                        ForEach(unlinkedNearby) { mac in
-                            HStack {
-                                Label(mac.name, systemImage: mac.symbol)
-                                Spacer()
-                                Button("Connect") {
-                                    pairingCode = ""
-                                    pairingNearbyMac = mac
-                                }
-                                .buttonStyle(.borderedProminent)
-                                .controlSize(.small)
-                                .disabled(deviceLink.lifecycle == .linking)
+    #if os(macOS)
+        private var content: some View {
+            VStack(spacing: 0) {
+                OrbitSettingsForm {
+                    if let sync {
+                        OrbitSettingsRow("Sync") {
+                            Toggle("Sync with your other devices", isOn: isOn(sync))
+                        }
+                        if let status = sync.state.text {
+                            OrbitSettingsCaption(
+                                Text(verbatim: status), underCheckbox: true, isError: sync.state.isStopped)
+                        }
+                        if sync.state == .needsYou(.chooseCopy) { HStack { copyButtons(sync.cloud) } }
+                        VStack(alignment: .leading, spacing: 6) { partToggles(sync) }
+                            .padding(.leading, OrbitSettingsMetrics.checkboxIndent)
+                        OrbitSettingsCaption(
+                            Text("Private windows, and what’s in a locked Space, stay on this Mac."),
+                            underCheckbox: true)
+                    }
+                    if let deviceLink = ohm?.intelligence?.deviceLink {
+                        if deviceLink.canHost {
+                            OrbitSettingsRow("This Mac") {
+                                Toggle("Let other devices connect", isOn: allowsDevices(deviceLink))
                             }
+                            .orbitSettingsGroup()
                         }
+                        OrbitSettingsCaption(failure: deviceLink.problem)
                     }
-
-                    HStack {
-                        Text("Have an invite link?")
-                            .foregroundStyle(.secondary)
-                        Spacer()
-                        PasteButton(payloadType: String.self) { items in
-                            guard let raw = items.first?.trimmingCharacters(in: .whitespacesAndNewlines),
-                                !raw.isEmpty
-                            else { return }
-                            Task { _ = await deviceLink.link(using: raw) }
-                        }
-                        .buttonStyle(.bordered)
-                        .controlSize(.small)
-                        .disabled(deviceLink.lifecycle == .linking)
-                    }
-
-                    if deviceLink.lifecycle == .linking {
-                        OrbitSettingsProgressRow("Connecting…")
-                    } else if case .failed(let message) = deviceLink.lifecycle {
-                        Text(message)
-                            .font(.caption)
-                            .foregroundStyle(.red)
-                    }
-                } header: {
-                    Text("Pair a Mac")
-                } footer: {
-                    #if os(iOS)
-                        Text(
-                            "On your Mac, open Ohm Settings → Devices, turn on Allow Linked Devices, and click Show Pairing Invite."
-                        )
-                    #endif
                 }
+                if let deviceLink = ohm?.intelligence?.deviceLink {
+                    deviceList(deviceLink)
+                        .padding([.horizontal, .bottom], OrbitSettingsMetrics.margin)
+                }
+            }
+        }
 
-                Section {
-                    if deviceLink.paired.isEmpty {
-                        Text("No linked devices")
-                            .foregroundStyle(.secondary)
-                    } else {
+        private func deviceList(_ deviceLink: DeviceLinkSessionStore) -> some View {
+            VStack(alignment: .leading, spacing: OrbitSettingsMetrics.listSpacing) {
+                List(deviceLink.paired) { linkedRow($0, over: deviceLink) }
+                    .listStyle(.bordered)
+                    .orbitSettingsList(empty: deviceLink.paired.isEmpty ? emptyList(deviceLink) : nil)
+                    .frame(height: 150)
+                HStack {
+                    Button("Connect to a Mac…", action: deviceLink.startLinking)
+                    if deviceLink.canHost, deviceLink.isHosting {
+                        Button("Copy Invite Link") { Task { await copyInvite(from: deviceLink) } }
+                            .disabled(hasCopiedInvite)
+                            .help("For a device that isn’t nearby.")
+                        if hasCopiedInvite {
+                            OrbitSettingsCaption(Text("Copied. The link works once, for two minutes."))
+                        }
+                    }
+                }
+            }
+        }
+
+        private func emptyList(_ deviceLink: DeviceLinkSessionStore) -> LocalizedStringResource {
+            deviceLink.isHosting
+                ? "On another device, choose this Mac in Ohm Settings > Devices." : "No Linked Devices"
+        }
+
+        private func copyInvite(from deviceLink: DeviceLinkSessionStore) async {
+            guard let invite = await deviceLink.makeInvite() else { return }
+            OrbitSettingsPlatform.copyToPasteboard(invite.url.absoluteString)
+            hasCopiedInvite = true
+            try? await Task.sleep(for: .seconds(invite.expiresAt.timeIntervalSinceNow))
+            hasCopiedInvite = false
+        }
+
+        private func linkedRow(_ device: BrowserLinkedDevice, over deviceLink: DeviceLinkSessionStore) -> some View {
+            HStack {
+                Label(device.name, systemImage: device.symbol)
+                presence(of: device).foregroundStyle(.secondary)
+                Spacer()
+                syncButton
+                if deviceLink.canHost {
+                    Picker(
+                        "Access",
+                        selection: Binding(
+                            get: { device.access },
+                            set: { access in
+                                guard access != device.access else { return }
+                                Task { await deviceLink.setAccess(access, for: device.id) }
+                            }
+                        )
+                    ) {
+                        ForEach(BrowserDeviceLinkAccess.allCases) { Text($0.title).tag($0) }
+                    }
+                    .labelsHidden()
+                    .fixedSize()
+                    .help("What \(device.name) can do on this Mac")
+                }
+                Button("Remove…") { pendingRemoveDevice = device }
+            }
+        }
+    #else
+        private var content: some View {
+            Form {
+                if let sync {
+                    Section {
+                        Toggle("Sync", isOn: isOn(sync))
+                        if sync.state == .needsYou(.chooseCopy) { copyButtons(sync.cloud) }
+                    } footer: {
+                        VStack(alignment: .leading, spacing: 4) {
+                            if let status = sync.state.text {
+                                if sync.state.isStopped {
+                                    Text(verbatim: status).foregroundStyle(.red)
+                                } else {
+                                    Text(verbatim: status)
+                                }
+                            }
+                            if !sync.choice.syncs { Text("Keeps Ohm the same on your devices.") }
+                        }
+                    }
+                    Section {
+                        partToggles(sync)
+                    } footer: {
+                        Text("Private windows, and what’s in a locked Space, stay on this device.")
+                    }
+                }
+                if let deviceLink = ohm?.intelligence?.deviceLink {
+                    Section {
                         ForEach(deviceLink.paired) { device in
                             HStack {
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Label(device.name, systemImage: device.symbol)
-                                    if device.isReachable {
-                                        Text("Online")
-                                            .font(.caption)
-                                            .foregroundStyle(OhmStatusTone.success.color)
-                                    } else {
-                                        Text(
-                                            "Offline · Last seen \(device.lastSeenAt.formatted(.relative(presentation: .named)))"
-                                        )
-                                        .font(.caption)
-                                        .foregroundStyle(.secondary)
+                                Label {
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(verbatim: device.name)
+                                        presence(of: device).font(.caption).foregroundStyle(.secondary)
                                     }
+                                } icon: {
+                                    Image(systemName: device.symbol)
                                 }
                                 Spacer()
-                                if deviceLink.isPeerSyncEnabled {
-                                    Toggle(
-                                        "Sync",
-                                        isOn: Binding(
-                                            get: { device.syncGranted },
-                                            set: { granted in
-                                                Task { await deviceLink.setSyncGranted(granted, for: device.id) }
-                                            }
-                                        )
-                                    )
-                                    #if os(macOS)
-                                        .toggleStyle(.checkbox)
-                                    #else
-                                        .labelsHidden()
-                                    #endif
-                                }
-                                if deviceLink.canHost {
-                                    Picker(
-                                        "Access",
-                                        selection: Binding(
-                                            get: { device.access },
-                                            set: { access in
-                                                guard access != device.access else { return }
-                                                Task { await deviceLink.setAccess(access, for: device.id) }
-                                            }
-                                        )
-                                    ) {
-                                        ForEach(BrowserDeviceLinkAccess.allCases) { access in
-                                            Label(access.title, systemImage: access.symbol).tag(access)
-                                        }
-                                    }
-                                    .labelsHidden()
-                                    .pickerStyle(.menu)
-                                    .fixedSize()
-                                    .help("What \(device.name) can do on this Mac")
-                                }
-                                Button("Remove", role: .destructive) {
+                                syncButton.buttonStyle(.borderless)
+                            }
+                            .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+                                Button("Remove", systemImage: "trash") { pendingRemoveDevice = device }
+                                    .tint(.red)
+                            }
+                            .contextMenu {
+                                Button("Remove", systemImage: "trash", role: .destructive) {
                                     pendingRemoveDevice = device
                                 }
-                                .buttonStyle(.borderless)
                             }
-                            #if os(iOS)
-                                .swipeActions(edge: .trailing, allowsFullSwipe: false) {
-                                    Button("Remove", systemImage: "trash") {
-                                        pendingRemoveDevice = device
-                                    }
-                                    .tint(.red)
-                                }
-                            #endif
                         }
-                    }
-                } header: {
-                    Text("Linked Devices")
-                } footer: {
-                    if deviceLink.canHost {
-                        Text(
-                            "Tabs & Read Ask shares tabs and lets linked devices view Ask threads without running prompts. Run Ask & Tabs also lets them run Ask and approve actions on this Mac."
-                        )
-                    }
-                }
-            } else {
-                Section("Devices") {
-                    OrbitSettingsProgressRow("Starting Device Link…")
-                }
-            }
-        }
-        .formStyle(.grouped)
-        .sheet(item: $pairingNearbyMac) { mac in
-            nearbyPairingSheet(for: mac)
-        }
-        .confirmationDialog(
-            pendingCloudSyncAction?.title ?? "Confirm iCloud Sync",
-            isPresented: .isPresent($pendingCloudSyncAction),
-            titleVisibility: .visible
-        ) {
-            if let action = pendingCloudSyncAction {
-                Button(action.confirmTitle, role: action.isDestructive ? .destructive : nil) {
-                    pendingCloudSyncAction = nil
-                    guard let cloudSync else { return }
-                    Task { await action.perform(on: cloudSync) }
-                }
-            }
-            Button("Cancel", role: .cancel) { pendingCloudSyncAction = nil }
-        } message: {
-            if let action = pendingCloudSyncAction {
-                Text(action.message)
-            }
-        }
-        .onChange(of: cloudSync?.reconciliationToken) { _, _ in
-            pendingCloudSyncAction = nil
-        }
-        .onChange(of: cloudSync?.isEnabled) { _, _ in
-            pendingCloudSyncAction = nil
-        }
-        .confirmationDialog(
-            "Remove Linked Device?",
-            isPresented: .isPresent($pendingRemoveDevice),
-            titleVisibility: .visible
-        ) {
-            if let device = pendingRemoveDevice {
-                Button("Remove", role: .destructive) {
-                    pendingRemoveDevice = nil
-                    guard let deviceLink = ohm?.intelligence?.deviceLink else { return }
-                    Task { await deviceLink.revoke(device.id) }
-                }
-            }
-            Button("Cancel", role: .cancel) { pendingRemoveDevice = nil }
-        } message: {
-            if let device = pendingRemoveDevice {
-                Text("Remove “\(device.name)” from your linked devices? You can pair it again later.")
-            }
-        }
-        .task(id: ohm?.intelligence?.deviceLink.invite) {
-            guard let invite = ohm?.intelligence?.deviceLink.invite else { return }
-            let remaining = invite.expiresAt.timeIntervalSinceNow
-            if remaining > 0 {
-                try? await Task.sleep(for: .seconds(remaining))
-            }
-            guard !Task.isCancelled,
-                let deviceLink = ohm?.intelligence?.deviceLink,
-                deviceLink.invite == invite
-            else { return }
-            await deviceLink.cancelPairing()
-        }
-        .task {
-            let deviceLink = ohm?.activate().deviceLink
-            deviceLink?.startBrowsingNearby()
-        }
-        .onDisappear {
-            ohm?.intelligence?.deviceLink.stopBrowsingNearby()
-        }
-    }
-
-    // MARK: - Actions - Sections
-
-    @ViewBuilder
-    private func cloudSyncSection(_ cloudSync: BrowserCloudSyncController) -> some View {
-        Section("iCloud Sync") {
-            Toggle(
-                "Sync with iCloud",
-                isOn: Binding(
-                    get: { cloudSync.isEnabled },
-                    set: { cloudSync.isEnabled = $0 }
-                )
-            )
-
-            LabeledContent("Status") {
-                Label(String(localized: cloudSync.phase.title), systemImage: cloudSync.phase.symbol)
-                    .foregroundStyle(statusColor(for: cloudSync.phase.tone))
-            }
-
-            if let lastSuccessAt = cloudSync.lastSuccessAt {
-                LabeledContent(
-                    "Last Synced",
-                    value: lastSuccessAt.formatted(date: .abbreviated, time: .shortened)
-                )
-            }
-
-            if let errorDescription = cloudSync.errorDescription {
-                Text(errorDescription)
-                    .font(.caption)
-                    .foregroundStyle(.red)
-            }
-
-            if cloudSync.requiresAppUpdate {
-                Label("Update Ohm to sync newer iCloud changes.", systemImage: "exclamationmark.triangle")
-                    .font(.caption)
-                    .foregroundStyle(.orange)
-            }
-
-            if cloudSync.cloudDataWasRemoved {
-                Label("Ohm’s iCloud data was removed from another device.", systemImage: "icloud.slash")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
-
-            if let conflict = cloudSync.conflict {
-                Text(
-                    "This device has ^[\(conflict.localSpaceCount) Space](inflect: true) (^[\(conflict.localRecordCount) item](inflect: true)) and iCloud has ^[\(conflict.cloudSpaceCount) Space](inflect: true) (^[\(conflict.cloudRecordCount) item](inflect: true))."
-                )
-                .font(.callout)
-                .foregroundStyle(.secondary)
-
-                Button("Keep This Device") {
-                    pendingCloudSyncAction = .replaceCloud(token: cloudSync.reconciliationToken)
-                }
-
-                Button("Replace This Device with iCloud", role: .destructive) {
-                    pendingCloudSyncAction = .replaceDevice(token: cloudSync.reconciliationToken)
-                }
-            } else if cloudSync.isEnabled {
-                let isBusy = cloudSync.phase == .syncing || cloudSync.phase == .checking
-                HStack {
-                    Button("Sync Now") {
-                        Task { await cloudSync.syncNow() }
-                    }
-                    .buttonStyle(.bordered)
-                    .disabled(isBusy)
-
-                    Button("Pull from iCloud…") {
-                        pendingCloudSyncAction = .pullFromICloud
-                    }
-                    .buttonStyle(.borderless)
-                    .disabled(isBusy || cloudSync.phase.keepsCloudOutOfReach)
-                }
-            }
-        }
-    }
-
-    private func statusColor(for tone: StatusTone?) -> Color {
-        guard let tone else { return .secondary }
-        let rgb = colorScheme == .dark ? tone.dark : tone.light
-        return Color(
-            .sRGB,
-            red: Double(rgb.red) / 255,
-            green: Double(rgb.green) / 255,
-            blue: Double(rgb.blue) / 255
-        )
-    }
-
-    @ViewBuilder
-    private func nearbyPairingSheet(for mac: BrowserNearbyDevice) -> some View {
-        let deviceLink = ohm?.intelligence?.deviceLink
-        let isLinking = deviceLink?.lifecycle == .linking
-        let submit = {
-            guard let deviceLink, !isLinking, sanitizedPairingCode.count >= 6 else { return }
-            let code = sanitizedPairingCode
-            Task {
-                if await deviceLink.link(nearby: mac.id, code: code) != nil {
-                    pairingNearbyMac = nil
-                }
-            }
-        }
-
-        NavigationStack {
-            Form {
-                Section {
-                    LabeledContent("Mac", value: mac.name)
-                    TextField("6-digit code", text: $pairingCode)
-                        .font(.title3.monospacedDigit())
-                        #if os(iOS)
-                            .keyboardType(.numberPad)
-                        #endif
-                        .disabled(isLinking)
-                        .onSubmit(submit)
-                } footer: {
-                    Text("Enter the 6-digit pairing code shown on \(mac.name).")
-                }
-
-                if isLinking {
-                    Section {
-                        OrbitSettingsProgressRow("Connecting to \(mac.name)…")
-                    }
-                } else if case .failed(let message) = deviceLink?.lifecycle {
-                    Section {
-                        Text(message)
-                            .font(.caption)
-                            .foregroundStyle(.red)
+                        Button("Connect to a Mac", systemImage: "plus", action: deviceLink.startLinking)
+                    } header: {
+                        Text("Linked Devices")
+                    } footer: {
+                        if let problem = deviceLink.problem {
+                            Text(verbatim: problem).foregroundStyle(.red)
+                        } else {
+                            Text("A Mac you connect to can also run Ask for this device.")
+                        }
                     }
                 }
             }
             .formStyle(.grouped)
-            .navigationTitle("Connect to Mac")
-            #if os(iOS)
-                .navigationBarTitleDisplayMode(.inline)
-            #endif
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel") {
-                        pairingNearbyMac = nil
-                    }
-                    .disabled(isLinking)
-                }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Connect", action: submit)
-                        .disabled(isLinking || sanitizedPairingCode.count < 6)
-                }
-            }
         }
-        #if os(macOS)
-            .frame(minWidth: 320, minHeight: 220)
-        #endif
+    #endif
+
+    // MARK: - Actions - Rows
+
+    private func presence(of device: BrowserLinkedDevice) -> Text {
+        device.isConnected
+            ? Text("Connected") : Text("Last seen \(device.lastSeenAt.formatted(.relative(presentation: .named)))")
+    }
+
+    /// Takes linked devices into sync, for someone who had left them out when
+    /// they had a switch of their own.
+    @ViewBuilder
+    private var syncButton: some View {
+        if let sync, sync.choice == .withoutDevices { Button("Sync", action: sync.includeDevices) }
+    }
+
+    // MARK: - Actions - Bindings
+
+    private func isOn(_ sync: BrowserSync) -> Binding<Bool> {
+        Binding(get: { sync.choice.syncs }, set: { sync.setOn($0) })
+    }
+
+    #if os(macOS)
+        private func allowsDevices(_ deviceLink: DeviceLinkSessionStore) -> Binding<Bool> {
+            Binding(get: { deviceLink.isHosting }, set: { isOn in Task { await deviceLink.setHosting(isOn) } })
+        }
+    #endif
+
+    // MARK: - Actions - Sections
+
+    /// What syncs on this device, one switch for each part. Passwords go by
+    /// iCloud Keychain, whether or not the rest syncs.
+    @ViewBuilder
+    private func partToggles(_ sync: BrowserSync) -> some View {
+        ForEach([SyncPart.spaces, .history], id: \.self) { partToggle($0, sync) }
+        Toggle("Passwords", isOn: Bindable(PasswordSync.shared).isOn)
+        ForEach([SyncPart.adBlocker, .settings], id: \.self) { partToggle($0, sync) }
+    }
+
+    private func partToggle(_ part: SyncPart, _ sync: BrowserSync) -> some View {
+        Toggle(
+            String(localized: part.title),
+            isOn: Binding(get: { !sync.partsKeptHere.contains(part) }, set: { sync.setSyncs(part, $0) })
+        )
+        .disabled(!sync.choice.syncs)
+    }
+
+    /// The one question iCloud sync asks, after the signed-in account changed.
+    @ViewBuilder
+    private func copyButtons(_ cloud: BrowserCloudSyncController) -> some View {
+        Button("Keep This Device") {
+            pendingCopy = CloudCopyChoice(usesCloud: false, token: cloud.reconciliationToken)
+        }
+        Button("Use iCloud") {
+            pendingCopy = CloudCopyChoice(usesCloud: true, token: cloud.reconciliationToken)
+        }
     }
 }
 
@@ -554,29 +318,24 @@ struct OrbitSettingsLockedSpaceSection: View {
     let spaceAccess: BrowserSpaceAccessController
     let description: LocalizedStringKey
 
-    @State private var isUnlockingSpace = false
-
-    var body: some View {
-        Section("Locked Space") {
-            let isUnlocking = isUnlockingSpace || spaceAccess.isAuthenticating(space)
-            ContentUnavailableView {
-                Label("Space Locked", systemImage: "lock.fill")
-            } description: {
-                Text(description)
-            } actions: {
-                Button(isUnlocking ? "Unlocking…" : "Unlock") {
-                    guard !isUnlockingSpace, !spaceAccess.isAuthenticating(space) else { return }
-                    isUnlockingSpace = true
-                    Task {
-                        defer { isUnlockingSpace = false }
-                        _ = await spaceAccess.unlock(space)
-                    }
+    #if os(macOS)
+        var body: some View {
+            Text(description)
+            SpaceUnlockButton(space: space, access: spaceAccess)
+        }
+    #else
+        var body: some View {
+            Section("Locked Space") {
+                ContentUnavailableView {
+                    Label("Space Locked", systemImage: "lock.fill")
+                } description: {
+                    Text(description)
+                } actions: {
+                    SpaceUnlockButton(space: space, access: spaceAccess).buttonStyle(.borderedProminent)
                 }
-                .buttonStyle(.borderedProminent)
-                .disabled(isUnlocking)
             }
         }
-    }
+    #endif
 }
 
 // MARK: - Privacy & Website Data
@@ -586,6 +345,14 @@ struct OrbitPrivacySettingsPane: View {
         let profileID: UUID?
         let isLocked: Bool
     }
+
+    #if os(macOS)
+        private enum Sheet: Identifiable {
+            case clearing, websiteData, permissions
+
+            var id: Self { self }
+        }
+    #endif
 
     let browser: BrowserStore
     let spaceAccess: BrowserSpaceAccessController
@@ -598,182 +365,264 @@ struct OrbitPrivacySettingsPane: View {
     @State private var websiteData: BrowserWebsiteDataList?
     @State private var pendingClearData: SettingsConfirmedCommit?
     @State private var pendingWebsiteDataRemoval: SettingsConfirmedCommit?
+    #if os(macOS)
+        @State private var sheet: Sheet?
+        @State private var websiteQuery = ""
+        @State private var selectedSites: Set<String> = []
+    #endif
 
     private var selectedSpace: SpaceModel? {
         browser.spaceModel(selectedSpaceID ?? browser.selectedSpaceID) ?? browser.spaceModels.first
     }
 
     var body: some View {
-        Form {
-            OrbitSettingsSpacePickerSection(spaces: browser.spaceModels, selection: $selectedSpaceID)
-
-            if let space = selectedSpace {
-                if spaceAccess.isLocked(space) {
-                    OrbitSettingsLockedSpaceSection(
-                        space: space,
-                        spaceAccess: spaceAccess,
-                        description: "Unlock \(space.settings.name) to view or clear browsing data."
-                    )
-                    .id(space.id)
-                } else {
-                    clearDataSection(for: space)
-                    websiteDataSection
-                }
+        content
+            .onAppear {
+                if selectedSpaceID == nil { selectedSpaceID = browser.selectedSpaceID }
             }
-        }
-        .formStyle(.grouped)
-        .confirmationDialog(
-            pendingClearData?.title ?? String(localized: "Clear Browsing Data?"),
-            isPresented: .isPresent($pendingClearData),
-            titleVisibility: .visible
-        ) {
-            if let confirmation = pendingClearData {
-                Button(confirmation.confirmTitle, role: confirmation.isDestructive ? .destructive : nil) {
+            .task(
+                id: SpaceReloadKey(
+                    profileID: selectedSpace?.profileID,
+                    isLocked: selectedSpace.map { spaceAccess.isLocked($0) } ?? false
+                )
+            ) {
+                guard let space = selectedSpace, !spaceAccess.isLocked(space) else {
+                    websiteData = nil
                     pendingClearData = nil
-                    guard let clear = confirmation.intent as? ClearSpaceBrowsingData else { return }
-                    Task { await clearData(clear) }
-                }
-            }
-            Button("Cancel", role: .cancel) { pendingClearData = nil }
-        } message: {
-            if let confirmation = pendingClearData {
-                Text(confirmation.message)
-            }
-        }
-        .confirmationDialog(
-            pendingWebsiteDataRemoval?.title ?? String(localized: "Remove All Website Data?"),
-            isPresented: .isPresent($pendingWebsiteDataRemoval),
-            titleVisibility: .visible
-        ) {
-            if let confirmation = pendingWebsiteDataRemoval {
-                Button(confirmation.confirmTitle, role: confirmation.isDestructive ? .destructive : nil) {
                     pendingWebsiteDataRemoval = nil
-                    guard let delete = confirmation.intent as? DeleteBrowsingData else { return }
-                    Task {
-                        if let list = websiteData, list.profileID == delete.profileID {
-                            await list.removeAll(delete)
-                        } else {
-                            _ = await browser.core.deleteData(delete)
-                            await websiteData?.read()
-                        }
-                    }
+                    #if os(macOS)
+                        sheet = nil
+                    #endif
+                    return
                 }
+                let list = BrowserWebsiteDataList(
+                    core: browser.core,
+                    profileID: space.profileID,
+                    ephemeral: browser.isPrivateBrowsing
+                )
+                websiteData = list
+                await list.read()
             }
-            Button("Cancel", role: .cancel) { pendingWebsiteDataRemoval = nil }
-        } message: {
-            if let confirmation = pendingWebsiteDataRemoval {
-                Text(confirmation.message)
-            }
-        }
-        .onAppear {
-            if selectedSpaceID == nil { selectedSpaceID = browser.selectedSpaceID }
-        }
-        .task(
-            id: SpaceReloadKey(
-                profileID: selectedSpace?.profileID,
-                isLocked: selectedSpace.map { spaceAccess.isLocked($0) } ?? false
-            )
-        ) {
-            guard let space = selectedSpace, !spaceAccess.isLocked(space) else {
-                websiteData = nil
-                pendingClearData = nil
-                pendingWebsiteDataRemoval = nil
-                return
-            }
-            let list = BrowserWebsiteDataList(
-                core: browser.core,
-                profileID: space.profileID,
-                ephemeral: browser.isPrivateBrowsing
-            )
-            websiteData = list
-            await list.read()
-        }
     }
 
-    @ViewBuilder
-    private func clearDataSection(for space: SpaceModel) -> some View {
-        Section("Clear Browsing Data") {
-            Picker("Time Range", selection: $range) {
-                ForEach(BrowsingDataRange.all, id: \.self) { r in
-                    Text(r.title).tag(r)
-                }
-            }
-            ForEach(BrowsingDataCategory.all, id: \.self) { category in
-                Toggle(
-                    isOn: Binding(
-                        get: { categories.contains(category) },
-                        set: { isOn in
-                            if isOn { categories.insert(category) } else { categories.remove(category) }
-                        }
-                    )
-                ) {
-                    Text(category.title)
-                }
-            }
-            HStack {
-                if let clearOutcome {
-                    Text(clearOutcome)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
-                Spacer()
-                Button("Clear Data", role: .destructive) {
-                    let chosen = BrowsingDataCategory.all.filter(categories.contains)
-                    guard !chosen.isEmpty, !isClearing else { return }
-                    do {
-                        pendingClearData = try browser.core.query(
-                            BrowsingDataClearing(
-                                workspaceID: browser.family.workspaceID,
-                                spaceID: space.id,
-                                requestID: UUID(),
-                                range: range,
-                                categories: chosen
-                            )
+    #if os(macOS)
+        private var content: some View {
+            OrbitSettingsForm {
+                OrbitSettingsSpacePopUp(spaces: browser.spaceModels, selection: $selectedSpaceID)
+                if let space = selectedSpace {
+                    if spaceAccess.isLocked(space) {
+                        OrbitSettingsLockedSpaceSection(
+                            space: space,
+                            spaceAccess: spaceAccess,
+                            description: "Unlock \(space.settings.name) to view or clear browsing data."
                         )
-                        clearOutcome = nil
-                    } catch {
-                        clearOutcome = String(localized: "Couldn’t clear everything")
+                        .id(space.id)
+                    } else {
+                        OrbitSettingsRow("Browsing data") {
+                            Button("Clear Browsing Data…") { sheet = .clearing }
+                        }
+                        .orbitSettingsGroup()
+                        OrbitSettingsRow("Website data") {
+                            Button("Manage Website Data…") { sheet = .websiteData }
+                        }
+                        OrbitSettingsRow("Website permissions") {
+                            Button("Manage Website Permissions…") { sheet = .permissions }
+                        }
                     }
                 }
-                .disabled(categories.isEmpty || isClearing)
+            }
+            .sheet(item: $sheet) { sheet in
+                if let space = selectedSpace {
+                    switch sheet {
+                    case .clearing: confirmingClear(clearingSheet(for: space))
+                    case .websiteData: confirmingWebsiteDataRemoval(websiteDataSheet)
+                    case .permissions: OrbitWebsitePermissionsSheet(core: browser.core, space: space)
+                    }
+                }
+            }
+        }
+
+        private func clearingSheet(for space: SpaceModel) -> some View {
+            OrbitSettingsFormSheet(
+                title: "Clear Data…", isReady: !categories.isEmpty && !isClearing, action: { askToClear(space) }
+            ) {
+                OrbitSettingsPopUp("Clear", selection: $range, width: 200) { rangeOptions }
+                categoryToggles
+                OrbitSettingsCaption(failure: clearOutcome)
+            }
+            .onAppear { clearOutcome = nil }
+        }
+
+        private var websiteDataSheet: some View {
+            let sites = websiteData?.sites(matching: websiteQuery) ?? []
+            let isBusy = websiteData?.isRemoving != false
+            return OrbitSettingsSheet {
+                OrbitSettingsSearchField(text: $websiteQuery)
+                List(sites, id: \.site, selection: $selectedSites) { Text(verbatim: $0.site) }
+                    .overlay { if websiteData?.sites == nil { ProgressView() } }
+                    .orbitSettingsList(empty: websiteData?.sites?.isEmpty == true ? "No Website Data" : nil)
+            } actions: {
+                Button("Remove") {
+                    Task { await websiteData?.remove(sites.filter { selectedSites.contains($0.site) }) }
+                }
+                .disabled(isBusy || selectedSites.isDisjoint(with: sites.map(\.site)))
+                Button("Remove All…", action: askToRemoveWebsiteData)
+                    .disabled(isBusy || websiteData?.sites?.isEmpty != false)
+            }
+        }
+    #else
+        private var content: some View {
+            confirmingClear(confirmingWebsiteDataRemoval(form))
+        }
+
+        private var form: some View {
+            Form {
+                OrbitSettingsSpacePickerSection(spaces: browser.spaceModels, selection: $selectedSpaceID)
+
+                if let space = selectedSpace {
+                    if spaceAccess.isLocked(space) {
+                        OrbitSettingsLockedSpaceSection(
+                            space: space,
+                            spaceAccess: spaceAccess,
+                            description: "Unlock \(space.settings.name) to view or clear browsing data."
+                        )
+                        .id(space.id)
+                    } else {
+                        clearDataSection(for: space)
+                        OrbitMobileWebsitePermissions(core: browser.core, space: space)
+                        websiteDataSection
+                    }
+                }
+            }
+            .formStyle(.grouped)
+        }
+
+        @ViewBuilder
+        private func clearDataSection(for space: SpaceModel) -> some View {
+            Section("Clear Browsing Data") {
+                Picker("Time Range", selection: $range) {
+                    rangeOptions
+                }
+                categoryToggles
+                HStack {
+                    if let clearOutcome {
+                        Text(clearOutcome)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    Button("Clear Data", role: .destructive) {
+                        askToClear(space)
+                    }
+                    .disabled(categories.isEmpty || isClearing)
+                }
+            }
+        }
+
+        @ViewBuilder
+        private var websiteDataSection: some View {
+            Section("Website Data") {
+                if let websiteData {
+                    if let sites = websiteData.sites {
+                        if sites.isEmpty {
+                            Text("No stored website data")
+                                .foregroundStyle(.secondary)
+                        } else {
+                            ForEach(sites, id: \.site) { site in
+                                HStack {
+                                    Text(site.site)
+                                        .lineLimit(1)
+                                    Spacer()
+                                    Button("Remove", role: .destructive) {
+                                        Task { await websiteData.remove([site]) }
+                                    }
+                                    .buttonStyle(.borderless)
+                                }
+                            }
+                            Button("Remove All Website Data", role: .destructive) {
+                                askToRemoveWebsiteData()
+                            }
+                            .disabled(websiteData.isRemoving)
+                        }
+                    } else {
+                        ProgressView()
+                    }
+                }
+            }
+        }
+    #endif
+
+    // MARK: - Actions - Shared Rows
+
+    private var rangeOptions: some View {
+        ForEach(BrowsingDataRange.all, id: \.self) { Text($0.title).tag($0) }
+    }
+
+    private var categoryToggles: some View {
+        ForEach(BrowsingDataCategory.all, id: \.self) { category in
+            Toggle(
+                isOn: Binding(
+                    get: { categories.contains(category) },
+                    set: { isOn in
+                        if isOn { categories.insert(category) } else { categories.remove(category) }
+                    }
+                )
+            ) {
+                Text(category.title)
             }
         }
     }
 
-    @ViewBuilder
-    private var websiteDataSection: some View {
-        Section("Website Data") {
-            if let websiteData {
-                if let sites = websiteData.sites {
-                    if sites.isEmpty {
-                        Text("No stored website data")
-                            .foregroundStyle(.secondary)
-                    } else {
-                        ForEach(sites.prefix(40), id: \.site) { site in
-                            HStack {
-                                Text(site.site)
-                                    .lineLimit(1)
-                                Spacer()
-                                Button("Remove", role: .destructive) {
-                                    Task { await websiteData.remove([site]) }
-                                }
-                                .buttonStyle(.borderless)
-                            }
-                        }
-                        Button("Remove All Website Data", role: .destructive) {
-                            guard let space = selectedSpace else { return }
-                            pendingWebsiteDataRemoval = try? browser.core.query(
-                                WebsiteDataRemoval(
-                                    workspaceID: browser.family.workspaceID,
-                                    spaceID: space.id,
-                                    requestID: UUID()
-                                )
-                            )
-                        }
-                        .disabled(websiteData.isRemoving)
-                    }
+    // MARK: - Actions - Clearing
+
+    private func askToClear(_ space: SpaceModel) {
+        let chosen = BrowsingDataCategory.all.filter(categories.contains)
+        guard !chosen.isEmpty, !isClearing else { return }
+        do {
+            pendingClearData = try browser.core.query(
+                BrowsingDataClearing(
+                    workspaceID: browser.family.workspaceID,
+                    spaceID: space.id,
+                    requestID: UUID(),
+                    range: range,
+                    categories: chosen
+                )
+            )
+            clearOutcome = nil
+        } catch {
+            clearOutcome = String(localized: "Couldn’t clear everything")
+        }
+    }
+
+    private func askToRemoveWebsiteData() {
+        guard let space = selectedSpace else { return }
+        pendingWebsiteDataRemoval = try? browser.core.query(
+            WebsiteDataRemoval(
+                workspaceID: browser.family.workspaceID,
+                spaceID: space.id,
+                requestID: UUID()
+            )
+        )
+    }
+
+    /// Asks before clearing browsing data, over whatever chose what to clear.
+    private func confirmingClear(_ choices: some View) -> some View {
+        choices.confirms($pendingClearData) { confirmation in
+            guard let clear = confirmation.intent as? ClearSpaceBrowsingData else { return }
+            Task { await clearData(clear) }
+        }
+    }
+
+    /// Asks before removing every site's data, over whatever lists the sites.
+    private func confirmingWebsiteDataRemoval(_ sites: some View) -> some View {
+        sites.confirms($pendingWebsiteDataRemoval) { confirmation in
+            guard let delete = confirmation.intent as? DeleteBrowsingData else { return }
+            Task {
+                if let list = websiteData, list.profileID == delete.profileID {
+                    await list.removeAll(delete)
                 } else {
-                    ProgressView()
+                    _ = await browser.core.deleteData(delete)
+                    await websiteData?.read()
                 }
             }
         }
@@ -793,6 +642,9 @@ struct OrbitPrivacySettingsPane: View {
             }
         }
         clearOutcome = erased ? String(localized: "Cleared") : String(localized: "Couldn’t clear everything")
+        #if os(macOS)
+            if erased { sheet = nil }
+        #endif
         await websiteData?.read()
     }
 }

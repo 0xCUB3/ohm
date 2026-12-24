@@ -12,11 +12,7 @@ protocol BrowserWindowRootModel: AnyObject {
     var browser: BrowserStore { get }
     var pages: Pages { get }
     var spaceAccess: BrowserSpaceAccessController { get }
-    var layoutPersistence: BrowserWindowLayoutPersistence { get }
     var isBrowserPrepared: Bool { get }
-    var address: String { get set }
-    var sidebarWidthTransaction: BrowserSidebarWidthTransaction { get set }
-    var splitWidthTransaction: BrowserSplitWidthTransaction { get set }
 }
 
 // MARK: - Actions - Reconciliation
@@ -62,28 +58,7 @@ extension BrowserWindowRootModel {
         return spaceAccess.isLocked(space)
     }
 
-    var lockedSpaceIDs: Set<UUID> {
-        guard spaceAccess.isAttached else {
-            return Set(browser.spaceModels.map(\.id))
-        }
-        return spaceAccess.lockedSpaceIDs
-    }
-}
-
-// MARK: - Actions - Sidebar Width
-
-extension BrowserWindowRootModel {
-    var sidebarWidth: CGFloat {
-        sidebarWidthTransaction.width
-    }
-
-    func restoreSidebarWidth(_ width: CGFloat) {
-        layoutPersistence.restoreSidebarWidth(width, transaction: &sidebarWidthTransaction)
-    }
-
-    func commitSidebarWidth(_ width: CGFloat) -> CGFloat? {
-        layoutPersistence.commitSidebarWidth(width, transaction: &sidebarWidthTransaction)
-    }
+    var lockedSpaceIDs: Set<UUID> { spaceAccess.lockedSpaceIDs }
 }
 
 // MARK: - Actions - Split Layout
@@ -95,9 +70,6 @@ extension BrowserWindowRootModel {
         browser.shownCards
     }
 
-    func commitSplitColumnFractions(_ resize: BrowserSplitWidthTransaction.Resize) {
-        layoutPersistence.commitSplitLayout(resize)
-    }
 }
 
 // MARK: - Actions - Downloads
@@ -106,10 +78,5 @@ extension BrowserWindowRootModel {
     var selectedUtilityDownloads: [DownloadState] {
         guard let profileID = browser.shownSpace?.profileID else { return [] }
         return pages.downloadCenter.items(for: profileID)
-    }
-
-    var newUtilityDownloads: [DownloadState] {
-        guard let profileID = browser.shownSpace?.profileID else { return [] }
-        return pages.downloadCenter.unacknowledgedItems(for: profileID)
     }
 }

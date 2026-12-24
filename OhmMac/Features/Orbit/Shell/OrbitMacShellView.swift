@@ -1,15 +1,19 @@
 import AppKit
+import QuickLook
 import SwiftUI
 
-/// Root macOS Orbit Browser shell:
-/// - Full-bleed behind-window frosted desktop vibrancy (`OrbitWindowBackgroundView`)
-/// - Signature `Topbar <-> Sidebar` spring morph (`OrbitTokens.morphSpring`) with
-///   shared `matchedGeometryEffect` tab identity (`@Namespace private var orbitTabsNamespace`)
-/// - Uniform `5 pt` frosted bezel framing `10.5 pt` concentric rounded WebView cards
-/// - Native traffic lights aligned dead-center at `y = 20 pt` inside the `40 pt` band
-/// - Unified `OrbitCommandPaletteOverlay` (Search + URL + Commands + inline Ask)
-/// - Reader Focus Mode (`⌃⌘R` or `.orbitToggleReaderFocus`) and the held `⌃Tab` recent-tab switcher
+/// The window owns the chrome. The same page stays mounted when either pane changes.
 struct OrbitMacShellView: View {
+    // MARK: - Static Variables
+
+    private static let minimumAskWidth: CGFloat = 270
+    private static let minimumSidebarWidth: CGFloat = 210
+    private static let sidebarWidth: CGFloat = 256
+    /// What the line between the page and Ask takes from the page.
+    private static var dividerWidth: CGFloat { if #available(macOS 26, *) { 0 } else { 1 } }
+
+    // MARK: - Variables
+
     let model: BrowserRootModel
     let transientBrowsing: BrowserTransientBrowsingCoordinator
     let shortcuts: BrowserShortcutStore?
@@ -19,45 +23,29 @@ struct OrbitMacShellView: View {
     @Environment(\.controlActiveState) private var controlActiveState
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.layoutDirection) private var layoutDirection
     @Environment(OhmIntelligenceHost.self) private var ohm: OhmIntelligenceHost?
 
-    private static let sidebarWidthRange: ClosedRange<Double> = 190...420
-    private static let askDrawerWidthRange: ClosedRange<Double> = 300...640
-    private static let askThreadSidebarMinWidth: CGFloat = 190
-    private static let minContentWidth: CGFloat = 360
-    private static let edgePeekDwellDelay: Duration = .milliseconds(90)
-    private static let edgePeekGraceDelay: Duration = .milliseconds(180)
-    private static let edgePeekHysteresisWidth: CGFloat = 24
-    private static let edgePeekOuterEdgeTolerance: CGFloat = 12
-
-    @Namespace private var orbitTabsNamespace
-    @Namespace private var peekSidebarTabsNamespace
-    @AppStorage("orbit.mac.showsSidebar") private var persistedShowsSidebar = false
-    @AppStorage("orbit.shell.sidebarWidth") private var storedSidebarWidth: Double = Double(OrbitTokens.sidebarWidth)
-    @AppStorage("orbit.shell.askDrawerWidth") private var storedAskDrawerWidth: Double = Double(
-        OrbitTokens.askDrawerWidth)
-    @AppStorage("orbit.ask.showsThreadSidebar") private var askShowsThreadSidebar = true
-    @AppStorage("orbit.ask.threadSidebarWidth") private var askStoredThreadSidebarWidth: Double = 248
-    @State private var shellWidth: CGFloat = 0
-    @State private var liveSidebarWidth: Double?
-    @State private var liveAskDrawerWidth: Double?
+    @AppStorage(BrowserTabLayout.storageKey) private var layout = BrowserTabLayout.standard
+    @Namespace private var shellSpace
+    @State private var detail = OrbitShellDetail()
     @State private var showsAskDrawer = false
-    @State private var isEdgePeekVisible = false
-    @State private var isEdgePeekHovered = false
-    @State private var isEdgeTriggerHovered = false
-    @State private var isEditingEdgePeekSidebar = false
-    @State private var edgePeekDwellTask: Task<Void, Never>?
-    @State private var edgePeekDismissTask: Task<Void, Never>?
-    /// Independent thread selection for Ask Side (never collides with the full Ask tab).
-    @State private var drawerSelectedThreadID: UUID?
+    @AppStorage("ohm.ask.drawerWidth") private var askDrawerWidth = 380.0
+    /// The Space and tab the drawer last took up with, so the person can close it beside an agent's tab.
+    @State private var drawerPlace: [UUID?] = []
+    /// The width a page that comes with its chat keeps until the chat's sidebar has made room for itself.
+    @State private var arrivalWidth: CGFloat?
     @State private var askDrawerAnchor = OrbitShellDrawerAnchor()
-    /// Remembers the last drawer thread per web tab so reopening on the same tab brings it right back.
-    @State private var lastDrawerThreadByTabID: [UUID: UUID] = [:]
+    @State private var sidebarAnchor = OrbitShellDrawerAnchor()
+    /// Whether the sidebar opens again once it has closed. AppKit turns one around that is opening, but has one that is
+    /// closing jump open.
+    @State private var reopensSidebar = false
     @State private var paletteController = OrbitCommandPaletteController()
-    @State private var selectionDot = OrbitSelectionDotController()
+    @State private var editingTabID: UUID?
+    /// Counts the passages handed to Ask Side, each of which focuses its field.
+    @State private var askFocusRequest = 0
     @State private var agentBeads = OrbitAgentBeadsController()
-    @State private var isFullScreen = false
-    /// Calm reading layout: chrome and bezel hidden, the active web card centered.
+    @State private var askHeader = OrbitAskHeader()
     @State private var isReaderFocusMode = false
     @State private var deferredDownloadsTask: Task<Void, Never>?
     @State private var quickSwitcher = OrbitQuickTabSwitcherController()
@@ -76,231 +64,93 @@ struct OrbitMacShellView: View {
     }
 
     private var isAskDrawerVisible: Bool {
-        showsAskDrawer && canShowAskDrawer
+        (showsAskDrawer || arrivingThreadID != nil) && canShowAskDrawer
     }
 
-    /// Single derived source of truth for which thread is currently open in the Ask Drawer.
-    private var activeDrawerThreadID: UUID? {
-        isAskDrawerVisible ? drawerSelectedThreadID : nil
+    /// The chat that works in the agent's tab the person just chose. It shows in the same update as the tab, so the
+    /// page is laid out once, beside it. A Space the person comes back to is as they left it, open or closed.
+    private var arrivingThreadID: UUID? {
+        let place = shownPlace
+        guard canShowAskDrawer, drawerPlace.first == place[0], drawerPlace != place,
+            let owner = model.browser.shownTab?.agentID, let ask = ohm?.intelligence?.ask,
+            let chat = ask.visibleThread(owner), ask.spaceID(of: chat) == place[0]
+        else { return nil }
+        return owner
     }
 
-    private func chromeMorphAnimation(opening: Bool) -> Animation? {
-        reduceMotion ? nil : (opening ? OrbitTokens.sidebarOpenSpring : OrbitTokens.sidebarCloseSpring)
+    /// The sidebar takes its room a moment after the page shows. The page is as wide as it ends up from the start, so
+    /// nothing on it moves.
+    private var pageWidthOnArrival: CGFloat? {
+        guard arrivingThreadID != nil, !showsAskDrawer else { return arrivalWidth }
+        return max(minimumPageWidth, detail.frame.width - askDrawerWidth - Self.dividerWidth)
     }
 
-    private var askDrawerAnimation: Animation? {
-        chromeMorphAnimation(opening: isAskDrawerVisible)
+    /// The chat the Space shows, beside its pages or in its Ask tab.
+    private var currentChatID: UUID? { ohm?.intelligence?.ask.current(in: model.browser.shownSpace?.id)?.id }
+    private var activeDrawerThreadID: UUID? { isAskDrawerVisible ? arrivingThreadID ?? currentChatID : nil }
+    private var shownPlace: [UUID?] { [model.browser.shownSpace?.id, model.browser.shownTab?.id] }
+
+    private var paneAnimation: Animation? {
+        reduceMotion ? nil : OrbitTokens.paneMotion
     }
 
-    private var storedClampedSidebarWidth: CGFloat {
-        CGFloat(min(Self.sidebarWidthRange.upperBound, max(Self.sidebarWidthRange.lowerBound, storedSidebarWidth)))
-    }
-
-    private var storedClampedAskDrawerWidth: CGFloat {
-        CGFloat(
-            min(Self.askDrawerWidthRange.upperBound, max(Self.askDrawerWidthRange.lowerBound, storedAskDrawerWidth)))
-    }
-
-    private var preferredSidebarWidth: CGFloat {
-        if let live = liveSidebarWidth { return max(0, CGFloat(live)) }
-        return storedClampedSidebarWidth
-    }
-
-    private var preferredAskDrawerWidth: CGFloat {
-        if let live = liveAskDrawerWidth { return max(0, CGFloat(live)) }
-        return storedClampedAskDrawerWidth
-    }
-
-    /// Rendered widths derived from stored preferences and `shellWidth` (excluding live drag
-    /// offsets) so every resize drag captures the actual rendered width with zero dead zone.
-    private var restingSidebarWidths: (sidebar: CGFloat, askDrawer: CGFloat) {
-        constrainedWidths(
-            prefSidebar: storedClampedSidebarWidth,
-            prefDrawer: storedClampedAskDrawerWidth
+    private var columns: Binding<NavigationSplitViewVisibility> {
+        Binding(
+            get: { isReaderFocusMode ? .detailOnly : model.chrome.columnVisibility },
+            set: { if !isReaderFocusMode { model.chrome.columnVisibility = $0 } }
         )
     }
 
-    /// Cooperating widths derived from `shellWidth` so the Browser Sidebar, Ask Side,
-    /// and Ask Thread Sidebar never starve main page content while keeping rubber-band feedback live.
-    private func constrainedWidths(
-        prefSidebar: CGFloat,
-        prefDrawer: CGFloat
-    ) -> (sidebar: CGFloat, askDrawer: CGFloat) {
-        guard shellWidth > 0 else { return (prefSidebar, prefDrawer) }
-
-        let sidebarMin = min(prefSidebar, CGFloat(Self.sidebarWidthRange.lowerBound))
-        let drawerMin = min(prefDrawer, CGFloat(Self.askDrawerWidthRange.lowerBound))
-        let split = model.browser.shownCards.count > 1
-
-        if showsSidebarChrome && showsAskDrawerCard {
-            let gaps = OrbitTokens.bezel + (split ? 16 : OrbitTokens.bezel)
-            let budget = max(0, shellWidth - Self.minContentWidth - gaps)
-            let totalPreferred = prefSidebar + prefDrawer
-            guard totalPreferred > budget else { return (prefSidebar, prefDrawer) }
-
-            let excess = totalPreferred - budget
-            let sidebarSlack = max(0, prefSidebar - sidebarMin)
-            let drawerSlack = max(0, prefDrawer - drawerMin)
-            let totalSlack = sidebarSlack + drawerSlack
-
-            if totalSlack > 0 {
-                let reduction = min(excess, totalSlack)
-                let nextSidebar = prefSidebar - reduction * (sidebarSlack / totalSlack)
-                let nextDrawer = prefDrawer - reduction * (drawerSlack / totalSlack)
-                return (nextSidebar, nextDrawer)
-            }
-            let scale = budget / max(1, sidebarMin + drawerMin)
-            return (sidebarMin * scale, drawerMin * scale)
-        }
-
-        if showsSidebarChrome {
-            let reservedForAskSidebar: CGFloat =
-                (model.isShowingAskSurface && askShowsThreadSidebar)
-                ? max(Self.askThreadSidebarMinWidth, min(CGFloat(askStoredThreadSidebarWidth), 248))
-                : 0
-            let budget = max(0, shellWidth - Self.minContentWidth - OrbitTokens.bezel - reservedForAskSidebar)
-            if prefSidebar > budget {
-                return (max(min(sidebarMin, budget), budget), prefDrawer)
-            }
-            return (prefSidebar, prefDrawer)
-        }
-
-        if showsAskDrawerCard {
-            let gaps = OrbitTokens.bezel * 2 + (split ? 16 : OrbitTokens.bezel)
-            let budget = max(0, shellWidth - Self.minContentWidth - gaps)
-            if prefDrawer > budget {
-                return (prefSidebar, max(min(drawerMin, budget), budget))
-            }
-            return (prefSidebar, prefDrawer)
-        }
-
-        return (prefSidebar, prefDrawer)
+    private var inspector: Binding<Bool> {
+        Binding(
+            get: { isAskDrawerVisible && !isReaderFocusMode },
+            set: { if !$0 && !isReaderFocusMode && showsAskDrawer { closeAskDrawer() } }
+        )
     }
 
-    private var effectiveSidebarWidth: CGFloat {
-        constrainedWidths(prefSidebar: preferredSidebarWidth, prefDrawer: preferredAskDrawerWidth).sidebar
-    }
-
-    private var effectiveAskDrawerWidth: CGFloat {
-        constrainedWidths(prefSidebar: preferredSidebarWidth, prefDrawer: preferredAskDrawerWidth).askDrawer
-    }
-
-    private var noticeTrailingInset: CGFloat {
-        let split = model.browser.shownCards.count > 1
-        let rightSidebarInset = showsSidebarChrome && sidebarOnRight ? effectiveSidebarWidth : OrbitTokens.bezel
-        let askDrawerInset = showsAskDrawerCard ? (effectiveAskDrawerWidth + (split ? 16 : OrbitTokens.bezel)) : 0
-        return rightSidebarInset + askDrawerInset + 10
-    }
-
-    private var eligibleDockWebTab: TabStateModel? {
-        guard !model.browser.isPrivateBrowsing,
-            !model.selectedSpaceIsLocked,
-            let space = model.browser.shownSpace
-        else { return nil }
-        return space.tabs.models
-            .filter { $0.nativeView != .ask && !$0.isStartPage }
-            .max(by: { $0.lastActivatedAt < $1.lastActivatedAt })
-    }
-
-    private var sidebarOnRight: Bool {
-        BrowserDeviceAppearanceStore.shared.sidebarOnRight
-    }
-
-    /// The sidebar as laid out right now: Reader Focus Mode hides it without forgetting it.
-    private var showsSidebarChrome: Bool {
-        showsSidebar && !isReaderFocusMode
-    }
-
-    /// The drawer as laid out right now: Reader Focus Mode tucks it away until you leave.
-    private var showsAskDrawerCard: Bool {
-        isAskDrawerVisible && !isReaderFocusMode
-    }
-
-    private var readerFocusAnimation: Animation? {
-        chromeMorphAnimation(opening: isReaderFocusMode)
+    /// The pages a full Ask tab can move beside.
+    private var dockableTabs: some Collection<TabStateModel> {
+        let isOffered = !model.browser.isPrivateBrowsing && !model.selectedSpaceIsLocked
+        return (isOffered ? model.browser.shownSpace?.tabs.models ?? [] : []).lazy
+            .filter { $0.nativeView != .ask && !$0.isStartPage && $0.placement.isPersons }
     }
 
     private var isContentFullscreen: Bool {
         model.pages.activePage?.isContentFullscreen == true
     }
 
-    private var morphAnimation: Animation? {
-        chromeMorphAnimation(opening: showsSidebar)
-    }
-
-    private var activeSpaceTint: Color? {
-        model.activeSpaceTint
-    }
-
     private var activePeekRequest: BrowserPeekRequest? {
         model.orbitActivePeekRequest(in: transientBrowsing)
-    }
-
-    private var activeAgentBeadsHost: OrbitAgentBeadsHost {
-        if showsSidebarChrome { return .dockedSidebar }
-        if allowsEdgePeek && isEdgePeekVisible { return .edgePeekSidebar }
-        return .topbar
-    }
-
-    private var hasPresentedEdgePeekPopover: Bool {
-        guard agentBeads.activeHost == .edgePeekSidebar, !model.isShowingAskSurface else { return false }
-        if agentBeads.isCardPresented { return true }
-        guard let urgentID = agentBeads.urgentApprovalThreadID,
-            activeDrawerThreadID != urgentID
-        else { return false }
-        return agentBeads.statusThreads(in: ohm?.intelligence?.ask, currentSpaceID: model.browser.shownSpace?.id)
-            .contains { $0.id == urgentID && $0.pendingApproval != nil }
-    }
-
-    private var allowsEdgePeek: Bool {
-        !showsSidebar && !isReaderFocusMode && !paletteController.isPresented
     }
 
     private var shellWithCoreModifiers: some View {
         shellWithDrawerModifiers
             // Sync ⌘L / ⌘T / ⌘K / Ask menu commands (`chrome.commandPaletteMode`) -> `paletteController`.
-            .onChange(of: model.chrome.commandPaletteMode) { _, mode in
+            .onChange(of: model.chrome.paletteRevision) { _, _ in
+                let mode = model.chrome.commandPaletteMode
                 guard !model.selectedSpaceIsLocked else {
                     if mode != nil { model.chrome.dismissCommandPalette() }
                     if paletteController.isPresented { paletteController.dismiss(restoreFocus: false) }
                     return
                 }
                 if let mode {
+                    let sameTab = editingTabID == model.browser.shownTab?.id
+                    editingTabID = model.browser.shownTab?.id
                     switch mode {
+                    case .history:
+                        paletteController.open(mode: .search, canUseAsk: canUseAsk)
                     case .newTab:
-                        paletteController.open(
-                            mode: nil,
-                            canUseAsk: canUseAsk,
-                            opensInNewTab: true
-                        )
+                        paletteController.open(canUseAsk: canUseAsk, opensInNewTab: true)
                     case .commandBar:
-                        paletteController.open(
-                            mode: nil,
-                            canUseAsk: canUseAsk,
-                            opensInNewTab: false,
-                            attachPage: model.pages.activePage != nil
-                        )
-                    case .search(let opensInNewTab):
-                        paletteController.open(
-                            mode: .search,
-                            canUseAsk: canUseAsk,
-                            opensInNewTab: opensInNewTab,
-                            attachPage: model.pages.activePage != nil
-                        )
+                        paletteController.open(canUseAsk: canUseAsk, attachPage: model.pages.activePage != nil)
                     case .editLocation(let text):
-                        paletteController.open(
-                            mode: .search,
-                            canUseAsk: canUseAsk,
-                            opensInNewTab: false,
-                            initialQuery: text
-                        )
+                        if sameTab, paletteController.isPresented, paletteController.mode == .search {
+                            paletteController.reselectLocation()
+                            return
+                        }
+                        paletteController.open(mode: .search, canUseAsk: canUseAsk, initialQuery: text)
                     case .ask(let attachingPage):
-                        paletteController.open(
-                            mode: .ask,
-                            canUseAsk: canUseAsk,
-                            opensInNewTab: false,
-                            attachPage: attachingPage
-                        )
+                        paletteController.open(mode: .ask, canUseAsk: canUseAsk, attachPage: attachingPage)
                     }
                 } else if paletteController.isPresented {
                     paletteController.dismiss()
@@ -309,53 +159,50 @@ struct OrbitMacShellView: View {
             .onChange(of: model.chrome.askModeSwitchRequest) { _, request in
                 guard let request, paletteController.isPresented, !model.selectedSpaceIsLocked else { return }
                 paletteController.attachesActivePage = request.attachPage
-                paletteController.setMode(request.isAsk ? .ask : .search, canUseAsk: canUseAsk)
+                paletteController.setMode(.ask, canUseAsk: canUseAsk)
             }
             // Sync `paletteController` dismissal back to `chrome.dismissCommandPalette()`.
             .onChange(of: paletteController.isPresented) { _, isPresented in
                 if isPresented {
                     quickSwitcher.cancel()
-                    selectionDot.hideDotIfCollapsed()
-                    agentBeads.isCardPresented = false
+                    agentBeads.closeChats()
                 } else if model.chrome.isCommandPalettePresented {
                     model.chrome.dismissCommandPalette()
                 }
             }
-            .onChange(of: model.browser.shownTab?.id) { _, _ in _ = selectionDot.promote() }
-            .onChange(of: model.browser.shownSpace?.id) { _, _ in
-                if showsAskDrawer { closeAskDrawer(restorePageFocus: false) }
-                quickSwitcher.cancel()
+            .onChange(of: model.browser.shownTab?.id) { _, id in
+                if paletteController.isPresented, editingTabID != id {
+                    paletteController.dismiss(restoreFocus: false)
+                }
             }
-            .onChange(of: activePageBaseURL) { _, _ in _ = selectionDot.promote() }
-            .onChange(of: canShowAskDrawer) { _, allowed in if !allowed { _ = selectionDot.promote() } }
+            .onChange(of: model.browser.shownSpace?.id) { _, _ in
+                quickSwitcher.cancel()
+                model.chrome.downloadPreviewURL = nil
+            }
+            .onChange(of: model.browser.shownSpace?.profileID) { _, _ in model.chrome.downloadPreviewURL = nil }
+            // Shown from the shell, which stays when the button it came from goes.
+            .quickLookPreview(Bindable(model.chrome).downloadPreviewURL)
             .onChange(of: model.selectedSpaceIsLocked, initial: true) { _, isLocked in
                 quickSwitcher.cancel()
                 if isLocked {
-                    deferredDownloadsTask?.cancel()
-                    deferredDownloadsTask = nil
-                    model.chrome.isDownloadsPresented = false
+                    putAwayDownloads()
+                    agentBeads.popover = nil
+                    model.chrome.downloadPreviewURL = nil
                     model.chrome.dismissCommandPalette()
                     if paletteController.isPresented { paletteController.dismiss(restoreFocus: false) }
                 }
             }
             .onChange(of: isContentFullscreen) { _, fullscreen in
-                if fullscreen {
-                    deferredDownloadsTask?.cancel()
-                    deferredDownloadsTask = nil
-                    model.chrome.isDownloadsPresented = false
-                }
+                if fullscreen { putAwayDownloads() }
             }
             .onChange(of: model.chrome.isDownloadsPresented) { _, isPresented in
                 guard isPresented else { return }
                 guard !model.selectedSpaceIsLocked, !isContentFullscreen else {
-                    deferredDownloadsTask?.cancel()
-                    deferredDownloadsTask = nil
-                    model.chrome.isDownloadsPresented = false
+                    putAwayDownloads()
                     return
                 }
                 if isReaderFocusMode {
-                    deferredDownloadsTask?.cancel()
-                    model.chrome.isDownloadsPresented = false
+                    putAwayDownloads()
                     setReaderFocusMode(false)
                     let targetSpaceID = model.browser.shownSpace?.id
                     deferredDownloadsTask = Task { @MainActor in
@@ -371,28 +218,6 @@ struct OrbitMacShellView: View {
                     }
                 }
             }
-            .onChange(of: model.lockedSpaceIDs, initial: true) { _, lockedIDs in
-                agentBeads.lockedSpaceIDs = lockedIDs
-                agentBeads.spaceIDForTab = spaceIDForTab
-                if let activeSpaceID = model.browser.shownSpace?.id, lockedIDs.contains(activeSpaceID) {
-                    quickSwitcher.cancel()
-                    model.chrome.dismissCommandPalette()
-                    if paletteController.isPresented { paletteController.dismiss(restoreFocus: false) }
-                    agentBeads.closeCard()
-                    agentBeads.dismissUrgentPopover()
-                }
-                if let drawerID = drawerSelectedThreadID,
-                    let ask = ohm?.intelligence?.ask,
-                    ask.visibleThread(
-                        id: drawerID,
-                        isSpaceLocked: { lockedIDs.contains($0) },
-                        spaceIDForTab: spaceIDForTab
-                    ) == nil
-                {
-                    drawerSelectedThreadID = nil
-                    if showsAskDrawer { closeAskDrawer(restorePageFocus: false) }
-                }
-            }
             .onChange(of: transientBrowsing.orphanedPeeks(in: model.browser), initial: true) {
                 transientBrowsing.reconcilePeeks(in: model.browser)
             }
@@ -403,39 +228,14 @@ struct OrbitMacShellView: View {
 
     var body: some View {
         shellWithCoreModifiers
-            .onChange(of: allowsEdgePeek) { _, allowed in
-                if !allowed {
-                    resetEdgePeekState()
+            .onChange(of: layout) { _, newLayout in
+                withAnimation(paneAnimation) {
+                    model.chrome.columnVisibility = newLayout.initialColumns
                 }
             }
-            .onChange(of: isEdgePeekVisible) { _, visible in
-                if !visible {
-                    isEditingEdgePeekSidebar = false
-                }
-            }
-            .onChange(of: sidebarOnRight) { _, _ in
-                resetEdgePeekState()
-            }
-            .onChange(of: isFullScreen) { _, _ in
-                resetEdgePeekState()
-            }
-            .onChange(of: OrbitTabDragTracker.shared.isDragging) { _, isDragging in
-                if !isDragging && isEdgePeekVisible && !isEdgeTriggerHovered && !isEdgePeekHovered {
-                    scheduleEdgePeekDismiss()
-                }
-            }
-            .onChange(of: activeAgentBeadsHost, initial: true) { _, host in
-                agentBeads.activeHost = host
-            }
-            .onChange(of: agentBeads.isCardPresented) { _, presented in
-                if !presented && isEdgePeekVisible && !isEdgeTriggerHovered && !isEdgePeekHovered {
-                    scheduleEdgePeekDismiss()
-                }
-            }
-            .onChange(of: agentBeads.urgentApprovalThreadID) { _, urgentID in
-                if urgentID == nil && isEdgePeekVisible && !isEdgeTriggerHovered && !isEdgePeekHovered {
-                    scheduleEdgePeekDismiss()
-                }
+            .onChange(of: layout.newTabPosition, initial: true) { _, position in
+                let preferences = BrowserAppPreferenceStore.shared
+                if preferences.newTabPosition != position { preferences.newTabPosition = position }
             }
             .onChange(of: controlActiveState, initial: true) { _, state in
                 model.isWindowFocusedBinding.wrappedValue = (state == .key)
@@ -448,7 +248,6 @@ struct OrbitMacShellView: View {
             .onDisappear {
                 deferredDownloadsTask?.cancel()
                 deferredDownloadsTask = nil
-                resetEdgePeekState()
                 agentBeads.onSelectThread = nil
                 agentBeads.onOpenInDrawer = nil
                 agentBeads.onOpenInTab = nil
@@ -465,30 +264,32 @@ struct OrbitMacShellView: View {
         return nil
     }
 
+    private var activePicker: BrowserElementPicker? {
+        guard !model.selectedSpaceIsLocked, let page = model.pages.activePage,
+            page.elementPicker.isActive
+        else { return nil }
+        return page.elementPicker
+    }
+
     private var hasEscapeDismissTarget: Bool {
         paletteController.isPresented
-            || selectionDot.isExpanded
+            || activePicker != nil
             || activeFindPage != nil
             || activePeekRequest != nil
-            || (allowsEdgePeek && isEdgePeekVisible)
             || isAskDrawerVisible
             || isReaderFocusMode
     }
 
     /// Single ordered Escape stack when no text view owns focus:
-    /// palette -> selection dot -> peek -> edge peek -> Ask drawer -> reader focus -> find.
+    /// palette -> peek -> Ask drawer -> reader focus -> find.
     private func canHandleOrderedEscape() -> Bool {
         if isContentFullscreen || NSApp.keyWindow?.firstResponder is NSTextView {
             return false
         }
-        if paletteController.isPresented
-            || selectionDot.isExpanded
-            || activePeekRequest != nil
-            || (allowsEdgePeek && isEdgePeekVisible)
-        {
+        if paletteController.isPresented || activePeekRequest != nil {
             return true
         }
-        if canDismissAskDrawerOnEscape() {
+        if activePicker != nil || canDismissAskDrawerOnEscape() {
             return true
         }
         return isReaderFocusMode || activeFindPage != nil
@@ -497,12 +298,10 @@ struct OrbitMacShellView: View {
     private func handleOrderedEscape() {
         if paletteController.isPresented {
             paletteController.dismiss()
-        } else if selectionDot.isExpanded {
-            selectionDot.dismiss()
         } else if activePeekRequest != nil {
             dismissActivePeek()
-        } else if allowsEdgePeek && isEdgePeekVisible {
-            dismissEdgePeekImmediately()
+        } else if let activePicker {
+            activePicker.escape()
         } else if canDismissAskDrawerOnEscape() {
             closeAskDrawer()
         } else if isReaderFocusMode {
@@ -520,21 +319,42 @@ struct OrbitMacShellView: View {
         _ = transientBrowsing.dismissPeek(request)
     }
 
+    private var sidebarTitlebar: Bool {
+        stylesWindow && layout.showsSidebar && showsSidebar && !isContentFullscreen && !isReaderFocusMode
+    }
+
+    private var toolbarAccent: BrowserTabIconAccent? {
+        guard usesToolbar, layout.inline, !model.selectedSpaceIsLocked, !model.browser.isPrivateBrowsing,
+            model.browser.shownTab?.surface.showsPage == true,
+            let accent = model.pages.activePage?.toolbarAccent
+        else { return nil }
+        return accent
+    }
+
     private var shellWithDrawerModifiers: some View {
-        rootShellStack
+        let accent = toolbarAccent
+        return
+            rootShellStack
             .environment(model)
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .ignoresSafeArea(.container, edges: .top)
-            .toolbarBackgroundVisibility(.hidden, for: .windowToolbar)
+            .modifier(minimumWidth)
+            .background {
+                TitlebarAppearance(scheme: accent?.toolbarScheme)
+                if stylesWindow {
+                    BrowserToolbarBridge(
+                        model: model, agentBeads: agentBeads, askHeader: askHeader, update: updateToolbar)
+                }
+            }
             .orbitOptionDoubleTap {
                 if paletteController.isPresented {
                     paletteController.dismiss()
                 } else {
-                    openCommandPalette(mode: .ask)
+                    openAskField()
                 }
             }
-            .onChange(of: model.chrome.askDrawerToggleRequest) { _, _ in
-                guard !paletteController.isPresented else { return }
+            .onChange(of: model.chrome.askDrawerRequest, initial: true) { _, request in
+                model.chrome.askDrawerRequest = nil
+                if case .show(let threadID) = request { openAskInDrawer(threadID) }
+                guard request == .toggle, !paletteController.isPresented else { return }
                 if isReaderFocusMode {
                     // Leaving focus brings back a drawer it tucked away; only a closed one opens.
                     let wasOpen = isAskDrawerVisible
@@ -559,37 +379,39 @@ struct OrbitMacShellView: View {
                 }
             }
             .onAppear {
-                syncInitialColumnVisibility()
-                agentBeads.activeHost = activeAgentBeadsHost
-                agentBeads.onSelectThread = { threadID in
-                    handleStatusThreadClick(threadID: threadID)
+                // A launch can bring an agent's tab back. Its chat slides in beside it once the window is up.
+                let isLaunch = drawerPlace.isEmpty
+                drawerPlace = shownPlace
+                if isLaunch, let owner = model.browser.shownTab?.agentID {
+                    Task {
+                        for _ in 0..<40 where model.pages.activePage?.nativeView.window?.isVisible != true {
+                            try? await Task.sleep(for: .milliseconds(50))
+                        }
+                        guard model.browser.shownTab?.agentID == owner else { return }
+                        _ = ohm?.activate()
+                        openAskInDrawer(owner)
+                    }
                 }
-                agentBeads.onOpenInDrawer = { threadID in
-                    openAskInDrawer(threadID: threadID)
-                }
-                agentBeads.onOpenInTab = { threadID in
-                    openAskInTab(threadID: threadID)
-                }
+                agentBeads.onSelectThread = handleStatusThreadClick
+                agentBeads.onOpenInDrawer = { openAskInDrawer($0) }
+                agentBeads.onOpenInTab = openAskInTab
             }
-            // Remember the last drawer thread per web tab cleanly.
-            .onChange(of: activeDrawerThreadID) { _, newID in
-                if let newID, let tabID = model.browser.shownTab?.id, model.browser.shownTab?.nativeView != .ask {
-                    lastDrawerThreadByTabID[tabID] = newID
-                }
+            // An agent's tab comes with the chat that works in it, which stays until the person closes it.
+            .onChange(of: shownPlace) { left, place in
+                if left[0] == place[0] { keepChat(besideTab: left[1]) }
+                arrivalWidth = pageWidthOnArrival
+                if let owner = arrivingThreadID { openAskInDrawer(owner, slides: false) }
+                drawerPlace = place
             }
-            // Switching to the unified New Tab / Ask surface closes the Side drawer cleanly without settling.
+            // The full Ask tab owns its conversation while it is selected.
             .onChange(of: model.isShowingAskSurface) { _, showingAsk in
                 if showingAsk && showsAskDrawer {
                     closeAskDrawer(restorePageFocus: false)
                 }
             }
-            // Persist sidebar visibility changes from `chrome.columnVisibility` (single source of truth).
-            .onChange(of: model.chrome.columnVisibility) { _, visibility in
+            .onChange(of: model.chrome.sidebarToggles) { toggleSidebarLayout() }
+            .onChange(of: model.chrome.columnVisibility) { _, _ in
                 if isReaderFocusMode { setReaderFocusMode(false) }
-                let visible = (visibility != .detailOnly)
-                if persistedShowsSidebar != visible {
-                    persistedShowsSidebar = visible
-                }
             }
     }
 
@@ -604,6 +426,7 @@ struct OrbitMacShellView: View {
                     focusRestorationGate: .suppressed
                 )
                 .environment(\.browserPagePresentationWindowID, model.pages.windowID)
+                .modifier(BrowserPagePermissionPrompts(page: fullscreenPage))
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .background(.black)
                 .ignoresSafeArea()
@@ -611,26 +434,12 @@ struct OrbitMacShellView: View {
                 standardShell
             }
 
-            // Align real native macOS traffic lights at x = 14, y = 20 inside the 40 pt header band.
-            if stylesWindow {
-                OrbitTrafficLightsHost(
-                    isVisible: !isContentFullscreen,
-                    onFullScreenChanged: { fullScreen in
-                        if isFullScreen != fullScreen { isFullScreen = fullScreen }
-                    }
-                )
-                .frame(width: 0, height: 0)
-                .allowsHitTesting(false)
-                .accessibilityHidden(true)
-            }
-
             // Quiet transient toast notice tucked in top-trailing of the web canvas.
             if let notice = model.chrome.notices.shown, !isContentFullscreen {
-                OrbitNoticeToastView(notice: notice)
-                    .padding(.top, webColumnTopInset + 10)
-                    .padding(.trailing, noticeTrailingInset)
+                OrbitNoticeToastView(notice: notice) { model.chrome.notices.dismiss(notice) }
+                    .padding(10)
+                    .allowsHitTesting(notice.action != nil)
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
-                    .allowsHitTesting(false)
                     .transition(reduceMotion ? .opacity : .orbitFluidPop(anchor: .topTrailing))
                     .zIndex(50)
             }
@@ -643,91 +452,103 @@ struct OrbitMacShellView: View {
                     .zIndex(110)
             }
 
-            // Minimal two-mode center Command Bar (`Search` | `Ask`).
-            OrbitCommandPaletteOverlay(
-                model: model,
-                controller: paletteController,
-                onOpenInTab: { threadID in openAskInTab(threadID: threadID) },
-                onOpenInDrawer: { threadID in openAskInDrawer(threadID: threadID) },
-                onRunInBackground: {
-                    model.chrome.showNotice(
-                        BrowserNotice(
-                            message: String(localized: "Running in background"),
-                            systemImage: "sparkles"
-                        )
-                    )
-                },
-                onToggleSidebar: { toggleSidebarLayout() },
-                onOpenSettings: { destination in openSettingsDestination(destination) }
-            )
-            .zIndex(100)
+            palette(fieldOnly: false)
+                .ignoresSafeArea(.container, edges: layout.showsSidebar ? .top : [])
+                .zIndex(100)
         }
+        .coordinateSpace(name: shellSpace)
     }
 
-    // MARK: - Standard Shell (Topbar <-> Sidebar Spring Morph)
+    // MARK: - Actions - Window layout
+
+    private var usesToolbar: Bool {
+        stylesWindow && !isContentFullscreen && !isReaderFocusMode && !layout.showsSidebar
+    }
+
+    /// How narrow the page may get beside Ask.
+    private var minimumPageWidth: CGFloat {
+        usesToolbar ? BrowserToolbarState.minimumPageWidth(besideSidebar: showsSidebar) : 0
+    }
+
+    /// How narrow the window may get: with Ask open, no narrower than leaves the address readable above the page.
+    private var minimumWidth: OrbitShellMinimumWidth {
+        guard stylesWindow else { return OrbitShellMinimumWidth() }
+        let base = BrowserMacWindowKind.browserMinimumContentSize.width
+        guard usesToolbar, isAskDrawerVisible else { return OrbitShellMinimumWidth(base: base) }
+        return OrbitShellMinimumWidth(
+            base: base, besideSidebar: minimumPageWidth + 1 + Self.minimumAskWidth,
+            sidebar: showsSidebar ? Self.minimumSidebarWidth : nil, detail: detail)
+    }
+
+    private func updateToolbar(_ state: BrowserToolbarState, _ actions: BrowserToolbarState.Actions) {
+        actions.toggleSidebar = toggleSidebarLayout
+        actions.setLayout = { layout = $0 }
+        actions.ask = toggleAskDrawer
+        actions.askTab = openAskTab
+        actions.editor = { palette(fieldOnly: true) }
+        state.ohm = ohm
+        state.windows = windows
+        // AppKit centers the native traffic lights in its unified titlebar. In the vertical layout the page
+        // draws through it, and the only visible navigation controls live in the sidebar.
+        state.set(\.style, usesToolbar ? .items : (sidebarTitlebar ? .titleBar : .none))
+        state.set(\.layout, layout)
+        state.set(\.showsSidebar, showsSidebar)
+        state.set(\.isEditing, paletteController.isPresented)
+        state.set(\.hasAsk, !model.browser.isPrivateBrowsing && ohm != nil)
+        state.set(\.canShowAsk, canShowAskDrawer)
+        state.set(\.activeDrawerThreadID, activeDrawerThreadID)
+    }
+
+    private func palette(fieldOnly: Bool) -> OrbitCommandPaletteOverlay {
+        OrbitCommandPaletteOverlay(
+            model: model,
+            controller: paletteController,
+            onOpenInTab: openAskInTab,
+            onOpenInDrawer: { openAskInDrawer($0) },
+            onRunInBackground: {
+                model.chrome.showNotice(
+                    BrowserNotice(
+                        message: String(localized: "Running in background"),
+                        systemImage: "sparkles"
+                    )
+                )
+            },
+            onToggleSidebar: toggleSidebarLayout,
+            onOpenSettings: openSettingsDestination,
+            fieldOnly: fieldOnly,
+            usesToolbar: usesToolbar,
+            verticalPage: layout.showsSidebar && !isContentFullscreen ? detail : nil
+        )
+    }
 
     private var standardShell: some View {
         ZStack(alignment: .topLeading) {
-            // 1. Behind-window frosted desktop vibrancy sheet.
-            OrbitWindowBackgroundView(spaceTint: activeSpaceTint)
-
-            // Reserve draggable top band above content so top-left traffic lights never overlap pages.
-            if showsSidebarChrome && sidebarOnRight && !isFullScreen {
-                OrbitWindowDragArea()
-                    .frame(height: OrbitTokens.topbarHeight)
-                    .frame(maxWidth: .infinity)
-            }
-
-            // 2. Sidebar clipped in exact lockstep with the sliding WebView so ⌘S reveals & covers
-            //    populated Sidebar content at 100% opacity with ZERO empty grey panel!
-            HStack(spacing: 0) {
-                if sidebarOnRight { Spacer(minLength: 0) }
-                OrbitSidebarView(
-                    model: model,
-                    tabsNamespace: orbitTabsNamespace,
-                    isFullScreen: isFullScreen,
-                    sidebarOnRight: sidebarOnRight,
-                    onToggleSidebar: toggleSidebarLayout,
-                    onOpenCommandPalette: { openUnifiedNewTab() },
-                    agentBeads: agentBeads,
-                    activeDrawerThreadID: activeDrawerThreadID,
-                    presentsDownloadsPopover: showsSidebarChrome
-                )
-                .environment(\.orbitAgentBeadsHost, .dockedSidebar)
-                .frame(width: effectiveSidebarWidth)
-                .opacity(showsSidebarChrome ? 1.0 : 0.50)
-                .offset(x: showsSidebarChrome ? 0 : (sidebarOnRight ? 6 : -6))
-                .frame(
-                    width: showsSidebarChrome ? effectiveSidebarWidth : 0,
-                    alignment: sidebarOnRight ? .trailing : .leading
-                )
-                .clipped()
-                .overlay(alignment: sidebarOnRight ? .leading : .trailing) {
-                    if showsSidebarChrome && !paletteController.isPresented {
-                        OrbitResizeSeam(
-                            width: $storedSidebarWidth,
-                            currentWidth: restingSidebarWidths.sidebar,
-                            range: Self.sidebarWidthRange,
-                            defaultWidth: Double(OrbitTokens.sidebarWidth),
-                            invertDelta: sidebarOnRight,
-                            liveWidth: $liveSidebarWidth,
-                            collapseThreshold: OrbitResizePhysics.collapseArmDistance,
-                            onCollapse: {
-                                withAnimation(chromeMorphAnimation(opening: false)) {
-                                    liveSidebarWidth = nil
-                                    model.chrome.hideSidebar()
-                                }
-                            },
-                            accessibilityLabel: "Resize Sidebar"
-                        )
-                    }
+            NavigationSplitView(columnVisibility: columns) {
+                VStack(spacing: 0) {
+                    if layout.showsSidebar { sidebarNavigation }
+                    OrbitSidebarView(model: model, editingLocation: paletteController.isPresented)
+                    if layout.showsSidebar { sidebarActions }
                 }
-                .allowsHitTesting(showsSidebarChrome && !paletteController.isPresented)
-                .accessibilityHidden(!showsSidebarChrome)
-                if !sidebarOnRight { Spacer(minLength: 0) }
+                .ignoresSafeArea(.container, edges: layout.showsSidebar ? .top : [])
+                .frame(minWidth: layout.showsSidebar ? Self.sidebarWidth : Self.minimumSidebarWidth)
+                .background {
+                    OrbitShellDrawerAnchorView(onHide: sidebarClosed) { sidebarAnchor.view = $0 }
+                        .allowsHitTesting(false)
+                        .accessibilityHidden(true)
+                }
+                .navigationSplitViewColumnWidth(
+                    min: layout.showsSidebar ? Self.sidebarWidth : Self.minimumSidebarWidth, ideal: Self.sidebarWidth,
+                    max: 420)
+            } detail: {
+                browserDetail
             }
+            .navigationSplitViewStyle(.balanced)
+            .ignoresSafeArea(.container, edges: layout.showsSidebar ? .top : [])
 
-            webAndAskDrawerColumn
+            if layout.showsSidebar && !showsSidebar && !isReaderFocusMode {
+                CollapsedSidebarControls(show: toggleSidebarLayout)
+                    .ignoresSafeArea(.container, edges: .top)
+            }
 
             // Reader Focus Mode's hover-revealed exit pill, tucked into the empty top band.
             if isReaderFocusMode {
@@ -751,433 +572,239 @@ struct OrbitMacShellView: View {
             .frame(width: 0, height: 0)
             .allowsHitTesting(false)
             .accessibilityHidden(true)
-
-            // On-demand mouse-up selection probe (zero idle polling, zero AI on highlight).
-            if !model.browser.isPrivateBrowsing && !model.selectedSpaceIsLocked {
-                OrbitSelectionDotMonitor(
-                    isPalettePresented: paletteController.isPresented,
-                    isDotExpanded: selectionDot.isExpanded,
-                    onMouseUpInWebContent: { probeSelectionForDot() },
-                    onEscape: { selectionDot.dismiss() }
-                )
-                .frame(width: 0, height: 0)
-                .allowsHitTesting(false)
-                .accessibilityHidden(true)
-            }
-
-            // 4. Topbar (`40 pt`) cleanly cross-fading when Sidebar is hidden.
-            if !showsSidebar && !isReaderFocusMode {
-                OrbitTopbarView(
-                    model: model,
-                    tabsNamespace: orbitTabsNamespace,
-                    isFullScreen: isFullScreen,
-                    onToggleSidebar: toggleSidebarLayout,
-                    onNewTab: { openUnifiedNewTab() },
-                    onToggleAskDrawer: { toggleAskDrawer() },
-                    isAskDrawerVisible: showsAskDrawerCard,
-                    agentBeads: agentBeads,
-                    activeDrawerThreadID: activeDrawerThreadID
-                )
-                .environment(\.orbitAgentBeadsHost, .topbar)
-                .allowsHitTesting(!paletteController.isPresented)
-                .transition(.opacity)
-            }
-
-            // 5. Floating Edge-Peek Sidebar trigger & frosted overlay when docked Sidebar is hidden.
-            if allowsEdgePeek {
-                edgePeekSidebarOverlay
-                    .transition(.identity)
-            }
         }
-        .onGeometryChange(for: CGFloat.self) {
-            $0.size.width
-        } action: {
-            shellWidth = $0
-        }
-        .animation(morphAnimation, value: showsSidebar)
-        .animation(morphAnimation, value: sidebarOnRight)
-        .animation(readerFocusAnimation, value: isReaderFocusMode)
     }
 
-    // MARK: - Web Content & Ask Side
+    private func navigationButton(_ title: LocalizedStringKey, symbol: String, action: @escaping () -> Void)
+        -> some View
+    {
+        Button(action: action) {
+            Label(title, systemImage: symbol)
+                .labelStyle(.iconOnly)
+                .font(.system(size: 14, weight: .medium))
+                .foregroundStyle(.secondary)
+                .frame(width: 30, height: 30)
+                .contentShape(OrbitSidebarMetrics.rowShape)
+        }
+        .buttonStyle(SidebarActionStyle())
+        .help(Text(title))
+    }
 
-    private var webAndAskDrawerColumn: some View {
-        let split = model.browser.shownCards.count > 1
-        return ZStack(alignment: .trailing) {
-            OrbitWebContentSurface(
-                model: model,
-                transientBrowsing: transientBrowsing,
-                isOverlayActive: paletteController.isPresented || selectionDot.isExpanded
-                    || activePeekRequest != nil,
-                isCommandPalettePresented: paletteController.isPresented,
-                selectionDot: selectionDot,
-                onOpenAskInDrawer: { threadID in openAskInDrawer(threadID: threadID) },
-                onOpenCommandPalette: { openCommandPalette(mode: nil, opensInNewTab: true) },
-                onOpenSettings: { destination in openSettingsDestination(destination) },
-                onDockAskToSidebar: eligibleDockWebTab != nil
-                    ? { threadID in dockAskTabToSidebar(threadID: threadID) }
-                    : nil
-            )
-            .environment(\.browserPagePresentationWindowID, model.pages.windowID)
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .padding(.trailing, showsAskDrawerCard && !split ? effectiveAskDrawerWidth + OrbitTokens.bezel : 0)
+    private var sidebarNavigation: some View {
+        HStack(spacing: 2) {
+            Color.clear.frame(width: OrbitTokens.trafficLightsSpacerWidth + 14)
+            navigationButton("Hide Sidebar", symbol: "sidebar.left", action: toggleSidebarLayout)
+                .contextMenu { BrowserLayoutPicker(layout: $layout) }
+            Spacer(minLength: 0)
+            ForEach([BrowserHistoryDirection.back, .forward], id: \.symbol) { direction in
+                BrowserHistoryButton(
+                    model: model, direction: direction, symbolSize: 14, frameSize: CGSize(width: 30, height: 30))
+            }
+            BrowserReloadButton(model: model, symbolSize: 14, frameSize: CGSize(width: 30, height: 30))
+        }
+        .padding(.trailing, 8)
+        .frame(height: 52)
+    }
 
+    private var sidebarActions: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            WebKitExtensionActions(model: model).buttonStyle(.borderless).padding(.horizontal, 12)
+            sidebarFooter
+        }
+    }
+
+    private var sidebarFooter: some View {
+        HStack(spacing: 6) {
+            OrbitDownloadsButton(model: model, arrowEdge: .top).buttonStyle(.borderless)
+            SidebarSpaceIndicators(model: model).frame(maxWidth: .infinity)
             if canShowAskDrawer {
-                OrbitAskDrawerCard(
-                    width: effectiveAskDrawerWidth,
-                    boundThreadID: $drawerSelectedThreadID,
-                    isPresented: isAskDrawerVisible,
-                    onOpenSettings: { destination in openSettingsDestination(destination) },
-                    onExpandToFullTab: { promoteDrawerToFullTab() },
+                OrbitAgentBeadsButton(
+                    ohm: ohm, controller: agentBeads, activeDrawerThreadID: activeDrawerThreadID,
+                    currentSpaceID: model.browser.shownSpace?.id)
+                navigationButton("Open Ask in Tab", symbol: "sparkles", action: openAskTab)
+                navigationButton("Ask", symbol: "sidebar.right", action: toggleAskDrawer)
+                    .help("Toggle Ask Sidebar (⌥⌘A)")
+            }
+        }
+        .padding(8)
+    }
+
+    private var browserDetail: some View {
+        let shellSpace = shellSpace
+        let tabs = OrbitTopbarView(model: model, compact: false)
+        let searching = layout.showsSidebar && paletteController.isPresented && !model.selectedSpaceIsLocked
+        return VStack(spacing: 0) {
+            if !isReaderFocusMode && tabs.needsStrip
+                && layout.hasSeparateStrip(supportsInlineEditing: tabs.supportsInlineEditing)
+            {
+                tabs
+                Divider()
+            }
+            HStack(spacing: 0) {
+                OrbitWebContentSurface(
+                    model: model,
+                    transientBrowsing: transientBrowsing,
+                    isOverlayActive: paletteController.isPresented || activePeekRequest != nil,
+                    isCommandPalettePresented: paletteController.isPresented,
+                    onAskAboutSelection: canShowAskDrawer ? { askAboutSelection($0) } : nil,
+                    onOpenCommandPalette: { model.chrome.openLocation() },
+                    onOpenSettings: openSettingsDestination,
+                    onDockAskToSidebar: !dockableTabs.isEmpty ? { dockAskTabToSidebar($0) } : nil
+                )
+                .environment(\.browserPagePresentationWindowID, model.pages.windowID)
+                .modifier(OrbitShellPane())
+                BrowserExtensionSidePanelColumn(host: model.extensionSidePanel)
+            }
+            .modifier(SidebarPageCard(enabled: layout.showsSidebar && showsSidebar && !isReaderFocusMode))
+            .frame(maxWidth: isReaderFocusMode ? 1120 : pageWidthOnArrival ?? .infinity)
+            .frame(maxWidth: .infinity, alignment: pageWidthOnArrival == nil ? .center : .leading)
+            .overlay(alignment: .bottom) {
+                if let picker = activePicker {
+                    BrowserElementPickerBar(picker: picker).id(ObjectIdentifier(picker))
+                }
+            }
+        }
+        .blur(radius: searching && !reduceTransparency ? 12 : 0)
+        .overlay {
+            if searching && reduceTransparency { Color.black.opacity(0.22) }
+        }
+        .ignoresSafeArea(.container, edges: layout.showsSidebar ? .top : [])
+        .allowsHitTesting(!paletteController.isPresented || usesToolbar)
+        .onGeometryChange(for: CGRect.self) {
+            $0.frame(in: .named(shellSpace))
+        } action: {
+            detail.frame = $0
+            arrivalWidth = nil
+        }
+        // The hosted window's titlebar is transparent and takes no toolbar background of its own. The page's color stays
+        // with the page, or a sidebar's glass would show it too.
+        .background {
+            let accent = toolbarAccent
+            (accent.map { Color(red: $0.red, green: $0.green, blue: $0.blue) } ?? .clear)
+                .ignoresSafeArea(.container, edges: .top)
+                .animation(reduceMotion ? nil : .easeOut(duration: 0.1), value: accent)
+        }
+        .inspector(isPresented: inspector) {
+            if canShowAskDrawer {
+                OrbitAskTabView(
+                    isDrawerPresented: isAskDrawerVisible,
+                    focusRequest: askFocusRequest,
+                    header: askHeader,
+                    usesWindowToolbar: usesToolbar,
+                    onOpenSettings: openSettingsDestination,
                     onCloseDrawer: { closeAskDrawer() }
                 )
+                .ignoresSafeArea(.container, edges: layout.showsSidebar ? .top : [])
+                .inspectorColumnWidth(min: Self.minimumAskWidth, ideal: askDrawerWidth, max: 640)
+                .accessibilityIdentifier("orbit-ask-drawer")
                 .background {
-                    OrbitShellDrawerAnchorView { view in
-                        askDrawerAnchor.view = view
-                    }
-                    .allowsHitTesting(false)
-                    .accessibilityHidden(true)
-                }
-                .overlay(alignment: .leading) {
-                    if showsAskDrawerCard && !paletteController.isPresented {
-                        OrbitResizeSeam(
-                            width: $storedAskDrawerWidth,
-                            currentWidth: restingSidebarWidths.askDrawer,
-                            range: Self.askDrawerWidthRange,
-                            defaultWidth: Double(OrbitTokens.askDrawerWidth),
-                            invertDelta: true,
-                            liveWidth: $liveAskDrawerWidth,
-                            collapseThreshold: OrbitResizePhysics.collapseArmDistance,
-                            onCollapse: {
-                                withAnimation(chromeMorphAnimation(opening: false)) {
-                                    liveAskDrawerWidth = nil
-                                    closeAskDrawer()
-                                }
-                            },
-                            accessibilityLabel: "Resize Ask Side"
-                        )
-                        .offset(x: split ? 0 : -OrbitTokens.bezel / 2)
-                    }
-                }
-                .padding(split ? 8 : 0)
-                .offset(x: showsAskDrawerCard ? 0 : 24)
-                .opacity(showsAskDrawerCard ? 1 : 0)
-                .frame(
-                    width: showsAskDrawerCard ? (effectiveAskDrawerWidth + (split ? 16 : 0)) : 0,
-                    alignment: .leading
-                )
-                .clipped()
-                .allowsHitTesting(showsAskDrawerCard)
-                .accessibilityHidden(!showsAskDrawerCard)
-            }
-        }
-        .frame(maxWidth: isReaderFocusMode ? Self.readerFocusMaxWidth : CGFloat.infinity)
-        .padding(.top, webColumnTopInset)
-        .padding(.leading, webColumnLeadingInset)
-        .padding(.trailing, webColumnTrailingInset)
-        .padding(.bottom, isReaderFocusMode ? Self.readerFocusVerticalInset : OrbitTokens.bezel)
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .allowsHitTesting(!paletteController.isPresented)
-        .animation(askDrawerAnimation, value: showsAskDrawerCard)
-    }
-
-    // MARK: - Floating Edge-Peek Sidebar
-
-    private var edgePeekSidebarOverlay: some View {
-        let edgeAlignment: Alignment = sidebarOnRight ? .trailing : .leading
-        let edge: Edge = sidebarOnRight ? .trailing : .leading
-        let peekShape = RoundedRectangle(cornerRadius: OrbitTokens.webViewCornerRadius, style: .continuous)
-
-        return ZStack(alignment: edgeAlignment) {
-            Color.clear
-                .frame(width: 4)
-                .frame(maxHeight: .infinity)
-                .padding(.top, OrbitTokens.topbarHeight)
-                .contentShape(Rectangle())
-                .onHover { hovering in
-                    isEdgeTriggerHovered = hovering
-                    if hovering {
-                        scheduleEdgePeekOpen()
-                    } else {
-                        cancelEdgePeekDwell()
-                        scheduleEdgePeekDismiss()
-                    }
-                }
-
-            if isEdgePeekVisible {
-                OrbitEdgePeekHysteresisMonitor(
-                    panelWidth: effectiveSidebarWidth,
-                    hysteresisWidth: Self.edgePeekHysteresisWidth,
-                    outerEdgeTolerance: Self.edgePeekOuterEdgeTolerance,
-                    sidebarOnRight: sidebarOnRight,
-                    onHoverChanged: { inside in
-                        isEdgePeekHovered = inside
-                        if inside {
-                            edgePeekDismissTask?.cancel()
-                            edgePeekDismissTask = nil
-                        } else {
-                            scheduleEdgePeekDismiss()
-                        }
-                    },
-                    onDeactivate: {
-                        dismissEdgePeekImmediately(clearTriggerHover: true)
-                    }
-                )
-                .frame(width: 0, height: 0)
-                .allowsHitTesting(false)
-                .accessibilityHidden(true)
-
-                OrbitSidebarView(
-                    model: model,
-                    tabsNamespace: peekSidebarTabsNamespace,
-                    isFullScreen: isFullScreen,
-                    sidebarOnRight: sidebarOnRight,
-                    onToggleSidebar: toggleSidebarLayout,
-                    onOpenCommandPalette: {
-                        dismissEdgePeekImmediately()
-                        openUnifiedNewTab()
-                    },
-                    agentBeads: agentBeads,
-                    activeDrawerThreadID: activeDrawerThreadID,
-                    presentsDownloadsPopover: false,
-                    onSidebarEditingChanged: { editing in
-                        isEditingEdgePeekSidebar = editing
-                        if !editing && isEdgePeekVisible && !isEdgeTriggerHovered && !isEdgePeekHovered {
-                            scheduleEdgePeekDismiss()
-                        }
-                    }
-                )
-                .environment(\.orbitAgentBeadsHost, .edgePeekSidebar)
-                .frame(width: effectiveSidebarWidth)
-                .frame(maxHeight: .infinity)
-                .background {
-                    if reduceTransparency {
-                        Color(nsColor: .windowBackgroundColor)
-                    } else {
-                        OrbitVisualEffectRepresentable(
-                            material: .sidebar,
-                            blendingMode: .withinWindow,
-                            state: .active
-                        )
-                    }
-                }
-                .clipShape(peekShape)
-                .overlay {
-                    peekShape
-                        .strokeBorder(Color(nsColor: .separatorColor).opacity(0.6), lineWidth: 0.5)
+                    OrbitShellDrawerAnchorView { askDrawerAnchor.view = $0 }
                         .allowsHitTesting(false)
+                        .accessibilityHidden(true)
                 }
-                .shadow(
-                    color: .black.opacity(0.22),
-                    radius: 14,
-                    x: sidebarOnRight ? -4 : 4,
-                    y: 4
-                )
-                .padding(OrbitTokens.bezel)
-                .onDisappear {
-                    isEdgePeekHovered = false
-                }
-                .transition(.move(edge: edge).combined(with: .opacity))
             }
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: edgeAlignment)
-        .zIndex(40)
+        // What comes with a tab is there with it. Sliding in instead has the toolbar make room again and again.
+        .transaction { if arrivingThreadID != nil { $0.disablesAnimations = true } }
     }
 
-    private func scheduleEdgePeekOpen() {
-        edgePeekDismissTask?.cancel()
-        edgePeekDismissTask = nil
-        guard allowsEdgePeek, !isEdgePeekVisible, NSEvent.pressedMouseButtons == 0 else { return }
-        cancelEdgePeekDwell()
-        edgePeekDwellTask = Task { @MainActor in
-            try? await Task.sleep(for: Self.edgePeekDwellDelay)
-            guard !Task.isCancelled,
-                isEdgeTriggerHovered,
-                allowsEdgePeek,
-                !isEdgePeekVisible,
-                NSEvent.pressedMouseButtons == 0
-            else { return }
-            withAnimation(chromeMorphAnimation(opening: true)) {
-                isEdgePeekVisible = true
-            }
-        }
-    }
+    // MARK: - Actions - Page selection
 
-    private func cancelEdgePeekDwell() {
-        edgePeekDwellTask?.cancel()
-        edgePeekDwellTask = nil
-    }
-
-    private func cancelEdgePeekTimers() {
-        cancelEdgePeekDwell()
-        edgePeekDismissTask?.cancel()
-        edgePeekDismissTask = nil
-    }
-
-    private func scheduleEdgePeekDismiss() {
-        edgePeekDismissTask?.cancel()
-        edgePeekDismissTask = Task { @MainActor in
-            try? await Task.sleep(for: Self.edgePeekGraceDelay)
-            guard !Task.isCancelled,
-                !isEdgeTriggerHovered,
-                !isEdgePeekHovered,
-                !OrbitTabDragTracker.shared.isDragging,
-                !hasPresentedEdgePeekPopover,
-                !isEditingEdgePeekSidebar
-            else { return }
-            withAnimation(chromeMorphAnimation(opening: false)) {
-                isEdgePeekVisible = false
-            }
-        }
-    }
-
-    private func dismissEdgePeekImmediately(clearTriggerHover: Bool = false) {
-        cancelEdgePeekTimers()
-        if clearTriggerHover {
-            isEdgeTriggerHovered = false
-        }
-        isEdgePeekHovered = false
-        isEditingEdgePeekSidebar = false
-        guard isEdgePeekVisible else { return }
-        withAnimation(chromeMorphAnimation(opening: false)) {
-            isEdgePeekVisible = false
-        }
-    }
-
-    private func resetEdgePeekState() {
-        dismissEdgePeekImmediately(clearTriggerHover: true)
-    }
-
-    // MARK: - Reader Focus Layout
-
-    private static let readerFocusMaxWidth: CGFloat = 1120
-    private static let readerFocusVerticalInset: CGFloat = 20
-
-    private var webColumnTopInset: CGFloat {
-        isReaderFocusMode || !showsSidebar || (sidebarOnRight && !isFullScreen)
-            ? OrbitTokens.topbarHeight
-            : OrbitTokens.bezel
-    }
-
-    private var webColumnLeadingInset: CGFloat {
-        if isReaderFocusMode { return Self.readerFocusVerticalInset }
-        return showsSidebar && !sidebarOnRight ? effectiveSidebarWidth : OrbitTokens.bezel
-    }
-
-    private var webColumnTrailingInset: CGFloat {
-        if isReaderFocusMode { return Self.readerFocusVerticalInset }
-        return showsSidebar && sidebarOnRight ? effectiveSidebarWidth : OrbitTokens.bezel
-    }
-
-    // MARK: - Actions
-
-    private var activePageBaseURL: String? {
-        guard let url = model.pages.activePage?.live.documentURL else { return nil }
-        var comps = URLComponents(url: url, resolvingAgainstBaseURL: false)
-        comps?.fragment = nil
-        return comps?.string
-    }
-
-    private func probeSelectionForDot() {
-        guard canShowAskDrawer, !selectionDot.isExpanded,
-            !paletteController.isPresented,
-            activePeekRequest == nil,
-            let tab = model.browser.shownTab,
-            let page = model.pages.activePage
-        else { return }
-
-        let tabID = tab.id
-        let copiedLink = page.linkToCopy
-        let pageTitle = page.live.title
-        Task { @MainActor in
-            let hit = await OrbitSelectionProbe.probe(in: page)
-            guard canShowAskDrawer, model.browser.shownTab?.id == tabID, page === model.pages.activePage,
-                copiedLink == page.linkToCopy, !paletteController.isPresented, activePeekRequest == nil
-            else { return }
-            if let hit {
-                selectionDot.showDot(
-                    anchor: OrbitSelectionDotController.Anchor(
-                        exact: hit.exact,
-                        tabID: tabID,
-                        copiedLink: copiedLink,
-                        pageTitle: pageTitle,
-                        dotNormalizedX: hit.dotNormalizedX,
-                        dotNormalizedY: hit.dotNormalizedY,
-                        columnRightNormalized: hit.columnRightNormalized
-                    ))
-            } else {
-                selectionDot.hideDotIfCollapsed()
-            }
-        }
+    /// Opens Ask beside the page with the passage attached and its field
+    /// focused. Nothing is sent until the person asks.
+    private func askAboutSelection(_ passage: BrowserAskPageContext) {
+        guard canShowAskDrawer, let ask = ohm?.activate().ask else { return }
+        if !isAskDrawerVisible { toggleAskDrawer() }
+        ask.setAttachedPage(passage, for: currentChatID ?? model.browser.shownSpace?.id)
+        askFocusRequest &+= 1
     }
 
     private func setReaderFocusMode(_ isOn: Bool) {
         guard isOn != isReaderFocusMode else { return }
         if isOn {
-            deferredDownloadsTask?.cancel()
-            deferredDownloadsTask = nil
+            putAwayDownloads()
             paletteController.dismiss()
             model.chrome.dismissCommandPalette()
-            model.chrome.isDownloadsPresented = false
-            agentBeads.closeCard()
-            agentBeads.dismissUrgentPopover()
+            agentBeads.popover = nil
         }
-        withAnimation(chromeMorphAnimation(opening: isOn)) {
+        withAnimation(paneAnimation) {
             isReaderFocusMode = isOn
         }
     }
 
-    private func syncInitialColumnVisibility() {
-        if persistedShowsSidebar, model.chrome.columnVisibility == .detailOnly {
-            model.chrome.showSidebar()
-        } else if !persistedShowsSidebar, model.chrome.columnVisibility != .detailOnly {
-            model.chrome.hideSidebar()
-        }
-    }
-
     private func toggleSidebarLayout() {
-        if isReaderFocusMode {
-            setReaderFocusMode(false)
-            if showsSidebar { return }
-        }
-        let next = !showsSidebar
-        if next && isEdgePeekVisible {
-            // Single-transaction dock swap: drop the floating peek instantaneously as the docked sidebar opens.
-            cancelEdgePeekTimers()
-            isEdgeTriggerHovered = false
-            isEdgePeekHovered = false
-            withAnimation(chromeMorphAnimation(opening: true)) {
-                isEdgePeekVisible = false
-                model.chrome.showSidebar()
-            }
+        if isReaderFocusMode { setReaderFocusMode(false) }
+        let opens = !showsSidebar
+        if opens, sidebarAnchor.view?.isHiddenOrHasHiddenAncestor == false {
+            reopensSidebar.toggle()
             return
         }
-        dismissEdgePeekImmediately()
-        withAnimation(chromeMorphAnimation(opening: next)) {
-            if next {
-                model.chrome.showSidebar()
-            } else {
-                model.chrome.hideSidebar()
-            }
+        let sign: CGFloat = opens ? 1 : -1
+        let width = sidebarAnchor.view.map(\.bounds.width) ?? 0
+        let margin = sign * (layout.showsSidebar ? SidebarPageCard.margin : 0)
+        settlePages(
+            insetBy: .init(
+                top: margin, leading: sign * (width > 0 ? width : Self.sidebarWidth), bottom: margin, trailing: margin))
+        withAnimation(paneAnimation) {
+            model.chrome.columnVisibility = opens ? .all : .detailOnly
         }
     }
 
-    private func openCommandPalette(mode: OrbitCommandBarMode?, opensInNewTab: Bool = false) {
+    private func sidebarClosed() {
+        guard reopensSidebar else { return }
+        reopensSidebar = false
+        // The split is in the middle of closing it here.
+        Task { if !showsSidebar { toggleSidebarLayout() } }
+    }
+
+    /// Has the pages on screen laid out once for a sidebar about to move beside them. Each card takes its share of
+    /// the width.
+    private func settlePages(insetBy change: EdgeInsets) {
+        let cards = model.browser.shownCards
+        let pages = cards.compactMap { $0.nativeView == nil ? model.pages.residentPage(ofTab: $0.id) : nil }
+            .map { (page: $0, place: $0.nativeView.convert($0.nativeView.bounds, to: nil)) }
+            .sorted { $0.place.minX < $1.place.minX }
+        let width = pages.map(\.place.width).reduce(0, +)
+        guard !reduceMotion, !pages.isEmpty, pages.count == cards.count, width > 0 else { return }
+        var left = layoutDirection == .rightToLeft ? change.trailing : change.leading
+        for (page, place) in pages {
+            let right = (change.leading + change.trailing) * place.width / width - left
+            page.settle(insetBy: NSEdgeInsets(top: change.top, left: left, bottom: change.bottom, right: right))
+            left = -right
+        }
+    }
+
+    /// The address field asking Ask, or searching where Ask isn't there to answer.
+    private func openAskField() {
         guard !model.selectedSpaceIsLocked else { return }
-        let resolved = mode ?? BrowserDeviceAppearanceStore.shared.defaultCommandBarMode
-        if resolved == .ask && canUseAsk {
+        if canUseAsk {
             model.chrome.openAsk(attachingPage: model.pages.activePage != nil)
-        } else if mode == .search {
-            model.chrome.openSearch(opensInNewTab: opensInNewTab)
-        } else if opensInNewTab {
-            model.chrome.presentCommandPalette()
         } else {
             model.chrome.toggleCommandBar()
         }
     }
 
-    private func spaceIDForTab(_ tabID: UUID) -> UUID? {
-        model.browser.core.state.spaceID(forTab: tabID)
+    private func putAwayDownloads() {
+        deferredDownloadsTask?.cancel()
+        deferredDownloadsTask = nil
+        model.chrome.isDownloadsPresented = false
+    }
+
+    private func moveAskDrawer(toShown shown: Bool) {
+        guard showsAskDrawer != shown else { return }
+        let width = detail.frame.width
+        if shown {
+            settlePages(
+                insetBy: .init(
+                    top: 0, leading: 0, bottom: 0,
+                    trailing: min(width - minimumPageWidth, askDrawerWidth + Self.dividerWidth)))
+        } else {
+            let ask = askDrawerAnchor.view.map { Double($0.bounds.width) } ?? askDrawerWidth
+            // A window with no room for Ask's own width says nothing about the width the person wants.
+            if ask >= Self.minimumAskWidth, width > minimumPageWidth + 1 { askDrawerWidth = ask }
+            settlePages(insetBy: .init(top: 0, leading: 0, bottom: 0, trailing: -ask - Self.dividerWidth))
+        }
+        showsAskDrawer = shown
     }
 
     private func toggleAskDrawer() {
@@ -1185,89 +812,57 @@ struct OrbitMacShellView: View {
         if isAskDrawerVisible {
             closeAskDrawer()
         } else {
-            let ask = ohm?.activate().ask
-            let lockedIDs = model.lockedSpaceIDs
-            let isSpaceLocked: (UUID) -> Bool = { lockedIDs.contains($0) }
-            // Reopen the conversation previously associated with this web tab,
-            // or open a clean draft (`nil`) without inserting a phantom "New Thread" into the sidebar.
-            if let tabID = model.browser.shownTab?.id {
-                if let remembered = lastDrawerThreadByTabID[tabID],
-                    ask?.visibleThread(
-                        id: remembered, isSpaceLocked: isSpaceLocked, spaceIDForTab: spaceIDForTab
-                    ) != nil
-                {
-                    drawerSelectedThreadID = remembered
-                } else if let bound = ask?.thread(
-                    boundToTab: tabID, isSpaceLocked: isSpaceLocked, spaceIDForTab: spaceIDForTab),
-                    !bound.turns.isEmpty
-                {
-                    drawerSelectedThreadID = bound.id
-                } else {
-                    drawerSelectedThreadID = nil
-                }
-            } else {
-                drawerSelectedThreadID = nil
-            }
-            withAnimation(chromeMorphAnimation(opening: true)) {
-                showsAskDrawer = true
-                agentBeads.closeCard()
-            }
+            ohm?.activate().ask.showChat(besideTab: model.browser.shownTab?.id, in: model.browser.shownSpace?.id)
+            moveAskDrawer(toShown: true)
+            agentBeads.closeChats()
         }
     }
 
-    private func openUnifiedNewTab() {
-        guard !model.selectedSpaceIsLocked else { return }
-        if !model.browser.isPrivateBrowsing, ohm != nil {
-            let lockedIDs = model.lockedSpaceIDs
-            ohm?.activate().ask.selectThread(
-                nil, isSpaceLocked: { lockedIDs.contains($0) }, spaceIDForTab: spaceIDForTab)
-            model.openNewTab()
-        } else {
-            openCommandPalette(mode: .search, opensInNewTab: true)
+    private func keepChat(besideTab tabID: UUID?) {
+        if showsAskDrawer {
+            ohm?.intelligence?.ask.keepChat(besideTab: tabID, in: model.browser.shownSpace?.id)
         }
     }
 
-    private func handleStatusThreadClick(threadID: UUID) {
-        let lockedIDs = model.lockedSpaceIDs
-        let isSpaceLocked: (UUID) -> Bool = { lockedIDs.contains($0) }
-        guard !model.browser.isPrivateBrowsing,
-            !model.selectedSpaceIsLocked,
-            ohm?.intelligence?.ask.visibleThread(
-                id: threadID, isSpaceLocked: isSpaceLocked, spaceIDForTab: spaceIDForTab
-            ) != nil
-        else { return }
-        if model.isShowingAskSurface {
-            ohm?.activate().ask.selectThread(
-                threadID, isSpaceLocked: isSpaceLocked, spaceIDForTab: spaceIDForTab)
-            agentBeads.closeCard()
-            agentBeads.dismissUrgentPopover()
-            return
-        }
+    private func handleStatusThreadClick(_ threadID: UUID) {
         if activeDrawerThreadID == threadID {
             closeAskDrawer()
-            return
+        } else {
+            openAskInDrawer(threadID)
         }
-        openAskInDrawer(threadID: threadID)
     }
 
-    private func openAskInDrawer(threadID: UUID) {
-        let lockedIDs = model.lockedSpaceIDs
-        let isSpaceLocked: (UUID) -> Bool = { lockedIDs.contains($0) }
-        guard canShowAskDrawer,
-            ohm?.intelligence?.ask.visibleThread(
-                id: threadID, isSpaceLocked: isSpaceLocked, spaceIDForTab: spaceIDForTab
-            ) != nil
-        else { return }
+    /// Shows chat `threadID` in its Space, where the full Ask tab has it if that is what shows and the sidebar has it
+    /// otherwise, sliding in unless it comes with a page of its own.
+    private func openAskInDrawer(_ threadID: UUID, slides: Bool = true) {
+        guard goToChat(threadID) else { return }
+        guard !model.isShowingAskSurface else { return }
         if isReaderFocusMode { setReaderFocusMode(false) }
-        _ = ohm?.activate()
-        if selectionDot.activeThreadID == threadID { _ = selectionDot.promote() }
-        model.chrome.dismissCommandPalette()
-        withAnimation(chromeMorphAnimation(opening: true)) {
-            drawerSelectedThreadID = threadID
-            showsAskDrawer = true
-            agentBeads.closeCard()
-            agentBeads.dismissUrgentPopover()
+        if slides {
+            moveAskDrawer(toShown: true)
+        } else {
+            withTransaction(\.disablesAnimations, true) { showsAskDrawer = true }
         }
+        askFocusRequest &+= 1
+    }
+
+    /// Makes chat `threadID` the one its Space shows and goes to that Space, on the chat's own page when it wasn't the
+    /// one on screen.
+    private func goToChat(_ threadID: UUID) -> Bool {
+        guard !model.browser.isPrivateBrowsing, let ask = ohm?.activate().ask, let chat = ask.visibleThread(threadID),
+            let spaceID = ask.spaceID(of: chat)
+        else { return false }
+        ask.show(threadID)
+        if spaceID != model.browser.shownSpace?.id {
+            model.browser.selectSpace(spaceID)
+            if let tabID = chat.boundTabID, model.browser.core.state.spaceID(forTab: tabID) == spaceID {
+                model.browser.selectTab(tabID)
+            }
+            model.pages.select()
+        }
+        model.chrome.dismissCommandPalette()
+        agentBeads.popover = nil
+        return model.browser.shownSpace?.id == spaceID
     }
 
     private func isResponderInsideAskDrawer(_ responder: NSResponder?, in window: NSWindow?) -> Bool {
@@ -1293,6 +888,7 @@ struct OrbitMacShellView: View {
     }
 
     private func closeAskDrawer(restorePageFocus: Bool = true) {
+        keepChat(besideTab: model.browser.shownTab?.id)
         let shouldRestorePageFocus: Bool
         if restorePageFocus, let page = model.pages.activePage, let window = page.nativeView.window,
             window.isKeyWindow, window.attachedSheet == nil, NSApp.modalWindow == nil
@@ -1303,12 +899,10 @@ struct OrbitMacShellView: View {
         } else {
             shouldRestorePageFocus = false
         }
-        if let id = drawerSelectedThreadID,
-            let tabID = model.browser.shownTab?.id, model.browser.shownTab?.nativeView != .ask
-        {
-            lastDrawerThreadByTabID[tabID] = id
-        }
-        withAnimation(chromeMorphAnimation(opening: false)) {
+        if restorePageFocus {
+            moveAskDrawer(toShown: false)
+        } else {
+            // Another surface takes the page's place at once.
             showsAskDrawer = false
         }
         if shouldRestorePageFocus, let page = model.pages.activePage {
@@ -1316,46 +910,26 @@ struct OrbitMacShellView: View {
         }
     }
 
-    private func promoteDrawerToFullTab() {
-        let targetID = drawerSelectedThreadID
-        closeAskDrawer(restorePageFocus: false)
-        if let targetID {
-            openAskInTab(threadID: targetID)
-        } else {
-            openUnifiedNewTab()
-        }
+    private func openAskTab() {
+        guard canUseAsk else { return }
+        model.chrome.dismissCommandPalette()
+        if showsAskDrawer { closeAskDrawer(restorePageFocus: false) }
+        model.browser.openAsk()
+        model.pages.select()
     }
 
-    private func dockAskTabToSidebar(threadID: UUID) {
-        guard let webTab = eligibleDockWebTab else { return }
+    private func dockAskTabToSidebar(_ threadID: UUID) {
+        guard let webTab = dockableTabs.max(by: { $0.lastActivatedAt < $1.lastActivatedAt }) else { return }
         model.browser.selectTab(webTab.id)
         model.pages.select()
-        openAskInDrawer(threadID: threadID)
+        openAskInDrawer(threadID)
     }
 
-    private func openAskInTab(threadID: UUID) {
-        let lockedIDs = model.lockedSpaceIDs
-        let isSpaceLocked: (UUID) -> Bool = { lockedIDs.contains($0) }
-        guard
-            ohm?.intelligence?.ask.visibleThread(
-                id: threadID, isSpaceLocked: isSpaceLocked, spaceIDForTab: spaceIDForTab
-            ) != nil
-        else { return }
-        if showsAskDrawer { closeAskDrawer(restorePageFocus: false) }
-        if selectionDot.activeThreadID == threadID { _ = selectionDot.promote() }
-        ohm?.activate().ask.selectThread(
-            threadID, isSpaceLocked: isSpaceLocked, spaceIDForTab: spaceIDForTab)
-        if !model.isShowingAskSurface {
-            if let existing = model.browser.shownSpace?.tabs.models.first(where: {
-                $0.isStartPage || $0.nativeView == .ask
-            }) {
-                model.browser.selectTab(existing.id)
-            } else {
-                _ = model.browser.openNewTab()
-            }
-            model.pages.select()
-        }
-        model.chrome.dismissCommandPalette()
+    /// Opens chat `threadID` in its Space's Ask tab, or beside its page when that Space isn't the one on screen.
+    private func openAskInTab(_ threadID: UUID) {
+        let spaceID = model.browser.shownSpace?.id
+        guard goToChat(threadID) else { return }
+        if model.browser.shownSpace?.id == spaceID { openAskTab() } else { openAskInDrawer(threadID) }
     }
 
     private func openSettingsDestination(_ destination: BrowserSettingsDestination?) {
@@ -1363,6 +937,42 @@ struct OrbitMacShellView: View {
         guard let space = model.browser.shownSpace else { return }
         let assignment = BrowserSpaceRuntimeAssignment(space: space)
         windows?.openSettings(destination ?? .general, for: assignment, in: model.windowID)
+    }
+}
+
+// MARK: - Detail Frame
+
+/// Where the page's pane is in the shell. It changes with every frame a sidebar moves in, and only what reads it is
+/// made again.
+@Observable
+@MainActor
+final class OrbitShellDetail {
+    var frame = CGRect(x: 0, y: 0, width: 800, height: 600)
+}
+
+/// Lays its content out for the size it has, and never on the way to it. AppKit resizes a pane in an animation of its
+/// own, and every size on the way would start another for all that is inside.
+private struct OrbitShellPane: ViewModifier {
+    func body(content: Content) -> some View {
+        GeometryReader { proxy in
+            content
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .transaction(value: proxy.size) { $0.animation = nil }
+        }
+    }
+}
+
+private struct OrbitShellMinimumWidth: ViewModifier {
+    var base: CGFloat?
+    var besideSidebar: CGFloat = 0
+    /// The least the sidebar takes, or nil without one.
+    var sidebar: CGFloat?
+    var detail: OrbitShellDetail?
+
+    func body(content: Content) -> some View {
+        let taken = sidebar.map { max($0, detail?.frame.minX ?? 0) } ?? 0
+        content.frame(
+            minWidth: base.map { max($0, taken + besideSidebar) }, maxWidth: .infinity, maxHeight: .infinity)
     }
 }
 
@@ -1374,6 +984,7 @@ private final class OrbitShellDrawerAnchor {
 }
 
 private struct OrbitShellDrawerAnchorView: NSViewRepresentable {
+    var onHide: @MainActor () -> Void = {}
     let onAttach: @MainActor (NSView) -> Void
 
     func makeNSView(context: Context) -> AnchorView {
@@ -1383,158 +994,157 @@ private struct OrbitShellDrawerAnchorView: NSViewRepresentable {
     }
 
     func updateNSView(_ nsView: AnchorView, context: Context) {
+        nsView.onHide = onHide
         onAttach(nsView)
     }
 
     @MainActor
     final class AnchorView: NSView {
+        var onHide: @MainActor () -> Void = {}
+
+        override func viewDidHide() {
+            super.viewDidHide()
+            onHide()
+        }
+
         override func hitTest(_ point: NSPoint) -> NSView? { nil }
     }
 }
 
-// MARK: - Passive Edge-Peek Hysteresis Monitor
+/// The page keeps its top-left links when the sidebar is hidden. Approach either
+/// window edge to reveal the real window buttons and the sidebar toggle.
+/// Draws the titlebar's controls for the color behind them, or for the window's own without one.
+private struct TitlebarAppearance: NSViewRepresentable {
+    let scheme: ColorScheme?
 
-/// Tracks pointer position across the floating edge-peek panel, a generous inner hysteresis
-/// band, and slight overshoot past the outer window edge without intercepting clicks or scrolls.
-private struct OrbitEdgePeekHysteresisMonitor: NSViewRepresentable {
-    let panelWidth: CGFloat
-    let hysteresisWidth: CGFloat
-    let outerEdgeTolerance: CGFloat
-    let sidebarOnRight: Bool
-    let onHoverChanged: @MainActor (Bool) -> Void
-    let onDeactivate: @MainActor () -> Void
-
-    func makeNSView(context: Context) -> MonitorView {
-        MonitorView()
-    }
-
-    func updateNSView(_ nsView: MonitorView, context: Context) {
-        nsView.panelWidth = panelWidth
-        nsView.hysteresisWidth = hysteresisWidth
-        nsView.outerEdgeTolerance = outerEdgeTolerance
-        nsView.sidebarOnRight = sidebarOnRight
-        nsView.onHoverChanged = onHoverChanged
-        nsView.onDeactivate = onDeactivate
-        nsView.syncMonitor()
-    }
-
-    static func dismantleNSView(_ nsView: MonitorView, coordinator: ()) {
-        nsView.stop()
-    }
-
-    @MainActor
-    final class MonitorView: NSView {
-        var panelWidth: CGFloat = OrbitTokens.sidebarWidth
-        var hysteresisWidth: CGFloat = 24
-        var outerEdgeTolerance: CGFloat = 12
-        var sidebarOnRight = false
-        var onHoverChanged: @MainActor (Bool) -> Void = { _ in }
-        var onDeactivate: @MainActor () -> Void = {}
-        private weak var observedWindow: NSWindow?
-        private var localMonitor: Any?
-        private var globalMonitor: Any?
-        private var observers: [NSObjectProtocol] = []
-        private var lastInside: Bool?
-
-        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+    final class Reader: NSView {
+        var scheme: ColorScheme? { didSet { if scheme != oldValue { apply() } } }
 
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
-            syncMonitor()
+            apply()
         }
 
-        override func viewWillMove(toWindow newWindow: NSWindow?) {
-            if newWindow == nil { stop() }
-            super.viewWillMove(toWindow: newWindow)
+        private func apply() {
+            guard let titlebar = window?.standardWindowButton(.closeButton)?.superview?.superview else { return }
+            titlebar.appearance = scheme.map { NSAppearance(named: $0 == .dark ? .darkAqua : .aqua) } ?? nil
         }
+    }
 
-        func syncMonitor() {
-            guard let window else {
-                stop()
-                return
+    func makeNSView(context: Context) -> Reader { Reader() }
+    func updateNSView(_ view: Reader, context: Context) { view.scheme = scheme }
+}
+
+/// Beside a vertical sidebar the page is a card on the sidebar's own ground.
+private struct SidebarPageCard: ViewModifier {
+    static let margin: CGFloat = 8
+
+    let enabled: Bool
+    @Environment(\.colorScheme) private var colorScheme
+
+    func body(content: Content) -> some View {
+        let shape = RoundedRectangle(cornerRadius: enabled ? 10 : 0, style: .continuous)
+        content
+            .clipShape(shape)
+            .shadow(color: enabled ? OrbitTokens.webCardShadow(for: colorScheme) : .clear, radius: 4, y: 1)
+            .padding(enabled ? [.vertical, .trailing] : [], Self.margin)
+            .background {
+                if enabled { OrbitVisualEffectRepresentable(material: .sidebar, blendingMode: .behindWindow) }
             }
-            if observedWindow !== window { stop() }
-            guard localMonitor == nil else { return }
-            observedWindow = window
+    }
+}
 
-            localMonitor = NSEvent.addLocalMonitorForEvents(
-                matching: [.mouseMoved, .leftMouseDragged, .mouseExited]
-            ) { [weak self] event in
-                MainActor.assumeIsolated {
-                    self?.evaluateCurrentPointer()
+private struct CollapsedSidebarControls: View {
+    let show: () -> Void
+    @State private var revealed = false
+    @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
+
+    var body: some View {
+        let visible = revealed || voiceOver
+        Button("Show Sidebar", systemImage: "sidebar.left", action: show)
+            .labelStyle(.iconOnly)
+            .buttonStyle(.borderless)
+            .padding(.leading, 76)
+            .frame(width: 114, height: 34)
+            .background(.regularMaterial, in: UnevenRoundedRectangle(bottomTrailingRadius: 10))
+            .opacity(visible ? 1 : 0)
+            .allowsHitTesting(visible)
+            .background {
+                CornerTrackingArea(visible: visible, revealed: $revealed)
+            }
+    }
+
+    private struct CornerTrackingArea: NSViewRepresentable {
+        let visible: Bool
+        @Binding var revealed: Bool
+
+        func makeNSView(context: Context) -> TrackingView {
+            TrackingView()
+        }
+
+        func updateNSView(_ view: TrackingView, context: Context) {
+            view.revealed = $revealed
+            view.hidesButtons = !visible
+        }
+
+        static func dismantleNSView(_ view: TrackingView, coordinator: ()) {
+            view.hidesButtons = false
+        }
+
+        final class TrackingView: NSView {
+            var revealed: Binding<Bool>?
+            var hidesButtons = false { didSet { updateButtons() } }
+            override var isFlipped: Bool { true }
+            override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+            override func viewDidMoveToWindow() {
+                super.viewDidMoveToWindow()
+                updateButtons()
+            }
+
+            override func viewWillMove(toWindow newWindow: NSWindow?) {
+                if window !== newWindow { restoreButtons() }
+                super.viewWillMove(toWindow: newWindow)
+            }
+
+            override func updateTrackingAreas() {
+                super.updateTrackingAreas()
+                for area in trackingAreas where area.owner === self { removeTrackingArea(area) }
+                addTrackingArea(
+                    NSTrackingArea(
+                        rect: .zero,
+                        options: [
+                            .activeInKeyWindow, .mouseEnteredAndExited,
+                            .mouseMoved, .inVisibleRect,
+                        ], owner: self))
+            }
+
+            override func mouseEntered(with event: NSEvent) { mouseMoved(with: event) }
+            override func mouseMoved(with event: NSEvent) {
+                let point = convert(event.locationInWindow, from: nil)
+                if point.x < 6 || point.y < 6 { revealed?.wrappedValue = true }
+            }
+            override func mouseExited(with event: NSEvent) { revealed?.wrappedValue = false }
+
+            private var hiddenButtons: [NSButton] = []
+
+            private func updateButtons() {
+                guard hidesButtons, let window, !window.styleMask.contains(.fullScreen) else {
+                    restoreButtons()
+                    return
                 }
-                return event
-            }
-            globalMonitor = NSEvent.addGlobalMonitorForEvents(
-                matching: [.mouseMoved, .leftMouseDragged]
-            ) { [weak self] _ in
-                MainActor.assumeIsolated {
-                    self?.evaluateCurrentPointer()
+                for type in [NSWindow.ButtonType.closeButton, .miniaturizeButton, .zoomButton] {
+                    if let button = window.standardWindowButton(type), !button.isHidden {
+                        hiddenButtons.append(button)
+                        button.isHidden = true
+                    }
                 }
             }
-            let center = NotificationCenter.default
-            observers = [
-                center.addObserver(
-                    forName: NSWindow.didResignKeyNotification,
-                    object: window,
-                    queue: .main
-                ) { [weak self] _ in
-                    MainActor.assumeIsolated { self?.handleDeactivate() }
-                },
-                center.addObserver(
-                    forName: NSApplication.didResignActiveNotification,
-                    object: nil,
-                    queue: .main
-                ) { [weak self] _ in
-                    MainActor.assumeIsolated { self?.handleDeactivate() }
-                },
-            ]
 
-            // Defer initial check out of SwiftUI's view update pass to avoid mutating @State synchronously.
-            DispatchQueue.main.async { [weak self] in
-                guard let self, self.localMonitor != nil else { return }
-                self.evaluateCurrentPointer()
+            private func restoreButtons() {
+                for button in hiddenButtons { button.isHidden = false }
+                hiddenButtons.removeAll()
             }
-        }
-
-        func stop() {
-            if let localMonitor {
-                NSEvent.removeMonitor(localMonitor)
-                self.localMonitor = nil
-            }
-            if let globalMonitor {
-                NSEvent.removeMonitor(globalMonitor)
-                self.globalMonitor = nil
-            }
-            for observer in observers {
-                NotificationCenter.default.removeObserver(observer)
-            }
-            observers.removeAll()
-            observedWindow = nil
-            lastInside = nil
-        }
-
-        private func handleDeactivate() {
-            lastInside = false
-            onDeactivate()
-        }
-
-        private func evaluateCurrentPointer() {
-            guard let window else { return }
-            let location = window.convertPoint(fromScreen: NSEvent.mouseLocation)
-            let bounds = window.contentLayoutRect
-            let reach = OrbitTokens.bezel + panelWidth + hysteresisWidth
-            let withinY = location.y >= -outerEdgeTolerance && location.y <= window.frame.height + outerEdgeTolerance
-            let withinX: Bool
-            if sidebarOnRight {
-                withinX = location.x >= bounds.width - reach && location.x <= bounds.width + outerEdgeTolerance
-            } else {
-                withinX = location.x >= -outerEdgeTolerance && location.x <= reach
-            }
-            let inside = withinX && withinY
-            guard inside != lastInside else { return }
-            lastInside = inside
-            onHoverChanged(inside)
         }
     }
 }

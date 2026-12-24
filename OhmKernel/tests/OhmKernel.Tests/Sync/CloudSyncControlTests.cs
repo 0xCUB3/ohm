@@ -116,7 +116,7 @@ public sealed partial class BrowserContractsTests {
     [Fact]
     public void AFirstLaunchReplacesItsDisposableSeedBeforeTheTransportStarts() {
         using var directory = new StorageDirectory();
-        var document = SavedSession().Document["session"]!.AsObject();
+        var document = UntouchedSession().Document["session"]!.AsObject();
         using var app = new OhmApp(new AppConfiguration(directory.Path, DevicePlatform.Desktop));
         app.Send(Adoption(document));
         _ = TestWorkspaces.OpenStored(app);
@@ -135,7 +135,7 @@ public sealed partial class BrowserContractsTests {
     [Fact]
     public void AStaleCloudSeedReplacedLeavesObservedCloudAndTransportStateAlone() {
         using var directory = new StorageDirectory();
-        var document = SavedSession().Document["session"]!.AsObject();
+        var document = UntouchedSession().Document["session"]!.AsObject();
         using var app = new OhmApp(new AppConfiguration(directory.Path, DevicePlatform.Desktop));
         app.Send(Adoption(document));
         _ = TestWorkspaces.OpenStored(app);

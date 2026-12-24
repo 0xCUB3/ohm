@@ -11,6 +11,11 @@ namespace OhmKernel.Application;
 /// belongs to with that page's address, so a build that changes the saved
 /// address without knowing the title leaves one that no longer counts.
 /// Favicons never sync, the saved page's included.
+///
+/// `OpenOn` names the device an open tab is open on. Only that one shows it
+/// among its tabs; the others list it as open there. A pinned or saved tab is
+/// every device's, and so is an open one from a build that named none, until
+/// the device that used it last says it's its own.
 internal sealed record TabPayload(
     Guid Id,
     Guid SpaceId,
@@ -29,7 +34,8 @@ internal sealed record TabPayload(
     SyncTime? TitleModifiedAt,
     bool KeepsPageLoaded,
     string? SavedTitle = null,
-    SyncedAddress? SavedTitleUrl = null) : SyncPayload {
+    SyncedAddress? SavedTitleUrl = null,
+    SyncDevice? OpenOn = null) : SyncPayload {
     #region Static Variables
 
     /// The members a tab's value carries; a record keeps what a newer build
@@ -39,7 +45,7 @@ internal sealed record TabPayload(
         StoredSessionCodec.Key.Url, StoredSessionCodec.Key.SavedUrl, StoredSessionCodec.Key.Symbol, StoredSessionCodec.Key.Placement,
         StoredSessionCodec.Key.FolderId, StoredSessionCodec.Key.SplitGroupId, SyncPayload.Key.OrderToken, StoredSessionCodec.Key.LastActivatedAt,
         StoredSessionCodec.Key.PositionModifiedAt, StoredSessionCodec.Key.CustomTitle, StoredSessionCodec.Key.TitleModifiedAt,
-        StoredSessionCodec.Key.KeepsPageLoaded, StoredSessionCodec.Key.SavedTitle, StoredSessionCodec.Key.SavedTitleUrl
+        StoredSessionCodec.Key.KeepsPageLoaded, StoredSessionCodec.Key.SavedTitle, StoredSessionCodec.Key.SavedTitleUrl, Key.OpenOn
     ];
 
     private const int MaximumNativeKindBytes = 128;
@@ -56,6 +62,10 @@ internal sealed record TabPayload(
 
     public override Guid SpaceId { get; } = SpaceId;
     public override SyncRecordKind Kind => SyncRecordKind.Tab;
+
+    /// When a person last showed, moved or renamed it.
+    public SyncTime LastUsedAt => new(new[] { LastActivatedAt, PositionModifiedAt ?? LastActivatedAt, TitleModifiedAt ?? LastActivatedAt }
+        .Max(moment => moment.ReferenceSeconds));
 
     /// Clients before native views synced cannot show one, so a native tab
     /// needs schema 3; clients before open folders synced cannot place a
@@ -80,7 +90,9 @@ internal sealed record TabPayload(
         value.OptionalTime(StoredSessionCodec.Key.PositionModifiedAt), value.OptionalText(StoredSessionCodec.Key.CustomTitle),
         value.OptionalTime(StoredSessionCodec.Key.TitleModifiedAt), value.OptionalFlag(StoredSessionCodec.Key.KeepsPageLoaded) ?? false,
         value.OptionalText(StoredSessionCodec.Key.SavedTitle),
-        value.OptionalText(StoredSessionCodec.Key.SavedTitleUrl) is { } titled ? new SyncedAddress(titled) : null);
+        value.OptionalText(StoredSessionCodec.Key.SavedTitleUrl) is { } titled ? new SyncedAddress(titled) : null,
+        value.OptionalNested(Key.OpenOn) is { } device && device.OptionalIdentity(StoredSessionCodec.Key.Id) is { } deviceId
+            ? new(deviceId, device.OptionalText(StoredSessionCodec.Key.Name) ?? "", device.OptionalText(StoredSessionCodec.Key.Symbol) ?? "") : null);
 
     public override JsonObject EncodeValue(SyncPayloadForm form) {
         var value = new JsonObject {
@@ -107,8 +119,25 @@ internal sealed record TabPayload(
         value[StoredSessionCodec.Key.KeepsPageLoaded] = KeepsPageLoaded;
         Put(value, StoredSessionCodec.Key.SavedTitle, SavedTitle);
         Put(value, StoredSessionCodec.Key.SavedTitleUrl, SavedTitleUrl is { } titled ? titled.Spelled ?? titled.Text : null);
+        if (OpenOn is { } device) value[Key.OpenOn] = Encode(device);
         return value;
     }
+
+    /// `device` as a record names it.
+    internal static JsonObject Encode(SyncDevice device) => new() {
+        [StoredSessionCodec.Key.Id] = StoredSessionCodec.BareIdentity(device.Id),
+        [StoredSessionCodec.Key.Name] = device.Name,
+        [StoredSessionCodec.Key.Symbol] = device.Symbol
+    };
+
+    /// The device `value`, a tab's, is open on, or null when it belongs to
+    /// every device or names none.
+    internal static Guid? Owner(JsonObject value) =>
+        value[Key.OpenOn] is JsonObject device && !NativeSyncEvaluator.Placement(value).IsDurable
+            ? SyncJson.Identity(device[StoredSessionCodec.Key.Id]) : null;
+
+    /// Whether the tab is among the tabs of the device `id` names.
+    public bool IsAmongTabs(Guid id) => Placement.IsDurable || OpenOn is not { } device || device.Id == id;
 
     #endregion
 

@@ -167,7 +167,6 @@ final class BrowserPictureInPictureWindow: NSPanel {
     /// Moves within the video by an interval in seconds, back when negative.
     var onSkip: (TimeInterval) -> Void = { _ in }
     var onRestore: () -> Void = {}
-    var onSettings: () -> Void = {}
     var onClose: () -> Void = {}
 
     var restingFrame: CGRect { isPresenting || frameAnimation != nil ? destination : frame }
@@ -410,13 +409,11 @@ final class BrowserPictureInPictureWindow: NSPanel {
                 onSkip(interval)
             },
             restore: { [weak self] in self?.onRestore() },
-            settings: { [weak self] in self?.onSettings() },
             close: { [weak self] in self?.onClose() })
     }
 
     /// Lays the control groups out in `area`, the video's frame less a margin:
-    /// Close, Return to Tab and Settings at the top's middle, playback in the
-    /// middle and the timeline along the bottom. Playback stays centred while
+    /// Close and Return to Tab at the top's middle, playback in the middle and the timeline along the bottom. Playback stays centred while
     /// that leaves the groups room, and otherwise sits between them; a player
     /// too small for all three leaves the timeline out, then the top group.
     private func layoutControls(in area: CGRect) {

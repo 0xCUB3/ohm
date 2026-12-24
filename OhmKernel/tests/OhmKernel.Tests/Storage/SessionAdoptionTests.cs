@@ -193,7 +193,7 @@ public sealed partial class BrowserContractsTests {
 
     [Fact]
     public void AnUnreadableInstalledSessionLeavesTheSeedAndAsksTheCloudForAFullPull() {
-        var seed = SavedSession().Document["session"]!.AsObject();
+        var seed = UntouchedSession().Document["session"]!.AsObject();
         var (_, installed, _) = InstalledDefaults();
         using (var directory = new StorageDirectory()) {
             // The whole graph is never read while a core is present.

@@ -219,7 +219,7 @@ public struct OhmServiceManager: Sendable {
             payload: signed,
             timeoutSeconds: timeoutSeconds,
             notRunningMessage:
-                "Ohm isn't running with Command Line enabled. Open Ohm (Settings → AI & Memory → Command Line) and try again."
+                "Ohm isn't running with Command Line enabled. Open Ohm (Settings → Advanced → Command Line) and try again."
         )
     }
 

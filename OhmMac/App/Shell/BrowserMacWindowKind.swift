@@ -19,6 +19,10 @@ struct BrowserMacWindowKind: Hashable {
     /// though the content runs under it.
     static let browserContentSize = CGSize(width: 1440, height: 900)
     static let browserMinimumContentSize = CGSize(width: 500, height: 350)
+    /// Default and minimum content sizes for a popup Quick Window.
+    static let quickWindowContentSize = CGSize(width: 520, height: 660)
+    static let quickWindowMinimumContentSize = CGSize(width: 320, height: 240)
+    private static let plainStyle: NSWindow.StyleMask = [.titled, .closable, .miniaturizable, .resizable]
 
     /// A browser window over the person's own Spaces, which keeps its frame
     /// under its identity and cascades from the window the person is using.
@@ -34,11 +38,26 @@ struct BrowserMacWindowKind: Hashable {
         contentSize: browserContentSize,
         minimumContentSize: browserMinimumContentSize,
         hasWindowModel: true, hasPageRow: true)
+    /// A compact standalone window for a page popup (such as OAuth sign-in)
+    /// or a link opened in a Quick Window, preserving opener and Space ownership.
+    static let quickWindow = BrowserMacWindowKind(
+        name: "quickWindow", title: ProductIdentity.name, styleMask: plainStyle,
+        contentSize: quickWindowContentSize,
+        minimumContentSize: quickWindowMinimumContentSize,
+        sizingOptions: [],
+        collectionBehavior: [.moveToActiveSpace],
+        accessibilitySubrole: .floatingWindow)
     /// The one private browsing window.
     static let `private` = BrowserMacWindowKind(
         name: "private", title: String(localized: "Private Browsing"), styleMask: browsingStyle, hidesTitle: true,
         contentSize: CGSize(width: 1200, height: 820), hasPageRow: true, isSingleton: true)
-    static let all: [BrowserMacWindowKind] = [browser, temporary, `private`]
+    /// The privacy report, at the size Safari's opens.
+    static let privacyReport = BrowserMacWindowKind(
+        name: "privacyReport", title: String(localized: "Privacy Report"),
+        styleMask: plainStyle,
+        contentSize: CGSize(width: 656, height: 810), minimumContentSize: CGSize(width: 560, height: 560),
+        sizingOptions: [], isSingleton: true)
+    static let all: [BrowserMacWindowKind] = [browser, temporary, quickWindow, `private`, privacyReport]
 
     // MARK: - Variables
 
@@ -50,67 +69,31 @@ struct BrowserMacWindowKind: Hashable {
     let styleMask: NSWindow.StyleMask
     /// Whether the content draws under a transparent title bar that shows no
     /// title.
-    let hidesTitle: Bool
-    /// Whether the title bar draws no separator above the content.
-    let hidesTitleBarSeparator: Bool
+    var hidesTitle = false
     /// The content size the window opens at when it keeps no frame of its own.
     let contentSize: CGSize
-    let minimumContentSize: CGSize?
+    var minimumContentSize: CGSize?
     /// How the hosted content sizes the window, or nil for the hosting
     /// controller's own default.
-    let sizingOptions: NSHostingSizingOptions?
+    var sizingOptions: NSHostingSizingOptions?
     /// Whether the window keeps its frame under its identity for the next time
     /// it opens; any other window opens centered.
-    let savesFrame: Bool
-    /// Whether the window opens filling the visible screen, as a stage does,
-    /// rather than at its content size.
-    let fillsScreen: Bool
+    var savesFrame = false
     /// Whether the window coordinator models the window: a browser window over
     /// a workspace of the person's own Spaces.
-    let hasWindowModel: Bool
+    var hasWindowModel = false
     /// Whether the window shows a page row, which can hold an extension's side
     /// panel beside a page.
-    let hasPageRow: Bool
+    var hasPageRow = false
     /// Whether one window of the kind is open at a time, which is brought
     /// forward when asked for again.
-    let isSingleton: Bool
-    /// The window's fixed identifier, or nil when it is identified by the
-    /// window's own identity in the core.
-    let identifier: String?
+    var isSingleton = false
     /// How the window joins the Mac's Spaces, beyond AppKit's own: a Quick
     /// Window comes to the Space the person is on rather than taking them to
     /// the Space it opened on.
-    let collectionBehavior: NSWindow.CollectionBehavior
+    var collectionBehavior: NSWindow.CollectionBehavior = []
     /// Lets accessibility clients distinguish a Quick Window from a browser window.
-    let accessibilitySubrole: NSAccessibility.Subrole?
-
-    // MARK: - Initializers
-
-    private init(
-        name: String, title: String, styleMask: NSWindow.StyleMask, hidesTitle: Bool = false,
-        hidesTitleBarSeparator: Bool = false, contentSize: CGSize, minimumContentSize: CGSize? = nil,
-        sizingOptions: NSHostingSizingOptions? = nil,
-        savesFrame: Bool = false, fillsScreen: Bool = false, hasWindowModel: Bool = false, hasPageRow: Bool = false,
-        isSingleton: Bool = false, identifier: String? = nil, collectionBehavior: NSWindow.CollectionBehavior = [],
-        accessibilitySubrole: NSAccessibility.Subrole? = nil
-    ) {
-        self.name = name
-        self.title = title
-        self.styleMask = styleMask
-        self.hidesTitle = hidesTitle
-        self.hidesTitleBarSeparator = hidesTitleBarSeparator
-        self.contentSize = contentSize
-        self.minimumContentSize = minimumContentSize
-        self.sizingOptions = sizingOptions
-        self.savesFrame = savesFrame
-        self.fillsScreen = fillsScreen
-        self.hasWindowModel = hasWindowModel
-        self.hasPageRow = hasPageRow
-        self.isSingleton = isSingleton
-        self.identifier = identifier
-        self.collectionBehavior = collectionBehavior
-        self.accessibilitySubrole = accessibilitySubrole
-    }
+    var accessibilitySubrole: NSAccessibility.Subrole?
 
     // MARK: - Actions - Windows
 
@@ -119,14 +102,13 @@ struct BrowserMacWindowKind: Hashable {
         request.kind == .temporary ? temporary : browser
     }
 
-    /// A new window of this kind, identified by `windowID` unless the kind has
-    /// a fixed identifier, which the shell keeps and closes itself.
+    /// A new window of this kind, identified by `windowID`, which the shell keeps and closes itself.
     func makeWindow(identifiedBy windowID: UUID) -> BrowserMacWindow {
         let window = BrowserMacWindow(
             contentRect: NSRect(origin: .zero, size: contentSize), styleMask: styleMask, backing: .buffered,
             defer: false)
         window.reportedAccessibilitySubrole = accessibilitySubrole
-        window.identifier = NSUserInterfaceItemIdentifier(identifier ?? windowID.uuidString)
+        window.identifier = NSUserInterfaceItemIdentifier(windowID.uuidString)
         window.title = title
         window.isReleasedWhenClosed = false
         // The core decides which windows a launch reopens; AppKit restores
@@ -136,19 +118,10 @@ struct BrowserMacWindowKind: Hashable {
         window.collectionBehavior.formUnion(collectionBehavior)
         if let minimumContentSize { window.contentMinSize = minimumContentSize }
         if hidesTitle {
-            // Set before the first layout, so the content never lays itself
-            // out under an opaque title bar.
             window.titleVisibility = .hidden
             window.titlebarAppearsTransparent = true
+            window.toolbarStyle = .unified
         }
-        if hasPageRow {
-            // Transparent behind-window backing so Orbit's desktop frosted glass
-            // vibrancy shines cleanly through from the very first frame.
-            window.isOpaque = false
-            window.backgroundColor = .clear
-            window.titlebarSeparatorStyle = .none
-        }
-        if hidesTitleBarSeparator { window.titlebarSeparatorStyle = .none }
         return window
     }
 
@@ -158,6 +131,8 @@ struct BrowserMacWindowKind: Hashable {
     func host(_ content: some View, in window: NSWindow) {
         let controller = NSHostingController(rootView: content)
         if let sizingOptions { controller.sizingOptions = sizingOptions }
+        // A browser window's toolbar is its own; see `BrowserWindowToolbar`.
+        controller.sceneBridgingOptions = .title
         window.contentViewController = controller
         window.setContentSize(contentSize)
     }

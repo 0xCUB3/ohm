@@ -3,7 +3,7 @@ import WebKit
 // MARK: - Actions - WebKit
 
 extension BrowserFirstPaintContentBridge {
-    static let contentWorld = WKContentWorld.world(name: "com.pauldavis.ohm.first-paint")
+    static let contentWorld = WKContentWorld.ohm
 
     /// Installs the bridge in every main document `controller` serves. A
     /// popup shares its opener's controller, so the report goes to the page

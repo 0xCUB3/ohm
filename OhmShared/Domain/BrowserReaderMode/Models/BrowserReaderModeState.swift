@@ -35,9 +35,6 @@ struct BrowserReaderModeState: Hashable, Sendable {
     /// The Reader command's name, which turns Reader off while it shows.
     var actionTitle: LocalizedStringResource { isActive ? "Hide Reader" : "Show Reader" }
 
-    /// The Reader command's symbol, filled while Reader shows.
-    var actionSymbol: String { isActive ? "doc.plaintext.fill" : "doc.plaintext" }
-
     // MARK: - Initializers
 
     private init(name: String, canToggle: Bool, isAvailable: Bool, isActive: Bool) {

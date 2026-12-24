@@ -9,7 +9,13 @@ import Testing
 /// A bridge whose Ohm stores hold one history page and one finished Ask turn per Space, recording each recall.
 private final class RecallBridge: OhmBrowserBridge, @unchecked Sendable {
     let calls = Mutex<[MemoryAccessContext]>([])
+    let hasWindow = Mutex(true)
+    let bringBack = Mutex<(@Sendable () async throws -> Void)?>(nil)
 
+    var offersUndo: Bool { get async { hasWindow.withLock { $0 } } }
+    func offerUndo(ofForgetting note: String, bringingBack: @escaping @Sendable () async throws -> Void) async {
+        bringBack.withLock { $0 = bringingBack }
+    }
     func listTabs(includePrivate: Bool) async -> [AgentTabSummary] { [] }
     func activeTabID() async -> UUID? { nil }
     func openTab(url: URL, background: Bool) async throws -> AgentTabSummary { throw BrowserBridgeError.noActiveTab }
@@ -110,31 +116,6 @@ struct MemoryRecallToolTests {
                 AgentToolCall(name: "memory_recall", argumentsJSON: #"{"query":"thesis","sources":["memoryBlock"]}"#),
                 context: Fixture.turn("space-b")))
         #expect(onlyMemory.map(\.id) == ["memory:b-thesis"])
-    }
-
-    @Test("memory_search prioritizes v2 notes ahead of legacy v1 cards when limit truncates")
-    func memorySearchPrioritizesV2Notes() async throws {
-        let fixture = Fixture()
-        defer { try? FileManager.default.removeItem(at: fixture.root) }
-        try await fixture.seed()
-        _ = try await fixture.vault.rememberDirect(
-            text: "Legacy thesis note from v1 vault", isPrivateSpace: false)
-
-        let truncated = await fixture.dispatcher.dispatch(
-            AgentToolCall(name: "memory_search", argumentsJSON: #"{"query":"thesis","limit":1}"#),
-            context: Fixture.turn("space-a"))
-        #expect(!truncated.isError)
-        let first = try JSONDecoder().decode([MemorySearchHit].self, from: Data(truncated.contentJSON.utf8))
-        #expect(first.map(\.blockID) == ["overleaf-source"])
-
-        let expanded = await fixture.dispatcher.dispatch(
-            AgentToolCall(name: "memory_search", argumentsJSON: #"{"query":"thesis","limit":5}"#),
-            context: Fixture.turn("space-a"))
-        #expect(!expanded.isError)
-        let both = try JSONDecoder().decode([MemorySearchHit].self, from: Data(expanded.contentJSON.utf8))
-        #expect(both.first?.blockID == "overleaf-source")
-        #expect(both.contains { $0.relativePath == "MEMORY.md" })
-        #expect(!expanded.contentJSON.contains("SPACE B"))
     }
 
     @Test("A Private Space recalls nothing and never reaches the bridge or SQLite")
@@ -253,7 +234,9 @@ struct MemoryRecallToolTests {
         #expect(renamedPayload["content"]?.contains("Space A workspace layout.") == true)
 
         // Muting an approved note blocks both path and ID reads.
-        try await fixture.vault.setMuted(blockID: "space-layout", muted: true, context: spaceA)
+        let layout = try String(contentsOf: renamedURL, encoding: .utf8)
+        try Data(layout.replacingOccurrences(of: "\nid: ", with: "\nmuted: true\nid: ").utf8).write(to: renamedURL)
+        _ = try await fixture.vault.refreshIndex(context: spaceA)
         let mutedByID = await fixture.dispatcher.dispatch(
             AgentToolCall(name: "memory_read", argumentsJSON: #"{"id":"space-layout"}"#),
             context: Fixture.turn("space-a"))
@@ -287,13 +270,16 @@ struct MemoryRecallToolTests {
         #expect(!forgetBig.contentJSON.contains("undoTransactionID"))
 
         // If a note approved as `.ohmCanUndo` grows past the journal limit before deletion, refuse irreversibility.
-        _ = try await fixture.vault.rememberNote(
-            "Small note.", kind: .note, scope: .space(id: "space-a"), context: spaceA, id: "growing-note")
+        let growing = try #require(
+            await fixture.vault.rememberNote(
+                "Small note.", kind: .note, scope: .space(id: "space-a"), context: spaceA, id: "growing-note"))
+        let growingURL = fixture.root.appendingPathComponent(growing.relativePath)
         let growingCtx = AgentPolicyContext(
             memoryAccess: spaceA,
             approvalHandler: { req in
                 #expect(req.reversibility == .ohmCanUndo)
-                _ = try? await fixture.vault.editNote(blockID: "growing-note", newBody: bigBody, context: spaceA)
+                let small = try? String(contentsOf: growingURL, encoding: .utf8)
+                try? Data(((small ?? "") + bigBody).utf8).write(to: growingURL)
                 return true
             })
         let refusedGrowth = await fixture.dispatcher.dispatch(
@@ -331,11 +317,38 @@ struct MemoryRecallToolTests {
             context: AgentPolicyContext(memoryAccess: a, approvalHandler: { _ in true }))
         #expect(otherSpace.isError)
 
-        let allowed = await fixture.dispatcher.dispatch(
+        let closing = await fixture.dispatcher.dispatch(
             AgentToolCall(name: "memory_forget", argumentsJSON: #"{"id":"overleaf-source"}"#),
-            context: AgentPolicyContext(memoryAccess: a, approvalHandler: { _ in true }))
-        #expect(!allowed.isError)
-        #expect(try await fixture.vault.readNote(blockID: "overleaf-source", context: a) == nil)
+            context: AgentPolicyContext(
+                memoryAccess: a,
+                approvalHandler: { _ in
+                    fixture.bridge.hasWindow.withLock { $0 = false }
+                    return true
+                }))
+        #expect(closing.isError)
+        #expect(try await fixture.vault.readNote(blockID: "overleaf-source", context: a) != nil)
+
+        // What the person is told can be undone is offered back to them; without a window of theirs neither is.
+        for hasWindow in [true, false] {
+            fixture.bridge.hasWindow.withLock { $0 = hasWindow }
+            fixture.bridge.bringBack.withLock { $0 = nil }
+            let allowed = await fixture.dispatcher.dispatch(
+                AgentToolCall(name: "memory_forget", argumentsJSON: #"{"id":"overleaf-source"}"#),
+                context: AgentPolicyContext(
+                    memoryAccess: a,
+                    approvalHandler: {
+                        #expect($0.reversibility == (hasWindow ? .ohmCanUndo : .irreversible))
+                        return true
+                    }))
+            #expect(allowed.contentJSON.contains(#""undoable":\#(hasWindow)"#))
+            #expect(try await fixture.vault.readNote(blockID: "overleaf-source", context: a) == nil)
+            let bringBack = fixture.bridge.bringBack.withLock { $0 }
+            #expect((bringBack != nil) == hasWindow)
+            try await bringBack?()
+            #expect(
+                try await fixture.vault.readNote(blockID: "overleaf-source", context: a)?.isApproved
+                    == (hasWindow ? true : nil))
+        }
     }
 
     @Test("The turn context carries the routed playbook verbatim, before any tool call, and nothing when private")

@@ -10,9 +10,7 @@ public sealed record TaskbarCommands() : Query<IReadOnlyList<DockMenuCommand>> {
 
     internal override IReadOnlyList<DockMenuCommand> Answer(OhmApp app) {
         var platform = app.Device.Platform;
-        return platform.SupportsTaskbarIntegration
-            ? [.. DockMenuCommand.All.Where(choice => choice.Command.SupportsPlatform(platform))]
-            : [];
+        return platform.SupportsTaskbarIntegration ? DockMenuCommand.Offered(platform) : [];
     }
 
     #endregion

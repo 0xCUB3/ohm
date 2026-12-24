@@ -1,129 +1,53 @@
 import SwiftUI
 
-/// Orbit's signature frosted Empty State (zero-tab or fresh Start Page):
-/// inherits the active Space's diagonal atmospheric gradient around a single
-/// centered monochrome Ohm emblem, with tactile rounded favorite tiles only
-/// when the Space has pinned tabs.
+/// The Start Page of the Space the window shows, or that it browses privately.
 struct OrbitMobileEmptyView: View {
     // MARK: - Variables
 
-    let space: SpaceModel?
-    let spaceAccess: BrowserSpaceAccessController
-    let cornerRadius: CGFloat
-    var bottomCornerRadius: CGFloat? = nil
-    let emblemSize: CGFloat
+    let model: MobileBrowserRootModel
     let onTap: () -> Void
 
-    @Environment(\.colorScheme) private var colorScheme
-    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Environment(OhmKernel.self) private var core: OhmKernel?
-    @Environment(\.mobileBrowserCommandContext) private var commandContext
-
-    private var shape: UnevenRoundedRectangle {
-        let bottomRadius = bottomCornerRadius ?? cornerRadius
-        return UnevenRoundedRectangle(
-            topLeadingRadius: cornerRadius,
-            bottomLeadingRadius: bottomRadius,
-            bottomTrailingRadius: bottomRadius,
-            topTrailingRadius: cornerRadius,
-            style: .continuous
-        )
-    }
-
-    private var isSpaceLocked: Bool {
-        guard let space else { return false }
-        return spaceAccess.isLocked(space)
-    }
-
-    private var favoriteTabs: [TabStateModel] {
-        guard let space, !isSpaceLocked else { return [] }
-        return space.pinnedTabs.filter(OrbitMobileTokens.isVisibleMobileTab)
-    }
-
-    private var spaceTintKey: String? {
-        OrbitAtmosphericBackdrop.spaceTintKey(for: isSpaceLocked ? nil : space)
-    }
+    private var browser: BrowserStore { model.browser }
 
     // MARK: - Body
 
     var body: some View {
-        let favorites = favoriteTabs
-
-        ZStack {
-            backdrop
-                .contentShape(shape)
-                .onTapGesture(perform: onTap)
-                .accessibilityElement(children: .ignore)
-                .accessibilityLabel(Text("Empty page"))
-                .accessibilityHint(Text("Tap to open the command palette"))
-                .accessibilityAddTraits(.isButton)
-
-            VStack(spacing: 28) {
-                OrbitOhmEmblem(size: emblemSize)
-                    .foregroundStyle(.primary.opacity(0.20))
-                    .allowsHitTesting(false)
-                    .accessibilityHidden(true)
-
-                if !favorites.isEmpty {
-                    favoritesGrid(favorites)
-                }
-            }
-            .padding(.horizontal, 24)
-        }
-        .clipShape(shape)
-        .animation(reduceMotion ? nil : .easeOut(duration: 0.25), value: spaceTintKey)
-    }
-
-    // MARK: - Subviews
-
-    @ViewBuilder
-    private var backdrop: some View {
-        OrbitAtmosphericBackdrop(space: isSpaceLocked ? nil : space, ignoresSafeArea: false)
+        Color(uiColor: .systemGroupedBackground)
+            .onTapGesture(perform: onTap)
             .overlay {
-                if !reduceTransparency {
-                    Rectangle()
-                        .fill(.ultraThinMaterial)
-                        .opacity(colorScheme == .dark ? 0.58 : 0.64)
+                if browser.isPrivateBrowsing {
+                    ContentUnavailableView("Private Browsing", systemImage: "eyeglasses").allowsHitTesting(false)
+                } else if let space = browser.shownSpace, !model.selectedSpaceIsLocked {
+                    BrowserStartPage(
+                        space: space, access: model.spaceAccess,
+                        reopen: { browser.restoreArchivedTab($0) }, openAsk: model.openAskTab,
+                        open: { model.open($0.absoluteString, inNewTab: false) }
+                    ) {
+                        favoritesGrid(space.shownPins)
+                    }
+                    .id(space.id)
                 }
             }
     }
+
+    // MARK: - Actions - Subviews
 
     private func favoritesGrid(_ favorites: [TabStateModel]) -> some View {
-        let maxColumns = min(favorites.count, 4)
-        let columns = [GridItem(.adaptive(minimum: 68, maximum: 82), spacing: 10)]
-
-        return LazyVGrid(columns: columns, spacing: 10) {
+        LazyVGrid(columns: [GridItem(.adaptive(minimum: 68, maximum: 82), spacing: 10)], spacing: 10) {
             ForEach(favorites) { tab in
                 OrbitStartFavoriteTileView(
                     title: tab.displayTitle,
                     cornerRadius: OrbitMobileTokens.ipadFavoriteTileRadius,
-                    fill: Color(uiColor: .tertiarySystemFill),
-                    borderColor: Color(uiColor: .separator),
+                    fill: Color(uiColor: .secondarySystemGroupedBackground),
+                    borderColor: Color(uiColor: .separator).opacity(0.45),
                     titleColor: .secondary,
-                    action: { commandContext?.selectTab(tab.id) }
+                    action: { model.selectTab(tab.id) }
                 ) {
-                    favoriteIcon(for: tab)
+                    OrbitMobileTabFavicon(
+                        tab: tab, favicons: browser.core.state.favicons, size: 20, cornerRadius: 5)
                 }
             }
         }
-        .frame(maxWidth: min(368, CGFloat(maxColumns) * 84))
-    }
-
-    @ViewBuilder
-    private func favoriteIcon(for tab: TabStateModel) -> some View {
-        if let favicons = core?.state.favicons {
-            OrbitMobileTabFavicon(
-                tab: tab,
-                favicons: favicons,
-                size: 20,
-                cornerRadius: 5
-            )
-        } else {
-            Image(systemName: tab.symbol.isEmpty ? "globe" : tab.symbol)
-                .font(.system(size: 16, weight: .medium))
-                .foregroundStyle(.secondary)
-                .frame(width: 20, height: 20)
-        }
+        .frame(maxWidth: CGFloat(favorites.count) * 92)
     }
 }

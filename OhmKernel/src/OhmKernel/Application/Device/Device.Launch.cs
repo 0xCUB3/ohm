@@ -81,13 +81,14 @@ internal sealed partial class Device {
 
     /// The person agreed to quit: the windows still open are the ones the next
     /// launch reopens, and a launch still reopening its pages did not end while
-    /// they opened, which the device store says before this returns, since the
-    /// app may end before the worker writes behind. When the store cannot be
+    /// they opened, which the device store says before this returns, with the
+    /// privacy report's newest counts, since the app may end before the worker
+    /// writes behind. When the store cannot be
     /// written now, the worker tries again.
     internal void AcceptQuit() {
         lock (gate) {
             quitAccepted = true;
-            if (!reopeningPages) return;
+            if (!reopeningPages && !privacyReport.IsUnsaved) return;
             reopeningPages = false;
             var records = Records();
             try {

@@ -10,8 +10,7 @@ internal sealed record SearchFollower(Guid WorkspaceId, Guid SpaceId, SearchProv
 
 #endregion
 
-/// This device's search catalog, which the device store keeps and never
-/// syncs. Until the platform first restores it for the device's language and
+/// This device's search catalog, which the device store keeps. Until the platform first restores it for the device's language and
 /// region, the device offers what a device that never chose does.
 internal sealed partial class Device {
     #region Variables

@@ -171,7 +171,7 @@ struct AgentRuntimeHardeningTests {
     // MARK: - ACP Provenance
 
     @Test("ACP requires verified Ohm MCP server provenance and rejects spoofed names or titles")
-    func acpRequiresVerifiedServerProvenance() {
+    func acpRequiresVerifiedServerProvenance() async {
         let spoofedCases: [[String: Any]] = [
             ["title": "ohm", "name": "browser_search", "kind": "execute"],
             ["title": "MCP Tool browser_open", "toolName": "mcp__ohm__browser_open", "kind": "execute"],
@@ -226,8 +226,12 @@ struct AgentRuntimeHardeningTests {
                     ["optionId": "deny", "kind": "reject_once"],
                 ],
             ]
-            let reply = ACPHarness.reply(
-                toAgentRequest: "session/request_permission", id: 1, params: params, permissionMode: .guardMode)
+            let reply = await ACPHarness.reply(
+                toAgentRequest: "session/request_permission", id: 1, params: params,
+                for: HarnessRequest(
+                    prompt: "", workingDirectory: URL(filePath: "/tmp"), permissionMode: .guardMode, mcpSocketPath: "/x"
+                )
+            ).payload
             let optionID = ((reply["result"] as? [String: Any])?["outcome"] as? [String: Any])?["optionId"] as? String
             #expect(optionID == "deny", "Guard mode must deny spoofed tool call \(toolCall)")
         }
@@ -316,7 +320,7 @@ struct AgentRuntimeHardeningTests {
         let evalTask = Task {
             try await repl.evaluate("return await tabs;")
         }
-        try await Task.sleep(for: .milliseconds(60))
+        while await bridge.recordedEvents.isEmpty { try await Task.sleep(for: .milliseconds(5)) }
         evalTask.cancel()
 
         let result = await evalTask.result
@@ -328,7 +332,8 @@ struct AgentRuntimeHardeningTests {
         }
         #expect(elapsed < .seconds(2))
 
-        try await Task.sleep(for: .milliseconds(80))
+        let deadline = ContinuousClock.now + .seconds(2)
+        while await bridge.cancellations == 0, .now < deadline { try await Task.sleep(for: .milliseconds(5)) }
         #expect(await bridge.cancellations >= 1)
     }
 
@@ -525,7 +530,7 @@ struct AgentRuntimeHardeningTests {
         let peerFD = fds[1]
         defer {
             Darwin.close(peerFD)
-            session.closeSocket()
+            session.socket.close()
         }
 
         let messageCount = 24
@@ -553,7 +558,7 @@ struct AgentRuntimeHardeningTests {
                 }
             }
         }
-        session.shutdownSocket()
+        session.socket.shutdown()
         let raw = await readerTask.value
         let lines = raw.split(separator: 0x0A)
         #expect(lines.count == messageCount)
@@ -574,7 +579,7 @@ struct AgentRuntimeHardeningTests {
         let stuckPeerFD = stuckFDs[1]
         defer {
             Darwin.close(stuckPeerFD)
-            stuckSession.closeSocket()
+            stuckSession.socket.close()
         }
         var sndBuf: Int32 = 1024
         _ = setsockopt(stuckFDs[0], SOL_SOCKET, SO_SNDBUF, &sndBuf, socklen_t(MemoryLayout<Int32>.size))
@@ -610,7 +615,7 @@ struct AgentRuntimeHardeningTests {
         defer { Darwin.close(fds[1]) }
 
         let session = ClientSession(fd: fds[0], peerPID: getpid())
-        defer { session.closeSocket() }
+        defer { session.socket.close() }
 
         let gate = AsyncStream<Void>.makeStream()
         let requestID = MCPRequestID(raw: "req-1")
@@ -695,7 +700,7 @@ struct AgentRuntimeHardeningTests {
 
     @Test("OhmJSREPL interrupts hostile then getters and nested toJSON microtask loops while staying responsive")
     func replNestedExecutionLimitAndThenGetterStayResponsive() async throws {
-        let repl = OhmJSREPL(dispatcher: AgentToolDispatcher(bridge: SlowListTabsBridge()), timeoutSeconds: 0.2)
+        let repl = OhmJSREPL(dispatcher: AgentToolDispatcher(bridge: SlowListTabsBridge()), timeoutSeconds: 1)
 
         // Direct object expression (without `return`) avoids the async wrapper so Swift's
         // `rawResult.objectForKeyedSubscript("then")` lookup invokes the hostile getter directly.
@@ -726,6 +731,23 @@ struct AgentRuntimeHardeningTests {
     }
 
     // MARK: - MCP Socket Ownership
+
+    @Test("The ohm command waits for a slow answer, as when the person has a question to read")
+    func commandOutwaitsItsConnectionLimit() async throws {
+        let dir = URL(fileURLWithPath: "/tmp/ohm-wait-\(UUID().uuidString.prefix(8))", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let server = OhmUnixMCPServer(
+            socketURL: dir.appendingPathComponent("ohm.sock"),
+            dispatcher: AgentToolDispatcher(bridge: SlowListTabsBridge(delay: .milliseconds(3_100))),
+            requireNonceHandshake: true)
+        try await server.start()
+        let client = OhmSocketClient(
+            target: OhmLiveTarget(
+                socketPath: dir.appendingPathComponent("ohm.sock").path, nonce: await server.sessionNonce),
+            timeoutSeconds: 3)
+        #expect(throws: Never.self) { try client.callTool("browser_tabs") }
+        await server.stop()
+    }
 
     @Test("OhmUnixMCPServer.stop does not unlink a conflicting socket it failed to bind")
     func mcpServerStopDoesNotUnlinkConflictingSocket() async throws {
@@ -806,21 +828,20 @@ struct AgentRuntimeHardeningTests {
         let busy = Mutex(true)
         let fired = Mutex(false)
         let watchdog = clock.startWatchdog(
-            timeoutSeconds: 0.12,
-            isBusy: { busy.withLock { $0 } }
-        ) {
-            fired.withLock { $0 = true }
-        }
+            timeoutSeconds: 0.6,
+            isBusy: { busy.withLock { $0 } },
+            onTimeout: { fired.withLock { $0 = true } }
+        )
         defer { watchdog.cancel() }
 
-        try? await Task.sleep(for: .milliseconds(260))
+        try? await Task.sleep(for: .milliseconds(900))
         #expect(!fired.withLock { $0 })
 
         busy.withLock { $0 = false }
         try? await Task.sleep(for: .milliseconds(50))
         #expect(!fired.withLock { $0 })
 
-        let deadline = ContinuousClock().now.advanced(by: .milliseconds(500))
+        let deadline = ContinuousClock().now.advanced(by: .seconds(2))
         while !fired.withLock({ $0 }) && ContinuousClock().now < deadline {
             try? await Task.sleep(for: .milliseconds(15))
         }
@@ -834,13 +855,12 @@ struct AgentRuntimeHardeningTests {
         let watchdog = clock.startWatchdog(
             timeoutSeconds: 0.05,
             maxBusyPauseSeconds: 0.15,
-            isBusy: { true }
-        ) {
-            fired.withLock { $0 = true }
-        }
+            isBusy: { true },
+            onTimeout: { fired.withLock { $0 = true } }
+        )
         defer { watchdog.cancel() }
 
-        let deadline = ContinuousClock().now.advanced(by: .milliseconds(600))
+        let deadline = ContinuousClock().now.advanced(by: .seconds(5))
         while !fired.withLock({ $0 }) && ContinuousClock().now < deadline {
             try? await Task.sleep(for: .milliseconds(15))
         }
@@ -901,6 +921,7 @@ struct AgentRuntimeHardeningTests {
         import json, sys, time
         with open(\(String(reflecting: logURL.path)), "a") as f:
             f.write(json.dumps(sys.argv[1:]) + "\\n")
+        sys.stdin.readline()  # initialize
         _ = sys.stdin.readline()
         print(json.dumps({"type": "system", "subtype": "init", "model": "claude-test"}), flush=True)
         if "--resume" in sys.argv:

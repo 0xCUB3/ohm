@@ -37,7 +37,7 @@ public sealed class StoredFormatTests {
     /// sets as its name, so a renamed member would misread a person's data.
     [Fact]
     public void StoredSpellingsNeverChange() {
-        Assert.Equal(["pinned", "saved", "current"], TabPlacement.All.Select(placement => placement.Name));
+        Assert.Equal(["pinned", "saved", "current", "agent"], TabPlacement.All.Select(placement => placement.Name));
         Assert.Equal(["autoCleanup", "closed", "deleted", "deletedOnAnotherDevice", "quickWindow", "synced"],
             ArchiveReason.All.Select(reason => reason.Name));
         Assert.Equal(["autoCleanup", "closed", "closed", "synced", "quickWindow", "synced"],
@@ -64,6 +64,8 @@ public sealed class StoredFormatTests {
     public void ASessionSwiftWroteIsWrittenBackUnchanged(string fixture) {
         var session = Fixture(fixture);
         var written = Written(Load(session));
+        // Both hold a person's pages, so neither is written back as disposable.
+        session.AsObject().Remove("disposableSeedMarker");
         var differences = StoredJson.Differences(session, written, StoredJson.Comparison.Exact);
         Assert.True(differences.Count == 0, string.Join(Environment.NewLine, differences));
     }

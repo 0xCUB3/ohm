@@ -24,11 +24,6 @@ extension BrowserStore {
         return unlockedSpace(matching: assignment, accessController: accessController)
     }
 
-    func showsSelectedSpaceActions(accessController: BrowserSpaceAccessController) -> Bool {
-        guard let space = shownSpace else { return false }
-        return !accessController.isLocked(space)
-    }
-
     func availableTabMoveDestinationSpaces(
         from sourceAssignment: BrowserSpaceRuntimeAssignment,
         accessController: BrowserSpaceAccessController
@@ -79,6 +74,7 @@ struct BrowserSpaceIdentity: Equatable, Identifiable {
 @MainActor
 protocol BrowserSpaceIdentifying: Identifiable where ID == UUID {
     var identity: BrowserSpaceIdentity { get }
+    var requiresAuthentication: Bool { get }
 }
 
 extension BrowserSpaceIdentity: BrowserSpaceIdentifying {
@@ -87,4 +83,5 @@ extension BrowserSpaceIdentity: BrowserSpaceIdentifying {
 
 extension SpaceModel: BrowserSpaceIdentifying {
     var identity: BrowserSpaceIdentity { BrowserSpaceIdentity(space: self) }
+    var requiresAuthentication: Bool { settings.requiresAuthentication }
 }

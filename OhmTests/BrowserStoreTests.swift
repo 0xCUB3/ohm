@@ -8,7 +8,7 @@ final class BrowserStoreTests: XCTestCase {
 
     func testPrivateBrowsingIsEphemeralAndCannotUseOhmPasswords() async throws {
         let store = BrowserStore.privateBrowsing(core: .hostingPages())
-        let originalSpaceID = store.selectedSpaceID
+        let originalSpaceID = try XCTUnwrap(store.selectedSpaceID)
         let originalProfileID = try XCTUnwrap(store.shownSpace?.profileID)
         let originalTabID = try XCTUnwrap(store.shownTab?.id)
         let url = try XCTUnwrap(URL(string: "https://private.ohm.test/account"))
@@ -27,14 +27,15 @@ final class BrowserStoreTests: XCTestCase {
             try XCTUnwrap(store.shownSpace)
                 .settings.credentialPreferences.syncsOhmPasswordsWithICloud
         )
-        let privateSuggestions = try await store.credentialSuggestions(for: url)
+        let privateSuggestions = try await store.credentialSuggestions(for: url, in: originalSpaceID)
         XCTAssertTrue(privateSuggestions.isEmpty)
 
         do {
             _ = try await store.saveCredential(
                 username: "private-user",
                 password: "private-secret",
-                for: url
+                for: url,
+                in: originalSpaceID
             )
             XCTFail("Private browsing must not save a Ohm Password")
         } catch {
@@ -105,11 +106,11 @@ final class BrowserStoreTests: XCTestCase {
         XCTAssertEqual(try harness.storedJournal().record(.archive, tabID)?.deletionReason, .superseded)
     }
 
-    func testDeletingASpacePurgesCredentialsAndStagesExplicitSyncTombstones() async throws {
+    func testDeletingASpaceKeepsItsPasswordsAndStagesExplicitSyncTombstones() async throws {
         let harness = try await BrowserStoredSessionHarness.uploaded(
             seed: .preview, syncDeviceID: UUID(uuidString: "00000000-0000-0000-0000-000000000011")!)
         let store = harness.store
-        let vault = try XCTUnwrap(store.credentialVault as? InMemoryCredentialVault)
+        let vault = store.credentialVault
         let deletedSpace = try XCTUnwrap(store.spaceModels.first)
         let retainedSpace = try XCTUnwrap(
             store.spaceModels.first { $0.id != deletedSpace.id }
@@ -122,8 +123,8 @@ final class BrowserStoreTests: XCTestCase {
             spaceID: retainedSpace.id,
             username: "keep-me"
         )
-        try await vault.save(deletedCredential, in: deletedSpace.id)
-        try await vault.save(retainedCredential, in: retainedSpace.id)
+        try await vault.save(deletedCredential)
+        try await vault.save(retainedCredential)
         let deleter = RecordingSpaceDataDeleter(core: store.core)
 
         try await store.deleteSpace(deletedSpace.id, dataDeleter: deleter)
@@ -133,17 +134,8 @@ final class BrowserStoreTests: XCTestCase {
         XCTAssertNil(store.spaceModel(deletedSpace.id))
         XCTAssertEqual(store.selectedSpaceID, retainedSpace.id)
         XCTAssertTrue(store.deletingSpaceIDs.isEmpty)
-        let deletedDescriptors = await vault.descriptors(
-            in: deletedSpace.id
-        )
-        let retainedDescriptors = await vault.descriptors(
-            in: retainedSpace.id
-        )
-        XCTAssertTrue(deletedDescriptors.isEmpty)
-        XCTAssertEqual(
-            retainedDescriptors,
-            [retainedCredential.descriptor]
-        )
+        let kept = try await vault.descriptors()
+        XCTAssertEqual(Set(kept.map(\.id)), [retainedCredential.descriptor.id, deletedCredential.descriptor.id])
         let deletedRecord = try XCTUnwrap(try harness.storedJournal().record(.space, deletedSpace.id))
         XCTAssertTrue(deletedRecord.isTombstone)
         XCTAssertEqual(deletedRecord.deletionReason, .explicitDelete)

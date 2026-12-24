@@ -40,11 +40,6 @@ extension BrowserMacApplication {
             browser: host?.browser
         )
     }
-
-    func openExtensionSettings(for space: BrowserSpaceRuntimeAssignment, in window: UUID) {
-        openSettings(.extensions, for: space, in: window)
-    }
-
     func openSettings(
         _ destination: BrowserSettingsDestination, for space: BrowserSpaceRuntimeAssignment, in window: UUID
     ) {
@@ -56,26 +51,9 @@ extension BrowserMacApplication {
         )
     }
 
-    func openPictureInPictureSettings(from source: BrowserPage?, in sourceWindow: NSWindow?) {
-        let pools = [privatePages] + windowCoordinator.openWindowPages
-        let sourceWindowID = sourceWindow.flatMap { window in
-            pools.first { $0.presentationWindow === window }?.windowID
-        }
-        let preferredWindowIDs = [source?.host?.windowID, sourceWindowID].compactMap { $0 }
-        let host = (preferredWindowIDs + stackedWindowIDs).lazy.compactMap(hostWindow).first
-        OrbitSettingsWindowController.shared.show(
-            application: self,
-            browser: host?.browser,
-            destination: .general
-        )
-    }
-
-    func openGettingStarted(in window: UUID) {
-        openSettings(
-            .general,
-            for: BrowserSpaceRuntimeAssignment(
-                spaceID: browser.selectedSpaceID ?? UUID(), profileID: browser.shownSpace?.profileID ?? UUID()),
-            in: window)
+    /// Shows the saved passwords in the Passwords window.
+    func openPasswords() {
+        OrbitPasswordsWindowController.shared.show(application: self)
     }
 
     func flushPendingPersistenceBeforeQuit() async {

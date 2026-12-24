@@ -9,19 +9,20 @@ keywords: [extension not working, extension error, troubleshooting, Chromium ext
 
 # Troubleshoot an extension
 
-Extensions run on Chromium, so most work as their developers built them. When one doesn't, the cause is usually its Space, its site access, or a part of the browser window Ohm draws its own way.
+Most extensions work as their developers built them. When one doesn't, the cause is usually its Space, its site access, or a part of the browser window Ohm draws its own way.
 
 ## Try these first
 
 1. Check that you are in the Space where you installed it. Each Space has its own installations, and the Spaces of a [Sub-Space](../spaces/sub-spaces.md) group share theirs. See [Spaces and profile isolation](../spaces/spaces-and-isolation.md).
-2. In **Ohm Settings**, select the Space in the sidebar, then **Extensions**. Turn the extension off and back on.
-3. Expand its row, select **Manage Permissions in Chromium**, and check whether its site access covers the page you are on.
-4. Open **Extension Settings** if the extension has them, and check its own options.
-5. Remove the extension and install it again from the Chrome Web Store.
+2. In **Ohm Settings**, select **Extensions**. Turn the extension off and back on.
+3. Select it, and check that **Use on** covers the page you are on.
+4. Open its **Settings** if it has them, and check its own options. They are separate in WebKit and Chromium.
+5. Open the page in the other engine. Some tools need features only Chromium has.
+6. Remove the extension and install it again from the Chrome Web Store.
 
 ## Read the error
 
-Choose **Manage Extension…** from the extension's action menu to open Chromium's extension manager. It lists errors the extension reported. See [Check an extension's status and details](./status-and-technical-details.md).
+Go to `chrome://extensions` in the Space to open Chromium's extension manager. It lists errors the extension reported. See [Check an extension's status and details](./status-and-technical-details.md).
 
 ## In a private window
 

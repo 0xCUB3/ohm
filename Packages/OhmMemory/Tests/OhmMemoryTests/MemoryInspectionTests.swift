@@ -50,13 +50,7 @@ struct MemoryInspectionTests {
         #expect(try await vault.noteSummaries(context: a, query: "latexmk").map(\.id) == ["a-thesis"])
         #expect(try await vault.noteSummaries(context: a, owner: .shared).map(\.id) == ["shared-thesis"])
 
-        let stats = try await vault.statistics(context: a)
-        #expect(stats.countsByOwner[.space("space-a")]?.total == 2)
-        #expect(stats.countsByOwner[.space("space-a")]?.pending == 1)
-        #expect(stats.countsByOwner[.space("space-a")]?.pinned == 1)
-        #expect(stats.countsByOwner[.shared]?.total == 1)
-        #expect(stats.countsByOwner[.space("space-b")] == nil)
-        #expect(stats.indexBytes > 0)
+        #expect(try await vault.noteCounts(context: a) == [.space("space-a"): 2, .shared: 1])
     }
 
     @Test("A Private Space inspects nothing and never opens SQLite")
@@ -67,7 +61,7 @@ struct MemoryInspectionTests {
         let hidden = MemoryAccessContext(spaceID: "space-a", isPrivateSpace: true)
         #expect(try await vault.recall(query: "thesis", context: hidden).isEmpty)
         #expect(try await vault.noteSummaries(context: hidden).isEmpty)
-        #expect(try await vault.statistics(context: hidden) == .empty)
+        #expect(try await vault.noteCounts(context: hidden).isEmpty)
         #expect(await index.isOpen == false)
     }
 

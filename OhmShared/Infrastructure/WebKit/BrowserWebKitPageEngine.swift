@@ -27,6 +27,9 @@ final class BrowserWebKitPageEngine: BrowserPageEngine {
     #if os(macOS)
         @ObservationIgnored private var closeCompletion: (@MainActor (Bool) -> Void)?
         @ObservationIgnored private var closeTimeout: Task<Void, Never>?
+        /// The last picture of a page moving to another engine, while it is
+        /// taken.
+        @ObservationIgnored var finalPicture: Task<Void, Never>?
     #endif
 
     init(webView: WKWebView) { self.webView = webView }
@@ -216,10 +219,13 @@ final class BrowserWebKitPageEngine: BrowserPageEngine {
         /// during that commit crashes WebKit. WebKit empties the page's history
         /// as it closes, and the core reads that history as the page ends, so the
         /// close waits for the next turn. It holds the web view until the close
-        /// returns, so the last release always comes after it.
+        /// returns, so the last release always comes after it. It also waits
+        /// for `finalPicture`, which a closed page could no longer give.
         func retire() {
             let webView = webView
+            let finalPicture = finalPicture
             Task { @MainActor in
+                await finalPicture?.value
                 let selector = NSSelectorFromString("_close")
                 guard webView.responds(to: selector) else { return }
                 typealias Close = @convention(c) (AnyObject, Selector) -> Void

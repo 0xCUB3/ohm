@@ -14,66 +14,11 @@ extension BrowserRootModel {
     }
 }
 
-// MARK: - Shared Navigation Controls
-
-/// Shared Back / Forward / Reload-or-Stop cluster used by both Topbar and Sidebar headers.
-struct OrbitNavigationControls: View {
-    let model: BrowserRootModel
-    let isLocked: Bool
-    var size: CGFloat = OrbitTokens.controlHeight
-    var iconSize: CGFloat = 13.5
-    var spacing: CGFloat = 2
-
-    var body: some View {
-        let activePage = isLocked ? nil : model.pages.activePage
-        let isLoading = activePage?.live.isLoading == true
-
-        HStack(spacing: spacing) {
-            OrbitButton(
-                systemImage: "arrow.left",
-                accessibilityLabel: "Back",
-                isEnabled: !isLocked && model.pages.canGoBack,
-                size: size,
-                iconSize: iconSize,
-                action: {
-                    guard !isLocked else { return }
-                    model.pages.goBack()
-                }
-            )
-            OrbitButton(
-                systemImage: "arrow.right",
-                accessibilityLabel: "Forward",
-                isEnabled: !isLocked && model.pages.canGoForward,
-                size: size,
-                iconSize: iconSize,
-                action: {
-                    guard !isLocked else { return }
-                    model.pages.goForward()
-                }
-            )
-            OrbitButton(
-                systemImage: isLoading ? "xmark" : "arrow.clockwise",
-                accessibilityLabel: isLoading ? "Stop Loading" : "Reload",
-                isEnabled: activePage != nil,
-                size: size,
-                iconSize: iconSize,
-                action: {
-                    guard !isLocked else { return }
-                    if isLoading {
-                        activePage?.stopLoading()
-                    } else {
-                        model.pages.reloadOrStop()
-                    }
-                }
-            )
-        }
-    }
-}
-
-// MARK: - Notice Toast & Ask Drawer Card
+// MARK: - Notices
 
 struct OrbitNoticeToastView: View {
     let notice: BrowserNotice
+    let dismiss: () -> Void
 
     var body: some View {
         HStack(spacing: 6) {
@@ -84,45 +29,18 @@ struct OrbitNoticeToastView: View {
                 .font(.system(size: 12, weight: .medium))
                 .foregroundStyle(.primary)
                 .lineLimit(1)
+            if let action = notice.action {
+                Button(action.title) {
+                    action.perform()
+                    dismiss()
+                }
+                .buttonStyle(.borderless)
+                .font(.system(size: 12, weight: .semibold))
+            }
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 7)
         .orbitFloatingSurface(in: Capsule(), prominence: .pill)
-    }
-}
-
-struct OrbitAskDrawerCard: View {
-    let width: CGFloat
-    @Binding var boundThreadID: UUID?
-    let isPresented: Bool
-    let onOpenSettings: (BrowserSettingsDestination?) -> Void
-    let onExpandToFullTab: () -> Void
-    let onCloseDrawer: () -> Void
-
-    @Environment(\.colorScheme) private var colorScheme
-
-    var body: some View {
-        OrbitAskTabView(
-            boundThreadID: $boundThreadID,
-            isDrawerPresented: isPresented,
-            onOpenSettings: onOpenSettings,
-            onExpandToFullTab: onExpandToFullTab,
-            onCloseDrawer: onCloseDrawer
-        )
-        .frame(width: width)
-        .frame(maxHeight: .infinity)
-        .background {
-            if colorScheme == .dark {
-                OrbitVisualEffectRepresentable(material: .sidebar, blendingMode: .withinWindow, state: .active)
-            } else {
-                Color(nsColor: .controlBackgroundColor)
-            }
-        }
-        // Concentric with the adjacent web card so the two read as one native surface family without shadow bleed.
-        .clipShape(RoundedRectangle(cornerRadius: OrbitTokens.webViewCornerRadius, style: .continuous))
-        .orbitHairlineRim(cornerRadius: OrbitTokens.webViewCornerRadius)
-        .shadow(color: OrbitTokens.webCardShadow(for: colorScheme), radius: 4, y: 1)
-        .accessibilityIdentifier("orbit-ask-drawer")
     }
 }
 
@@ -182,142 +100,70 @@ struct OrbitShellKeyMonitor: NSViewRepresentable {
     let recentItems: () -> [RecentTabItem]
     let onCommitRecent: (RecentTabItem) -> Void
 
-    func makeNSView(context: Context) -> MonitorView {
-        let view = MonitorView()
-        update(view)
-        return view
-    }
+    func makeNSView(context: Context) -> MonitorView { MonitorView(monitor: self) }
 
-    func updateNSView(_ nsView: MonitorView, context: Context) {
-        update(nsView)
-    }
+    func updateNSView(_ view: MonitorView, context: Context) { view.monitor = self }
 
-    static func dismantleNSView(_ nsView: MonitorView, coordinator: ()) {
-        nsView.stop()
-    }
+    static func dismantleNSView(_ view: MonitorView, coordinator: ()) { view.stop() }
 
-    private func update(_ view: MonitorView) {
-        view.isPalettePresented = isPalettePresented
-        view.allowsTabSwitcher = allowsTabSwitcher
-        view.switcher = switcher
-        view.recentItems = recentItems
-        view.onCommitRecent = onCommitRecent
-    }
-
-    @MainActor
-    final class MonitorView: NSView {
+    final class MonitorView: OrbitEventMonitorView {
         private static let tabKeyCode: UInt16 = 48
         private static let escapeKeyCode: UInt16 = 53
 
-        var isPalettePresented = false
-        var allowsTabSwitcher = false
-        weak var switcher: OrbitQuickTabSwitcherController?
-        var recentItems: (() -> [RecentTabItem])?
-        var onCommitRecent: ((RecentTabItem) -> Void)?
+        var monitor: OrbitShellKeyMonitor
 
-        private var monitors: [Any] = []
-        private var observers: [NSObjectProtocol] = []
+        override var events: NSEvent.EventTypeMask { [.keyDown, .flagsChanged] }
 
-        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+        init(monitor: OrbitShellKeyMonitor) {
+            self.monitor = monitor
+            super.init(frame: .zero)
+        }
+
+        @available(*, unavailable)
+        required init?(coder: NSCoder) { nil }
 
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
-            stop()
-            guard let window else { return }
-
-            if let keyMonitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown]) { [weak self] event in
-                let keyCode = event.keyCode
-                let modifiers = event.modifierFlags.intersection([.command, .shift, .option, .control])
-                let windowNumber = event.windowNumber
-                let isARepeat = event.isARepeat
-                let handled = MainActor.assumeIsolated {
-                    guard let self else { return false }
-                    return self.handleKeyDown(
-                        keyCode: keyCode,
-                        modifiers: modifiers,
-                        windowNumber: windowNumber,
-                        isARepeat: isARepeat
-                    )
-                }
-                return handled ? nil : event
-            } {
-                monitors.append(keyMonitor)
-            }
-
-            if let flagsMonitor = NSEvent.addLocalMonitorForEvents(matching: [.flagsChanged]) { [weak self] event in
-                let windowNumber = event.windowNumber
-                let hasControl = event.modifierFlags.contains(.control)
-                MainActor.assumeIsolated {
-                    guard let self, let win = self.window, win.windowNumber == windowNumber else { return }
-                    if !hasControl { self.commitSwitcher() }
-                }
-                return event
-            } {
-                monitors.append(flagsMonitor)
-            }
-
+            let center = NotificationCenter.default
+            center.removeObserver(self, name: NSWindow.didResignKeyNotification, object: nil)
             // Losing key (Mission Control, another app) ends a held switch without switching.
-            observers.append(
-                NotificationCenter.default.addObserver(
-                    forName: NSWindow.didResignKeyNotification, object: window, queue: .main
-                ) { [weak self] _ in
-                    MainActor.assumeIsolated {
-                        guard let switcher = self?.switcher else { return }
-                        switcher.cancel()
-                    }
-                })
-        }
-
-        override func viewWillMove(toWindow newWindow: NSWindow?) {
-            if newWindow == nil { stop() }
-            super.viewWillMove(toWindow: newWindow)
-        }
-
-        func stop() {
-            for monitor in monitors { NSEvent.removeMonitor(monitor) }
-            monitors.removeAll()
-            for observer in observers { NotificationCenter.default.removeObserver(observer) }
-            observers.removeAll()
+            guard let window else { return }
+            center.addObserver(
+                self, selector: #selector(resignKey), name: NSWindow.didResignKeyNotification, object: window)
         }
 
         // MARK: - Actions - Keys
 
-        private func handleKeyDown(
-            keyCode: UInt16,
-            modifiers: NSEvent.ModifierFlags,
-            windowNumber: Int,
-            isARepeat: Bool
-        ) -> Bool {
-            guard let win = window, win.windowNumber == windowNumber, win.isKeyWindow else { return false }
-            let isSwitching = switcher?.isActive == true
+        @objc private func resignKey() { monitor.switcher.cancel() }
+
+        override func handle(_ event: NSEvent) -> Bool {
+            guard let window, event.window === window else { return false }
+            let switcher = monitor.switcher
+            guard event.type == .keyDown else {
+                if !event.modifierFlags.contains(.control), switcher.isActive, let item = switcher.commit() {
+                    monitor.onCommitRecent(item)
+                }
+                return false
+            }
+            guard window.isKeyWindow else { return false }
+            let modifiers = event.modifierFlags.intersection([.command, .shift, .option, .control])
 
             // While a switch is held, Tab cycles, Escape cancels, and any other key ends it.
-            if isSwitching {
-                if keyCode == Self.tabKeyCode, modifiers.contains(.control) {
-                    switcher?.advance(backward: modifiers.contains(.shift))
+            if switcher.isActive {
+                if event.keyCode == Self.tabKeyCode, modifiers.contains(.control) {
+                    switcher.advance(backward: modifiers.contains(.shift))
                     return true
                 }
-                switcher?.cancel()
-                return keyCode == Self.escapeKeyCode
+                switcher.cancel()
+                return event.keyCode == Self.escapeKeyCode
             }
 
-            guard OrbitKeyMonitorRepresentable.canHandleKeyEvent(in: win, windowNumber: windowNumber),
-                !isPalettePresented
-            else { return false }
-
-            if keyCode == Self.tabKeyCode, modifiers == .control || modifiers == [.control, .shift] {
-                guard allowsTabSwitcher, !isARepeat, let switcher,
-                    switcher.begin(with: recentItems?() ?? [], backward: modifiers.contains(.shift))
-                else { return false }
-                return true
-            }
-
-            return false
-        }
-
-        private func commitSwitcher() {
-            guard let switcher, switcher.isActive else { return }
-            if let item = switcher.commit() { onCommitRecent?(item) }
+            let isTab =
+                event.keyCode == Self.tabKeyCode && (modifiers == .control || modifiers == [.control, .shift])
+            return isTab
+                && OrbitKeyMonitorRepresentable.canHandleKeyEvent(event, in: window) && !monitor.isPalettePresented
+                && monitor.allowsTabSwitcher && !event.isARepeat
+                && switcher.begin(with: monitor.recentItems(), backward: modifiers.contains(.shift))
         }
     }
 }

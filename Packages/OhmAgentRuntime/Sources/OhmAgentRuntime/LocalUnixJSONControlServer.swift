@@ -3,22 +3,39 @@ import Foundation
 import Synchronization
 
 /// Lightweight local-only `0600` Unix domain socket JSON-line server used by `Ohm.app`
-/// to let the `ohm` CLI configure Device Link hosting, pairing, and peer sync without UI clicks.
+/// and `ohmd` to let the `ohm` CLI configure Device Link hosting, pairing, and peer sync without UI clicks.
 ///
 /// Security & concurrency properties:
 /// - `0700` parent directory and `0600` socket file; `stop()` checks dev/inode before unlinking.
+/// - Serves only the person's own account.
 /// - Requires a constant-time match against the `0600` session nonce when `requiredNonce` is set.
 /// - Dispatches each client off the accept queue with a bounded concurrency cap (16) and a
 ///   single `poll`-enforced total deadline across read + write so one slow client never stalls others.
 public final class LocalUnixJSONControlServer: @unchecked Sendable {
     public typealias Handler = @Sendable (String, String) async -> String
 
-    private static let maxLineBytes = 128 * 1024
+    enum ControlError: LocalizedError {
+        case socketCreationFailed(Int32)
+        case pathTooLong
+        case bindFailed(Int32)
+        case listenFailed(Int32)
+
+        var errorDescription: String? {
+            switch self {
+            case .socketCreationFailed(let e): return "socket() failed (errno \(e))"
+            case .pathTooLong: return "control socket path exceeds sun_path limit"
+            case .bindFailed(let e): return "bind() failed (errno \(e))"
+            case .listenFailed(let e): return "listen() failed (errno \(e))"
+            }
+        }
+    }
+
     private static let maxConcurrentClients = 16
-    private static let totalIOTimeoutSeconds = 30
 
     private let socketURL: URL
     private let requiredNonce: String?
+    private let maxLineBytes: Int
+    private let readTimeout: Duration
     private let handler: Handler
     private let acceptQueue = DispatchQueue(label: "app.ohm.local.control.accept", qos: .userInitiated)
     private let ioQueue = DispatchQueue(
@@ -30,9 +47,14 @@ public final class LocalUnixJSONControlServer: @unchecked Sendable {
     private var acceptSource: DispatchSourceRead?
     private var boundSocket: (path: String, dev: dev_t, ino: ino_t)?
 
-    public init(socketURL: URL, requiredNonce: String? = nil, handler: @escaping Handler) {
+    public init(
+        socketURL: URL, requiredNonce: String? = nil, maxLineBytes: Int = 128 * 1024,
+        readTimeout: Duration = .seconds(30), handler: @escaping Handler
+    ) {
         self.socketURL = socketURL.standardizedFileURL
         self.requiredNonce = requiredNonce
+        self.maxLineBytes = maxLineBytes
+        self.readTimeout = readTimeout
         self.handler = handler
     }
 
@@ -43,41 +65,23 @@ public final class LocalUnixJSONControlServer: @unchecked Sendable {
         unlink(socketURL.path)
 
         let fd = Darwin.socket(AF_UNIX, SOCK_STREAM, 0)
-        guard fd >= 0 else {
-            throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
+        guard fd >= 0 else { throw ControlError.socketCreationFailed(errno) }
+        guard UnixSocket.fits(socketURL.path) else {
+            Darwin.close(fd)
+            throw ControlError.pathTooLong
         }
         SubprocessLifecycle.disableSigpipe(fd: fd)
-        var addr = sockaddr_un()
-        addr.sun_family = sa_family_t(AF_UNIX)
-        let pathBytes = Array(socketURL.path.utf8)
-        let capacity = MemoryLayout.size(ofValue: addr.sun_path)
-        guard pathBytes.count < capacity else {
-            Darwin.close(fd)
-            throw NSError(domain: NSPOSIXErrorDomain, code: Int(ENAMETOOLONG))
-        }
-        withUnsafeMutablePointer(to: &addr.sun_path) { ptr in
-            ptr.withMemoryRebound(to: UInt8.self, capacity: capacity) { dest in
-                for (i, b) in pathBytes.enumerated() { dest[i] = b }
-                dest[pathBytes.count] = 0
-            }
-        }
-
-        let bindResult = withUnsafePointer(to: &addr) { ptr in
-            ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) {
-                Darwin.bind(fd, $0, socklen_t(MemoryLayout<sockaddr_un>.size))
-            }
-        }
-        guard bindResult == 0 else {
+        guard UnixSocket.bind(fd, to: socketURL.path) else {
             let err = errno
             Darwin.close(fd)
-            throw NSError(domain: NSPOSIXErrorDomain, code: Int(err))
+            throw ControlError.bindFailed(err)
         }
         chmod(socketURL.path, 0o600)
         guard Darwin.listen(fd, 16) == 0 else {
             let err = errno
             Darwin.close(fd)
             unlink(socketURL.path)
-            throw NSError(domain: NSPOSIXErrorDomain, code: Int(err))
+            throw ControlError.listenFailed(err)
         }
         var st = stat()
         if lstat(socketURL.path, &st) == 0 && (st.st_mode & S_IFMT) == S_IFSOCK {
@@ -90,7 +94,13 @@ public final class LocalUnixJSONControlServer: @unchecked Sendable {
             let clientFD = Darwin.accept(fd, nil, nil)
             guard clientFD >= 0 else { return }
             SubprocessLifecycle.disableSigpipe(fd: clientFD)
-            guard self.registerClientFD(clientFD) else {
+            var uid: uid_t = 0
+            var gid: gid_t = 0
+            let flags = fcntl(clientFD, F_GETFL, 0)
+            guard getpeereid(clientFD, &uid, &gid) == 0, uid == geteuid(),
+                flags >= 0, fcntl(clientFD, F_SETFL, flags | O_NONBLOCK) == 0,
+                self.registerClientFD(clientFD)
+            else {
                 Darwin.close(clientFD)
                 return
             }
@@ -147,11 +157,11 @@ public final class LocalUnixJSONControlServer: @unchecked Sendable {
     }
 
     private func handleClientOffAcceptQueue(fd: Int32) {
-        let deadline = ContinuousClock.now + .seconds(Self.totalIOTimeoutSeconds)
+        let deadline = ContinuousClock.now + readTimeout
         guard
             let line = Self.readLineBounded(
                 fd: fd,
-                maxBytes: Self.maxLineBytes,
+                maxBytes: maxLineBytes,
                 deadline: deadline,
                 isStopped: { self.isStopped() }
             ),

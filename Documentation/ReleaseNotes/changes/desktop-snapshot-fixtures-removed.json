@@ -1,0 +1,10 @@
+{
+  "entries": [
+    {
+      "id": "desktop-snapshot-fixtures-removed",
+      "category": "internal",
+      "message": "Removed the development fixtures only the old desktop snapshot tool used.",
+      "platforms": ["windows", "linux"]
+    }
+  ]
+}

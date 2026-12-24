@@ -1,29 +1,17 @@
 import Foundation
 @preconcurrency import Translation
 
-/// Translation language availability. The translation choices themselves are
-/// core preferences; see `BrowserAppPreferenceStore`.
+/// What Apple's translation models can do for a pair of languages on this
+/// device, and what the person reads.
 enum BrowserTranslationPreference {
     // MARK: - Types
 
-    /// Every language Apple translates, and the ones its low-latency models
-    /// cover. A pair outside the low-latency models uses Apple's default model.
-    struct Languages: Sendable {
-        /// Before Apple answers: no languages, and low latency for every pair.
-        static let unloaded = Languages(all: [], lowLatencyIDs: [])
-
-        let all: [Locale.Language]
-        let lowLatencyIDs: Set<String>
-
-        /// Whether Apple's low-latency models cover both languages. An empty
-        /// source is the page's detected language, which they cover when they
-        /// cover the target. Apple can answer an empty low-latency list while
-        /// those models still translate, so an empty list keeps them for every
-        /// pair.
-        func usesLowLatency(from source: String, to target: String) -> Bool {
-            lowLatencyIDs.isEmpty
-                || ((source.isEmpty || lowLatencyIDs.contains(source)) && lowLatencyIDs.contains(target))
-        }
+    enum Support: Equatable, Sendable {
+        /// The models are here. `isFast` for Apple's low-latency ones.
+        case installed(isFast: Bool)
+        /// Apple offers to download them once the person translates.
+        case downloadable(isFast: Bool)
+        case unsupported
     }
 
     // MARK: - Static Variables
@@ -36,38 +24,30 @@ enum BrowserTranslationPreference {
     /// `Sendable`; parallel checks on one checker rely on Apple guarding its
     /// own state, which is why Translation is imported `@preconcurrency`.
     @MainActor private static let standardAvailability = LanguageAvailability()
-    /// Apple's low-latency models, or its default model where they don't exist.
-    @MainActor private static let lowLatencyAvailability: LanguageAvailability = {
-        guard #available(iOS 26.4, macOS 26.4, *) else { return standardAvailability }
+    /// Apple's low-latency models, or nil where they don't exist.
+    @MainActor private static let fastAvailability: LanguageAvailability? = {
+        guard #available(iOS 26.4, macOS 26.4, *) else { return nil }
         return LanguageAvailability(preferredStrategy: .lowLatency)
     }()
 
     // MARK: - Actions - Languages
 
-    @MainActor static func languages() async -> Languages {
-        let general = await standardAvailability.supportedLanguages
-        guard #available(iOS 26.4, macOS 26.4, *) else { return Languages(all: general, lowLatencyIDs: []) }
-        let lowLatency = await lowLatencyAvailability.supportedLanguages
-        let lowLatencyIDs = Set(lowLatency.map(\.minimalIdentifier))
-        let generalIDs = Set(general.map(\.minimalIdentifier))
-        return Languages(
-            all: general + lowLatency.filter { !generalIDs.contains($0.minimalIdentifier) },
-            lowLatencyIDs: lowLatencyIDs)
+    /// What Apple can do from `source` to `target`. Models already on the
+    /// device come before ones it would have to download.
+    @MainActor static func support(from source: String, to target: String) async -> Support {
+        let from = Locale.Language(identifier: source)
+        let to = Locale.Language(identifier: target)
+        let standard = await standardAvailability.status(from: from, to: to)
+        if standard == .installed { return .installed(isFast: false) }
+        let fast = await fastAvailability?.status(from: from, to: to) ?? .unsupported
+        if fast == .installed { return .installed(isFast: true) }
+        if standard == .supported { return .downloadable(isFast: false) }
+        return fast == .supported ? .downloadable(isFast: true) : .unsupported
     }
 
-    /// Apple's status for translating `source` to `target`, from the
-    /// low-latency models when `lowLatency` and Apple's default model otherwise.
-    @MainActor static func status(
-        from source: Locale.Language, to target: Locale.Language, lowLatency: Bool
-    ) async -> LanguageAvailability.Status {
-        await (lowLatency ? lowLatencyAvailability : standardAvailability).status(from: source, to: target)
-    }
-
-    nonisolated static func preferredTarget(
-        in available: [Locale.Language], preferred: Locale.Language
-    ) -> Locale.Language {
-        available.first { $0.minimalIdentifier == preferred.minimalIdentifier }
-            ?? available.first { $0.languageCode == preferred.languageCode && $0.script == preferred.script }
-            ?? preferred
+    /// Whether the person reads `language`, whatever its region.
+    nonisolated static func reads(_ language: String, preferred: [String]) -> Bool {
+        let matches = try? OhmKernel.answer(LanguagesMatching(language: language, candidates: preferred)).matches
+        return matches?.contains(true) == true
     }
 }

@@ -24,6 +24,7 @@ import {
     type InstalledExtensionsChanged,
     type LinkPreferencesChanged,
     type OfferedWindowAdopted,
+    type PageBlockingChanged,
     type PageChanged,
     type PageOpened,
     type PagePreferencesChanged,
@@ -299,6 +300,9 @@ export class CoreStateChanges implements ChangePerformer<ChangeApplication> {
         this.state.pagePreferences = change.preferences;
     }
 
+    /** The desktop panel shows no count of what a page's blocking stopped. */
+    public pageBlockingChanged(_change: PageBlockingChanged): void {}
+
     public siteZoomChanged(_change: SiteZoomChanged): void {
         this.state.siteZoomRevision++;
     }
@@ -510,14 +514,13 @@ export class CoreStateChanges implements ChangePerformer<ChangeApplication> {
     // #region Actions - Unread
 
     /** Changes read only by prompts, unbuilt desktop features, or platform services. */
-    public agentPreferencesChanged(): void {}
-    public agentSessionsChanged(): void {}
     public closePageAsked(): void {}
     public closeReady(): void {}
     public cloudMergeBegan(): void {}
     public cloudSyncAdvanced(): void {}
     public cloudTransportChanged(): void {}
     public contentRuleListsChanged(): void {}
+    public cosmeticFiltersChanged(): void {}
     public downloadStarted(): void {}
     public enginePreferencesChanged(): void {}
     public navigationRecorded(): void {}
@@ -529,8 +532,12 @@ export class CoreStateChanges implements ChangePerformer<ChangeApplication> {
     public quitWithDownloadsAsked(): void {}
     /** The Mac opens What's New on ohm.invalid; Windows has no release page yet. */
     public releaseNotesDue(): void {}
+    /** The desktop interface keeps none of these settings itself. */
+    public platformSettingsArrived(): void {}
     public saved(): void {}
     public sessionAdopted(): void {}
+    /** The desktop interface keeps no provider sign-ins yet, and reports nothing that would lead to one. */
+    public signedInWithProvider(): void {}
     /** The Windows interface does not offer Site Control top actions yet. */
     public siteControlTopActionsChanged(): void {}
     public storageFailed(): void {}

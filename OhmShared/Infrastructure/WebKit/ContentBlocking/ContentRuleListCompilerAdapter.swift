@@ -6,7 +6,7 @@ final class BrowserContentRuleListCompilerAdapter {
     /// already holds, or compiled from the source `source` answers for it.
     func compile(
         identifiers: [String],
-        source: (String) throws -> String,
+        source: (String) async throws -> String,
         store: WKContentRuleListStore
     ) async throws -> [WKContentRuleList] {
         var lists: [WKContentRuleList] = []
@@ -20,7 +20,7 @@ final class BrowserContentRuleListCompilerAdapter {
                 lists.append(
                     try await BrowserContentRuleListCompiler.compile(
                         identifier: identifier,
-                        source: try source(identifier),
+                        source: try await source(identifier),
                         store: store
                     )
                 )

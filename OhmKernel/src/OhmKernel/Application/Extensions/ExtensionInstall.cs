@@ -22,6 +22,14 @@ internal sealed class ExtensionInstall {
     /// asking, and a Space that already has it is left out, the first too.
     public bool PreApproved { get; }
 
+    /// The site access the profile already has the extension with, when the
+    /// install only brings `Engine` level with the profile's list; null for an
+    /// install the person began.
+    public ExtensionSiteAccess? CarriedAccess { get; init; }
+
+    /// Whether the install only brings `Engine` level with the list.
+    public bool IsCarried => CarriedAccess is not null;
+
     /// The window that reviews the install, its Space, and the store
     /// listing's page when it began on one; null for an install no window
     /// reviews in the core, as one `InstallExtension` begins.
@@ -64,7 +72,7 @@ internal sealed class ExtensionInstall {
     private readonly HashSet<Guid> profiles = [];
 
     /// The install as the core publishes it.
-    public ExtensionInstallState State => new(Id, SpaceId, Engine.Kind, ExtensionId, Stage, InstalledCount, Failure);
+    public ExtensionInstallState State => new(Id, SpaceId, ExtensionId, Stage, InstalledCount, Failure);
 
     #endregion
 

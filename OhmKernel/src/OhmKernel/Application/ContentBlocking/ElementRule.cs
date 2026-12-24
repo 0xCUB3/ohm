@@ -3,7 +3,7 @@ using OhmKernel.Contracts;
 namespace OhmKernel.Application;
 
 /// A rule of the person's own filters that hides what a selector matches on
-/// one host, as Block Element writes it: `host##selector`, the lists' syntax
+/// one host, as Hide Elements writes it: `host##selector`, the lists' syntax
 /// for a site's hiding rule.
 internal sealed record ElementRule(string Host, string Selector) {
     #region Variables
@@ -43,7 +43,13 @@ internal sealed record ElementRule(string Host, string Selector) {
 
     /// Whether `line` of the person's filters hides something on `host`.
     public static bool Hides(string line, string host) =>
-        line.Trim().StartsWith(host + "##", StringComparison.OrdinalIgnoreCase);
+        SelectorOn(line, host) is not null;
+
+    /// The selector `line` of the person's filters hides on `host`, or null
+    /// when it is no hiding rule for that host.
+    public static string? SelectorOn(string line, string host) =>
+        line.Trim() is var rule && rule.StartsWith(host + "##", StringComparison.OrdinalIgnoreCase)
+            ? rule[(host.Length + 2)..].Trim() : null;
 
     #endregion
 }

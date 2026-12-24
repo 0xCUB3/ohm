@@ -282,12 +282,4 @@ public sealed class CredentialPolicyTests {
         Assert.Equal(PasskeyAccessStatus.NotDetermined,
             new PasskeyAccess(true, PasskeyDeviceConfiguration.Configured, PasskeyAuthorizationState.NotDetermined).Status);
     }
-
-    [Fact]
-    public void SystemPasswordWriteThroughIsOfferedOnlyForAnOptedInOrdinarySpace() {
-        Assert.True(new SystemPasswordOffer(true, SystemPasswordWriteThroughAvailability.Available, false).Offers);
-        Assert.False(new SystemPasswordOffer(false, SystemPasswordWriteThroughAvailability.Available, false).Offers);
-        Assert.False(new SystemPasswordOffer(true, SystemPasswordWriteThroughAvailability.Available, true).Offers);
-        Assert.False(new SystemPasswordOffer(true, SystemPasswordWriteThroughAvailability.IsolatedLaunch, false).Offers);
-    }
 }

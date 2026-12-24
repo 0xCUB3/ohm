@@ -79,7 +79,7 @@ export class SpaceAccess {
     /** The last unsuccessful unlock's message, or the setup instructions where the window has no shell. */
     public useAccessFailure(session: Session, spaceId: string): string | null {
         this.trackPresentation();
-        if (!this.verifier(session)) return SpaceAccessLabel.setUpWindowsHello.text;
+        if (!session.shell) return SpaceAccessLabel.setUpWindowsHello.text;
         return this.failure?.spaceId === spaceId ? this.failure.reason.text : null;
     }
 
@@ -92,7 +92,7 @@ export class SpaceAccess {
     /** Why this window cannot offer to protect a Space. */
     public useProtectionUnavailable(session: Session): string | null {
         this.trackPresentation();
-        const verifier = this.verifier(session);
+        const verifier = session.shell;
         return !verifier || this.unavailable.has(verifier) ? SpaceAccessLabel.setUpWindowsHello.text : null;
     }
 
@@ -113,7 +113,7 @@ export class SpaceAccess {
     /** Verifies first, then sends the protection choice for the same profile the prompt named. */
     public async protectSpace(session: Session, action: VerifySpaceProtection): Promise<void> {
         if (this.pending || this.isAuthenticating(session.core)) return;
-        const verifier = this.verifier(session);
+        const verifier = session.shell;
         if (!verifier || this.unavailable.has(verifier)) {
             WindowNotices.shared.postFailure(SpaceAccessLabel.setUpWindowsHello.text);
             return;
@@ -152,7 +152,7 @@ export class SpaceAccess {
         const { core } = session;
         if (!this.isLocked(core, space)) return true;
         if (this.pending) return false;
-        const verifier = this.verifier(session);
+        const verifier = session.shell;
         if (!verifier) {
             this.setFailure(space.id, SpaceAccessLabel.setUpWindowsHello);
             return false;
@@ -214,10 +214,6 @@ export class SpaceAccess {
     // #endregion
 
     // #region Actions - Verification
-
-    private verifier(session: Session): Pick<ShellTransport, "verifyOwner"> | null {
-        return session.shell ?? session.engine?.shellStandIn ?? null;
-    }
 
     private beginVerification(session: Session, spaceId: string): AbortController {
         const cancel = new AbortController();

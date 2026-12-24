@@ -30,7 +30,8 @@ final class BrowserPageSitePermissionSession: BrowserSitePermissionObserver {
     static let engineEnforcedPermissions = SitePermission.all.filter(\.isEngineEnforced)
 
     /// The permissions whose changes the page is told about.
-    private static let observedPermissions: [SitePermission] = engineEnforcedPermissions + [.popups]
+    private static let observedPermissions: [SitePermission] =
+        engineEnforcedPermissions + [.popups, .automaticDownloads]
 
     /// The URL of the document the page shows, whose site the engine applies
     /// decisions to.
@@ -90,6 +91,11 @@ final class BrowserPageSitePermissionSession: BrowserSitePermissionObserver {
         for permission in Self.engineEnforcedPermissions {
             apply(permission, origin: origin)
         }
+        // An engine that counts a site's downloads itself hears only a choice
+        // the person made, so its own count is not started over by each page.
+        if permissionCenter.decision(for: .automaticDownloads, origin: origin, in: spaceID).verdict != .ask {
+            apply(.automaticDownloads, origin: origin)
+        }
     }
 
     /// Tells the engine the core's answer for `permission` at `origin`: a
@@ -122,7 +128,7 @@ final class BrowserPageSitePermissionSession: BrowserSitePermissionObserver {
         revokeChangedMediaGrants()
         guard let origin = siteURL().flatMap(SiteOrigin.init(url:)) else { return }
         for permission in Self.observedPermissions where affects(change, permission, origin: origin) {
-            if Self.engineEnforcedPermissions.contains(permission) {
+            if permission != .popups {
                 apply(permission, origin: origin)
             }
             siteDecisionDidChange(permission)

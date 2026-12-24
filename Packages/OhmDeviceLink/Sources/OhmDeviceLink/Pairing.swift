@@ -1,7 +1,7 @@
 import Foundation
 import OhmCore
 
-// MARK: - Pairing Ceremony, QR Universal Link, 6-Digit Code & Universal Paste Parser
+// MARK: - Invite Link & Paste Parser
 
 /// Short-lived pairing invite encoded into a QR universal link (`ohm://pair?...`) or copied as a meeting-style link.
 public struct DeviceInvitePayload: Codable, Sendable, Equatable {
@@ -11,9 +11,10 @@ public struct DeviceInvitePayload: Codable, Sendable, Equatable {
     public let hostKind: DeviceKind
     public let fingerprint: String
     public let publicKeyBase64: String
-    /// 6-digit human-readable code (mixed into Noise PSK; expires in 2 minutes, max 3 attempts).
+    /// Empty in links this build makes. Older builds can't read a link without
+    /// it, and mix the digits of their own links into the secret.
     public let code: String
-    /// High-entropy 128-bit secret embedded in QR/invite links (also mixed into PSK).
+    /// The 128-bit secret only the link carries.
     public let secretHex: String
     /// Legacy-compatible routes (`bonjourLAN`, `tailscaleHTTPS`, `directURL`).
     public let routes: [LinkRoute]
@@ -34,7 +35,6 @@ public struct DeviceInvitePayload: Codable, Sendable, Equatable {
         hostKind: DeviceKind,
         fingerprint: String,
         publicKeyData: Data,
-        code: String,
         secretHex: String,
         routes: [LinkRoute],
         expiresAt: Date
@@ -45,7 +45,7 @@ public struct DeviceInvitePayload: Codable, Sendable, Equatable {
         self.hostKind = hostKind
         self.fingerprint = fingerprint
         self.publicKeyBase64 = publicKeyData.base64EncodedString()
-        self.code = code
+        self.code = ""
         self.secretHex = secretHex
         let legacy = routes.filter { $0.kind != .tailscaleTCP }
         let extra = routes.filter { $0.kind == .tailscaleTCP }
@@ -76,19 +76,8 @@ public struct DeviceInvitePayload: Codable, Sendable, Equatable {
         routes + (extraRoutes ?? [])
     }
 
-    public var formattedCode: String {
-        let digits = code.filter(\.isNumber)
-        guard digits.count == 6 else { return code }
-        return "\(digits.prefix(3)) \(digits.suffix(3))"
-    }
-
     public var preSharedSecretData: Data {
         Data("ohm-psk:\(code.filter(\.isNumber)):\(secretHex)".utf8)
-    }
-
-    /// Pairing PSK when typing ONLY the 6-digit code manually (AirPlay style on a second Mac).
-    public static func codeOnlyPSK(_ rawCode: String) -> Data {
-        Data("ohm-code:\(rawCode.filter(\.isNumber))".utf8)
     }
 
     public func isExpired(now: Date = Date()) -> Bool {
@@ -127,29 +116,23 @@ public struct DeviceInvitePayload: Codable, Sendable, Equatable {
     }
 }
 
-/// Manages one active pairing ceremony on the host with strict 2-minute TTL and 3-attempt lockout.
+/// One invite link a Mac waits for, good once and for two minutes.
 public struct ActivePairingCeremony: Sendable, Equatable {
     public let invite: DeviceInvitePayload
     /// Host-local policy flag: when true, a peer completing this ceremony is granted peer sync.
-    public let grantsPeerSync: Bool
     /// Host-local initial access level granted to a peer completing this ceremony.
     public let grantedScope: DeviceLinkScope
-    public private(set) var failedAttempts: Int = 0
-    public static let maxAttempts = 3
     public static let defaultTTL: TimeInterval = 120
 
     public init(
         identity: DeviceIdentity,
         routes: [LinkRoute],
-        grantsPeerSync: Bool = false,
         grantedScope: DeviceLinkScope = .approve,
         now: Date = Date(),
         ttl: TimeInterval = defaultTTL
     ) {
-        let code = String(format: "%06d", Int.random(in: 0...999_999))
         let secretBytes = (0..<16).map { _ in UInt8.random(in: 0...255) }
         let secretHex = secretBytes.map { String(format: "%02x", $0) }.joined()
-        self.grantsPeerSync = grantsPeerSync
         self.grantedScope = grantedScope
         self.invite = DeviceInvitePayload(
             hostID: identity.deviceID,
@@ -157,37 +140,17 @@ public struct ActivePairingCeremony: Sendable, Equatable {
             hostKind: identity.kind,
             fingerprint: identity.fingerprint,
             publicKeyData: identity.publicKeyData,
-            code: code,
             secretHex: secretHex,
             routes: routes,
             expiresAt: now.addingTimeInterval(ttl)
         )
     }
-
-    public mutating func validateCode(_ rawInput: String, now: Date = Date()) throws {
-        if invite.isExpired(now: now) {
-            throw DeviceLinkError.pairingExpired
-        }
-        if failedAttempts >= Self.maxAttempts {
-            throw DeviceLinkError.pairingLockedOut
-        }
-        let cleaned = rawInput.filter(\.isNumber)
-        if cleaned != invite.code {
-            failedAttempts += 1
-            if failedAttempts >= Self.maxAttempts {
-                throw DeviceLinkError.pairingLockedOut
-            }
-            throw DeviceLinkError.handshakeFailed("wrong 6-digit code")
-        }
-    }
 }
 
-/// One power-user input field (and omnibar detector) that understands invite links, Tailscale HTTPS URLs,
-/// LAN/WSS addresses, or bare 6-digit AirPlay-style pairing codes.
+/// What pasted text names: an invite link, or a Tailscale HTTPS, LAN or WSS address.
 public enum ParsedLinkInput: Sendable, Equatable {
     case invite(DeviceInvitePayload)
     case directRoute(LinkRoute)
-    case pairingCode(String)
 }
 
 public enum UniversalLinkInputParser {
@@ -195,19 +158,12 @@ public enum UniversalLinkInputParser {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
 
-        // 1. Bare 6-digit pairing code ("482 917" or "482917")
-        let digits = trimmed.filter(\.isNumber)
-        let nonDigitNonSpace = trimmed.filter { !$0.isNumber && !$0.isWhitespace && $0 != "-" }
-        if digits.count == 6 && nonDigitNonSpace.isEmpty {
-            return .pairingCode(digits)
-        }
-
-        // 2. Universal invite link (`ohm://pair?d=...` or `https://pair.ohm.app/?d=...`)
+        // 1. Universal invite link (`ohm://pair?d=...` or `https://pair.ohm.app/?d=...`)
         if let url = URL(string: trimmed), let invite = DeviceInvitePayload.fromUniversalURL(url) {
             return .invite(invite)
         }
 
-        // 3. Direct Tailscale HTTPS or LAN/WSS address (`https://mini.tailnet.ts.net`, `wss://...`, `192.168.1.24:8443`)
+        // 2. Direct Tailscale HTTPS or LAN/WSS address (`https://mini.tailnet.ts.net`, `wss://...`, `192.168.1.24:8443`)
         let candidateStr = trimmed.contains("://") ? trimmed : "https://\(trimmed)"
         guard let url = URL(string: candidateStr),
             let scheme = url.scheme?.lowercased(),

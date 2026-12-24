@@ -10,10 +10,9 @@ import Foundation
 /// Passwords, TOTP secrets, and passkey private keys are kept in memory only for immediate
 /// Keychain ingestion and are deliberately omitted from `description` / `debugDescription`.
 public struct CXFImportedLogin: Equatable, Sendable, CustomStringConvertible, CustomDebugStringConvertible {
-    public let itemID: Data
     public let title: String
-    public let origin: String
-    public let additionalOrigins: [String]
+    /// Every website the login signs in to, the one it was saved for first.
+    public let origins: [String]
     public let username: String
     public let password: String?
     public let totp: VaultTOTPConfiguration?
@@ -22,21 +21,11 @@ public struct CXFImportedLogin: Equatable, Sendable, CustomStringConvertible, Cu
     public let lastModifiedAt: Date?
 
     public init(
-        itemID: Data,
-        title: String,
-        origin: String,
-        additionalOrigins: [String] = [],
-        username: String,
-        password: String? = nil,
-        totp: VaultTOTPConfiguration? = nil,
-        notes: String? = nil,
-        createdAt: Date? = nil,
-        lastModifiedAt: Date? = nil
+        title: String, origins: [String], username: String, password: String? = nil,
+        totp: VaultTOTPConfiguration? = nil, notes: String? = nil, createdAt: Date? = nil, lastModifiedAt: Date? = nil
     ) {
-        self.itemID = itemID
         self.title = title
-        self.origin = origin
-        self.additionalOrigins = additionalOrigins
+        self.origins = origins
         self.username = username
         self.password = password
         self.totp = totp
@@ -46,7 +35,7 @@ public struct CXFImportedLogin: Equatable, Sendable, CustomStringConvertible, Cu
     }
 
     public var description: String {
-        "CXFImportedLogin(origin: \(origin), username: \(username), hasPassword: \(password != nil), hasTOTP: \(totp != nil))"
+        "CXFImportedLogin(origin: \(origins.first ?? ""), username: \(username), hasPassword: \(password != nil), hasTOTP: \(totp != nil))"
     }
 
     public var debugDescription: String { description }
@@ -93,46 +82,43 @@ public struct CXFImportedPasskey: Equatable, Sendable, CustomStringConvertible, 
     public var debugDescription: String { description }
 }
 
-/// Complete decoded Credential Exchange batch ready for deduplication and Keychain ingestion.
-public struct CXFImportBatch: Equatable, Sendable {
-    public let exporterDisplayName: String
-    public let exporterRelyingPartyIdentifier: String
-    public let timestamp: Date
+/// One item as the exporting app sent it: the logins and passkeys in it that a vault can hold, and what
+/// is in it that a vault can't. An item is the unit an import accounts for.
+public struct CXFImportedItem: Equatable, Sendable, CustomStringConvertible, CustomDebugStringConvertible {
+    /// What the person calls the item, shown on screen only.
+    public let title: String
     public let logins: [CXFImportedLogin]
     public let passkeys: [CXFImportedPasskey]
-    public let skippedItemCount: Int
+    public let omissions: [CXFOmission]
 
     public init(
-        exporterDisplayName: String,
-        exporterRelyingPartyIdentifier: String,
-        timestamp: Date,
-        logins: [CXFImportedLogin],
-        passkeys: [CXFImportedPasskey],
-        skippedItemCount: Int = 0
+        title: String,
+        logins: [CXFImportedLogin] = [],
+        passkeys: [CXFImportedPasskey] = [],
+        omissions: [CXFOmission] = []
     ) {
-        self.exporterDisplayName = exporterDisplayName
-        self.exporterRelyingPartyIdentifier = exporterRelyingPartyIdentifier
-        self.timestamp = timestamp
+        self.title = title
         self.logins = logins
         self.passkeys = passkeys
-        self.skippedItemCount = skippedItemCount
+        self.omissions = omissions
     }
+
+    /// Leaves the title out, so no log names what the person keeps.
+    public var description: String {
+        "CXFImportedItem(logins: \(logins.count), passkeys: \(passkeys.count), omissions: \(omissions.map(\.id)))"
+    }
+
+    public var debugDescription: String { description }
 }
 
-/// Existing vault state snapshot used solely for in-memory deduplication before committing a CXF import.
-public struct CXFExistingLoginRecord: Equatable, Sendable {
-    public let id: UUID
-    public let origin: String
-    public let username: String
-    public let password: String
-    public let totpURI: String?
+/// Complete decoded Credential Exchange batch, one entry for every item the exporting app sent.
+public struct CXFImportBatch: Equatable, Sendable {
+    public let exporterDisplayName: String
+    public let items: [CXFImportedItem]
 
-    public init(id: UUID, origin: String, username: String, password: String, totpURI: String? = nil) {
-        self.id = id
-        self.origin = origin
-        self.username = username
-        self.password = password
-        self.totpURI = totpURI
+    public init(exporterDisplayName: String, items: [CXFImportedItem]) {
+        self.exporterDisplayName = exporterDisplayName
+        self.items = items
     }
 }
 
@@ -147,71 +133,9 @@ public struct CXFExistingPasskeyKey: Equatable, Hashable, Sendable {
     }
 }
 
-/// Planned login action after deduplication against an existing Space vault.
-public enum CXFLoginImportPlanItem: Equatable, Sendable {
-    case create(CXFImportedLogin)
-    case update(existingID: UUID, incoming: CXFImportedLogin)
-    case duplicate(existingID: UUID, incoming: CXFImportedLogin)
-}
-
-/// Planned passkey action after deduplication against an existing Space vault.
-public enum CXFPasskeyImportPlanItem: Equatable, Sendable {
-    case create(CXFImportedPasskey)
-    case duplicate(CXFImportedPasskey)
-}
-
-/// Secret-free summary shown in Ohm Passwords settings before and after importing.
-public struct CXFImportSummary: Equatable, Hashable, Sendable, Codable {
-    public let exporterDisplayName: String
-    public let newLogins: Int
-    public let updatedLogins: Int
-    public let duplicateLogins: Int
-    public let totpCount: Int
-    public let newPasskeys: Int
-    public let duplicatePasskeys: Int
-    public let skippedItems: Int
-
-    public var totalNewOrUpdated: Int {
-        newLogins + updatedLogins + newPasskeys
-    }
-
-    public init(
-        exporterDisplayName: String,
-        newLogins: Int,
-        updatedLogins: Int,
-        duplicateLogins: Int,
-        totpCount: Int,
-        newPasskeys: Int,
-        duplicatePasskeys: Int,
-        skippedItems: Int
-    ) {
-        self.exporterDisplayName = exporterDisplayName
-        self.newLogins = newLogins
-        self.updatedLogins = updatedLogins
-        self.duplicateLogins = duplicateLogins
-        self.totpCount = totpCount
-        self.newPasskeys = newPasskeys
-        self.duplicatePasskeys = duplicatePasskeys
-        self.skippedItems = skippedItems
-    }
-}
-
-/// Full deduplicated import plan ready to preview or commit into Keychain-backed Ohm Vault.
-public struct CXFImportPlan: Equatable, Sendable {
-    public let summary: CXFImportSummary
-    public let logins: [CXFLoginImportPlanItem]
-    public let passkeys: [CXFPasskeyImportPlanItem]
-
-    public init(summary: CXFImportSummary, logins: [CXFLoginImportPlanItem], passkeys: [CXFPasskeyImportPlanItem]) {
-        self.summary = summary
-        self.logins = logins
-        self.passkeys = passkeys
-    }
-}
-
 // MARK: - Importer
 
-/// Decodes and deduplicates Apple Passwords / FIDO Credential Exchange Format (CXF) payloads
+/// Decodes Apple Passwords / FIDO Credential Exchange Format (CXF) payloads
 /// via `ASCredentialImportManager` (`ASExportedCredentialData` / `ASImportableAccount`).
 public enum OhmVaultCXFImporter {
     // MARK: - Actions - Activity & Manager
@@ -245,129 +169,146 @@ public enum OhmVaultCXFImporter {
     // MARK: - Actions - ASExportedCredentialData Decoding
 
     #if canImport(AuthenticationServices)
-        /// Decodes an `ASExportedCredentialData` payload (passwords, TOTP, passkeys) into a normalized batch.
+        /// Decodes an `ASExportedCredentialData` payload into one entry for each item it holds.
         @available(macOS 26.0, iOS 26.0, *)
         public static func decode(_ exported: ASExportedCredentialData) -> CXFImportBatch {
-            var logins: [CXFImportedLogin] = []
+            CXFImportBatch(
+                exporterDisplayName: exported.exporterDisplayName,
+                items: exported.accounts.flatMap(\.items).map(decode)
+            )
+        }
+
+        @available(macOS 26.0, iOS 26.0, *)
+        private static func decode(_ item: ASImportableItem) -> CXFImportedItem {
+            var signIns: [(username: String, password: String)] = []
+            var codes: [ASImportableCredential.TOTP] = []
+            var notes: [String] = []
             var passkeys: [CXFImportedPasskey] = []
-            var skipped = 0
+            var omissions: Set<CXFOmission> = []
+            var networkName: String?
 
-            for account in exported.accounts {
-                for item in account.items {
-                    let urls = normalizedURLs(from: item.scope?.urls ?? [])
-                    var basicAuth: ASImportableCredential.BasicAuthentication?
-                    var totpCred: ASImportableCredential.TOTP?
-                    var noteText: String?
-                    var itemPasskeys: [ASImportableCredential.Passkey] = []
-
-                    for credential in item.credentials {
-                        switch credential {
-                        case .basicAuthentication(let basic):
-                            basicAuth = basic
-                        case .totp(let totp):
-                            totpCred = totp
-                        case .passkey(let passkey):
-                            itemPasskeys.append(passkey)
-                        case .note(let note):
-                            let text = note.content.value.trimmingCharacters(in: .whitespacesAndNewlines)
-                            if !text.isEmpty { noteText = text }
-                        default:
-                            break
-                        }
+            for credential in item.credentials {
+                switch credential {
+                case .basicAuthentication(let basic):
+                    signIns.append((basic.userName?.value ?? "", basic.password?.value ?? ""))
+                case .generatedPassword(let generated):
+                    signIns.append(("", generated.password))
+                case .totp(let code):
+                    codes.append(code)
+                case .note(let note):
+                    let text = note.content.value.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !text.isEmpty { notes.append(text) }
+                case .passkey(let passkey):
+                    guard let imported = decode(passkey, createdAt: item.created) else {
+                        omissions.insert(.unsupportedPasskey)
+                        continue
                     }
-
-                    var matchedAny = false
-                    var skippedSomethingInItem = false
-
-                    for passkey in itemPasskeys {
-                        guard !passkey.credentialID.isEmpty,
-                            !passkey.relyingPartyIdentifier.isEmpty,
-                            !passkey.key.isEmpty,
-                            (try? OhmVirtualPasskeyAuthenticator.importP256PrivateKey(from: passkey.key)) != nil
-                        else {
-                            skipped += 1
-                            skippedSomethingInItem = true
-                            continue
-                        }
-                        var hasHMAC = false
-                        var hasLargeBlob = false
-                        if #available(macOS 26.4, iOS 26.4, *) {
-                            hasHMAC = passkey.fido2Extensions?.hmacCredentials != nil
-                            hasLargeBlob = passkey.fido2Extensions?.largeBlob != nil
-                        }
-                        passkeys.append(
-                            CXFImportedPasskey(
-                                credentialID: passkey.credentialID,
-                                rpId: passkey.relyingPartyIdentifier,
-                                userName: passkey.userName,
-                                userDisplayName: passkey.userDisplayName.isEmpty
-                                    ? passkey.userName : passkey.userDisplayName,
-                                userHandle: passkey.userHandle,
-                                privateKeyData: passkey.key,
-                                hasHMACSecretExtension: hasHMAC,
-                                hasLargeBlobExtension: hasLargeBlob,
-                                createdAt: item.created
-                            )
-                        )
-                        matchedAny = true
+                    passkeys.append(imported)
+                    if imported.hasHMACSecretExtension || imported.hasLargeBlobExtension {
+                        omissions.insert(.passkeyData)
                     }
-
-                    let parsedTOTP = totpCred.flatMap { totp -> VaultTOTPConfiguration? in
-                        let alg: VaultTOTPConfiguration.Algorithm
-                        switch totp.algorithm {
-                        case .sha1: alg = .sha1
-                        case .sha256: alg = .sha256
-                        case .sha512: alg = .sha512
-                        @unknown default: alg = .sha1
-                        }
-                        return try? VaultTOTPConfiguration(
-                            secret: totp.secret,
-                            algorithm: alg,
-                            digits: Int(totp.digits),
-                            period: Int(totp.period),
-                            issuer: totp.issuer ?? (item.title.isEmpty ? nil : item.title),
-                            accountName: totp.userName ?? basicAuth?.userName?.value
-                        )
-                    }
-
-                    let username = (basicAuth?.userName?.value ?? totpCred?.userName ?? "")
-                        .trimmingCharacters(in: .whitespacesAndNewlines)
-                    let password = basicAuth?.password?.value
-                    let primaryOrigin =
-                        urls.first
-                        ?? itemPasskeys.first.map { "https://\($0.relyingPartyIdentifier.lowercased())" }
-
-                    if let primaryOrigin, (password != nil && !(password?.isEmpty ?? true)) || parsedTOTP != nil {
-                        logins.append(
-                            CXFImportedLogin(
-                                itemID: item.id,
-                                title: item.title,
-                                origin: primaryOrigin,
-                                additionalOrigins: Array(urls.dropFirst()),
-                                username: username,
-                                password: password,
-                                totp: parsedTOTP,
-                                notes: noteText,
-                                createdAt: item.created,
-                                lastModifiedAt: item.lastModified
-                            )
-                        )
-                        matchedAny = true
-                    }
-
-                    if !matchedAny && !skippedSomethingInItem {
-                        skipped += 1
-                    }
+                case .wifi(let network):
+                    networkName = network.ssid?.value
+                    omissions.insert(.wifiNetwork)
+                default:
+                    omissions.insert(.otherKind)
                 }
             }
 
-            return CXFImportBatch(
-                exporterDisplayName: exported.exporterDisplayName,
-                exporterRelyingPartyIdentifier: exported.exporterRelyingPartyIdentifier,
-                timestamp: exported.timestamp,
-                logins: logins,
-                passkeys: passkeys,
-                skippedItemCount: skipped
+            let configurations = codes.map { code in
+                configuration(code, item: item, username: signIns.first?.username)
+            }
+            if configurations.contains(where: { $0 == nil }) { omissions.insert(.unsupportedCode) }
+            let usableCodes = configurations.compactMap(\.self)
+            if usableCodes.count > 1 { omissions.insert(.extraCode) }
+            // A code of its own still names the account it is for.
+            if signIns.isEmpty, let code = codes.first, !usableCodes.isEmpty {
+                signIns.append((code.userName ?? "", ""))
+            }
+
+            var sites = websites(from: item.scope?.urls ?? [])
+            if sites.isEmpty, let passkey = passkeys.first { sites = ["https://\(passkey.rpId)"] }
+            let noteText = notes.isEmpty ? nil : notes.joined(separator: "\n\n")
+            let logins = signIns.enumerated().compactMap { index, signIn -> CXFImportedLogin? in
+                let code = index == 0 ? usableCodes.first : nil
+                guard !signIn.password.isEmpty || code != nil else {
+                    omissions.insert(.noPassword)
+                    return nil
+                }
+                guard !sites.isEmpty else {
+                    omissions.insert(.noWebsite)
+                    return nil
+                }
+                return CXFImportedLogin(
+                    title: item.title,
+                    origins: sites,
+                    username: signIn.username,
+                    password: signIn.password.isEmpty ? nil : signIn.password,
+                    totp: code,
+                    notes: index == 0 ? noteText : nil,
+                    createdAt: item.created,
+                    lastModifiedAt: item.lastModified
+                )
+            }
+            // A note goes with the login it is about, and a passkey keeps none.
+            if noteText != nil, logins.isEmpty { omissions.insert(.noteOnly) }
+            if logins.isEmpty, passkeys.isEmpty, omissions.isEmpty { omissions.insert(.noPassword) }
+
+            let candidates = [
+                item.title, networkName, item.scope?.urls.first?.host, signIns.first?.username,
+                passkeys.first?.rpId,
+            ]
+            let title = candidates.compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .first { !$0.isEmpty }
+            return CXFImportedItem(
+                title: title ?? "", logins: logins, passkeys: passkeys, omissions: omissions.sorted())
+        }
+
+        @available(macOS 26.0, iOS 26.0, *)
+        private static func decode(
+            _ passkey: ASImportableCredential.Passkey, createdAt: Date?
+        ) -> CXFImportedPasskey? {
+            guard !passkey.credentialID.isEmpty,
+                !passkey.relyingPartyIdentifier.isEmpty,
+                (try? OhmVirtualPasskeyAuthenticator.importP256PrivateKey(from: passkey.key)) != nil
+            else { return nil }
+            var hasHMAC = false
+            var hasLargeBlob = false
+            if #available(macOS 26.4, iOS 26.4, *) {
+                hasHMAC = passkey.fido2Extensions?.hmacCredentials != nil
+                hasLargeBlob = passkey.fido2Extensions?.largeBlob != nil
+            }
+            return CXFImportedPasskey(
+                credentialID: passkey.credentialID,
+                rpId: passkey.relyingPartyIdentifier,
+                userName: passkey.userName,
+                userDisplayName: passkey.userDisplayName.isEmpty ? passkey.userName : passkey.userDisplayName,
+                userHandle: passkey.userHandle,
+                privateKeyData: passkey.key,
+                hasHMACSecretExtension: hasHMAC,
+                hasLargeBlobExtension: hasLargeBlob,
+                createdAt: createdAt
+            )
+        }
+
+        @available(macOS 26.0, iOS 26.0, *)
+        private static func configuration(
+            _ code: ASImportableCredential.TOTP, item: ASImportableItem, username: String?
+        ) -> VaultTOTPConfiguration? {
+            let algorithm: VaultTOTPConfiguration.Algorithm
+            switch code.algorithm {
+            case .sha1: algorithm = .sha1
+            case .sha256: algorithm = .sha256
+            case .sha512: algorithm = .sha512
+            @unknown default: return nil
+            }
+            return try? VaultTOTPConfiguration(
+                secret: code.secret,
+                algorithm: algorithm,
+                digits: Int(code.digits),
+                period: Int(code.period),
+                issuer: code.issuer ?? (item.title.isEmpty ? nil : item.title),
+                accountName: code.userName ?? username
             )
         }
 
@@ -379,148 +320,32 @@ public enum OhmVaultCXFImporter {
         }
     #endif
 
-    // MARK: - Actions - Deduplication
+    // MARK: - Actions - Websites
 
-    /// Plans a CXF import against existing logins and passkeys, deduplicating both within the
-    /// incoming batch and against already-stored vault entries.
-    public static func plan(
-        batch: CXFImportBatch,
-        existingLogins: [CXFExistingLoginRecord],
-        existingPasskeys: [CXFExistingPasskeyKey]
-    ) -> CXFImportPlan {
-        // Index existing logins by normalized (origin, case-sensitive username).
-        var existingByKey: [String: CXFExistingLoginRecord] = [:]
-        for record in existingLogins {
-            let key = dedupeKey(origin: record.origin, username: record.username)
-            if existingByKey[key] == nil {
-                existingByKey[key] = record
-            }
-        }
-
-        var seenIncomingLoginIndices: [String: Int] = [:]
-        var loginPlans: [CXFLoginImportPlanItem] = []
-        var newLogins = 0
-        var updatedLogins = 0
-        var duplicateLogins = 0
-        var totpCount = 0
-
-        for login in batch.logins {
-            let key = dedupeKey(origin: login.origin, username: login.username)
-            if let existing = existingByKey[key] {
-                let passwordDiffers = login.password.map { !$0.isEmpty && $0 != existing.password } ?? false
-                let incomingTOTP = login.totp?.otpauthURI()
-                let totpDiffers = incomingTOTP != nil && incomingTOTP != existing.totpURI
-                if passwordDiffers || totpDiffers {
-                    loginPlans.append(.update(existingID: existing.id, incoming: login))
-                    updatedLogins += 1
-                    if incomingTOTP != nil { totpCount += 1 }
-                } else {
-                    loginPlans.append(.duplicate(existingID: existing.id, incoming: login))
-                    duplicateLogins += 1
-                }
-            } else if seenIncomingLoginIndices[key] == nil {
-                seenIncomingLoginIndices[key] = loginPlans.count
-                loginPlans.append(.create(login))
-                newLogins += 1
-                if login.totp != nil { totpCount += 1 }
-            } else if let existingIndex = seenIncomingLoginIndices[key],
-                case .create(let first) = loginPlans[existingIndex],
-                (first.totp == nil && login.totp != nil)
-                    || ((first.password?.isEmpty ?? true) && !(login.password?.isEmpty ?? true))
-            {
-                let mergedLastModified: Date?
-                switch (first.lastModifiedAt, login.lastModifiedAt) {
-                case (let a?, let b?): mergedLastModified = max(a, b)
-                case (let a?, nil): mergedLastModified = a
-                case (nil, let b?): mergedLastModified = b
-                case (nil, nil): mergedLastModified = nil
-                }
-                let merged = CXFImportedLogin(
-                    itemID: first.itemID,
-                    title: first.title.isEmpty ? login.title : first.title,
-                    origin: first.origin,
-                    additionalOrigins: Array(Set(first.additionalOrigins + login.additionalOrigins)).sorted(),
-                    username: first.username,
-                    password: (first.password?.isEmpty ?? true) ? login.password : first.password,
-                    totp: first.totp ?? login.totp,
-                    notes: first.notes ?? login.notes,
-                    createdAt: first.createdAt ?? login.createdAt,
-                    lastModifiedAt: mergedLastModified
-                )
-                if first.totp == nil, merged.totp != nil { totpCount += 1 }
-                loginPlans[existingIndex] = .create(merged)
-                duplicateLogins += 1
-            } else {
-                duplicateLogins += 1
-            }
-        }
-
-        var knownPasskeys = Set(existingPasskeys)
-        var passkeyPlans: [CXFPasskeyImportPlanItem] = []
-        var newPasskeys = 0
-        var duplicatePasskeys = 0
-        var skippedItems = batch.skippedItemCount
-
-        for passkey in batch.passkeys {
-            guard (try? OhmVirtualPasskeyAuthenticator.importP256PrivateKey(from: passkey.privateKeyData)) != nil else {
-                skippedItems += 1
-                continue
-            }
-            let key = CXFExistingPasskeyKey(rpId: passkey.rpId, credentialID: passkey.credentialID)
-            if knownPasskeys.insert(key).inserted {
-                passkeyPlans.append(.create(passkey))
-                newPasskeys += 1
-            } else {
-                passkeyPlans.append(.duplicate(passkey))
-                duplicatePasskeys += 1
-            }
-        }
-
-        let summary = CXFImportSummary(
-            exporterDisplayName: batch.exporterDisplayName,
-            newLogins: newLogins,
-            updatedLogins: updatedLogins,
-            duplicateLogins: duplicateLogins,
-            totpCount: totpCount,
-            newPasskeys: newPasskeys,
-            duplicatePasskeys: duplicatePasskeys,
-            skippedItems: skippedItems
-        )
-
-        return CXFImportPlan(summary: summary, logins: loginPlans, passkeys: passkeyPlans)
+    /// The websites `urls` name as origins, each once, with HTTPS ones first because only those are
+    /// ever filled. An address saved without its scheme, such as `example.com`, is one too.
+    static func websites(from urls: [URL]) -> [String] {
+        var origins: [String] = []
+        for origin in urls.compactMap(origin(of:)) where !origins.contains(origin) { origins.append(origin) }
+        return origins.filter { $0.hasPrefix("https:") } + origins.filter { !$0.hasPrefix("https:") }
     }
 
-    // MARK: - Actions - Normalization
-
-    private static func normalizedURLs(from urls: [URL]) -> [String] {
-        var result: [String] = []
-        var seen: Set<String> = []
-        for url in urls {
-            guard let scheme = url.scheme?.lowercased(), scheme == "https" || scheme == "http",
-                let host = url.host?.lowercased(), !host.isEmpty
-            else { continue }
-            var origin = "\(scheme)://\(host)"
-            if let port = url.port {
-                let isDefaultPort = (scheme == "https" && port == 443) || (scheme == "http" && port == 80)
-                if !isDefaultPort { origin += ":\(port)" }
-            }
-            if seen.insert(origin).inserted {
-                result.append(origin)
-            }
+    private static func origin(of url: URL) -> String? {
+        let scheme = url.scheme?.lowercased()
+        // `example.com:8080` parses with `example.com` as its scheme.
+        if scheme == nil || scheme?.contains(".") == true {
+            let address = url.absoluteString
+            guard !address.hasPrefix("/"), let typed = URL(string: "https://\(address)"),
+                typed.host?.contains(".") == true
+            else { return nil }
+            return origin(of: typed)
         }
-        return result
-    }
-
-    private static func dedupeKey(origin: String, username: String) -> String {
-        let normalizedOrigin =
-            VaultOriginMatcher.canonicalOrigin(from: origin).map { url -> String in
-                let scheme = (url.scheme ?? "https").lowercased()
-                let host = PublicSuffix.normalizedHost(url.host ?? "")
-                if let port = url.port, !((scheme == "https" && port == 443) || (scheme == "http" && port == 80)) {
-                    return "\(scheme)://\(host):\(port)"
-                }
-                return "\(scheme)://\(host)"
-            } ?? origin.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        return "\(normalizedOrigin)|\(username.trimmingCharacters(in: .whitespacesAndNewlines))"
+        guard let scheme, scheme == "https" || scheme == "http", let host = url.host?.lowercased(), !host.isEmpty
+        else { return nil }
+        let renderedHost = host.contains(":") && !host.hasPrefix("[") ? "[\(host)]" : host
+        guard let port = url.port, port != (scheme == "https" ? 443 : 80) else {
+            return "\(scheme)://\(renderedHost)"
+        }
+        return "\(scheme)://\(renderedHost):\(port)"
     }
 }

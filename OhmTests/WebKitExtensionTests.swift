@@ -1,0 +1,276 @@
+import CryptoKit
+import Security
+import WebKit
+import XCTest
+
+@testable import Ohm
+
+@available(macOS 15.4, *)
+@MainActor
+final class WebKitExtensionTests: XCTestCase {
+    // MARK: - Types
+
+    /// A Chrome Web Store package signed by keys of its own.
+    private struct SignedPackage {
+        let own: SecKey
+        let store = P256.Signing.PrivateKey()
+        let identity: Data
+        var storeKey: Data { Data(SHA256.hash(data: store.publicKey.derRepresentation)) }
+        var extensionID: String {
+            String(decoding: identity.flatMap { [97 + $0 >> 4, 97 + $0 & 15] }, as: UTF8.self)
+        }
+        private let ownKey: Data
+
+        init() throws {
+            let attributes = [kSecAttrKeyType: kSecAttrKeyTypeRSA, kSecAttrKeySizeInBits: 2048] as CFDictionary
+            own = try XCTUnwrap(SecKeyCreateRandomKey(attributes, nil))
+            let key = try XCTUnwrap(SecKeyCopyPublicKey(own))
+            ownKey = try XCTUnwrap(SecKeyCopyExternalRepresentation(key, nil)) as Data
+            identity = Data(SHA256.hash(data: ownKey).prefix(16))
+        }
+
+        func data(archive: Data, signing signed: Data? = nil, includesStore: Bool = true) throws -> Data {
+            let header = Self.field(1, identity)
+            let message =
+                Data("CRX3 SignedData\0".utf8) + Self.integer(header.count) + header + (signed ?? archive)
+            let ownSignature = try XCTUnwrap(
+                SecKeyCreateSignature(own, .rsaSignatureMessagePKCS1v15SHA256, message as CFData, nil) as Data?)
+            var proofs = Self.field(2, Self.field(1, ownKey) + Self.field(2, ownSignature))
+            if includesStore {
+                let signature = try store.signature(for: message).derRepresentation
+                proofs += Self.field(3, Self.field(1, store.publicKey.derRepresentation) + Self.field(2, signature))
+            }
+            proofs += Self.field(10000, header)
+            return Data("Cr24".utf8) + Self.integer(3) + Self.integer(proofs.count) + proofs + archive
+        }
+
+        private static func integer(_ value: Int) -> Data {
+            withUnsafeBytes(of: UInt32(value).littleEndian) { Data($0) }
+        }
+
+        private static func field(_ number: Int, _ data: Data) -> Data {
+            varint(number << 3 | 2) + varint(data.count) + data
+        }
+
+        private static func varint(_ value: Int) -> Data {
+            var value = value
+            var bytes = Data()
+            while value >= 0x80 {
+                bytes.append(UInt8(value & 0x7f | 0x80))
+                value >>= 7
+            }
+            return bytes + [UInt8(value)]
+        }
+    }
+
+    /// Hears which extensions opened a tab, by their stored identifier.
+    private final class Delegate: NSObject, WKWebExtensionControllerDelegate {
+        private(set) var opened: [String] = []
+
+        func webExtensionController(
+            _ controller: WKWebExtensionController, openNewTabUsing configuration: WKWebExtension.TabConfiguration,
+            for context: WKWebExtensionContext
+        ) async throws -> (any WKWebExtensionTab)? {
+            opened.append(context.uniqueIdentifier)
+            return nil
+        }
+    }
+
+    // MARK: - Variables
+
+    private let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    private let delegate = Delegate()
+
+    override func tearDown() async throws { try? FileManager.default.removeItem(at: root) }
+
+    // MARK: - Actions - Packages
+
+    func testOnlyAPackageBothKeysSignedForItsOwnIdentifierVerifies() throws {
+        let package = try SignedPackage()
+        let archive = Data("the extension's files".utf8)
+        func verify(_ data: Data, as id: String? = nil) throws -> Data {
+            try ChromeExtensionPackage(verifying: data, as: id ?? package.extensionID, storeKey: package.storeKey)
+                .archive
+        }
+
+        XCTAssertEqual(try verify(package.data(archive: archive)), archive)
+        XCTAssertThrowsError(try verify(package.data(archive: Data("changed".utf8), signing: archive)))
+        XCTAssertThrowsError(try verify(package.data(archive: archive, includesStore: false)))
+        XCTAssertThrowsError(try verify(package.data(archive: archive), as: String(repeating: "a", count: 32)))
+        XCTAssertThrowsError(try verify(package.data(archive: archive).prefix(40)))
+        XCTAssertThrowsError(
+            try ChromeExtensionPackage(verifying: package.data(archive: archive), as: package.extensionID),
+            "Only the store's own key counts outside tests")
+    }
+
+    // MARK: - Actions - Profiles
+
+    func testEachProfileKeepsItsOwnExtensionsBetweenLaunches() async throws {
+        let archive = try archive(
+            [
+                "manifest.json":
+                    #"{"manifest_version":3,"name":"Sample","version":"1.0","host_permissions":["https://example.com/*"]}"#
+            ])
+        let id = String(repeating: "b", count: 32)
+        let first = profile("first")
+        let web = try await WKWebExtension(resourceBaseURL: archive)
+        await first.start()
+        try await first.install(WebKitExtensionRecord(id: id, granting: web, package: archive.lastPathComponent))
+        let other = profile("other")
+        await other.start()
+        XCTAssertNotNil(first.contexts[id])
+        XCTAssertTrue(other.records.isEmpty)
+
+        first.setPinned(false, id)
+        let relaunched = profile("first")
+        await relaunched.start()
+        let context = try XCTUnwrap(relaunched.contexts[id])
+        XCTAssertEqual(relaunched.record(id)?.pinned, false)
+        XCTAssertTrue(context.hasAccess(to: URL(string: "https://example.com/page")!))
+        XCTAssertFalse(context.hasAccess(to: URL(string: "https://example.org/")!))
+
+        // Kept to the websites the person allows, it runs again on those alone.
+        await relaunched.setAccess(ExtensionSiteAccess(onlyOnSites: true, sites: ["example.org"]), id)
+        let kept = try XCTUnwrap(relaunched.contexts[id])
+        XCTAssertFalse(kept.hasAccess(to: URL(string: "https://example.com/page")!))
+        XCTAssertEqual(relaunched.record(id)?.siteAccess?.sites, ["example.org"])
+        await relaunched.setAccess(ExtensionSiteAccess(onlyOnSites: false, sites: []), id)
+        XCTAssertTrue(try XCTUnwrap(relaunched.contexts[id]).hasAccess(to: URL(string: "https://example.com/page")!))
+
+        await relaunched.setEnabled(false, id)
+        XCTAssertTrue(relaunched.contexts.isEmpty)
+        await relaunched.remove(id)
+        let removed = profile("first")
+        await removed.start()
+        XCTAssertTrue(removed.records.isEmpty)
+    }
+
+    /// WebKit takes any extension that starts late for one just installed,
+    /// which opened every first-run page again.
+    func testOnlyAnExtensionThatNeverRanStartsAsInstalled() async throws {
+        let archive = try archive([
+            "manifest.json":
+                #"{"manifest_version":3,"name":"Sample","version":"1.0","background":{"service_worker":"worker.js"}}"#,
+            "worker.js": #"""
+            chrome.runtime.onInstalled.addListener(() => chrome.tabs.create({url: "https://example.com/"}));
+            """#,
+        ])
+        let (had, added) = (String(repeating: "a", count: 32), String(repeating: "b", count: 32))
+        let web = try await WKWebExtension(resourceBaseURL: archive)
+        func record(_ id: String) -> WebKitExtensionRecord {
+            WebKitExtensionRecord(id: id, granting: web, package: archive.lastPathComponent)
+        }
+        let folder = root.appendingPathComponent("profile")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try JSONEncoder().encode([record(had)]).write(to: folder.appendingPathComponent("extensions.json"))
+
+        let profile = profile("profile")
+        try await profile.install(record(added))
+        XCTAssertTrue(profile.contexts.isEmpty)
+        // A Space's first page can come long after its profile was read.
+        try await Task.sleep(for: .seconds(6))
+        await profile.start()
+        XCTAssertEqual(Array(profile.contexts.keys), [had])
+        for _ in 0..<150 where delegate.opened.isEmpty { try await Task.sleep(for: .milliseconds(100)) }
+        XCTAssertEqual(delegate.opened, [added])
+        XCTAssertTrue(profile.mayRepeatFirstRun(try XCTUnwrap(profile.contexts[added])))
+        XCTAssertNil(profile.record(added)?.isNew)
+    }
+
+    /// What an earlier release kept still runs: its own copy of the archive,
+    /// and a record that says nothing of packages or websites allowed.
+    func testAnExtensionAnEarlierReleaseKeptStillRuns() async throws {
+        let id = String(repeating: "d", count: 32)
+        let archive = try archive(
+            [
+                "manifest.json":
+                    #"{"manifest_version":3,"name":"Old","version":"1.0","host_permissions":["https://example.com/*"]}"#
+            ])
+        let folder = root.appendingPathComponent("profile")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try FileManager.default.copyItem(at: archive, to: folder.appendingPathComponent("\(id).zip"))
+        let kept = #"[{"id":"\#(id)","name":"Old","version":"1.0","summary":"","enabled":true,"pinned":false,"#
+        try Data((kept + #""permissions":[],"sites":["https://example.com/*"]}]"#).utf8).write(
+            to: folder.appendingPathComponent("extensions.json"))
+
+        let profile = profile("profile")
+        await profile.start()
+        XCTAssertNotNil(profile.contexts[id])
+        XCTAssertEqual(profile.record(id)?.pinned, false)
+        XCTAssertEqual(profile.record(id)?.siteAccess, ExtensionSiteAccess(onlyOnSites: false, sites: []))
+    }
+
+    // MARK: - Actions - Pages
+
+    /// `strict-dynamic` makes WebKit refuse an extension's script without an
+    /// event, which left Return YouTube Dislike waiting on YouTube.
+    func testAnExtensionsListedScriptsRunOnceUnderAStrictPagePolicy() async throws {
+        let archive = try archive(
+            [
+                "manifest.json": #"""
+                {"manifest_version":3,"name":"Sample","version":"1.0","host_permissions":["*://*.example.com/*"],
+                 "content_scripts":[{"matches":["https://example.com/*","https://www.example.com/*"],"js":["content.js"]}],
+                 "web_accessible_resources":[{"resources":["listed.js"],"matches":["*://*.example.com/*"]}]}
+                """#,
+                "content.js": #"""
+                const root = document.documentElement;
+                root.dataset.content = Number(root.dataset.content || 0) + 1;
+                function add(file, done) {
+                  const script = document.createElement("script");
+                  script.src = chrome.runtime.getURL(file);
+                  script.onload = () => { root.dataset[file.split(".")[0]] += " load"; done?.(); };
+                  script.onerror = () => { root.dataset[file.split(".")[0]] = "error"; done?.(); };
+                  document.head.append(script);
+                }
+                add("listed.js", () => add("unlisted.js"));
+                """#,
+                "listed.js": "document.documentElement.dataset.listed = 'ran as ' + window.pageOwned;",
+                "unlisted.js": "document.documentElement.dataset.unlisted = 'ran';",
+            ])
+        let profile = profile("profile")
+        await profile.start()
+        let web = try await WKWebExtension(resourceBaseURL: archive)
+        try await profile.install(
+            WebKitExtensionRecord(
+                id: String(repeating: "c", count: 32), granting: web, package: archive.lastPathComponent))
+
+        let configuration = WKWebViewConfiguration()
+        configuration.websiteDataStore = .nonPersistent()
+        configuration.webExtensionController = profile.controller
+        WebKitExtensionPageScripts.install(in: configuration.userContentController)
+        let webView = WKWebView(frame: .zero, configuration: configuration)
+        webView.loadHTMLString(
+            """
+            <head><meta http-equiv="Content-Security-Policy" content="script-src 'nonce-a' 'strict-dynamic'">
+            <meta http-equiv="Content-Security-Policy" content="script-src 'self' 'nonce-a'">
+            <script nonce="a">window.pageOwned = "page"</script></head>
+            """, baseURL: URL(string: "https://www.example.com/")!)
+
+        var found: [String: String] = [:]
+        for _ in 0..<50 where found["unlisted"] == nil {
+            try await Task.sleep(for: .milliseconds(100))
+            let value = try? await webView.evaluateJavaScript("Object.assign({}, document.documentElement.dataset)")
+            found = value as? [String: String] ?? [:]
+        }
+        XCTAssertEqual(found, ["content": "1", "listed": "ran as page load", "unlisted": "error"])
+    }
+
+    // MARK: - Helpers
+
+    private func profile(_ name: String) -> WebKitExtensionProfile {
+        WebKitExtensionProfile(
+            id: UUID(), folder: root.appendingPathComponent(name), packages: WebKitExtensionPackages(folder: root),
+            store: .nonPersistent(), delegate: delegate, pools: { [] })
+    }
+
+    private func archive(_ files: [String: String]) throws -> URL {
+        let source = root.appendingPathComponent("source")
+        try FileManager.default.createDirectory(at: source, withIntermediateDirectories: true)
+        for (name, text) in files { try Data(text.utf8).write(to: source.appendingPathComponent(name)) }
+        let archive = root.appendingPathComponent("sample.zip")
+        let zip = try Process.run(
+            URL(fileURLWithPath: "/usr/bin/ditto"), arguments: ["-c", "-k", source.path, archive.path])
+        zip.waitUntilExit()
+        return archive
+    }
+}

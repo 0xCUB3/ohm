@@ -29,16 +29,22 @@ extension BrowserPlatformPage {
         let requests = sitePermissionRequests
         let spaceName = spaceName
         Task { @MainActor [weak self] in
-            var response = await requests.response(
+            let response = await requests.response(
                 to: question.permission, origin: question.origin, topLevelOrigin: question.topLevelOrigin,
                 spaceName: spaceName, promptID: promptID, dismissal: dismissal)
-            // An Allow the system then refuses saves nothing, so the site
-            // cannot gain the capability silently once the system allows it.
             guard !dismissal.isDismissed else { return }
-            if response.grants, await self?.systemConsent.consents(to: question.permission) != true {
-                response = .denyOnce
+            // A request nobody answered leaves the site free to ask again. So
+            // does an Allow the system then refuses, which saves nothing, so
+            // the site cannot gain the capability silently once it allows it.
+            let isRefused =
+                if let response, response.grants {
+                    await self?.systemConsent.consents(to: question.permission) != true
+                } else { false }
+            guard !dismissal.isDismissed else { return }
+            guard let response, !isRefused else {
+                corePage.answer(LeavePermission(promptID: promptID))
+                return
             }
-            guard !dismissal.isDismissed else { return }
             corePage.answer(
                 AnswerPermission(promptID: promptID, grants: response.grants, remembers: response.savedDecision != nil))
         }

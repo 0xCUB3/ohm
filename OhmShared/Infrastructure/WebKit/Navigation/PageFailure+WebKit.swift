@@ -35,16 +35,6 @@ extension PageFailure {
 
     // MARK: - Actions - Failures
 
-    static func webContentProcessStopped(url: URL?) -> PageFailure {
-        PageFailure(
-            error: .webContentProcessStopped,
-            url: url?.absoluteString,
-            replacedDocument: true,
-            domain: WKError.errorDomain,
-            code: Int64(WKError.webContentProcessTerminated.rawValue)
-        )
-    }
-
     private static func isExpectedInterruption(_ error: NSError) -> Bool {
         if error.domain == NSURLErrorDomain {
             let code = URLError.Code(rawValue: error.code)

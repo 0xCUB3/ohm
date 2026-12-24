@@ -1,7 +1,5 @@
 import Observation
 import UIKit
-import UniformTypeIdentifiers
-import WebKit
 
 @Observable
 @MainActor
@@ -39,6 +37,8 @@ final class MobileBrowserPageStore:
     /// The notice this window shows at its top, such as a zoom change or a
     /// copied link.
     let notices = BrowserNotices()
+    /// Opens the passwords in this window's settings.
+    @ObservationIgnored var openPasswords: (() -> Void)?
     let downloadCenter: BrowserDownloadCenter
     let downloadRiskConfirmation: MobileDownloadRiskConfirmationCoordinator
     /// The answers to the core's questions about this mode's downloads, which
@@ -50,16 +50,11 @@ final class MobileBrowserPageStore:
     @ObservationIgnored let serverTrustOverrides = BrowserServerTrustOverrideStore()
     @ObservationIgnored let mediaSessionStore: BrowserMediaSessionStore?
     @ObservationIgnored let linkDestinationHost: BrowserLinkDestinationHost
-    @ObservationIgnored private let openModifiedLink: ModifiedLinkOpener
-    @ObservationIgnored private let openPeek: (BrowserPeekRequest) -> Void
-    @ObservationIgnored private let stagePeek: ((BrowserPeekRequest) -> Void)?
-    @ObservationIgnored private let commitPeek: ((BrowserPeekRequest) -> Void)?
-    @ObservationIgnored private let cancelStagedPeek: ((UUID) -> Void)?
+    /// Shows the Peeks this window's pages open.
+    @ObservationIgnored let transientBrowsing: BrowserTransientBrowsingCoordinator?
     @ObservationIgnored private let workspaceKind: WorkspaceKind
     @ObservationIgnored let usesEphemeralWebsiteDataStores: Bool
     @ObservationIgnored private let pageZoomPreferences: BrowserDefaultPageZoomStore
-    @ObservationIgnored private let loadHTTPAuthenticationCredential: HTTPAuthenticationCredentialLoader
-    @ObservationIgnored private let saveHTTPAuthenticationCredential: HTTPAuthenticationCredentialSaver
     @ObservationIgnored let contentBlocking: BrowserContentBlockingController
     /// The window this store hosts pages for. Its pages open through the core
     /// from this window, in its workspace.
@@ -67,6 +62,8 @@ final class MobileBrowserPageStore:
 
     // MARK: - Initializers
 
+    /// A window's store: its pages' link destinations and modified clicks go
+    /// through `browser`, and `transientBrowsing` shows their Peeks.
     init(
         browser: BrowserStore,
         workspaceKind: WorkspaceKind = .persistent,
@@ -76,17 +73,9 @@ final class MobileBrowserPageStore:
         permissionCenter: BrowserSitePermissionCenter = BrowserSitePermissionCenter(),
         mediaSessionStore: BrowserMediaSessionStore? = nil,
         downloads: MobileBrowserDownloads? = nil,
-        loadHTTPAuthenticationCredential:
-            @escaping HTTPAuthenticationCredentialLoader = { _, _ in nil },
-        saveHTTPAuthenticationCredential:
-            @escaping HTTPAuthenticationCredentialSaver = { _, _ in },
         tabStateArchive: (any BrowserTabStateArchiving)? = nil,
         linkDestinationHost: BrowserLinkDestinationHost = .unavailable,
-        openModifiedLink: @escaping ModifiedLinkOpener = { _, _, _ in nil },
-        openPeek: @escaping (BrowserPeekRequest) -> Void = { _ in },
-        stagePeek: ((BrowserPeekRequest) -> Void)? = nil,
-        commitPeek: ((BrowserPeekRequest) -> Void)? = nil,
-        cancelStagedPeek: ((UUID) -> Void)? = nil
+        transientBrowsing: BrowserTransientBrowsingCoordinator? = nil
     ) {
         self.browser = browser
         self.workspaceKind = workspaceKind
@@ -99,14 +88,8 @@ final class MobileBrowserPageStore:
         host.showsTab = { [weak browser] spaceID, tabID in browser?.spaceModel(spaceID)?.shownTab(tabID) != nil }
         self.mediaSessionStore = workspaceKind.isPrivate ? nil : mediaSessionStore
         self.permissionCenter = permissionCenter
-        self.loadHTTPAuthenticationCredential = loadHTTPAuthenticationCredential
-        self.saveHTTPAuthenticationCredential = saveHTTPAuthenticationCredential
         self.linkDestinationHost = linkDestinationHost
-        self.openModifiedLink = openModifiedLink
-        self.openPeek = openPeek
-        self.stagePeek = stagePeek
-        self.commitPeek = commitPeek
-        self.cancelStagedPeek = cancelStagedPeek
+        self.transientBrowsing = transientBrowsing
         // Windows share their browsing mode's downloads; a store made on its
         // own, such as a preview's, keeps them over its window's core.
         let downloads =
@@ -128,40 +111,8 @@ final class MobileBrowserPageStore:
         followPutAwayPages()
     }
 
-    /// A standard window's store: its pages' saved sign-ins, link destinations
-    /// and modified clicks go through `browser`, and `transientBrowsing` shows
-    /// their Peeks.
-    convenience init(
-        window browser: BrowserStore, usesEphemeralWebsiteDataStores: Bool,
-        permissionCenter: BrowserSitePermissionCenter, mediaSessionStore: BrowserMediaSessionStore?,
-        downloads: MobileBrowserDownloads?, tabStateArchive: (any BrowserTabStateArchiving)?,
-        spaceAccess: BrowserSpaceAccessController, transientBrowsing: BrowserTransientBrowsingCoordinator
-    ) {
-        self.init(
-            browser: browser, usesEphemeralWebsiteDataStores: usesEphemeralWebsiteDataStores,
-            permissionCenter: permissionCenter, mediaSessionStore: mediaSessionStore, downloads: downloads,
-            loadHTTPAuthenticationCredential: { protectionSpace, spaceID in
-                try await browser.httpAuthenticationCredential(for: protectionSpace, in: spaceID)
-            },
-            saveHTTPAuthenticationCredential: { request, spaceID in
-                try await browser.saveHTTPAuthenticationCredential(
-                    username: request.username, password: request.password,
-                    protectionSpace: request.protectionSpace, in: spaceID, replacing: request.replacing)
-            },
-            tabStateArchive: tabStateArchive,
-            linkDestinationHost: BrowserLinkDestinationHost(browser: browser, spaceAccess: spaceAccess),
-            openModifiedLink: { url, spaceID, selecting in
-                browser.openModifiedLink(url, in: spaceID, selecting: selecting)
-            },
-            openPeek: { request in transientBrowsing.presentPeek(request) },
-            stagePeek: { request in transientBrowsing.stagePeek(request) },
-            commitPeek: { request in transientBrowsing.commitPeek(request) },
-            cancelStagedPeek: { id in transientBrowsing.cancelStagedPeek(id: id) })
-    }
-
     // MARK: - Actions - Selection and presentation
 
-    var activeURL: URL? { activePage?.live.displayURL }
     var residentPageCount: Int { host.runtimes.count }
 
     /// Which tab of the workspace belongs to which Space and profile, which
@@ -312,6 +263,15 @@ final class MobileBrowserPageStore:
     /// bar's swipe to slide in, or nil when it keeps none. Never builds one:
     /// touching the bar does not load a tab.
     ///
+    /// On a phone only the shown tab's page is ever on screen, so the swipe's
+    /// is the one host it gets while the swipe moves.
+    func swipePreviewPage(for tabID: UUID) -> MobileBrowserPage? {
+        _ = residencyRevision
+        guard let space = browser.shownSpace else { return nil }
+        return host.page(
+            matching: BrowserTabRuntimeAssignment(tabID: tabID, spaceID: space.id, profileID: space.profileID))
+    }
+
     /// Removes every rendered page from presentation without evicting their
     /// isolated WebKit runtimes. Selecting that tab again can reuse the resident
     /// page, but no previous Space can remain visible underneath the tab viewer
@@ -402,32 +362,7 @@ final class MobileBrowserPageStore:
         guard let opening = browser.openPage(in: space.id, for: nil, presenting: presentation, opener: opener) else {
             return nil
         }
-        return host(
-            MobileBrowserPage(
-                corePage: opening.page,
-                webKitPage: webKitPage(opening),
-                tab: tab,
-                space: space,
-                downloadCenter: downloadCenter,
-                permissionCenter: permissionCenter,
-                serverTrustOverrides: serverTrustOverrides,
-                allowsCredentialAccess: !workspaceKind.isPrivate,
-                isCredentialAccessEnabled: space.settings.credentialPreferences.isEnabled,
-                defaultPageZoom: pageZoomPreferences.defaultZoom,
-                loadsInitialURL: false,
-                loadHTTPAuthenticationCredential: { [loadHTTPAuthenticationCredential] protectionSpace in
-                    try await loadHTTPAuthenticationCredential(protectionSpace, space.id)
-                },
-                saveHTTPAuthenticationCredential: { [saveHTTPAuthenticationCredential] request in
-                    try await saveHTTPAuthenticationCredential(request, space.id)
-                },
-                linkDestinationHost: linkDestinationHost,
-                openModifiedLink: openModifiedLink,
-                openPeek: openPeek,
-                stagePeek: stagePeek,
-                commitPeek: commitPeek,
-                cancelStagedPeek: cancelStagedPeek
-            ))
+        return hostedPage(opening, for: tab, in: space, mediaSessionStore: nil)
     }
 
     /// What WebKit's binding built for a page the core opened.
@@ -436,43 +371,6 @@ final class MobileBrowserPageStore:
             preconditionFailure("WebKit built something other than its page.")
         }
         return page
-    }
-
-    /// A page the core opened, now hosted by this store.
-    private func host(_ page: MobileBrowserPage) -> MobileBrowserPage {
-        page.host = self
-        return page
-    }
-
-    @discardableResult
-    func adoptTransientPage(
-        _ lease: MobileBrowserTransientPageLease,
-        as tabID: UUID,
-        in space: SpaceModel
-    ) -> Bool {
-        guard let tab = space.shownTab(tabID),
-            let page = host.adoptTransientPage(lease, as: tabID, in: space, through: browser, prepare: { _ in true })
-        else { return false }
-        page.adopt(tabID: tabID, tab: BrowserPageTab(tab, images: browser.core.state.favicons))
-        host.retain(page, for: tabID)
-        activate(page)
-        return true
-    }
-
-    func reloadOrStop() {
-        activePage?.reloadOrStop()
-    }
-
-    func reload() {
-        activePage?.reload()
-    }
-
-    func reloadFromOrigin() {
-        activePage?.performReload(.fromOrigin)
-    }
-
-    func togglePreferredContentMode() {
-        activePage?.togglePreferredContentMode()
     }
 
     func zoomIn() {
@@ -504,14 +402,6 @@ final class MobileBrowserPageStore:
         UIPasteboard.general.string = title
         notices.show(.copied)
         return true
-    }
-
-    func exportPDF(to destination: MobileBrowserFileExportDestination) {
-        activePage?.exportPDF(to: destination)
-    }
-
-    func exportWebArchive(to destination: MobileBrowserFileExportDestination) {
-        activePage?.exportWebArchive(to: destination)
     }
 
     func cancelDownload(_ itemID: UUID) {
@@ -566,7 +456,7 @@ final class MobileBrowserPageStore:
                     expecting: $0)
             }
             : nil
-        let page = residentPage(hosting: opening, for: tab, in: space)
+        let page = hostedPage(opening, for: tab, in: space, mediaSessionStore: mediaSessionStore)
         // Anything WebKit will not take falls through to the plain load the page
         // would otherwise start, which the core asks its engine for.
         if loadsInitialURL, let url = tab.url,
@@ -577,46 +467,46 @@ final class MobileBrowserPageStore:
         return page
     }
 
-    /// Hosts `opening`, a page the core opened for `tab` in `space`, as the
-    /// page of a tab, which loads nothing until the core asks it to.
-    private func residentPage(
-        hosting opening: Engines.OpenedPage, for tab: BrowserPageTab, in space: SpaceModel
+    /// Hosts `opening`, a page the core opened for `tab` in `space`, which
+    /// loads nothing until the core asks it to.
+    private func hostedPage(
+        _ opening: Engines.OpenedPage, for tab: BrowserPageTab, in space: SpaceModel,
+        mediaSessionStore: BrowserMediaSessionStore?
     ) -> MobileBrowserPage {
-        host(
-            MobileBrowserPage(
-                corePage: opening.page,
-                webKitPage: webKitPage(opening),
-                tab: tab,
-                space: space,
-                downloadCenter: downloadCenter,
-                permissionCenter: permissionCenter,
-                serverTrustOverrides: serverTrustOverrides,
-                mediaSessionStore: mediaSessionStore,
-                allowsCredentialAccess: !workspaceKind.isPrivate,
-                isCredentialAccessEnabled: space.settings.credentialPreferences.isEnabled,
-                defaultPageZoom: pageZoomPreferences.defaultZoom,
-                // The core loads the tab's address once the page is open.
-                loadsInitialURL: false,
-                loadHTTPAuthenticationCredential: { [loadHTTPAuthenticationCredential] protectionSpace in
-                    try await loadHTTPAuthenticationCredential(protectionSpace, space.id)
-                },
-                saveHTTPAuthenticationCredential: { [saveHTTPAuthenticationCredential] request in
-                    try await saveHTTPAuthenticationCredential(request, space.id)
-                },
-                linkDestinationHost: linkDestinationHost,
-                openModifiedLink: openModifiedLink,
-                openPeek: openPeek,
-                stagePeek: stagePeek,
-                commitPeek: commitPeek,
-                cancelStagedPeek: cancelStagedPeek
-            ))
+        // Private browsing keeps no sign-ins and offers none.
+        let isPrivate = workspaceKind.isPrivate
+        let page = MobileBrowserPage(
+            corePage: opening.page,
+            webKitPage: webKitPage(opening),
+            tab: tab,
+            space: space,
+            downloadCenter: downloadCenter,
+            permissionCenter: permissionCenter,
+            serverTrustOverrides: serverTrustOverrides,
+            mediaSessionStore: mediaSessionStore,
+            allowsCredentialAccess: !isPrivate,
+            isCredentialAccessEnabled: space.settings.credentialPreferences.isEnabled,
+            defaultPageZoom: pageZoomPreferences.defaultZoom,
+            loadsInitialURL: false,
+            loadHTTPAuthenticationCredential: { [weak browser] protectionSpace in
+                isPrivate ? nil : try await browser?.httpAuthenticationCredential(for: protectionSpace, in: space.id)
+            },
+            saveHTTPAuthenticationCredential: { [weak browser] request in
+                guard !isPrivate else { return }
+                try await browser?.saveHTTPAuthenticationCredential(
+                    username: request.username, password: request.password,
+                    protectionSpace: request.protectionSpace, in: space.id, replacing: request.replacing)
+            },
+            linkDestinationHost: linkDestinationHost)
+        page.host = self
+        return page
     }
 
     /// Hosts `opened`, a page an engine opened by itself that the core
     /// adopted for `tab` in this scene, as the tab's resident page, and
     /// brings the tab forward when `shows`.
     func hostAdoptedPage(_ opened: Engines.OpenedPage, as tab: BrowserPageTab, in space: SpaceModel, shows: Bool) {
-        let page = residentPage(hosting: opened, for: tab, in: space)
+        let page = hostedPage(opened, for: tab, in: space, mediaSessionStore: mediaSessionStore)
         page.markOpenedAsPopup()
         host.retain(page, for: tab.id)
         if shows { activate(page) }

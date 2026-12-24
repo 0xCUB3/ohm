@@ -22,6 +22,9 @@ internal sealed class Prompts(Device device, Pages pages) {
     internal sealed record Waiting(Engine Engine, Guid? PageId, PromptQuestion Question, PromptOwner? Owner, EngineCommand Declining,
         Func<PromptContext, PromptSurface> Describe, string? Address, bool AsksToLeavePage) {
         public long Arrival { get; } = NextArrival();
+
+        /// Which of its page's documents asked, or null when no page did.
+        public long? Document { get; init; }
     }
 
     #endregion
@@ -51,8 +54,8 @@ internal sealed class Prompts(Device device, Pages pages) {
         report.Apply(this, engine, changes, issue);
 
     /// Answers whether a question waits on the person now. A repeated report
-    /// changes nothing; a question from a page the core does not host on that
-    /// engine is declined with `declining`, and one `answered` answers from
+    /// changes nothing; a question from a hidden page, which nobody can answer,
+    /// or from a page the core does not host on that engine is declined with `declining`, and one `answered` answers from
     /// the page's Space is answered, both at once and without asking. A page's
     /// question belongs to the page's workspace, window and Space as they are
     /// now; a question no page asks belongs to `owner`, or to nobody. Its
@@ -62,7 +65,7 @@ internal sealed class Prompts(Device device, Pages pages) {
         PromptOwner? owner = null, bool asksToLeavePage = false) {
         if (waiting.ContainsKey(promptId)) return false;
         var page = Asking(pageId);
-        if (pageId is not null && (page is null || !ReferenceEquals(page.Engine, engine))) {
+        if (pageId is not null && (page is null || page.IsHidden || !ReferenceEquals(page.Engine, engine))) {
             issue(engine, declining);
             return false;
         }
@@ -72,7 +75,7 @@ internal sealed class Prompts(Device device, Pages pages) {
         }
         waiting[promptId] = page is null
             ? new(engine, pageId, question, owner, declining, describe, Address: null, asksToLeavePage)
-            : new(engine, pageId, question, PromptOwner.Of(page), declining, describe, page.DocumentAddress ?? page.Live.Url, asksToLeavePage);
+            : new(engine, pageId, question, PromptOwner.Of(page), declining, describe, page.DocumentAddress ?? page.Live.Url, asksToLeavePage) { Document = page.Documents };
         return true;
     }
 
@@ -91,7 +94,8 @@ internal sealed class Prompts(Device device, Pages pages) {
     /// the engine, which still waits, hears the question's refusal; one whose
     /// engine's binding retired settles, since no engine waits. Elsewhere such
     /// a prompt goes on waiting as it always has, and belongs where its page
-    /// lives now.
+    /// lives now. A page of a Space that locked, or whose Space now has a
+    /// choice of its own for the question, lets go of the answer it held.
     public void Prune(ChangeFeed changes, Action<Engine, EngineCommand> issue) {
         ArgumentNullException.ThrowIfNull(changes);
         ArgumentNullException.ThrowIfNull(issue);
@@ -109,6 +113,8 @@ internal sealed class Prompts(Device device, Pages pages) {
             Settle(id, changes);
             issue(prompt.Engine, prompt.Declining);
         }
+        foreach (var page in pages.All)
+            page.ReleaseHeld(question => device.ChoiceScope(page.SpaceId).Locked || !Decision(page.SpaceId, question).Asks);
     }
 
     /// Whether `prompt`, which `owner` holds, can no longer be answered where

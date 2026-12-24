@@ -1,55 +1,104 @@
 import WebKit
 
-/// Runs the content filter's scriptlets in a WebKit page's own world, before
-/// the page's scripts: a main-frame navigation installs, as one user script,
-/// what the core answers for the site it goes to, in place of the previous
-/// site's. Only a page that owns its user content controller runs them; a
-/// popup shares its opener's.
+/// Runs the content filter's scriptlets in a WebKit page's documents before
+/// their own scripts: those that change what the page's scripts see in the
+/// page's own world, and the others in a world of Ohm's own. A main-frame
+/// navigation installs what the core answers for the site it goes to, in place
+/// of the previous site's; a frame's adds what it answers for the frame's
+/// host, which runs only in frames of that host. The page's site decides
+/// whether Ohm blocks in any of them. Only a page that owns its user content
+/// controller runs them; a popup shares its opener's.
 @MainActor
 final class BrowserPageScriptletSession {
+    // MARK: - Static Variables
+
+    /// The world of the scriptlets the page's scripts cannot reach.
+    static let isolatedWorld = WKContentWorld.world(name: "com.pauldavis.ohm.scriptlets")
+
     // MARK: - Variables
 
-    /// The scriptlets for a URL, or an empty script for none.
-    private let scriptlets: @MainActor (URL) -> String
-    private var installed: WKUserScript?
+    /// The scriptlets of a document, the second URL, in a page showing the
+    /// site at the first.
+    private let scriptlets: @MainActor (_ site: URL, _ document: URL) -> DocumentScriptlets
+    /// The page's site, once it navigates.
+    private var site: URL?
+    /// What the main frame's document runs.
+    private var installed: [WKUserScript] = []
+    /// What the frames of each host the page has shown run.
+    private var frames: [String: [WKUserScript]] = [:]
 
     // MARK: - Initializers
 
-    init(scriptlets: @escaping @MainActor (URL) -> String) {
+    init(scriptlets: @escaping @MainActor (_ site: URL, _ document: URL) -> DocumentScriptlets) {
         self.scriptlets = scriptlets
     }
 
     /// The scriptlets of a page of `spaceID`, as `core` answers them.
     convenience init(core: OhmKernel, spaceID: UUID) {
-        self.init { url in
-            guard url.webScheme != nil else { return "" }
-            return (try? core.query(PageScriptlets(spaceID: spaceID, url: url.absoluteString))) ?? ""
+        self.init { site, document in
+            guard site.webScheme != nil, document.webScheme != nil else { return .none }
+            let query = PageScriptlets(
+                spaceID: spaceID, siteURL: site.absoluteString, documentURL: document.absoluteString)
+            return (try? core.query(query)) ?? .none
         }
     }
 
     // MARK: - Actions - Navigation
 
     /// Gives a main-frame navigation to `url` the scriptlets of its site before
-    /// the page loads it. The script already installed stays when the site's
+    /// the page loads it. The scripts already installed stay when the site's
     /// scriptlets are the same, as between two pages of one site.
     func navigating(to url: URL, in controller: WKUserContentController) {
-        let source = scriptlets(url)
-        let wanted = source.isEmpty ? nil : source
-        // A script the controller no longer holds, as after something removed
-        // its user scripts, is no longer installed.
-        if let current = installed, !controller.userScripts.contains(where: { $0 === current }) { installed = nil }
+        site = url
+        let wanted = scripts(scriptlets(url, url))
+        // Scripts the controller no longer holds, as after something removed
+        // its user scripts, are no longer installed.
+        let held = controller.userScripts
+        installed.removeAll { script in !held.contains { $0 === script } }
         // Compared byte for byte, as JavaScript compares source: Swift's own
         // equality holds a composed and a decomposed accent the same.
-        guard !(installed?.source ?? "").utf8.elementsEqual(source.utf8) else { return }
-        if let current = installed {
-            // WebKit removes user scripts only all at once, so the others go back.
-            let others = controller.userScripts.filter { $0 !== current }
-            controller.removeAllUserScripts()
-            others.forEach(controller.addUserScript)
-        }
-        installed = wanted.map {
-            WKUserScript(source: $0, injectionTime: .atDocumentStart, forMainFrameOnly: true, in: .page)
-        }
-        if let installed { controller.addUserScript(installed) }
+        let keeps = installed.elementsEqual(wanted) { $0.source.utf8.elementsEqual($1.source.utf8) }
+        remove(frames.values.flatMap { $0 } + (keeps ? [] : installed), from: controller)
+        frames = [:]
+        guard !keeps else { return }
+        installed = wanted
+        installed.forEach(controller.addUserScript)
+    }
+
+    /// Gives a frame's navigation to `url` the scriptlets of its host before
+    /// the frame loads it. They stay for the page's other frames of that host,
+    /// until the page itself navigates.
+    func navigatingFrame(to url: URL, in controller: WKUserContentController) {
+        guard let site, let host = url.host()?.lowercased(), frames[host] == nil else { return }
+        let added = scripts(scriptlets(site, url), onlyInFramesOf: host)
+        frames[host] = added
+        added.forEach(controller.addUserScript)
+    }
+
+    // MARK: - Actions - Scripts
+
+    /// The user scripts that run `scriptlets` in the main frame, or in every
+    /// frame of `host`.
+    private func scripts(_ scriptlets: DocumentScriptlets, onlyInFramesOf host: String? = nil) -> [WKUserScript] {
+        [(scriptlets.page, WKContentWorld.page), (scriptlets.isolated, Self.isolatedWorld)]
+            .filter { !$0.0.isEmpty }
+            .map { source, world in
+                // A URL's host holds nothing that ends a JavaScript string.
+                let source = host.map { "if (self !== top && location.hostname === '\($0)') {\n\(source)}\n" } ?? source
+                return WKUserScript(
+                    source: source, injectionTime: .atDocumentStart, forMainFrameOnly: host == nil, in: world)
+            }
+    }
+
+    /// Removes `scripts` and nothing else. WebKit removes user scripts only
+    /// all at once, so the others go back, but for an extension's: the
+    /// controller lists them too, and keeps them, so putting them back would
+    /// list them once more with every site.
+    private func remove(_ scripts: [WKUserScript], from controller: WKUserContentController) {
+        guard !scripts.isEmpty else { return }
+        let others = controller.userScripts.filter { script in !scripts.contains { $0 === script } }
+        controller.removeAllUserScripts()
+        let kept = controller.userScripts
+        others.filter { script in !kept.contains { $0 === script } }.forEach(controller.addUserScript)
     }
 }

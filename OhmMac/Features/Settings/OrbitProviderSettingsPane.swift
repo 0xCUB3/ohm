@@ -43,23 +43,14 @@ private enum ProviderField: Hashable {
     }
 }
 
-private enum ProviderAuthState: String {
-    case authenticated
-    case configured
-    case unauthenticated
-    case unknown
-
-    init(_ raw: String) {
-        self = ProviderAuthState(rawValue: raw) ?? .unknown
-    }
-
-    func dotColor(isInstalled: Bool, isEnabled: Bool) -> Color {
-        if !isInstalled { return OhmStatusTone.danger.color.opacity(0.85) }
-        if !isEnabled { return .secondary.opacity(0.55) }
-        switch self {
+extension RemoteProviderStatus {
+    fileprivate var dotColor: Color {
+        if isInstalled, !isEnabled { return .secondary.opacity(0.55) }
+        switch state {
         case .authenticated: return OhmStatusTone.success.color
         case .configured, .unauthenticated: return OhmStatusTone.warning.color
-        case .unknown: return .secondary.opacity(0.65)
+        case .unavailable, .broken: return OhmStatusTone.danger.color.opacity(0.85)
+        case .unknown, .timedOut: return .secondary.opacity(0.65)
         }
     }
 }
@@ -129,68 +120,56 @@ private struct ProviderDraft {
     }
 }
 
-private struct OrbitSettingsResetButton: View {
-    let help: LocalizedStringKey
-    let action: () -> Void
-
-    var body: some View {
-        Button(action: action) {
-            Image(systemName: "arrow.uturn.backward")
-                .font(.system(size: 11.5, weight: .medium))
-                .foregroundStyle(.secondary)
-        }
-        .buttonStyle(.plain)
-        .help(help)
-        .accessibilityLabel(help)
-    }
-}
-
 // MARK: - OrbitProviderSettingsPane
 
-/// macOS provider configuration pane emitting native grouped `Form` sections with
-/// per-Mac scoping, expandable `DisclosureGroup` rows per provider, auth flows,
-/// custom ACP creation, and field-level focus-commit drafts.
-struct OrbitProviderSettingsPane: View {
+/// Ask's settings, as Safari lays out its websites: General and the providers, with which are on, at the left, and
+/// what the chosen one holds at the right. They are the settings of the Mac, or Macs, in `settingsScope`, which is
+/// also its identity, so nothing of one Mac's shows or saves under another.
+struct OrbitProviderSettingsPane<General: View>: View {
     // MARK: - Types
 
-    private struct LoadKey: Equatable {
-        let scope: ProviderSettingsScope
-        let generation: UInt64
+    /// What the person is asked before it happens.
+    private enum Question {
+        case signOut(RemoteProviderStatus)
+        case remove(RemoteProviderStatus)
     }
 
     // MARK: - Variables
 
     let ask: AskSessionStore
-    let deviceLink: DeviceLinkSessionStore?
+    let settingsScope: ProviderSettingsScope
     @Binding var focusedProviderID: String?
+    /// The rows that belong to no one provider.
+    @ViewBuilder let general: General
 
-    @State private var settingsScope: ProviderSettingsScope = .thisMac
-    @State private var loadGeneration: UInt64 = 0
+    /// How often the person, or a change of account, had the providers checked again.
+    @State private var recheckCount = 0
+    /// The newest request, whose answer is the only one that counts.
     @State private var requestGeneration = 0
-    @State private var pendingForceRefresh = false
-    @State private var snapshotScope: ProviderSettingsScope?
     @State private var providerSnapshot: RemoteProviderSettingsSnapshot?
-    @State private var expandedProviderID: String?
+    @State private var selectedProviderID: String?
     @State private var isCheckingProviders = false
     @State private var scopeNotice: String?
     @State private var credentialSaveError: String?
     @State private var draft = ProviderDraft()
     @State private var authController = ProviderAuthController()
     @State private var isPreparingAuth = false
-    @State private var pendingSignOutProvider: RemoteProviderStatus?
-    @State private var pendingRemoveProvider: RemoteProviderStatus?
-    @State private var showsCustomACPSheet = false
-    @State private var customACPName = ""
-    @State private var customACPBinary = ""
-    @State private var customACPArgs = ""
+    @State private var question: Question?
+    @State private var addsCustomProvider = false
+    @State private var showsDetails = false
     @FocusState private var focusedField: ProviderField?
 
-    private var loadKey: LoadKey {
-        LoadKey(scope: settingsScope, generation: loadGeneration)
-    }
+    /// Whether accounts, paths and added providers show, which belong to the one Mac they are on.
+    private var isThisMac: Bool { settingsScope == .thisMac }
 
-    private var showsScopeBar: Bool {
-        deviceLink.map { ProviderSettingsScope.showsScopeBar(linkedMacCount: $0.pairedMacs.count) } ?? false
+    private var isAuthBusy: Bool { authController.isBusy || isPreparingAuth }
+
+    private var questionTitle: Text {
+        switch question {
+        case .signOut(let provider): Text("Sign out of \(provider.title)?")
+        case .remove(let provider): Text("Remove \(provider.title)?")
+        case nil: Text(verbatim: "")
+        }
     }
 
     private var providers: [RemoteProviderStatus] {
@@ -201,276 +180,158 @@ struct OrbitProviderSettingsPane: View {
         providerSnapshot?.catalog ?? LocalProviderSettingsService.catalogEntries
     }
 
-    private var expandedProvider: RemoteProviderStatus? {
-        expandedProviderID.flatMap { id in providers.first(where: { $0.id == id }) }
-    }
-
-    // MARK: - Initializers
-
-    init(
-        ask: AskSessionStore,
-        deviceLink: DeviceLinkSessionStore?,
-        focusedProviderID: Binding<String?> = .constant(nil)
-    ) {
-        self.ask = ask
-        self.deviceLink = deviceLink
-        _focusedProviderID = focusedProviderID
+    private var selectedProvider: RemoteProviderStatus? {
+        selectedProviderID.flatMap { id in providers.first(where: { $0.id == id }) }
     }
 
     // MARK: - Body
 
     var body: some View {
-        Group {
-            if let deviceLink, showsScopeBar {
-                scopeSection(deviceLink: deviceLink)
-            }
-            providersSection
-        }
-    }
-
-    // MARK: - Actions - Scope
-
-    private func scopeSection(deviceLink: DeviceLinkSessionStore) -> some View {
-        let validScope: ProviderSettingsScope = {
-            if case .linkedMac(let id) = settingsScope,
-                !deviceLink.pairedMacs.contains(where: { $0.id == id })
-            {
-                return .thisMac
-            }
-            return settingsScope
-        }()
-        return Section {
-            Picker(
-                "Applying settings on",
-                selection: Binding(get: { validScope }, set: { selectScope($0) })
-            ) {
-                Label("This Mac", systemImage: "laptopcomputer")
-                    .tag(ProviderSettingsScope.thisMac)
-                ForEach(deviceLink.pairedMacs) { mac in
-                    Label(mac.isReachable ? mac.name : "\(mac.name) (Offline)", systemImage: mac.symbol)
-                        .tag(ProviderSettingsScope.linkedMac(mac.id))
+        OrbitSettingsListDetail {
+            providerList
+        } detail: {
+            ScrollView {
+                if let selectedProvider {
+                    providerDetail(selectedProvider)
+                } else {
+                    OrbitSettingsForm { general }
                 }
-                Divider()
-                Label("All Macs", systemImage: "laptopcomputer.and.ipad")
-                    .tag(ProviderSettingsScope.allMacs)
             }
-        } header: {
-            Text("Scope")
+            .scrollBounceBehavior(.basedOnSize)
         } footer: {
-            if let scopeNotice {
-                Text(scopeNotice)
+            listControls
+        }
+        .task(id: recheckCount) { await loadProviderSettings() }
+        .onDisappear {
+            authController.cancel()
+            requestGeneration &+= 1
+        }
+        .onChange(of: focusedProviderID) { _, nextID in
+            guard let nextID, let match = providers.first(where: { $0.id == nextID }) else { return }
+            select(match)
+            focusedProviderID = nil
+        }
+        .onChange(of: focusedField) { previous, next in
+            if let previous, previous != next, let selected = selectedProvider {
+                commitFocusedField(previous, for: selected)
+            }
+        }
+        .sheet(isPresented: $showsDetails) {
+            if let selectedProvider { detailsSheet(selectedProvider) }
+        }
+        .sheet(isPresented: $addsCustomProvider) { CustomProviderSheet { addProvider($0) } }
+        .confirmationDialog(questionTitle, isPresented: .isPresent($question), titleVisibility: .visible) {
+            switch question {
+            case .signOut(let provider):
+                Button("Sign out", role: .destructive) { performSignOut(for: provider) }
+            case .remove(let provider):
+                Button("Remove", role: .destructive) { remove(provider) }
+            case nil: EmptyView()
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            switch question {
+            case .signOut(let provider):
+                Text(
+                    "Sign out of \(provider.title)? This signs out of the \(provider.title) CLI everywhere on this Mac unless a separate config directory is set."
+                )
+            case .remove(let provider): Text("This removes \(provider.title) from your Ohm provider list.")
+            case nil: EmptyView()
             }
         }
     }
 
-    private func selectScope(_ next: ProviderSettingsScope) {
-        guard settingsScope != next else { return }
-        settingsScope = next
-        pendingForceRefresh = false
-        loadGeneration &+= 1
-        requestGeneration &+= 1
-        snapshotScope = nil
-        providerSnapshot = nil
-        scopeNotice = nil
-        focusedField = nil
-        expandedProviderID = nil
-        draft.clear()
-        authController.cancel()
-    }
+    // MARK: - Actions
 
     private func requestRefresh() {
-        pendingForceRefresh = true
-        loadGeneration &+= 1
+        recheckCount += 1
         requestGeneration &+= 1
     }
 
     // MARK: - Actions - Providers
 
-    private var providersSection: some View {
-        Section {
-            if providers.isEmpty {
-                HStack(spacing: 10) {
-                    if isCheckingProviders {
-                        OrbitSettingsProgressRow("Checking providers…")
-                    } else {
-                        Text(scopeNotice ?? String(localized: "No local providers detected."))
-                            .foregroundStyle(.secondary)
-                    }
-                    Spacer(minLength: 0)
-                }
-            } else {
-                ForEach(providers) { provider in
-                    providerDisclosure(provider)
-                }
-            }
-            Menu {
-                addProviderMenuItems
-            } label: {
-                Label("Add provider", systemImage: "plus")
-            }
-            .menuStyle(.borderlessButton)
-            .menuIndicator(.hidden)
-            .fixedSize()
-        } header: {
-            HStack(spacing: 8) {
-                Text("Providers")
-                Spacer()
-                TimelineView(.periodic(from: .now, by: 30)) { context in
-                    Button {
-                        requestRefresh()
-                    } label: {
-                        HStack(spacing: 5) {
-                            if isCheckingProviders {
-                                ProgressView().controlSize(.mini)
-                            } else {
-                                Image(systemName: "arrow.clockwise").font(.system(size: 11, weight: .medium))
-                            }
-                            Text(checkedCaption(now: context.date))
-                        }
-                    }
-                    .buttonStyle(.borderless)
-                    .controlSize(.small)
-                    .disabled(isCheckingProviders)
-                    .help("Recheck providers")
-                }
-            }
-        } footer: {
-            if !showsScopeBar, let scopeNotice, !providers.isEmpty {
-                Text(scopeNotice)
-            }
-        }
-        // Attach pane lifecycle modifiers to this unconditional section so SwiftUI
-        // does not fan them out per section inside the body Group.
-        .task(id: loadKey) {
-            await loadProviderSettings(for: loadKey)
-        }
-        .onDisappear { authController.cancel() }
-        .onChange(of: focusedProviderID) { _, nextID in
-            guard let nextID, let match = providers.first(where: { $0.id == nextID }) else { return }
-            expandProvider(match)
-            focusedProviderID = nil
-        }
-        .onChange(of: deviceLink?.pairedMacs.map(\.id) ?? []) { _, ids in
-            if case .linkedMac(let id) = settingsScope, !ids.contains(id) {
-                selectScope(.thisMac)
-            } else if ids.isEmpty && settingsScope != .thisMac {
-                selectScope(.thisMac)
-            }
-        }
-        .onChange(of: focusedField) { previous, next in
-            if let previous, previous != next, let expanded = expandedProvider {
-                commitFocusedField(previous, for: expanded)
-            }
-        }
-        .sheet(isPresented: $showsCustomACPSheet) { customACPProviderSheet }
-        .confirmationDialog(
-            "Sign out of \(pendingSignOutProvider?.title ?? "")?",
-            isPresented: .isPresent($pendingSignOutProvider),
-            titleVisibility: .visible
+    private var providerList: some View {
+        List(
+            selection: Binding(
+                get: { selectedProvider?.id ?? "" },
+                set: { id in
+                    if id != selectedProviderID { select(providers.first { $0.id == id }) }
+                })
         ) {
-            if let provider = pendingSignOutProvider {
-                Button("Sign out", role: .destructive) {
-                    pendingSignOutProvider = nil
-                    performSignOut(for: provider)
+            Label("General", systemImage: "gearshape")
+                .listItemTint(.monochrome)
+                .frame(height: 32)
+                .listRowSeparator(.hidden)
+                .tag("")
+            Section("Providers") {
+                ForEach(providers) { row($0) }
+                if providers.isEmpty, !isCheckingProviders {
+                    Text("No Providers").foregroundStyle(.secondary).listRowSeparator(.hidden)
                 }
-            }
-            Button("Cancel", role: .cancel) { pendingSignOutProvider = nil }
-        } message: {
-            if let provider = pendingSignOutProvider {
-                Text(
-                    "Sign out of \(provider.title)? This signs out of the \(provider.title) CLI everywhere on this Mac unless a separate config directory is set."
-                )
-            }
-        }
-        .confirmationDialog(
-            "Remove \(pendingRemoveProvider?.title ?? "")?",
-            isPresented: .isPresent($pendingRemoveProvider),
-            titleVisibility: .visible
-        ) {
-            if let provider = pendingRemoveProvider {
-                Button("Remove", role: .destructive) {
-                    pendingRemoveProvider = nil
-                    if expandedProviderID == provider.id {
-                        expandedProviderID = nil
-                        draft.clear()
-                    }
-                    sendPatch(RemoteProviderSettingsPatch(providerID: provider.id, removeProvider: true))
-                }
-            }
-            Button("Cancel", role: .cancel) { pendingRemoveProvider = nil }
-        } message: {
-            if let provider = pendingRemoveProvider {
-                Text("This removes \(provider.title) from your Ohm provider list.")
             }
         }
     }
 
-    private func providerDisclosure(_ provider: RemoteProviderStatus) -> some View {
-        DisclosureGroup(
-            isExpanded: Binding(
-                get: { expandedProviderID == provider.id },
-                set: { isExpanded in
-                    if isExpanded {
-                        expandProvider(provider)
-                    } else if expandedProviderID == provider.id {
-                        if let previous = focusedField {
-                            commitFocusedField(previous, for: provider)
-                            focusedField = nil
-                        }
-                        expandedProviderID = nil
-                    }
-                }
-            )
-        ) {
-            providerDetailRows(provider)
-        } label: {
-            providerHeaderRow(provider)
-        }
-    }
-
-    private func providerHeaderRow(_ provider: RemoteProviderStatus) -> some View {
-        HStack(spacing: 10) {
-            OrbitProviderIcon(
-                providerID: provider.baseKindID,
-                fallbackSymbol: provider.symbol,
-                size: 16,
-                muted: !(provider.isEnabled && provider.isInstalled)
-            )
-            .frame(width: 20, alignment: .center)
-            VStack(alignment: .leading, spacing: 2) {
-                HStack(spacing: 6) {
-                    Text(provider.title)
-                        .fontWeight(.medium)
-                        .foregroundStyle(provider.isEnabled && provider.isInstalled ? .primary : .secondary)
-                        .lineLimit(1)
-                    if let version = provider.version {
-                        Text(version)
-                            .font(.caption.monospaced())
-                            .foregroundStyle(.tertiary)
-                            .lineLimit(1)
-                    }
-                }
-                HStack(spacing: 5) {
-                    statusDot(for: provider, size: 6)
-                    Text(provider.compactStatusLine)
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                }
-            }
-            Spacer(minLength: 4)
+    private func row(_ provider: RemoteProviderStatus) -> some View {
+        let isOn = provider.isEnabled && provider.isInstalled
+        return HStack(spacing: 8) {
             Toggle(
                 "Enable \(provider.title)",
                 isOn: Binding(
-                    get: { provider.isEnabled && provider.isInstalled },
+                    get: { isOn },
                     set: { sendPatch(RemoteProviderSettingsPatch(providerID: provider.id, isEnabled: $0)) }
                 )
             )
             .labelsHidden()
-            .toggleStyle(.switch)
-            .controlSize(.small)
             .disabled(!provider.isInstalled && provider.customBinaryPath == nil)
+            OrbitProviderIcon(
+                providerID: provider.baseKindID, fallbackSymbol: provider.symbol, size: 20, muted: !isOn
+            )
+            .frame(width: 24)
+            Text(verbatim: provider.title).lineLimit(1)
         }
+        .frame(height: 32)
+        .listRowSeparator(.hidden)
+    }
+
+    @ViewBuilder
+    private var listControls: some View {
+        Menu("Add Provider", systemImage: "plus") { addProviderMenuItems }
+            .orbitSettingsListButton()
+            .menuIndicator(.hidden)
+            .fixedSize()
+            .help("Add Provider")
+            .disabled(!isThisMac)
+        Button("Remove Provider", systemImage: "minus") { question = selectedProvider.map(Question.remove) }
+            .orbitSettingsListButton()
+            .help("Remove Provider")
+            .disabled(!isThisMac || selectedProvider?.isRemovable != true)
+        Button("Check Again", systemImage: "arrow.clockwise") { requestRefresh() }
+            .orbitSettingsListButton()
+            .help(checkedCaption)
+            .disabled(isCheckingProviders)
+        if isCheckingProviders { ProgressView().controlSize(.small) }
+        OrbitSettingsCaption(failure: scopeNotice)
+    }
+
+    private func providerDetail(_ provider: RemoteProviderStatus) -> some View {
+        VStack(alignment: .leading, spacing: OrbitSettingsMetrics.margin) {
+            HStack(spacing: 12) {
+                OrbitProviderIcon(
+                    providerID: provider.baseKindID, fallbackSymbol: provider.symbol, size: 48,
+                    muted: !(provider.isEnabled && provider.isInstalled))
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(verbatim: [provider.title, provider.version].compactMap(\.self).joined(separator: " "))
+                        .font(.headline)
+                    HStack(spacing: 5) {
+                        statusDot(for: provider, size: 6)
+                        Text(verbatim: provider.compactStatusLine).foregroundStyle(.secondary)
+                    }
+                }
+            }
+            OrbitSettingsForm(margin: 0) { providerDetailRows(provider) }
+        }
+        .padding(OrbitSettingsMetrics.margin)
     }
 
     @ViewBuilder
@@ -479,24 +340,22 @@ struct OrbitProviderSettingsPane: View {
             provider.models.first(where: { $0.id == provider.defaultModelID })
             ?? provider.models.first(where: \.isDefault)
             ?? provider.models.first
-        let hasOverrides =
-            provider.displayNameOverride != nil || provider.defaultModelID != nil
-            || provider.defaultEffortID != nil || provider.customBinaryPath?.isEmpty == false
-            || provider.customArguments?.isEmpty == false || provider.homePath?.isEmpty == false
-            || (provider.authMethod?.isEmpty == false && provider.baseKindID != "antigravity")
-            || provider.gcpProject?.isEmpty == false || provider.gcpLocation?.isEmpty == false
-            || provider.hasAPIKey
         let supportsInAppAuth =
-            settingsScope == .thisMac && ["antigravity", "codex", "claude"].contains(provider.baseKindID)
+            isThisMac && ["antigravity", "codex", "claude"].contains(provider.baseKindID)
 
+        if provider.state == .unavailable,
+            let descriptor = HarnessProviderDescriptor.descriptor(forIDOrBinary: provider.baseKindID)
+        {
+            Text(verbatim: descriptor.installHint).foregroundStyle(.secondary).textSelection(.enabled)
+        }
         if supportsInAppAuth {
             providerAuthRows(provider)
+        } else if provider.state == .unauthenticated, let command = provider.signInHint {
+            Text("To sign in, run “\(command)” in Terminal.").foregroundStyle(.secondary)
         }
 
-        fieldRow(.displayName, title: "Display name", placeholder: provider.title, provider: provider, mono: false)
-
         if !provider.models.isEmpty {
-            Picker(
+            OrbitSettingsPopUp(
                 "Default model",
                 selection: Binding(
                     get: { activeModel?.id ?? "" },
@@ -510,37 +369,75 @@ struct OrbitProviderSettingsPane: View {
                             )
                         )
                     }
-                )
+                ),
+                width: OrbitSettingsMetrics.fieldWidth
             ) {
                 ForEach(provider.models) { model in Text(model.title).tag(model.id) }
             }
+            .orbitSettingsGroup()
         }
 
         if let activeModel, activeModel.efforts.count > 1 {
-            Picker(
+            OrbitSettingsPopUp(
                 "Effort",
                 selection: Binding(
                     get: { provider.defaultEffortID ?? activeModel.defaultEffortID ?? "" },
                     set: {
                         sendPatch(RemoteProviderSettingsPatch(providerID: provider.id, defaultEffortID: $0))
                     }
-                )
+                ),
+                width: OrbitSettingsMetrics.fieldWidth
             ) {
                 ForEach(activeModel.efforts) { effort in Text(effort.title).tag(effort.id) }
             }
         }
 
+        Button("Details…") { showsDetails = true }
+            .orbitSettingsGroup()
+    }
+
+    /// The provider's name in Ohm, and what few people change.
+    private func detailsSheet(_ provider: RemoteProviderStatus) -> some View {
+        let hasOverrides =
+            provider.displayNameOverride != nil || provider.defaultModelID != nil
+            || provider.defaultEffortID != nil || provider.customBinaryPath?.isEmpty == false
+            || provider.customArguments?.isEmpty == false || provider.homePath?.isEmpty == false
+            || (provider.authMethod?.isEmpty == false && provider.baseKindID != "antigravity")
+            || provider.gcpProject?.isEmpty == false || provider.gcpLocation?.isEmpty == false
+            || provider.hasAPIKey
+
+        return OrbitSettingsSheet(height: nil) {
+            OrbitSettingsForm(margin: 0) {
+                fieldRow(.displayName, title: "Display name", placeholder: provider.title, provider: provider)
+                if isThisMac { localRows(provider) }
+            }
+        } actions: {
+            if isThisMac {
+                Button("Reset Overrides") {
+                    sendPatch(RemoteProviderSettingsPatch(providerID: provider.id, resetProvider: true))
+                }
+                .disabled(!hasOverrides)
+            }
+        }
+        // Done takes the fields away before one can lose focus.
+        .onDisappear {
+            guard let selectedProvider else { return }
+            for field in draft.values.keys { commitFocusedField(field, for: selectedProvider) }
+        }
+    }
+
+    /// Where the provider's command line and account live, which no other Mac shares.
+    @ViewBuilder
+    private func localRows(_ provider: RemoteProviderStatus) -> some View {
         if provider.baseKindID == "codex" || provider.baseKindID == "claude" {
             fieldRow(
                 .homePath,
                 title: "Config directory",
-                subtitle: provider.baseKindID == "codex" ? "CODEX_HOME" : "CLAUDE_CONFIG_DIR",
                 placeholder: provider.baseKindID == "codex" ? "~/.codex" : "~/.claude",
                 provider: provider,
                 resetHelp: "Use default config directory",
                 showsReset: !draft[.homePath].isEmpty || provider.homePath != nil,
                 helpText: HarnessDiscovery.expandTildePath(draft[.homePath]) ?? "",
-                chooseTitle: "Choose…",
                 onChoose: { choosePath(for: .homePath, directories: true, provider: provider) },
                 onReset: { resetField(.homePath, for: provider) }
             )
@@ -554,7 +451,6 @@ struct OrbitProviderSettingsPane: View {
             resetHelp: "Use auto-detected CLI path",
             showsReset: !draft[.customPath].isEmpty || provider.customBinaryPath != nil,
             helpText: HarnessDiscovery.expandTildePath(draft[.customPath]) ?? provider.detectedBinaryPath ?? "",
-            chooseTitle: "Choose…",
             onChoose: { choosePath(for: .customPath, directories: false, provider: provider) },
             onReset: { resetField(.customPath, for: provider) }
         )
@@ -568,24 +464,6 @@ struct OrbitProviderSettingsPane: View {
                 provider: provider
             )
         }
-
-        if hasOverrides || provider.isRemovable {
-            HStack(spacing: 12) {
-                Spacer()
-                if hasOverrides {
-                    Button("Reset Overrides") {
-                        sendPatch(RemoteProviderSettingsPatch(providerID: provider.id, resetProvider: true))
-                    }
-                    .controlSize(.small)
-                }
-                if provider.isRemovable {
-                    Button("Remove…", role: .destructive) {
-                        pendingRemoveProvider = provider
-                    }
-                    .controlSize(.small)
-                }
-            }
-        }
     }
 
     private var addProviderMenuItems: some View {
@@ -593,98 +471,53 @@ struct OrbitProviderSettingsPane: View {
             ForEach(catalog) { entry in
                 Button {
                     addProvider(
-                        RemoteProviderSettingsPatch(addProviderKindID: entry.id),
-                        scope: snapshotScope ?? settingsScope,
-                        fallbackID: entry.id
+                        RemoteProviderSettingsPatch(addProviderKindID: entry.id), fallbackID: entry.id
                     )
                 } label: {
                     Label(entry.title, systemImage: entry.symbol)
                 }
             }
             Divider()
-            Button {
-                customACPName = ""
-                customACPBinary = ""
-                customACPArgs = ""
-                showsCustomACPSheet = true
-            } label: {
-                Label("Custom ACP…", systemImage: "terminal")
-            }
+            Button("Custom Agent…", systemImage: "terminal") { addsCustomProvider = true }
         }
         .labelStyle(.titleAndIcon)
     }
 
-    private var customACPProviderSheet: some View {
-        NavigationStack {
-            Form {
-                TextField("Display name", text: $customACPName, prompt: Text("My ACP Agent"))
-                TextField("CLI binary path", text: $customACPBinary, prompt: Text("/usr/local/bin/my-agent"))
-                    .font(.system(size: 12, design: .monospaced))
-                TextField("Arguments (optional)", text: $customACPArgs, prompt: Text("acp"))
-                    .font(.system(size: 12, design: .monospaced))
-            }
-            .formStyle(.grouped)
-            .navigationTitle("Add Custom ACP Provider")
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel") { showsCustomACPSheet = false }
-                }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Add") {
-                        let name = customACPName.trimmingCharacters(in: .whitespacesAndNewlines)
-                        let binary = customACPBinary.trimmingCharacters(in: .whitespacesAndNewlines)
-                        showsCustomACPSheet = false
-                        addProvider(
-                            RemoteProviderSettingsPatch(
-                                isEnabled: true,
-                                displayNameOverride: name.isEmpty ? nil : name,
-                                customBinaryPath: binary,
-                                customArguments: ProviderDraft.parseArguments(customACPArgs),
-                                addProviderKindID: "custom"
-                            ),
-                            scope: nil,
-                            fallbackID: nil
-                        )
-                    }
-                    .disabled(customACPBinary.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                }
-            }
-        }
-        .frame(minWidth: 380, minHeight: 200)
-    }
-
-    private func addProvider(
-        _ patch: RemoteProviderSettingsPatch, scope: ProviderSettingsScope?, fallbackID: String?
-    ) {
-        let requestedScope = scope ?? snapshotScope ?? settingsScope
+    private func addProvider(_ patch: RemoteProviderSettingsPatch, fallbackID: String? = nil) {
         Task {
             let beforeIDs = Set(providers.map(\.id))
-            await applyPatch(patch, scope: requestedScope)
-            guard settingsScope == requestedScope else { return }
+            await applyPatch(patch)
             let target =
                 providers.first(where: { !beforeIDs.contains($0.id) })
                 ?? fallbackID.flatMap { id in providers.first(where: { $0.id == id }) }
-            if let target { expandProvider(target) }
+            if let target { select(target) }
         }
     }
 
-    private func expandProvider(_ provider: RemoteProviderStatus) {
-        if let previous = expandedProvider, previous.id != provider.id, let field = focusedField {
+    private func remove(_ provider: RemoteProviderStatus) {
+        if selectedProviderID == provider.id {
+            selectedProviderID = nil
+            draft.clear()
+        }
+        sendPatch(RemoteProviderSettingsPatch(providerID: provider.id, removeProvider: true))
+    }
+
+    /// Shows `provider`, or the general settings without one.
+    private func select(_ provider: RemoteProviderStatus?) {
+        if let previous = selectedProvider, previous.id != provider?.id, let field = focusedField {
             commitFocusedField(field, for: previous)
             focusedField = nil
         }
-        expandedProviderID = provider.id
-        draft.load(from: provider)
+        selectedProviderID = provider?.id
         credentialSaveError = nil
+        guard let provider else { return }
+        draft.load(from: provider)
         authController.resetIfIdle(for: provider.id)
     }
 
     private func statusDot(for provider: RemoteProviderStatus, size: CGFloat) -> some View {
         Circle()
-            .fill(
-                ProviderAuthState(provider.authStatus).dotColor(
-                    isInstalled: provider.isInstalled, isEnabled: provider.isEnabled)
-            )
+            .fill(provider.dotColor)
             .frame(width: size, height: size)
     }
 
@@ -694,35 +527,32 @@ struct OrbitProviderSettingsPane: View {
     private func providerAuthRows(_ provider: RemoteProviderStatus) -> some View {
         let isActiveHere = authController.activeProviderID == provider.id
         let isBusyHere = isActiveHere && authController.isBusy
-        let isAnyAuthBusy = authController.isBusy || isPreparingAuth
-        let authState = ProviderAuthState(provider.authStatus)
-        let isSignedIn = authState == .authenticated
-        let hasCredential = isSignedIn || authState == .configured
+        let isSignedIn = provider.state == .authenticated
+        let hasCredential = isSignedIn || provider.state == .configured
         let agyMethod = AntigravityAuthMethod(rawValue: draft.antigravityMethod) ?? .oauthPersonal
 
-        authMethodPicker(for: provider, disabled: isAnyAuthBusy)
+        authMethodPicker(for: provider, disabled: isAuthBusy)
 
         if provider.baseKindID == "antigravity" && agyMethod.supportsAPIKey {
-            LabeledContent("API key") {
+            OrbitSettingsRow("API key") {
                 HStack(spacing: 8) {
                     if provider.hasAPIKey && draft[.apiKey].isEmpty {
                         Button("Clear") {
                             sendPatch(RemoteProviderSettingsPatch(providerID: provider.id, apiKey: ""))
                         }
-                        .controlSize(.small)
-                        .disabled(isAnyAuthBusy)
+                        .disabled(isAuthBusy)
                     }
-                    SecureField(provider.hasAPIKey ? "Saved" : "Enter API key", text: draftBinding(.apiKey))
-                        .labelsHidden()
-                        .textFieldStyle(.roundedBorder)
-                        .font(.callout.monospaced())
-                        .frame(width: 220)
-                        .focused($focusedField, equals: .apiKey)
-                        .onSubmit { commitAPIKey(for: provider) }
+                    SecureField(
+                        "API key", text: draftBinding(.apiKey),
+                        prompt: Text(provider.hasAPIKey ? "Saved" : "Enter API key")
+                    )
+                    .labelsHidden()
+                    .frame(width: OrbitSettingsMetrics.fieldWidth)
+                    .focused($focusedField, equals: .apiKey)
+                    .onSubmit { commitAPIKey(for: provider) }
                     if !draft.trimmed(.apiKey).isEmpty {
                         Button("Save") { commitAPIKey(for: provider) }
-                            .controlSize(.small)
-                            .disabled(isAnyAuthBusy)
+                            .disabled(isAuthBusy)
                     }
                 }
             }
@@ -742,31 +572,27 @@ struct OrbitProviderSettingsPane: View {
                     }
                     Spacer(minLength: 8)
                     if let url = authController.authorizationURL {
-                        Button("Open browser") { authController.openAuthorizationURL() }.controlSize(.small)
+                        Button("Open browser") { authController.openAuthorizationURL() }
                         Button {
                             OrbitSettingsPlatform.copyToPasteboard(url.absoluteString)
                         } label: {
-                            Image(systemName: "doc.on.doc").font(.system(size: 11))
+                            Image(systemName: "doc.on.doc")
                         }
-                        .buttonStyle(.bordered)
-                        .controlSize(.small)
                         .help("Copy sign-in link")
                     }
-                    Button("Cancel") { authController.cancel() }.controlSize(.small)
+                    Button("Cancel") { authController.cancel() }
                 } else {
                     let primaryTitle =
                         (provider.baseKindID == "antigravity" && !agyMethod.usesBrowser)
                         ? (hasCredential ? String(localized: "Reconnect") : String(localized: "Connect"))
                         : (isSignedIn ? String(localized: "Change account") : String(localized: "Sign in"))
                     Button(primaryTitle) { startSignIn(for: provider) }
-                        .controlSize(.small)
-                        .disabled(!provider.isInstalled || !provider.isEnabled || isAnyAuthBusy)
+                        .disabled(!provider.isInstalled || !provider.isEnabled || isAuthBusy)
                     if hasCredential {
                         let isAgyKey =
                             provider.baseKindID == "antigravity" && agyMethod.supportsAPIKey && provider.hasAPIKey
                         Button(isAgyKey ? "Remove key" : "Sign out") { requestSignOut(for: provider) }
-                            .controlSize(.small)
-                            .disabled(isAnyAuthBusy)
+                            .disabled(isAuthBusy)
                     }
                     Spacer(minLength: 0)
                 }
@@ -786,11 +612,9 @@ struct OrbitProviderSettingsPane: View {
                         }
                     }
                     .labelsHidden()
-                    .textFieldStyle(.roundedBorder)
-                    .font(.callout.monospaced())
+                    .frame(width: OrbitSettingsMetrics.fieldWidth)
                     .onSubmit { authController.submitInput(draft.takeAuthCode()) }
                     Button("Connect") { authController.submitInput(draft.takeAuthCode()) }
-                        .controlSize(.small)
                         .disabled(draft.authCode.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }
             }
@@ -803,59 +627,43 @@ struct OrbitProviderSettingsPane: View {
     private func authMethodPicker(for provider: RemoteProviderStatus, disabled: Bool) -> some View {
         switch provider.baseKindID {
         case "antigravity":
-            Picker(
-                "Account",
-                selection: Binding(
-                    get: { draft.antigravityMethod },
-                    set: { next in
-                        draft.antigravityMethod = next
-                        sendPatch(RemoteProviderSettingsPatch(providerID: provider.id, authMethod: next))
-                    }
-                )
-            ) {
-                ForEach(AntigravityAuthMethod.allCases) { method in
-                    Label(method.title, systemImage: method.symbol).tag(method.rawValue)
-                }
-                .labelStyle(.titleAndIcon)
+            authMethodPopUp($draft.antigravityMethod, for: provider, disabled: disabled) {
+                ForEach(AntigravityAuthMethod.allCases) { Text($0.title).tag($0.rawValue) }
             }
-            .disabled(disabled)
         case "codex":
-            Picker(
-                "Account",
-                selection: Binding(
-                    get: { draft.codexSignInMethod },
-                    set: { next in
-                        draft.codexSignInMethod = next
-                        sendPatch(RemoteProviderSettingsPatch(providerID: provider.id, authMethod: next))
-                    }
-                )
-            ) {
-                ForEach(ProviderAuthController.CodexAuthMethod.allCases, id: \.rawValue) { method in
-                    Label(method.title, systemImage: method.symbolName).tag(method.rawValue)
+            authMethodPopUp($draft.codexSignInMethod, for: provider, disabled: disabled) {
+                ForEach(ProviderAuthController.CodexAuthMethod.allCases, id: \.rawValue) {
+                    Text($0.title).tag($0.rawValue)
                 }
-                .labelStyle(.titleAndIcon)
             }
-            .disabled(disabled)
         case "claude":
-            Picker(
-                "Account",
-                selection: Binding(
-                    get: { draft.claudeSignInMethod },
-                    set: { next in
-                        draft.claudeSignInMethod = next
-                        sendPatch(RemoteProviderSettingsPatch(providerID: provider.id, authMethod: next))
-                    }
-                )
-            ) {
-                ForEach(ProviderAuthController.ClaudeAuthMethod.allCases, id: \.rawValue) { method in
-                    Label(method.title, systemImage: method.symbolName).tag(method.rawValue)
+            authMethodPopUp($draft.claudeSignInMethod, for: provider, disabled: disabled) {
+                ForEach(ProviderAuthController.ClaudeAuthMethod.allCases, id: \.rawValue) {
+                    Text($0.title).tag($0.rawValue)
                 }
-                .labelStyle(.titleAndIcon)
             }
-            .disabled(disabled)
         default:
             EmptyView()
         }
+    }
+
+    private func authMethodPopUp(
+        _ method: Binding<String>, for provider: RemoteProviderStatus, disabled: Bool,
+        @ViewBuilder options: () -> some View
+    ) -> some View {
+        OrbitSettingsPopUp(
+            "Account",
+            selection: Binding(
+                get: { method.wrappedValue },
+                set: { next in
+                    method.wrappedValue = next
+                    sendPatch(RemoteProviderSettingsPatch(providerID: provider.id, authMethod: next))
+                }
+            ),
+            width: OrbitSettingsMetrics.fieldWidth,
+            options: options
+        )
+        .disabled(disabled)
     }
 
     @ViewBuilder
@@ -877,15 +685,15 @@ struct OrbitProviderSettingsPane: View {
     }
 
     private func requestSignOut(for provider: RemoteProviderStatus) {
-        guard !isPreparingAuth && !authController.isBusy else { return }
+        guard !isAuthBusy else { return }
         let isSharedCLI =
             (provider.baseKindID == "codex" || provider.baseKindID == "claude")
             && HarnessDiscovery.expandTildePath(provider.homePath) == nil
-        if isSharedCLI { pendingSignOutProvider = provider } else { performSignOut(for: provider) }
+        if isSharedCLI { question = .signOut(provider) } else { performSignOut(for: provider) }
     }
 
     private func performSignOut(for provider: RemoteProviderStatus) {
-        guard !isPreparingAuth && !authController.isBusy else { return }
+        guard !isAuthBusy else { return }
         let method = draft.selectedAuthMethod(for: provider)
         if provider.baseKindID == "antigravity",
             AntigravityAuthMethod(rawValue: method)?.supportsAPIKey == true
@@ -893,8 +701,7 @@ struct OrbitProviderSettingsPane: View {
             updateAPIKey(
                 "",
                 for: provider,
-                scope: nil,
-                failureMessage: String(localized: "Could not remove credentials. Try again.")
+                failureMessage: String(localized: "Couldn’t sign out. Try again.")
             )
             return
         }
@@ -912,7 +719,7 @@ struct OrbitProviderSettingsPane: View {
     }
 
     private func startSignIn(for provider: RemoteProviderStatus) {
-        guard !isPreparingAuth && !authController.isBusy,
+        guard !isAuthBusy,
             let executablePath = HarnessDiscovery.expandTildePath(provider.customBinaryPath)
                 ?? provider.detectedBinaryPath
         else { return }
@@ -933,7 +740,7 @@ struct OrbitProviderSettingsPane: View {
                 if !pendingProject.isEmpty { patch.gcpProject = pendingProject }
                 if !pendingLocation.isEmpty { patch.gcpLocation = pendingLocation }
                 guard await applyPatch(patch) else {
-                    credentialSaveError = scopeNotice ?? String(localized: "Could not save credentials. Try again.")
+                    credentialSaveError = scopeNotice ?? String(localized: "Couldn’t save the key. Try again.")
                     return
                 }
                 if !pendingAPIKey.isEmpty { draft[.apiKey] = "" }
@@ -987,79 +794,62 @@ struct OrbitProviderSettingsPane: View {
         }
     }
 
-    @ViewBuilder
     private func fieldRow(
         _ field: ProviderField,
-        title: LocalizedStringKey,
-        subtitle: String? = nil,
+        title: LocalizedStringResource,
         placeholder: String,
         provider: RemoteProviderStatus,
-        mono: Bool = true,
         resetHelp: LocalizedStringKey? = nil,
         showsReset: Bool = false,
         helpText: String = "",
-        chooseTitle: LocalizedStringKey? = nil,
         onChoose: (() -> Void)? = nil,
         onReset: (() -> Void)? = nil
     ) -> some View {
-        LabeledContent {
-            HStack(spacing: 8) {
-                if showsReset, let resetHelp, let onReset {
-                    OrbitSettingsResetButton(help: resetHelp, action: onReset)
-                }
-                TextField(placeholder, text: draftBinding(field))
+        OrbitSettingsRow(title) {
+            HStack {
+                TextField(text: draftBinding(field), prompt: Text(verbatim: placeholder)) { Text(title) }
                     .labelsHidden()
-                    .textFieldStyle(.roundedBorder)
-                    .font(mono ? .callout.monospaced() : .body)
-                    .frame(width: 220)
+                    .frame(width: OrbitSettingsMetrics.fieldWidth)
                     .focused($focusedField, equals: field)
                     .help(helpText)
                     .onSubmit { commitFocusedField(field, for: provider) }
-                if let chooseTitle, let onChoose {
-                    Button(chooseTitle, action: onChoose)
-                        .controlSize(.small)
+                if let onChoose { Button("Choose…", action: onChoose) }
+                if showsReset, let resetHelp, let onReset {
+                    Button(resetHelp, systemImage: "arrow.uturn.backward", action: onReset)
+                        .labelStyle(.iconOnly)
+                        .buttonStyle(.borderless)
+                        .help(resetHelp)
                 }
-            }
-        } label: {
-            Text(title)
-            if let subtitle {
-                Text(subtitle).font(.caption.monospaced()).foregroundStyle(.tertiary)
             }
         }
     }
 
-    private func checkedCaption(now: Date) -> String {
-        if isCheckingProviders { return String(localized: "Checking…") }
-        guard let checkedAt = providerSnapshot?.checkedAt else { return String(localized: "Recheck") }
-        let seconds = max(0, Int(now.timeIntervalSince(checkedAt)))
-        if seconds < 60 { return String(localized: "Checked just now") }
-        let minutes = seconds / 60
-        return minutes < 60
-            ? String(localized: "Checked \(minutes)m ago") : String(localized: "Checked \(minutes / 60)h ago")
+    private var checkedCaption: String {
+        guard let checkedAt = providerSnapshot?.checkedAt else { return String(localized: "Recheck providers") }
+        return String(
+            localized: "Recheck providers. Last checked \(checkedAt.formatted(date: .omitted, time: .shortened)).")
     }
 
     // MARK: - Actions - Data
 
     private func isActiveProvider(_ provider: RemoteProviderStatus) -> Bool {
-        snapshotScope == settingsScope && providers.contains(where: { $0.id == provider.id })
+        providers.contains { $0.id == provider.id }
     }
 
     private func commitFocusedField(_ field: ProviderField, for provider: RemoteProviderStatus) {
-        guard let activeScope = snapshotScope,
-            isActiveProvider(provider),
+        guard isActiveProvider(provider),
             let patch = field.patch(from: draft[field], provider: provider)
         else { return }
-        Task { await applyPatch(patch, scope: activeScope) }
+        Task { await applyPatch(patch) }
     }
 
     private func commitAPIKey(for provider: RemoteProviderStatus) {
-        guard let activeScope = snapshotScope, isActiveProvider(provider) else { return }
+        guard isActiveProvider(provider) else { return }
         let trimmed = draft.trimmed(.apiKey)
         guard !trimmed.isEmpty else { return }
         updateAPIKey(
             trimmed,
             for: provider,
-            scope: activeScope,
             failureMessage: String(localized: "Could not save API key. Try again.")
         )
     }
@@ -1067,14 +857,13 @@ struct OrbitProviderSettingsPane: View {
     private func updateAPIKey(
         _ value: String,
         for provider: RemoteProviderStatus,
-        scope: ProviderSettingsScope?,
         failureMessage: String
     ) {
         if value.isEmpty { isPreparingAuth = true }
         credentialSaveError = nil
         Task {
             defer { if value.isEmpty { isPreparingAuth = false } }
-            if await applyPatch(RemoteProviderSettingsPatch(providerID: provider.id, apiKey: value), scope: scope) {
+            if await applyPatch(RemoteProviderSettingsPatch(providerID: provider.id, apiKey: value)) {
                 if draft.trimmed(.apiKey) == value { draft[.apiKey] = "" }
                 await ask.refreshProviders()
             } else {
@@ -1093,71 +882,108 @@ struct OrbitProviderSettingsPane: View {
         Task { await applyPatch(patch, generation: generation) }
     }
 
-    private func applySnapshot(
-        _ snapshot: RemoteProviderSettingsSnapshot?,
-        scope: ProviderSettingsScope,
-        notice: String?
-    ) {
-        snapshotScope = scope
+    private func applySnapshot(_ snapshot: RemoteProviderSettingsSnapshot?, notice: String?) {
         providerSnapshot = snapshot
         scopeNotice = notice
         guard let loaded = snapshot?.providers else { return }
         if let requestedID = focusedProviderID {
             focusedProviderID = nil
             if let requested = loaded.first(where: { $0.id == requestedID }) {
-                expandProvider(requested)
-            } else if let expandedID = expandedProviderID,
-                let refreshed = loaded.first(where: { $0.id == expandedID })
+                select(requested)
+            } else if let selectedID = selectedProviderID,
+                let refreshed = loaded.first(where: { $0.id == selectedID })
             {
                 draft.load(from: refreshed)
             }
-        } else if let expandedID = expandedProviderID,
-            let refreshed = loaded.first(where: { $0.id == expandedID })
+        } else if let selectedID = selectedProviderID,
+            let refreshed = loaded.first(where: { $0.id == selectedID })
         {
             draft.load(from: refreshed)
         }
     }
 
-    private func loadProviderSettings(for key: LoadKey) async {
+    private func loadProviderSettings() async {
         let generation = nextRequestGeneration()
-        let forceRefresh = pendingForceRefresh
-        pendingForceRefresh = false
         isCheckingProviders = true
         defer {
             if generation == requestGeneration {
                 isCheckingProviders = false
             }
         }
+        // What a linked Mac last said shows while it answers.
+        if case .linkedMac(let id) = settingsScope, let known = ask.settingsSnapshot(for: id) {
+            applySnapshot(known, notice: nil)
+        }
         if ask.providers.isEmpty { await ask.refreshProviders() }
-        guard !Task.isCancelled, key == loadKey, generation == requestGeneration else { return }
-        let result = await ask.fetchProviderSettings(scope: key.scope, forceRefresh: forceRefresh)
-        guard !Task.isCancelled, key == loadKey, generation == requestGeneration else { return }
-        applySnapshot(result.snapshot, scope: key.scope, notice: result.warning)
+        guard !Task.isCancelled, generation == requestGeneration else { return }
+        let result = await ask.fetchProviderSettings(scope: settingsScope, forceRefresh: recheckCount > 0)
+        guard !Task.isCancelled, generation == requestGeneration else { return }
+        applySnapshot(result.snapshot, notice: result.warning)
     }
 
     @discardableResult
     private func applyPatch(
         _ patch: RemoteProviderSettingsPatch,
-        scope: ProviderSettingsScope? = nil,
         generation: Int? = nil
     ) async -> Bool {
-        let requestedScope = scope ?? snapshotScope ?? settingsScope
-        guard requestedScope == settingsScope else { return false }
         let expectedGeneration = generation ?? nextRequestGeneration()
         guard expectedGeneration == requestGeneration else { return false }
         isCheckingProviders = true
         defer {
-            if settingsScope == requestedScope, expectedGeneration == requestGeneration {
+            if expectedGeneration == requestGeneration {
                 isCheckingProviders = false
             }
         }
-        let outcome = await ask.applyProviderSettings(patch, scope: requestedScope)
-        guard settingsScope == requestedScope, expectedGeneration == requestGeneration else { return false }
+        let outcome = await ask.applyProviderSettings(patch, scope: settingsScope)
+        guard expectedGeneration == requestGeneration else { return false }
         guard let snapshot = outcome.primarySnapshot else {
             scopeNotice = outcome.warningMessage ?? String(localized: "Could not save provider settings.")
             return false
         }
-        applySnapshot(snapshot, scope: requestedScope, notice: outcome.warningMessage)
+        applySnapshot(snapshot, notice: outcome.warningMessage)
         return true
+    }
+}
+
+// MARK: - CustomProviderSheet
+
+/// Asks for the agent a person adds by hand.
+private struct CustomProviderSheet: View {
+    let add: (RemoteProviderSettingsPatch) -> Void
+
+    @Environment(\.dismiss) private var dismiss
+    @State private var name = ""
+    @State private var binary = ""
+    @State private var arguments = ""
+
+    private var path: String { binary.trimmingCharacters(in: .whitespacesAndNewlines) }
+
+    var body: some View {
+        OrbitSettingsFormSheet(title: "Add", isReady: !path.isEmpty, action: submit) {
+            field("Name", text: $name, prompt: "My ACP Agent")
+            field("CLI path", text: $binary, prompt: "/usr/local/bin/my-agent")
+            field("Arguments", text: $arguments, prompt: "acp")
+        }
+    }
+
+    private func field(_ title: LocalizedStringResource, text: Binding<String>, prompt: String) -> some View {
+        OrbitSettingsRow(title) {
+            TextField(text: text, prompt: Text(verbatim: prompt)) { Text(title) }
+                .labelsHidden()
+                .frame(width: OrbitSettingsMetrics.fieldWidth)
+        }
+    }
+
+    private func submit() {
+        let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        dismiss()
+        add(
+            RemoteProviderSettingsPatch(
+                isEnabled: true,
+                displayNameOverride: name.isEmpty ? nil : name,
+                customBinaryPath: path,
+                customArguments: ProviderDraft.parseArguments(arguments),
+                addProviderKindID: "custom"
+            ))
     }
 }

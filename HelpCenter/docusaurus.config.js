@@ -4,7 +4,7 @@ const {themes: prismThemes} = require('prism-react-renderer');
 const config = {
   title: 'Ohm Help',
   tagline: 'Help articles for Ohm.',
-  favicon: 'img/ohm-favicon.svg',
+  favicon: 'img/ohm-logo.svg',
   url: 'https://ohm.invalid',
   baseUrl: '/guides/',
   organizationName: 'ohm-browser',

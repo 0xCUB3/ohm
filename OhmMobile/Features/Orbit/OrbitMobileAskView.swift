@@ -1,671 +1,148 @@
 import SwiftUI
 
-/// Clean, self-contained Orbit Ask surface for normal Tabs (`NativeView.ask`)
-/// and iPad Split Panes. Renders native SwiftUI Markdown and math via `OrbitAskMarkdownView`,
-/// quiet collapsible work timelines, optional Memory footnotes, inline
-/// approvals, and a slim bottom composer with zero legacy Ohm UI dependencies.
+/// Ask in a tab of its own, or in one pane of a split.
 struct OrbitMobileAskView: View {
     // MARK: - Static Variables
 
-    static let attachesPageDefaultsKey = "ohm.ask.attachesPage"
-    static let defaultMacDefaultsKey = "ohm.ask.defaultMac"
+    private static let besideMinimumWidth: CGFloat = 720
 
     // MARK: - Variables
 
-    var space: SpaceModel? = nil
-    let spaceAccess: BrowserSpaceAccessController
-    let isPrivateBrowsing: Bool
-    var pageContext: BrowserAskPageContext? = nil
+    let model: MobileBrowserRootModel
     var bottomOverlayInset: CGFloat = 0
-    var onComposerFocus: (() -> Void)? = nil
-    var onOpenDevicesSettings: (() -> Void)? = nil
+    var onComposerFocus: (() -> Void)?
 
-    @Environment(OhmIntelligenceHost.self) private var ohm: OhmIntelligenceHost?
-    @Environment(OhmKernel.self) private var core: OhmKernel?
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    @State private var isSearching = false
+    @State private var composerHeight: CGFloat = 0
 
-    static var prefersAttachingPage: Bool {
-        UserDefaults.standard.object(forKey: attachesPageDefaultsKey) as? Bool ?? true
-    }
+    private var showsComposer: Bool { model.canChat && !(isSearching && model.openedChatID == nil) }
 
-    static var defaultMacID: UUID? {
-        UserDefaults.standard.string(forKey: defaultMacDefaultsKey).flatMap(UUID.init(uuidString:))
-    }
+    // MARK: - Body
 
     var body: some View {
-        Group {
-            if let intelligence = ohm?.intelligence {
-                let effectiveSpace = isPrivateBrowsing ? nil : space
-                OrbitMobileAskContent(
-                    ask: intelligence.ask,
-                    deviceLink: intelligence.deviceLink,
-                    space: effectiveSpace,
-                    isPrivateBrowsing: isPrivateBrowsing,
-                    lockedSpaceIDs: spaceAccess.lockedSpaceIDs,
-                    spaceIDForTab: { core?.state.spaceID(forTab: $0) },
-                    pageContext: isPrivateBrowsing ? nil : pageContext,
-                    bottomOverlayInset: bottomOverlayInset,
-                    onComposerFocus: onComposerFocus,
-                    onOpenDevicesSettings: onOpenDevicesSettings
-                )
-            } else {
-                ZStack {
-                    Color(uiColor: .systemBackground)
-                    ProgressView()
+        GeometryReader { proxy in
+            let showsBeside =
+                horizontalSizeClass == .regular && proxy.size.width >= Self.besideMinimumWidth && model.canChat
+            HStack(spacing: 0) {
+                if showsBeside {
+                    OrbitMobileAskChatList(model: model)
+                        .frame(width: min(320, proxy.size.width * 0.32))
+                    Divider()
                 }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                ZStack(alignment: .bottom) {
+                    if horizontalSizeClass == .regular {
+                        OrbitMobileAskPane(model: model, showsBeside: showsBeside)
+                            .safeAreaBar(edge: .bottom, spacing: 0) { Color.clear.frame(height: composerHeight) }
+                    } else {
+                        OrbitMobileAskStack(
+                            model: model, isSearching: $isSearching, bottomInset: showsComposer ? composerHeight : 0)
+                    }
+                    if showsComposer {
+                        composer.onGeometryChange(for: CGFloat.self) {
+                            $0.size.height
+                        } action: {
+                            composerHeight = $0
+                        }
+                    }
+                }
             }
         }
-        .task { ohm?.activate() }
+    }
+
+    // MARK: - Actions - Subviews
+
+    private var composer: some View {
+        VStack(spacing: 8) {
+            OrbitMobileAskOfflineNotice(model: model)
+            if let ask = model.askStore, let id = model.presentation.threadID {
+                OrbitAskQueuedFollowUpsStrip(ask: ask, threadID: id) { model.shownChat?.id == id }
+            }
+            OrbitMobileAskTabs(model: model)
+            OrbitMobilePromptOptions(model: model)
+            HStack(alignment: .bottom, spacing: 8) {
+                OrbitMobilePromptField(model: model, followsPresentation: false)
+                    .padding(.vertical, 13)
+                OrbitMobilePromptButton(model: model)
+                    .padding(.bottom, 9)
+            }
+            .padding(.leading, 16)
+            .padding(.trailing, 9)
+            .frame(minHeight: OrbitMobileTokens.iphoneCapsuleHeight)
+            .glassEffect(.regular.interactive(), in: .rect(cornerRadius: OrbitMobileTokens.iphoneCapsuleHeight / 2))
+            .simultaneousGesture(TapGesture().onEnded { onComposerFocus?() })
+        }
+        .frame(maxWidth: OrbitMobileAskConversation.readingWidth)
+        .padding(.horizontal, 16)
+        .padding(.vertical, 8)
+        .padding(.bottom, bottomOverlayInset)
+        .frame(maxWidth: .infinity)
     }
 }
 
-private struct OrbitMobileAskContent: View {
-    // MARK: - Static Variables
-
-    private static let readingColumnWidth: CGFloat = 680
-
+/// Ask on iPad, which has no navigation stack for it: the split view takes one in a tab for
+/// its own, and the card under the address field opens before one is ready. Without the list beside it, the chat slides
+/// over the list as a stack's page does.
+struct OrbitMobileAskPane: View {
     // MARK: - Variables
 
-    let ask: AskSessionStore
-    let deviceLink: DeviceLinkSessionStore
-    let space: SpaceModel?
-    let isPrivateBrowsing: Bool
-    let lockedSpaceIDs: Set<UUID>
-    let spaceIDForTab: (UUID) -> UUID?
-    let pageContext: BrowserAskPageContext?
-    let bottomOverlayInset: CGFloat
-    let onComposerFocus: (() -> Void)?
-    let onOpenDevicesSettings: (() -> Void)?
+    let model: MobileBrowserRootModel
+    /// Whether the list is beside the chat already.
+    var showsBeside = false
 
-    private var isSpaceLocked: (UUID) -> Bool {
-        let locked = lockedSpaceIDs
-        return { locked.contains($0) }
-    }
-
-    @Environment(\.colorScheme) private var colorScheme
-    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
-    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @AppStorage("ohm.ask.workingShelfEnabled") private var workingShelfEnabled = true
-    @State private var attachesPage = OrbitMobileAskView.prefersAttachingPage
-    @State private var isRetryingHost = false
-    @State private var scrollToBottomTrigger = 0
-    @FocusState private var isComposerFocused: Bool
 
-    private var draftBinding: Binding<String> {
-        Binding(
-            get: { ask.draft(for: activeThread?.id) },
-            set: { ask.setDraft($0, for: activeThread?.id) }
-        )
-    }
-
-    private var draft: String { ask.draft(for: activeThread?.id) }
-
-    private var horizontalMargin: CGFloat {
-        horizontalSizeClass == .regular ? 24 : 16
-    }
-
-    private var spaceTint: Color? {
-        guard let space else { return nil }
-        return OrbitAtmosphericBackdrop.spaceTintColor(for: space, isDark: colorScheme == .dark)
-    }
-
-    private var activeHost: BrowserAskHost? {
-        if let thread = activeThread, let host = host(for: thread) {
-            return host
-        }
-        return deviceLink.pairedMacs.first { $0.id == defaultMacID }.map {
-            BrowserAskHost(id: $0.id, name: $0.name, symbol: $0.symbol, isReachable: $0.isReachable)
-        }
-    }
-
-    private var isActiveHostOffline: Bool {
-        activeHost?.isReachable == false
-    }
-
-    private var reachableFallbackMacs: [BrowserLinkedDevice] {
-        deviceLink.pairedMacs.filter { $0.isReachable && $0.id != activeHost?.id }
-    }
-
-    private var activeThread: BrowserAskThread? {
-        if let selected = ask.visibleSelectedThread(isSpaceLocked: isSpaceLocked, spaceIDForTab: spaceIDForTab) {
-            return selected
-        }
-        return ask.visibleThreads(isSpaceLocked: isSpaceLocked, spaceIDForTab: spaceIDForTab).first
-    }
-
-    private var defaultMacID: UUID? {
-        let macs = deviceLink.pairedMacs
-        return macs.first { $0.id == OrbitMobileAskView.defaultMacID }?.id ?? macs.first?.id
-    }
+    // MARK: - Body
 
     var body: some View {
-        Group {
-            if deviceLink.pairedMacs.isEmpty {
-                pairingEmptyState
+        ZStack {
+            if model.canChat, !showsBeside, model.openedChatID == nil {
+                OrbitMobileAskChatList(model: model).transition(.move(edge: .leading))
             } else {
-                VStack(spacing: 0) {
-                    headerBar
-                    transcriptArea
-                    composerBar
-                }
-                .onAppear(perform: ensureThread)
-                .task(id: activeThread?.id) {
-                    if let id = activeThread?.id {
-                        await ask.refreshMemoryReceipts(in: id)
-                    }
-                }
-            }
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(askBackdrop)
-        .animation(
-            reduceMotion ? nil : .easeOut(duration: 0.25), value: OrbitAtmosphericBackdrop.spaceTintKey(for: space)
-        )
-    }
-
-    private var askBackdrop: some View {
-        OrbitAtmosphericBackdrop(space: space, ignoresSafeArea: false)
-            .overlay {
-                Color(uiColor: .systemBackground)
-                    .opacity(reduceTransparency ? 1 : (colorScheme == .dark ? 0.65 : 0.72))
-            }
-            .accessibilityHidden(true)
-    }
-
-    private var headerBar: some View {
-        HStack(spacing: 8) {
-            Menu {
-                OrbitAskThreadMenuContent(
-                    buckets: ask.triageBuckets(
-                        workingShelfEnabled: workingShelfEnabled,
-                        isSpaceLocked: isSpaceLocked,
-                        spaceIDForTab: spaceIDForTab
-                    ),
-                    selectedThreadID: activeThread?.id,
-                    onSelect: { ask.selectThread($0, isSpaceLocked: isSpaceLocked, spaceIDForTab: spaceIDForTab) }
-                )
-                .labelStyle(.titleAndIcon)
-
-                if let thread = activeThread, thread.canSettle || thread.isSettled {
-                    Divider()
-                    settleButton(for: thread)
-                        .labelStyle(.titleAndIcon)
-                }
-            } label: {
-                HStack(spacing: 5) {
-                    OrbitProviderIcon(providerID: activeThread?.providerID ?? ask.defaultProviderID, size: 13)
-                    Text(activeThread?.title ?? String(localized: "Ask"))
-                        .font(.system(size: 13.5, weight: .medium))
-                        .foregroundStyle(.primary)
-                        .lineLimit(1)
-                    Image(systemName: "chevron.down")
-                        .font(.system(size: 10, weight: .semibold))
-                        .foregroundStyle(.secondary)
-                }
-                .padding(.horizontal, 10)
-                .frame(height: 28)
-                .background(.fill.tertiary, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
-            }
-
-            Spacer(minLength: 8)
-
-            if let thread = activeThread, deviceLink.pairedMacs.count > 1 || host(for: thread)?.isReachable == false {
-                OrbitMobileAskHostMenu(
-                    pairedMacs: deviceLink.pairedMacs,
-                    currentMac: deviceLink.pairedMacs.first { $0.id == thread.hostDeviceID },
-                    isDisabled: thread.isRunning
-                ) { macID in
-                    ask.setHost(macID, for: thread.id)
-                }
-            }
-
-            Button {
-                startNewThread()
-            } label: {
-                Image(systemName: "square.and.pencil")
-                    .font(.system(size: 13.5, weight: .medium))
-                    .foregroundStyle(.secondary)
-                    .frame(width: 28, height: 28)
-                    .contentShape(Rectangle().inset(by: -8))
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel(Text("New Thread"))
-        }
-        .frame(maxWidth: Self.readingColumnWidth)
-        .padding(.horizontal, horizontalMargin)
-        .frame(maxWidth: .infinity)
-        .frame(height: 44)
-        .overlay(alignment: .bottom) {
-            LinearGradient(
-                colors: [
-                    Color.clear,
-                    Color(uiColor: .separator).opacity(0.65),
-                    Color.clear,
-                ],
-                startPoint: .leading,
-                endPoint: .trailing
-            )
-            .frame(height: 0.5)
-            .padding(.horizontal, horizontalMargin)
-        }
-    }
-
-    private func settleButton(for thread: BrowserAskThread) -> some View {
-        Button {
-            if thread.isSettled {
-                ask.unsettleThread(thread.id)
-            } else {
-                ask.settleThread(thread.id)
-            }
-        } label: {
-            Label(
-                thread.isSettled ? "Reopen" : "Mark as Done",
-                systemImage: thread.isSettled ? "arrow.uturn.backward.circle" : "checkmark.circle"
-            )
-        }
-    }
-
-    @ViewBuilder
-    private var transcriptArea: some View {
-        if let thread = activeThread, !thread.turns.isEmpty {
-            OrbitAskTranscriptScrollView(
-                scrollIdentity: thread.id,
-                isRunning: thread.isRunning,
-                bottomInset: 12,
-                scrollToBottomTrigger: scrollToBottomTrigger
-            ) {
-                LazyVStack(alignment: .leading, spacing: 20) {
-                    ForEach(Array(thread.turns.enumerated()), id: \.element.id) { index, turn in
-                        VStack(alignment: .leading, spacing: 14) {
-                            if index > 0,
-                                let handoff = OrbitAskHandoffRow.transition(
-                                    from: thread.turns[index - 1],
-                                    to: turn,
-                                    fallbackProviderID: thread.providerID ?? ask.defaultProviderID,
-                                    ask: ask
-                                )
-                            {
-                                OrbitAskHandoffRow(
-                                    from: handoff.from,
-                                    to: handoff.to,
-                                    hairlineColor: Color(uiColor: .separator)
-                                )
-                            }
-                            OrbitAskTurnView(
-                                turn: turn,
-                                thread: thread,
-                                ask: ask,
-                                isCompact: horizontalSizeClass != .regular,
-                                onEditAndResend: { prompt in
-                                    ask.setDraft(prompt, for: thread.id)
-                                    isComposerFocused = true
-                                },
-                                onOpenSettings: onOpenDevicesSettings,
-                                showsShareButton: true
-                            )
-                        }
-                        .id(turn.id)
-                    }
-
-                    if let pending = OrbitAskHandoffRow.pendingTransition(for: thread, ask: ask) {
-                        OrbitAskHandoffRow(
-                            from: pending.from,
-                            to: pending.to,
-                            isPending: true,
-                            hairlineColor: Color(uiColor: .separator)
-                        )
-                    }
-                }
-                .padding(.vertical, 16)
-                .frame(maxWidth: Self.readingColumnWidth, alignment: .leading)
-                .padding(.horizontal, horizontalMargin)
-                .frame(maxWidth: .infinity)
-            }
-            .scrollDismissesKeyboard(.interactively)
-        } else {
-            ScrollView {
-                VStack(spacing: 12) {
-                    ZStack {
-                        if !reduceTransparency, let spaceTint {
-                            Circle()
-                                .fill(
-                                    RadialGradient(
-                                        colors: [
-                                            spaceTint.opacity(colorScheme == .dark ? 0.16 : 0.12),
-                                            Color.clear,
-                                        ],
-                                        center: .center,
-                                        startRadius: 4,
-                                        endRadius: 56
-                                    )
-                                )
-                                .frame(width: 112, height: 112)
-                        }
-                        OrbitOhmEmblem(size: 46)
-                            .foregroundStyle(.primary.opacity(0.18))
-                    }
-                    Text("Ask anything")
-                        .font(.system(size: 14, weight: .medium))
-                        .foregroundStyle(.secondary)
-                }
-                .frame(maxWidth: Self.readingColumnWidth)
-                .padding(.horizontal, horizontalMargin)
-                .frame(maxWidth: .infinity)
-                .padding(.top, 84)
-            }
-            .scrollDismissesKeyboard(.interactively)
-        }
-    }
-
-    private var composerBar: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            if isActiveHostOffline, let host = activeHost {
-                offlineHostStrip(host)
-            }
-
-            if let pageContext {
-                OrbitMobileAskPageChip(pageContext: pageContext, isAttached: $attachesPage)
-            }
-
-            if let thread = activeThread {
-                OrbitAskQueuedFollowUpsStrip(items: ask.visibleQueuedFollowUps(in: thread.id)) {
-                    ask.removeQueuedFollowUp($0, in: thread.id)
-                }
-            }
-
-            HStack(alignment: .bottom, spacing: 8) {
-                TextField(
-                    activeThread?.isRunning == true ? "Steer or follow up…" : "Ask a follow-up…",
-                    text: draftBinding,
-                    axis: .vertical
-                )
-                .lineLimit(1...5)
-                .font(.system(size: 14.5))
-                .foregroundStyle(.primary)
-                .focused($isComposerFocused)
-                .disabled(isPrivateBrowsing)
-                .onChange(of: isComposerFocused) { _, focused in
-                    if focused { onComposerFocus?() }
-                }
-                .onSubmit(send)
-                .padding(.vertical, 6)
-                .padding(.leading, 12)
-
-                if isActiveHostOffline {
-                    Image(systemName: "wifi.slash")
-                        .font(.system(size: 11, weight: .medium))
-                        .foregroundStyle(.secondary)
-                        .padding(.bottom, 12)
-                        .accessibilityLabel(Text("Host offline"))
-                }
-
-                composerActionButton
-                    .padding(.trailing, 4)
-                    .padding(.bottom, 4)
-            }
-            .background(
-                RoundedRectangle(cornerRadius: 20, style: .continuous)
-                    .fill(.fill.tertiary)
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 20, style: .continuous)
-                            .strokeBorder(Color(uiColor: .separator), lineWidth: 0.5)
+                OrbitMobileAskConversation(model: model, chatID: model.shownChat?.id)
+                    .safeAreaBar(edge: .top, spacing: 0) { if model.canChat { header } }
+                    .gesture(
+                        DragGesture(minimumDistance: 20).onEnded {
+                            if $0.startLocation.x < 30, $0.predictedEndTranslation.width > 120 { model.startNewChat() }
+                        }, including: showsBeside ? .subviews : .all
                     )
-            )
+                    .transition(.move(edge: .trailing))
+            }
         }
-        .frame(maxWidth: Self.readingColumnWidth)
-        .padding(.horizontal, horizontalMargin)
-        .padding(.top, 8)
-        .padding(.bottom, 12 + bottomOverlayInset)
-        .frame(maxWidth: .infinity)
+        .clipped()
+        .animation(reduceMotion ? nil : OrbitMobileTokens.pageMotion, value: showsBeside ? nil : model.openedChatID)
     }
 
-    private func offlineHostStrip(_ host: BrowserAskHost) -> some View {
-        HStack(spacing: 8) {
-            Circle()
-                .fill(.secondary.opacity(0.65))
-                .frame(width: 6, height: 6)
-            Text("\(host.name) is offline. Your draft is saved.")
-                .font(.system(size: 12))
-                .foregroundStyle(.secondary)
+    // MARK: - Actions - Subviews
+
+    /// The name of the chat, the way back to the list where it isn't beside, and what can be done with the chat.
+    private var header: some View {
+        HStack(spacing: 12) {
+            if !showsBeside {
+                Button("Chats", systemImage: "chevron.left") { model.startNewChat() }
+                    .frame(width: 44, height: 44)
+                    .contentShape(.circle)
+                    .glassEffect(.regular.interactive(), in: .circle)
+            }
+            Text(verbatim: model.shownChat?.title ?? String(localized: "Ask"))
+                .font(.headline)
                 .lineLimit(1)
-            Spacer(minLength: 4)
-
-            if let thread = activeThread, !thread.isRunning, !reachableFallbackMacs.isEmpty {
-                if reachableFallbackMacs.count == 1, let mac = reachableFallbackMacs.first {
-                    Button {
-                        ask.setHost(mac.id, for: thread.id)
-                    } label: {
-                        Text("Use \(mac.name)")
-                            .font(.system(size: 12, weight: .medium))
-                            .foregroundStyle(.primary)
-                    }
-                    .buttonStyle(.plain)
-                } else {
-                    Menu {
-                        ForEach(reachableFallbackMacs) { mac in
-                            Button {
-                                ask.setHost(mac.id, for: thread.id)
-                            } label: {
-                                Label(mac.name, systemImage: mac.symbol)
-                            }
-                        }
-                        .labelStyle(.titleAndIcon)
-                    } label: {
-                        Text("Switch Mac")
-                            .font(.system(size: 12, weight: .medium))
-                            .foregroundStyle(.primary)
-                    }
-                }
-            }
-
-            Button {
-                retryActiveHost()
-            } label: {
-                if isRetryingHost {
-                    ProgressView()
-                        .controlSize(.mini)
-                } else {
-                    Text("Retry")
-                        .font(.system(size: 12, weight: .medium))
-                        .foregroundStyle(.primary)
-                }
-            }
-            .buttonStyle(.plain)
-            .disabled(isRetryingHost)
-        }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 6)
-    }
-
-    @ViewBuilder
-    private var composerActionButton: some View {
-        let trimmed = draft.trimmingCharacters(in: .whitespacesAndNewlines)
-        let sendDisabled = isPrivateBrowsing || trimmed.isEmpty || isActiveHostOffline
-        if let thread = activeThread, let runningTurn = thread.runningTurn, trimmed.isEmpty {
-            Button {
-                ask.stop(thread.id, turn: runningTurn.id)
-            } label: {
-                Image(systemName: "stop.fill")
-                    .font(.system(size: 11, weight: .bold))
-                    .frame(width: 28, height: 28)
-            }
-            .buttonStyle(.glassProminent)
-            .buttonBorderShape(.circle)
-            .accessibilityLabel(Text("Stop"))
-        } else {
-            Button(action: send) {
-                Image(systemName: "arrow.up")
-                    .font(.system(size: 13, weight: .semibold))
-                    .frame(width: 28, height: 28)
-            }
-            .buttonStyle(.glassProminent)
-            .buttonBorderShape(.circle)
-            .disabled(sendDisabled)
-            .keyboardShortcut(.return, modifiers: .command)
-            .accessibilityLabel(Text("Send"))
-        }
-    }
-
-    /// Calm empty state directing the user to Settings → Devices when no Mac is paired.
-    private var pairingEmptyState: some View {
-        OrbitMobileAskPairingPrompt(onOpenDevicesSettings: onOpenDevicesSettings)
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .padding(24)
-            .padding(.bottom, bottomOverlayInset)
-    }
-
-    private func host(for thread: BrowserAskThread) -> BrowserAskHost? {
-        ask.hosts.first { !$0.isLocal && $0.id == thread.hostDeviceID }
-    }
-
-    private func ensureThread() {
-        guard !isPrivateBrowsing else { return }
-        if activeThread == nil {
-            _ = ask.startThread(on: defaultMacID)
-        }
-    }
-
-    private func startNewThread() {
-        guard !isPrivateBrowsing else { return }
-        let mac = defaultMacID
-        let thread =
-            ask.visibleThreads(isSpaceLocked: isSpaceLocked, spaceIDForTab: spaceIDForTab)
-            .first { $0.turns.isEmpty && $0.hostDeviceID == mac }
-            ?? ask.startThread(on: mac)
-        ask.selectThread(thread.id, isSpaceLocked: isSpaceLocked, spaceIDForTab: spaceIDForTab)
-    }
-
-    private func retryActiveHost() {
-        guard let hostID = activeHost?.id, !isRetryingHost else { return }
-        isRetryingHost = true
-        Task {
-            _ = await ask.fetchProviderSettings(scope: .linkedMac(hostID), forceRefresh: true)
-            isRetryingHost = false
-        }
-    }
-
-    private func send() {
-        guard !isPrivateBrowsing else { return }
-        let trimmed = draft.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, !isActiveHostOffline else { return }
-        let thread = activeThread ?? ask.startThread(on: defaultMacID)
-        ask.selectThread(thread.id, isSpaceLocked: isSpaceLocked, spaceIDForTab: spaceIDForTab)
-        if ask.submit(prompt: trimmed, steer: false, in: thread.id, page: attachesPage ? pageContext : nil) {
-            ask.setDraft("", for: thread.id)
-            scrollToBottomTrigger &+= 1
-        }
-    }
-}
-
-/// Shared `@tab` page-context toggle chip used by Ask and the Command Palette.
-struct OrbitMobileAskPageChip: View {
-    let pageContext: BrowserAskPageContext
-    @Binding var isAttached: Bool
-    var compact: Bool = false
-
-    var body: some View {
-        Toggle(isOn: $isAttached) {
-            HStack(spacing: compact ? 4 : 5) {
-                if compact {
-                    Image(systemName: isAttached ? "doc.text.fill" : "doc.text")
-                        .font(.caption2)
-                } else {
-                    Text("@tab")
-                        .font(.caption2.weight(.semibold).monospaced())
-                }
-                Text(pageContext.displayTitle.isEmpty ? String(localized: "This Page") : pageContext.displayTitle)
-                    .font(.caption)
-                    .lineLimit(1)
-            }
-            .foregroundStyle(isAttached ? .primary : .secondary)
-            .padding(.horizontal, compact ? 8 : 9)
-            .frame(height: compact ? 22 : 24)
-            .background(
-                isAttached ? Color(uiColor: .secondarySystemFill) : Color(uiColor: .tertiarySystemFill), in: Capsule()
-            )
-            .contentShape(Capsule().inset(by: -8))
-        }
-        .toggleStyle(.button)
-        .buttonStyle(.plain)
-    }
-}
-
-/// Shared paired-Mac selector menu used by Ask and the Command Palette.
-struct OrbitMobileAskHostMenu: View {
-    let pairedMacs: [BrowserLinkedDevice]
-    let currentMac: BrowserLinkedDevice?
-    var isDisabled: Bool = false
-    let onSelectHost: (UUID) -> Void
-
-    var body: some View {
-        Menu {
-            ForEach(pairedMacs) { mac in
-                Button {
-                    onSelectHost(mac.id)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            if let chat = model.shownChat {
+                Menu {
+                    OrbitMobileAskChatMenu(model: model, chat: chat, isOpen: true, opensNext: showsBeside)
                 } label: {
-                    Label(
-                        mac.isReachable ? mac.name : "\(mac.name) (Offline)",
-                        systemImage: mac.id == currentMac?.id ? "checkmark" : mac.symbol
-                    )
+                    Label("More", systemImage: "ellipsis")
+                        .frame(width: 44, height: 44)
+                        .contentShape(.rect)
                 }
-            }
-        } label: {
-            HStack(spacing: 5) {
-                Circle()
-                    .fill(currentMac?.isReachable == true ? Color.accentColor.opacity(0.85) : .secondary)
-                    .frame(width: 6, height: 6)
-                Text(currentMac?.name ?? String(localized: "Mac"))
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                if pairedMacs.count > 1 {
-                    Image(systemName: "chevron.down")
-                        .font(.caption2.weight(.semibold))
-                        .foregroundStyle(.secondary)
-                }
-            }
-            .padding(.horizontal, 8)
-            .frame(height: 24)
-            .background(.fill.tertiary, in: Capsule())
-            .contentShape(Rectangle().inset(by: -8))
-        }
-        .disabled(isDisabled)
-    }
-}
-
-/// Shared pairing prompt directing the user to Settings → Devices when no Mac is paired.
-struct OrbitMobileAskPairingPrompt: View {
-    var compact: Bool = false
-    var onOpenDevicesSettings: (() -> Void)? = nil
-
-    var body: some View {
-        if compact {
-            VStack(alignment: .leading, spacing: 10) {
-                Text("Pair a Mac running Ohm in Settings → Devices to ask about pages and projects.")
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
-                if let onOpenDevicesSettings {
-                    ctaButton(font: .footnote.weight(.medium), action: onOpenDevicesSettings)
-                }
-            }
-        } else {
-            ContentUnavailableView {
-                Label("Connect a Mac for Ask", systemImage: "desktopcomputer")
-            } description: {
-                Text("Pair a Mac running Ohm in Settings → Devices to ask about pages and projects.")
-            } actions: {
-                if let onOpenDevicesSettings {
-                    ctaButton(font: .subheadline.weight(.medium), action: onOpenDevicesSettings)
-                }
+                .glassEffect(.regular.interactive(), in: .capsule)
             }
         }
-    }
-
-    private func ctaButton(font: Font, action: @escaping () -> Void) -> some View {
-        Button("Open Devices Settings", action: action)
-            .font(font)
-            .buttonStyle(.borderedProminent)
-            .buttonBorderShape(.capsule)
+        .labelStyle(.iconOnly)
+        .buttonStyle(.plain)
+        .frame(minHeight: 44)
+        .padding(.horizontal, 16)
+        .padding(.vertical, 6)
     }
 }

@@ -1,6 +1,7 @@
 import Darwin
 import Foundation
 import OhmPageProbe
+import Synchronization
 import Testing
 
 @testable import OhmAgentRuntime
@@ -283,6 +284,57 @@ struct RuntimeEdgeCaseTests {
         #expect(waitpid(child.pid, nil, WNOHANG) == -1, "leader was reaped")
     }
 
+    @Test("A program started from a thread that blocks signals still hears that its own children ended")
+    func spawnedProgramsHearTheirChildrenEnd() throws {
+        // Swift's worker threads block SIGCHLD. A program that inherited that would wait forever on what it ran.
+        var childEnded = sigset_t()
+        var before = sigset_t()
+        sigemptyset(&childEnded)
+        sigaddset(&childEnded, SIGCHLD)
+        pthread_sigmask(SIG_BLOCK, &childEnded, &before)
+        defer { pthread_sigmask(SIG_SETMASK, &before, nil) }
+        let child = try SubprocessLifecycle.spawnChild(
+            arguments: [
+                "/usr/bin/perl", "-MPOSIX", "-e",
+                "my $now = POSIX::SigSet->new; sigprocmask(SIG_BLOCK, POSIX::SigSet->new, $now);"
+                    + "print $now->ismember(SIGCHLD) ? qq(blocked\n) : qq(open\n)",
+            ],
+            environment: [:],
+            workingDirectory: nil
+        ).get()
+        defer {
+            close(child.stdout)
+            SubprocessLifecycle.terminateProcessGroup(pid: child.pid)
+        }
+        var lines = LineBuffer()
+        let line = lines.next(from: child.stdout, clock: ActivityClock())
+        #expect(line.map { String(decoding: $0, as: UTF8.self) } == "open")
+    }
+
+    @Test("Codex plugins that stand in for Ohm's own tools are off in its chats, and the others stay")
+    func rivalCodexPluginsAreOff() throws {
+        let home = FileManager.default.temporaryDirectory.appendingPathComponent("ohm-codex-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: home) }
+        let served = home.appendingPathComponent("plugins/cache/shop/mailer/1.0")
+        try FileManager.default.createDirectory(at: served, withIntermediateDirectories: true)
+        try Data("{}".utf8).write(to: served.appendingPathComponent(".mcp.json"))
+        try """
+        [plugins."unified-computer-use@openai-bundled"]
+        enabled = true
+
+        [plugins."browser@openai-bundled"]
+        enabled = true
+        [plugins."pdf@openai-primary-runtime"]
+        enabled = true
+        [plugins."mailer@shop"]
+        [plugins."mailer@shop".mcp_servers.mail]
+        """.write(to: home.appendingPathComponent("config.toml"), atomically: true, encoding: .utf8)
+
+        #expect(
+            CodexHarness.rivalPlugins(codexHome: home)
+                == ["unified-computer-use@openai-bundled", "browser@openai-bundled", "mailer@shop"])
+    }
+
     @Test("isRunning after leader exit leaves the zombie unreaped so terminateProcessGroup kills grandchildren")
     func isRunningPreservesProcessGroupCleanupAfterLeaderExit() throws {
         let child = try SubprocessLifecycle.spawnChild(
@@ -308,18 +360,57 @@ struct RuntimeEdgeCaseTests {
         #expect(waitpid(child.pid, nil, WNOHANG) == -1, "leader was reaped")
     }
 
+    @Test("A chat of ohmd names itself on every connection, and browses only once Ohm knows what is out of it")
+    func chatsOfTheDaemonNameThemselves() async throws {
+        let dir = URL(fileURLWithPath: "/tmp/ohm-chat-\(UUID().uuidString.prefix(8))", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let chatID = UUID()
+        let told = Mutex<[UUID: [String]]>([:])
+        let named = Mutex<[UUID?]>([])
+        let nonce = OhmUnixMCPServer.generate256BitNonce()
+        let server = OhmUnixMCPServer(
+            socketURL: dir.appendingPathComponent("mcp.sock"), sessionNonce: nonce,
+            dispatcherFactory: { identity in
+                named.withLock { $0.append(identity.chatID) }
+                return AgentToolDispatcher(bridge: MockBrowserBridge())
+            },
+            onChatPages: { chatID, pages in told.withLock { $0[chatID] = pages } })
+        try await server.start()
+        let path = dir.appendingPathComponent("mcp.sock").path
+        let (target, rest) = OhmCLIArgParser.extractLiveTarget([
+            "mcp", "--chat", chatID.uuidString, "--socket", path, "--nonce", nonce,
+        ])
+        #expect(rest == ["mcp"])
+        let client = OhmSocketClient(target: target, timeoutSeconds: 10)
+
+        let socket = await Task.detached { client.socket(forChat: chatID, takenOutPages: ["ab12"]) }.value
+        #expect(socket == path)
+        #expect(told.withLock { $0 } == [chatID: ["ab12"]])
+        let bridge = StdioHarness(options: .init(client: client))
+        _ = try await bridge.request(1, "tools/call", ["name": "browser_tabs", "arguments": [String: Any]()])
+        _ = try await Task.detached { try client.callTool("browser_tabs") }.value
+        #expect(named.withLock { $0 } == [chatID, chatID])
+        await server.stop()
+
+        // An Ohm that doesn't answer leaves a chat with pages out no tabs, and one with none its usual ones.
+        let refused = await Task.detached { client.socket(forChat: chatID, takenOutPages: ["ab12"]) }.value
+        #expect(refused == nil)
+        let usual = await Task.detached { client.socket(forChat: chatID, takenOutPages: []) }.value
+        #expect(usual == path)
+    }
+
     @Test("ohm mcp outlives Ohm hanging up: the call gets a tool error, and the next call reconnects")
     func bridgeSurvivesOhmRestart() async throws {
         let dir = URL(fileURLWithPath: "/tmp/ohm-hup-\(UUID().uuidString.prefix(8))", isDirectory: true)
         defer { try? FileManager.default.removeItem(at: dir) }
         let socket = dir.appendingPathComponent("mcp.sock")
-        let server = OhmUnixMCPServer(socketURL: socket, dispatcher: AgentToolDispatcher())
+        let server = OhmUnixMCPServer(socketURL: socket, dispatcher: AgentToolDispatcher(bridge: MockBrowserBridge()))
         try await server.start()
         let nonce = await server.sessionNonce
         let bridge = StdioHarness(options: .init(socketPath: socket.path, nonce: nonce))
         func call(_ id: Int) async throws -> [String: Any] {
             let reply = try await bridge.request(
-                id, "tools/call", ["name": "skills_list", "arguments": [String: Any]()])
+                id, "tools/call", ["name": "browser_tabs", "arguments": [String: Any]()])
             #expect(reply["id"] as? Int == id)
             return try #require(reply["result"] as? [String: Any])
         }
@@ -332,7 +423,8 @@ struct RuntimeEdgeCaseTests {
         // Either the reconnect finds no socket or the reply notices the hang-up first; both say what happened.
         #expect(text == OhmSocketClientError.notRunning.description || text.hasPrefix("Ohm closed the connection"))
 
-        let restarted = OhmUnixMCPServer(socketURL: socket, dispatcher: AgentToolDispatcher(), sessionNonce: nonce)
+        let restarted = OhmUnixMCPServer(
+            socketURL: socket, dispatcher: AgentToolDispatcher(bridge: MockBrowserBridge()), sessionNonce: nonce)
         try await restarted.start()
         defer { Task { await restarted.stop() } }
         #expect(try await call(3)["isError"] as? Bool == false)
@@ -414,34 +506,35 @@ struct OhmJSREPLTextAndTimeoutTests {
         #expect(await bridge.lastSnapshotRootRef == "e2")
     }
 
-    @Test("A timeout keeps the logs printed so far and names the tool call or approval it was stuck on")
+    @Test("A timeout keeps the logs so far, names the tool call it was stuck on, and never cuts off an approval")
     func timeoutKeepsLogsAndPendingContext() async throws {
         let bridge = MockBrowserBridge()
         let repl = OhmJSREPL(dispatcher: AgentToolDispatcher(bridge: bridge), timeoutSeconds: 0.5)
-        let stalledApproval = AgentPolicyContext(
+        // Long enough for a busy Mac to reach the approval, which then outlasts it.
+        let patient = OhmJSREPL(dispatcher: AgentToolDispatcher(bridge: bridge), timeoutSeconds: 2)
+        let slowAnswer = AgentPolicyContext(
             trustDialMode: .ask,
             approvalHandler: { _ in
-                try? await Task.sleep(for: .seconds(5))
+                try? await Task.sleep(for: .seconds(3))
                 return false
             })
         let error = await #expect(throws: OhmJSREPLError.self) {
-            _ = try await repl.evaluate(
+            _ = try await patient.evaluate(
                 """
                 await attachActiveBrowserTab();
                 console.log('step 1: attached');
-                console.log('step 2: clicking checkout');
-                await click('r2_checkout');
+                console.log('step 2: opening checkout');
+                await navigate('https://shop.example/checkout');
                 console.log('never printed');
-                """, context: stalledApproval)
+                """, context: slowAnswer)
         }
         let message = "\(try #require(error))"
-        #expect(message.hasPrefix("Timed out after 0.5s"), "\(message)")
-        #expect(message.contains("step 1: attached\nstep 2: clicking checkout"), "\(message)")
+        #expect(!message.contains("Timed out"), "\(message)")
+        #expect(message.contains("declined"), "\(message)")
+        #expect(message.contains("step 1: attached\nstep 2: opening checkout"), "\(message)")
         #expect(!message.contains("never printed"))
-        #expect(message.contains("waiting for approval"), "\(message)")
-        #expect(message.contains("browser_act"), "\(message)")
 
-        // A slow tool call (no approval) is named too; a flood of logs keeps only the latest ones.
+        // A slow tool call is named; a flood of logs keeps only the latest ones.
         await bridge.setIODelay(.seconds(3))
         let slow = await #expect(throws: OhmJSREPLError.self) {
             _ = try await repl.evaluate(
@@ -487,20 +580,6 @@ struct ReplErrorTextAndContextCutTests {
                 == #"loopBreakerTripped(tool: "browser_snapshot", consecutiveCount: 3)"#)
         #expect(OhmSocketClient.plainMessage(#"outer(invalidArguments("Say \"hi\""))"#) == #"Say "hi""#)
         #expect(OhmSocketClient.plainMessage("privateSpaceReadBlocked") == "privateSpaceReadBlocked")
-    }
-
-    @Test("The prompt's live snapshot is cut on a line boundary, never mid-ref")
-    func liveSnapshotCutsOnLineBoundary() async {
-        let lines = (1...400).map { #"[e\#($0)] button "Delete item number \#($0) from the cart""# }
-        let snap = AgentSnapshotResult(
-            tree: lines.joined(separator: "\n"), diff: "", generation: 2,
-            url: "https://shop.example.com/", title: "Cart", refsCount: lines.count)
-        let prompt = await OhmContextLayer.buildSystemPrompt(prompt: "Hi", initialSnapshot: snap)
-        let body = prompt.components(separatedBy: "```\n")[1]
-        let shown = body.components(separatedBy: "\n").filter { $0.hasPrefix("[e") }
-        #expect(!shown.isEmpty)
-        #expect(shown.allSatisfy { lines.contains($0) }, "\(shown.last ?? "")")
-        #expect(body.contains("… (truncated)"))
     }
 }
 
@@ -559,7 +638,7 @@ private actor ScopedReadBridge: OhmBrowserBridge {
     }
 }
 
-@Suite("Ref-scoped reads keep page refs; checkout approval matches whole words")
+@Suite("Ref-scoped reads keep page refs; account buttons speak for themselves")
 struct ScopedReadAndApprovalWordTests {
     @Test("locator('e3').textContent() then locator('e1').click() clicks the real e1, and Place order still asks")
     func textContentKeepsRefs() async throws {
@@ -590,31 +669,13 @@ struct ScopedReadAndApprovalWordTests {
         #expect(await bridge.base.recordedActions.map(\.ref) == ["g1-f0-e1"])
     }
 
-    @Test("Checkout approval keywords match at word boundaries, not inside other words")
-    func approvalKeywordsMatchWords() {
-        func asks(_ ref: String, text: String? = nil, domain: String = "shop.example.com") -> Bool {
-            AgentToolDispatcher.requiresCheckoutOrSubmitApproval(action: "click", ref: ref, text: text, domain: domain)
+    @Test("A button that grants access or deletes an account says so itself")
+    func accountButtons() {
+        for name in ["Authorize app", "Delete account", "deleteAccount", "Allow access", "Yes, delete my account"] {
+            #expect(AgentToolDispatcher.grantsAccessOrDeletesAccount(targetName: name), "\(name)")
         }
-        for ref in [
-            "Place order", "place_order", "place-order", "placeOrder", "Pay now", "pay", "pay_now", "pay-now",
-            "Payment",
-            "checkout", "r_checkout", "Proceed to Checkout", "submit_payment", "Submit payment", "buy now", "Buy_Now",
-            "confirm_order", "Confirm order", "wire", "Wire funds", "transfer", "Transfer money", "delete account",
-            "delete_account", "deleteAccount", "oauth", "Sign in with OAuth2", "Authorize app", "purchase", "Purchased",
-            "Allow consent", "r_pay", "r_oauth", "r_delete_account",
-        ] {
-            #expect(asks("e3 \(ref)"), "\(ref)")
+        for name in ["Don't want a purchase", "Next step", "Email", "Confirm", "Display settings", "Order history"] {
+            #expect(!AgentToolDispatcher.grantsAccessOrDeletesAccount(targetName: name), "\(name)")
         }
-        for domain in ["checkout.stripe.com", "www.paypal.com", "pay.example.com", "secure.authorize.net"] {
-            #expect(asks("e3", domain: domain), "\(domain)")
-        }
-        #expect(asks("e3", text: #"{"name":"processPayment"}"#))
-        for ref in [
-            "Display settings", "Wireless headphones", "Repay later", "Hardwired", "Order history", "Place an ad",
-            "Buy again later", "Displays", "Spayed pets", "Overpay notice",
-        ] {
-            #expect(!asks("e3 \(ref)"), "\(ref)")
-        }
-        #expect(!asks("e3 Wireless", domain: "wireless.example.com"))
     }
 }

@@ -22,11 +22,10 @@ struct CoreChangeBatch {
     var movedPages: [UUID] = []
     var rehostedPages: [PageRehosted] = []
     var adoptedPages: [OfferedPageAdopted] = []
-    /// The tabs each window's commands opened.
-    var openedTabs: [TabsOpened] = []
     var broughtForward: [WindowBroughtForward] = []
     var adoptedWindows: [OfferedWindowAdopted] = []
     var closedTransientPages: [TransientPageClosed] = []
+    var providerSignIns: [SignedInWithProvider] = []
     var closesReady: [CloseReady] = []
     var dataDeleted: [DataDeleted] = []
     var websiteDataRead: [WebsiteDataRead] = []

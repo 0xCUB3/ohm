@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import OhmAgentRuntime
 
@@ -7,11 +8,15 @@ extension OhmIntelligenceHost {
     /// Link for its iPhone, iPad and other Macs.
     static func mac(_ application: BrowserMacApplication) -> OhmIntelligenceHost {
         OhmIntelligenceHost { [unowned application] in
-            OhmIntelligence(
-                local: { _, memory in
-                    OhmMacAskBackend(browser: OhmOhmBrowserBridge(application: application), memory: memory)
-                },
+            let browser = OhmOhmBrowserBridge(application: application)
+            let intelligence = OhmIntelligence(
+                local: { _, memory in OhmMacAskBackend(browser: browser, memory: memory) },
                 hosting: { bridge, ask in OhmMacDeviceLinkHost(application: application, bridge: bridge, ask: ask) })
+            intelligence.ask.openLink = {
+                browser.openLink($0, from: $1, inBackground: NSEvent.modifierFlags.contains(.command))
+            }
+            intelligence.ask.readFolder = WorkspaceFolderFacts.facts
+            return intelligence
         }
     }
 }

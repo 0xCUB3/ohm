@@ -5,13 +5,6 @@ import AppKit
 @MainActor
 enum BrowserPageLinkClipboard {
     @discardableResult
-    static func copy(_ links: [BrowserCopiedLink]) -> Bool {
-        let addresses = links.compactMap(\.url?.absoluteString)
-        guard !addresses.isEmpty, addresses.count == links.count else { return false }
-        return write(addresses.joined(separator: "\n"))
-    }
-
-    @discardableResult
     static func copy(_ link: BrowserCopiedLink?) -> Bool {
         guard let url = link?.url else { return false }
         return write(url.absoluteString)

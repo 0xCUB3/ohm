@@ -1,6 +1,7 @@
 #if OHM_CHROMIUM_HOST
     import AppKit
     import Observation
+    import SwiftUI
 
     /// Hosts the view of one Chromium page. Chromium's C++ binding creates,
     /// loads and closes the page when the core asks, under the identity the
@@ -31,6 +32,9 @@
         /// Ohm's own drag of a link out of the page.
         weak var linkDrag: BrowserLinkDragController?
         private var host: (any OhmMacShell)? { engine?.host }
+        var engineStore: ChromiumEngineStore? { engine?.store }
+        /// False while the engine is on its way to this Mac.
+        var canDraw: Bool { engineStore.map { $0.state == .ready } ?? true }
         private var created = false
         /// Whether the engine shows the page now, as this page last asked it
         /// to, so a surface that joins its window and its host at once, or a
@@ -39,19 +43,6 @@
         private(set) var disposed = false
         /// What waits for the engine: each script evaluation by its identity.
         var evaluations: [UUID: CheckedContinuation<String?, Never>] = [:]
-        /// Whether the page's tab shows its sound, so a page the engine creates
-        /// after its tab began showing it starts measuring as it is created.
-        @ObservationIgnored private var observesSpectrum = false
-        /// The engine's measure of the sound the page plays, which it takes
-        /// only while the page's tab shows it.
-        @ObservationIgnored
-        private(set) lazy var audioSpectrum: BrowserAudioSpectrumFeed? = BrowserAudioSpectrumFeed(observe: {
-            [weak self] observed in
-            guard let self else { return }
-            observesSpectrum = observed
-            guard created else { return }
-            pages?.request(ObserveAudioSpectrum(pageID: pageID, observed: observed))
-        })
 
         /// A page the core opened, which Chromium's binding creates.
         init(id: UUID, engine: ChromiumEngine) {
@@ -178,6 +169,7 @@
             view.frame = surface.bounds
             view.autoresizingMask = [.width, .height]
             surface.addSubview(view)
+            surface.updateWaitingView()
         }
 
         /// What takes focus back from a page the engine focused: a text
@@ -199,19 +191,12 @@
         /// names.
         var mediaSessionLocation: String?
 
-        /// The extension actions the page's toolbar offers, with each one's state
-        /// for the page's own tab.
-        var extensions: [BrowserExtensionActionPresentation] {
-            guard created, let pages else { return [] }
-            return pages.request(PageExtensions(pageID: pageID)).actions.map(BrowserExtensionActionPresentation.init)
-                .sorted { $0.displayName.localizedStandardCompare($1.displayName) == .orderedAscending }
-        }
-
-        func runExtension(_ extensionID: String, anchor: BrowserExtensionPopupAnchor? = nil) {
-            guard created, !disposed else { return }
-            let anchor =
-                anchor ?? BrowserExtensionPopupAnchor(screenPoint: NSEvent.mouseLocation, sourceWindow: surface.window)
-            guard let source = anchor.presentationSource(fallbackWindow: surface.window) else { return }
+        /// Runs the extension's action on this page, whose popup points at the
+        /// extension's icon in the page's window.
+        func runExtension(_ extensionID: String) {
+            guard created, !disposed, let window = surface.window,
+                let source = BrowserExtensionAnchor.source(for: extensionID, in: window)
+            else { return }
             if host?.runExtension(extensionID, page: pageID, anchorView: source.view, anchorRect: source.rect) != true {
                 ChromiumComposition.showNativeNotice(
                     String(localized: "This extension action is unavailable on this page."),
@@ -266,32 +251,16 @@
             return pages.request(LayoutInspector(pageID: pageID, width: size.width, height: size.height))
         }
 
-        /// The inspector for this page is going away, whatever closed it. The core
-        /// clears its developer-panel selection so the next Console or Elements
-        /// command opens an inspector instead of trying to close a closed one.
-        func developerPanelDidClose() {
-            guard !disposed else { return }
-            observer(BrowserPageDeveloperPanelClosed())
-        }
-
         /// The Chrome Web Store listing this page is showing asked Ohm to install
         /// or remove the extension it is about. The engine has already checked that
         /// the extension is the one the page's own URL names, and the destination is
         /// this page's own Space, which the core refuses for a private window, a
         /// locked Space or one being deleted, so a listing never reaches another.
         func performStoreRequest(_ extensionID: String, removes: Bool) {
-            let store = ChromiumComposition.extensions
-            guard let spaceID = ChromiumComposition.core?.state.pages[pageID]?.spaceID,
-                let space = store.space(spaceID)
-            else {
-                refreshStoreState()
-                return
-            }
-            let refresh: @MainActor () -> Void = { [weak self] in self?.refreshStoreState() }
-            if removes {
-                store.confirmRemoval(extensionID, in: space, completion: refresh)
-            } else {
-                store.install(extensionID, in: space, anchor: surface, completion: refresh)
+            Task { [weak self, pageID] in
+                await ChromiumComposition.core?.engines.macExtensions?
+                    .answerListing(extensionID, removes: removes, on: pageID)
+                self?.refreshStoreState()
             }
         }
 
@@ -300,21 +269,6 @@
         private func refreshStoreState() {
             guard created else { return }
             pages?.request(RefreshStoreListing(pageID: pageID))
-        }
-
-        /// The extension a store listing names. A listing is `/detail/<id>` or
-        /// `/detail/<name>/<id>`, and its reviews and support pages add a segment
-        /// after the identifier.
-        static func webStoreExtensionID(_ url: URL?) -> String? {
-            guard let url, url.webScheme == .https, url.host == "chromewebstore.google.com"
-            else { return nil }
-            let parts = Array(url.pathComponents.dropFirst())
-            guard parts.count >= 2, parts[0] == "detail" else { return nil }
-            let isID: (String) -> Bool = { candidate in
-                candidate.count == 32 && candidate.allSatisfy({ ("a"..."p").contains(String($0)) })
-            }
-            if parts.count > 2, isID(parts[2]) { return parts[2] }
-            return isID(parts[1]) ? parts[1] : nil
         }
 
         /// A page still being created takes the zoom once it exists.
@@ -361,24 +315,20 @@
         /// core records an answer the person asks it to remember.
         func ask(_ asked: PermissionAsked, dismissal: BrowserPromptDismissal) {
             guard let promptPresenter else {
-                engine?.answer(AnswerPermission(promptID: asked.promptID, grants: false, remembers: false))
+                engine?.answer(LeavePermission(promptID: asked.promptID))
                 return
             }
             promptPresenter.ask(asked, dismissal: dismissal)
         }
 
-        /// The engine created the page: the page's scripts go in, its sound is
-        /// measured if its tab already shows it, and its view goes on screen if
-        /// it has a window to go in.
+        /// The engine created the page: the page's scripts go in, and its view
+        /// goes on screen if it has a window to go in.
         func viewReady() {
             guard !created else { return }
             created = true
             for script in contentScripts {
                 pages?.request(
                     AddContentScript(pageID: pageID, source: script.source, mainFrameOnly: script.mainFrameOnly))
-            }
-            if observesSpectrum {
-                pages?.request(ObserveAudioSpectrum(pageID: pageID, observed: true))
             }
             attachIfPossible()
         }
@@ -424,10 +374,30 @@
                 }
             }
         }
+        /// Shown while the engine comes to this Mac for the first time.
+        private var waitingView: NSView?
         /// The engine's page view. The DevTools frontend is a sibling, so the page
         /// is whichever subview is not it.
         private var engineView: NSView? {
-            subviews.first { $0 !== devToolsView }
+            subviews.first { $0 !== devToolsView && $0 !== waitingView }
+        }
+        func updateWaitingView() {
+            guard window != nil, engineView == nil, let store = page?.engineStore, store.state != .ready else {
+                waitingView?.removeFromSuperview()
+                waitingView = nil
+                return
+            }
+            guard waitingView == nil else { return }
+            let view = NSHostingView(
+                rootView: ChromiumEngineWaitingView(
+                    store: store,
+                    leave: { [weak self] in
+                        _ = self?.page?.menuHost?.corePage.move(to: .webKit)
+                    }))
+            view.frame = bounds
+            view.autoresizingMask = [.width, .height]
+            addSubview(view)
+            waitingView = view
         }
         override func layout() {
             super.layout()
@@ -492,12 +462,14 @@
         }
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
+            updateWaitingView()
             if window != nil { page?.attachIfPossible() } else { page?.detach() }
         }
         func didAttach(to host: BrowserWebHostView) { page?.attachIfPossible() }
         /// A Chromium page shown again composes a new frame before it draws
-        /// anything; see `BrowserNativePageSurfaceLifecycle`.
-        var holdsReplacedPageUntilDrawn: Bool { true }
+        /// anything; see `BrowserNativePageSurfaceLifecycle`. One waiting for the
+        /// engine to arrive says so instead.
+        var holdsReplacedPageUntilDrawn: Bool { page?.canDraw ?? true }
         /// Leaving a host changes nothing for the page by itself: the page
         /// hides when its view leaves the window, and a view moving to another
         /// host in the window stays shown, or hides, as `didAttach(to:)` finds
@@ -506,7 +478,6 @@
         func presentationDidChange(in host: BrowserWebHostView) {
             page?.presentationDidChange(takingFocus: host.allowsPageFocus)
         }
-        func presentationGeometryDidChange() { layoutEngineView() }
         /// How the host this surface is in shows its page.
         var presentation: BrowserPagePresentation {
             (superview as? BrowserWebHostView)?.presentation ?? .presented
@@ -577,12 +548,6 @@
         func activateMediaSession(documentIdentifier: String) {
             guard created else { return }
             pages?.request(ActivateMediaSession(pageID: pageID, document: documentIdentifier))
-        }
-
-        func performMediaSessionAction(_ action: MediaSessionAction, documentIdentifier: String) {
-            guard created else { return }
-            pages?.request(
-                PerformMediaAction(pageID: pageID, document: documentIdentifier, action: action))
         }
 
         func setMediaSessionMuted(_ muted: Bool, documentIdentifier: String) {

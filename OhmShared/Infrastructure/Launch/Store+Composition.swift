@@ -30,7 +30,7 @@ extension BrowserStore {
         credentialVault: any CredentialVault
     ) -> BrowserStore {
         BrowserStore(
-            credentialVault: credentialVault,
+            opening: .app, credentialVault: credentialVault,
             workspaceKind: .persistent,
             family: BrowserStoreFamily(stored: stored, storage: core, favicons: favicons),
             core: core
@@ -65,14 +65,17 @@ extension BrowserStore {
     ) -> BrowserStore {
         if launchEnvironment.presentsDesktopComparison {
             return BrowserStore(
-                credentialVault: InMemoryCredentialVault(), workspaceKind: .practice,
+                opening: .app, credentialVault: KeychainCredentialVault.inMemory(), workspaceKind: .practice,
                 family: BrowserStoreFamily(startingAs: .practice, in: core), core: core)
         }
         // The fixture opens as a seed, which the core repairs and never saves
         // or syncs: only the session the core keeps in its file syncs.
         return BrowserStore(
-            seed: isolatedFixtureSeed(for: launchEnvironment) ?? .firstInstall,
-            credentialVault: InMemoryCredentialVault(), core: core)
+            opening: .app, credentialVault: KeychainCredentialVault.inMemory(), workspaceKind: .persistent,
+            family: BrowserStoreFamily(
+                seed: isolatedFixtureSeed(for: launchEnvironment) ?? .firstInstall, workspaceKind: .persistent,
+                core: core),
+            core: core)
     }
 
     private static func persistentIsolatedLaunch(
@@ -92,7 +95,7 @@ extension BrowserStore {
         // passwords in memory while the rest of its store persists.
         let credentialVault: any CredentialVault =
             launchEnvironment.usesInMemoryCredentialVault
-            ? InMemoryCredentialVault() : KeychainCredentialVault(core: core, servicePrefix: namespace)
+            ? KeychainCredentialVault.inMemory() : KeychainCredentialVault(core: core, servicePrefix: namespace)
         return production(
             stored: stored, core: core, favicons: favicons, credentialVault: credentialVault)
     }
@@ -195,7 +198,7 @@ extension BrowserStore {
     /// private template and keeps nothing.
     static func privateBrowsing(core: OhmKernel = OhmKernel()) -> BrowserStore {
         BrowserStore(
-            credentialVault: PrivateBrowsingCredentialVault(),
+            opening: .app, credentialVault: PrivateBrowsingCredentialVault(),
             workspaceKind: .private,
             family: BrowserStoreFamily(privateIn: core),
             core: core

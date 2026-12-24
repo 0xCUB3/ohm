@@ -1,8 +1,6 @@
 import Dispatch
-import Observation
 import SwiftUI
 import UIKit
-import UniformTypeIdentifiers
 import WebKit
 
 extension MobileBrowserPage: WKUIDelegate {
@@ -101,10 +99,7 @@ extension MobileBrowserPage: WKUIDelegate {
         }
         let onShare: @MainActor (URL) -> Void = { cleanedURL in
             MobileBrowserDialogPresenter.present(
-                UIActivityViewController(activityItems: [cleanedURL], applicationActivities: nil),
-                from: nil,
-                fallback: {}
-            )
+                UIActivityViewController(activityItems: [cleanedURL], applicationActivities: nil))
         }
         let sanitized: ([UIMenuElement]) -> [UIMenuElement] = { suggested in
             Self.superCopyLinkActions(suggested, link: copiedLink, onCopy: onCopy, onShare: onShare)

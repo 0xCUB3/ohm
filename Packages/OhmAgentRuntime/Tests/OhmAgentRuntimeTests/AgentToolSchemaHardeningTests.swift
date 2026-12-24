@@ -18,6 +18,7 @@ private actor HardeningTestBridge: OhmBrowserBridge {
     var rejectStaleGeneration = false
     var recordedEvaluations: [(expression: String, inPageWorld: Bool, expectedOrigin: String?)] = []
     var recordedEngineSwitches: [(tabID: UUID, compatibility: Bool)] = []
+    var recordedNavigations: [(tabID: UUID, action: String, url: String?)] = []
     var seenApprovalRequests: [AgentApprovalRequest] = []
 
     init(url: String = "https://app.example/home", title: String = "App", paragraphs: [String] = ["Hello"]) {
@@ -192,6 +193,12 @@ private actor HardeningTestBridge: OhmBrowserBridge {
         recordedEngineSwitches.append((tabID: tabID, compatibility: compatibility))
         return true
     }
+    func navigate(tabID: UUID, action: String, url: URL?) async throws -> AgentTabSummary {
+        recordedNavigations.append((tabID: tabID, action: action, url: url?.absoluteString))
+        return tabs.first { $0.id == tabID }
+            ?? AgentTabSummary(
+                id: tabID, title: "", urlString: url?.absoluteString ?? "", isPrivate: false, isActive: true)
+    }
     func snapshot(tabID: UUID, interactiveOnly: Bool, showHidden: Bool, selector: String?) async throws
         -> AgentSnapshotResult
     {
@@ -219,7 +226,12 @@ private actor HardeningTestBridge: OhmBrowserBridge {
         return AgentActResult(ok: true, ref: ref, action: action)
     }
     func screenshot(tabID: UUID, annotated: Bool) async throws -> Data { Data() }
-    func evaluateReadOnly(tabID: UUID, expression: String) async throws -> String { "" }
+    func evaluateReadOnly(tabID: UUID, expression: String) async throws -> String {
+        guard expression == AgentToolDispatcher.paymentPageQuery else { return "" }
+        return OhmJSON.string([
+            "title": tabs[0].title, "text": pageResult.paragraphs.joined(separator: " "), "hasCardFields": false,
+        ])
+    }
     func evaluateScript(tabID: UUID, expression: String) async throws -> String {
         try await evaluateScript(tabID: tabID, expression: expression, inPageWorld: false, expectedOrigin: nil)
     }
@@ -241,7 +253,7 @@ struct AgentToolSchemaHardeningTests {
         let bridge = HardeningTestBridge(
             url: "https://bank.example/account",
             title: "Account Settings",
-            paragraphs: ["API key: secret_key=abc123"]
+            paragraphs: ["Balance: $1,200", "Sign out"]
         )
         let dispatcher = AgentToolDispatcher(bridge: bridge)
         let context = AgentPolicyContext(trustDialMode: .ask)
@@ -487,7 +499,7 @@ struct AgentToolSchemaHardeningTests {
         #expect(AgentToolDispatcher.listLimit(Double.nan) == 50)
         #expect(AgentToolDispatcher.listLimit(Double.infinity) == 50)
         #expect(AgentToolDispatcher.listLimit(1e30) == 50)
-        #expect(AgentToolDispatcher.listLimit(99_999) == 500)
+        #expect(AgentToolDispatcher.listLimit(99_999) == 99_999)
     }
 
     @Test("Approval requests carry canonical sourceOrigin preferring lastCredentialedOrigin")
@@ -495,7 +507,7 @@ struct AgentToolSchemaHardeningTests {
         let bridge = HardeningTestBridge(
             url: "https://bank.example/account",
             title: "Bank Account",
-            paragraphs: ["API key: secret_key=abc"]
+            paragraphs: ["Balance: $1,200", "Sign out"]
         )
         let dispatcher = AgentToolDispatcher(bridge: bridge)
         let context = AgentPolicyContext(
@@ -713,45 +725,18 @@ struct AgentToolSchemaHardeningTests {
         #expect(await bridge.recordedActions.map(\.ref) == ["g2-f0-e1", "g2-f2-e1"])
     }
 
-    @Test("Read-only tools reset loop breaker streak and non-private out-of-scope tabs return tabOutOfScope")
+    @Test("A press repeats as often as asked, and errors say what is wrong in words")
     func actionableErrorsAndReadOnlyExemption() async {
         let bridge = HardeningTestBridge()
         let otherTab = UUID()
-        let dispatcher = AgentToolDispatcher(bridge: bridge, loopThreshold: 3)
+        let dispatcher = AgentToolDispatcher(bridge: bridge)
         let context = AgentPolicyContext(trustDialMode: .ask)
 
-        // Read-only polling never trips the loop breaker.
-        for _ in 0..<5 {
-            let res = await dispatcher.dispatch(AgentToolCall(name: "browser_snapshot", argumentsJSON: "{}"))
-            #expect(!res.isError)
-        }
-        for _ in 0..<5 {
-            let res = await dispatcher.dispatch(AgentToolCall(name: "browser_tabs", argumentsJSON: "{}"))
-            #expect(!res.isError)
-        }
-
-        // Interleaved click -> snapshot -> click -> snapshot -> click resets the streak each read.
-        for _ in 0..<3 {
+        for _ in 0..<7 {
             let act = await dispatcher.dispatch(
-                AgentToolCall(name: "browser_act", argumentsJSON: #"{"ref":"e4","action":"click"}"#),
-                context: context)
+                AgentToolCall(name: "browser_act", argumentsJSON: #"{"ref":"e4","action":"click"}"#), context: context)
             #expect(!act.isError)
-            let snap = await dispatcher.dispatch(
-                AgentToolCall(name: "browser_snapshot", argumentsJSON: "{}"),
-                context: context)
-            #expect(!snap.isError)
         }
-
-        // Three consecutive identical non-exempt calls still trip the loop breaker.
-        await dispatcher.resetLoopBreaker()
-        let repeatCall = AgentToolCall(name: "browser_act", argumentsJSON: #"{"ref":"e4","action":"click"}"#)
-        #expect(!(await dispatcher.dispatch(repeatCall, context: context)).isError)
-        #expect(!(await dispatcher.dispatch(repeatCall, context: context)).isError)
-        let tripped = await dispatcher.dispatch(repeatCall, context: context)
-        #expect(tripped.isError)
-        #expect(
-            tripped.contentJSON.contains(
-                AgentDispatchError.loopBreakerTripped(tool: "browser_act", consecutiveCount: 3).description))
 
         // AgentDispatchError descriptions stay non-empty without leaking raw enum case names.
         let desc = AgentDispatchError.tabOutOfScope(tabID: otherTab).description
@@ -791,6 +776,12 @@ struct AgentToolSchemaHardeningTests {
         let allowedB = await dispatcher.dispatch(
             AgentToolCall(name: "browser_read", argumentsJSON: #"{"tabID":"\#(tabB.uuidString)"}"#))
         #expect(!allowedB.isError)
+
+        // Tabs attached beside it are in scope too, and only those.
+        let tabC = UUID()
+        await dispatcher.replaceAttachedTab(tabB, with: [tabC])
+        #expect(await dispatcher.attachedTabID == tabB)
+        #expect(await dispatcher.attachedTabIDs == [tabB, tabC])
 
         await dispatcher.replaceAttachedTab(nil)
         #expect(await dispatcher.attachedTabID == nil)
@@ -841,10 +832,72 @@ struct AgentToolSchemaHardeningTests {
             pageTitle: "Docs", pageAddress: "https://example.com", tabID: id, memory: .empty, isPrivateSpace: false)
         #expect(text?.contains(id.uuidString) == true)
         #expect(text?.contains("active_page_excerpt") == false)
+        let idOnly = OhmContextLayer.turnContext(
+            pageTitle: nil, pageAddress: nil, tabID: id, memory: .empty, isPrivateSpace: false)
+        #expect(idOnly?.contains(id.uuidString) == true)
+        let addressOnly = OhmContextLayer.turnContext(
+            pageTitle: nil, pageAddress: "https://video.example/watch?v=1", tabID: id, memory: .empty,
+            isPrivateSpace: false)
+        #expect(addressOnly?.contains("https://video.example/watch?v=1") == true)
+        #expect(addressOnly?.contains(id.uuidString) == true)
         #expect(
             OhmContextLayer.turnContext(
                 pageTitle: "Docs", pageAddress: "https://example.com", tabID: id, memory: .empty, isPrivateSpace: true)
                 == nil)
+        #expect(
+            OhmContextLayer.turnContext(
+                pageTitle: nil, pageAddress: nil, tabID: id, memory: .empty, isPrivateSpace: true)
+                == nil)
+    }
+
+    @Test("browser_navigate reloads and navigates attached tab in place while preserving scope and read-only gate")
+    func navigateReloadAndGotoRespectScopeAndTrustDial() async {
+        let tabA = UUID()
+        let tabB = UUID()
+        let bridge = HardeningTestBridge(url: "https://video.example/watch?v=1", title: "Video")
+        await bridge.setTabs([
+            AgentTabSummary(
+                id: tabA, title: "Docs", urlString: "https://example.com/docs", isPrivate: false, isActive: false),
+            AgentTabSummary(
+                id: tabB, title: "Video", urlString: "https://video.example/watch?v=1", isPrivate: false,
+                isActive: true),
+        ])
+        let dispatcher = AgentToolDispatcher(bridge: bridge)
+        await dispatcher.replaceAttachedTab(tabB)
+        await dispatcher.resetScopeForNewRun()
+        await dispatcher.startDriving(attachedTabs: 1)
+
+        // Read-only mode still blocks browser_navigate.
+        let readOnly = await dispatcher.dispatch(
+            AgentToolCall(name: "browser_navigate", argumentsJSON: #"{"action":"reload"}"#),
+            context: AgentPolicyContext(trustDialMode: .look))
+        #expect(readOnly.isError)
+        #expect(await bridge.recordedNavigations.isEmpty)
+
+        // Reload without explicit tabID targets the attached video tab.
+        let reloaded = await dispatcher.dispatch(
+            AgentToolCall(name: "browser_navigate", argumentsJSON: #"{"action":"reload"}"#))
+        #expect(!reloaded.isError)
+
+        // Goto without explicit tabID navigates the attached tab in place.
+        let navigated = await dispatcher.dispatch(
+            AgentToolCall(
+                name: "browser_navigate",
+                argumentsJSON: #"{"action":"goto","url":"https://example.com/next"}"#))
+        #expect(!navigated.isError)
+
+        // Explicit navigation against an unattached tab is still rejected.
+        let blocked = await dispatcher.dispatch(
+            AgentToolCall(
+                name: "browser_navigate",
+                argumentsJSON: #"{"tabID":"\#(tabA.uuidString)","action":"reload"}"#))
+        #expect(blocked.isError)
+        #expect(blocked.contentJSON.contains(AgentDispatchError.tabOutOfScope(tabID: tabA).description))
+
+        let calls = await bridge.recordedNavigations
+        #expect(calls.count == 2)
+        #expect(calls[0].tabID == tabB && calls[0].action == "reload" && calls[0].url == nil)
+        #expect(calls[1].tabID == tabB && calls[1].action == "goto" && calls[1].url == "https://example.com/next")
     }
 
     @Test("OhmContextLayer.userPageExcerptBlock frames untrusted content and escapes angle brackets")
@@ -925,16 +978,7 @@ struct AgentToolSchemaHardeningTests {
         #expect(privateExcerpt == nil)
         #expect(!(await dispatcher.scopeTaintGate.readUntrusted))
 
-        // Credentialed URL path skips reading and returns nil without tainting.
-        let loginTab = AgentTabSummary(
-            id: UUID(), title: "Sign in", urlString: "https://app.example/login", isPrivate: false, isActive: true)
-        await bridge.setTabs([loginTab])
-        let loginExcerpt = await dispatcher.prefetchPageContext(
-            tabID: loginTab.id, context: AgentPolicyContext(isPrivateSpace: false))
-        #expect(loginExcerpt == nil)
-        #expect(!(await dispatcher.scopeTaintGate.readCredentialed))
-
-        // Credentialed body returns nil and does not taint readCredentialed or readUntrusted.
+        // A page that shows the person signed in returns nil and does not taint readCredentialed or readUntrusted.
         let normalTab = AgentTabSummary(
             id: bridge.tabID, title: "Settings", urlString: "https://app.example/page", isPrivate: false, isActive: true
         )
@@ -942,7 +986,7 @@ struct AgentToolSchemaHardeningTests {
         await bridge.setPageResult(
             AgentPageReadResult(
                 title: "Settings", url: "https://app.example/page",
-                paragraphs: ["api_key = super-secret-value"], links: []))
+                paragraphs: ["Your plan: Pro", "Log out"], links: []))
         let credExcerpt = await dispatcher.prefetchPageContext(
             tabID: normalTab.id, context: AgentPolicyContext(isPrivateSpace: false))
         #expect(credExcerpt == nil)

@@ -2,7 +2,7 @@
 title: Content blocking and site permissions
 description: Block ads and trackers everywhere, and control camera, microphone, pop-ups, downloads, and external apps per Space.
 slug: /content-blocking-and-site-permissions
-keywords: [ad blocking, content blocking, ads, trackers, filter lists, strict, block element, permissions, camera, microphone, pop-ups, downloads]
+keywords: [ad blocking, content blocking, ads, trackers, filter lists, cookie notices, my filters, block element, permissions, camera, microphone, pop-ups, downloads]
 ---
 
 # Content blocking and site permissions
@@ -13,19 +13,19 @@ Privacy decisions belong to the current Space. A permission granted to a work ac
 
 Ohm blocks ads and trackers with the filter lists that ad blockers use: EasyList, EasyPrivacy and uBlock Origin's lists, plus a regional list for your language. It applies on iPhone, iPad and Mac, to Chromium and WebKit pages alike. Blocked ads leave no empty boxes behind, and floating video players are hidden. Like uBlock Origin, Ohm also runs the small fixes the lists include for sites that work around ad blockers. The lists download from their maintainers and stay up to date on their own.
 
-Open **Settings → Ad Blocking** and choose how much Ohm blocks:
+Open **Settings → Ad Blocker** to choose what goes. **Block** has ads, trackers, and malware and scams. **Hide** has cookie notices, mobile app banners, pop-ups, social and chat widgets, AI features and other annoyances. Ohm starts with everything under Block, the cookie notices and the app banners, much as Brave and uBlock Origin do. If you had turned blocking off in every Space, it starts off.
 
-- **Off** blocks nothing.
-- **Balanced** blocks ads and trackers while keeping sites working. This is where Ohm starts, unless you had turned blocking off in every Space, when it starts at Off.
-- **Strict** also hides cookie notices and other annoyances, and adds AdGuard's ad list. A few sites may not work.
+Each of these is a set of filter lists, and you can choose the lists yourself:
 
-Each level turns the filter lists below it on or off. You can still turn a single list on or off; the setting then says **Customized**, and its reset button brings back the level's lists. **Update Now** downloads every list again.
+- **Filter Lists** shows every list by category, with regional ones for more than 30 languages. Search for a name or a language, turn a list on or off, and see how many rules it has, when it last updated and where it comes from. **Applies to** keeps a list to some websites, or off them. A switch marked Custom has lists of your choosing behind it, and **Restore Defaults** goes back to Ohm's.
+- **Add List** takes one address or several, pasted text, or files. A list from an address stays up to date like the built-in ones. You can name it and choose its category.
+- **My Filters** is a plain editor for rules of your own, in the syntax uBlock Origin uses. It says which lines Ohm can't use and why, and can import and export them.
 
-Under **Your Lists**, subscribe to any other list by its address; it stays up to date like the built-in ones. Under **My Filters**, write your own rules, one per line, in the lists' syntax, then choose **Save**. Ad blocking settings stay on the device and don't sync.
+**Update Lists** says how often Ohm looks for new versions, and **Update Now** looks at once. **Export** and **Import** carry all of it to another device in one file. With [Sync](../spaces/sync-across-devices.md) on, your other devices follow by themselves. A list for phones follows only your phones and tablets, or only your Macs.
 
-To hide something the lists miss, choose **Block Element** from the page's actions, or on Mac from the **Page** menu or by right-clicking it. Point at the element, or tap it. The bar at the bottom shows what you picked; use its arrows to choose the larger element around it or the smaller one inside, then choose **Block**. Ohm adds the rule to My Filters for that site. To bring back what you blocked on a site, choose **Show Blocked Elements** from the same place.
+To hide something the lists miss, choose **Hide Elements** from the shield in the Mac's toolbar, from the **Page** menu or by right-clicking the page, or from the page menu in the address bar on iPhone and iPad. Click or tap what you want to hide, and it goes at once. Press and drag away from it to take in something bigger. Undo brings the last one back, and **Done** keeps the rest hidden. To bring something back later, open the shield on Mac, or **Ad Blocker** in the page menu on iPhone and iPad, and choose **Show** beside it, or choose **Show Hidden Elements** from the Page menu for all of it.
 
-When a site doesn’t work with blocking, choose **Turn Off Blocking on** the site from the page’s actions, or assign **Toggle Content Blocking** a shortcut. The site stays unblocked in every Space until you turn blocking on again from the same place or from **Sites with Blocking Off** in Settings → Ad Blocking. Turned off from a private window, it stays unblocked only until Ohm quits.
+When a site doesn’t work with blocking, choose **Turn Off Blocking on** the site from the page’s actions, or assign **Toggle Content Blocking** a shortcut. The site stays unblocked in every Space until you turn blocking on again from the same place or from the paused sites in **Settings → Ad Blocker**, which leave out sites you turned it off for in a Space that is locked now. Turned off from a private window, it stays unblocked only until Ohm quits.
 
 On Chromium pages, a content-blocking extension you install works alongside the lists. Extensions do not run on WebKit pages.
 
@@ -46,13 +46,17 @@ Ohm can remember decisions for:
 - Automatic downloads
 - Opening external apps
 
-Open Site Controls on the affected page to inspect or reset the decision. The Space’s privacy settings list its saved site permissions: on Mac, open Settings, select the Space in the sidebar, then select **Privacy**; on iPhone and iPad, open **Settings → Privacy** and choose the Space.
+On Mac, a site's question has a **Remember my decision** box. Leave it off and nothing is saved. To inspect or reset a saved decision, open **Settings → Privacy**, choose the Space, and select **Manage Website Permissions…**.
 
-Screen sharing asks what to share each time. You can block it for a site, but cannot preapprove a tab, screen or window. On pages that run in Chromium on Mac, Ohm first lists the tabs in the same Space, and can share a tab's audio. Choose Window or Screen to use the macOS picker instead, which shares no audio. While a tab is shared, it and the sharing page show a bar with Stop sharing, and the shared tab is outlined in the sidebar. Minimize a bar to hide it until you come back to that tab. To stop from the sidebar, right-click either tab and choose Stop Sharing. Clicking the sharing symbol on a shared tab also offers to go to the tab it is shared to.
+On iPhone and iPad, a site that wants your location, camera or microphone asks in an alert with **Don’t Allow** and **Allow**, and Ohm doesn’t save your answer. The first time you allow each of these, iOS also asks whether Ohm may use it. **Always Allow**, for opening another app, is saved. Once a site has something saved, **Settings > Privacy** lists it under Website permissions, where you can change it or swipe to remove it.
+
+An answer that isn’t saved lasts until the page reloads, goes to another page or closes. Another tab asks for itself. On pages that run in Chromium, a page that lets another site inside it use a permission shares its own answer with that site. On pages that run in WebKit, locking the Space ends it too.
+
+Screen sharing asks what to share each time. You can block it for a site, but cannot preapprove a screen or window. On Mac, the macOS picker lists your windows and screens, and choosing nothing tells the site no. While you share a window, macOS replaces its red, yellow and green buttons with a purple one, whose menu stops the sharing.
 
 ## Notifications
 
-Allow the site in Ohm and allow Ohm in macOS notification settings to receive notifications. On Mac, **Settings → Privacy → System permissions** shows whether macOS allows it. Document notifications belong to their open page. Chromium also supports local service-worker and extension notifications while Ohm runs, including a service worker's notification after its tab closes. Private profiles do not deliver these background notifications. Locking a Space or revoking its site permission withdraws notifications it can no longer show.
+Allow the site in Ohm and allow Ohm in macOS notification settings to receive notifications. Document notifications belong to their open page. Chromium also supports local service-worker and extension notifications while Ohm runs, including a service worker's notification after its tab closes. Private profiles do not deliver these background notifications. Locking a Space or revoking its site permission withdraws notifications it can no longer show.
 
 Remote Web Push delivery is not available in Ohm's Chromium build: it needs Google's push service, which gives the browser a persistent identity. Local service-worker notifications do not mean that a site can receive server pushes or wake Ohm after it quits.
 

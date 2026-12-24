@@ -3,11 +3,6 @@ import Observation
 
 @MainActor
 protocol BrowserMediaSessionCommandEndpoint: AnyObject {
-    func performMediaSessionAction(
-        _ action: MediaSessionAction,
-        documentIdentifier: String
-    )
-
     func setMediaSessionMuted(
         _ muted: Bool,
         documentIdentifier: String
@@ -130,8 +125,6 @@ struct BrowserMediaSessionSnapshot: Equatable, Identifiable, Sendable {
     let isMuted: Bool
     let availableActions: Set<MediaSessionAction>
     let orderingOrdinal: UInt64
-
-    var displayTitle: String { title ?? ownerTitle ?? String(localized: "Untitled media") }
 }
 
 @Observable
@@ -157,6 +150,10 @@ final class BrowserMediaSessionStore {
     @ObservationIgnored private var ordinalByID: [BrowserMediaSessionID: UInt64] = [:]
     @ObservationIgnored private var nextOrdinal: UInt64 = 1
     @ObservationIgnored private var dismissedIDs: Set<BrowserMediaSessionID> = []
+    /// Whether a tab plays without sound until the person hears it, as one an agent opened does.
+    @ObservationIgnored var silences: ((UUID) -> Bool)?
+    /// The tabs the person opened or kept, which play with sound from then on.
+    @ObservationIgnored private var heardTabIDs: Set<UUID> = []
 
     /// Applies one page report. Which reports count, what they do to the
     /// session, the ordinal it is shown by, the remembered-identity window and
@@ -321,6 +318,16 @@ final class BrowserMediaSessionStore {
         if next != sessions {
             sessions = next
         }
+        for session in next where session.playbackState != .none && !session.isMuted {
+            let tabID = session.owner.tabID
+            if !heardTabIDs.contains(tabID), silences?(tabID) == true { setMuted(true, session) }
+        }
+    }
+
+    /// Lets tab `tabID` play with sound, now that the person has it.
+    func hear(_ tabID: UUID) {
+        guard silences?(tabID) == true, heardTabIDs.insert(tabID).inserted else { return }
+        for session in sessions where session.owner.tabID == tabID { setMuted(false, session) }
     }
 
     private static func boundedFallbackTitle(_ title: String?) -> String? {
@@ -334,15 +341,6 @@ final class BrowserMediaSessionStore {
 }
 
 extension BrowserMediaSessionStore {
-    func perform(_ action: MediaSessionAction, on session: BrowserMediaSessionSnapshot) {
-        guard let endpoint = endpointsByID[session.id]?.value,
-            session.availableActions.contains(action)
-        else { return }
-        endpoint.performMediaSessionAction(
-            action,
-            documentIdentifier: session.id.documentIdentifier
-        )
-    }
 }
 
 extension BrowserMediaSessionStore: BrowserMediaSessionDispositionPerformer {

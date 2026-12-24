@@ -17,14 +17,7 @@ import { DevEngineCommands } from "./DevEngineCommands";
 import { DevPage } from "./DevPage.svelte";
 import { DevPageRequests } from "./DevPageRequests";
 import { DevTransport } from "./DevTransport";
-import { FindSnapshotFixture } from "./FindSnapshotFixture";
-import type { PageLifecycleSnapshotFixture } from "./PageLifecycleSnapshotFixture";
-import type { PeekSnapshotFixture } from "./PeekSnapshotFixture";
-import type { ShellStandIn } from "./ShellSnapshotFixture";
-import type { ShortcutSnapshotFixture } from "./ShortcutSnapshotFixture";
-import type { SiteControlsSnapshotFixture } from "./SiteControlsSnapshotFixture";
 import { SiteIcon } from "./SiteIcon";
-import type { WebsiteDataSnapshotFixture } from "./WebsiteDataSnapshotFixture";
 
 /**
  * The engine the interface runs against in an ordinary browser: each page is
@@ -71,30 +64,6 @@ export class DevEngine implements EngineBindingHandler {
     private readonly requests: DevPageRequests;
     private changes = 0;
 
-    /** Controlled searches, present only in an isolated snapshot run. */
-    public readonly findFixture: FindSnapshotFixture | null;
-
-    /** Native navigation reports for the opt-in transient-page scenes. */
-    public pageLifecycleSnapshot?: PageLifecycleSnapshotFixture;
-
-    /** Simulated link presentations, installed only for the Peek snapshot scene. */
-    public peekSnapshot?: PeekSnapshotFixture;
-
-    /** Records keyboard routing in the session requested by the shortcut snapshot scenes. */
-    public shortcutSnapshot?: ShortcutSnapshotFixture;
-
-    /** Extra engine readings requested by the Site Controls snapshot session. */
-    public siteControlsSnapshot?: SiteControlsSnapshotFixture;
-
-    /** The website data a Settings snapshot session asked the engine to keep. */
-    public websiteDataSnapshot?: WebsiteDataSnapshotFixture;
-
-    /**
-     * What stands in for the shell's readings in a snapshot session that asked
-     * for it (`ShellSnapshotFixture`), null in every other session.
-     */
-    public shellStandIn: ShellStandIn | null;
-
     /** The pages the engine holds, by identity, which page cards show as frames. */
     public get pages(): ReadonlyMap<string, DevPage> {
         return this.held;
@@ -115,12 +84,8 @@ export class DevEngine implements EngineBindingHandler {
     // #region Constructors
 
     public constructor() {
-        this.findFixture = new URLSearchParams(location.search).has("findSnapshotFixture")
-            ? FindSnapshotFixture.install()
-            : null;
         this.commands = new DevEngineCommands(this);
         this.requests = new DevPageRequests(this);
-        this.shellStandIn = null;
     }
 
     // #endregion
@@ -129,7 +94,6 @@ export class DevEngine implements EngineBindingHandler {
 
     /** Does what the core asks, as it was issued. */
     public run(command: EngineCommand, engine: RegisteredEngine): void {
-        this.siteControlsSnapshot?.bind(engine);
         this.commands.perform(command, engine);
     }
 
@@ -200,14 +164,10 @@ export class DevEngine implements EngineBindingHandler {
             },
             media: PageMediaActivity.None,
         };
-        if (this.pageLifecycleSnapshot) {
-            await this.pageLifecycleSnapshot.load(pageId, url, snapshot, report);
-        } else {
-            await report(NavigationStarted({ pageId, url, sameDocument: false }));
-            await report(NavigationCommitted({ pageId, url, sameDocument: false }));
-            await report(PageStateChanged({ pageId, snapshot }));
-            await report(NavigationFinished({ pageId, url, title }));
-        }
+        await report(NavigationStarted({ pageId, url, sameDocument: false }));
+        await report(NavigationCommitted({ pageId, url, sameDocument: false }));
+        await report(PageStateChanged({ pageId, snapshot }));
+        await report(NavigationFinished({ pageId, url, title }));
         const icon = await new SiteIcon(url).read();
         if (icon && page.keepIcon(load, icon)) await report(PageIconChanged({ pageId, url, accent: null }));
     }

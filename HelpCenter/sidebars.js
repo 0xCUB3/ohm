@@ -37,7 +37,6 @@ const sidebars = {
         'browsing/keyboard-shortcuts',
         'browsing/gestures-and-pointer',
         'browsing/peek-and-quick-window',
-        'browsing/link-routing',
         'browsing/page-tools',
         'browsing/localhost-developer-tools',
         'browsing/coding-agents',

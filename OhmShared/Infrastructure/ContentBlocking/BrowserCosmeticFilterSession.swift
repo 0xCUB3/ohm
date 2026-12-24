@@ -23,6 +23,7 @@ final class BrowserCosmeticFilterSession {
         let retry: Bool
         let picker: BrowserElementPicker.Report?
         let block: String?
+        let unblock: String?
         let classes: [String]
         let ids: [String]
         let resources: [PageResource]
@@ -38,6 +39,7 @@ final class BrowserCosmeticFilterSession {
                 let retry = Self.optional(body["retry"], Self.bool),
                 let picker = Self.optional(body["picker"], Self.report),
                 let block = Self.optional(body["block"], Self.string),
+                let unblock = Self.optional(body["unblock"], Self.string),
                 let classes = Self.optional(body["classes"], Self.strings),
                 let ids = Self.optional(body["ids"], Self.strings),
                 let resources = Self.optional(body["resources"], Self.resources)
@@ -47,6 +49,7 @@ final class BrowserCosmeticFilterSession {
             self.retry = retry ?? false
             self.picker = picker
             self.block = block
+            self.unblock = unblock
             self.classes = classes ?? []
             self.ids = ids ?? []
             self.resources = resources ?? []
@@ -73,12 +76,10 @@ final class BrowserCosmeticFilterSession {
         private static func report(_ value: Any) -> BrowserElementPicker.Report? {
             guard let report = value as? [String: Any],
                 let active = optional(report["active"], bool),
-                let selector = optional(report["selector"], string),
-                let canWiden = optional(report["canWiden"], bool),
-                let canNarrow = optional(report["canNarrow"], bool)
+                let hidden = optional(report["hidden"], { $0 as? Int }),
+                let canRedo = optional(report["canRedo"], bool)
             else { return nil }
-            return BrowserElementPicker.Report(
-                active: active, selector: selector, canWiden: canWiden, canNarrow: canNarrow)
+            return BrowserElementPicker.Report(active: active, hidden: hidden, canRedo: canRedo)
         }
 
         /// The resources of a kind Ohm knows that name a URL.
@@ -108,9 +109,14 @@ final class BrowserCosmeticFilterSession {
     private let picker: BrowserElementPicker
     /// The top document that last posted, where the picker runs.
     private var mainFrame: BrowserContentFrame?
+    /// The documents of the page that asked since its top document started,
+    /// which ask again when the core has a new filter.
+    private var documents: [BrowserContentFrame] = []
+    /// Whether the session follows the core's filter.
+    private var followsFilter = false
 
     /// Whether Ohm blocks at all, so a rule the picker writes would apply.
-    var blocksContent: Bool { core.state.filterLists.level.blocksContent }
+    var blocksContent: Bool { core.state.filterLists.isOn }
 
     // MARK: - Initializers
 
@@ -126,7 +132,7 @@ final class BrowserCosmeticFilterSession {
         self.picker = picker
         self.siteURL = siteURL
         self.evaluate = evaluate
-        picker.send = { [weak self] command in self?.perform(command) }
+        picker.send = { [weak self] command, selector in self?.perform(command, on: selector) }
     }
 
     // MARK: - Actions - Messages
@@ -146,6 +152,11 @@ final class BrowserCosmeticFilterSession {
             }
             return
         }
+        if message.first, !message.retry {
+            if frame.isMainFrame { documents = [] }
+            documents.append(frame)
+            if !followsFilter { followFilter() }
+        }
         if frame.isMainFrame {
             mainFrame = frame
             // A new top document has no picker running, whereas a cold-start
@@ -153,9 +164,15 @@ final class BrowserCosmeticFilterSession {
             if message.first, !message.retry { picker.end() }
             if let report = message.picker { return picker.apply(report) }
             if let selector = message.block {
-                // Only what the running picker holds, as the bar shows it.
-                guard picker.isActive, selector == picker.selector else { return }
-                _ = try? core.send(BlockElement(pageURL: site.absoluteString, selector: selector))
+                guard picker.isActive else { return }
+                if (try? core.send(BlockElement(pageURL: site.absoluteString, selector: selector))) == nil {
+                    picker.refuse(selector)
+                }
+                return
+            }
+            if let selector = message.unblock {
+                guard picker.isActive else { return }
+                _ = try? core.send(UnblockElement(pageURL: site.absoluteString, selector: selector))
                 return
             }
         }
@@ -169,6 +186,23 @@ final class BrowserCosmeticFilterSession {
         }
         let evaluate = evaluate
         Task { _ = try? await evaluate(BrowserCosmeticFilterContentBridge.applyBody, ["answer": reply], frame) }
+    }
+
+    /// Has every document ask again once the core has a new filter, so a page
+    /// open as a list arrives hides what it names without loading again.
+    private func followFilter() {
+        followsFilter = true
+        withObservationTracking {
+            _ = core.state.cosmeticFilterRevision
+        } onChange: { [weak self] in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                followFilter()
+                for document in documents {
+                    _ = try? await evaluate(BrowserCosmeticFilterContentBridge.refreshBody, [:], document)
+                }
+            }
+        }
     }
 
     /// What goes back to the bridge for `answer` to a `first` ask or a later
@@ -205,13 +239,42 @@ final class BrowserCosmeticFilterSession {
         return started as? Bool ?? false
     }
 
+    // MARK: - Actions - Hidden elements
+
+    /// What each of `selectors` hides in the page's top document, by selector;
+    /// one the document does not hold is absent.
+    func describe(_ selectors: [String]) async -> [String: BrowserHiddenElement] {
+        guard let mainFrame, !selectors.isEmpty,
+            let answer = try? await evaluate(
+                BrowserCosmeticFilterContentBridge.describeBody, ["selectors": selectors], mainFrame) as? String,
+            let found = try? JSONDecoder().decode([BrowserHiddenElement?].self, from: Data(answer.utf8)),
+            found.count == selectors.count
+        else { return [:] }
+        return Dictionary(zip(selectors, found).compactMap { pair in pair.1.map { (pair.0, $0) } }) { first, _ in first
+        }
+    }
+
+    /// Shows what `selectors` hide in the page's top document again. Answers
+    /// whether all of it shows, which a style the document loaded with can
+    /// prevent until the page loads again.
+    func reveal(_ selectors: [String]) async -> Bool {
+        guard let mainFrame else { return false }
+        let shown = try? await evaluate(
+            BrowserCosmeticFilterContentBridge.revealBody, ["selectors": selectors], mainFrame)
+        return shown as? Bool ?? false
+    }
+
+    // MARK: - Actions - Commands
+
     /// Gives the running picker the bar's `command`.
-    private func perform(_ command: BrowserElementPicker.Command) {
+    private func perform(_ command: BrowserElementPicker.Command, on selector: String?) {
         guard let mainFrame else { return }
         let evaluate = evaluate
         Task {
             _ = try? await evaluate(
-                BrowserCosmeticFilterContentBridge.pickerCommandBody, ["command": command.rawValue], mainFrame)
+                BrowserCosmeticFilterContentBridge.pickerCommandBody,
+                ["command": command.rawValue, "selector": selector ?? ""],
+                mainFrame)
         }
     }
 }

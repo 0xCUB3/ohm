@@ -23,4 +23,26 @@ extension WKWindowFeatures {
         guard (bars + [x, y, width, height]).contains(where: { $0 != nil }) else { return false }
         return bars.contains { $0?.boolValue != true }
     }
+
+    /// Snapshot of the popup flag and finite geometry WebKit reported.
+    var popupWindowFeatures: WebKitPopup.WindowFeatures {
+        WebKitPopup.WindowFeatures(
+            requestsPopup: requestsPopupWindow,
+            width: Self.positiveDimension(width),
+            height: Self.positiveDimension(height),
+            x: Self.finiteCoordinate(x),
+            y: Self.finiteCoordinate(y),
+            allowsResizing: allowsResizing?.boolValue ?? true
+        )
+    }
+
+    private static func positiveDimension(_ value: NSNumber?) -> Double? {
+        guard let double = value?.doubleValue, double.isFinite, double > 0 else { return nil }
+        return double
+    }
+
+    private static func finiteCoordinate(_ value: NSNumber?) -> Double? {
+        guard let double = value?.doubleValue, double.isFinite else { return nil }
+        return double
+    }
 }

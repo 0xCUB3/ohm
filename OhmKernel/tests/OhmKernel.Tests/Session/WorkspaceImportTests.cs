@@ -94,16 +94,20 @@ public sealed partial class BrowserContractsTests {
         // left the session's own tabs as they were.
         Assert.Equal([new ImportedTab(tab.Id, 0, original.Tabs[0].Id)], changes.OfType<TabsImported>().Single().Tabs);
         Assert.DoesNotContain(changes, change => change is TabCopied);
-        // A file that fits beside a first launch's Spaces keeps them disposable.
-        Assert.NotNull(current.DisposableSeedMarker);
+        Assert.Null(current.DisposableSeedMarker);
         Assert.Equal((imported.Id, (Guid?)tab.Id), (device.Space(window), device.Tab(window, imported.Id)));
 
-        // One that does not fit beside them takes their place, as a reviewed import does.
+        // One that does not fit beside them is refused, and takes the place of
+        // a first launch's untouched Spaces alone, as a reviewed import does.
         var full = ReadSpaces([.. Enumerable.Range(0, SessionState.MaximumSpaces)
             .Select(index => ImportedSpace($"Many {index}", ImportedTab($"https://many.example/{index}")))]);
-        device.Send(new ImportSpaces(device.Workspace, window, full));
-        Assert.Equal((SessionState.MaximumSpaces, (Guid?)null), (device.Authority.Current.Spaces.Count,
-            device.Authority.Current.DisposableSeedMarker));
+        Assert.IsType<SpaceLimitReached>(Assert.Throws<Rejected>(() =>
+            device.Send(new ImportSpaces(device.Workspace, window, full))).Rejection);
+        var untouched = UntouchedSession().Document["session"]!;
+        using var fresh = new TestDevice(untouched);
+        fresh.Send(new ImportSpaces(fresh.Workspace, fresh.Showing(untouched), full));
+        Assert.Equal((SessionState.MaximumSpaces, (Guid?)null), (fresh.Authority.Current.Spaces.Count,
+            fresh.Authority.Current.DisposableSeedMarker));
     }
 
     /// An import whose work breaks on what it brings is refused, naming what
@@ -173,7 +177,7 @@ public sealed partial class BrowserContractsTests {
     /// preview and the import alike.
     [Fact]
     public void SpacesThatSharedASessionApartComeInGatheredWithEachTabsOwnOrigin() {
-        var session = SavedSession().Document["session"]!;
+        var session = UntouchedSession().Document["session"]!;
         using var device = new TestDevice(session);
         var window = device.Showing(session);
         var work = ImportedSpace("Work", ImportedTab("https://work.example/"));

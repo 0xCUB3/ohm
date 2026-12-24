@@ -29,8 +29,7 @@ final class BrowserDurableTabCloseTests: XCTestCase {
             name: "Shown", symbol: "circle", accent: .indigo, folders: [], tabs: [shown, other])
         let browser = BrowserStore.hostingPages(
             SessionState.Seed(spaces: [space]), showing: space.id, tabs: [space.id: shown.id])
-        let spaceAccess = BrowserSpaceAccessController()
-        browser.attachSpaceAccess(spaceAccess)
+        let spaceAccess = BrowserSpaceAccessController(core: browser.core)
         let chrome = BrowserChromeState()
         let actions = BrowserCommandActions(
             browser: browser, pages: BrowserPagePool(browser: browser), chrome: chrome, windows: nil,
@@ -47,6 +46,27 @@ final class BrowserDurableTabCloseTests: XCTestCase {
         let closed = try XCTUnwrap(browser.spaceModel(space.id))
         XCTAssertFalse(closed.tabs.contains(shown.id))
         XCTAssertTrue(closed.archive.contains(tabID: shown.id))
+    }
+
+    /// A window goes with the last tab its bar lists: saved and pinned tabs and a Start Page behind them don't keep it.
+    func testOnlyTheLastListedTabClosesItsWindow() throws {
+        let address = try XCTUnwrap(URL(string: "https://example.com"))
+        let page = TabState.Seed(title: "Page", url: address, placement: .current)
+        let last = TabState.Seed(title: "Last", url: address, placement: .current)
+        let pinned = TabState.Seed(title: "Pinned", url: address, placement: .pinned)
+        let saved = TabState.Seed(title: "Saved", url: address, placement: .saved)
+        let space = SpaceState.Seed(
+            name: "Shown", symbol: "circle", accent: .indigo, folders: [],
+            tabs: [page, last, pinned, saved, .startPage()])
+        let browser = BrowserStore.hostingPages(
+            SessionState.Seed(spaces: [space]), showing: space.id, tabs: [space.id: page.id])
+        var closedWindows = 0
+        browser.closesWithLastTab = { closedWindows += 1 }
+
+        XCTAssertTrue(browser.closeTab(page.id))
+        XCTAssertEqual(closedWindows, 0)
+        XCTAssertTrue(browser.closeTab(last.id))
+        XCTAssertEqual(closedWindows, 1)
     }
 
     /// Clear Other Tabs archives the shown Space's open tabs however recently
@@ -67,8 +87,7 @@ final class BrowserDurableTabCloseTests: XCTestCase {
             name: "Other", symbol: "circle", accent: .indigo, folders: [], tabs: [elsewhere])
         let browser = BrowserStore.hostingPages(
             SessionState.Seed(spaces: [space, other]), showing: space.id, tabs: [space.id: shown.id])
-        let spaceAccess = BrowserSpaceAccessController()
-        browser.attachSpaceAccess(spaceAccess)
+        let spaceAccess = BrowserSpaceAccessController(core: browser.core)
         let actions = BrowserCommandActions(
             browser: browser, pages: BrowserPagePool(browser: browser), chrome: BrowserChromeState(), windows: nil,
             spaceAccess: spaceAccess)

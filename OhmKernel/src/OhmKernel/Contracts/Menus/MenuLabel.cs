@@ -179,13 +179,19 @@ public sealed class MenuLabel {
     public static readonly MenuLabel AboutOhm = new(name: "aboutOhm", text: "About Ohm");
     public static readonly MenuLabel CheckForUpdates = new(name: "checkForUpdates", text: "Check for Updates…");
     public static readonly MenuLabel SettingsEllipsis = new(name: "settingsEllipsis", text: "Settings…");
-    public static readonly MenuLabel StopAllAgents = new(name: "stopAllAgents", text: "Stop All Agents");
     public static readonly MenuLabel GettingStartedWithOhm = new(
         name: "gettingStartedWithOhm",
         text: "Getting Started with Ohm");
     public static readonly MenuLabel TranslatePage = new(name: "translatePage", text: "Translate Page");
-    public static readonly MenuLabel OpenPageIn = new(name: "openPageIn", text: "Open Page in %@");
+    public static readonly MenuLabel ReloadIn = new(name: "reloadIn", text: "Reload in %@",
+        textComment: "Reloads this page once in another browser engine, which the argument names.");
     public static readonly MenuLabel Help = new(name: "help", text: "Help");
+
+    public static readonly MenuLabel AlwaysUseEngine = new(name: "alwaysUseEngine", text: "Always Use %@ on %@",
+        textComment: "A checkable menu row. The first argument is a browser engine, the second a website.");
+    public static readonly MenuLabel UseEngineThisSession = new(name: "useEngineThisSession",
+        text: "Use %@ on %@ This Session",
+        textComment: "A checkable menu row in a private window. The first argument is a browser engine, the second a website.");
 
     // A page's context menu (BrowserPageContextMenuAction, BrowserPageContextMenu).
     public static readonly MenuLabel OpenLinkInPeek = new(name: "openLinkInPeek", text: "Open Link in Peek");
@@ -198,7 +204,7 @@ public sealed class MenuLabel {
         name: "searchWith",
         text: "Search with %@",
         textComment: "Searches for the selected text with the search engine the argument names.");
-    public static readonly MenuLabel BlockElement = new(name: "blockElement", text: "Block Element");
+    public static readonly MenuLabel BlockElement = new(name: "blockElement", text: "Hide Elements");
     public static readonly MenuLabel Spelling = new(name: "spelling", text: "Spelling");
     public static readonly MenuLabel CheckSpellingWhileTyping = new(name: "checkSpellingWhileTyping",
         text: "Check Spelling While Typing");
@@ -248,11 +254,12 @@ public sealed class MenuLabel {
         NoEarlierPages, NoLaterPages, ShowFullHistory,
         OpenSidePanel, ExtensionSettings, PinToToolbar, UnpinFromToolbar, DisableExtension, EnableExtension, ManageExtension,
         ManageExtensions, ViewOnChromeWebStore, RemoveExtension,
-        AboutOhm, CheckForUpdates, SettingsEllipsis, StopAllAgents, GettingStartedWithOhm, TranslatePage, OpenPageIn, Help,
+        AboutOhm, CheckForUpdates, SettingsEllipsis, GettingStartedWithOhm, TranslatePage, ReloadIn, Help,
         UnloadAllTabs,
         OpenLinkInPeek, OpenLinkInSplitView, OpenLinkIn, OpenLinkInNewQuickWindow, SearchWith, BlockElement,
         Edit, Undo, Redo, Cut, Copy, Paste, PasteAndMatchStyle, Delete, SelectAll, Find, FindEllipsis, EnterFullScreen,
-        ExitFullScreen, Window, Minimize, Maximize, Restore, BringAllToFront, QuitOhm, Spelling, CheckSpellingWhileTyping
+        ExitFullScreen, Window, Minimize, Maximize, Restore, BringAllToFront, QuitOhm, Spelling, CheckSpellingWhileTyping,
+        AlwaysUseEngine, UseEngineThisSession
     ];
 
     #endregion

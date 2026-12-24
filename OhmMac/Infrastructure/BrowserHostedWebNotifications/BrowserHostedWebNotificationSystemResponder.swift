@@ -16,6 +16,7 @@ final class BrowserHostedWebNotificationSystemResponder:
     @MainActor static let shared = BrowserHostedWebNotificationSystemResponder()
 
     @MainActor weak var hostedPageOwner: BrowserHostedWebNotificationSystemCenter?
+    @MainActor weak var askNotifier: OhmAskNotifier?
 
     nonisolated func userNotificationCenter(
         _ center: UNUserNotificationCenter,
@@ -33,12 +34,16 @@ final class BrowserHostedWebNotificationSystemResponder:
                     systemIdentifier: systemIdentifier,
                     actionIdentifier: actionIdentifier
                 )
+            } else if systemIdentifier.hasPrefix(OhmAskNotifier.identifierPrefix),
+                actionIdentifier == UNNotificationDefaultActionIdentifier
+            {
+                askNotifier?.open(identifier: systemIdentifier)
             }
         }
         completionHandler()
     }
 
-    /// Keeps website notifications visible while Ohm is frontmost. A
+    /// Keeps notifications visible while Ohm is frontmost. A
     /// website usually posts *because* the person is browsing, so suppressing
     /// the banner would drop the only signal the notification carries.
     nonisolated func userNotificationCenter(

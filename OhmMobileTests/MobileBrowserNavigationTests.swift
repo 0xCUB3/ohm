@@ -19,27 +19,20 @@ final class MobileBrowserNavigationTests: XCTestCase {
             tabs: shownTabs(in: [locked])
         )
         let pages = MobileBrowserPageStore(browser: browser, usesEphemeralWebsiteDataStores: true)
-        let access = BrowserSpaceAccessController()
-        browser.attachSpaceAccess(access)
-        let navigation = MobileBrowserNavigationState()
+        let access = BrowserSpaceAccessController(core: browser.core)
         let model = MobileBrowserRootModel(
             browser: browser,
             pages: pages,
-            navigation: navigation,
             spaceAccess: access,
             windowState: nil,
-            startupBehavior: .lastActiveTab,
-            persistedSidebarWidth: MobileBrowserRootLayout.defaultRegularSidebarWidth
+            startupBehavior: .lastActiveTab
         )
         let transientBrowsing = BrowserTransientBrowsingCoordinator()
         let shell = OrbitMobileShellView(
             model: model,
             dataDeleter: MobileBrowserPageStoreRegistry(primary: pages),
             transientBrowsing: transientBrowsing,
-            suspendsCompactPagePresentation: false,
-            holdsStartup: false,
-            togglePrivateBrowsing: {},
-            closePrivateBrowsing: {}
+            togglePrivateBrowsing: {}
         )
         let window = mountBrowserSurface(safeAreaInsets: .zero, content: shell)
         defer {
@@ -51,6 +44,11 @@ final class MobileBrowserNavigationTests: XCTestCase {
         XCTAssertNil(pages.activePage)
         XCTAssertFalse(pages.containsResidentPage(for: tab.id))
         XCTAssertNil(firstWebHostView(in: window))
+
+        model.openAskTab()
+        model.openNewTab()
+        XCTAssertEqual(browser.shownTab?.id, tab.id)
+        XCTAssertNil(pages.activePage)
 
         // The same mounted shell must still restore an authorized tab once
         // the person authenticates, and drop its web host view again on re-lock.
@@ -72,10 +70,9 @@ final class MobileBrowserNavigationTests: XCTestCase {
         XCTAssertTrue(pages.containsResidentPage(for: tab.id))
     }
 
-    /// Unlocking a protected compact Space while `prepareBrowser()` is suspended
-    /// must clear deferred page activation immediately so the selected tab
-    /// activates once preparation finishes.
-    func testUnlockingLockedCompactSpaceBeforePrepareCompletesActivatesSelectedTab() async throws {
+    /// A launch into a locked Space shows none of its pages, whether or not
+    /// the content rules have compiled, and unlocking it shows the selected tab.
+    func testUnlockingASpaceWhileRulesCompileActivatesItsSelectedTab() async throws {
         var locked = makeSpace(index: 196)
         let tab = TabState.Seed(
             id: UUID(fixed: 1969),
@@ -94,43 +91,23 @@ final class MobileBrowserNavigationTests: XCTestCase {
             core: .hostingPages(contentRuleLists: contentRules)
         )
         let pages = MobileBrowserPageStore(browser: browser, usesEphemeralWebsiteDataStores: true)
-        let access = BrowserSpaceAccessController()
-        browser.attachSpaceAccess(access)
-        let navigation = MobileBrowserNavigationState()
+        let access = BrowserSpaceAccessController(core: browser.core)
         let model = MobileBrowserRootModel(
             browser: browser,
             pages: pages,
-            navigation: navigation,
             spaceAccess: access,
             windowState: nil,
-            startupBehavior: .lastActiveTab,
-            persistedSidebarWidth: MobileBrowserRootLayout.defaultRegularSidebarWidth
+            startupBehavior: .lastActiveTab
         )
 
-        model.presentationChanged(to: .compact)
-        let lockedSnapshot = model.lockSnapshot(presentation: .compact)
-        XCTAssertTrue(lockedSnapshot.isLocked)
-        model.synchronizeLockTransition(from: lockedSnapshot, to: lockedSnapshot)
-        XCTAssertTrue(navigation.defersPageActivation)
-
-        let prepareTask = Task { await model.prepareBrowser() }
-        try await waitUntil("content blocking started", timeout: .seconds(5)) { contentRules.didStart }
-        XCTAssertFalse(model.hasPreparedBrowser)
-
-        browser.unlockForTesting(locked)
-        let unlockedSnapshot = model.lockSnapshot(presentation: .compact)
-        XCTAssertFalse(unlockedSnapshot.isLocked)
-        model.synchronizeLockTransition(from: lockedSnapshot, to: unlockedSnapshot)
-
-        XCTAssertFalse(navigation.defersPageActivation)
-        XCTAssertFalse(model.hasPreparedBrowser)
+        model.prepareBrowser()
+        XCTAssertTrue(model.hasPreparedBrowser)
         XCTAssertNil(pages.activePage)
 
-        contentRules.resume()
-        _ = await prepareTask.value
+        browser.unlockForTesting(locked)
+        XCTAssertFalse(model.selectedSpaceIsLocked)
+        model.selectionChanged()
 
-        XCTAssertTrue(model.hasPreparedBrowser)
-        XCTAssertFalse(navigation.defersPageActivation)
         XCTAssertEqual(pages.activePage?.tabID, tab.id)
     }
 

@@ -5,47 +5,121 @@ import XCTest
 
 @MainActor
 final class MobileBrowserRootModelTests: XCTestCase {
-    func testLockImmediatelyRevokesRetainedPageActionsBeforeReconciliation() async throws {
+    func testLockingHidesTheRetainedPageFromCommandsBeforeReconciliation() async throws {
         var space = makeSpace(index: 52)
         space.settings.accessPolicy = .deviceOwnerAuthentication
-        let access = BrowserSpaceAccessController(authenticator: MobileRootDeviceAuthenticator())
         let fixture = makeFixture(
             spaces: [space], selectedSpaceID: space.id,
-            startupBehavior: .lastActiveTab, spaceAccess: access
+            startupBehavior: .lastActiveTab
         )
+        let access = fixture.model.spaceAccess
         let unlocked = await access.unlock(try XCTUnwrap(fixture.browser.spaceModel(space.id)))
         XCTAssertTrue(unlocked)
-        fixture.model.presentationChanged(to: .regular)
-        await fixture.model.prepareBrowser()
+        fixture.model.prepareBrowser()
         let page = try XCTUnwrap(fixture.model.selectedPage)
-        let actions = try XCTUnwrap(fixture.model.selectedPageActions)
-        XCTAssertTrue(actions.isAvailable)
         let session = fixture.browser.sessionSeed
+        let window = MobileBrowserCommandContext(
+            model: fixture.model, transientBrowsing: BrowserTransientBrowsingCoordinator(),
+            layoutDirection: .leftToRight, toggleSidebar: {}, togglePrivateBrowsing: {}, openInPrivateBrowsing: nil)
+        let find = try XCTUnwrap(MobileBrowserCommand.all[.findInPage])
+        XCTAssertTrue(find.isEnabled(window))
 
         access.lock(space.id)
-        actions.presentFind()
-        fixture.model.synchronizePageMetadata(isAddressEditing: false)
+        find.run(window)
 
         XCTAssertTrue(fixture.pages.activePage === page)
         XCTAssertNil(fixture.model.selectedPage)
-        XCTAssertFalse(actions.isAvailable)
-        XCTAssertNil(actions.pageAssignment)
-        XCTAssertNil(actions.activeURL)
-        XCTAssertFalse(page.isFindPresented)
+        XCTAssertFalse(find.isEnabled(window))
+        XCTAssertFalse(page.find.isPresented)
         XCTAssertEqual(fixture.browser.sessionSeed, session)
 
         let unlockedAgain = await access.unlock(try XCTUnwrap(fixture.browser.spaceModel(space.id)))
         XCTAssertTrue(unlockedAgain)
-        XCTAssertTrue(actions.isAvailable)
-        XCTAssertTrue(actions.activePage === page)
+        XCTAssertTrue(fixture.model.selectedPage === page)
+    }
+
+    func testLockingTakesAwayAPageShownBeforeTheWindowWasReady() async throws {
+        var space = makeSpace(index: 57)
+        space.settings.accessPolicy = .deviceOwnerAuthentication
+        let fixture = makeFixture(spaces: [space], selectedSpaceID: space.id, startupBehavior: .lastActiveTab)
+        let access = fixture.model.spaceAccess
+        let unlocked = await access.unlock(try XCTUnwrap(fixture.browser.spaceModel(space.id)))
+        XCTAssertTrue(unlocked)
+        // A link that opens the app shows its page before the window prepares.
+        fixture.pages.select()
+        XCTAssertNotNil(fixture.pages.activePage)
+        XCTAssertFalse(fixture.model.hasPreparedBrowser)
+
+        access.lock(space.id)
+        fixture.model.selectionChanged()
+
+        XCTAssertNil(fixture.pages.activePage)
+    }
+
+    func testSettingsNameNoSiteALockedSpacePaused() async throws {
+        let open = makeSpace(index: 53)
+        var locked = makeSpace(index: 54)
+        locked.settings.accessPolicy = .deviceOwnerAuthentication
+        let model = makeFixture(
+            spaces: [open, locked], selectedSpaceID: open.id, startupBehavior: .lastActiveTab
+        ).model
+        let (browser, access) = (model.browser, model.spaceAccess)
+        let unlocked = await access.unlock(try XCTUnwrap(browser.spaceModel(locked.id)))
+        XCTAssertTrue(unlocked)
+        for (space, host) in [(open.id, "open.example"), (locked.id, "locked.example")] {
+            let origin = try XCTUnwrap(SiteOrigin(domainInput: host))
+            try browser.core.send(SetSiteContentBlocking(spaceID: space, origin: origin, blocks: false))
+        }
+        let paused = { OrbitAdBlockerSettingsPane.pausedSites(of: browser, access: access).map(\.origin.host) }
+        XCTAssertEqual(Set(paused()), ["open.example", "locked.example"])
+
+        access.lock(locked.id)
+
+        XCTAssertEqual(paused(), ["open.example"])
+    }
+
+    func testTabSearchAndAskNameNoTabOfALockedOrOtherSpace() async throws {
+        var space = makeSpace(index: 55)
+        space.settings.accessPolicy = .deviceOwnerAuthentication
+        var other = makeSpace(index: 56)
+        space.tabs = [
+            .init(
+                id: UUID(fixed: 551), title: "Tides", url: URL(string: "https://tides.example/today"),
+                placement: .current)
+        ]
+        other.tabs = [
+            .init(
+                id: UUID(fixed: 561), title: "Tides", url: URL(string: "https://tides.example/elsewhere"),
+                placement: .current)
+        ]
+        let model = makeFixture(
+            spaces: [space, other], selectedSpaceID: space.id, startupBehavior: .lastActiveTab
+        ).model
+        let access = model.spaceAccess
+        let mine = try XCTUnwrap(space.tabs.first)
+        let theirs = try XCTUnwrap(other.tabs.first)
+        let host = try XCTUnwrap(mine.url.flatMap(URL.init(string:))?.host())
+        XCTAssertEqual(model.tabs(matching: host).map(\.id), [], "The Space starts locked.")
+        XCTAssertEqual(model.tabSources([mine.id]).map(\.id), [])
+
+        let unlocked = await access.unlock(try XCTUnwrap(model.browser.spaceModel(space.id)))
+        XCTAssertTrue(unlocked)
+
+        XCTAssertTrue(model.tabs(matching: host).contains { $0.id == mine.id })
+        XCTAssertFalse(model.tabs(matching: "http").contains { $0.id == theirs.id })
+        XCTAssertEqual(model.tabs(matching: "\(host) no-such-word").map(\.id), [])
+        XCTAssertEqual(model.tabSources([mine.id, theirs.id]).map(\.id), [mine.id])
+
+        access.lock(space.id)
+        XCTAssertEqual(model.tabs(matching: host).map(\.id), [])
+        XCTAssertEqual(model.tabSources([mine.id]).map(\.id), [])
     }
 
     private func makeFixture(
         spaces: [SpaceState.Seed],
         selectedSpaceID: UUID,
         workspaceKind: WorkspaceKind = .persistent,
-        startupBehavior: StartupBehavior,
-        spaceAccess: BrowserSpaceAccessController = BrowserSpaceAccessController()
+        startupBehavior: StartupBehavior
     ) -> MobileBrowserRootFixture {
         let browser = BrowserStore.hostingPages(
             SessionState.Seed(spaces: spaces),
@@ -61,21 +135,18 @@ final class MobileBrowserRootModelTests: XCTestCase {
             workspaceKind: workspaceKind,
             usesEphemeralWebsiteDataStores: true
         )
-        let navigation = MobileBrowserNavigationState()
-        browser.attachSpaceAccess(spaceAccess)
+        let spaceAccess = BrowserSpaceAccessController(
+            core: browser.core, authenticator: MobileRootDeviceAuthenticator())
         let model = MobileBrowserRootModel(
             browser: browser,
             pages: pages,
-            navigation: navigation,
             spaceAccess: spaceAccess,
             windowState: nil,
-            startupBehavior: startupBehavior,
-            persistedSidebarWidth: MobileBrowserRootLayout.defaultRegularSidebarWidth
+            startupBehavior: startupBehavior
         )
         return MobileBrowserRootFixture(
             browser: browser,
             pages: pages,
-            navigation: navigation,
             model: model
         )
     }
@@ -102,7 +173,6 @@ final class MobileBrowserRootModelTests: XCTestCase {
 private struct MobileBrowserRootFixture {
     let browser: BrowserStore
     let pages: MobileBrowserPageStore
-    let navigation: MobileBrowserNavigationState
     let model: MobileBrowserRootModel
 }
 

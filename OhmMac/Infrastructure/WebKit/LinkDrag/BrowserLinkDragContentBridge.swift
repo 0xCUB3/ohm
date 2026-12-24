@@ -3,7 +3,7 @@ import WebKit
 @MainActor
 enum BrowserLinkDragContentBridge {
     static let name = "ohmLinkDrag"
-    static let world = WKContentWorld.world(name: "com.pauldavis.ohm.link-drag")
+    static let world = WKContentWorld.ohm
 
     static func install(in controller: WKUserContentController) {
         controller.add(

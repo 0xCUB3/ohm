@@ -9,10 +9,6 @@ extension Rejection: LocalizedError {
     /// of its own.
     static let unexplained: LocalizedStringResource = "Ohm couldn’t complete that. Try again."
 
-    /// What the person is told of a refused move or batch of tabs whose rule
-    /// says nothing of its own.
-    static let unplaceable: LocalizedStringResource = "These items cannot be placed here. Choose another destination."
-
     // MARK: - Variables
 
     var errorDescription: String? {
@@ -22,11 +18,5 @@ extension Rejection: LocalizedError {
     /// What the person is told: the rule's own words, or `unexplained`.
     var explanation: String {
         String(localized: message ?? Self.unexplained)
-    }
-
-    /// What the person is told of a refused move or batch of tabs: the
-    /// rule's own words, or `unplaceable`.
-    var placementExplanation: String {
-        String(localized: message ?? Self.unplaceable)
     }
 }

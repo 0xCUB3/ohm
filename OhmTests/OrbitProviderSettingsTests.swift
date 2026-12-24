@@ -142,6 +142,47 @@ final class OrbitProviderSettingsTests: XCTestCase {
         XCTAssertTrue(outcome.warningMessage?.contains("MacBook Air") == true)
     }
 
+    /// An account, key or path never leaves the Mac it was typed on, even with All Macs chosen.
+    func testAllMacsKeepsCredentialsOnThisMacAndTellsARefusalFromSilence() async throws {
+        let macs = [(id: UUID(), name: "Mac Studio"), (id: UUID(), name: "MacBook Air")]
+        let recorded = FanOutRecorder()
+        func apply(_ patch: RemoteProviderSettingsPatch) async -> ProviderSettingsApplyOutcome {
+            await ProviderSettingsCoordinator.apply(
+                patch, scope: .allMacs, linkedMacs: macs,
+                applyLocal: { applied in
+                    await recorded.recordLocal(applied)
+                    return RemoteProviderSettingsSnapshot()
+                },
+                applyRemote: { macID, applied in
+                    await recorded.recordRemote(macID, applied)
+                    if macID == macs[0].id { throw ProviderSettingsCoordinator.Refused() }
+                    throw URLError(.timedOut)
+                })
+        }
+        for secret in [
+            RemoteProviderSettingsPatch(providerID: "antigravity", apiKey: "sk-secret"),
+            RemoteProviderSettingsPatch(providerID: "codex", homePath: "/Users/me/.codex"),
+        ] {
+            let outcome = await apply(secret)
+            XCTAssertNil(outcome.warningMessage)
+        }
+        var remote = await recorded.remotePatches
+        XCTAssertTrue(remote.isEmpty)
+
+        let outcome = await apply(RemoteProviderSettingsPatch(trustDial: .handsFree))
+        remote = await recorded.remotePatches
+        XCTAssertEqual(remote.count, 2)
+        XCTAssertEqual(outcome.refusedRemoteNames, ["Mac Studio"])
+        XCTAssertEqual(outcome.failedRemoteNames, ["MacBook Air"])
+
+        do {
+            _ = try await OhmDeviceLinkBridge().updateProviderSettings(
+                on: UUID(), patch: RemoteProviderSettingsPatch(providerID: "codex", apiKey: "sk-secret"))
+            XCTFail("A key was sent")
+        } catch OhmDeviceLinkBridge.Failure.staysOnItsMac {
+        }
+    }
+
     func testBackwardCompatibleDecodingAndAPIKeyNeverLeakedInStatus() throws {
         // Legacy JSON payloads without new auth fields decode cleanly.
         let legacyConfigJSON = #"{"isEnabled":true,"baseKindID":"codex"}"#.data(using: .utf8)!
@@ -346,7 +387,7 @@ final class OrbitProviderSettingsTests: XCTestCase {
         XCTAssertEqual(env["AGY_CLI_DISABLE_AUTO_UPDATE"], "true")
 
         // Signing out removes the token and prevents silent re-seeding on the next prepareProfile.
-        AntigravityProfileSupport.markSignedOut(profileDir: profileDir)
+        try AntigravityProfileSupport.markSignedOut(profileDir: profileDir)
         XCTAssertFalse(FileManager.default.fileExists(atPath: localToken.path))
         _ = AntigravityProfileSupport.prepareProfile(
             instanceID: "antigravity",

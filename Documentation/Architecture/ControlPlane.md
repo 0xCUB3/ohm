@@ -20,7 +20,7 @@ and the wire in detail.
 | `OhmChromiumUIProduct`, packaged by `package-chromium-host.py --product` | `OhmShared` and `OhmMac` inside the Chromium host | Chromium (default), WebKit | Installed; the default desktop download |
 | `Ohm` | `OhmShared` and `OhmMac` | WebKit | Not published. Its Developer ID export supplies the resolved entitlements for release and local release packages |
 | `OhmMobile` | `OhmShared` and `OhmMobile` | WebKit | Installed |
-| `OhmChromiumUI`, `OhmNativeCore`, `OhmMobileNativeCore` | The same UI | As their product | Review: `OHM_REVIEW_BUILD` names an isolated launch |
+| `OhmChromiumUI` | The Mac UI inside the Chromium host | Chromium, WebKit | Review: `OHM_REVIEW_BUILD` names an isolated launch |
 
 A review build keeps its own named isolation, session, credentials prefix and
 website data stores, so it never reads or writes the installed app's data. A
@@ -115,8 +115,12 @@ page shows, matches them with `if case`.
 namespace, and writes the core's codec, the Swift
 models and codec, the C header with each type's tag and the schema
 fingerprint, and the C++ engine codec. No source spells a wire tag, and no
-model is written twice by hand. Run `Scripts/control-plane/generate-contracts.sh`
-after changing a contract; the lint script and the Apple core build fail while
+model is written twice by hand. The Swift files hold only the types the Swift
+sources use, with what those reach: a union Swift reads keeps every member the
+core can send. Every other type is an unavailable name, so a source that starts
+to use one doesn't compile and names the script. Run
+`Scripts/control-plane/generate-contracts.sh` after changing a contract, or the
+contract types Swift uses; the lint script and the Apple core build fail while
 the generated files are stale.
 
 - A fixed set is a sealed class whose static instances carry their data, their
@@ -249,6 +253,16 @@ bind their source Space and the profile it browses with, keep their own local
 collections that are never saved or staged, and close when the source Space
 goes or its group changes. A borrowed workspace never edits its Space's
 settings; the core refuses with `BorrowedProfileRequiresOwner`.
+
+The folder a chat works in is the chat's own. A new chat starts in the one last
+used in its Space on that Mac (`AskLastFolders`), which never syncs. What the
+person chose for a folder (`ChatFolderSettings`) is kept by the Mac that has it,
+which sends it with its chats and takes changes from linked devices. Checkouts
+of one repository match by a digest of where its origin is hosted; the address
+never leaves the Mac. A folder's looser permissions hold only for a chat the
+person put there (`AskSessionStore.dial(of:)`). An earlier
+version kept instructions with each Space; nothing reads them now, but the
+session and sync still carry them, so no text a person wrote is lost.
 
 The session model covers tab lifecycle and placement, folders, splits,
 multi-selection batches, cross-Space and cross-workspace moves, Quick Window
@@ -387,11 +401,7 @@ and server metadata stay separate from production. Fresh review profiles use
 the disposable first-install seed, so an existing cloud session replaces their
 sample Spaces before publication.
 
-Device builds of `OhmMobileNativeCore` request CloudKit without the
-production browser entitlement. For macOS provisioning, build
-`OhmNativeCore` with
-`OHM_NATIVE_CORE_ENTITLEMENTS=OhmNative/Apple/Composition/MacCloudReview.entitlements`.
-Chromium packaging accepts the resulting profile through
+Chromium packaging accepts a review build's provisioning profile through
 `--provisioning-profile`, validates the identity and CloudKit grant, embeds the
 profile and keeps Chromium's runtime entitlements. The review package uses the
 Development CloudKit environment.
@@ -407,8 +417,8 @@ The engine contract is a set of contract records like intents and changes:
   `EraseSiteData`), `AdoptOfferedPage` and `RejectOfferedPage` for a page the
   engine offered, `StageNavigation` and `DropStagedLink` for a staged link,
   and the extension commands (`ListEngineExtensions`,
-  `ChangeEngineExtension`, `DownloadExtension`, `InstallExtensionPackage`,
-  `EndExtensionInstall`).
+  `ChangeEngineExtension`, `SetEngineExtensionSites`, `DownloadExtension`,
+  `InstallExtensionPackage`, `EndExtensionInstall`).
   The core delivers them in the order it issued them, never while it holds a
   lock and never on the stack of the report that caused them.
 - **Engine events** a binding reports: `PageCreated`, `PageCreationFailed`,
@@ -576,21 +586,32 @@ engine.
   bookmarks and links from other apps.
 - **Moving a page.** `RehostPage(page, engine, remembersSite)` checks the page's
   `beforeunload` decision before closing it on its engine,
-  keeping nothing, creates it on the other in the same profile and window, and
-  loads the address it showed once that engine created it. The page keeps its
-  identity, owner and window; its history and form state stay behind, and the
-  questions its old engine asked end. A load the person asks for toward a site
+  takes the site's sign-in along, creates it on the other in the same profile and window, and loads the address it showed once
+  that engine created it. The page keeps its identity, owner, window and
+  history, whose entries return to the engine that held them; form state stays
+  behind, and the questions its old engine asked end. A load the person asks
+  for toward a site
   chosen for another engine moves the page there the same way, and so does a
   navigation the document starts in a page no other page opened; a page
   another page opened stays with its opener's engine, which keeps a sign-in
   window's redirects inside it. Every move publishes
   `PageRehosted(page, space, origin, from, to, reason)`.
-- **Site Controls** shows which engine the site opens in when more than one is
-  registered, and choosing another moves the page and records the choice.
-  The Chromium product's Page menu also moves the shown page alone to any
-  other registered engine (**Open Page in WebKit**), recording no choice.
-  Both read the registered engines, not what the device offers, so they are
-  there before any page has opened on the other engine.
+  A page the person moved without `remembersSite` stays on its engine while it
+  stays on the site, whatever engine the site is chosen for; another site's
+  own choice still moves it. `ForgetPageEngine(page)` undoes the site's choice
+  and moves the page back the same way.
+- **Offering a move.** `PageEngineMenu(page)` answers the rows every surface
+  shows: **Reload in** each other engine, then a checkable **Always Use** for
+  each engine the site would not open on by itself. The Mac shows them on
+  Reload, a tab's menu, the Page menu, the palette and the engine's name
+  beside the address, and runs a row with `ChooseMenuEntry`. They read the
+  registered engines, not what the device offers, so they are there before
+  any page has opened on the other engine, and gone where there is only one.
+- **Between two engines.** The Mac keeps what the old engine last showed over
+  the page until the new one paints, and then scrolls the same page where it
+  was. WebKit leaves its view until a picture of it takes its place; an engine
+  whose view goes as its page closes is pictured before the person's move, so
+  its automatic moves show none.
 - **Protected media.** Ohm's Chromium is built without Widevine, whose
   unbranded module lacks the verified media path most video services require.
   The services `ProtectedMediaService` names open in an engine with the
@@ -616,7 +637,33 @@ engine.
   erases its own profile and the one it browses with, unless a Space that
   stays browses with it, and the locked-Space gate covers every Space of a
   profile.
-  Sign-in never moves between engines.
+- **Sign-in moves with the page.** The engines keep separate cookies, so a page
+  that moves, or goes back to an entry another engine held, would be signed out.
+  Before the engine it enters creates it, `SignInCarries` reads the site's
+  cookies from both engines (`ReadSiteCookies`) and gives the entered one those
+  it should take (`WriteSiteCookies`), whole: HttpOnly, SameSite, host-only,
+  expiry and partition. The site is its registrable domain, with what third
+  parties keep partitioned under it. A site whose company signs in elsewhere, as
+  YouTube does at accounts.google.com, also takes the cookies a request to that
+  host carries (`SignInSite`). Nothing else leaves an engine, and nothing is
+  removed from either.
+  - *When both keep some:* the engine with an HttpOnly cookie the other lacks,
+    and lacking none of the other's, is the one signed in, and its cookies stand.
+    Between equals the engine the person was using the site in wins: the one the
+    page leaves when it showed the site there, the one it enters otherwise. The
+    site and its sign-in hosts are decided apart, so moving a YouTube page never
+    replaces another Google account.
+  - *Never:* for a private page, a profile a locked Space holds, a Space being
+    deleted, or while website data is being cleared, which also ends a carry
+    under way. The rule is checked again before the write.
+  - *Who sees them:* the two engines and the core, in memory. No change, query,
+    record or log holds a cookie, so no page, extension or agent is shown one.
+    An engine always answers, with nothing when it cannot read, so the page
+    always opens. `OhmKernel/proofs/pages/sign-in-carry.proof.ts` proves these
+    rules of a model of the carry.
+  - *What stays behind:* storage other than cookies, and a sign-in a site binds
+    to one browser. Afterwards each engine's session is its own, so signing out
+    in one leaves the other's cookies.
 
 ## Page lifecycle
 
@@ -780,32 +827,46 @@ core no longer hosts, or that another engine hosts, changes nothing.
   in Picture. It holds each unloaded page's engine restore state in memory,
   never saved, and hands it back to the tab's next page on the same engine
   while the tab still shows that address.
-- **Extensions.** The core owns which Spaces' extensions may change,
-  engine-neutrally (`Extensions`): every intent names a Space and an engine,
-  and the core refuses a Space outside the person's own workspace
-  (`UnknownSpace`), a private window's (`SpaceIsPrivate`, since a private
-  window runs no extension a person installed), one being deleted, one that
-  is locked or shares its profile with a locked Space (`SpaceLocked`), and an
-  engine without the `extensions` capability (`EngineLacksCapability`), before
-  it issues the command to the engine that keeps the Space's profile.
-  `ListExtensions` asks the engine to list and follow a profile, which it
-  reports as `ExtensionsListed`; the core keeps the list and publishes it as
-  `InstalledExtensionsChanged` while no locked Space browses with the profile,
-  so Settings follows the read model. `ChangeExtension` checks the extension
-  against that list and refuses one a policy manages
-  (`ExtensionNotChangeable`). `InstallExtension` downloads the package once
-  through the first Space's profile and installs it there, then in each copy
-  the person chose, one at a time: a copy goes to one Space for each profile
-  (`ExtensionCopyDestinations`), within reach when its turn comes, and leaves
-  out a profile that already has the extension. The engine asks the core
-  about each package it verified (`ExtensionInstallRequested`); the core asks
-  the person the first time, unless an import already chose the extension,
-  and answers each later question with that consent when it names the same
-  package, version and permissions, declining any other. The install
-  publishes `ExtensionInstallChanged` as it moves on, and ends with its
-  failure (`ExtensionInstallFailure`) when its first Space goes out of reach
-  or the engine refuses the package. Toolbar actions, pinning and icons stay
-  page requests, which the core never sees.
+- **Extensions.** A profile has one list of extensions, which the core keeps in
+  the device store (`ExtensionLibrary`), and each engine that supports the
+  `extensions` capability is a place it runs. Every intent names a Space and
+  no engine: `ChangeExtension` turns one on or off, shows or hides its icon or
+  removes it, `SetExtensionSites` says which websites it may use,
+  `MovePinnedExtension` orders the toolbar and `InstallExtension` adds one.
+  The core refuses a Space outside the person's own workspace
+  (`UnknownSpace`), a private window's (`SpaceIsPrivate`), one being deleted
+  and one that is locked or shares its profile with a locked Space
+  (`SpaceLocked`), and publishes the list as `InstalledExtensionsChanged`
+  while no locked Space browses with the profile.
+
+  The lead engine is the one that runs in the app itself, as WebKit does on the
+  Mac, or the only one there is. A person's install goes there first, once
+  they answer its question (`ExtensionInstallRequested`). Any other engine
+  follows. The core asks nothing of an engine that has no page of the
+  profile, so changing an extension never starts one; once it has made a page
+  there, `ListEngineExtensions` has it say what it keeps, and the core asks
+  only for what differs: site access first, then on or off, then what it
+  lacks, which it installs from the package the lead engine left
+  (`DownloadExtension`'s `Package`) under the consent already given. An engine that refuses a version
+  is not asked for it again, and the list says so (`UnavailableEngines`).
+
+  For each engine the list also holds what that engine last said. A report
+  that repeats it changes nothing, so an answer to an older request never
+  undoes a newer choice; a report that says something new and unasked is a
+  change made on the engine's own page, which the list follows everywhere. A
+  copy missing from an engine's first report since it began running the
+  profile was lost, and is installed again; one that alone goes missing later
+  was removed there, and leaves the list. The first time an engine reports a
+  profile, whatever it kept from before joins the list. The rules are modeled
+  in `OhmKernel/proofs/extensions`.
+
+  What an extension stores itself, such as its settings and sign-ins, stays in
+  each engine. An extension that reaches another engine therefore starts there
+  as one just added. The person has seen its first-run page, so the core
+  refuses what it opens by itself for ten seconds after (`PageOffered`). One
+  they added while that engine ran opens it once, unless the lead engine's
+  copy already did. Icons, badges and popups stay page requests, which the
+  core never sees.
 - **Erasure.** Deleting a Space saves a core-owned deletion intent first; the
   Space becomes unavailable across its windows, and launch resumes a saved
   intent until the engines confirm. Final removal and its sync tombstones share
@@ -876,20 +937,35 @@ contracts. CI installs the pinned SDK through
 For core-only development, run `dotnet test tests/OhmKernel.Tests` from
 `OhmKernel`, and `Scripts/control-plane/lint-dotnet.sh`. The C and C++ ABI
 checks, `OhmContracts/tests/native_abi.c` and `engine_abi.cc`, run against
-the published library. `Scripts/control-plane/build-experiment.sh
-/absolute/new/path/OhmNativeCore.app` runs the managed and native checks and
-builds an isolated macOS app; `build-ios-experiment.sh` builds the iOS UI for
-Simulator the same way.
+the published library through `Scripts/control-plane/check-native-abi.sh`.
 
 To review the normal Mac target without registering the installed app's
 identity, set `OHM_MAC_BUNDLE_IDENTIFIER` to a separate identifier and
 `OHM_MAC_ENTITLEMENTS` to compatible entitlements, then launch with
 `OHM_ISOLATED_SESSION=1` and a unique `OHM_ISOLATED_PERSISTENCE_ID`.
 
+Apple Passwords offers Ohm as an export destination only when the app and its
+credential provider extension both carry Apple's AutoFill Credential Provider
+entitlement. The entitlement is restricted: macOS refuses to launch a build
+that has it without a provisioning profile granting it, so ordinary builds
+leave it out. With the capability enabled on both App IDs, build the `Ohm`
+scheme with
+`OHM_MAC_ENTITLEMENTS=OhmMac/Configuration/OhmCredentialExchange.entitlements`
+and
+`OHM_CREDENTIAL_PROVIDER_ENTITLEMENTS=OhmCredentialProviderExtension/CredentialExchange.entitlements`.
+Manual signing also needs `OHM_PROVISIONING_PROFILE_SPECIFIER` and
+`OHM_CREDENTIAL_PROVIDER_PROFILE_SPECIFIER`.
+Exporting from Ohm uses the same entitlement and the same
+`SupportsCredentialExchange` keys in the extension's `Info.plist`. Filling in
+other apps, and above the keyboard on iPhone and iPad, needs it too, along with
+the app's keychain group in the extension. On iOS, name the extension's
+entitlements with
+`OHM_MOBILE_CREDENTIAL_PROVIDER_ENTITLEMENTS=OhmCredentialProviderExtension/CredentialExchange.entitlements`.
+
 For iOS, publish `OhmKernel.Native` for `ios-arm64` or `iossimulator-arm64`
 with `-p:PublishAotUsingRuntimePack=true`, package the dylib with
 `Scripts/control-plane/package-apple-core.py`, then build
-`OhmMobileNativeCore` with `OHM_CORE_FRAMEWORK_DIR` set to its directory.
+`OhmMobile` with `OHM_CORE_FRAMEWORK_DIR` set to its directory.
 
 Limits are data the core reports through the `EnforcedLimits` query
 (`CapacityLimits`): 64 Spaces and 5,000 tabs per Space, among others. Session

@@ -7,7 +7,7 @@ import WebKit
 enum BrowserReaderModeController {
     // MARK: - Static Variables
 
-    static let contentWorld = WKContentWorld.world(name: "Ohm.ReaderMode")
+    static let contentWorld = WKContentWorld.ohm
 
     // MARK: - Actions - WebKit
 

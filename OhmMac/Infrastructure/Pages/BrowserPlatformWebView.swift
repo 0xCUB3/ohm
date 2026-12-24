@@ -16,6 +16,7 @@ struct BrowserPlatformWebView: NSViewRepresentable {
     func makeNSView(context: Context) -> BrowserWebHostView {
         let host = BrowserWebHostView()
         host.updatePresentation(presentation)
+        host.cover(with: page.engineCover)
         host.attach(
             page.nativeView,
             focusRestoration: page.focusRestoration,
@@ -29,6 +30,7 @@ struct BrowserPlatformWebView: NSViewRepresentable {
     }
 
     func updateNSView(_ host: BrowserWebHostView, context: Context) {
+        host.cover(with: page.engineCover)
         host.attach(
             page.nativeView,
             focusRestoration: page.focusRestoration,

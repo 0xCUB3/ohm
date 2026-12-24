@@ -46,6 +46,14 @@ internal sealed partial class FilterLibrary {
 
         #endregion
 
+        #region Variables
+
+        /// How the settings say it stands.
+        public FilterListHealth Health => TooLarge ? FilterListHealth.TooLarge : Failures > 0 ? FilterListHealth.Failing
+            : Digest is null ? FilterListHealth.Waiting : FilterListHealth.Current;
+
+        #endregion
+
         #region Actions - Coding
 
         /// The copy as the library's state file keeps it.
@@ -82,8 +90,20 @@ internal sealed partial class FilterLibrary {
     }
 
     /// One thing the library downloads: a catalog list or one the person
-    /// added, named on the device by `Name` and on the wire by `Id`.
-    private sealed record Download(string Name, Guid Id, string Url);
+    /// added, named on the device by `Name` and on the wire by `Id`. One added
+    /// as text comes from nowhere, so it is never downloaded. A download that
+    /// failed is asked for at its `Mirror` next, when it has one.
+    private sealed record Download(string Name, Guid Id, string? Url, string? Mirror = null) {
+        /// Where it comes from after `copy`'s failures.
+        public string? Address(Copy? copy) => Mirror is not null && copy?.Failures % 2 == 1 ? Mirror : Url;
+    }
+
+    /// One text a compile reads: a list's copy, the resources or the person's
+    /// own filters, named with its digest, and the websites it applies on.
+    private sealed record Input(string Name, string Digest, FilterListScope? Scope = null) {
+        /// How a compile's key names it.
+        public override string ToString() => $"{Name}:{Digest}{Scope?.Mark}";
+    }
 
     #endregion
 
@@ -103,7 +123,7 @@ internal sealed partial class FilterLibrary {
     /// filter's crate changes what lists compile to, so devices compile theirs
     /// again. The keys also hold the baseline rules' digest, so changing those
     /// does too.
-    private const string EngineRevision = "adblock-0.13.5+css-validation;own-hiding-only;trusted-chosen";
+    private const string EngineRevision = "adblock-0.13.5+css-validation;own-hiding-only;trusted-chosen;hosts";
     /// Names the WebKit converter: the engine's, and how the content rules are
     /// split into compiled lists, which no saved engine filter depends on.
     private const string RulesRevision = EngineRevision + ";140k-shards";
@@ -119,11 +139,11 @@ internal sealed partial class FilterLibrary {
     /// The uBlock Origin release whose scriptlets and redirect resources the
     /// filter loads, as Ohm publishes them for download, and how they are
     /// named on the device and on the wire.
-    private const string ResourcesRelease = "ublock-resources-1.75.4";
+    private const string ResourcesRelease = "ublock-resources-1.75.4-worlds";
     /// The SHA-256 of the resources `Scripts/control-plane/ublock-resources`
     /// builds for that release, which the core requires before it loads them:
     /// code it runs in pages comes only from a reviewed pin.
-    private const string ResourcesSHA256 = "e9cbfd34a2708f446a114dc17e8aba8e772541c0999b4a29950df0368fa3ad09";
+    private const string ResourcesSHA256 = "baac1f376baaf3156c6b5292ceb6b1512227fb6db9896b4f0e9ef300a0515b3b";
     private const string ResourcesName = "resources";
     internal static readonly Guid ResourcesId = new("6f0b8c52-3d1e-4f7a-9a51-7c2d4e8b1f30");
     public const string PublishedResourcesUrl =
@@ -144,6 +164,15 @@ internal sealed partial class FilterLibrary {
     private static readonly TimeSpan UsualRefresh = TimeSpan.FromDays(4);
     private static readonly TimeSpan FirstRetry = TimeSpan.FromMinutes(30);
     private static readonly TimeSpan LongestRetry = TimeSpan.FromHours(12);
+
+    /// The first and the longest wait before a download the device never had
+    /// is asked for again: what only a missing list names is not blocked, and
+    /// without the resources no scriptlet runs.
+    private static readonly TimeSpan FirstMissingRetry = TimeSpan.FromMinutes(1);
+    private static readonly TimeSpan MissingRetry = TimeSpan.FromMinutes(5);
+    /// How long lists that arrived wait for the rest of their batch before
+    /// they apply without it.
+    private static readonly TimeSpan SettleLimit = TimeSpan.FromSeconds(3);
     /// The most times a failed download's retry wait doubles from the first.
     private const int MostRetryDoublings = 16;
     /// How much later than its refresh a copy is due at most, as a share of
@@ -160,10 +189,23 @@ internal sealed partial class FilterLibrary {
     /// Ohm's own rules: third-party loads from well-known advertising and
     /// analytics hosts, which block before any list arrives and beside them,
     /// and video players that leave their place in the page to float over it
-    /// as the reader scrolls on.
+    /// as the reader scrolls on. YouTube holds a video back when its ads never
+    /// play, so its player asks for videos as its previews do, and asks for the
+    /// player's answer apart from the page's, whose stream the lists' own
+    /// scriptlets would hold until it ends. A watch page brings the answer for
+    /// its first video along, asked for with ads, so its player gets the
+    /// video's ID and start alone and asks again: at once on the full site,
+    /// which plays by itself, and as a video to tap on the phone one. A video
+    /// that can't play, or was asked for without ads, keeps the page's answer.
     private const string BaselineRules = """
         ! Title: Ohm baseline
         ##.jw-flag-floating .jw-wrapper
+        www.youtube.com##+js(ohm-youtube-player-request)
+        www.youtube.com##+js(set, ytcfg.data_.EXPERIMENT_FLAGS.web_streaming_watch, false)
+        www.youtube.com##+js(trusted-rpnt, script, '{raw_player_response:window.ytplayer.bootstrapPlayerResponse}', '(r=>location.pathname==="/watch"&&r?.playabilityStatus?.status==="OK"&&r.videoDetails?.videoId&&!/"yt_ad","value":"0"/.test(JSON.stringify(r.responseContext))?{video_id:r.videoDetails.videoId,start:r.playerConfig?.playbackStartConfig?.startSeconds}:{raw_player_response:r})(window.ytplayer.bootstrapPlayerResponse)')
+        m.youtube.com##+js(ohm-youtube-player-request)
+        m.youtube.com##+js(set, ytcfg.data_.EXPERIMENT_FLAGS.mweb_streaming_watch, false)
+        m.youtube.com##+js(trusted-rpnt, script, '(function playerBootstrap()', '{const r=window.ytplayer.bootstrapPlayerResponse;if(location.pathname==="/watch"&&r?.playabilityStatus?.status==="OK"&&r.videoDetails?.videoId&&!/"yt_ad","value":"0"/.test(JSON.stringify(r.responseContext))){window.ytplayer.bootstrapPlayerResponse=void 0;queueMicrotask(()=>{window.ytplayer.bootstrapPlayerResponse=r;document.getElementById("movie_player")?.cueVideoByPlayerVars?.({video_id:r.videoDetails.videoId,start:r.playerConfig?.playbackStartConfig?.startSeconds})})}}(function playerBootstrap()')
         ||doubleclick.net^$third-party
         ||googleadservices.com^$third-party
         ||googlesyndication.com^$third-party
@@ -197,6 +239,7 @@ internal sealed partial class FilterLibrary {
     private readonly IReadOnlySet<string> conditions;
     private readonly IReadOnlySet<string> engineConditions;
     private readonly IReadOnlyList<string> languages;
+    private readonly bool isMobile;
     /// Where the scriptlet and redirect resources come from, and the digest
     /// they must have.
     private readonly Download resourcesDownload;
@@ -283,6 +326,7 @@ internal sealed partial class FilterLibrary {
         conditions = new HashSet<string>([.. WebKitConditions, .. platform.FilterConditions]);
         engineConditions = new HashSet<string>([.. platform.EngineConditions, .. platform.FilterConditions]);
         this.languages = languages ?? [];
+        isMobile = platform == DevicePlatform.Mobile;
         this.preferences = preferences;
         resourcesDownload = new(ResourcesName, ResourcesId, resourcesUrl ?? PublishedResourcesUrl);
         this.resourcesDigest = resourcesDigest ?? ResourcesSHA256;
@@ -295,17 +339,27 @@ internal sealed partial class FilterLibrary {
 
     #region Actions - Lists
 
+    /// Whether `list` is on until the person chooses.
+    public bool StartsOn(FilterList list) => list.IsOnByDefault(languages, isMobile);
+
     /// Whether the device subscribes to `list`: as the person turned it, or as
-    /// the level they chose turns it.
+    /// it starts.
     private bool IsOn(FilterList list, FilterPreferences chosen) =>
-        chosen.Choices.TryGetValue(list, out bool isOn) ? isOn : list.IsOnByDefault(chosen.Level, languages);
+        chosen.Choices.TryGetValue(list, out bool isOn) ? isOn : StartsOn(list);
+
+    /// What the switch for `kind` turns each of its lists to: the recommended
+    /// ones on and the others off, or all of them off.
+    public IEnumerable<(FilterList List, bool IsOn)> Switched(ContentBlockKind kind, bool isOn) =>
+        kind.Lists.Select(list => (list, isOn && list.IsRecommendedOn(isMobile)));
 
     /// How a catalog list is named on the wire: the same on every device.
     internal static Guid IdOf(FilterList list) =>
         new(SHA256.HashData(Encoding.UTF8.GetBytes("ohm.filter-list:" + list.Name)).AsSpan(0, 16));
 
     /// How a list the person added is named on the device.
-    private static string NameOf(CustomFilterList list) => "custom-" + list.Id.ToString("N");
+    private static string NameOf(CustomFilterList list) => NameOf(list.Id);
+
+    private static string NameOf(Guid id) => "custom-" + id.ToString("N");
 
     private static string HostOf(string url) => Uri.TryCreate(url, UriKind.Absolute, out var address) ? address.Host : url;
 
@@ -313,34 +367,77 @@ internal sealed partial class FilterLibrary {
 
     /// The lists the device subscribes to: the catalog's, then the person's.
     private IEnumerable<Download> Lists(FilterPreferences chosen) =>
-        FilterList.All.Where(list => IsOn(list, chosen)).Select(list => new Download(list.Name, IdOf(list), list.Source))
+        FilterList.All.Where(list => IsOn(list, chosen)).Select(list => new Download(list.Name, IdOf(list), list.Source, list.Mirror))
             .Concat(chosen.CustomLists.Where(list => list.IsOn).Select(list => new Download(NameOf(list), list.Id, list.Url)));
 
     /// Every download in force: the lists the device subscribes to, the
     /// resources, and the link-tracking list while the device cleans copied
     /// links.
     private IEnumerable<Download> Downloads(FilterPreferences chosen) {
-        var downloads = Lists(chosen).Append(resourcesDownload);
+        var downloads = Lists(chosen).Where(list => list.Url is not null).Append(resourcesDownload);
         return chosen.CleansCopiedLinks ? downloads.Append(linkTrackingDownload) : downloads;
     }
 
-    /// Ad blocking as the settings show it: the level, whether the person
-    /// turned any catalog list against it, every list, and their own filters.
+    /// The websites the list `id` applies on.
+    private static FilterListScope ScopeOf(Guid id, FilterPreferences chosen) =>
+        chosen.Scopes.GetValueOrDefault(id) ?? FilterListScope.Everywhere;
+
+    /// Ad blocking as the settings show it. Everything but the person's own
+    /// choices is derived here from the lists that are on and their copies.
     public FilterLists States() {
         var chosen = preferences();
-        bool customized = chosen.Level.BlocksContent
-            && FilterList.All.Any(list => IsOn(list, chosen) != list.IsOnByDefault(chosen.Level, languages));
         lock (gate) {
-            var catalog = FilterList.All.Select(list => copies.TryGetValue(list.Name, out var copy)
-                ? new FilterListState(list, IsOn(list, chosen), copy.UpdatedAt, copy.Failures > 0)
-                : new FilterListState(list, IsOn(list, chosen), null, false));
+            var catalog = FilterList.All.Select(list => {
+                var copy = copies.GetValueOrDefault(list.Name);
+                return new FilterListState(list, IdOf(list), IsOn(list, chosen), copy?.Health ?? FilterListHealth.Waiting,
+                    copy?.UpdatedAt, !chosen.HeldLists.Contains(IdOf(list)), ScopeOf(IdOf(list), chosen));
+            }).ToList();
             var custom = chosen.CustomLists.Select(list => {
-                copies.TryGetValue(NameOf(list), out var copy);
-                return new CustomFilterListState(list, copy?.Title ?? HostOf(list.Url), copy?.UpdatedAt, copy?.Failures > 0,
-                    copy?.TooLarge == true);
+                var copy = copies.GetValueOrDefault(NameOf(list));
+                // The text of one added without an address is nowhere else, so losing it is a failure.
+                var missing = list.Url is null ? FilterListHealth.Failing : FilterListHealth.Waiting;
+                return new CustomFilterListState(list, list.Name ?? copy?.Title ?? (list.Url is { } url ? HostOf(url) : "Filter list"),
+                    copy?.Health ?? missing, copy?.UpdatedAt, !chosen.HeldLists.Contains(list.Id), ScopeOf(list.Id, chosen));
             });
-            return new(chosen.Level, customized, [.. catalog], [.. custom], chosen.CustomFilters);
+            var on = catalog.Where(state => state.IsOn).Select(state => state.List).ToHashSet();
+            var kinds = ContentBlockKind.Switches.Select(kind => new FilterKindState(kind, kind.Lists.Any(on.Contains),
+                kind.Lists.Any(on.Contains) && Switched(kind, isOn: true).Any(choice => on.Contains(choice.List) != choice.IsOn)));
+            bool isCustomized = catalog.Any(state => state.IsOn != StartsOn(state.List) || !state.UpdatesItself || state.Scope != FilterListScope.Everywhere);
+            return new(chosen.BlocksContent, isCustomized, [.. kinds], catalog,
+                [.. custom], chosen.CustomFilters, chosen.Schedule);
         }
+    }
+
+    /// The copy of the list `id` names, a catalog one or one the person added,
+    /// with where it comes from: what its header says, and its size.
+    public FilterListDetails Details(Guid id) {
+        var text = Text(id);
+        var header = new FilterListText(text ?? "");
+        string? address = FilterList.All.FirstOrDefault(list => IdOf(list) == id)?.Source
+            ?? preferences().CustomLists.FirstOrDefault(list => list.Id == id)?.Url;
+        return new(address, header.Homepage(), header.Version(), header.License(),
+            text is null ? null : header.RuleCount(), text is null ? null : Encoding.UTF8.GetByteCount(text));
+    }
+
+    /// The rules of the list `id` names as the device holds them, or null for
+    /// a list it holds no copy of.
+    public string? Text(Guid id) {
+        string name = FilterList.All.FirstOrDefault(list => IdOf(list) == id)?.Name ?? NameOf(id);
+        lock (gate) {
+            if (!copies.TryGetValue(name, out var copy) || copy.Digest is null) return null;
+            if (folder is null) return heldTexts.GetValueOrDefault(name);
+        }
+        try {
+            return File.ReadAllText(Path.Combine(folder, "lists", name + ".txt"));
+        } catch (Exception error) when (error is IOException or UnauthorizedAccessException) {
+            return null;
+        }
+    }
+
+    /// What tells the text of the list the person added as `id` from another,
+    /// and what the list is titled, or null for one whose text is gone.
+    public (string Mark, string? Title)? Kept(Guid id) {
+        lock (gate) return copies.GetValueOrDefault(NameOf(id)) is { Digest: { } digest } copy ? (digest, copy.Title) : null;
     }
 
     /// The downloads due now: each one in force whose copy is missing or due,
@@ -362,11 +459,14 @@ internal sealed partial class FilterLibrary {
                     && copy.Failures == 0;
                 // Do not send validators for a catalog copy the interface could have written.
                 bool needsNative = native && IsCatalog(source) && copy is { Native: false, Digest: not null };
-                if (copy is not null && copy.DueAt > now && !stale && !(needsNative && copy.Failures == 0)) continue;
+                // A long wait that failures left never applies to a download the device lacks.
+                bool missing = copy is { Digest: null, TooLarge: false } && copy.DueAt - now > MissingRetry;
+                if (copy is not null && copy.DueAt > now && !stale && !missing && !(needsNative && copy.Failures == 0)) continue;
                 if (leases.TryGetValue(source.Name, out var leased) && now - leased < FetchLease) continue;
                 leases[source.Name] = now;
-                bool holdsText = copy?.Digest is not null && !stale && !needsNative;
-                due.Add(new(source.Id, source.Url, holdsText ? copy!.EntityTag : null, holdsText ? copy!.LastModified : null));
+                string address = source.Address(copy)!;
+                bool holdsText = copy?.Digest is not null && !stale && !needsNative && address == source.Url;
+                due.Add(new(source.Id, address, holdsText ? copy!.EntityTag : null, holdsText ? copy!.LastModified : null));
             }
             return due;
         }
@@ -398,7 +498,7 @@ internal sealed partial class FilterLibrary {
         // A custom list ID can coincide with a catalog ID. Only the address
         // the updater actually used can credit the catalog copy.
         return Downloads(preferences()).FirstOrDefault(source => source.Id == id
-            && (nativeAddress is null || source.Url == nativeAddress));
+            && (nativeAddress is null || source.Url == nativeAddress || source.Mirror == nativeAddress));
     }
 
     private static bool IsCatalog(Download source) => FilterList.Named(source.Name) is not null;
@@ -414,6 +514,11 @@ internal sealed partial class FilterLibrary {
         string digest = Convert.ToHexStringLower(SHA256.HashData(bytes));
         // Resources run in pages, so only the pinned bytes are kept.
         if (source == resourcesDownload && digest != resourcesDigest) {
+            Fail(source, tooLarge: false);
+            return true;
+        }
+        // A page served in a list's place, as by a network that wants a sign-in.
+        if (source != resourcesDownload && !IsList(text)) {
             Fail(source, tooLarge: false);
             return true;
         }
@@ -433,14 +538,43 @@ internal sealed partial class FilterLibrary {
                 WriteText(source.Name, bytes, text);
                 RecordCopyWrite(source.Name);
             }
-            copies[source.Name] = new(digest, entityTag, lastModified, now, Next(now, refresh), refresh, 0, listText.Title(),
-                Native: fromNative);
+            // What the mirror says of its copy means nothing to the source.
+            bool mirrored = source.Address(previous) != source.Url;
+            copies[source.Name] = new(digest, mirrored ? null : entityTag, mirrored ? null : lastModified, now, Next(source, now, refresh),
+                refresh, 0, listText.Title(), Native: fromNative);
             leases.Remove(source.Name);
             SaveState();
         }
         // The link-tracking list has no content rules to convert.
         RebuildWhenSettled(changed && source != linkTrackingDownload);
         return true;
+    }
+
+    /// Whether `text` could be a filter list: a web page or a program in a
+    /// list's place starts as no rule does.
+    private static bool IsList(string text) => text.AsSpan().TrimStart() is [not ('<' or '{'), ..];
+
+    /// Throws `Rejected` unless `text` is a filter list the core can use.
+    public static void RequireUsable(string text) {
+        ArgumentNullException.ThrowIfNull(text);
+        int rules = new FilterListText(text).RuleCount();
+        if (rules == 0 || !IsList(text)) throw new Rejected(new FilterListTextInvalid());
+        if (rules > MaximumListRules || Encoding.UTF8.GetByteCount(text) > MaximumListBytes) throw new Rejected(new FilterListTextTooLarge());
+    }
+
+    /// Keeps `text` as the copy of the list the person added as `id`, titled
+    /// `name`, or as it was before without one, unless it names itself.
+    public void Keep(Guid id, string name, string text) {
+        var bytes = Encoding.UTF8.GetBytes(text);
+        string key = NameOf(id);
+        var now = clock.Now;
+        lock (gate) {
+            WriteText(key, bytes, text);
+            RecordCopyWrite(key);
+            copies[key] = new(Convert.ToHexStringLower(SHA256.HashData(bytes)), null, null, now, DateTimeOffset.MaxValue, UsualRefresh, 0,
+                new FilterListText(text).Title() ?? (name.Length > 0 ? name : copies.GetValueOrDefault(key)?.Title));
+            SaveState();
+        }
     }
 
     /// The copy `id` names is still current, as its server said. Answers
@@ -451,7 +585,7 @@ internal sealed partial class FilterLibrary {
         lock (gate) {
             if (!copies.TryGetValue(source.Name, out var copy) || copy.Digest is null
                 || (nativeAddress is not null && IsCatalog(source) && !copy.Native)) return false;
-            copies[source.Name] = copy with { UpdatedAt = now, DueAt = Next(now, copy.Refresh), Failures = 0 };
+            copies[source.Name] = copy with { UpdatedAt = now, DueAt = Next(source, now, copy.Refresh), Failures = 0 };
             leases.Remove(source.Name);
             SaveState();
         }
@@ -484,8 +618,14 @@ internal sealed partial class FilterLibrary {
         lock (gate) {
             var copy = copies.GetValueOrDefault(source.Name) ?? new(null, null, null, null, now, UsualRefresh, 0);
             int failures = copy.Failures + 1;
-            var retry = TimeSpan.FromTicks(Math.Min(LongestRetry.Ticks, FirstRetry.Ticks << Math.Min(failures - 1, MostRetryDoublings)));
-            copies[source.Name] = copy with { DueAt = now + retry, Failures = failures, TooLarge = tooLarge || copy.TooLarge };
+            tooLarge |= copy.TooLarge;
+            var (first, longest) = copy.Digest is null && !tooLarge ? (FirstMissingRetry, MissingRetry) : (FirstRetry, LongestRetry);
+            // Its mirror is asked at once, before the wait.
+            bool asksMirror = source.Mirror is not null && failures % 2 == 1;
+            int waits = source.Mirror is null ? failures : failures / 2;
+            var retry = asksMirror ? TimeSpan.Zero
+                : TimeSpan.FromTicks(Math.Min(longest.Ticks, first.Ticks << Math.Min(waits - 1, MostRetryDoublings)));
+            copies[source.Name] = copy with { DueAt = now + retry, Failures = failures, TooLarge = tooLarge };
             leases.Remove(source.Name);
             SaveState();
         }
@@ -525,15 +665,26 @@ internal sealed partial class FilterLibrary {
     }
 
     /// Converts the lists again once no download handed out moments ago is
-    /// still to report, so a batch of downloads converts them once; `changed`
-    /// says this report changed a list.
+    /// still to report, so a batch of downloads converts them once, or after
+    /// `SettleLimit`, so a slow one never holds back the others; `changed` says
+    /// this report changed a list.
     private void RebuildWhenSettled(bool changed) {
         var now = clock.Now;
         lock (gate) {
-            rebuildDeferred |= changed;
+            if (changed && !rebuildDeferred) {
+                rebuildDeferred = true;
+                _ = Task.Delay(SettleLimit).ContinueWith(_ => RebuildDeferred(), TaskScheduler.Default);
+            }
             // The link-tracking list feeds no rules, so a download of it in
             // flight holds no rebuild back.
             if (!rebuildDeferred || leases.Any(lease => lease.Key != LinkTrackingName && now - lease.Value < FetchLease)) return;
+        }
+        RebuildDeferred();
+    }
+
+    private void RebuildDeferred() {
+        lock (gate) {
+            if (!rebuildDeferred) return;
             rebuildDeferred = false;
         }
         Rebuild();
@@ -546,10 +697,27 @@ internal sealed partial class FilterLibrary {
         return refresh < ShortestRefresh ? ShortestRefresh : refresh > LongestRefresh ? LongestRefresh : refresh;
     }
 
-    /// When a copy brought up to date `now` is due, spread over
-    /// `RefreshSpread` of its refresh.
-    private static DateTimeOffset Next(DateTimeOffset now, TimeSpan refresh) =>
-        now + refresh + TimeSpan.FromTicks((long)(refresh.Ticks * RefreshSpread * Random.Shared.NextDouble()));
+    /// When the copy of `source` brought up to date `now` is due: after what
+    /// the person's schedule says, or its list's own `refresh`, spread over
+    /// `RefreshSpread` of it, and never for a list that stays as it is. What
+    /// keeps Ohm itself working follows no schedule.
+    private DateTimeOffset Next(Download source, DateTimeOffset now, TimeSpan refresh) {
+        var chosen = preferences();
+        bool isList = source != resourcesDownload && source != linkTrackingDownload;
+        var interval = isList ? chosen.Schedule.Interval ?? refresh : refresh;
+        if (interval == TimeSpan.MaxValue || (isList && chosen.HeldLists.Contains(source.Id))) return DateTimeOffset.MaxValue;
+        return now + interval + TimeSpan.FromTicks((long)(interval.Ticks * RefreshSpread * Random.Shared.NextDouble()));
+    }
+
+    /// Makes every current copy due as the person's schedule now says.
+    public void Reschedule() {
+        lock (gate) {
+            foreach (var source in Downloads(preferences()))
+                if (copies.GetValueOrDefault(source.Name) is { Digest: not null, Failures: 0, UpdatedAt: { } updated } copy)
+                    copies[source.Name] = copy with { DueAt = Next(source, updated, copy.Refresh) };
+            SaveState();
+        }
+    }
 
     #endregion
 

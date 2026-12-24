@@ -5,6 +5,8 @@ public enum BrowserEngine: String, Codable, Sendable, Hashable {
     case compatibility
 }
 
+/// How far agents act without the person. `AgentActionGate` holds what each mode allows, and the raw values stay as
+/// they were first saved.
 public enum TrustDialMode: String, Codable, Sendable, Hashable, CaseIterable {
     case look
     case ask
@@ -13,17 +15,28 @@ public enum TrustDialMode: String, Codable, Sendable, Hashable, CaseIterable {
     public var title: String {
         switch self {
         case .look: return "Read only"
-        case .ask: return "Ask first"
-        case .handsFree: return "Automatic"
+        case .ask: return "Ask"
+        case .handsFree: return "Full Access"
+        }
+    }
+
+    public var symbolName: String {
+        switch self {
+        case .look: return "eye"
+        case .ask: return "hand.raised"
+        case .handsFree: return "bolt"
         }
     }
 
     public var subtitle: String {
         switch self {
-        case .look: return "Reads and answers. Never clicks or types."
-        case .ask: return "Can browse and fill forms. Asks before submitting, logging in, or buying."
+        case .look: return "Reads pages and a chat’s folder, and answers. Never clicks, types or changes anything."
+        case .ask:
+            return
+                "Reads and browses freely. Asks before it changes files, runs commands, submits, signs in, sends, deletes, uploads, downloads, runs a script, buys, or opens a new site after a page you’re signed in to."
         case .handsFree:
-            return "Clicks and types through tasks on its own, pausing before purchases unless allowed in Settings."
+            return
+                "Does everything on its own: edits files and runs commands in a chat’s folder, and signs in with saved passwords you let agents use. Asks before it pays, and before it sends text from a page you’re signed in to somewhere else, unless you turn that off."
         }
     }
 
@@ -61,66 +74,10 @@ public enum HarnessKind: String, Codable, Sendable, Hashable, CaseIterable {
     case claudeCode
     case codex
     case acp
-}
+    case pi
 
-/// Persisted per-provider settings matching T3 Code's provider configuration model:
-/// enable/disable, custom binary path, launch args, custom model IDs, and model visibility/favorites.
-public struct HarnessProviderConfig: Codable, Sendable, Hashable, Identifiable {
-    public var id: String
-    public var isEnabled: Bool
-    public var customBinaryPath: String?
-    public var customArguments: [String]?
-    public var displayNameOverride: String?
-    public var hiddenModels: [String]
-    public var favoriteModels: [String]
-    public var customModels: [String]
-    public var isCustom: Bool
-
-    public init(
-        id: String,
-        isEnabled: Bool = true,
-        customBinaryPath: String? = nil,
-        customArguments: [String]? = nil,
-        displayNameOverride: String? = nil,
-        hiddenModels: [String] = [],
-        favoriteModels: [String] = [],
-        customModels: [String] = [],
-        isCustom: Bool = false
-    ) {
-        self.id = id
-        self.isEnabled = isEnabled
-        self.customBinaryPath = customBinaryPath
-        self.customArguments = customArguments
-        self.displayNameOverride = displayNameOverride
-        self.hiddenModels = hiddenModels
-        self.favoriteModels = favoriteModels
-        self.customModels = customModels
-        self.isCustom = isCustom
-    }
-
-    public init(from decoder: Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        id = try c.decode(String.self, forKey: .id)
-        isEnabled = try c.decodeIfPresent(Bool.self, forKey: .isEnabled) ?? true
-        customBinaryPath = try c.decodeIfPresent(String.self, forKey: .customBinaryPath)
-        customArguments = try c.decodeIfPresent([String].self, forKey: .customArguments)
-        displayNameOverride = try c.decodeIfPresent(String.self, forKey: .displayNameOverride)
-        hiddenModels = try c.decodeIfPresent([String].self, forKey: .hiddenModels) ?? []
-        favoriteModels = try c.decodeIfPresent([String].self, forKey: .favoriteModels) ?? []
-        customModels = try c.decodeIfPresent([String].self, forKey: .customModels) ?? []
-        isCustom = try c.decodeIfPresent(Bool.self, forKey: .isCustom) ?? false
-    }
-
-    public var isDefault: Bool {
-        !isCustom
-            && isEnabled
-            && (customBinaryPath ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            && (customArguments ?? []).isEmpty
-            && (displayNameOverride ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            && hiddenModels.isEmpty
-            && favoriteModels.isEmpty
-            && customModels.isEmpty
-    }
+    /// The kinds that run a CLI agent, in the order one is picked.
+    public static let agents: [HarnessKind] = [.claudeCode, .codex, .acp, .pi]
 }
 
 /// Static descriptor for every built-in CLI provider Ohm supports (matching T3 Code's full provider lineup).
@@ -196,7 +153,7 @@ public struct HarnessProviderDescriptor: Sendable, Hashable, Identifiable {
             displayName: "Antigravity",
             subtitle: "Google Gemini agent runtime",
             harnessKind: .acp,
-            binaryCandidates: ["antigravity", "antigravity-acp", "agy"],
+            binaryCandidates: ["agy", "antigravity-acp", "antigravity"],
             defaultArguments: [],
             installHint: "Install Antigravity or point to your local binary",
             signInHint: "antigravity acp --login",
@@ -256,7 +213,7 @@ public struct HarnessProviderDescriptor: Sendable, Hashable, Identifiable {
             displayName: "Kiro",
             subtitle: "AWS Kiro CLI agent",
             harnessKind: .acp,
-            binaryCandidates: ["kiro-cli", "kiro"],
+            binaryCandidates: ["kiro-cli"],
             defaultArguments: ["acp", "--agent-engine=v3", "--auth-method=cli"],
             installHint: "Install kiro-cli and sign in",
             signInHint: "kiro-cli login",
@@ -279,13 +236,14 @@ public struct HarnessProviderDescriptor: Sendable, Hashable, Identifiable {
             id: "pi",
             displayName: "Pi",
             subtitle: "Pi coding agent",
-            harnessKind: .acp,
-            binaryCandidates: ["pi-acp"],
+            harnessKind: .pi,
+            binaryCandidates: ["pi"],
             defaultArguments: [],
-            installHint: "npm i -g @earendil-works/pi-coding-agent @wenzewoo/pi-acp",
-            signInHint: nil,
+            installHint: "npm i -g @earendil-works/pi-coding-agent",
+            signInHint: "pi auth login <provider>",
             symbolName: "pi",
-            accentHex: 0x0EA5E9
+            accentHex: 0x0EA5E9,
+            supportsCustomArguments: false
         ),
         HarnessProviderDescriptor(
             id: "gemini",
@@ -374,85 +332,4 @@ public enum ReversibilityLevel: String, Codable, Sendable, Hashable {
     case ohmCanUndo
     case siteCanUndo
     case irreversible
-}
-
-public struct RemoteAgentSummary: Identifiable, Codable, Sendable, Hashable {
-    public let id: UUID
-    public var providerName: String
-    public var label: String
-    public var status: String
-    public var isRunning: Bool
-    public var diffStat: String?
-
-    public init(
-        id: UUID = UUID(), providerName: String, label: String, status: String, isRunning: Bool, diffStat: String? = nil
-    ) {
-        self.id = id
-        self.providerName = providerName
-        self.label = label
-        self.status = status
-        self.isRunning = isRunning
-        self.diffStat = diffStat
-    }
-}
-
-public struct RemotePreviewPort: Identifiable, Codable, Sendable, Hashable {
-    public let id: UUID
-    public var projectName: String
-    public var branch: String
-    public var ports: [Int]
-
-    public init(id: UUID = UUID(), projectName: String, branch: String, ports: [Int]) {
-        self.id = id
-        self.projectName = projectName
-        self.branch = branch
-        self.ports = ports
-    }
-}
-
-public struct RemoteApprovalRequest: Identifiable, Codable, Sendable, Hashable {
-    public let id: UUID
-    public var domain: String
-    public var actionTitle: String
-    public var targetButtonTitle: String
-    public var impactSummary: String
-    public var reversibility: ReversibilityLevel
-    public var editableFields: [String: String]
-    public var modelNote: String
-    public var requiresBiometry: Bool
-
-    public init(
-        id: UUID = UUID(),
-        domain: String,
-        actionTitle: String,
-        targetButtonTitle: String? = nil,
-        impactSummary: String,
-        reversibility: ReversibilityLevel,
-        editableFields: [String: String] = [:],
-        modelNote: String = "",
-        requiresBiometry: Bool = true
-    ) {
-        self.id = id
-        self.domain = domain
-        self.actionTitle = actionTitle
-        self.targetButtonTitle = targetButtonTitle ?? actionTitle
-        self.impactSummary = impactSummary
-        self.reversibility = reversibility
-        self.editableFields = editableFields
-        self.modelNote = modelNote
-        self.requiresBiometry = requiresBiometry
-    }
-
-    public init(from decoder: Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        id = try c.decode(UUID.self, forKey: .id)
-        domain = try c.decode(String.self, forKey: .domain)
-        actionTitle = try c.decode(String.self, forKey: .actionTitle)
-        targetButtonTitle = try c.decodeIfPresent(String.self, forKey: .targetButtonTitle) ?? actionTitle
-        impactSummary = try c.decode(String.self, forKey: .impactSummary)
-        reversibility = try c.decode(ReversibilityLevel.self, forKey: .reversibility)
-        editableFields = try c.decode([String: String].self, forKey: .editableFields)
-        modelNote = try c.decode(String.self, forKey: .modelNote)
-        requiresBiometry = try c.decode(Bool.self, forKey: .requiresBiometry)
-    }
 }

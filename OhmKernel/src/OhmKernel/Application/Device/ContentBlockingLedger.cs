@@ -4,9 +4,10 @@ using OhmKernel.Contracts;
 
 namespace OhmKernel.Application;
 
-/// Ad blocking state for this device: the chosen level, per-list overrides,
-/// custom lists, user filters, and sites where blocking is turned off. Not
-/// thread-safe: the device lock guards it.
+/// Ad blocking state for this device, all of it the person's own choices:
+/// whether Ohm blocks, the catalog lists that differ from what they start as,
+/// the lists they added, their filters, how lists update, and the sites where
+/// blocking is turned off. Not thread-safe: the device lock guards it.
 internal sealed class ContentBlockingLedger {
     #region Static Variables
 
@@ -14,6 +15,8 @@ internal sealed class ContentBlockingLedger {
     public const int MaximumCustomFilterLists = 30;
     /// The longest address a custom filter list may have.
     public const int MaximumFilterListAddressLength = 2_048;
+    /// The longest name or description the person may give a list.
+    public const int MaximumDescriptionLength = 200;
     /// The longest the person's own filters may be.
     public const int MaximumCustomFiltersBytes = 512 * 1024;
 
@@ -21,17 +24,29 @@ internal sealed class ContentBlockingLedger {
 
     #region Variables
 
-    private ContentBlockingLevel? level;
+    private bool? blocksContent;
     private readonly Dictionary<FilterList, bool> filterListChoices = [];
     private readonly List<CustomFilterList> customFilterLists = [];
     private string customFilters = "";
+    private FilterUpdateSchedule schedule = FilterUpdateSchedule.Automatic;
+    private readonly HashSet<Guid> heldLists = [];
+    private readonly Dictionary<Guid, FilterListScope> scopes = [];
     private readonly List<SiteContentBlocking> keptBlockingSites = [];
     private readonly List<SiteContentBlocking> passingBlockingSites = [];
 
-    /// The explicitly chosen or adopted level, or null before either.
-    public ContentBlockingLevel? Level => level;
+    /// Whether Ohm blocks, or null before the person or the first launch chose.
+    public bool? BlocksContent => blocksContent;
 
-    /// The catalog lists the person explicitly turned on or off.
+    /// How often the lists update.
+    public FilterUpdateSchedule Schedule => schedule;
+
+    /// The lists that stay as they are until the person updates them.
+    public IReadOnlySet<Guid> HeldLists => heldLists.ToHashSet();
+
+    /// The websites each list applies on, for the ones that don't on all.
+    public IReadOnlyDictionary<Guid, FilterListScope> Scopes => new Dictionary<Guid, FilterListScope>(scopes);
+
+    /// The catalog lists that differ from what they start as.
     public IReadOnlyDictionary<FilterList, bool> FilterListChoices => new Dictionary<FilterList, bool>(filterListChoices);
 
     /// The custom filter lists in the order added.
@@ -52,7 +67,12 @@ internal sealed class ContentBlockingLedger {
 
     /// Takes the device store's choices and sites at launch.
     public void Restore(DeviceRecords records) {
-        level = records.ContentBlockingLevel;
+        blocksContent = records.BlocksContent;
+        schedule = records.FilterSchedule;
+        heldLists.Clear();
+        heldLists.UnionWith(records.HeldFilterLists);
+        scopes.Clear();
+        foreach (var (id, scope) in records.FilterListScopes) scopes[id] = scope;
         filterListChoices.Clear();
         foreach (var (list, isOn) in records.FilterListChoices) filterListChoices[list] = isOn;
         customFilterLists.Clear();
@@ -62,11 +82,11 @@ internal sealed class ContentBlockingLedger {
         keptBlockingSites.AddRange(records.BlockingSites.Distinct());
     }
 
-    /// Adopts `adopted` when no level has been recorded yet. Answers whether it
+    /// Adopts `adopted` when nothing has been recorded yet. Answers whether it
     /// was recorded.
-    public bool AdoptLevelIfUnset(ContentBlockingLevel adopted) {
-        if (level is not null) return false;
-        level = adopted;
+    public bool AdoptIfUnset(bool adopted) {
+        if (blocksContent is not null) return false;
+        blocksContent = adopted;
         return true;
     }
 
@@ -75,61 +95,143 @@ internal sealed class ContentBlockingLedger {
     #region Actions - Filter lists
 
     /// Snapshot of filtering choices for `FilterLibrary`.
-    public FilterPreferences Preferences(ContentBlockingLevel resolvedLevel, bool cleansCopiedLinks) =>
-        new(resolvedLevel, new Dictionary<FilterList, bool>(filterListChoices), [.. customFilterLists], customFilters,
-            cleansCopiedLinks);
+    public FilterPreferences Preferences(bool resolved, bool cleansCopiedLinks) =>
+        new(resolved, FilterListChoices, CustomFilterLists, customFilters, cleansCopiedLinks, schedule, HeldLists, Scopes);
 
-    /// Sets the level, clearing catalog overrides when switching to a blocking
-    /// level. Answers whether anything changed.
-    public bool SetLevel(ContentBlockingLevel next, ContentBlockingLevel current) {
-        bool resetsLists = next.BlocksContent && filterListChoices.Count > 0;
-        if (next == current && !resetsLists) return false;
-        level = next;
-        if (next.BlocksContent) filterListChoices.Clear();
+    /// Turns blocking on or off, and leaves the lists as they are. Answers
+    /// whether anything changed, from `current`.
+    public bool SetBlocksContent(bool blocks, bool current) {
+        if (blocks == current) return false;
+        blocksContent = blocks;
         return true;
     }
 
-    /// Turns `list` on or off. Answers whether anything changed.
-    public bool ChooseFilterList(FilterList list, bool isOn) {
-        if (filterListChoices.TryGetValue(list, out bool chosen) && chosen == isOn) return false;
+    /// Turns `list`, which starts on or off as `startsOn` says, on or off: a
+    /// choice is kept only while it differs. Answers whether anything changed.
+    public bool ChooseFilterList(FilterList list, bool isOn, bool startsOn) {
+        if (isOn == startsOn) return filterListChoices.Remove(list);
+        if (filterListChoices.ContainsKey(list)) return false;
         filterListChoices[list] = isOn;
         return true;
     }
 
+    /// Every catalog list as it starts. Answers whether anything changed.
+    public bool ResetFilterLists() {
+        bool isMine(Guid id) => customFilterLists.Any(list => list.Id == id);
+        var scoped = scopes.Keys.Where(id => !isMine(id)).ToList();
+        if (heldLists.RemoveWhere(id => !isMine(id)) + scoped.Count + filterListChoices.Count == 0) return false;
+        foreach (var id in scoped) scopes.Remove(id);
+        filterListChoices.Clear();
+        return true;
+    }
+
+    /// Updates the lists as often as `next` says. Answers whether that changed.
+    public bool SetSchedule(FilterUpdateSchedule next) {
+        if (schedule == next) return false;
+        schedule = next;
+        return true;
+    }
+
+    /// Lets the list `id` update by itself, or keeps it as it is. Answers
+    /// whether that changed.
+    public bool SetUpdates(Guid id, bool updates) => updates ? heldLists.Remove(id) : heldLists.Add(id);
+
+    /// The https address `url` names, a list's own or a subscription link's,
+    /// such as `abp:subscribe?location=…`, or null when it names none the core
+    /// can download.
+    internal static string? Address(string url) =>
+        Subscribed(url.Trim()) is { Length: <= MaximumFilterListAddressLength } address && Uri.TryCreate(address, UriKind.Absolute, out var parsed)
+        && WebScheme.Spelled(parsed.Scheme) == WebScheme.Https && !string.IsNullOrEmpty(parsed.Host) ? parsed.AbsoluteUri : null;
+
+    /// Applies the list `id` on the websites `scope` says alone. Answers whether
+    /// that changed.
+    public bool SetScope(Guid id, FilterListScope scope) {
+        var wanted = scope.Normalized();
+        if ((scopes.GetValueOrDefault(id) ?? FilterListScope.Everywhere) == wanted) return false;
+        if (wanted == FilterListScope.Everywhere) scopes.Remove(id);
+        else scopes[id] = wanted;
+        return true;
+    }
+
+    private static string Subscribed(string url) {
+        if (!url.Contains(":subscribe?", StringComparison.OrdinalIgnoreCase) && !url.Contains("://subscribe", StringComparison.OrdinalIgnoreCase))
+            return url;
+        var location = url[(url.IndexOf('?') + 1)..].Replace("&amp;", "&", StringComparison.OrdinalIgnoreCase).Split('&')
+            .FirstOrDefault(item => item.StartsWith("location=", StringComparison.OrdinalIgnoreCase));
+        return location is null ? url : Uri.UnescapeDataString(location["location=".Length..]);
+    }
+
     /// Whether `url` can be added as a custom filter list now, or why not.
     public CustomFilterListCheck CheckCustomFilterList(string url) {
-        string address = url.Trim();
-        if (address.Length > MaximumFilterListAddressLength || !Uri.TryCreate(address, UriKind.Absolute, out var parsed)
-            || WebScheme.Spelled(parsed.Scheme) != WebScheme.Https || string.IsNullOrEmpty(parsed.Host))
+        if (Address(url) is not { } address)
             return new CustomFilterListRejected(new SettingsLabelText(SettingsLabel.EnterHttpsAddress));
-        if (customFilterLists.Any(list => list.Url == parsed.AbsoluteUri)) return new CustomFilterListReady();
+        if (customFilterLists.Any(list => list.Url == address)) return new CustomFilterListReady();
         if (customFilterLists.Count >= MaximumCustomFilterLists)
             return new CustomFilterListRejected(new SettingsCountText(SettingsLabel.CustomFilterListLimitReached,
                 MaximumCustomFilterLists));
         return new CustomFilterListReady();
     }
 
-    /// Adds the list at `url` as `id`, on. Answers whether anything changed.
-    public bool AddCustomFilterList(Guid id, string url) {
-        string address = url.Trim();
-        if (address.Length > MaximumFilterListAddressLength || !Uri.TryCreate(address, UriKind.Absolute, out var parsed)
-            || WebScheme.Spelled(parsed.Scheme) != WebScheme.Https || string.IsNullOrEmpty(parsed.Host))
-            throw new Rejected(new FilterListAddressInvalid(url));
-        if (customFilterLists.Any(list => list.Id == id || list.Url == parsed.AbsoluteUri)) return false;
-        if (customFilterLists.Count >= MaximumCustomFilterLists)
+    /// Adds the list at `url`, or one added as text without one, as `id`, on.
+    /// Answers whether anything changed. The most lists limits adding one, not
+    /// one that `isSynced` from another device.
+    public bool AddCustomFilterList(Guid id, string? url, bool isSynced = false) {
+        var address = url is null ? null : Address(url) ?? throw new Rejected(new FilterListAddressInvalid(url));
+        if (customFilterLists.Any(list => list.Id == id || address is not null && list.Url == address)) return false;
+        if (!isSynced && customFilterLists.Count >= MaximumCustomFilterLists)
             throw new Rejected(new CustomFilterListLimitReached(MaximumCustomFilterLists));
-        customFilterLists.Add(new(id, parsed.AbsoluteUri, IsOn: true));
+        customFilterLists.Add(new(id, address, IsOn: true, Name: null, Summary: null, FilterListGroup.Custom));
         return true;
     }
 
     /// Removes the custom list `id`. Answers whether it was present.
-    public bool RemoveCustomFilterList(Guid id) => customFilterLists.RemoveAll(list => list.Id == id) > 0;
+    public bool RemoveCustomFilterList(Guid id) {
+        heldLists.Remove(id);
+        scopes.Remove(id);
+        return customFilterLists.RemoveAll(list => list.Id == id) > 0;
+    }
+
+    /// Calls the custom list `id` what the person does, and lists it in
+    /// `group`. Answers whether anything changed.
+    public bool DescribeCustomFilterList(Guid id, string? name, string? summary, FilterListGroup group) {
+        int index = customFilterLists.FindIndex(list => list.Id == id);
+        if (index < 0) return false;
+        var described = customFilterLists[index] with { Name = Line(name), Summary = Line(summary), Group = group };
+        if (described == customFilterLists[index]) return false;
+        customFilterLists[index] = described;
+        return true;
+    }
+
+    /// `text` on one line, or null for nothing.
+    private static string? Line(string? text) =>
+        text?.ReplaceLineEndings(" ").Trim() is { Length: > 0 } line ? line[..Math.Min(line.Length, MaximumDescriptionLength)] : null;
 
     /// Turns the custom list `id` on or off. Answers whether anything changed.
     public bool ChooseCustomFilterList(Guid id, bool isOn) {
         int index = customFilterLists.FindIndex(list => list.Id == id);
         if (index < 0 || customFilterLists[index].IsOn == isOn) return false;
         customFilterLists[index] = customFilterLists[index] with { IsOn = isOn };
+        return true;
+    }
+
+    /// Puts the choices `backup` holds in place of these. Refused, and nothing
+    /// changed, when it holds more than this keeps.
+    public bool Restore(FilterBackup backup, Func<FilterList, bool> startsOn) {
+        if (backup.CustomLists.Count > MaximumCustomFilterLists)
+            throw new Rejected(new CustomFilterListLimitReached(MaximumCustomFilterLists));
+        foreach (var (list, _) in backup.CustomLists)
+            if (list.Url is { } url && Address(url) is null) throw new Rejected(new FilterListAddressInvalid(url));
+        SetCustomFilters(backup.CustomFilters);
+        blocksContent = backup.BlocksContent;
+        schedule = backup.Schedule;
+        heldLists.Clear();
+        heldLists.UnionWith(backup.HeldLists);
+        scopes.Clear();
+        foreach (var (id, scope) in backup.Scopes) SetScope(id, scope);
+        filterListChoices.Clear();
+        foreach (var (list, isOn) in backup.Choices) ChooseFilterList(list, isOn, startsOn(list));
+        customFilterLists.Clear();
+        foreach (var (list, _) in backup.CustomLists) customFilterLists.Add(list with { Name = Line(list.Name), Summary = Line(list.Summary) });
         return true;
     }
 

@@ -52,6 +52,7 @@ public sealed partial class BrowserContractsTests {
             Assert.Single(moved.OfType<PageRehosted>()));
         Assert.Equal(EngineKind.WebKit, Assert.Single(moved.OfType<PageChanged>()).Page.Engine);
         Assert.Equal(new ClosePage(page, KeepsState: true), chromiumBinding.Commands[^1]);
+        CarryNothing(app, (webKit, webKitBinding), (chromium, chromiumBinding));
         app.Report(webKit, new PageCreated(page));
         Assert.Equal(new LoadPage(page, url), webKitBinding.Commands[^1]);
 

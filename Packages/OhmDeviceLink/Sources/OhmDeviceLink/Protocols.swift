@@ -12,12 +12,13 @@ public enum DeviceLinkError: Error, Sendable, Equatable, LocalizedError {
     case privateSpaceBlocked
     case unknownCapability(String)
     case pairingExpired
-    case pairingLockedOut
     case invalidInvite(String)
     case transportClosed
     case invalidFrame(String)
     case frameTooLarge(size: Int, max: Int)
     case timeout
+    /// The device took the connection and then said nothing, as when a question on its screen holds Ohm up.
+    case notResponding
 
     public var errorDescription: String? {
         switch self {
@@ -37,11 +38,10 @@ public enum DeviceLinkError: Error, Sendable, Equatable, LocalizedError {
             return
                 "Requires \(Self.accessLabel(for: req)) access (currently \(Self.accessLabel(for: granted))). Request access below or set this device to Run Ask & Tabs in Ohm Settings → Devices on the host Mac."
         case .peerRevoked:
-            return "This device link was revoked on the host Mac. Pair the device again in Ohm Settings → Devices."
-        case .privateSpaceBlocked: return "Private Spaces never cross device boundaries"
+            return "That Mac removed this device. Connect to it again in Ohm Settings > Devices."
+        case .privateSpaceBlocked: return "Private windows stay on their device."
         case .unknownCapability(let cap): return "Unsupported device capability: \(cap)"
-        case .pairingExpired: return "Pairing code expired — generate a fresh code"
-        case .pairingLockedOut: return "Too many wrong codes — generate a new pairing code"
+        case .pairingExpired: return "That invite link expired. Copy a new one on the Mac."
         case .invalidInvite(let msg): return "Invalid link invite: \(msg)"
         case .transportClosed:
             return
@@ -50,6 +50,8 @@ public enum DeviceLinkError: Error, Sendable, Equatable, LocalizedError {
         case .frameTooLarge(let size, let max): return "Frame size \(size) bytes exceeds limit of \(max) bytes"
         case .timeout:
             return "The linked Mac didn’t respond in time. Check that it’s awake and Ohm is running."
+        case .notResponding:
+            return "The linked Mac isn’t responding. Check whether Ohm is waiting for an answer on its screen."
         }
     }
 
@@ -270,6 +272,7 @@ public enum LinkWireMessage: Codable, Sendable, Equatable {
     case ping(Date)
     case pong(Date)
     case goodbye(reason: String)
+    case link(LinkRequestMessage)
 }
 
 /// Interprocess exclusive `flock` wrapper protecting shared `paired.json` read-modify-write cycles

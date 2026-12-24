@@ -12,16 +12,10 @@ extension BrowserPage: BrowserPromptPresenting {
             url: URL(string: question.sourceURL) ?? pageEngine.currentURL ?? URL(fileURLWithPath: "/"))
         let corePage = corePage
         let promptID = asked.promptID
-        scriptDialog = asked
-        // Whoever answers, the person or an agent, the core settles the
-        // question and its sheet closes.
-        dismissal.attach { [weak self] in
-            if self?.scriptDialog?.promptID == promptID { self?.scriptDialog = nil }
-        }
-        let reply: @MainActor @Sendable (Bool, String?) -> Void = { [weak self] accepted, text in
-            if self?.scriptDialog?.promptID == promptID { self?.scriptDialog = nil }
+        let reply: @MainActor @Sendable (Bool, String?) -> Void = { accepted, text in
             corePage.answer(AnswerScriptDialog(promptID: promptID, accepted: accepted, text: text))
         }
+        if agentDesk?.takes(question, reply: reply) == true { return }
         question.kind.present(
             question, request: request, display: corePage.scriptDialogDisplay(for: promptID),
             dismissal: dismissal, on: self, reply: reply)

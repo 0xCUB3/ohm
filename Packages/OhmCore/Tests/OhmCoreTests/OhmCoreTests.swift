@@ -65,7 +65,7 @@ struct PublicSuffixTests {
 
 @Suite("StateMachinesAndOhmTokens")
 struct StateMachinesAndOhmTokensTests {
-    @Test("DrivingSession enforces session, human takeover, kill switch, and attached tab invariants")
+    @Test("DrivingSession enforces session, human takeover, and attached tab invariants")
     func drivingSession() {
         var session = DrivingSession()
         #expect(!session.sessionActive && !session.agentCanDispatch)
@@ -83,8 +83,8 @@ struct StateMachinesAndOhmTokensTests {
         #expect(!session.humanDriving && session.agentCanDispatch)
 
         let prevGen = session.stopGeneration
-        session.hardwareKill()
-        #expect(session.killRevoked && !session.agentCanDispatch && !session.sessionActive)
+        session.stop()
+        #expect(!session.sessionActive && !session.agentCanDispatch && session.attachedTabCount == 0)
         #expect(session.stopGeneration == prevGen + 1)
 
         session.handBack(attachedTabs: 1)
@@ -92,22 +92,16 @@ struct StateMachinesAndOhmTokensTests {
 
         session.start(attachedTabs: 1)
         #expect(session.agentCanDispatch)
-        session.stop()
-        #expect(!session.sessionActive && !session.agentCanDispatch && session.attachedTabCount == 0)
     }
 
-    @Test("ScopeTaintGate isolates Private Spaces, keepOnThisMac, and tainted credentialed egress")
+    @Test("ScopeTaintGate isolates Private Spaces and tainted credentialed egress")
     func scopeTaintGate() {
         var gate = ScopeTaintGate()
-        gate.configure(attachedTabs: 3, isPrivate: true, keepOnThisMac: true)
+        gate.configure(attachedTabs: 3, isPrivate: true)
         #expect(gate.isPrivateSpace && gate.readGrants == 0)
-        gate.requestCloudDispatch()
-        #expect(!gate.cloudDispatchAllowed)
 
-        gate.configure(attachedTabs: 2, isPrivate: false, keepOnThisMac: false)
+        gate.configure(attachedTabs: 2, isPrivate: false)
         #expect(gate.readGrants == 2)
-        gate.requestCloudDispatch()
-        #expect(gate.cloudDispatchAllowed)
         gate.requestOutOfScopeEgress(approved: true)
         #expect(gate.egressAllowed)
 
@@ -115,17 +109,21 @@ struct StateMachinesAndOhmTokensTests {
         #expect(gate.readUntrusted && gate.egressAllowed)
         gate.markReadCredentialed()
         #expect(gate.readUntrusted && gate.readCredentialed && !gate.egressAllowed)
-        gate.requestOutOfScopeEgress(approved: true)
+        gate.requestOutOfScopeEgress(approved: false)
+        #expect(!gate.egressAllowed)
+        gate.requestOutOfScopeEgress(approved: false, hasFullAccess: true)
+        #expect(gate.egressAllowed)
+        gate.requestOutOfScopeEgress(approved: false, hasFullAccess: true, carriesSignedInText: true)
+        #expect(!gate.egressAllowed)
+        // The person's approval covers the one request it names.
+        gate.requestOutOfScopeEgress(approved: true, carriesSignedInText: true)
+        #expect(gate.egressAllowed)
+        gate.requestOutOfScopeEgress(approved: false)
         #expect(!gate.egressAllowed)
 
-        // Taint persists across configure until resetForNewRun
-        gate.configure(attachedTabs: 1, isPrivate: false, keepOnThisMac: false)
+        // Taint persists across configure.
+        gate.configure(attachedTabs: 1, isPrivate: false)
         #expect(gate.readUntrusted && gate.readCredentialed)
-
-        gate.resetForNewRun(isPrivate: false, keepOnThisMac: true)
-        #expect(!gate.readUntrusted && !gate.readCredentialed && !gate.egressAllowed)
-        gate.requestCloudDispatch()
-        #expect(!gate.cloudDispatchAllowed)
     }
 
     @Test("DispatchGrantGate enforces single-use dispatch, mutation invalidation, expiry, and stop revocation")
@@ -164,56 +162,6 @@ struct StateMachinesAndOhmTokensTests {
         #expect(!revokedAttempt)
     }
 
-    @Test("SpendGovernor enforces reserve-then-settle cap, non-negativity, and period reset")
-    func spendGovernor() {
-        var governor = SpendGovernor(capMicros: 1_000)
-        #expect(governor.capMicros == 1_000)
-        let overCap = governor.reserve(micros: 1_200)
-        #expect(!overCap)
-        let reserved400 = governor.reserve(micros: 400)
-        #expect(reserved400)
-        #expect(governor.hasPendingReservation && governor.reservedMicros == 400)
-        // Cannot reserve twice or reset period while pending
-        let secondReserve = governor.reserve(micros: 100)
-        #expect(!secondReserve)
-        governor.resetPeriod(newCapMicros: 2_000)
-        #expect(governor.capMicros == 1_000)
-
-        governor.settle(actualMicros: 250)
-        #expect(governor.committedMicros == 250 && governor.reservedMicros == 0 && !governor.hasPendingReservation)
-
-        let reserved750 = governor.reserve(micros: 750)
-        #expect(reserved750)
-        governor.releaseUncancelled()
-        #expect(governor.reservedMicros == 0 && !governor.hasPendingReservation)
-
-        governor.resetPeriod(newCapMicros: 2_000)
-        #expect(governor.capMicros == 2_000 && governor.committedMicros == 0)
-    }
-
-    @Test("MemoryQuarantineGate enforces Private Space silence, exact-hash gating, risk chips, and FTS invariance")
-    func memoryQuarantineGate() {
-        var gate = MemoryQuarantineGate()
-        gate.propose(isPrivate: true, webDerived: true, riskChip: true)
-        #expect(!gate.bulkKeepAllowed && !gate.publishedReadable && !gate.indexedInFTS)
-        gate.acceptExactHash()
-        gate.indexIfPublished()
-        #expect(!gate.publishedReadable && !gate.indexedInFTS)
-
-        gate.propose(isPrivate: false, webDerived: true, riskChip: true)
-        #expect(!gate.bulkKeepAllowed && !gate.publishedReadable && !gate.indexedInFTS)
-        gate.indexIfPublished()
-        #expect(!gate.indexedInFTS)
-
-        gate.acceptExactHash()
-        #expect(gate.hashAccepted && gate.publishedReadable)
-        gate.indexIfPublished()
-        #expect(gate.indexedInFTS)
-
-        gate.reject()
-        #expect(!gate.hashAccepted && !gate.publishedReadable && !gate.indexedInFTS)
-    }
-
     @Test("TrustDialMode.strictest picks the most restrictive authority level")
     func trustDialModeStrictest() {
         #expect(TrustDialMode.strictest(.look, .handsFree) == .look)
@@ -221,22 +169,5 @@ struct StateMachinesAndOhmTokensTests {
         #expect(TrustDialMode.strictest(.ask, .handsFree) == .ask)
         #expect(TrustDialMode.strictest(.ask, .look) == .look)
         #expect(TrustDialMode.strictest(.handsFree, .handsFree) == .handsFree)
-    }
-
-    @Test("RemoteApprovalRequest decodes legacy payloads without targetButtonTitle")
-    func approvalRequestBackwardCompatibleDecode() throws {
-        let legacy: [String: Any] = [
-            "id": UUID().uuidString,
-            "domain": "github.com",
-            "actionTitle": "Merge PR #12",
-            "impactSummary": "Merges branch",
-            "reversibility": "siteCanUndo",
-            "editableFields": [:],
-            "modelNote": "",
-            "requiresBiometry": true,
-        ]
-        let data = try JSONSerialization.data(withJSONObject: legacy)
-        let decoded = try JSONDecoder().decode(RemoteApprovalRequest.self, from: data)
-        #expect(decoded.targetButtonTitle == "Merge PR #12")
     }
 }

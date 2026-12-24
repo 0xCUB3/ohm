@@ -1,61 +1,65 @@
-import AppKit
 import SwiftUI
 
-/// Orbit's calm blank canvas: serene empty window background by default so the
-/// floating Command Bar is the single launcher with zero duplicate search pill
-/// or feed clutter. Optional favorites grid can be enabled in Settings.
-///
-/// Clicking the empty surface opens the Command Palette.
 struct OrbitEmptyWebView: View {
-    static let showsFavoritesKey = "ohm.emptyPage.showsFavorites"
+    // MARK: - Variables
 
     let onOpenCommandPalette: () -> Void
-
     @Environment(BrowserRootModel.self) private var model: BrowserRootModel?
-    @AppStorage(OrbitEmptyWebView.showsFavoritesKey) private var showsFavorites = false
 
-    private static let maxFavorites = 8
-    private static let contentWidth: CGFloat = 460
-
-    private var favorites: [TabStateModel] {
-        guard showsFavorites, let model, !model.selectedSpaceIsLocked else { return [] }
-        return Array((model.browser.shownSpace?.shownPins ?? []).prefix(Self.maxFavorites))
-    }
+    // MARK: - Body
 
     var body: some View {
-        ZStack {
-            Button(action: onOpenCommandPalette) {
-                OrbitSpaceAtmosphere(style: .canvas, spaceTint: model?.activeSpaceTint)
-                    .contentShape(Rectangle())
+        Color(nsColor: .windowBackgroundColor)
+            .onTapGesture(perform: onOpenCommandPalette)
+            .overlay {
+                if let model {
+                    let isLocked = model.browser.shownSpace.map(model.spaceAccess.isLocked) ?? false
+                    if !isLocked {
+                        if model.browser.isPrivateBrowsing {
+                            ContentUnavailableView("Private Browsing", systemImage: "eyeglasses")
+                                .allowsHitTesting(false)
+                        } else if let space = model.browser.shownSpace {
+                            BrowserStartPage(
+                                space: space, access: model.spaceAccess,
+                                reopen: { id in
+                                    let assignment = BrowserSpaceRuntimeAssignment(space: space)
+                                    if model.browser.restoreArchivedTab(id, matching: assignment) {
+                                        model.pages.select()
+                                    }
+                                },
+                                openAsk: {
+                                    if model.browser.openAsk() != nil { model.pages.select() }
+                                },
+                                open: { url in
+                                    if model.browser.openAddress(url, in: space.id) { model.pages.select() }
+                                }
+                            ) {
+                                OrbitStartFavoritesGrid(tabs: space.shownPins, model: model)
+                            }
+                            .id(space.id)
+                        }
+                    }
+                }
             }
-            .buttonStyle(OrbitPressButtonStyle(pressedScale: 1.0))
-            .accessibilityLabel("Open Command Bar")
-            .accessibilityHint("Press Command-K to open the Command Bar")
-
-            let shownFavorites = self.favorites
-            if let model, !shownFavorites.isEmpty {
-                OrbitStartFavoritesGrid(tabs: shownFavorites, model: model)
-                    .frame(maxWidth: Self.contentWidth)
-                    .padding(.horizontal, 32)
-            }
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .orbitWebCardStyle()
-        .accessibilityElement(children: .contain)
-        .accessibilityLabel("Blank Page")
-        .accessibilityIdentifier("orbit-empty-canvas")
+            .accessibilityIdentifier("orbit-empty-canvas")
     }
 }
 
-// MARK: - Optional Favorites
-
 struct OrbitStartFavoritesGrid: View {
+    // MARK: - Static Variables
+
+    private static let tileWidth: CGFloat = 84
+
+    // MARK: - Variables
+
     let tabs: [TabStateModel]
     let model: BrowserRootModel
 
+    // MARK: - Body
+
     var body: some View {
-        let columns = Array(repeating: GridItem(.fixed(84), spacing: 10), count: min(tabs.count, 4))
-        LazyVGrid(columns: columns, spacing: 12) {
+        let column = GridItem(.adaptive(minimum: Self.tileWidth, maximum: Self.tileWidth), spacing: 10)
+        LazyVGrid(columns: [column], spacing: 12) {
             ForEach(tabs) { tab in
                 let title = tab.shownTitle(in: model.browser.core.state)
                 OrbitStartFavoriteTileView(
@@ -70,10 +74,16 @@ struct OrbitStartFavoritesGrid: View {
                     }
                 ) {
                     OrbitTabFaviconView(
-                        tab: tab, favicons: model.browser.core.state.favicons, size: 22, cornerRadius: 5)
+                        tab: tab,
+                        favicons: model.browser.core.state.favicons,
+                        size: 22,
+                        cornerRadius: 5
+                    )
                 }
                 .help(title)
             }
         }
+        // As many in a row as the window fits, in the middle when there are fewer.
+        .frame(maxWidth: CGFloat(tabs.count) * (Self.tileWidth + 10))
     }
 }

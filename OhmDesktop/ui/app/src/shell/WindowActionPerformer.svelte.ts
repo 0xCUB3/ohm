@@ -129,6 +129,13 @@ export class WindowActionPerformer implements PlatformActionPerformer {
         this.parts.palette.toggleLocation(action.initialAddress);
     }
 
+    /** Ask runs in the Mac, iPhone and iPad apps. */
+    public askAboutPage(_action: Actions.AskAboutPage): void {}
+
+    public openAsk(_action: Actions.OpenAsk): void {}
+
+    public toggleAskPanel(_action: Actions.ToggleAskPanel): void {}
+
     public toggleSidebar(_action: Actions.ToggleSidebar): void {
         this.parts.sidebar.togglePresentation();
     }

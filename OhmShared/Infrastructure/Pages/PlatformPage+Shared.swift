@@ -41,22 +41,19 @@ extension BrowserPlatformPage {
     /// Zooms the page in a step, which its site keeps in the page's profile.
     @discardableResult
     func zoomIn() -> Bool {
-        guard allowsPageZoomChange else { return false }
-        return zoomSession.step(.in)
+        zoomSession.step(.in)
     }
 
     /// Zooms the page out a step, which its site keeps in the page's profile.
     @discardableResult
     func zoomOut() -> Bool {
-        guard allowsPageZoomChange else { return false }
-        return zoomSession.step(.out)
+        zoomSession.step(.out)
     }
 
     /// Returns the page and its site to the default zoom and undoes a pinch.
     /// Says whether either changed.
     @discardableResult
     func resetZoom() -> Bool {
-        guard allowsPageZoomChange else { return false }
         // A pinch lives in the engine's view, apart from the page's zoom, so
         // it goes whether or not the zoom was already the default.
         let unpinched = enginePage.resetPageScale()
@@ -83,27 +80,6 @@ extension BrowserPlatformPage {
     // MARK: - Actions - Credentials & Autofill
 
     var isCredentialAccessEnabled: Bool { credentialSession.isEnabled }
-    var credentialFillRequest: BrowserCredentialFillRequest? { credentialState.fillRequest }
-    var credentialSaveCandidate: BrowserCredentialSaveCandidate? { credentialState.saveCandidate }
-    var credentialHeldSaveCandidate: BrowserCredentialSaveCandidate? { credentialState.heldSaveCandidate }
-    var credentialKeyPress: BrowserCredentialKeyPress? { credentialState.keyPress }
-
-    func dismissCredentialFillRequest() {
-        credentialState.dismissFillRequest()
-    }
-
-    func dismissCredentialSaveCandidate() {
-        credentialState.dismissSaveCandidate()
-    }
-
-    /// Not Now: the offer goes, and the key in the address field keeps it.
-    func declineCredentialSaveCandidate() {
-        credentialState.holdSaveCandidate()
-    }
-
-    func reofferCredentialSaveCandidate() {
-        credentialState.reofferHeldSaveCandidate()
-    }
 
     func setCredentialAccessEnabled(_ isEnabled: Bool) {
         credentialSession.setEnabled(isEnabled)
@@ -112,6 +88,11 @@ extension BrowserPlatformPage {
     func fillCredential(_ credential: BrowserCredential, for requestID: UUID) async throws {
         guard let evaluate = credentialEvaluator else { throw CredentialVaultError.credentialManagerDisabled }
         try await credentialSession.fill(credential, for: requestID, evaluate: evaluate)
+    }
+
+    func fillCode(_ entries: [OneTimeCodeEntry], for requestID: UUID) async throws {
+        guard let evaluate = credentialEvaluator else { throw CredentialVaultError.credentialManagerDisabled }
+        try await credentialSession.fillCode(entries, for: requestID, evaluate: evaluate)
     }
 
     func fillGeneratedPassword(_ password: String, for requestID: UUID) async throws {

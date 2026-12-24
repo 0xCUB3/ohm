@@ -120,8 +120,13 @@ public sealed unsafe partial class BrowserContractsTests {
             Assert.Equal(27, journal["pendingRecordIDs"]!.AsArray().Count);
         }
 
-        // The launch save found nothing to change, and recovery kept the file as it was.
-        AssertSameParts(original, StoredParts(directory.File));
+        // The launch save changed nothing but whose the open tabs this device wrote are, and recovery kept the file as it was.
+        var launched = StoredParts(directory.File);
+        var records = JsonNode.Parse(launched["journal"])!["records"]!.AsArray();
+        foreach (var record in records.Where(record => record!["payload"]?["value"]?["openOn"] is not null))
+            Assert.Equal(JsonNode.Parse(launched["journal"])!["deviceID"]!.GetValue<string>(), record!["payload"]!["value"]!["openOn"]!["id"]!.GetValue<string>());
+        Assert.Equal(JsonNode.Parse(original["journal"])!["records"]!.AsArray().Count, records.Count);
+        AssertSameParts(original.Where(part => part.Key != "journal").ToDictionary(), launched.Where(part => part.Key != "journal").ToDictionary());
         AssertSameParts(original, StoredParts(directory.Recovery));
     }
 
@@ -134,9 +139,10 @@ public sealed unsafe partial class BrowserContractsTests {
             app.Send(Adoption(document));
             var workspace = TestWorkspaces.OpenStored(app).Workspace;
             for (int edit = 1; edit <= 20; edit++) app.Send(Renaming(workspace, document, $"Edit {edit}"));
-            var announced = DrainUntil(app, changes => changes.OfType<Saved>().Any(saved => saved.Revision == 21));
+            var announced = DrainUntil(app, changes => changes.OfType<Saved>().Any(saved => saved.Revision >= 21));
             var saved = announced.OfType<Saved>().Select(change => change.Revision).ToArray();
-            Assert.Equal(21, saved[^1]);
+            // The settings the document holds are staged to sync once, in a save of their own.
+            Assert.InRange(saved[^1], 21, 22);
             Assert.Equal(saved.Order(), saved);
             Assert.Equal(saved.Distinct(), saved);
             Assert.DoesNotContain(announced, change => change is StorageFailed);
@@ -284,7 +290,7 @@ public sealed unsafe partial class BrowserContractsTests {
         using var app = new OhmApp(new AppConfiguration(directory.Path, DevicePlatform.Desktop));
         app.Send(Adoption(document, journal));
         app.Send(Renaming(TestWorkspaces.OpenStored(app).Workspace, document, "Edited before staging"));
-        app.Send(new AcknowledgeUploads([new(new(SyncRecordKind.Tab, fixture.Tab), new SyncVersion(9, device))]));
+        app.Send(new AcknowledgeUploads([new(new(SyncRecordKind.Tab, fixture.Tab), new SyncVersion(9, device))], []));
 
         // Whichever write came first, the journal is on disk with the session it followed.
         var stored = StoredParts(directory.File);
@@ -442,8 +448,6 @@ public sealed unsafe partial class BrowserContractsTests {
         var (_, leavingPage) = LiveTab(app, engines.WebKit, workspace, window, leaving);
         app.Send(new DecideSitePermission(leaving, origin, SitePermission.Camera, null, SitePermissionDecision.DenyPersistently));
         app.Send(new AddLinkRoute(routeId, leaving));
-        app.Send(new SetAgents(true));
-        app.Send(new AllowAgentSpace(leaving, true));
         app.Send(new SetSpaceDownloads(new SpaceDownloadPreferences(leaving, AsksWhereToSave: true, Folder: null)));
         app.Send(new SetSiteContentBlocking(leaving, origin, Blocks: false));
         app.Send(new SetSiteZoom(leavingPage, "https://example.com/", 0.9));
@@ -453,7 +457,6 @@ public sealed unsafe partial class BrowserContractsTests {
             var stored = before.ReadDevice();
             Assert.Contains(stored.SitePermissions, record => record.Space == leaving);
             Assert.Contains(stored.Links.Routes, route => route.Id == routeId && route.DestinationSpaceId == leaving);
-            Assert.Contains(leaving, stored.Agents.SpaceIds);
             Assert.Contains(stored.Downloads, download => download.SpaceId == leaving);
             Assert.Contains(stored.BlockingSites, site => site.SpaceId == leaving && site.Origin == origin);
             Assert.Contains(stored.SiteZoom, zoom => zoom.ProfileId == profile);
@@ -472,7 +475,6 @@ public sealed unsafe partial class BrowserContractsTests {
         var persisted = after.ReadDevice();
         Assert.DoesNotContain(persisted.SitePermissions, record => record.Space == leaving);
         Assert.DoesNotContain(persisted.Links.Routes, route => route.Id == routeId || route.DestinationSpaceId == leaving);
-        Assert.DoesNotContain(leaving, persisted.Agents.SpaceIds);
         Assert.DoesNotContain(persisted.Downloads, download => download.SpaceId == leaving);
         Assert.DoesNotContain(persisted.SiteZoom, zoom => zoom.ProfileId == profile);
         // Persistent blocking exemptions intentionally outlive the Space they were added from.
@@ -496,8 +498,6 @@ public sealed unsafe partial class BrowserContractsTests {
         var (_, leavingPage) = LiveTab(app, engines.WebKit, workspace, window, leaving);
         app.Send(new DecideSitePermission(leaving, origin, SitePermission.Camera, null, SitePermissionDecision.DenyPersistently));
         app.Send(new AddLinkRoute(routeId, leaving));
-        app.Send(new SetAgents(true));
-        app.Send(new AllowAgentSpace(leaving, true));
         app.Send(new SetSpaceDownloads(new SpaceDownloadPreferences(leaving, AsksWhereToSave: true, Folder: null)));
         app.Send(new SetSiteZoom(leavingPage, "https://example.com/", 0.9));
         _ = DrainUntil(app, _ => app.Query(new PendingSave()).Revision is null);
@@ -522,12 +522,10 @@ public sealed unsafe partial class BrowserContractsTests {
         // Both session deletion and device preference cleanup rolled back in memory and on disk.
         Assert.Contains(app.Workspace(workspace).Current.Spaces, space => space.Id == leaving);
         Assert.NotNull(app.Workspace(workspace).Current.PendingDeletion(leaving));
-        Assert.Contains(leaving, app.Query(new GetAgentPreferences()).SpaceIds);
         using (var rolledBack = SqliteConnection.Open(directory.File, Sqlite.OpenReadOnly)) {
             var stored = rolledBack.ReadDevice();
             Assert.Contains(stored.SitePermissions, record => record.Space == leaving);
             Assert.Contains(stored.Links.Routes, route => route.Id == routeId && route.DestinationSpaceId == leaving);
-            Assert.Contains(leaving, stored.Agents.SpaceIds);
             Assert.Contains(stored.Downloads, download => download.SpaceId == leaving);
             Assert.Contains(stored.SiteZoom, zoom => zoom.ProfileId == profile);
             var storedCore = StoredCore(StoredParts(directory.File));
@@ -545,7 +543,6 @@ public sealed unsafe partial class BrowserContractsTests {
         var persisted = after.ReadDevice();
         Assert.DoesNotContain(persisted.SitePermissions, record => record.Space == leaving);
         Assert.DoesNotContain(persisted.Links.Routes, route => route.Id == routeId || route.DestinationSpaceId == leaving);
-        Assert.DoesNotContain(leaving, persisted.Agents.SpaceIds);
         Assert.DoesNotContain(persisted.Downloads, download => download.SpaceId == leaving);
         Assert.DoesNotContain(persisted.SiteZoom, zoom => zoom.ProfileId == profile);
     }

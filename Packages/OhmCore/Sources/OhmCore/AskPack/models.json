@@ -1,0 +1,154 @@
+{
+  "claude": [
+    {
+      "id": "fable",
+      "name": "Fable 5.2",
+      "efforts": ["off", "low", "medium", "high", "xhigh", "max"],
+      "defaultEffort": "high",
+      "supportsFast": true
+    },
+    {
+      "id": "sonnet",
+      "name": "Sonnet 5.5",
+      "efforts": ["off", "low", "medium", "high", "xhigh", "max"],
+      "defaultEffort": "high",
+      "isDefault": true
+    },
+    {
+      "id": "opus",
+      "name": "Opus 5.5",
+      "efforts": ["off", "low", "medium", "high", "xhigh", "max"],
+      "defaultEffort": "medium",
+      "supportsFast": true
+    },
+    {
+      "id": "haiku",
+      "name": "Haiku 5.5",
+      "efforts": ["off", "low", "medium", "high", "xhigh", "max"],
+      "defaultEffort": "medium"
+    }
+  ],
+  "codex": [
+    {
+      "id": "gpt-6.2-sol",
+      "name": "GPT-6.2 Sol",
+      "efforts": ["off", "low", "medium", "high", "xhigh", "max"],
+      "defaultEffort": "low",
+      "supportsFast": true,
+      "isDefault": true
+    },
+    {
+      "id": "gpt-6.2-astra",
+      "name": "GPT-6.2 Astra",
+      "efforts": ["off", "low", "medium", "high", "xhigh", "max"],
+      "defaultEffort": "low",
+      "supportsFast": true
+    },
+    {
+      "id": "gpt-6.1-terra",
+      "name": "GPT-6.1 Terra",
+      "efforts": ["off", "low", "medium", "high", "xhigh", "max"],
+      "defaultEffort": "low",
+      "supportsFast": true
+    },
+    {
+      "id": "gpt-6.1-sol",
+      "name": "GPT-6.1 Sol",
+      "efforts": ["off", "low", "medium", "high", "xhigh", "max"],
+      "defaultEffort": "low",
+      "supportsFast": true
+    },
+    {
+      "id": "gpt-6-astra",
+      "name": "GPT-6 Astra",
+      "efforts": ["off", "low", "medium", "high", "xhigh", "max"],
+      "defaultEffort": "medium",
+      "supportsFast": true
+    },
+    {
+      "id": "gpt-6-luna",
+      "name": "GPT-6 Luna",
+      "efforts": ["off", "low", "medium", "high", "xhigh", "max"],
+      "defaultEffort": "medium",
+      "supportsFast": true
+    },
+    {
+      "id": "gpt-5.4",
+      "name": "GPT-5.4",
+      "efforts": ["off", "low", "medium", "high", "xhigh"],
+      "defaultEffort": "medium",
+      "supportsFast": true
+    }
+  ],
+  "acp": {
+    "antigravity": [
+      {
+        "id": "gemini-4-neon",
+        "name": "Gemini 4 Neon",
+        "efforts": ["off", "low", "medium", "high", "xhigh"],
+        "defaultEffort": "high",
+        "isDefault": true
+      },
+      {
+        "id": "gemini-4-carbon",
+        "name": "Gemini 4 Carbon",
+        "efforts": ["off", "low", "medium", "high"],
+        "defaultEffort": "high"
+      },
+      {
+        "id": "gemini-4-argon",
+        "name": "Gemini 4 Argon",
+        "efforts": ["off", "low", "medium", "high"],
+        "defaultEffort": "high"
+      },
+      {
+        "id": "gemini-4-hydrogen",
+        "name": "Gemini 4 Hydrogen",
+        "efforts": ["off", "low", "medium", "high", "xhigh"],
+        "defaultEffort": "high"
+      },
+      {
+        "id": "gemini-3.8-flash",
+        "name": "Gemini 3.8 Flash",
+        "efforts": ["off", "low", "medium", "high"],
+        "defaultEffort": "medium"
+      }
+    ],
+    "grok": [
+      {
+        "id": "grok-build",
+        "name": "Grok Build",
+        "efforts": [],
+        "defaultEffort": "low",
+        "isDefault": true
+      }
+    ],
+    "fx": [
+      {
+        "id": "default",
+        "name": "fx Default",
+        "efforts": ["off", "low", "medium", "high", "xhigh", "max"],
+        "defaultEffort": "medium",
+        "isDefault": true
+      }
+    ],
+    "kiro": [
+      {
+        "id": "default",
+        "name": "Kiro Default",
+        "efforts": ["off", "low", "medium", "high"],
+        "defaultEffort": "medium",
+        "isDefault": true
+      }
+    ],
+    "pi": [
+      {
+        "id": "default",
+        "name": "Pi Default",
+        "efforts": ["off", "low", "medium", "high"],
+        "defaultEffort": "medium",
+        "isDefault": true
+      }
+    ]
+  }
+}

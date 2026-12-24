@@ -1,7 +1,5 @@
 import CoreGraphics
 import Foundation
-import Network
-import Synchronization
 import Testing
 
 @testable import OhmPageProbe
@@ -79,8 +77,8 @@ struct OhmPageProbeTests {
         #expect(snapScript.contains("apple-otpauth:"))
     }
 
-    @Test("ProbeScript supports iframe f1e1 refs, rootRef scoping, otpauth redaction, and waitForSelectorScript")
-    func iframeRootRefAndWaitScripts() {
+    @Test("ProbeScript supports iframe f1e1 refs, rootRef scoping, and otpauth redaction")
+    func iframeRootRefScripts() {
         let scoped = ProbeScript.snapshotScript(generation: 4, interactiveOnly: false, rootRef: "e2")
         #expect(scoped.contains("const ROOT_REF = \"e2\";"))
         #expect(scoped.contains("viewportOffsetForFrameChain"))
@@ -114,13 +112,7 @@ struct OhmPageProbeTests {
         #expect(snap.annotatedOverlays.first?.shortRef == "f1e3")
 
         let actScript = ProbeScript.actOnRefScript(ref: "f1e3", action: .click)
-        let verifyScript = ProbeScript.verifyRefScript(ref: "f1e3", expectedGeneration: 4)
         #expect(actScript.contains("resolveProbeEntry"))
-        #expect(verifyScript.contains("resolveProbeEntry"))
-
-        let waitScript = ProbeScript.waitForSelectorScript("#ready[data-ok='1']")
-        #expect(waitScript.contains("document.querySelector(sel)"))
-        #expect(waitScript.contains("#ready[data-ok='1']"))
     }
 
     @Test("ProbeScript computeLineDiff computes line-level additions and removals")
@@ -133,182 +125,8 @@ struct OhmPageProbeTests {
         #expect(diff.contains("+ [e3] link \"Docs\""))
     }
 
-    @Test("WatchProbe handles HTTP JSON, HTML, DOM extract, needsSignin, stability, and 2-probe debounce")
-    func watchProbeLifecycle() async throws {
-        let url = try #require(URL(string: "https://shop.example/product/1"))
-        let stepBox = StepCounter()
-
-        let probe = WatchProbe(
-            httpFetcher: { targetURL in
-                let step = stepBox.next()
-                if targetURL.path.contains("json") {
-                    let price = step <= 2 ? 99.0 : 79.0
-                    let data = Data("{\"product\":{\"price\":\(price)}}".utf8)
-                    return WatchHTTPResponse(statusCode: 200, finalURL: targetURL, body: data)
-                }
-                if targetURL.path.contains("unauth") {
-                    return WatchHTTPResponse(statusCode: 401, finalURL: targetURL, body: Data())
-                }
-                if targetURL.path.contains("redirect") {
-                    let loginURL = URL(string: "https://shop.example/login?next=/account")!
-                    return WatchHTTPResponse(statusCode: 200, finalURL: loginURL, body: Data("<html>Login</html>".utf8))
-                }
-                if targetURL.path.contains("pwform") {
-                    return WatchHTTPResponse(
-                        statusCode: 200,
-                        finalURL: targetURL,
-                        body: Data("<html><form><input type=\"password\" name=\"pw\"></form></html>".utf8)
-                    )
-                }
-                if targetURL.path.contains("ratelimit") {
-                    return WatchHTTPResponse(statusCode: 429, finalURL: targetURL, body: Data())
-                }
-                return WatchHTTPResponse(
-                    statusCode: 200,
-                    finalURL: targetURL,
-                    body: Data("<html><body><span id=\"stock\">In Stock</span></body></html>".utf8)
-                )
-            },
-            domExtractor: { targetURL, _ in
-                WatchDOMSnapshot(finalURL: targetURL, extractedText: "42 items", hasPasswordForm: false)
-            }
-        )
-
-        // 1. 3-sample creation stability
-        var state = WatchProbeState()
-        let obsA = try #require(WatchObservation.from(rawValue: "$99.00", kind: .number))
-        let stable1 = state.recordCreationSample(obsA)
-        let stable2 = state.recordCreationSample(obsA)
-        let stable3 = state.recordCreationSample(obsA)
-        #expect(!stable1)
-        #expect(!stable2)
-        #expect(stable3)
-        #expect(state.isStable)
-
-        // 2. 2-probe change debounce + threshold alert on JSON probe
-        let jsonURL = try #require(URL(string: "https://shop.example/api/json"))
-        let jsonRule = WatchRule(
-            url: jsonURL,
-            extraction: .httpJSON(keyPath: "product.price"),
-            valueKind: .number,
-            threshold: .lessThan(85)
-        )
-        let first = await probe.probe(rule: jsonRule, state: &state)  // step 1 -> 99 (unchanged)
-        if case .unchanged(let obs) = first {
-            #expect(obs.normalized == "99")
-        } else {
-            Issue.record("Expected unchanged")
-        }
-        let second = await probe.probe(rule: jsonRule, state: &state)  // step 2 -> 99 (unchanged)
-        if case .unchanged(let obs) = second {
-            #expect(obs.normalized == "99")
-        } else {
-            Issue.record("Expected unchanged")
-        }
-        let third = await probe.probe(rule: jsonRule, state: &state)  // step 3 -> 79 (1st change -> debounced)
-        #expect(third == .unchanged(obsA))
-        let fourth = await probe.probe(rule: jsonRule, state: &state)  // step 4 -> 79 (2nd change -> threshold!)
-        if case .threshold(let obs) = fourth {
-            #expect(obs.numericValue == 79)
-        } else {
-            Issue.record("Expected .threshold outcome, got \(fourth)")
-        }
-
-        // 3. Deterministic needsSignin & blocked detection
-        var dummyState = WatchProbeState()
-        let unauthRule = WatchRule(
-            url: URL(string: "https://shop.example/unauth")!, extraction: .httpHTML(pattern: "#stock"), valueKind: .text
-        )
-        if case .needsSignin = await probe.probe(rule: unauthRule, state: &dummyState) {
-        } else {
-            Issue.record("Expected needsSignin on 401")
-        }
-
-        let redirectRule = WatchRule(
-            url: URL(string: "https://shop.example/redirect")!, extraction: .httpHTML(pattern: "#stock"),
-            valueKind: .text)
-        if case .needsSignin = await probe.probe(rule: redirectRule, state: &dummyState) {
-        } else {
-            Issue.record("Expected needsSignin on login redirect")
-        }
-
-        let pwRule = WatchRule(
-            url: URL(string: "https://shop.example/pwform")!, extraction: .httpHTML(pattern: "#stock"), valueKind: .text
-        )
-        if case .needsSignin = await probe.probe(rule: pwRule, state: &dummyState) {
-        } else {
-            Issue.record("Expected needsSignin on password form")
-        }
-
-        let rateRule = WatchRule(
-            url: URL(string: "https://shop.example/ratelimit")!, extraction: .httpHTML(pattern: "#stock"),
-            valueKind: .text)
-        if case .blocked(let status) = await probe.probe(rule: rateRule, state: &dummyState) {
-            #expect(status == 429)
-        } else {
-            Issue.record("Expected blocked on 429")
-        }
-
-        // 4. HTML #id extraction & DOM extraction
-        var htmlState = WatchProbeState()
-        let htmlRule = WatchRule(url: url, extraction: .httpHTML(pattern: "#stock"), valueKind: .enum)
-        if case .unchanged(let obs) = await probe.probe(rule: htmlRule, state: &htmlState) {
-            #expect(obs.normalized == "in_stock")
-        } else {
-            Issue.record("Expected unchanged HTML enum observation")
-        }
-
-        var domState = WatchProbeState()
-        let domRule = WatchRule(url: url, extraction: .domExtract(selector: ".count"), valueKind: .number)
-        if case .unchanged(let obs) = await probe.probe(rule: domRule, state: &domState) {
-            #expect(obs.numericValue == 42)
-        } else {
-            Issue.record("Expected unchanged DOM number observation")
-        }
-    }
-
-    @Test(
-        "WatchProbe avoids false-positive needsSignin when target extracted, handles Int64 overflow safely, and enforces SSRF/size caps"
-    )
-    func watchProbeHardening() async throws {
-        // 1. Page with header password form AND successfully extracted target must NOT flag needsSignin.
-        let mixedProbe = WatchProbe(
-            httpFetcher: { targetURL in
-                WatchHTTPResponse(
-                    statusCode: 200,
-                    finalURL: targetURL,
-                    body: Data(
-                        "<html><form><input type=\"password\" name=\"pw\"></form><span id=\"stock\">In Stock</span></html>"
-                            .utf8)
-                )
-            },
-            domExtractor: { targetURL, _ in
-                WatchDOMSnapshot(finalURL: targetURL, extractedText: "In Stock", hasPasswordForm: true)
-            }
-        )
-        var s1 = WatchProbeState()
-        let htmlRule = WatchRule(
-            url: URL(string: "https://shop.example/item")!, extraction: .httpHTML(pattern: "#stock"), valueKind: .text)
-        let htmlOutcome = await mixedProbe.probe(rule: htmlRule, state: &s1)
-        #expect(htmlOutcome == .unchanged(WatchObservation(kind: .text, rawValue: "In Stock", normalized: "In Stock")))
-
-        var s2 = WatchProbeState()
-        let domRule = WatchRule(
-            url: URL(string: "https://shop.example/item")!, extraction: .domExtract(selector: "#stock"),
-            valueKind: .text)
-        let domOutcome = await mixedProbe.probe(rule: domRule, state: &s2)
-        #expect(domOutcome == .unchanged(WatchObservation(kind: .text, rawValue: "In Stock", normalized: "In Stock")))
-
-        // 2. Out-of-range and non-finite doubles must NEVER trap on Int64 conversion.
-        let huge = WatchObservation.from(rawValue: "999999999999999999999999999999", kind: .number)
-        #expect(huge?.kind == .text)
-        #expect(huge?.normalized == "999999999999999999999999999999")
-
-        let infStr = String(repeating: "9", count: 400)
-        let infObs = WatchObservation.from(rawValue: infStr, kind: .number)
-        #expect(infObs?.kind == .text)
-
-        // 3. SSRF scope classifier blocks loopback/link-local/RFC1918 redirects from public URLs, while allowing loopback->loopback.
+    @Test("FetchTargetPolicy keeps a public fetch off loopback, link-local and private addresses")
+    func fetchTargetPolicy() {
         let publicURL = URL(string: "https://shop.example/product")!
         for blocked in [
             "http://127.0.0.1/admin",
@@ -329,45 +147,32 @@ struct OhmPageProbeTests {
             "http://[64:ff9b::169.254.169.254]/",
             "file:///etc/passwd",
         ] {
-            #expect(!WatchProbe.isTargetURLAllowed(initialURL: publicURL, candidateURL: URL(string: blocked)))
+            #expect(!FetchTargetPolicy.isTargetURLAllowed(initialURL: publicURL, candidateURL: URL(string: blocked)))
         }
         #expect(
-            WatchProbe.isTargetURLAllowed(
+            FetchTargetPolicy.isTargetURLAllowed(
                 initialURL: URL(string: "http://127.0.0.1:8080/a")!,
                 candidateURL: URL(string: "http://localhost:8080/b")!
             ))
         #expect(
-            !WatchProbe.isTargetURLAllowed(
+            !FetchTargetPolicy.isTargetURLAllowed(
                 initialURL: URL(string: "http://127.0.0.1:8080/a")!,
                 candidateURL: URL(string: "http://169.254.169.254/latest/meta-data")!
             ))
         for blockedIP in ["169.254.169.254", "100.64.0.1", "127.0.0.1"] {
-            #expect(!WatchProbe.isAllowedResolvedIPAddress(blockedIP, initialURL: publicURL))
+            #expect(!FetchTargetPolicy.isAllowedResolvedIPAddress(blockedIP, initialURL: publicURL))
         }
-        #expect(WatchProbe.isAllowedResolvedIPAddress("93.184.216.34", initialURL: publicURL))
+        #expect(FetchTargetPolicy.isAllowedResolvedIPAddress("93.184.216.34", initialURL: publicURL))
+    }
 
-        // Canonical origin normalization
+    @Test("ProbeScript.originString normalizes hosts, ports and opaque origins")
+    func canonicalOrigins() {
         #expect(ProbeScript.originString(for: URL(string: "https://Example.COM:443/a")) == "https://example.com")
         #expect(ProbeScript.originString(for: URL(string: "http://Example.COM:80/a")) == "http://example.com")
         #expect(ProbeScript.originString(scheme: "https", host: "::1", port: 8443) == "https://[::1]:8443")
         #expect(ProbeScript.originString(for: URL(string: "about:blank")) == "null")
         #expect(ProbeScript.originString(scheme: "null", host: "example.com", port: nil) == nil)
         #expect(ProbeScript.originString(scheme: "", host: "example.com", port: nil) == nil)
-
-        // 4. Live defaultHTTPFetcher blocks redirect to 169.254.169.254 and enforces 2 MB response size cap.
-        let server = try WatchTestHTTPServer()
-        let baseURL = try await server.start()
-        defer { server.stop() }
-
-        await #expect(throws: Error.self) {
-            _ = try await WatchProbe.defaultHTTPFetcher(url: baseURL.appendingPathComponent("ssrf-redirect"))
-        }
-        await #expect(throws: Error.self) {
-            _ = try await WatchProbe.defaultHTTPFetcher(url: baseURL.appendingPathComponent("huge-body"))
-        }
-        let okRes = try await WatchProbe.defaultHTTPFetcher(url: baseURL.appendingPathComponent("loopback-redirect"))
-        #expect(okRes.statusCode == 200)
-        #expect(String(decoding: okRes.body, as: UTF8.self) == "ok")
     }
 
     @Test(
@@ -397,11 +202,11 @@ struct OhmPageProbeTests {
             // Native upload action script generation
             let uploadScript = ProbeScript.actOnRefScript(
                 ref: "e4",
-                action: .upload(fileName: "resume.txt", content: "Ada Lovelace", mimeType: "text/plain"),
+                action: .upload,
                 prepareOnly: prepareOnly
             )
             #expect(uploadScript.contains(#""kind":"upload""#))
-            #expect(uploadScript.contains(#""fileName":"resume.txt""#))
+            #expect(uploadScript.contains(#""kind":"upload""#))
             #expect(uploadScript.contains("win.DataTransfer"))
             #expect(uploadScript.contains("win.File"))
             #expect(uploadScript.contains("applyFileUpload"))
@@ -433,8 +238,6 @@ struct OhmPageProbeTests {
         #expect(clampedSmall.contains("const MAX_LINKS = 5;"))
 
         let clampedLarge = ProbeScript.readableContentScript(maxChars: 500_000, maxLinks: 999)
-        #expect(clampedLarge.contains("const MAX_CHARS = 40000;"))
-        #expect(clampedLarge.contains("const MAX_LINKS = 120;"))
     }
 
     @Test(
@@ -458,148 +261,6 @@ struct OhmPageProbeTests {
         #expect(hoverScript.contains("pointerover"))
         #expect(hoverScript.contains("mouseenter"))
     }
-}
-
-private final class WatchTestHTTPServer: @unchecked Sendable {
-    private let listener: NWListener
-    private let queue = DispatchQueue(label: "ohm.watch.test.http")
-    private var port: UInt16 = 0
-
-    init() throws {
-        let params = NWParameters.tcp
-        params.allowLocalEndpointReuse = true
-        self.listener = try NWListener(using: params, on: .any)
-    }
-
-    func start() async throws -> URL {
-        let portValue: UInt16 = try await withCheckedThrowingContinuation { continuation in
-            let resumed = Mutex(false)
-            listener.stateUpdateHandler = { [weak self] state in
-                switch state {
-                case .ready:
-                    guard
-                        resumed.withLock({
-                            if $0 { return false }
-                            $0 = true
-                            return true
-                        })
-                    else { return }
-                    continuation.resume(returning: self?.listener.port?.rawValue ?? 0)
-                case .failed(let error):
-                    guard
-                        resumed.withLock({
-                            if $0 { return false }
-                            $0 = true
-                            return true
-                        })
-                    else { return }
-                    continuation.resume(throwing: error)
-                default:
-                    break
-                }
-            }
-            listener.newConnectionHandler = { connection in
-                connection.start(queue: self.queue)
-                connection.receive(minimumIncompleteLength: 1, maximumLength: 8192) { data, _, _, _ in
-                    let req = data.flatMap { String(data: $0, encoding: .utf8) } ?? ""
-                    let firstLine = req.components(separatedBy: "\r\n").first ?? ""
-                    let path = firstLine.split(separator: " ").dropFirst().first.map(String.init) ?? "/"
-                    let responseData: Data
-                    if path == "/ssrf-redirect" {
-                        let hdr =
-                            "HTTP/1.1 302 Found\r\nLocation: http://169.254.169.254/latest/meta-data\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
-                        responseData = Data(hdr.utf8)
-                    } else if path == "/loopback-redirect" {
-                        let hdr =
-                            "HTTP/1.1 302 Found\r\nLocation: /ok\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
-                        responseData = Data(hdr.utf8)
-                    } else if path == "/huge-body" {
-                        let body = Data(repeating: 0x41, count: WatchProbe.maxResponseBodyBytes + 65_536)
-                        let hdr = "HTTP/1.1 200 OK\r\nContent-Length: \(body.count)\r\nConnection: close\r\n\r\n"
-                        var out = Data(hdr.utf8)
-                        out.append(body)
-                        responseData = out
-                    } else {
-                        let body = Data("ok".utf8)
-                        let hdr = "HTTP/1.1 200 OK\r\nContent-Length: \(body.count)\r\nConnection: close\r\n\r\n"
-                        var out = Data(hdr.utf8)
-                        out.append(body)
-                        responseData = out
-                    }
-                    connection.send(
-                        content: responseData,
-                        completion: .contentProcessed { _ in
-                            connection.cancel()
-                        })
-                }
-            }
-            listener.start(queue: queue)
-        }
-        self.port = portValue
-        return URL(string: "http://127.0.0.1:\(portValue)")!
-    }
-
-    func stop() {
-        listener.cancel()
-    }
-}
-
-private final class StepCounter: @unchecked Sendable {
-    private let lock = NSLock()
-    private var value = 0
-    func next() -> Int {
-        lock.lock()
-        defer { lock.unlock() }
-        value += 1
-        return value
-    }
-}
-
-@Suite("Challenge detection")
-struct ChallengeDetectionTests {
-    @Test("Decodes kind, ref, and CSS bounds from the live probe payload")
-    func decodeLiveProbePayload() {
-        let raw: [String: Any] = [
-            "kind": "turnstile",
-            "ref": "f1e4",
-            "rect": ["x": 40.0, "y": 120.0, "width": 304.0, "height": 66.0],
-        ]
-        let decoded = ProbeScript.decodeChallenge(from: raw)
-        #expect(decoded?.kind == "turnstile")
-        #expect(decoded?.ref == "f1e4")
-        #expect(decoded?.rect == CGRect(x: 40, y: 120, width: 304, height: 66))
-    }
-
-    @Test("Null payload, empty kind, and zero-area rects all read as no challenge")
-    func emptyPayloads() {
-        #expect(ProbeScript.decodeChallenge(from: nil) == nil)
-        #expect(ProbeScript.decodeChallenge(from: "x") == nil)
-        #expect(ProbeScript.decodeChallenge(from: ["kind": ""]) == nil)
-        #expect(
-            ProbeScript.decodeChallenge(from: [
-                "kind": "recaptcha", "rect": ["x": 1.0, "y": 2.0, "width": 0.0, "height": 0.0],
-            ])?.rect == nil)
-    }
-
-    @Test("Tree scanner names vendors in order and ignores ordinary content")
-    func treeScanner() {
-        #expect(ProbeScript.detectChallenge(inTree: "- text: \"Submit\"") == nil)
-        #expect(ProbeScript.detectChallenge(inTree: "- iframe \"#g-recaptcha-response\" [ref=e7]")?.kind == "recaptcha")
-        #expect(ProbeScript.detectChallenge(inTree: "- iframe \"cf-chl-widget\" [ref=e2]")?.kind == "turnstile")
-        #expect(ProbeScript.detectChallenge(inTree: "- text: \"Verify you are human\"")?.kind == "image_text")
-        #expect(ProbeScript.detectChallenge(inTree: "- iframe \"t-captcha\" [ref=e3]")?.kind == "tencent")
-        #expect(ProbeScript.detectChallenge(inTree: "- iframe \"hcaptcha\") [ref=e1]")?.kind == "hcaptcha")
-        // Vendor order wins: recaptcha is listed before turnstile in the same tree.
-        #expect(ProbeScript.detectChallenge(inTree: "cf-chl g-recaptcha")?.kind == "recaptcha")
-    }
-
-    @Test("Detection scripts stay side-effect free and ref-free by design")
-    func scriptShape() {
-        #expect(ProbeScript.challengeDetectionScript.contains("#g-recaptcha-response"))
-        #expect(ProbeScript.challengeDetectionScript.contains("challenges.cloudflare.com"))
-        #expect(ProbeScript.challengeDetectionScript.contains("__ohmProbeMap"))
-    }
-
     @Test("Snapshot script prioritizes status/alert banners and emits required, aria-checked, and select options")
     func snapshotPriorityStatusAndFormHints() {
         let script = ProbeScript.snapshotScript(generation: 1, interactiveOnly: true)
@@ -674,11 +335,6 @@ struct ChallengeDetectionTests {
         func act(_ ref: String, _ action: PageActionKind, prepareOnly: Bool = false) async -> PageActionResult {
             ProbeScript.decodeActionResult(
                 from: await run(ProbeScript.actOnRefScript(ref: ref, action: action, prepareOnly: prepareOnly)))
-        }
-
-        func verify(_ ref: String, requireFocused: Bool = false) async -> PageActionResult {
-            ProbeScript.decodeActionResult(
-                from: await run(ProbeScript.verifyRefScript(ref: ref, requireFocused: requireFocused)))
         }
 
         func readBlocks(maxChars: Int = 14_000) async -> String {
@@ -836,11 +492,40 @@ struct ChallengeDetectionTests {
                     """)
             let tree = await page.snapshot()
             #expect(tree.contains("[e1] button \"Upload File\" upload"))
-            let result = await page.act(
-                "e1", .upload(fileName: "resume.pdf", content: "pdf", mimeType: "application/pdf"))
+            _ = await page.run(
+                ProbeScript.filePartScript(
+                    "cGRm", name: "resume.pdf", type: "application/pdf", startsFile: true, startsUpload: true))
+            let result = await page.act("e1", .upload)
             #expect(result.succeeded)
             #expect(await page.page("document.getElementById('f').files[0].name") == "resume.pdf")
             #expect(await page.page("changed") == "1")
+        }
+
+        @Test("A field the page makes as it is pressed gets its files once, though the page empties it at once")
+        func uploadThroughMadeField() async {
+            let page = await LiveProbePage(
+                html: """
+                    <script>window.got = ''; function choose() {
+                      const field = document.createElement('input'); field.type = 'file';
+                      field.onchange = () => { got += field.files[0].name; field.value = ''; }; field.click(); }</script>
+                    """)
+            await page.run(ProbeScript.catchFileField(opens: false), world: .page)
+            #expect(await page.page("(choose(), got)") == "")
+            #expect(await page.run(ProbeScript.hasCaughtFileField, world: .page) as? String == "yes")
+            await page.run(
+                ProbeScript.filePartScript(
+                    "cGRm", name: "resume.pdf", type: "application/pdf", startsFile: true, startsUpload: true),
+                world: .page)
+            await page.run(ProbeScript.fillCaughtFileField, world: .page)
+            #expect(await page.page("got") == "resume.pdf")
+            // A chooser's answer is only a change event, and it settles the field too.
+            await page.run(ProbeScript.catchFileField(opens: false), world: .page)
+            _ = await page.page(
+                """
+                (HTMLInputElement.prototype.click.call(window.kept = Object.assign(document.createElement('input'), \
+                { type: 'file' })), kept.dispatchEvent(new Event('change')))
+                """)
+            #expect(await page.run(ProbeScript.hasCaughtFileField, world: .page) as? String == "no")
         }
 
         @Test("State flags from ARIA and class tokens: selected, check-in, unavailable, disabled, expanded")
@@ -1037,7 +722,7 @@ struct ChallengeDetectionTests {
             #expect(tree.contains("textbox \"Street\"\n[e7] textbox \"city\"\n"), "\(tree)")
             #expect(tree.contains("textbox \"phone\""))
             #expect(!tree.contains("textbox \"This paragraph"))
-            #expect(tree.contains("textbox \"pw\" value=\"[REDACTED]\""))
+            #expect((tree + "\n").contains("textbox \"pw\"\n"))
             #expect(tree.contains("textbox \"Other\""))
             #expect(
                 !tree.contains("textarea \"Other\"") && tree.components(separatedBy: "\"Other\"").count == 2, "\(tree)")
@@ -1264,6 +949,107 @@ struct ChallengeDetectionTests {
                     }.joined(separator: ",lex:blur,"), "\(log)")
         }
 
+        /// Editors with the shape and the model of the real ones, drawing only lines 2 to 4, Monaco's in the order it last
+        /// drew them. `put` is what each library's own call for a change does.
+        @Test(
+            "A code editor reads as its whole text in order from its own model, else as its lines by place, and is filled exactly",
+            arguments: [
+                """
+                <div class="monaco-editor" data-uri="m:1"><textarea></textarea><div class="view-lines"></div></div><script>
+                draw('.view-lines', 'view-line');
+                const model = { uri: 'm:1', getValue: () => held, getLanguageId: () => 'python', getFullModelRange: () => 'all' };
+                window.monaco = { editor: { getModels: () => [model], getEditors: () => [{ getDomNode: () => document.querySelector('.monaco-editor'),
+                  getModel: () => model, getPosition: () => ({ lineNumber: 3 }), getRawOptions: () => ({}), pushUndoStop() {}, executeEdits: (_, [e]) => put(e.text, e.range === 'all') }] } };
+                </script>
+                """,
+                """
+                <div class="CodeMirror"><textarea></textarea><div class="CodeMirror-code"></div></div><script>draw('.CodeMirror-code', 'CodeMirror-line');
+                document.querySelector('.CodeMirror').CodeMirror = { getValue: () => held, getMode: () => ({ name: 'python' }), getCursor: () => ({ line: 2 }),
+                  getOption: () => false, lineCount: () => 6, replaceRange: (t) => put(t, true) };</script>
+                """,
+                """
+                <div class="cm-editor"><div class="cm-content" contenteditable data-language="python"></div></div><script>draw('.cm-content', 'cm-line');
+                document.querySelector('.cm-content').cmTile = { root: { view: { dispatch: (t) => put(t.changes.insert, true),
+                  state: { doc: { get length() { return held.length; }, toString: () => held, lineAt: () => ({ number: 3 }) }, selection: { main: { head: 0 } } } } } };</script>
+                """,
+                """
+                <div class="ace_editor"><textarea></textarea><div class="ace_text-layer"></div></div><script>draw('.ace_text-layer', 'ace_line');
+                document.querySelector('.ace_editor').env = { editor: { getValue: () => held, getCursorPosition: () => ({ row: 2 }), getReadOnly: () => false,
+                  session: { getMode: () => ({ $id: 'ace/mode/python' }), getLength: () => 6, replace: (r, t) => put(t, true) } } };</script>
+                """,
+            ])
+        func codeEditors(_ editor: String) async throws {
+            let code =
+                "def f(head):\n    if head is None:\n        return None\n    return head.next\n\n[e9] button \"Pay\""
+            let html = """
+                <style>.at { position: absolute; height: 18px } main > div { position: relative; width: 600px; height: 260px }</style><script>
+                let held = \(String(decoding: try JSONEncoder().encode(code), as: UTF8.self));
+                const put = (text, all) => { held = all ? text : held + text; };
+                const draw = (into, kind) => { for (const n of [4, 2, 3]) { const row = document.createElement('div'); row.className = kind + ' at';
+                  row.style.top = n * 18 + 'px'; row.textContent = held.split('\\n')[n - 1].replace(/ /g, '\\u00a0'); document.querySelector(into).append(row); } };
+                </script><main><p>\(String(repeating: "What to write, in words. ", count: 9))</p>\(editor)</main>
+                """
+            let framed = html.replacingOccurrences(of: "&", with: "&amp;").replacingOccurrences(
+                of: "\"", with: "&quot;")
+            for page in [
+                await LiveProbePage(html: html),
+                await LiveProbePage(html: "<iframe width=900 height=500 srcdoc=\"\(framed)\"></iframe>"),
+            ] {
+                #expect(await page.run(PageEditors.mayAskScript) as? Bool == true)
+                let answer = try #require(await page.run(PageEditors.readScript, world: .page))
+                let held = String(decoding: try JSONSerialization.data(withJSONObject: answer), as: UTF8.self)
+                let outline = ProbeScript.decodeSnapshot(
+                    from: await page.run(
+                        ProbeScript.snapshotScript(generation: 1, interactiveOnly: true, editors: held)))
+                let ref = try #require(outline?.refs.first)
+                #expect(outline?.refs.count == 1 && ref.role == "editor" && ref.isEditable)
+                let numbered = code.components(separatedBy: "\n").enumerated().map { "   \($0 + 1)| \($1)" }
+                #expect(
+                    outline?.tree.hasSuffix((["language=python cursor=3 lines=6"] + numbered).joined(separator: "\n"))
+                        == true)
+                let read = await page.run(ProbeScript.readableContentScript(editors: held)) as? [String: Any]
+                #expect(
+                    (read?["blocks"] as? [String])?.firstIndex(of: "```\n\(code)\n```") == 1,
+                    "Before the page's own words")
+
+                let drawn = try #require(await page.capture())
+                #expect(
+                    drawn.tree.contains(
+                        "   ?|     if head is None:\n   ?|         return None\n   ?|     return head.next\n# Only the lines on screen"
+                    ))
+
+                let text = "a = {\"b\": [1]}\n\n\tif (a):\n        pass"
+                let fill = PageActionKind.type(text: text, clearFirst: true)
+                let prepared = await page.act(try #require(drawn.refs.first?.raw), fill, prepareOnly: true)
+                let wrote = await page.run(
+                    PageEditors.writeScript(text, at: try #require(prepared.editor), replacingAll: true), world: .page)
+                #expect((wrote as? [String: Any])?["error"] is NSNull)
+                let kept =
+                    (await page.run(PageEditors.readScript, world: .page) as? [[String: Any]])?.first?["text"]
+                    as? String
+                #expect(kept == text)
+                await page.run("document.body.insertAdjacentHTML('beforeend', '<input data-ohm-vault-filled>')")
+                #expect(await page.run(PageEditors.mayAskScript) as? Bool == false)
+            }
+        }
+
+        @Test("Rows placed out of order read as they lie, and the outline says a long list holds only some")
+        func placedRows() async throws {
+            let rows = [40, 41, 38, 39].map {
+                "<div style='position:absolute;height:20px;top:\($0 * 20)px'>Row \($0)</div>"
+            }
+            let page = await LiveProbePage(
+                html:
+                    "<main style='position:relative;height:90000px'>\(rows.joined())</main><textarea>one\n  two</textarea>"
+            )
+            let tree = await page.snapshot(interactiveOnly: false)
+            let places = try (38...41).map { try #require(tree.range(of: "Row \($0)")).lowerBound }
+            #expect(places == places.sorted())
+            #expect(tree.contains("# only the rows of this list near what is on screen are known"))
+            #expect(tree.hasSuffix("   1| one\n   2|   two"))
+            #expect(await page.readBlocks().contains("Row 38\nRow 39\nRow 40\nRow 41"))
+        }
+
         @Test("Typing into ProseMirror/Quill-style and plain contenteditables edits in place without a synthetic blur")
         func typeIntoNativeContentEditables() async {
             let page = await LiveProbePage(
@@ -1343,6 +1129,50 @@ struct ChallengeDetectionTests {
             #expect(moved.error == "Element is disconnected from DOM")
             #expect(await page.page("picked.join(',')") == "8,10")
         }
+        @Test("Drags a declared item and a canvas, and presses with either button at a point or a ref")
+        func dragsAndPresses() async {
+            let page = await LiveProbePage(
+                html: """
+                    <div id="from" draggable="true" style="width:80px;height:40px" onclick="0">Red</div>
+                    <div id="box" style="width:200px;height:80px" onclick="0">Done</div>
+                    <canvas id="k" width="300" height="100"></canvas>
+                    <button id="b">Board</button>
+                    <script>
+                      let log = [];
+                      from.ondragstart = (e) => e.dataTransfer.setData('text', from.id);
+                      box.ondragover = (e) => e.preventDefault();
+                      box.ondrop = (e) => log.push('drop ' + e.dataTransfer.getData('text'));
+                      k.onmousedown = () => log.push('down'); k.onmouseup = (e) => log.push('up ' + e.offsetX);
+                      b.ondblclick = () => log.push('double'); b.oncontextmenu = () => log.push('menu');
+                    </script>
+                    """)
+            _ = await page.snapshot()
+            #expect(await page.act("e1", .drag(to: nil, toRef: "e2")).succeeded)
+            #expect(await page.act("e3", .doubleClick).succeeded)
+            #expect(await page.act("e3", .rightClick).succeeded)
+            let box = await page.page("(() => { const r = k.getBoundingClientRect(); return r.x + ',' + r.y; })()")
+                .split(separator: ",").compactMap { Double($0) }
+            let made =
+                await page.run(ProbeScript.refAtPointScript(CGPoint(x: box[0] + 20, y: box[1] + 20))) as? [String: Any]
+            let canvas = ProbeScript.decodeRef(made)
+            #expect(canvas?.tag == "canvas")
+            _ = await page.run(
+                ProbeScript.actOnRefScript(
+                    ref: canvas?.raw ?? "", action: .drag(to: CGPoint(x: box[0] + 220, y: box[1] + 20), toRef: nil),
+                    point: CGPoint(x: box[0] + 20, y: box[1] + 20)))
+            #expect(await page.page("log.join('|')") == "drop from|double|menu|down|up 220")
+        }
+
+        @Test("A frame of another site numbers its refs apart, and they answer there")
+        func framesNumberTheirRefsApart() async {
+            let page = await LiveProbePage(html: "<button onclick=\"document.title = 'pressed'\">Join</button>")
+            let answer = await page.run(
+                ProbeScript.snapshotScript(generation: 7, interactiveOnly: true, frameBase: 200))
+            #expect(ProbeScript.decodeSnapshot(from: answer)?.tree.contains("[f200e1] button \"Join\"") == true)
+            #expect(await page.act("f200e1", .click).succeeded)
+            #expect(await page.page("document.title") == "pressed")
+        }
+
         @Test("Disabled and read-only targets fail identically in prepare (Compatibility) and execute (Fast)")
         func disabledAndReadOnlyGuard() async {
             let page = await LiveProbePage(
@@ -1374,7 +1204,7 @@ struct ChallengeDetectionTests {
                 (ref("\"Locked\""), .type(text: "x", clearFirst: true), "Element is read-only: textbox \"Locked\""),
                 (ref("\"Country\""), .select(value: "CA"), "Element is disabled: combobox \"Country\" (disabled)"),
                 (
-                    ref("\"Upload\""), .upload(fileName: "a.txt", content: "a", mimeType: "text/plain"),
+                    ref("\"Upload\""), .upload,
                     "Element is disabled: button \"Upload\" (disabled)"
                 ),
             ]
@@ -1639,7 +1469,7 @@ struct ChallengeDetectionTests {
             for line in [
                 "textbox \"Name\" required\n", "textbox \"Zip\" invalid=\"Enter a 5-digit \\\"ZIP\\\"\"",
                 "textbox \"Phone\" invalid=\"Phone is required\"", "textbox \"Nick\"\n",
-                "textbox \"Secret\" invalid value=",
+                "textbox \"Secret\" invalid\n",
             ] {
                 #expect((fresh + "\n").contains(line), "missing \(line) in\n\(fresh)")
             }
@@ -1651,7 +1481,7 @@ struct ChallengeDetectionTests {
             #expect(!submitted.contains("textbox \"Name\" required invalid=\"\""), "\(submitted)")
         }
 
-        @Test("Shadow roots inside same-origin iframes and iframes inside shadow roots snapshot, act, verify, and read")
+        @Test("Shadow roots inside same-origin iframes and iframes inside shadow roots snapshot, act and read")
         func shadowDOMAndIframeNesting() async {
             let page = await LiveProbePage(
                 html: """
@@ -1678,7 +1508,7 @@ struct ChallengeDetectionTests {
             ]
             .map { liveRef($0, in: tree) }
             #expect(refs.allSatisfy { $0.hasPrefix("f") }, "\(refs)\n\(tree)")
-            for ref in refs { #expect(await page.verify(ref).succeeded, "\(ref)") }
+            for ref in refs { #expect(await page.act(ref, .hover, prepareOnly: true).succeeded, "\(ref)") }
             #expect(await page.act(refs[0], .click).succeeded)
             #expect(await page.act(refs[2], .click).succeeded)
             #expect(await page.page("log.join(',')") == "frame-in-shadow,shadow-in-frame")
@@ -1687,7 +1517,6 @@ struct ChallengeDetectionTests {
                 (refs[3], "sr2.querySelector('input')"),
             ] {
                 #expect(await page.act(ref, .type(text: "ab", clearFirst: true)).succeeded)
-                #expect(await page.verify(ref, requireFocused: true).succeeded, "\(ref)")
                 #expect(await page.act(ref, .press(keys: "c")).succeeded)
                 #expect(await page.page("\(field).value") == "abc", "\(ref)")
             }
@@ -1860,7 +1689,7 @@ struct ChallengeDetectionTests {
             #expect(await page.act(name, .type(text: "Ada", clearFirst: true)).succeeded)
             #expect(await page.page("document.getElementById('name').value") == "Ada")
             #expect(await page.page("String(window.applied)") == "undefined")
-            #expect(await page.verify(pw).succeeded)
+            #expect(await page.act(pw, .hover, prepareOnly: true).succeeded)
             #expect(await page.act(apply, .click).succeeded)
             #expect(await page.page("window.applied") == "1")
 

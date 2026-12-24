@@ -561,6 +561,8 @@ void WebStoreDownload::Finished(base::FilePath path) {
 // the package it keeps once downloaded, which each profile's install copies.
 struct ExtensionInstalls::Running {
   std::string extension_id;
+  // The package another engine left, which saves a download.
+  base::FilePath kept;
   std::unique_ptr<WebStoreDownload> download;
   base::FilePath package;
 };
@@ -588,6 +590,9 @@ void ExtensionInstalls::Download(const engine::DownloadExtension& command) {
   }
   auto running = std::make_unique<Running>();
   running->extension_id = command.extension_id;
+  if (command.package) {
+    running->kept = base::FilePath::FromUTF8Unsafe(*command.package);
+  }
   installs_[command.install_id] = std::move(running);
   binding_->Profiles().Prepare(GuidText(command.profile_id),
                                base::BindOnce(&ExtensionInstalls::StartDownload, weak_factory_.GetWeakPtr(),
@@ -608,10 +613,27 @@ void ExtensionInstalls::StartDownload(const engine::Guid& install, const engine:
     Fail(install, profile_id, engine::ExtensionInstallFailure::kRefused);
     return;
   }
+  if (!running->kept.empty()) {
+    base::ThreadPool::PostTaskAndReplyWithResult(
+        FROM_HERE, {base::MayBlock(), base::TaskPriority::USER_VISIBLE},
+        base::BindOnce(&StagedCopy, std::exchange(running->kept, base::FilePath())),
+        base::BindOnce(&ExtensionInstalls::Copied, weak_factory_.GetWeakPtr(), install, profile_id));
+    return;
+  }
   running->download = std::make_unique<WebStoreDownload>(
       profile, running->extension_id,
       base::BindRepeating(&ExtensionInstalls::Progressed, weak_factory_.GetWeakPtr(), install),
       base::BindOnce(&ExtensionInstalls::Downloaded, weak_factory_.GetWeakPtr(), install, profile_id));
+}
+
+// A copy of the package another engine left is as good as a download, since
+// CrxInstaller verifies either. With none left, the engine downloads its own.
+void ExtensionInstalls::Copied(const engine::Guid& install, const engine::Guid& profile_id, base::FilePath copy) {
+  if (copy.empty()) {
+    StartDownload(install, profile_id, /*ready=*/true);
+    return;
+  }
+  Downloaded(install, profile_id, std::move(copy));
 }
 
 void ExtensionInstalls::Progressed(const engine::Guid& install, double fraction) {

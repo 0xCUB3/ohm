@@ -26,5 +26,4 @@ protocol BrowserFaviconStoring: AnyObject, Sendable {
     /// Drops favicons, saved pages' included, for tabs the live session no
     /// longer has.
     func pruneFavicons(keeping tabIDs: Set<UUID>)
-    func flushPendingWrites() async
 }

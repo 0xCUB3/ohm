@@ -2,6 +2,17 @@ import Foundation
 import Security
 
 extension SecurityCredentialKeychainStore: CredentialKeychainStoring {
+    func services(withPrefix prefix: String) async throws -> [String] {
+        try await Task.detached(priority: .userInitiated) { [self] in
+            var query = baseQuery()
+            query[kSecMatchLimit] = kSecMatchLimitAll
+            query[kSecReturnAttributes] = true
+            let found = try copyMatching(query)
+            let items = found as? [NSDictionary] ?? [found as? NSDictionary].compactMap { $0 }
+            return Set(items.compactMap { $0[kSecAttrService] as? String }.filter { $0.hasPrefix(prefix) }).sorted()
+        }.value
+    }
+
     func descriptorItems(
         in service: String
     ) async throws -> [CredentialKeychainDescriptorItem] {
@@ -14,17 +25,25 @@ extension SecurityCredentialKeychainStore: CredentialKeychainStoring {
             guard let result else { return [] }
 
             if let dictionaries = result as? [NSDictionary] {
-                return try dictionaries.map(decodeDescriptorItem)
+                return dictionaries.compactMap(decodeDescriptorItem)
             }
             if let dictionary = result as? NSDictionary {
-                return [try decodeDescriptorItem(dictionary)]
+                return [dictionary].compactMap(decodeDescriptorItem)
             }
             throw SecurityCredentialKeychainError.unexpectedResult
         }.value
     }
 
     func items(in service: String) async throws -> [CredentialKeychainItem] {
-        var query = baseQuery(service: service)
+        try items(matching: baseQuery(service: service))
+    }
+
+    func items(account: String, in service: String) async throws -> [CredentialKeychainItem] {
+        try items(matching: baseQuery(service: service, account: account))
+    }
+
+    private func items(matching query: [CFString: Any]) throws -> [CredentialKeychainItem] {
+        var query = query
         query[kSecMatchLimit] = kSecMatchLimitAll
         query[kSecReturnAttributes] = true
         query[kSecReturnData] = true
@@ -33,33 +52,16 @@ extension SecurityCredentialKeychainStore: CredentialKeychainStoring {
         guard let result else { return [] }
 
         if let dictionaries = result as? [NSDictionary] {
-            return try dictionaries.map(decodeItem)
+            return dictionaries.compactMap(decodeItem)
         }
         if let dictionary = result as? NSDictionary {
-            return [try decodeItem(dictionary)]
+            return [dictionary].compactMap(decodeItem)
         }
         throw SecurityCredentialKeychainError.unexpectedResult
     }
 
-    func item(
-        account: String,
-        in service: String
-    ) async throws -> CredentialKeychainItem? {
-        var query = baseQuery(service: service, account: account)
-        query[kSecMatchLimit] = kSecMatchLimitOne
-        query[kSecReturnAttributes] = true
-        query[kSecReturnData] = true
-
-        guard let result = try copyMatching(query) else { return nil }
-        guard let dictionary = result as? NSDictionary else {
-            throw SecurityCredentialKeychainError.unexpectedResult
-        }
-        return try decodeItem(dictionary)
-    }
-
-    /// Changes the item in place, its iCloud setting with it, or adds it when
-    /// the account has none. One update is one step, so no stop leaves the
-    /// account without its password.
+    /// One update is one step, so no stop leaves the account without its
+    /// password.
     func upsert(
         _ item: CredentialKeychainItem,
         in service: String
@@ -69,9 +71,10 @@ extension SecurityCredentialKeychainStore: CredentialKeychainStoring {
             kSecValueData: item.secret,
             kSecAttrLabel: Self.itemLabel,
             kSecAttrAccessible: Self.accessibility(for: item, in: service),
-            kSecAttrSynchronizable: item.isSynchronizable,
         ]
-        let status = client.update(baseQuery(service: service, account: item.account), attributes: attributes)
+        var query = baseQuery(service: service, account: item.account)
+        query[kSecAttrSynchronizable] = item.isSynchronizable
+        let status = client.update(query, attributes: attributes)
         switch status {
         case errSecSuccess:
             return
@@ -83,14 +86,13 @@ extension SecurityCredentialKeychainStore: CredentialKeychainStoring {
     }
 
     func delete(account: String, in service: String) async throws {
-        try deleteItem(account: account, in: service)
+        try delete(baseQuery(service: service, account: account))
     }
 
-    func deleteAll(in service: String) async throws {
-        let status = client.delete(baseQuery(service: service))
-        guard status == errSecSuccess || status == errSecItemNotFound else {
-            throw SecurityCredentialKeychainError.status(status)
-        }
+    func remove(_ item: CredentialKeychainItem, in service: String) async throws {
+        var query = baseQuery(service: service, account: item.account)
+        query[kSecAttrSynchronizable] = item.isSynchronizable
+        try delete(query)
     }
 
     private func add(
@@ -117,25 +119,23 @@ extension SecurityCredentialKeychainStore: CredentialKeychainStoring {
         return kSecAttrAccessibleWhenUnlocked
     }
 
-    private func deleteItem(account: String, in service: String) throws {
-        let status = client.delete(
-            baseQuery(service: service, account: account)
-        )
+    private func delete(_ query: [CFString: Any]) throws {
+        let status = client.delete(query)
         guard status == errSecSuccess || status == errSecItemNotFound else {
             throw SecurityCredentialKeychainError.status(status)
         }
     }
 
     private func baseQuery(
-        service: String,
+        service: String? = nil,
         account: String? = nil
     ) -> [CFString: Any] {
         var query: [CFString: Any] = [
             kSecClass: kSecClassGenericPassword,
-            kSecAttrService: service,
             kSecAttrSynchronizable: kSecAttrSynchronizableAny,
             kSecUseDataProtectionKeychain: true,
         ]
+        if let service { query[kSecAttrService] = service }
         if let account {
             query[kSecAttrAccount] = account
         }
@@ -156,47 +156,20 @@ extension SecurityCredentialKeychainStore: CredentialKeychainStoring {
         }
     }
 
-    private func decodeItem(
-        _ dictionary: NSDictionary
-    ) throws -> CredentialKeychainItem {
-        guard let account = dictionary[kSecAttrAccount] as? String,
-            let metadata = dictionary[kSecAttrGeneric] as? Data,
-            let secret = dictionary[kSecValueData] as? Data
-        else {
-            throw SecurityCredentialKeychainError.unexpectedResult
+    /// Nil for an item no build of Ohm wrote, which keeps none of the others
+    /// back.
+    private func decodeItem(_ dictionary: NSDictionary) -> CredentialKeychainItem? {
+        guard let item = decodeDescriptorItem(dictionary), let secret = dictionary[kSecValueData] as? Data else {
+            return nil
         }
-
-        let synchronizableValue = dictionary[kSecAttrSynchronizable]
-        let isSynchronizable =
-            (synchronizableValue as? Bool)
-            ?? (synchronizableValue as? NSNumber)?.boolValue
-            ?? false
         return CredentialKeychainItem(
-            account: account,
-            metadata: metadata,
-            secret: secret,
-            isSynchronizable: isSynchronizable
-        )
+            account: item.account, metadata: item.metadata, secret: secret, isSynchronizable: item.isSynchronizable)
     }
 
-    private func decodeDescriptorItem(
-        _ dictionary: NSDictionary
-    ) throws -> CredentialKeychainDescriptorItem {
-        guard let account = dictionary[kSecAttrAccount] as? String,
-            let metadata = dictionary[kSecAttrGeneric] as? Data
-        else {
-            throw SecurityCredentialKeychainError.unexpectedResult
-        }
-
-        let synchronizableValue = dictionary[kSecAttrSynchronizable]
-        let isSynchronizable =
-            (synchronizableValue as? Bool)
-            ?? (synchronizableValue as? NSNumber)?.boolValue
-            ?? false
+    private func decodeDescriptorItem(_ dictionary: NSDictionary) -> CredentialKeychainDescriptorItem? {
+        guard let account = dictionary[kSecAttrAccount] as? String else { return nil }
         return CredentialKeychainDescriptorItem(
-            account: account,
-            metadata: metadata,
-            isSynchronizable: isSynchronizable
-        )
+            account: account, metadata: dictionary[kSecAttrGeneric] as? Data ?? Data(),
+            isSynchronizable: (dictionary[kSecAttrSynchronizable] as? NSNumber)?.boolValue ?? false)
     }
 }

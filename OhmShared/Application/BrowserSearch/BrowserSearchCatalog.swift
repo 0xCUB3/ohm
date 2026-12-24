@@ -78,11 +78,6 @@ final class BrowserSearchCatalog {
         published?.catalog.custom.first { $0.id == id }
     }
 
-    /// The default a Space follows: the private one in a private window.
-    func defaultProvider(isPrivate: Bool) -> SearchProvider? {
-        isPrivate ? privateDefaultProvider : defaultProvider
-    }
-
     /// What the Space `spaceID` of the workspace `workspaceID` searches with
     /// and whether it suggests searches, as the core answers for its address
     /// bar, or nil once the core no longer holds it.
@@ -102,20 +97,6 @@ final class BrowserSearchCatalog {
 
     func setSuggestionsEnabled(_ enabled: Bool) {
         _ = try? core.send(SetSearchSuggestions(enabled: enabled))
-    }
-
-    func setEnabled(_ provider: BuiltInSearchProvider, _ enabled: Bool) {
-        _ = try? core.send(SetSearchProviderEnabled(provider: provider, isEnabled: enabled))
-    }
-
-    /// Gives `provider` its own `shortcuts`, or its own built-in ones for nil.
-    func setShortcuts(_ provider: BuiltInSearchProvider, _ shortcuts: [String]?) throws {
-        try core.send(SetSearchShortcuts(provider: provider, shortcuts: shortcuts))
-    }
-
-    /// Sets `option` of `provider` to `value`, or back to its default for nil or blank.
-    func setOption(_ option: SearchProviderOption, of provider: BuiltInSearchProvider, to value: String?) {
-        _ = try? core.send(SetSearchOption(provider: provider, option: option, value: value))
     }
 
     /// Saves `provider` in place of the one of its identity, or after the others.

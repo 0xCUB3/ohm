@@ -6,10 +6,15 @@
 // each redirect resource, as data. uBlock Origin's resources are GPL-3.0; Ohm
 // fetches the generated file at runtime as data and never compiles it in.
 // Scriptlets uBlock runs only for trusted lists carry the permission only
-// Ohm's own lists hold; those it runs only in an isolated world are left out.
+// Ohm's own lists hold. The engine answers a page's scriptlets as one script,
+// which Ohm runs in the page's own world and again in a world of its own, so
+// each scriptlet says which one it runs in and does nothing in the other: the
+// `scriptletWorld` the core declares around the script. Ohm's own scriptlets,
+// in `ohm-scriptlets.mjs`, go in beside uBlock's.
 import { readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { join, extname } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { ohmScriptlets } from './ohm-scriptlets.mjs';
 
 const [source, output] = process.argv.slice(2);
 if (!source || !output) {
@@ -20,31 +25,32 @@ const base64 = (text) => Buffer.from(text).toString('base64');
 const { builtinScriptlets } = await import(pathToFileURL(join(source, 'src/js/resources/scriptlets.js')).href);
 const resources = [];
 const names = new Set();
-const skipped = [];
 // A scriptlet uBlock runs only for trusted lists needs adblock-rust's
 // permission bit 1, which only the lists Ohm itself chooses carry.
 const trusted = 1;
-for (const scriptlet of builtinScriptlets) {
-  if (scriptlet.world === 'ISOLATED') { skipped.push(scriptlet.name); continue; }
+// The scriptlet's source inside a function of the same name, which the engine
+// reads to call it. `FilterLibrary` looks for the check to tell whether a
+// world has anything to run.
+const inItsWorld = ({ name, fn, world }) => {
+  const source = fn.toString();
+  const called = /^function\s+([\w$]+)\s*\(/.exec(source)?.[1];
+  if (!called) throw new Error(`${name} is not a named function.`);
+  return `function ${called}(...args) {
+if (scriptletWorld !== '${world === 'ISOLATED' ? 'isolated' : 'page'}') { return; }
+return (${source})(...args);
+}`;
+};
+for (const scriptlet of [...builtinScriptlets, ...ohmScriptlets]) {
   if (names.has(scriptlet.name)) continue;
   names.add(scriptlet.name);
   resources.push({
     name: scriptlet.name,
     aliases: scriptlet.aliases ?? [],
     kind: { mime: scriptlet.name.endsWith('.fn') ? 'fn/javascript' : 'application/javascript' },
-    content: base64(scriptlet.fn.toString()),
+    content: base64(scriptlet.name.endsWith('.fn') ? scriptlet.fn.toString() : inItsWorld(scriptlet)),
     dependencies: scriptlet.dependencies ?? [],
     ...(scriptlet.requiresTrust ? { permission: trusted } : {}),
   });
-}
-// A dependency left out with its scriptlet would break those that need it.
-const missing = resources.flatMap((resource) => resource.dependencies).filter((name) => !names.has(name));
-for (const name of new Set(missing)) {
-  const scriptlet = builtinScriptlets.find((entry) => entry.name === name);
-  if (!scriptlet) continue;
-  names.add(name);
-  resources.push({ name, aliases: scriptlet.aliases ?? [], kind: { mime: 'fn/javascript' },
-    content: base64(scriptlet.fn.toString()), dependencies: scriptlet.dependencies ?? [] });
 }
 // Redirect resources: uBlock's map names each file in web_accessible_resources
 // and its aliases.
@@ -68,4 +74,4 @@ console.log(JSON.stringify({ resources: resources.length,
   scriptlets: resources.filter((r) => r.kind.mime === 'application/javascript' && r.name.endsWith('.js') && !files.has(r.name)).length,
   functions: resources.filter((r) => r.kind.mime === 'fn/javascript').length,
   redirects: resources.filter((r) => files.has(r.name)).length, trusted: resources.filter((r) => r.permission).length,
-  skipped: skipped.length }));
+  isolated: builtinScriptlets.filter((s) => s.world === 'ISOLATED').length }));

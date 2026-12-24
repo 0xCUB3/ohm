@@ -3,7 +3,7 @@
 
     extension TabSharingChanged {
         @MainActor func present(on engine: ChromiumEngine) {
-            engine.presentedPage(pageID)?.observer(BrowserPageTabSharingChanged(shared: shared, sharing: sharing))
+            // Only the desktop interface offers tabs to share.
         }
     }
 #endif

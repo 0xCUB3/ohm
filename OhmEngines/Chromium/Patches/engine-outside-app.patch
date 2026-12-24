@@ -1,0 +1,59 @@
+# Ohm: the engine's framework and helpers can live outside the app, so an app
+# that never opens a page in Chromium doesn't carry it.
+
+--- a/chrome/common/chrome_paths_mac.mm
++++ b/chrome/common/chrome_paths_mac.mm
+@@ -2,6 +2,7 @@
+ // Use of this source code is governed by a BSD-style license that can be
+ // found in the LICENSE file.
+ 
++#include <dlfcn.h>
+ #import <Foundation/Foundation.h>
+ #include <string.h>
+ 
+@@ -141,8 +142,23 @@
+   // is the approach that is used here.  NSBundle is also documented as being
+   // not thread-safe, and thread safety may be a concern here.
+ 
++  // Ohm: the browser's framework can sit outside the app, in the folder that
++  // holds the engine a person downloaded, so the browser asks the loader where
++  // this code came from. The launcher loads it by its resolved path.
++  base::FilePath path;
++  if (!base::apple::IsBackgroundOnlyProcess()) {
++    Dl_info image;
++    if (dladdr(reinterpret_cast<const void*>(&GetFrameworkBundlePath),
++               &image) &&
++        image.dli_fname) {
++      path = base::FilePath(image.dli_fname).DirName();
++      if (path.BaseName().value() == kChromeVersion) {
++        return path;
++      }
++    }
++  }
++
+   // Start out with the path to the running executable.
+-  base::FilePath path;
+   base::PathService::Get(base::FILE_EXE, &path);
+ 
+   // One step up to MacOS, another to Contents.
+--- a/content/browser/sandbox_parameters_mac.mm
++++ b/content/browser/sandbox_parameters_mac.mm
+@@ -132,8 +132,17 @@
+   CHECK(serializer->SetBooleanParameter(
+       sandbox::policy::kParamDisableSandboxDenialLogging, !enable_logging));
+ 
++  // Ohm: a helper reads the bundle that holds the framework it runs from,
++  // C/Contents/Frameworks/C.framework/Versions/V, which isn't the app when the
++  // engine was downloaded.
+   std::string bundle_path =
+-      sandbox::policy::GetCanonicalPath(base::apple::MainBundlePath()).value();
++      sandbox::policy::GetCanonicalPath(base::apple::FrameworkBundlePath()
++                                            .DirName()
++                                            .DirName()
++                                            .DirName()
++                                            .DirName()
++                                            .DirName())
++          .value();
+   CHECK(
+       serializer->SetParameter(sandbox::policy::kParamBundlePath, bundle_path));
+ 

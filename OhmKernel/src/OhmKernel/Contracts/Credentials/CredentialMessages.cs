@@ -59,13 +59,6 @@ public sealed record CredentialFills(IReadOnlyList<bool> Fills);
 /// vaults hold them, the one that keeps new passwords first.
 public sealed record CredentialAccessAnswer(CredentialRefusal? Refusal, IReadOnlyList<Guid> Vaults);
 
-/// A saved password's identity and the origin it is saved for.
-public sealed record SavedCredentialOrigin(Guid Id, CredentialOrigin Origin);
-
-/// The saved passwords a `CredentialsToRespell` question named whose origins a
-/// page spells another way, in its order, each with the origin a page spells.
-public sealed record CredentialRespellings(IReadOnlyList<SavedCredentialOrigin> Respelled);
-
 /// What a `PasswordHealth` question found about one saved password: its
 /// concerns, in the order of `PasswordConcern.All`, none for a healthy one,
 /// and the other saved passwords that share its password, in the question's

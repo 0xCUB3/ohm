@@ -8,8 +8,8 @@ import Synchronization
 
 /// Headless Swift daemon (`ohmd`) for Ohm native multi-Mac support.
 /// Hosts `DeviceLinkHostServer` (Bonjour LAN) using the same Keychain identity and `paired.json`
-/// store as `Ohm.app`, spawns on-demand CLI harnesses (`claude`, `codex`, `acp`) strictly in Guard
-/// mode only while a turn is active (~12 MB idle RSS), and bridges live tab requests to `Ohm.app`
+/// store as `Ohm.app`, spawns on-demand CLI harnesses (`claude`, `codex`, `acp`) in the person's own
+/// permission mode only while a turn is active (~12 MB idle RSS), and bridges live tab requests to `Ohm.app`
 /// via `OhmSocketClient` when Ohm is running.
 @main
 struct OhmDaemonMain {
@@ -24,7 +24,7 @@ struct OhmDaemonMain {
                   ohmd [--pair] [--name <host-name>]
 
                 OPTIONS:
-                  --pair                Start a pairing ceremony and print the universal invite link & code
+                  --pair                Start a pairing ceremony and print an invite link
                   --name <host-name>    Override the advertised Mac name (defaults to local hostname)
                 """)
             return
@@ -46,7 +46,6 @@ struct OhmDaemonMain {
                 do {
                     let reply = try serviceManager.callControl(["action": "pair"], timeoutSeconds: 5)
                     if reply["ok"] as? Bool == true {
-                        if let code = reply["code"] as? String { print("Pairing code: \(code)") }
                         if let url = reply["url"] as? String { print("Invite link:  \(url)") }
                         fflush(stdout)
                         return
@@ -66,13 +65,13 @@ struct OhmDaemonMain {
         let identity = await state.loadOrCreateIdentity()
         let server = DeviceLinkHostServer(
             identity: identity,
-            transport: LANLinkTransport(localDeviceID: identity.deviceID),
+            transport: LANLinkTransport(identity: identity),
             lookupPeer: { fingerprint in await state.device(fingerprint: fingerprint) },
-            lookupTrustDial: { Self.currentTrustDial() },
             onPeerPaired: { device in await state.remember(device) }
         )
 
         let providerSettings = LocalProviderSettingsService()
+        let titles = ChatTitleWriter(settings: providerSettings)
         let runner = HeadlessAgentRunner(server: server, providerSettings: providerSettings)
 
         await server.register(
@@ -88,13 +87,13 @@ struct OhmDaemonMain {
 
         await server.register(
             AgentRelayCapability(
-                onListChatSessions: { await runner.listSessions() },
+                onListChatSessions: { RemoteChatList(await runner.listSessions()) },
                 onFetchChatSession: { id in await runner.fetchSession(id) },
                 onSendChatMessage: { request, _ in await runner.send(request) },
                 onStopChatSession: { id, turnID, _ in await runner.stop(id, turnID: turnID) },
                 onFetchProviderSettings: { forceRefresh in
                     await Task.detached(priority: .userInitiated) {
-                        providerSettings.snapshot(forceRefresh: forceRefresh).redactedForRemote()
+                        providerSettings.latestSnapshot(forceRefresh: forceRefresh).redactedForRemote()
                     }.value
                 },
                 onUpdateProviderSettings: { patch, _ in
@@ -104,6 +103,10 @@ struct OhmDaemonMain {
                             "ohmd: rejected remote update to local-only fields: \(localOnlyFields.joined(separator: ", "))\n",
                             stderr
                         )
+                        return nil
+                    }
+                    guard patch == patch.withoutPermissions else {
+                        fputs("ohmd: rejected remote update to permissions, which need Ohm open to allow\n", stderr)
                         return nil
                     }
                     do {
@@ -120,6 +123,7 @@ struct OhmDaemonMain {
                         return nil
                     }
                 },
+                onWriteTitle: { await titles.title(for: $0) },
                 onRunRemoteAsk: { request, _ in await runner.runOneShot(request) }
             )
         )
@@ -136,19 +140,15 @@ struct OhmDaemonMain {
             directoryURL: state.deviceLinkDir,
             fileURL: state.pairedURL,
             onChange: {
-                Task { await server.updateAllTrustDials(Self.currentTrustDial()) }
+                Task { await server.refreshPeers() }
             }
         )
         pairedWatcher.start()
 
-        let controlServer = DaemonLocalControlServer(
-            state: state,
-            identity: identity,
-            server: server,
-            socketURL: serviceManager.controlSocketURL
-        )
+        let controlServer = DaemonLocalControl(state: state, identity: identity, server: server)
+            .makeSocket(at: serviceManager.controlSocketURL)
         do {
-            try await controlServer.start()
+            try controlServer.start()
         } catch {
             fputs("ohmd: failed to bind local control socket: \(error.localizedDescription)\n", stderr)
             await server.stopHosting()
@@ -161,7 +161,6 @@ struct OhmDaemonMain {
             let port = await server.waitUntilListeningPortReady(timeout: .seconds(2))
             let routes = await TailscaleRouteDetector.buildHostRoutes(serviceName: identity.name, port: port)
             let invite = await server.startPairingCeremony(routes: routes)
-            print("Pairing code: \(invite.formattedCode)")
             if let url = invite.toUniversalURL() {
                 print("Invite link:  \(url.absoluteString)")
             }
@@ -195,7 +194,7 @@ struct OhmDaemonMain {
         sigint.cancel()
 
         pairedWatcher.stop()
-        await controlServer.stop()
+        controlServer.stop()
         await runner.shutdown()
         await server.stopHosting()
         SubprocessLifecycle.terminateAllTrackedProcessGroupsSynchronously()
@@ -203,10 +202,11 @@ struct OhmDaemonMain {
 
     // MARK: - Live Ohm.app Bridge
 
-    static func currentTrustDial() -> TrustDialMode {
+    static func currentPermissions() -> AgentPermissions {
         let defaults = UserDefaults(suiteName: "app.ohm.browser") ?? .standard
-        return defaults.string(forKey: "ohm.ask.trustDial")
-            .flatMap(TrustDialMode.init(rawValue:)) ?? .ask
+        return AgentPermissions(
+            mode: defaults.string(forKey: "ohm.ask.trustDial").flatMap(TrustDialMode.init(rawValue:)) ?? .ask,
+            editsFreely: defaults.bool(forKey: "ohm.ask.fullAccess"))
     }
 
     private struct DaemonLiveTabSummary: Decodable {
@@ -276,6 +276,10 @@ private actor OhmDaemonState {
     func loadOrCreateIdentity() -> DeviceIdentity {
         let hostName = hostNameOverride ?? Host.current().localizedName ?? "Mac"
         let kind: DeviceKind = hostName.localizedCaseInsensitiveContains("book") ? .macBook : .macDesktop
+        // One an isolated copy of Ohm started is as isolated as that copy.
+        guard ProcessInfo.processInfo.environment["OHM_ISOLATED_SESSION"] != "1" else {
+            return DeviceIdentity(name: "Test Copy", kind: kind, isIsolated: true)
+        }
         return DeviceLinkSharedStorage.loadOrCreateIdentity(
             name: hostName,
             kind: kind,
@@ -449,7 +453,10 @@ private actor HeadlessAgentRunner {
 
     private let server: DeviceLinkHostServer
     private let providerSettings: LocalProviderSettingsService
-    private let approvalLedger = RemoteApprovalLedger(timeout: .seconds(180))
+    private let approvalLedger = RemoteApprovalLedger(timeout: .seconds(86_400))
+    /// The folders the person let each chat's agent work in, and those they are being asked about.
+    private var allowedFolders: [UUID: Set<String>] = [:]
+    private var askedFolders: [UUID: String] = [:]
     private var sessions: [UUID: SessionState] = [:]
 
     init(
@@ -505,6 +512,9 @@ private actor HeadlessAgentRunner {
                 isTurnActive: { sid, tid in self.sessions[sid]?.activeTurnID == tid }
             )
         else { return false }
+        if result.answered, decision.approved, decision.always, let folder = askedFolders[decision.approvalID] {
+            allowedFolders[result.sessionID, default: []].insert(folder)
+        }
         removePendingApproval(
             approvalID: decision.approvalID, sessionID: result.sessionID, messageID: result.messageID)
         return result.answered
@@ -613,7 +623,9 @@ private actor HeadlessAgentRunner {
             .deletingLastPathComponent()
             .appendingPathComponent("ohm")
             .path
-        let transport = reusableTransport ?? selected.makeTransport(ohmBinaryPath: ohmPath)
+        let transport =
+            reusableTransport
+            ?? selected.makeTransport(ohmBinaryPath: ohmPath, ohmMCPBaseArgs: ["mcp", "--chat", sessionID.uuidString])
 
         var state =
             sessions[sessionID]
@@ -693,6 +705,7 @@ private actor HeadlessAgentRunner {
                 modelID: modelID,
                 effort: effort,
                 workspacePath: validatedWorkspace,
+                takenOutPages: request.takenOutPages ?? [],
                 transport: transport
             )
         }
@@ -755,23 +768,28 @@ private actor HeadlessAgentRunner {
         modelID: String?,
         effort: HarnessReasoningEffort,
         workspacePath: String?,
+        takenOutPages: [String],
         transport: any HarnessTransport
     ) async {
-        let liveClient = OhmSocketClient()
+        let liveClient = OhmSocketClient(timeoutSeconds: 10)
+        // Ohm hears which pages the person took out before the agent may ask it for any.
         let liveSocket =
             OhmSocketClient.isOwnedLiveSocket(at: URL(fileURLWithPath: liveClient.socketPath))
-            ? liveClient.socketPath : nil
+            ? await Task.detached { liveClient.socket(forChat: sessionID, takenOutPages: takenOutPages) }.value : nil
+        guard sessions[sessionID]?.activeTurnID == turnID else { return }
         let cwd = workspacePath.map { URL(fileURLWithPath: $0, isDirectory: true) }
-        // Remote turns always run in Guard mode; never escalate to `.fullAccess` from a peer request.
+        let permissions = OhmDaemonMain.currentPermissions()
         let policy = AgentPolicyContext(
-            trustDialMode: OhmDaemonMain.currentTrustDial(),
+            trustDialMode: permissions.mode == .look ? .look : .ask,
             approvalHandler: { [weak self] request in
                 guard let self else { return false }
                 return await self.requestApproval(
                     request, sessionID: sessionID, turnID: turnID, turnWireID: turnWireID,
                     messageID: assistantMessageID
                 )
-            }
+            },
+            // Read again at each step, so Read only chosen meanwhile holds from the next one on.
+            permissions: { OhmDaemonMain.currentPermissions() }
         )
         let req = HarnessRequest(
             sessionID: sessionID,
@@ -780,7 +798,7 @@ private actor HeadlessAgentRunner {
             reasoningEffort: effort,
             workingDirectory: cwd,
             policyContext: policy,
-            permissionMode: .guardMode,
+            permissionMode: HarnessPermissionMode(permissions.folder(cwd != nil, isPrivateSpace: false)),
             mcpSocketPath: liveSocket,
             mcpNonce: liveSocket == nil ? nil : liveClient.resolvedNonce(),
             persistSession: true
@@ -803,16 +821,22 @@ private actor HeadlessAgentRunner {
                 await emit(
                     .toolCallStarted(id: callID, toolName: name),
                     sessionID: sessionID, turnID: turnID, turnWireID: turnWireID)
-            case .toolCallDetail(let callID, let kind, let target, _):
-                if let target, !target.isEmpty {
+            case .toolCallDetail(let callID, let kind, let target, _, let intent):
+                if target?.isEmpty == false || intent != nil {
                     await emit(
-                        .toolCallDetail(id: callID, detail: target, kind: kind.rawValue),
+                        .toolCallDetail(id: callID, detail: target ?? "", kind: kind.rawValue, intent: intent),
                         sessionID: sessionID, turnID: turnID, turnWireID: turnWireID)
                 }
-            case .toolCallFinished(_, let callID, let isError):
+            case .toolCallFinished(_, let callID, let isError, _):
                 await emit(
                     .toolCallFinished(id: callID, isError: isError),
                     sessionID: sessionID, turnID: turnID, turnWireID: turnWireID)
+            case .toolCallWork(let callID, let work):
+                await emit(
+                    .toolCallWork(id: callID, work), sessionID: sessionID, turnID: turnID, turnWireID: turnWireID)
+            case .toolCallOutput(let callID, let chunk):
+                await emit(
+                    .toolCallOutput(id: callID, chunk), sessionID: sessionID, turnID: turnID, turnWireID: turnWireID)
             case .approvalRequired, .usage:
                 break
             case .completed(let finalText):
@@ -845,6 +869,13 @@ private actor HeadlessAgentRunner {
         messageID: UUID
     ) async -> Bool {
         guard !Task.isCancelled, sessions[sessionID]?.activeTurnID == turnID else { return false }
+        if let folder = request.folder {
+            let gate = OhmDaemonMain.currentPermissions().folder(
+                true, isPrivateSpace: false, isAllowedInChat: allowedFolders[sessionID]?.contains(folder) == true)
+            guard gate.asks else { return gate.changes }
+            askedFolders[request.requestID] = folder
+        }
+        defer { askedFolders[request.requestID] = nil }
         let approvalID = request.requestID
         let wire = RemoteChatApproval(
             id: approvalID,
@@ -852,7 +883,8 @@ private actor HeadlessAgentRunner {
             site: request.domain,
             toolName: request.toolName,
             detail: request.detail,
-            isUndoable: request.proposedAction.tier < .tier2Irreversible
+            isUndoable: request.proposedAction.tier < .tier2Irreversible,
+            reason: request.reason, alwaysTitle: request.folder.map { _ in "Allow in This Chat" }
         )
         return await withTaskCancellationHandler {
             await withCheckedContinuation { continuation in
@@ -1049,271 +1081,18 @@ private actor HeadlessAgentRunner {
 
 // MARK: - Local Control Socket for `ohm devices` CLI Delegation
 
-private actor DaemonLocalControlServer {
-    enum ControlError: LocalizedError {
-        case socketCreationFailed(Int32)
-        case pathTooLong
-        case bindFailed(Int32)
-        case listenFailed(Int32)
-
-        var errorDescription: String? {
-            switch self {
-            case .socketCreationFailed(let e): return "socket() failed (errno \(e))"
-            case .pathTooLong: return "control socket path exceeds sun_path limit"
-            case .bindFailed(let e): return "bind() failed (errno \(e))"
-            case .listenFailed(let e): return "listen() failed (errno \(e))"
-            }
-        }
-    }
-
-    private static let maxControlLineBytes = 256 * 1024
-    private static let clientIOTimeoutSeconds = 10
+/// What `ohmd` does for the `ohm devices` commands sent to its control socket.
+private struct DaemonLocalControl: Sendable {
     private static let dialHandshakeTimeout: Duration = .seconds(8)
 
-    private let state: OhmDaemonState
-    private let identity: DeviceIdentity
-    private let server: DeviceLinkHostServer
-    private let socketURL: URL
-    private var acceptSource: DispatchSourceRead?
-    private let clientState = Mutex<(stopped: Bool, fds: Set<Int32>)>((false, []))
-    private let queue = DispatchQueue(label: "app.ohm.ohmd.control", attributes: .concurrent)
+    let state: OhmDaemonState
+    let identity: DeviceIdentity
+    let server: DeviceLinkHostServer
 
-    init(state: OhmDaemonState, identity: DeviceIdentity, server: DeviceLinkHostServer, socketURL: URL) {
-        self.state = state
-        self.identity = identity
-        self.server = server
-        self.socketURL = socketURL
-    }
-
-    func start() throws {
-        let dir = socketURL.deletingLastPathComponent()
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        chmod(dir.path, 0o700)
-        unlink(socketURL.path)
-
-        let fd = socket(AF_UNIX, SOCK_STREAM, 0)
-        guard fd >= 0 else { throw ControlError.socketCreationFailed(errno) }
-        var addr = sockaddr_un()
-        addr.sun_family = sa_family_t(AF_UNIX)
-        let bytes = Array(socketURL.path.utf8CString)
-        guard bytes.count <= MemoryLayout.size(ofValue: addr.sun_path) else {
-            close(fd)
-            throw ControlError.pathTooLong
-        }
-        withUnsafeMutableBytes(of: &addr.sun_path) { buf in
-            for i in 0..<bytes.count { buf[i] = UInt8(bitPattern: bytes[i]) }
-        }
-        let bound = withUnsafePointer(to: &addr) {
-            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
-                bind(fd, $0, socklen_t(MemoryLayout<sockaddr_un>.size))
-            }
-        }
-        guard bound == 0 else {
-            let err = errno
-            close(fd)
-            throw ControlError.bindFailed(err)
-        }
-        guard listen(fd, 16) == 0 else {
-            let err = errno
-            close(fd)
-            throw ControlError.listenFailed(err)
-        }
-        chmod(socketURL.path, 0o600)
-
-        let source = DispatchSource.makeReadSource(fileDescriptor: fd, queue: queue)
-        source.setEventHandler { [weak self] in
-            let clientFD = accept(fd, nil, nil)
-            guard clientFD >= 0 else { return }
-            _ = fcntl(clientFD, F_SETNOSIGPIPE, 1)
-            var uid: uid_t = 0
-            var gid: gid_t = 0
-            guard getpeereid(clientFD, &uid, &gid) == 0, uid == geteuid() else {
-                close(clientFD)
-                return
-            }
-            let flags = fcntl(clientFD, F_GETFL, 0)
-            guard flags >= 0, fcntl(clientFD, F_SETFL, flags | O_NONBLOCK) == 0 else {
-                close(clientFD)
-                return
-            }
-            guard let self, self.registerClientFD(clientFD) else {
-                close(clientFD)
-                return
-            }
-            self.queue.async {
-                self.handleClientOffActor(fd: clientFD)
-            }
-        }
-        source.setCancelHandler {
-            close(fd)
-        }
-        acceptSource = source
-        source.resume()
-    }
-
-    func stop() {
-        acceptSource?.cancel()
-        acceptSource = nil
-        clientState.withLock { state in
-            state.stopped = true
-            for fd in state.fds {
-                Darwin.shutdown(fd, SHUT_RDWR)
-            }
-        }
-        unlink(socketURL.path)
-    }
-
-    nonisolated private func registerClientFD(_ fd: Int32) -> Bool {
-        clientState.withLock { state in
-            guard !state.stopped else { return false }
-            state.fds.insert(fd)
-            return true
-        }
-    }
-
-    nonisolated private func closeClientFD(_ fd: Int32) {
-        let shouldClose = clientState.withLock { state in
-            state.fds.remove(fd) != nil
-        }
-        if shouldClose {
-            Darwin.close(fd)
-        }
-    }
-
-    nonisolated private func isStopped() -> Bool {
-        clientState.withLock { $0.stopped }
-    }
-
-    nonisolated private func handleClientOffActor(fd: Int32) {
-        let ioBudget = Duration.seconds(Self.clientIOTimeoutSeconds)
-        let readStart = ContinuousClock.now
-        let readDeadline = readStart + ioBudget
-        guard !isStopped(),
-            let line = Self.readLineBounded(
-                fd: fd,
-                maxBytes: Self.maxControlLineBytes,
-                deadline: readDeadline,
-                isStopped: { self.isStopped() }
-            )
-        else {
-            closeClientFD(fd)
-            return
-        }
-        let remainingWriteBudget = ioBudget - readStart.duration(to: .now)
-        guard remainingWriteBudget > .zero else {
-            closeClientFD(fd)
-            return
-        }
-        Task {
-            guard let data = await self.dispatchLine(line) else {
-                self.closeClientFD(fd)
-                return
-            }
-            self.queue.async {
-                defer { self.closeClientFD(fd) }
-                guard !self.isStopped() else { return }
-                let writeDeadline = ContinuousClock.now + remainingWriteBudget
-                _ = Self.writeAll(fd: fd, data: data, deadline: writeDeadline, isStopped: { self.isStopped() })
-            }
-        }
-    }
-
-    private func dispatchLine(_ line: String) async -> Data? {
-        guard let req = OhmJSON.parseObject(line),
-            let action = req["action"] as? String
-        else { return nil }
-        let reply = await dispatch(action: action, params: req)
-        return Data((OhmJSON.string(reply) + "\n").utf8)
-    }
-
-    private static func remainingMilliseconds(until deadline: ContinuousClock.Instant) -> Int32? {
-        let remaining = ContinuousClock.now.duration(to: deadline)
-        guard remaining > .zero else { return nil }
-        let (seconds, attoseconds) = remaining.components
-        let clampedSeconds = min(seconds, Int64(Int32.max / 1000))
-        let ms = clampedSeconds * 1000 + (attoseconds + 999_999_999_999_999) / 1_000_000_000_000_000
-        return Int32(clamping: max(1, ms))
-    }
-
-    private static func readLineBounded(
-        fd: Int32,
-        maxBytes: Int,
-        deadline: ContinuousClock.Instant,
-        isStopped: () -> Bool
-    ) -> String? {
-        var data = Data()
-        var buffer = [UInt8](repeating: 0, count: 4096)
-        while true {
-            guard !isStopped(), let timeoutMs = remainingMilliseconds(until: deadline) else { return nil }
-            var pfd = pollfd(fd: fd, events: Int16(POLLIN), revents: 0)
-            let ready = Darwin.poll(&pfd, 1, timeoutMs)
-            if ready < 0 {
-                if errno == EINTR { continue }
-                return nil
-            }
-            if ready == 0 { return nil }
-            guard !isStopped() else { return nil }
-            let readable = (pfd.revents & Int16(POLLIN | POLLHUP)) != 0
-            if !readable { return nil }
-            guard remainingMilliseconds(until: deadline) != nil else { return nil }
-            let remaining = maxBytes - data.count + 1
-            let toRead = min(buffer.count, remaining)
-            let n = buffer.withUnsafeMutableBytes { rawBuf in
-                Darwin.read(fd, rawBuf.baseAddress!, toRead)
-            }
-            if n < 0 {
-                if errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK { continue }
-                return nil
-            }
-            if n == 0 {
-                return data.isEmpty ? nil : String(data: data, encoding: .utf8)
-            }
-            if let newlineIndex = buffer[..<n].firstIndex(of: 0x0A) {
-                guard data.count + newlineIndex <= maxBytes else { return nil }
-                data.append(contentsOf: buffer[..<newlineIndex])
-                return String(data: data, encoding: .utf8)
-            }
-            if data.count + n > maxBytes {
-                return nil
-            }
-            data.append(contentsOf: buffer[..<n])
-            guard remainingMilliseconds(until: deadline) != nil else { return nil }
-        }
-    }
-
-    private static func writeAll(
-        fd: Int32,
-        data: Data,
-        deadline: ContinuousClock.Instant,
-        isStopped: () -> Bool
-    ) -> Bool {
-        data.withUnsafeBytes { rawBuf in
-            guard let base = rawBuf.baseAddress else { return true }
-            var sent = 0
-            while sent < data.count {
-                guard !isStopped(), let timeoutMs = remainingMilliseconds(until: deadline) else { return false }
-                var pfd = pollfd(fd: fd, events: Int16(POLLOUT), revents: 0)
-                let ready = Darwin.poll(&pfd, 1, timeoutMs)
-                if ready < 0 {
-                    if errno == EINTR { continue }
-                    return false
-                }
-                if ready == 0 { return false }
-                guard !isStopped() else { return false }
-                if (pfd.revents & Int16(POLLOUT)) == 0 {
-                    if (pfd.revents & Int16(POLLERR | POLLHUP | POLLNVAL)) != 0 { return false }
-                    continue
-                }
-                guard remainingMilliseconds(until: deadline) != nil else { return false }
-                let n = Darwin.write(fd, base.advanced(by: sent), data.count - sent)
-                if n < 0 {
-                    if errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK { continue }
-                    return false
-                }
-                if n == 0 { return false }
-                sent += n
-            }
-            return true
+    func makeSocket(at url: URL) -> LocalUnixJSONControlServer {
+        LocalUnixJSONControlServer(socketURL: url, maxLineBytes: 256 * 1024, readTimeout: .seconds(10)) {
+            action, line in
+            OhmJSON.string(await dispatch(action: action, params: OhmJSON.parseObject(line) ?? [:]))
         }
     }
 
@@ -1342,7 +1121,6 @@ private actor DaemonLocalControlServer {
             let invite = await server.startPairingCeremony(routes: routes)
             var reply: [String: Any] = [
                 "ok": true,
-                "code": invite.formattedCode,
                 "url": invite.toUniversalURL()?.absoluteString ?? "",
                 "routes": routes.map { route -> [String: Any] in
                     var obj: [String: Any] = ["kind": route.kind.rawValue, "endpoint": route.endpoint]
@@ -1411,7 +1189,7 @@ private actor DaemonLocalControlServer {
     }
 
     private func dialPeer(_ device: LinkedDevice) async throws -> DeviceLinkClient {
-        let lan = LANLinkTransport(localDeviceID: identity.deviceID)
+        let lan = LANLinkTransport(identity: identity)
         let direct = DirectURLLinkTransport()
         let routes =
             device.routes.isEmpty

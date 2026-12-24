@@ -43,6 +43,29 @@ public sealed partial class BrowserContractsTests {
     }
 
     [Fact]
+    public void ComingBackToAVideosTabRedocksItThoughTheAppsOwnStoreHoldsTheTab() {
+        var session = TwoSpaceSession();
+        var space = SpaceId(session["spaces"]![0]!);
+        var clock = new TestClock(new DateTimeOffset(2026, 9, 27, 12, 0, 0, TimeSpan.Zero));
+        using var app = new OhmApp(new AppConfiguration(null, DevicePlatform.Desktop), clock, new TestIds());
+        var binding = new RecordingEngine();
+        var engine = app.RegisterEngine(new EngineRegistration(EngineKind.WebKit, EngineCapability.Required, IsDefault: true),
+            binding.Run);
+        var workspace = TestWorkspaces.Open(app, session);
+        var window = Guid.NewGuid();
+        app.Send(new OpenWindow(window, workspace, Saved: false, null, null, [], RestoresTabs: true));
+        var (tab, video) = ShowNewTab(app, engine, clock, workspace, window, space, "https://video.example/");
+        app.Send(new OpenWindow(Guid.NewGuid(), workspace, Saved: false, null, space, [new ShownTab(space, tab)],
+            RestoresTabs: false, HasScreen: false));
+
+        ShowNewTab(app, engine, clock, workspace, window, space, "https://other.example/");
+        app.Report(engine, new PageStateChanged(video, Showing("https://video.example/") with { Media = Floating }));
+        Assert.Equal(0, Exits(binding, video));
+        app.Send(new ShowTab(window, space, tab));
+        Assert.Equal(1, Exits(binding, video));
+    }
+
+    [Fact]
     public void LockingASpaceEndsThePictureInPictureOfItsPagesAndNoOtherSpaces() {
         var session = TwoSpaceSession();
         session["spaces"]![0]!["accessPolicy"] = "deviceOwnerAuthentication";

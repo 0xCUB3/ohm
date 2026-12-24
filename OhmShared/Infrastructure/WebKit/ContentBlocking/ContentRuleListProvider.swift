@@ -45,14 +45,16 @@ final class BrowserContentRuleListProvider: BrowserContentRuleListProviding {
     }
 
     /// The provider a launch uses: an isolated launch compiles into a store of
-    /// its own under the temporary folder, which no other launch reads and
-    /// which goes when the launch ends.
+    /// its own, which no other profile reads.
     static func forLaunch(
         core: OhmKernel,
         launchEnvironment: BrowserLaunchEnvironment = .current
     ) -> BrowserContentRuleListProvider {
         guard launchEnvironment.requiresIsolation else { return BrowserContentRuleListProvider(core: core) }
-        let folder = isolatedStore ?? makeIsolatedStore()
+        // A named isolated profile keeps its store between launches, as the
+        // installed app does; any other's goes with its launch.
+        let folder =
+            launchEnvironment.persistentIsolationID.map(namedIsolatedStore) ?? isolatedStore ?? makeIsolatedStore()
         return BrowserContentRuleListProvider(core: core, ruleListStore: WKContentRuleListStore(url: folder))
     }
 
@@ -80,7 +82,9 @@ final class BrowserContentRuleListProvider: BrowserContentRuleListProviding {
                 lists = try await compiler.compile(
                     identifiers: set.identifiers,
                     source: { [core] identifier in
-                        try core.query(ContentRuleListSource(identifier: identifier)).source
+                        let list = try core.query(ContentRuleListSource(identifier: identifier))
+                        guard let path = list.path else { return list.source ?? "" }
+                        return try await Self.text(at: path)
                     },
                     store: ruleListStore
                 )
@@ -108,6 +112,11 @@ final class BrowserContentRuleListProvider: BrowserContentRuleListProviding {
         }
     }
 
+    /// The rules run to many megabytes, which the main thread never reads.
+    @concurrent nonisolated private static func text(at path: String) async throws -> String {
+        try String(contentsOfFile: path, encoding: .utf8)
+    }
+
     /// Every identifier that must stay in the store right now: the core's
     /// published set, the cached and previous sets, and any set compiling.
     private func keptIdentifiers() -> Set<String> {
@@ -129,6 +138,14 @@ final class BrowserContentRuleListProvider: BrowserContentRuleListProviding {
     }
 
     // MARK: - Actions - Isolated Stores
+
+    /// The store the isolated profile `id` names keeps in the caches folder.
+    private static func namedIsolatedStore(_ id: String) -> URL {
+        let folder = URL.cachesDirectory.appending(
+            components: isolatedStorePrefix + "Named", id, directoryHint: .isDirectory)
+        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        return folder
+    }
 
     /// Makes this launch's store and removes it as the process exits. The
     /// stores of isolated launches that ended without removing theirs, such as

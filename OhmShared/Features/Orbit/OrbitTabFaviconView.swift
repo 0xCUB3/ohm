@@ -45,6 +45,8 @@ final class OrbitFaviconCache {
 
     private let cache = NSCache<CacheKey, OrbitPlatformImage>()
     private let rawCache = NSCache<NSData, OrbitPlatformImage>()
+    /// Whether each icon is a dark mark on nothing, which a dark tab swallows.
+    private var darkMarks: [BrowserFaviconPayloadIdentity: Bool] = [:]
 
     // MARK: - Initializers
 
@@ -66,6 +68,37 @@ final class OrbitFaviconCache {
         }
         cache.setObject(decoded, forKey: key)
         return decoded
+    }
+
+    /// Whether `icon` is a dark mark on nothing, which needs something light
+    /// behind it in dark mode, as Safari gives it.
+    func isDarkMark(_ icon: FaviconAssets.Image) -> Bool {
+        if let known = darkMarks[icon.identity] { return known }
+        if darkMarks.count >= cache.countLimit { darkMarks = [:] }
+        let isDark = Self.isDarkMark(icon.data)
+        darkMarks[icon.identity] = isDark
+        return isDark
+    }
+
+    private static func isDarkMark(_ data: Data) -> Bool {
+        let side = 16
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil),
+            let image = CGImageSourceCreateImageAtIndex(source, 0, nil),
+            let context = CGContext(
+                data: nil, width: side, height: side, bitsPerComponent: 8, bytesPerRow: side * 4,
+                space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+        else { return false }
+        context.draw(image, in: CGRect(x: 0, y: 0, width: side, height: side))
+        guard let pixels = context.data?.assumingMemoryBound(to: UInt8.self) else { return false }
+        var alpha = 0.0
+        var light = 0.0
+        for start in stride(from: 0, to: side * side * 4, by: 4) {
+            alpha += Double(pixels[start + 3])
+            light +=
+                0.2126 * Double(pixels[start]) + 0.7152 * Double(pixels[start + 1]) + 0.0722 * Double(pixels[start + 2])
+        }
+        // The colors are multiplied by their alpha, so this is the mark's own lightness.
+        return alpha > 0 && alpha < 0.8 * 255 * Double(side * side) && light / alpha < 0.25
     }
 
     func image(for data: Data) -> OrbitPlatformImage? {
@@ -138,6 +171,10 @@ struct OrbitTabFaviconView: View {
     var size: CGFloat = 18
     var cornerRadius: CGFloat = 4
     var isLoading: Bool = false
+    @Environment(\.colorScheme) private var colorScheme
+    /// The symbols a tab begins with, which nobody chose: a page's, and the Start Page's, now and before, which a tab
+    /// that went from there to a site still has.
+    private static let defaultSymbols: Set<String> = ["globe", "star", "flag.fill"]
 
     private var fallbackSymbol: String {
         switch tab.nativeView {
@@ -170,21 +207,30 @@ struct OrbitTabFaviconView: View {
                     .interpolation(.high)
                     .aspectRatio(contentMode: .fit)
                     .frame(width: size, height: size)
+                    .background { if colorScheme == .dark, OrbitFaviconCache.shared.isDarkMark(icon) { Color.white } }
                     .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
             } else if let emoji = tab.emojiIcon {
                 Text(verbatim: emoji)
                     .font(.system(size: size * 0.78))
-            } else if tab.nativeView == nil, !tab.symbol.isEmpty, tab.symbol != "globe",
+            } else if tab.isStartPage {
+                Image(systemName: tab.symbol)
+                    .font(.system(size: size * 0.84))
+                    .foregroundStyle(.secondary)
+            } else if tab.nativeView == nil, !tab.symbol.isEmpty, !Self.defaultSymbols.contains(tab.symbol),
                 !tab.symbol.hasPrefix(TabIconMode.emojiPrefix)
             {
                 Image(systemName: tab.symbol)
                     .font(.system(size: size * 0.68, weight: .medium))
                     .foregroundStyle(.secondary)
             } else if tab.nativeView == nil, let host = tab.address?.host(),
-                let initial = host.split(separator: ".").first(where: { $0 != "www" })?.first
+                let name = host.split(separator: ".").first(where: { $0 != "www" })
             {
-                Text(verbatim: initial.uppercased())
-                    .font(.system(size: size * 0.78))
+                OrbitSiteLetterTile(name: String(name), size: size)
+                    .task(id: tab.address) {
+                        // A page that opens brings its own icon.
+                        guard let page = tab.address, (try? await Task.sleep(for: .seconds(1))) != nil else { return }
+                        await favicons.fetchIcon(of: tab.id, at: page)
+                    }
             } else {
                 Image(systemName: fallbackSymbol)
                     .font(.system(size: size * 0.68, weight: .medium))
@@ -220,11 +266,14 @@ struct OrbitQuietProgressRing: View {
     var body: some View {
         ZStack {
             Circle()
-                .stroke(.tertiary, lineWidth: 1.5)
+                .stroke(.primary.opacity(0.1), lineWidth: 1.5)
+            // The tail fades out behind the head.
             Circle()
-                .trim(from: 0.0, to: 0.32)
+                .trim(from: 0.05, to: 0.72)
                 .stroke(
-                    Color.primary.opacity(0.72),
+                    AngularGradient(
+                        colors: [.primary.opacity(0), .primary.opacity(0.7)], center: .center,
+                        startAngle: .degrees(18), endAngle: .degrees(259)),
                     style: StrokeStyle(lineWidth: 1.5, lineCap: .round)
                 )
                 .rotationEffect(.degrees(isSpinning ? 360 : 0))

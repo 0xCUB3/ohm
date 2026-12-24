@@ -77,10 +77,6 @@ final class BrowserDownloadCenter: NSObject {
         items.filter { $0.profileID == profileID }
     }
 
-    func unacknowledgedItems(for profileID: UUID) -> [DownloadState] {
-        items.filter { $0.profileID == profileID && !$0.isAcknowledged }
-    }
-
     func item(_ itemID: UUID) -> DownloadState? {
         items.first { $0.id == itemID }
     }

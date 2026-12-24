@@ -1,6 +1,5 @@
 import Foundation
 import OhmCore
-import Synchronization
 
 // MARK: - Happy-Eyeballs Multi-Route Dialer (Bonjour LAN + Tailscale TCP/HTTPS)
 
@@ -42,10 +41,12 @@ public enum DeviceLinkRouteDialer {
         localIdentity: DeviceIdentity,
         expectedPeerFingerprint: String?,
         preSharedSecret: Data? = nil,
+        asksToLink: Bool = false,
         lanTransport: any LinkTransport,
         directTransport: any LinkTransport,
         bonjourHeadStart: Duration = defaultBonjourHeadStart,
-        attemptTimeout: Duration = defaultAttemptTimeout
+        attemptTimeout: Duration = defaultAttemptTimeout,
+        handshakeTimeout: Duration? = nil
     ) async throws -> EstablishedLink {
         let routes = sortRoutes(rawRoutes).filter { route in
             transport(for: route.kind, lan: lanTransport, direct: directTransport) != nil
@@ -67,7 +68,8 @@ public enum DeviceLinkRouteDialer {
             localIdentity: localIdentity,
             expectedPeerFingerprint: expectedPeerFingerprint,
             preSharedSecret: preSharedSecret,
-            timeout: attemptTimeout
+            asksToLink: asksToLink,
+            timeout: handshakeTimeout ?? attemptTimeout
         )
         return EstablishedLink(channel: channel, route: winningPipe.route)
     }
@@ -157,24 +159,14 @@ public enum DeviceLinkRouteDialer {
         timeout: Duration
     ) async throws -> any LinkPipe {
         try await withThrowingTaskGroup(of: (any LinkPipe).self) { group in
-            group.addTask {
-                try await transport.dial(route)
-            }
+            group.addTask { try await transport.dial(route) }
             group.addTask {
                 try await Task.sleep(for: timeout)
                 throw DeviceLinkError.timeout
             }
-            do {
-                guard let pipe = try await group.next() else {
-                    group.cancelAll()
-                    throw DeviceLinkError.transportClosed
-                }
-                group.cancelAll()
-                return pipe
-            } catch {
-                group.cancelAll()
-                throw error
-            }
+            defer { group.cancelAll() }
+            guard let pipe = try await group.next() else { throw DeviceLinkError.transportClosed }
+            return pipe
         }
     }
 
@@ -183,29 +175,21 @@ public enum DeviceLinkRouteDialer {
         localIdentity: DeviceIdentity,
         expectedPeerFingerprint: String?,
         preSharedSecret: Data?,
+        asksToLink: Bool,
         timeout: Duration
     ) async throws -> SecureChannel {
-        let watchdog = Task {
-            try await Task.sleep(for: timeout)
-            await pipe.close()
-        }
-        defer { watchdog.cancel() }
         do {
             let channel = try await SecureChannel.establish(
-                over: pipe,
-                localIdentity: localIdentity,
-                isInitiator: true,
-                expectedPeerFingerprint: expectedPeerFingerprint,
-                preSharedSecret: preSharedSecret
-            )
+                over: pipe, localIdentity: localIdentity, isInitiator: true,
+                expectedPeerFingerprint: expectedPeerFingerprint, preSharedSecret: preSharedSecret,
+                asksToLink: asksToLink, timeout: timeout)
             if Task.isCancelled {
                 await channel.close()
                 throw CancellationError()
             }
             return channel
-        } catch {
-            await pipe.close()
-            throw error
+        } catch DeviceLinkError.timeout {
+            throw DeviceLinkError.notResponding
         }
     }
 

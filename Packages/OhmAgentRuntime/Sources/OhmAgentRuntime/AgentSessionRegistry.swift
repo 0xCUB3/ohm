@@ -418,10 +418,17 @@ public enum OhmCLITopRoute: Sendable, Equatable {
 public struct OhmLiveTarget: Sendable, Equatable {
     public var socketPath: String?
     public var nonce: String?
+    /// The chat an `ohm mcp` works for, when `ohmd` runs it for one.
+    public var chatID: UUID?
 
-    public init(socketPath: String? = nil, nonce: String? = nil) {
+    /// The Space new tabs open in, or nil for the one on screen.
+    public var spaceID: UUID?
+
+    public init(socketPath: String? = nil, nonce: String? = nil, chatID: UUID? = nil, spaceID: UUID? = nil) {
         self.socketPath = socketPath
         self.nonce = nonce
+        self.chatID = chatID
+        self.spaceID = spaceID
     }
 
     public var isSpecified: Bool { socketPath != nil || nonce != nil }
@@ -448,8 +455,6 @@ public struct OhmCLIExecOptions: Sendable, Equatable {
 }
 
 public enum OhmCLISkillsCommand: Sendable, Equatable {
-    case list
-    case show(String)
     case installAuto
     case status(asJSON: Bool)
 }
@@ -496,42 +501,10 @@ public struct OhmCLIComputerCommand: Sendable, Equatable {
     public var toolArguments: [String: Any] {
         var out = (OhmJSON.object(arguments) as? [String: Any]) ?? [:]
         out["action"] = action.rawValue
+        // A command line reads nodes, and its person asked for the picture by name.
+        if action == .tree { out["nodes"] = true }
+        if action == .screenshot { out["picture"] = true }
         return out
-    }
-}
-
-public enum OhmCLIVaultCommand: Equatable, Sendable {
-    case list(origin: String?, asJSON: Bool)
-    case fill(tabID: UUID?, credentialID: UUID, asJSON: Bool)
-    case totp(tabID: UUID?, credentialID: UUID, asJSON: Bool)
-    case passkey(tabID: UUID?, credentialID: UUID, asJSON: Bool)
-
-    public var toolName: String {
-        switch self {
-        case .list: "vault_list"
-        case .fill: "vault_fill"
-        case .totp: "vault_totp"
-        case .passkey: "vault_passkey"
-        }
-    }
-
-    public var toolArguments: [String: Any] {
-        switch self {
-        case .list(let origin, _):
-            return origin.map { ["origin": $0] } ?? [:]
-        case .fill(let tabID, let credentialID, _),
-            .totp(let tabID, let credentialID, _),
-            .passkey(let tabID, let credentialID, _):
-            var args: [String: Any] = ["credentialID": credentialID.uuidString]
-            if let tabID { args["tabID"] = tabID.uuidString }
-            return args
-        }
-    }
-
-    public var asJSON: Bool {
-        switch self {
-        case .list(_, let j), .fill(_, _, let j), .totp(_, _, let j), .passkey(_, _, let j): j
-        }
     }
 }
 
@@ -539,19 +512,25 @@ public enum OhmCLIArgParser {
     public static let knownSubcommands: Set<String> = [
         "guide", "skills", "memory", "doctor", "session", "repl", "mcp", "connect", "exec",
         "status", "tabs", "open", "browse", "snapshot", "act", "screenshot", "devices", "sync",
-        "service", "computer", "vault",
+        "adblock",
+        "service", "computer", "sign-in", "space",
     ]
     private static let execValueFlags: Set<String> = [
-        "--model", "--harness", "--effort", "--speed", "--timeout", "--permission", "--cwd", "--space",
+        "--model", "--harness", "--effort", "--speed", "--timeout", "--permission", "--cwd", "--folder", "--space",
     ]
     private static let execSwitchFlags: Set<String> = ["--json", "--incognito"]
-    private static let liveTargetFlags: Set<String> = ["--socket", "--nonce"]
+    private static let liveTargetFlags: Set<String> = ["--socket", "--nonce", "--chat", "--home-space"]
     private static let computerStringFlags: [String: String] = [
         "--app": "app", "--bundle-id": "bundleId", "--ref": "ref", "--text": "text", "--key": "key",
+        "--to-ref": "toRef", "--button": "button", "--direction": "direction", "--path": "path",
     ]
     private static let computerNumberFlags: [String: String] = [
         "--pid": "pid", "--window-id": "windowId", "--x": "x", "--y": "y", "--depth": "depth",
-        "--max-nodes": "maxNodes",
+        "--max-nodes": "maxNodes", "--to-x": "toX", "--to-y": "toY", "--count": "count", "--pages": "pages",
+        "--seconds": "seconds",
+    ]
+    private static let computerSwitchFlags: [String: String] = [
+        "--front": "front", "--replace": "replace", "--gone": "gone", "--picture": "picture", "--full": "full",
     ]
 
     /// Removes every `--socket <path>` / `--nonce <key>` pair so a pasted Connect Terminal Tools command works
@@ -563,7 +542,12 @@ public enum OhmCLIArgParser {
         var i = 0
         while i < args.count {
             if liveTargetFlags.contains(args[i]), i + 1 < args.count, !args[i + 1].hasPrefix("--") {
-                if args[i] == "--socket" { target.socketPath = args[i + 1] } else { target.nonce = args[i + 1] }
+                switch args[i] {
+                case "--socket": target.socketPath = args[i + 1]
+                case "--chat": target.chatID = UUID(uuidString: args[i + 1])
+                case "--home-space": target.spaceID = UUID(uuidString: args[i + 1])
+                default: target.nonce = args[i + 1]
+                }
                 i += 2
             } else {
                 rest.append(args[i])
@@ -623,15 +607,72 @@ public enum OhmCLIArgParser {
 
     public static func parseSkills(_ args: [String]) throws -> OhmCLISkillsCommand {
         switch (args.first, Array(args.dropFirst())) {
-        case ("list", []): return .list
-        case ("show", let rest) where rest.count == 1: return .show(rest[0])
         case ("install", []), ("install", ["--auto"]): return .installAuto
         case ("status", []): return .status(asJSON: false)
         case ("status", ["--json"]): return .status(asJSON: true)
         default:
             throw AgentSessionRegistryError.invalidInput(
-                "Usage: ohm skills list | show <name> | install [--auto] | status [--json]")
+                "Usage: ohm skills install [--auto] | status [--json]")
         }
+    }
+
+    /// The `browser_spaces` arguments of `ohm space`: none to list, else one setup. Files and folders may be relative to
+    /// `directory`, where the command runs.
+    public static func parseSpace(
+        _ args: [String], in directory: String = FileManager.default.currentDirectoryPath
+    ) throws -> [String: Any] {
+        let args = args.filter { $0 != "--json" }
+        guard let space = args.first else { return [:] }
+        let usage = AgentSessionRegistryError.invalidInput("Run `ohm space --help` for usage.")
+        guard !space.hasPrefix("--") else { throw usage }
+        func path(_ raw: String) -> String {
+            URL(
+                filePath: (raw as NSString).expandingTildeInPath,
+                relativeTo: URL(filePath: directory, directoryHint: .isDirectory)
+            )
+            .standardizedFileURL
+            .path
+        }
+        var setup: [String: Any] = ["space": space]
+        var pages: [[String: Any]] = []
+        var chat: [String: Any]?
+        var folder: String?
+        var i = 1
+        while i < args.count {
+            let flag = args[i]
+            if flag == "--separate" {
+                setup["sharesSignIns"] = false
+                i += 1
+                continue
+            }
+            if flag == "--chat" {
+                chat = chat ?? [:]
+                i += 1
+                continue
+            }
+            guard i + 1 < args.count else { throw usage }
+            let value = args[i + 1]
+            i += 2
+            switch flag {
+            case "--name", "--symbol", "--color", "--note":
+                setup[String(flag.dropFirst(2))] = value
+            case "--folder": folder = value
+            case "--pin", "--save", "--open":
+                let isFile =
+                    !value.contains("://")
+                    && ("./~".contains(value.first ?? " ") || FileManager.default.fileExists(atPath: path(value)))
+                var page: [String: Any] = ["url": isFile ? path(value) : value]
+                page["as"] = ["--pin": "pinned", "--save": "saved", "--open": "open"][flag]
+                if flag == "--save" { page["folder"] = folder }
+                pages.append(page)
+            case "--cwd": chat = (chat ?? [:]).merging(["folder": path(value)]) { $1 }
+            case "--message": chat = (chat ?? [:]).merging(["message": value]) { $1 }
+            default: throw usage
+            }
+        }
+        if !pages.isEmpty { setup["pages"] = pages }
+        if let chat { setup["chat"] = chat }
+        return setup
     }
 
     public static func parseBrowse(_ args: [String]) throws -> OhmCLIBrowseScript {
@@ -680,6 +721,13 @@ public enum OhmCLIArgParser {
             } else if flag == "--modifiers" {
                 arguments["modifiers"] = .array(
                     value.split(whereSeparator: { $0 == "," || $0 == "+" }).map { .string(String($0)) })
+            } else if let name = computerSwitchFlags[flag] {
+                arguments[name] = .bool(value == "true")
+            } else if flag == "--steps" {
+                guard let steps = try? JSONDecoder().decode(JSONValue.self, from: Data(value.utf8)) else {
+                    throw AgentSessionRegistryError.invalidInput("Invalid --steps (expected a JSON array)")
+                }
+                arguments["steps"] = steps
             } else {
                 throw AgentSessionRegistryError.invalidInput("Unknown option '\(flag)'")
             }
@@ -691,6 +739,8 @@ public enum OhmCLIArgParser {
     public static func parseExec(_ args: [String]) throws -> OhmCLIExecOptions {
         var opts = OhmCLIExecOptions()
         var promptParts: [String] = []
+        // Full Access without `--cwd` works in the folder the command runs in.
+        var usesCurrentFolder = false
         var i = 0
         while i < args.count {
             let arg = args[i]
@@ -771,24 +821,24 @@ public enum OhmCLIArgParser {
                 switch raw {
                 case "ask":
                     opts.trustDialMode = .ask
-                    opts.permissionMode = .guardMode
                 case "guard", "look":
                     opts.trustDialMode = .look
-                    opts.permissionMode = .guardMode
                 case "full-access":
                     opts.trustDialMode = .handsFree
-                    opts.permissionMode = .fullAccess
+                    usesCurrentFolder = true
                 case "hands-free", "handsfree":
                     opts.trustDialMode = .handsFree
-                    opts.permissionMode = .guardMode
                 default:
                     throw AgentSessionRegistryError.invalidInput(
                         "Invalid --permission '\(args[i + 1])' (expected ask|guard|full-access)")
                 }
                 i += 2
-            case "--cwd":
+            case "--cwd", "--folder":
                 guard i + 1 < args.count else {
-                    throw AgentSessionRegistryError.invalidInput("Missing value for --cwd")
+                    throw AgentSessionRegistryError.invalidInput("Missing value for \(arg)")
+                }
+                guard !args[i + 1].isEmpty else {
+                    throw AgentSessionRegistryError.invalidInput("Missing value for \(arg)")
                 }
                 opts.workingDirectoryPath = args[i + 1]
                 i += 2
@@ -809,76 +859,43 @@ public enum OhmCLIArgParser {
                 i += 1
             }
         }
-        if opts.isPrivate {
-            opts.permissionMode = .guardMode
-        }
+        // Whoever names a folder says yes to working in it, and nobody is there to ask later. What the agent does on the
+        // web is asked as ever.
+        if usesCurrentFolder, opts.workingDirectoryPath == nil { opts.workingDirectoryPath = "." }
+        opts.permissionMode = HarnessPermissionMode(
+            AgentPermissions(mode: opts.trustDialMode, editsFreely: true).folder(
+                opts.workingDirectoryPath != nil, isPrivateSpace: opts.isPrivate))
         opts.prompt = promptParts.joined(separator: " ")
         return opts
     }
 
-    /// Maps a `--harness` value to one of Ohm's 3 CLI harnesses; `auto` returns nil.
+    /// Maps a `--harness` value to one of Ohm's CLI harnesses; `auto` returns nil.
     public static func harnessKind(forFlag raw: String) throws -> HarnessKind? {
         switch raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
         case "auto": return nil
         case "claude": return .claudeCode
         case "codex": return .codex
         case "acp", "antigravity", "agy": return .acp
+        case "pi": return .pi
         default:
-            throw AgentSessionRegistryError.invalidInput("Invalid --harness '\(raw)' (expected auto|claude|codex|acp)")
+            throw AgentSessionRegistryError.invalidInput(
+                "Invalid --harness '\(raw)' (expected auto|claude|codex|acp|pi)")
         }
     }
 
-    public static func parseVault(_ args: [String]) throws -> OhmCLIVaultCommand {
-        let usage = AgentSessionRegistryError.invalidInput(
-            "Usage: ohm vault list [--origin <url>] [--json] | fill|totp|passkey [--tab <id>] --credential <id> [--json]"
-        )
-        guard let action = args.first?.lowercased() else { throw usage }
-        var asJSON = false
-        var origin: String?
-        var tabID: UUID?
-        var credentialID: UUID?
-        var i = 1
-        while i < args.count {
-            let arg = args[i]
-            switch arg {
-            case "--json":
-                asJSON = true
-                i += 1
-            case "--origin":
-                guard i + 1 < args.count else { throw usage }
-                origin = args[i + 1]
-                i += 2
-            case "--tab":
-                guard i + 1 < args.count, let parsed = UUID(uuidString: args[i + 1]) else {
-                    throw AgentSessionRegistryError.invalidInput("Invalid --tab UUID")
-                }
-                tabID = parsed
-                i += 2
-            case "--credential":
-                guard i + 1 < args.count, let parsed = UUID(uuidString: args[i + 1]) else {
-                    throw AgentSessionRegistryError.invalidInput("Invalid --credential UUID")
-                }
-                credentialID = parsed
-                i += 2
-            default:
-                throw AgentSessionRegistryError.invalidInput("Unknown option '\(arg)' for `ohm vault \(action)`")
+    /// The arguments of `ohm sign-in` as `browser_sign_in` takes them.
+    public static func parseSignIn(_ args: [String]) throws -> [String: String] {
+        var arguments: [String: String] = [:]
+        var rest = args[...]
+        while let option = rest.popFirst() {
+            guard let name = ["--tab": "tabID", "--account": "account"][option], let value = rest.popFirst(),
+                name != "tabID" || UUID(uuidString: value) != nil
+            else {
+                throw AgentSessionRegistryError.invalidInput("Usage: ohm sign-in [--tab <id>] [--account <name>]")
             }
+            arguments[name] = value
         }
-        switch action {
-        case "list":
-            return .list(origin: origin, asJSON: asJSON)
-        case "fill":
-            guard let credentialID else { throw usage }
-            return .fill(tabID: tabID, credentialID: credentialID, asJSON: asJSON)
-        case "totp":
-            guard let credentialID else { throw usage }
-            return .totp(tabID: tabID, credentialID: credentialID, asJSON: asJSON)
-        case "passkey":
-            guard let credentialID else { throw usage }
-            return .passkey(tabID: tabID, credentialID: credentialID, asJSON: asJSON)
-        default:
-            throw usage
-        }
+        return arguments
     }
 
     public static func parseDurationSeconds(_ raw: String) -> TimeInterval? {

@@ -136,20 +136,6 @@ final class BrowserPageHost {
         revision &+= 1
     }
 
-    /// The icon of the tab's resident page, with the accent its site's theme
-    /// gives it; nil when the tab has no page of the Space and profile
-    /// `assignment` names, or it went while the icon loaded.
-    func pullFavicon(
-        for tabID: UUID, matching assignment: BrowserSpaceRuntimeAssignment? = nil
-    ) async -> (data: Data, iconAccent: BrowserTabIconAccent?)? {
-        guard let page = runtimes[tabID]?.page,
-            assignment.map({ serves(page, tabID: tabID, spaceID: $0.spaceID, profileID: $0.profileID) }) ?? true,
-            let data = await page.pullFavicon(),
-            runtimes[tabID]?.page === page
-        else { return nil }
-        return (data, page.siteThemeIconAccent)
-    }
-
     // MARK: - Actions - Reconciliation
 
     /// Lets go of the pages of tabs that are gone. Their state is not written
@@ -294,11 +280,6 @@ final class BrowserPageHost {
         browser.restoreTabHistory(history, in: assignment.spaceID, for: assignment.tabID)
     }
 
-    /// The address the tab's resident page shows.
-    func liveLinkURL(for assignment: BrowserTabRuntimeAssignment) -> URL? {
-        page(matching: assignment)?.live.documentURL
-    }
-
     // MARK: - Actions - Unloading
 
     /// Unloads the tab's page and native content, keeping its engine state
@@ -352,16 +333,6 @@ final class BrowserPageHost {
         unloadPage(for: assignment.tabID, preservingTabState: !discardState)
         if discardState { discardArchivedTabState(matching: assignment) }
         return true
-    }
-
-    /// Releases a Space's resident and leased pages without keeping their
-    /// state. Switching or locking a Space keeps its pages resident.
-    func unloadPages(in spaceID: UUID) {
-        let nativeTabIDs = nativeTabs.tabIDs(in: spaceID)
-        nativeTabs.remove(in: spaceID)
-        let tabIDs = Set(runtimes.compactMap { $0.value.page.spaceID == spaceID ? $0.key : nil })
-        releasePages(for: tabIDs.union(nativeTabIDs))
-        releaseTransientPages(in: spaceID)
     }
 
     /// Lets go of the tab's page and native content, keeping its engine state
@@ -463,11 +434,6 @@ final class BrowserPageHost {
     }
 
     // MARK: - Actions - Leases
-
-    var retainedTransientPageCount: Int {
-        pruneTransientLeases()
-        return transientLeases.values.compactMap(\.value).filter { $0.page != nil }.count
-    }
 
     /// The Peek's lease for `request`: the one it already holds while it can
     /// still show its page, or a new one `makeLease` opens.

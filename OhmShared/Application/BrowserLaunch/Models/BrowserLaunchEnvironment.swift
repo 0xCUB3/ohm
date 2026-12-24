@@ -122,6 +122,17 @@ struct BrowserLaunchEnvironment: Equatable, Sendable {
         return defaults
     }
 
+    /// Whether the app's own defaults belong to this launch. On a Mac an
+    /// isolated one shares them with the person's Ohm unless it has a home of
+    /// its own, and so must neither sync them nor write to them.
+    var ownsAppDefaults: Bool {
+        #if os(macOS)
+            !requiresIsolation || ProcessInfo.processInfo.environment["CFFIXED_USER_HOME"] != nil
+        #else
+            true
+        #endif
+    }
+
     private static func isEnabled(
         _ key: Key,
         in values: [String: String]

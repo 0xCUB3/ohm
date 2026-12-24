@@ -19,16 +19,6 @@ public enum DeviceKind: String, Codable, Sendable, Hashable, CaseIterable {
         }
     }
 
-    public var displayLabel: String {
-        switch self {
-        case .macBook: return "MacBook"
-        case .macDesktop: return "Mac"
-        case .macStudio: return "Mac Studio"
-        case .iPhone: return "iPhone"
-        case .iPad: return "iPad"
-        }
-    }
-
     public var isMac: Bool {
         self == .macBook || self == .macDesktop || self == .macStudio
     }
@@ -67,34 +57,6 @@ public enum DeviceLinkScope: String, Codable, Sendable, Hashable, CaseIterable, 
         case .fullControl: return "Start agents, steer browsing, open dev previews"
         }
     }
-
-    /// Combines this device's granted scope with the host's Trust Dial so a remote turn never exceeds local authority.
-    public func effectiveScope(cappedBy trustDial: TrustDialMode) -> DeviceLinkScope {
-        let ceiling: DeviceLinkScope
-        switch trustDial {
-        case .look: ceiling = .tabsOnly
-        case .ask: ceiling = .approve
-        case .handsFree: ceiling = .fullControl
-        }
-        return self < ceiling ? self : ceiling
-    }
-}
-
-/// Plain-English reach state shown in the UI — hides raw transport/IP/port plumbing.
-public enum DeviceReachability: String, Codable, Sendable, Hashable {
-    case nearby
-    case away
-    case asleep
-    case unreachable
-
-    public var displayLabel: String {
-        switch self {
-        case .nearby: return "Nearby"
-        case .away: return "Away"
-        case .asleep: return "Asleep"
-        case .unreachable: return "Can't reach"
-        }
-    }
 }
 
 public enum LinkRouteKind: String, Codable, Sendable, Hashable {
@@ -120,7 +82,7 @@ public struct LinkRoute: Codable, Sendable, Hashable {
 }
 
 /// Compact persisted identity for a paired peer. Stale approvals and other devices' tab titles
-/// are intentionally kept out of this struct and live only in ephemeral `DeviceLiveState`.
+/// are intentionally kept out of this struct.
 public struct LinkedDevice: Identifiable, Codable, Sendable, Hashable {
     public let id: UUID
     public var name: String
@@ -131,8 +93,6 @@ public struct LinkedDevice: Identifiable, Codable, Sendable, Hashable {
     public var publicKeyData: Data
     /// Host-local grant controlling what this peer may ask THIS device to do.
     public var grantedScope: DeviceLinkScope
-    /// Host-local per-device opt-in allowing browser-state peer sync (Spaces, folders, tabs, history).
-    public var syncGranted: Bool
     public var routes: [LinkRoute]
     public var pairedAt: Date
     public var lastSeenAt: Date
@@ -151,7 +111,6 @@ public struct LinkedDevice: Identifiable, Codable, Sendable, Hashable {
         publicKeyFingerprint: String,
         publicKeyData: Data = Data(),
         grantedScope: DeviceLinkScope,
-        syncGranted: Bool = false,
         routes: [LinkRoute] = [],
         pairedAt: Date = Date(),
         lastSeenAt: Date = Date()
@@ -162,7 +121,6 @@ public struct LinkedDevice: Identifiable, Codable, Sendable, Hashable {
         self.publicKeyFingerprint = publicKeyFingerprint
         self.publicKeyData = publicKeyData
         self.grantedScope = grantedScope
-        self.syncGranted = syncGranted
         self.routes = routes
         self.pairedAt = pairedAt
         self.lastSeenAt = lastSeenAt
@@ -176,7 +134,6 @@ public struct LinkedDevice: Identifiable, Codable, Sendable, Hashable {
         publicKeyFingerprint = try c.decode(String.self, forKey: .publicKeyFingerprint)
         publicKeyData = try c.decodeIfPresent(Data.self, forKey: .publicKeyData) ?? Data()
         grantedScope = try c.decode(DeviceLinkScope.self, forKey: .grantedScope)
-        syncGranted = try c.decodeIfPresent(Bool.self, forKey: .syncGranted) ?? false
         let rawRoutes = try c.decodeIfPresent([LenientRoute].self, forKey: .routes) ?? []
         routes = rawRoutes.compactMap(\.route)
         pairedAt = try c.decode(Date.self, forKey: .pairedAt)
@@ -237,40 +194,5 @@ public struct ShareableTab: Identifiable, Codable, Sendable, Hashable {
         self.urlString = urlString
         self.isActive = isActive
         self.lastActiveAt = lastActiveAt
-    }
-}
-
-/// Ephemeral in-memory live state for a linked peer (never persisted in snapshots).
-public struct DeviceLiveState: Sendable, Equatable {
-    public var reachability: DeviceReachability
-    public var activeRouteKind: LinkRouteKind?
-    public var memoryFootprintMB: Int
-    public var reclaimableMB: Int
-    public var shareableTabs: [ShareableTab]
-    public var runningAgents: [RemoteAgentSummary]
-    public var pendingApprovals: [RemoteApprovalRequest]
-    public var previewPorts: [RemotePreviewPort]
-    public var updatedAt: Date
-
-    public init(
-        reachability: DeviceReachability = .asleep,
-        activeRouteKind: LinkRouteKind? = nil,
-        memoryFootprintMB: Int = 0,
-        reclaimableMB: Int = 0,
-        shareableTabs: [ShareableTab] = [],
-        runningAgents: [RemoteAgentSummary] = [],
-        pendingApprovals: [RemoteApprovalRequest] = [],
-        previewPorts: [RemotePreviewPort] = [],
-        updatedAt: Date = Date()
-    ) {
-        self.reachability = reachability
-        self.activeRouteKind = activeRouteKind
-        self.memoryFootprintMB = memoryFootprintMB
-        self.reclaimableMB = reclaimableMB
-        self.shareableTabs = shareableTabs
-        self.runningAgents = runningAgents
-        self.pendingApprovals = pendingApprovals
-        self.previewPorts = previewPorts
-        self.updatedAt = updatedAt
     }
 }

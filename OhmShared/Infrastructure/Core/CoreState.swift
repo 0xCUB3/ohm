@@ -40,6 +40,13 @@ final class CoreState {
     /// page opens or goes, so a page's new title redraws only its readers.
     var pages: [UUID: PageStateModel] { observed(\.pagesStorage, as: \.pages) }
     @ObservationIgnored var pagesStorage: [UUID: PageStateModel] = [:]
+    /// What the content filter stopped of the document each page shows, by
+    /// page. A page nothing was stopped on yet is absent.
+    var pageBlocking: [UUID: PageBlocking] {
+        get { observed(\.pageBlockingStorage, as: \.pageBlocking) }
+        set { publish(newValue, into: \.pageBlockingStorage, as: \.pageBlocking) }
+    }
+    @ObservationIgnored private var pageBlockingStorage: [UUID: PageBlocking] = [:]
     /// The engines this device registered, with what each supports and which
     /// one new pages open on, as the core last published them. Nil until an
     /// engine registers.
@@ -54,21 +61,6 @@ final class CoreState {
         set { publish(newValue, into: \.enginePreferencesStorage, as: \.enginePreferences) }
     }
     @ObservationIgnored private var enginePreferencesStorage = EnginePreferences(defaultEngine: nil, rules: [])
-    /// Whether agents may use Ohm on this device, whether they may run
-    /// scripts in pages, the Spaces they may reach and the agents the person
-    /// allowed.
-    var agentPreferences: AgentPreferences {
-        get { observed(\.agentPreferencesStorage, as: \.agentPreferences) }
-        set { publish(newValue, into: \.agentPreferencesStorage, as: \.agentPreferences) }
-    }
-    @ObservationIgnored private var agentPreferencesStorage = AgentPreferences(
-        isOn: false, runsScripts: false, spaceIDs: [], agents: [])
-    /// The agents connected now, with the tabs each uses.
-    var agentSessions: [AgentSessionState] {
-        get { observed(\.agentSessionsStorage, as: \.agentSessions) }
-        set { publish(newValue, into: \.agentSessionsStorage, as: \.agentSessions) }
-    }
-    @ObservationIgnored private var agentSessionsStorage: [AgentSessionState] = []
     /// How this device shows pages: the zoom a page starts at, what a page
     /// out of sight keeps doing, and whether pages may draw faster than 60
     /// frames a second.
@@ -127,14 +119,14 @@ final class CoreState {
         set { publish(newValue, into: \.sitePermissionsStorage, as: \.sitePermissions) }
     }
     @ObservationIgnored private var sitePermissionsStorage: [UUID: [SitePermissionRecordState]] = [:]
-    /// The extensions each engine installed in each profile, as the core last
-    /// published them, by engine and then by profile. A profile missing here
-    /// has not been listed yet, or a locked Space browses with it.
-    var installedExtensions: [EngineKind: [UUID: [InstalledExtension]]] {
+    /// The extensions each profile has, whichever engine runs them, as the core
+    /// last published them. A profile missing here has not been listed yet, or
+    /// a locked Space browses with it.
+    var installedExtensions: [UUID: [InstalledExtension]] {
         get { observed(\.installedExtensionsStorage, as: \.installedExtensions) }
         set { publish(newValue, into: \.installedExtensionsStorage, as: \.installedExtensions) }
     }
-    @ObservationIgnored private var installedExtensionsStorage: [EngineKind: [UUID: [InstalledExtension]]] = [:]
+    @ObservationIgnored private var installedExtensionsStorage: [UUID: [InstalledExtension]] = [:]
     /// Each extension install of this run as the core last published it, by
     /// install, the ended ones included.
     var extensionInstalls: [UUID: ExtensionInstallState] {
@@ -182,7 +174,7 @@ final class CoreState {
         set { publish(newValue, into: \.filterListsStorage, as: \.filterLists) }
     }
     @ObservationIgnored private var filterListsStorage = FilterLists(
-        level: .balanced, isCustomized: false, lists: [], customLists: [], customFilters: "")
+        isOn: true, isCustomized: false, kinds: [], lists: [], customLists: [], customFilters: "", schedule: .automatic)
     /// The content rule lists a page that blocks applies, as the core last
     /// published them. Nil until WebKit's binding first asks for them.
     var contentRuleLists: ContentRuleListSet? {
@@ -190,6 +182,12 @@ final class CoreState {
         set { publish(newValue, into: \.contentRuleListsStorage, as: \.contentRuleLists) }
     }
     @ObservationIgnored private var contentRuleListsStorage: ContentRuleListSet?
+    /// Counts the filters the core put in force for what documents hide.
+    var cosmeticFilterRevision: Int {
+        get { observed(\.cosmeticFilterRevisionStorage, as: \.cosmeticFilterRevision) }
+        set { publish(newValue, into: \.cosmeticFilterRevisionStorage, as: \.cosmeticFilterRevision) }
+    }
+    @ObservationIgnored private var cosmeticFilterRevisionStorage = 0
     /// The sites where Spaces block no ads or trackers.
     var blockingSites: [SiteContentBlocking] {
         get { observed(\.blockingSitesStorage, as: \.blockingSites) }
@@ -225,13 +223,13 @@ final class CoreState {
         set { publish(newValue, into: \.setupCompletedStorage, as: \.setupCompleted) }
     }
     @ObservationIgnored private var setupCompletedStorage: Bool?
-    /// This process's access to each Space profile that holds a grant or is
-    /// waiting on the device owner, as the core last published it. A profile
-    /// missing here holds no grant.
-    var spaceAccess: [BrowserSpaceRuntimeAssignment: SpaceLockChanged] {
+    /// This process's access to each Space that holds a grant or is waiting on
+    /// the device owner, as the core last published it. A Space missing here
+    /// holds no grant.
+    var spaceAccess: [UUID: SpaceLockChanged] {
         observed(\.spaceAccessStorage, as: \.spaceAccess)
     }
-    @ObservationIgnored var spaceAccessStorage: [BrowserSpaceRuntimeAssignment: SpaceLockChanged] = [:]
+    @ObservationIgnored var spaceAccessStorage: [UUID: SpaceLockChanged] = [:]
 }
 
 extension CoreState: BrowserStoreFirstObservable {}

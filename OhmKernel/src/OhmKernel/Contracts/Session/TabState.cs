@@ -33,7 +33,8 @@ public sealed record TabState(
     bool KeepsPageLoaded,
     string? SavedTitle = null,
     string? SavedFaviconUrl = null,
-    TabIconAccent? SavedIconAccent = null) {
+    TabIconAccent? SavedIconAccent = null,
+    Guid? AgentId = null) {
     #region Variables
 
     /// How the tab's icon is filled: its stored mode, or for a tab written

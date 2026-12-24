@@ -121,6 +121,7 @@
 	<key>NSBonjourServices</key>
 	<array>
 		<string>_ohmlink._tcp</string>
+		<string>_ohmlink-test._tcp</string>
 	</array>
 	<key>NSCameraUsageDescription</key>
 	<string>Websites can request camera access for calls and other browser features.</string>
@@ -183,5 +184,7 @@
 			</dict>
 		</dict>
 	</array>
+	<key>OhmCloudKitContainerIdentifier</key>
+	<string>iCloud.app.ohm.browser</string>
 </dict>
 </plist>

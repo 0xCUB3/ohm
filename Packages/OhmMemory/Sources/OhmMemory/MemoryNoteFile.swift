@@ -8,11 +8,6 @@ public struct MemoryNoteField: Sendable, Equatable, Hashable, Codable {
     public let key: String
     public let rawValue: String
 
-    public init(key: String, rawValue: String) {
-        self.key = key
-        self.rawValue = rawValue
-    }
-
     /// A field whose value is rendered as a YAML scalar.
     public static func scalar(_ key: String, _ value: String) -> MemoryNoteField {
         MemoryNoteField(key: key, rawValue: MemoryNoteFile.yamlScalar(value))
@@ -40,7 +35,7 @@ public struct MemoryNotePath: Sendable, Hashable {
         case pack(id: String)
     }
 
-    /// Top-level directories that hold v2 notes; only explicit refresh, import, or consolidation walks them.
+    /// Top-level directories that hold v2 notes; only an explicit refresh walks them.
     static let roots = ["global", "spaces", "sites", "projects", "routines", "episodic", "rules", "packs"]
 
     public let relativePath: String
@@ -157,24 +152,12 @@ public struct MemoryNotePath: Sendable, Hashable {
 
 // MARK: - Note file
 
-/// A v2 single-block Markdown note: YAML frontmatter plus a Markdown body. Field and body edits patch only the
-/// bytes they change, so unknown fields, comments, key order, and untouched Markdown survive byte-for-byte.
+/// A v2 single-block Markdown note: YAML frontmatter plus a Markdown body.
 public struct MemoryNoteFile: Sendable, Equatable {
-    private struct Entry: Sendable, Equatable {
-        let key: String
-        /// Byte offset just after `key:`.
-        let valueStart: Int
-        /// End of the value's last line (continuation lines included), excluding its newline.
-        let valueEnd: Int
-        let rawValue: String
-    }
-
-    private struct Frontmatter: Sendable, Equatable {
-        let entries: [Entry]
-        /// Byte offset of the closing `---` line.
-        let closeStart: Int
+    private struct Frontmatter {
+        var fields: [MemoryNoteField] = []
         /// Byte offset just after the closing line.
-        let bodyStart: Int
+        var bodyStart = 0
     }
 
     static let knownKeys: Set<String> = [
@@ -189,27 +172,26 @@ public struct MemoryNoteFile: Sendable, Equatable {
     public let extraFields: [MemoryNoteField]
     /// Why the note can't be published (for example a `scope.space` that contradicts its folder), if any.
     public let invalidReason: String?
-    /// Exact untouched on-disk bytes after the frontmatter delimiter (no trimming or CRLF conversion).
-    public let rawBodyData: Data
-    private let frontmatter: Frontmatter?
-    private let newline: String
 
     // MARK: - Parsing
+
+    /// Whether `id` can name a note: letters and digits, with `_` and `-` after the first.
+    static func isValidBlockID(_ id: String) -> Bool {
+        id.wholeMatch(of: /[A-Za-z0-9][A-Za-z0-9_-]*/.matchingSemantics(.unicodeScalar)) != nil
+    }
 
     public init(path: MemoryNotePath, data: Data, fallbackDate: Date = Date(timeIntervalSince1970: 0)) {
         self.path = path
         self.data = data
         let bytes = [UInt8](data)
-        newline = bytes.firstIndex(of: 0x0A).map { $0 > 0 && bytes[$0 - 1] == 0x0D ? "\r\n" : "\n" } ?? "\n"
-        frontmatter = Self.parseFrontmatter(bytes)
+        let frontmatter = Self.parseFrontmatter(bytes)
         let fields = Dictionary(
-            frontmatter?.entries.map { ($0.key, $0.rawValue) } ?? [], uniquingKeysWith: { first, _ in first })
-        extraFields = (frontmatter?.entries ?? [])
+            frontmatter.fields.map { ($0.key, $0.rawValue) }, uniquingKeysWith: { first, _ in first })
+        extraFields = frontmatter.fields
             .filter { !Self.knownKeys.contains($0.key) }
             .map { MemoryNoteField(key: $0.key, rawValue: $0.rawValue.trimmingCharacters(in: .whitespaces)) }
 
-        let bodyBytes = bytes[(frontmatter?.bodyStart ?? 0)...]
-        rawBodyData = Data(bodyBytes)
+        let bodyBytes = bytes[frontmatter.bodyStart...]
         body = String(decoding: bodyBytes, as: UTF8.self).replacingOccurrences(of: "\r\n", with: "\n")
             .trimmingCharacters(in: .whitespacesAndNewlines)
 
@@ -224,10 +206,10 @@ public struct MemoryNoteFile: Sendable, Equatable {
         }
         let rawID = Self.scalar(fields["id"]) ?? path.fileStem
         let id =
-            MemoryBlockParser.isValidBlockID(rawID)
+            Self.isValidBlockID(rawID)
             ? rawID
             : (MemoryNotePath.slug(rawID).flatMap {
-                MemoryBlockParser.isValidBlockID($0) ? $0 : nil
+                Self.isValidBlockID($0) ? $0 : nil
             } ?? "note-\(MemoryVault.sha256Hex(Data(path.relativePath.utf8)).prefix(12))")
         let ttl = Self.scalar(fields["ttl"] ?? fields["ttl_days"]).flatMap {
             Int($0.trimmingCharacters(in: CharacterSet(charactersIn: "dD")))
@@ -333,39 +315,6 @@ public struct MemoryNoteFile: Sendable, Equatable {
             with: #"<\\/"#,
             options: [.regularExpression, .caseInsensitive]
         )
-    }
-
-    // MARK: - Lossless edits
-
-    /// Sets one frontmatter field, replacing only that field's value bytes (or appending it before the closing
-    /// delimiter). A file without frontmatter gains one; its body bytes stay identical.
-    public func settingField(_ key: String, rawValue: String) -> Data {
-        guard let frontmatter else {
-            return Data("---\(newline)\(key): \(rawValue)\(newline)---\(newline)".utf8) + data
-        }
-        var bytes = [UInt8](data)
-        if let entry = frontmatter.entries.first(where: { $0.key == key }) {
-            bytes.replaceSubrange(entry.valueStart..<entry.valueEnd, with: Array(" \(rawValue)".utf8))
-        } else {
-            bytes.insert(contentsOf: Array("\(key): \(rawValue)\(newline)".utf8), at: frontmatter.closeStart)
-        }
-        return Data(bytes)
-    }
-
-    /// Sets several fields in order, re-reading offsets after each edit.
-    public func settingFields(_ fields: [MemoryNoteField]) -> Data {
-        fields.reduce(data) { current, field in
-            MemoryNoteFile(path: path, data: current).settingField(field.key, rawValue: field.rawValue)
-        }
-    }
-
-    /// Replaces the body while keeping the frontmatter bytes and the blank-line separator after it.
-    public func replacingBody(_ newBody: String) -> Data {
-        let start = frontmatter?.bodyStart ?? 0
-        let bytes = [UInt8](data)
-        let separator = bytes[start...].prefix { $0 == 0x0A || $0 == 0x0D }
-        let text = newBody.trimmingCharacters(in: .whitespacesAndNewlines).replacingOccurrences(of: "\n", with: newline)
-        return Data(bytes[..<start]) + Data(separator) + Data((text + newline).utf8)
     }
 
     /// Renders a new note. Space-owned notes record their Space in `scope` for readability; the folder stays the authority.
@@ -559,43 +508,26 @@ public struct MemoryNoteFile: Sendable, Equatable {
 
     /// Reads top-level `key: value` lines between a leading `---` and the next `---`/`...` line. Indented and list
     /// lines continue the previous key; comments and blank lines are kept in place but belong to no key.
-    private static func parseFrontmatter(_ bytes: [UInt8]) -> Frontmatter? {
-        var lines: [(start: Int, end: Int, next: Int)] = []
-        var start = 0
-        for index in bytes.indices where bytes[index] == 0x0A {
-            let end = index > start && bytes[index - 1] == 0x0D ? index - 1 : index
-            lines.append((start, end, index + 1))
-            start = index + 1
-        }
-        if start < bytes.count { lines.append((start, bytes.count, bytes.count)) }
-        func text(_ line: (start: Int, end: Int, next: Int)) -> String {
-            String(decoding: bytes[line.start..<line.end], as: UTF8.self)
-        }
-        guard let first = lines.first, text(first) == "---" else { return nil }
-        var entries: [Entry] = []
-        for line in lines.dropFirst() {
-            let content = text(line)
-            let trimmed = content.trimmingCharacters(in: .whitespaces)
+    private static func parseFrontmatter(_ bytes: [UInt8]) -> Frontmatter {
+        var frontmatter = Frontmatter()
+        for (index, line) in bytes.split(separator: 0x0A, omittingEmptySubsequences: false).enumerated() {
+            let content = String(decoding: line.last == 0x0D ? line.dropLast() : line, as: UTF8.self)
+            if index == 0 {
+                guard content == "---" else { break }
+                continue
+            }
             if content == "---" || content == "..." {
-                return Frontmatter(entries: entries, closeStart: line.start, bodyStart: line.next)
+                frontmatter.bodyStart = min(line.endIndex + 1, bytes.count)
+                return frontmatter
             }
-            let continues = content.first == " " || content.first == "\t" || content.hasPrefix("- ")
-            if continues, let last = entries.popLast() {
-                entries.append(
-                    Entry(
-                        key: last.key, valueStart: last.valueStart, valueEnd: line.end,
-                        rawValue: last.rawValue + "\n" + content))
-            } else if !trimmed.isEmpty, !trimmed.hasPrefix("#"),
-                let match = content.range(of: #"^[A-Za-z_][A-Za-z0-9_-]*:"#, options: .regularExpression)
-            {
-                let key = String(content[match].dropLast())
-                let valueStart = line.start + content[..<match.upperBound].utf8.count
-                entries.append(
-                    Entry(
-                        key: key, valueStart: valueStart, valueEnd: line.end,
-                        rawValue: String(content[match.upperBound...])))
+            if content.first == " " || content.first == "\t" || content.hasPrefix("- ") {
+                guard let last = frontmatter.fields.popLast() else { continue }
+                frontmatter.fields.append(.init(key: last.key, rawValue: last.rawValue + "\n" + content))
+            } else if let match = content.range(of: #"^[A-Za-z_][A-Za-z0-9_-]*:"#, options: .regularExpression) {
+                frontmatter.fields.append(
+                    .init(key: String(content[match].dropLast()), rawValue: String(content[match.upperBound...])))
             }
         }
-        return nil
+        return Frontmatter()
     }
 }

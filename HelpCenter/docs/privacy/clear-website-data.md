@@ -11,17 +11,17 @@ Website data belongs to the Space that stored it, and it stays on this device. C
 
 ## Clear one site
 
-Open Site Controls beside the address and choose:
+Run one of these from the command bar. On Mac they're also in the menus:
 
-- **Clear Cookies** removes the site's cookies and everything else it stored in the Space: local storage, IndexedDB, Cache Storage and service workers, including what sites embedded in it stored there. It signs you out of the site.
-- **Clear Cache** removes only the responses Ohm kept to load the site faster.
+- **Clear Cookies for This Site** removes the site's cookies and everything else it stored in the Space: local storage, IndexedDB, Cache Storage and service workers, including what sites embedded in it stored there. It signs you out of the site.
+- **Clear Cache for This Site** removes only the responses Ohm kept to load the site faster.
 
-Ohm clears the whole site, such as `example.com` and its subdomains, in both engines, reloads the page, and shows the result at the top of the window. The same actions are in the command palette as **Clear Cookies for This Site** and **Clear Cache for This Site**, and on iPhone and iPad in the page menu. In a private window, they clear only what that window holds in memory.
+Ohm clears the whole site, such as `example.com` and its subdomains, in both engines, reloads the page, and shows the result at the top of the window. In a private window, they clear only what that window holds in memory.
 
 ## Manage a Space's website data
 
-On Mac, open Settings, select the Space, then select **Privacy**. On iPhone and iPad, open **Settings → Privacy** and choose the Space. **Website data** lists the sites that keep data in the Space and what each keeps. Choose **Remove** for one site, or **Remove All…** for every site in the Space.
+Open **Settings → Privacy** and choose the Space. On Mac, select **Manage Website Data…**. The list shows the sites that keep data in the Space and what each keeps. Remove one site, or choose **Remove All…** for every site in the Space.
 
 ## Clear browsing data
 
-Below Website data, **Clear browsing data** removes what the Space browsed within a time range, from **Last Hour** to **All Time**. Choose any of **History**, **Cookies and Site Data**, and **Cached Images and Files**, then **Clear…**. Clearing history in a Space that syncs removes it from your other devices too.
+In the same place, **Clear browsing data** removes what the Space browsed within a time range, from **Last Hour** to **All Time**. Choose any of **History**, **Cookies and Site Data**, and **Cached Images and Files**, then **Clear Data**. Clearing history in a Space that syncs removes it from your other devices too.

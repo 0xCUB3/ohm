@@ -1,0 +1,2269 @@
+{
+  "entries": [
+    {
+      "id": "apple-address-suggestion-timing",
+      "category": "fixed",
+      "message": "Pressing Return now opens the full address even when suggestions for the first few letters are still on screen.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "apple-vertical-tabs-sidebar",
+      "category": "improved",
+      "message": "Vertical tabs move navigation and the address field into the sidebar on Mac and iPad, giving pages the full window height.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "mac-compact-and-separate-tabs",
+      "category": "new",
+      "message": "Choose Compact to put the address field in the active tab, or Separate to keep tabs below the toolbar.",
+      "platforms": ["mac"]
+    },
+    {
+      "id": "apple-start-page-and-ask",
+      "category": "improved",
+      "message": "Reopen recently closed tabs from the Start Page, add recent chats from your Space, or switch from search to Ask without retyping.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "mac-sidebar-space-swipes",
+      "category": "new",
+      "message": "Swipe left or right over vertical tabs to switch Spaces, or choose a Space at the bottom of the sidebar.",
+      "platforms": ["mac"]
+    },
+    {
+      "id": "iphone-address-field-navigation",
+      "category": "improved",
+      "message": "Edit an address just above the iPhone keyboard and reach Back, Reload, and Tabs from the bottom bar.",
+      "platforms": ["ios"]
+    },
+    {
+      "id": "mac-address-results",
+      "category": "fixed",
+      "message": "Search suggestions stay visible as you type, and repeat visits to the same page share one history result.",
+      "platforms": ["mac"]
+    },
+    {
+      "id": "mac-popup-sign-in",
+      "category": "fixed",
+      "message": "Sign-in popups stay connected to the page that opened them and use the window size the site requests.",
+      "platforms": ["mac"]
+    },
+    {
+      "id": "mac-ask-active-page",
+      "category": "fixed",
+      "message": "Ask can reload the attached tab or open a link in it.",
+      "platforms": ["mac"]
+    },
+    {
+      "id": "apple-ask-device-handoff",
+      "category": "improved",
+      "message": "Ask shows when a conversation moves between Macs, even if the model stays the same.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "apple-custom-filter-lists",
+      "category": "new",
+      "message": "Add a custom ad blocking list by pasting its HTTPS address in Settings.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "mac-passwords-registration",
+      "category": "fixed",
+      "message": "Ohm registers with macOS as a credential provider for Apple Passwords.",
+      "platforms": ["mac"]
+    },
+    {
+      "id": "mac-ask-tab-history",
+      "category": "improved",
+      "message": "Open Ask from the sparkle button in the toolbar to see your conversations beside the chat in wide windows.",
+      "platforms": ["mac"]
+    },
+    {
+      "id": "mac-compact-tab-progress",
+      "category": "improved",
+      "message": "Compact tabs pick up the site color and show loading progress below the address.",
+      "platforms": ["mac"]
+    },
+    {
+      "id": "apple-astronaut-icon",
+      "category": "improved",
+      "message": "The new app icon shows an astronaut resting on a crescent moon.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "mac-browser-toolbar-customization",
+      "category": "new",
+      "message": "Control-click the toolbar to choose which buttons appear.",
+      "platforms": ["mac"]
+    },
+    {
+      "id": "mac-empty-location-return",
+      "category": "fixed",
+      "message": "Pressing Return in an empty address field no longer opens an unrelated page.",
+      "platforms": ["mac"]
+    },
+    {
+      "id": "mac-location-draft-switch",
+      "category": "fixed",
+      "message": "Switching tabs clears the previous tab’s address draft.",
+      "platforms": ["mac"]
+    },
+    {
+      "id": "mac-local-history-search",
+      "category": "new",
+      "message": "Press Command-Y to search local browsing history.",
+      "platforms": ["mac"]
+    },
+    {
+      "id": "apple-tab-history-menus",
+      "category": "new",
+      "message": "Use the Back and Forward menus to pick a page from the current tab’s history.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "ios-start-page-reuse",
+      "category": "fixed",
+      "message": "Searching from the Start Page uses the same tab.",
+      "platforms": ["ios"]
+    },
+    {
+      "id": "ipad-tab-progress",
+      "category": "improved",
+      "message": "iPad tabs show loading progress and highlight the selected pin.",
+      "platforms": ["ios"]
+    },
+    {
+      "id": "apple-ask-work-order",
+      "category": "improved",
+      "message": "Ask shows replies and tool calls in the order they happened.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "apple-ask-interruption-status",
+      "category": "fixed",
+      "message": "Stopping or redirecting Ask no longer marks unfinished tools as failed.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "apple-ask-queued-follow-ups",
+      "category": "new",
+      "message": "Edit a queued follow-up or send it right away.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "ios-ask-model-choice",
+      "category": "new",
+      "message": "Choose a model and effort level in Ask on iPhone and iPad.",
+      "platforms": ["ios"]
+    },
+    {
+      "id": "apple-tab-icons-star-and-letters",
+      "category": "improved",
+      "message": "The Start Page tab wears a star, and a site without an icon gets its first letter on a gray tile.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "ask-about-page-shortcut",
+      "category": "new",
+      "message": "Control-Command-A asks about the page you are on.",
+      "platforms": ["mac"]
+    },
+    {
+      "id": "ask-agent-tabs-group",
+      "category": "new",
+      "platforms": ["mac"],
+      "message": "Tabs Ask opens stay in a small Agent Tabs group of their own, muted and apart from yours. Keep one to make it yours, or close them all together. They close by themselves when the chat is settled or has been idle for 15 minutes."
+    },
+    {
+      "id": "ask-keeps-to-its-tabs",
+      "category": "improved",
+      "platforms": ["mac"],
+      "message": "Ask works only in tabs it opened and ones you attached, mentioned or let it use, and it never switches the tab you're on."
+    },
+    {
+      "id": "agents-set-up-spaces",
+      "category": "new",
+      "message": "Ask, and agents that use the ohm command, can set up a Space for you in one step you allow once: its look, pinned sites and local files, a chat in your project folder, and a note to remember. Undo takes it all back.",
+      "platforms": ["mac"]
+    },
+    {
+      "id": "undo-forgotten-memory",
+      "category": "improved",
+      "message": "When an agent forgets one of your memory notes, Undo brings it back.",
+      "platforms": ["mac"]
+    },
+    {
+      "id": "stop-command-line-agents",
+      "category": "new",
+      "message": "Stop every command line agent at once from the Ohm menu, with Option-Command-Period or from the notice that says one is using your page, and let them continue when you like.",
+      "platforms": ["mac"]
+    },
+    {
+      "id": "command-line-off-crash",
+      "category": "fixed",
+      "message": "Ohm no longer closes now and then as you turn the command line off or quit.",
+      "platforms": ["mac"]
+    },
+    {
+      "id": "memory-index-rebuilt",
+      "category": "fixed",
+      "message": "Ask finds your memory notes again after their search index is damaged.",
+      "platforms": ["mac"]
+    },
+    {
+      "id": "memory-review-warnings",
+      "category": "improved",
+      "message": "A memory note waiting for your review says when it reads like instructions to an agent, mentions paying, or holds a link, an address or a password.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "ask-approval-picture",
+      "category": "new",
+      "platforms": ["mac"],
+      "message": "When Ask waits for your answer about a page, it shows the page right above the question, with card numbers, security codes and passwords hidden."
+    },
+    {
+      "id": "ask-background-pages-live",
+      "category": "fixed",
+      "platforms": ["mac"],
+      "message": "Pages Ask works on in the background respond just as they do in front, so menus, forms and pages that load as you scroll no longer need the tab to be shown."
+    },
+    {
+      "id": "ask-blank-chats-go",
+      "category": "fixed",
+      "platforms": ["mac", "ios"],
+      "message": "A new chat you leave without writing anything no longer stays in the list."
+    },
+    {
+      "id": "ask-clear-errors",
+      "category": "improved",
+      "message": "When Ask can't finish, it says who failed in one plain sentence and offers the button that helps: Try Again, Sign In, or Choose Another Model. Short outages are retried up to three times first.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "computer-use-asks-per-app",
+      "category": "new",
+      "message": "Ask can use your other Mac apps when a task needs them. It asks once for each app, and you can choose Always Allow or Never. Payments and commands ask as they do on the web.",
+      "platforms": ["mac"]
+    },
+    {
+      "id": "computer-use-permission-guide",
+      "category": "new",
+      "message": "When Ask needs Accessibility or Screen Recording, Ohm shows you where to allow it, then goes on with the task by itself.",
+      "platforms": ["mac"]
+    },
+    {
+      "id": "computer-use-reads-changes",
+      "category": "improved",
+      "message": "Ask works faster in other apps: after the first look it reads only what changed, and takes a picture of a window only when its controls say too little.",
+      "platforms": ["mac"]
+    },
+    {
+      "id": "computer-use-stop-bar",
+      "category": "new",
+      "message": "While an agent uses another app, a small bar at the top of the screen says which one. Press Stop or Escape to end it.",
+      "platforms": ["mac"]
+    },
+    {
+      "id": "computer-use-stays-behind",
+      "category": "improved",
+      "message": "Agents click and type in your other Mac apps without bringing them to the front, and take several steps at once.",
+      "platforms": ["mac"]
+    },
+    {
+      "id": "ask-continue-after-quit",
+      "category": "new",
+      "message": "A task Ask was working on when Ohm quit now offers Continue, which goes on from the steps that finished instead of starting over.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "ask-files-it-made",
+      "category": "new",
+      "message": "Files Ask makes for you appear under its reply. Click one to look inside, or drag it out.",
+      "platforms": ["mac"]
+    },
+    {
+      "id": "ask-new-chat-from-here",
+      "category": "new",
+      "message": "Start a new chat from any reply, and keep the first one as it was.",
+      "platforms": ["mac"]
+    },
+    {
+      "id": "ask-timer-skips-waiting",
+      "category": "improved",
+      "message": "The time Ask shows for a task no longer counts the time it waited for you.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "ask-notifies-only-when-needed",
+      "category": "new",
+      "message": "Choose to hear from Ask only when a chat needs you.",
+      "platforms": ["mac"]
+    },
+    {
+      "id": "ask-permissions-beside-the-prompt",
+      "category": "new",
+      "message": "See and change how far Ask goes on its own right beside the prompt.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "ask-folded-work",
+      "category": "improved",
+      "platforms": ["mac", "ios"],
+      "message": "Ask keeps what it thinks and does in one row you can open, and shows only its latest thought while it works."
+    },
+    {
+      "id": "ask-live-model-names",
+      "category": "fixed",
+      "message": "Ask's model menu names the release Claude uses now, instead of the one Ohm shipped with.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "ask-live-view",
+      "category": "improved",
+      "platforms": ["mac"],
+      "message": "While Ask browses, its chat shows a live picture of the page large enough to read, in the side panel too, with the chat's other tabs beneath. Click it to go to the tab."
+    },
+    {
+      "id": "ask-mention-tabs",
+      "category": "new",
+      "message": "Type @ in Ask to attach open tabs, as many as you like. Each one shows as a chip, and Ask reads only the tabs you attached.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "ask-models-stay-while-a-mac-is-busy",
+      "category": "improved",
+      "message": "A linked Mac's models show at once in Ask, even while that Mac is busy or away, and refresh quietly behind. A busy Mac is no longer called offline.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "ask-chat-titles",
+      "category": "new",
+      "message": "Ask names each new chat with a short title from your provider's own small model. Pick the model, or turn titles off, in Settings.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "ask-page-chip",
+      "category": "improved",
+      "message": "Ask in the side panel always shows the page it can see, with its icon, title and site. Remove it and Ask is told nothing about the page, and the chat remembers that on Mac, iPhone and iPad.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "ask-full-access-works-alone",
+      "category": "improved",
+      "platforms": ["mac"],
+      "message": "Full Access, once called Automatic, now lets Ask finish a task on its own. It asks only before it pays, and before it sends text from a page you're signed in to somewhere else."
+    },
+    {
+      "id": "ask-mode-names-new-sites",
+      "category": "fixed",
+      "platforms": ["mac"],
+      "message": "Ask asks before it opens a new site after reading a page you're signed in to, and names the address, instead of stopping with an error."
+    },
+    {
+      "id": "ask-approvals-wait",
+      "category": "fixed",
+      "platforms": ["mac"],
+      "message": "An approval waits for as long as you need, right above the message field, and Ask no longer mistakes the wait for a broken page."
+    },
+    {
+      "id": "ask-payments-switch",
+      "category": "new",
+      "platforms": ["mac"],
+      "message": "A Danger Zone in Ask settings lets Ask pay without asking in Full Access. It's off by default and stays on this Mac."
+    },
+    {
+      "id": "ask-resume-continues",
+      "category": "fixed",
+      "platforms": ["mac", "ios"],
+      "message": "Resuming a chat after you took over its page goes on with the task from where you left the page."
+    },
+    {
+      "id": "ask-plain-words",
+      "category": "improved",
+      "message": "Ask uses plainer words: chats are called chats everywhere, and a question about an action says what it does and where instead of naming the tool behind it.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "ask-prompt-history",
+      "category": "improved",
+      "message": "The up arrow in an empty Ask field now goes back through everything you asked, not only the last message.",
+      "platforms": ["mac"]
+    },
+    {
+      "id": "ask-long-paste-file",
+      "category": "improved",
+      "message": "Pasting a long text into Ask attaches it as a file. Paste and Match Style still puts it in the field.",
+      "platforms": ["mac"]
+    },
+    {
+      "id": "start-page-recent-chats",
+      "category": "improved",
+      "message": "Recent Chats on the Start Page show whether a chat is working, waiting or done, when it last did something, and what it came to.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "ask-provider-official-icons",
+      "category": "improved",
+      "message": "Ask shows each agent's official icon in the composer, model picker, chat list and Settings.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "ask-queue-pauses",
+      "category": "improved",
+      "message": "Stopping Ask pauses the messages you queued instead of merging them into the text field. Resume sends them in turn. They can be dragged into another order, and they are still there after you quit.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "ask-readable-replies",
+      "category": "improved",
+      "platforms": ["mac", "ios"],
+      "message": "Ask's replies are easier to read, with real lists, clearer headings, roomier lines, and tables that wrap to fit."
+    },
+    {
+      "id": "ask-follows-replies",
+      "category": "fixed",
+      "platforms": ["mac", "ios"],
+      "message": "A chat stays at its latest line while Ask replies, until you scroll up."
+    },
+    {
+      "id": "ask-reads-without-moving-the-page",
+      "category": "improved",
+      "platforms": ["mac"],
+      "message": "Ask reads the whole page you're on, and a video's captions, without scrolling it or opening anything. When it needs to look around, it does so out of sight and leaves your tab as it was."
+    },
+    {
+      "id": "ask-moves-your-page-only-when-asked",
+      "category": "improved",
+      "platforms": ["mac"],
+      "message": "When you ask Ask to do something in your tab, it scrolls there smoothly, tells you it's using the page, and stops as soon as you touch it."
+    },
+    {
+      "id": "ask-replies-link-to-places",
+      "category": "new",
+      "platforms": ["mac", "ios"],
+      "message": "Times, headings and passages in Ask's replies are links. Click one to jump to that moment of the video or see the words highlighted, in the same tab."
+    },
+    {
+      "id": "ask-reply-links-open-in-ohm",
+      "category": "fixed",
+      "platforms": ["mac", "ios"],
+      "message": "Links in Ask's replies open in Ohm, in a new tab next to the one you're on. On the Mac, Command-click opens one in the background."
+    },
+    {
+      "id": "ask-redirect-at-once",
+      "category": "improved",
+      "message": "Sending a message to redirect Ask cuts the step it is on right away, even while a slow page loads.",
+      "platforms": ["mac"]
+    },
+    {
+      "id": "ask-settings-for-every-mac",
+      "category": "new",
+      "message": "Ask settings can be changed for one linked Mac or all of them at once, from a Mac, iPhone or iPad. Settings shows which Macs differ and can make them match.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "ask-signs-in-with-full-access",
+      "category": "new",
+      "platforms": ["mac"],
+      "message": "In Full Access, Ask signs in with the passwords, codes and passkeys saved in Ohm after you confirm once, and says in the chat which account it used. Logins you set to Never or Ask keep that."
+    },
+    {
+      "id": "ask-makes-strong-passwords",
+      "category": "new",
+      "platforms": ["mac"],
+      "message": "Ask can make a strong password for a new account or a changed one, and saves it in Ohm first."
+    },
+    {
+      "id": "ask-visuals-in-the-chat",
+      "category": "improved",
+      "message": "Visuals in Ask sit right in the chat with its text, colors and full height, and show a quiet placeholder while they're built instead of their code.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "ask-visuals-that-respond",
+      "category": "new",
+      "message": "Ask visuals can sort and filter tables, calculate from sliders, plot functions, draw diagrams and maps, and suggest a follow-up for you to send.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "ask-visuals-save-and-share",
+      "category": "new",
+      "message": "Open an Ask visual full size, copy or save it as an image or SVG, or see its source.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "ask-visuals-open-in-tab",
+      "category": "new",
+      "message": "Open an Ask visual in a tab of its own.",
+      "platforms": ["mac"]
+    },
+    {
+      "id": "ask-visuals-no-early-connections",
+      "category": "fixed",
+      "message": "An Ask visual can no longer make Ohm contact a website before you click anything.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "ask-waits-for-sign-in",
+      "category": "new",
+      "platforms": ["mac"],
+      "message": "When a page needs you to sign in, Ask shows it and waits, then notices you're in and carries on by itself."
+    },
+    {
+      "id": "block-from-the-first-page",
+      "category": "fixed",
+      "message": "Ads and trackers are blocked from the first page after Ohm opens, such as one opened by clicking a link in another app.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "mac-chromium-apart",
+      "category": "improved",
+      "message": "Ohm is a much smaller download. Get Chromium in Advanced settings, or when a page first needs it.",
+      "platforms": ["mac"]
+    },
+    {
+      "id": "chromium-blocks-like-webkit",
+      "category": "improved",
+      "message": "Ad blocking in Chromium pages now reaches everything it does in WebKit: YouTube starts right away, and ads in embedded videos, background workers and live connections are blocked too.",
+      "platforms": ["mac", "windows"]
+    },
+    {
+      "id": "sign-in-moves-between-engines",
+      "category": "new",
+      "message": "Opening a page in the other engine keeps you signed in to the website.",
+      "platforms": ["mac"]
+    },
+    {
+      "id": "excluded-password-websites",
+      "category": "new",
+      "platforms": ["mac", "ios"],
+      "message": "Settings lists the websites you chose never to save passwords for, and lets you take that back."
+    },
+    {
+      "id": "hide-elements-with-a-click",
+      "category": "improved",
+      "message": "Hiding things on a page now takes one click each, with Undo and Redo. Press and drag to take in something bigger, and drag back to take in less.",
+      "platforms": ["mac", "windows", "linux"]
+    },
+    {
+      "id": "hide-elements-bar-on-iphone",
+      "category": "fixed",
+      "message": "Block Element on iPhone and iPad now shows its controls. Tap things to hide them, or hold and drag to take in something bigger.",
+      "platforms": ["ios"]
+    },
+    {
+      "id": "mac-manage-hidden-items",
+      "category": "new",
+      "message": "The Ad Blocker popover lists what you've hidden on a site, so you can show any of it again.",
+      "platforms": ["mac"]
+    },
+    {
+      "id": "ios-ad-blocker-sheet",
+      "category": "new",
+      "message": "The page menu on iPhone and iPad opens the Ad Blocker, which lists the trackers blocked on the page and what you've hidden there, and leads to a Privacy Report of the last 30 days.",
+      "platforms": ["ios"]
+    },
+    {
+      "id": "ios-hide-elements-in-page-menu",
+      "category": "improved",
+      "message": "Hide Elements is in the page menu on iPhone and iPad.",
+      "platforms": ["ios"]
+    },
+    {
+      "id": "paused-sites-of-locked-spaces",
+      "category": "fixed",
+      "message": "Ad Blocker settings no longer name the sites you paused in a locked Space.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "ios-ask-larger-text",
+      "category": "fixed",
+      "message": "Ask's messages and replies follow your text size on iPhone and iPad.",
+      "platforms": ["ios"]
+    },
+    {
+      "id": "dark-site-icons-in-tabs",
+      "category": "fixed",
+      "message": "Dark website icons stay visible on tabs in dark mode.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "ios-space-retention",
+      "category": "new",
+      "message": "Choose how long each Space keeps history, archived tabs and its download list, and when it archives unused tabs, in Spaces settings on iPhone and iPad.",
+      "platforms": ["ios"]
+    },
+    {
+      "id": "ipad-settings-way-back",
+      "category": "fixed",
+      "message": "Pages inside a section of Settings on iPad have a way back.",
+      "platforms": ["ios"]
+    },
+    {
+      "id": "ios-search-tabs",
+      "category": "new",
+      "message": "Search your tabs by title or address in the tab view on iPhone.",
+      "platforms": ["ios"]
+    },
+    {
+      "id": "ios-startup-tab-and-private-search-settings",
+      "category": "new",
+      "message": "Choose what Ohm opens with, whether new tabs from links become active, and the search engine for private windows on iPhone and iPad.",
+      "platforms": ["ios"]
+    },
+    {
+      "id": "ios-password-saving",
+      "category": "new",
+      "platforms": ["ios"],
+      "message": "Ohm on iPhone and iPad offers to save the password you sign in with, or to update the one saved."
+    },
+    {
+      "id": "ios-password-suggestions",
+      "category": "new",
+      "platforms": ["ios"],
+      "message": "Sign-in fields on iPhone and iPad offer the passwords saved in Ohm above the keyboard, and fill one after Face ID, Touch ID or your passcode."
+    },
+    {
+      "id": "ios-safari-address-editing",
+      "category": "improved",
+      "message": "Tap the address to see your Start Page, history and archive, then type for suggestions in a plain list. On iPad and on iPhone in landscape, the field and its results share one card.",
+      "platforms": ["ios"]
+    },
+    {
+      "id": "iphone-tab-overview",
+      "category": "new",
+      "message": "The tab overview fills the screen with pictures of your open tabs. Saved tabs and folders are below them, and your Spaces are along the bottom.",
+      "platforms": ["ios"]
+    },
+    {
+      "id": "ipad-safari-toolbar",
+      "category": "improved",
+      "message": "The iPad address field stays in the middle of the toolbar, and tabs share one row with the open tab raised.",
+      "platforms": ["ios"]
+    },
+    {
+      "id": "iphone-landscape-toolbar",
+      "category": "improved",
+      "message": "Turn iPhone on its side to get the address and tab buttons along the top.",
+      "platforms": ["ios"]
+    },
+    {
+      "id": "ios-find-on-page",
+      "category": "improved",
+      "message": "Find on Page uses the system find bar, which highlights every match and counts them.",
+      "platforms": ["ios"]
+    },
+    {
+      "id": "ios-page-menu-order",
+      "category": "improved",
+      "message": "The page menu follows Safari’s order and adds Reader and Page Zoom.",
+      "platforms": ["ios"]
+    },
+    {
+      "id": "ios-pages-under-status-bar",
+      "category": "improved",
+      "message": "On iPhone, pages scroll under the status bar.",
+      "platforms": ["ios"]
+    },
+    {
+      "id": "ios-ask-one-chat",
+      "category": "improved",
+      "message": "Ask in the address field and in its own tab show the same chat, model, Mac and unsent prompt.",
+      "platforms": ["ios"]
+    },
+    {
+      "id": "ios-ask-keeps-drafts",
+      "category": "fixed",
+      "message": "An unsent Ask prompt stays when you close Ask, switch to Search or go to another Space.",
+      "platforms": ["ios"]
+    },
+    {
+      "id": "ios-ask-chats-by-space",
+      "category": "fixed",
+      "message": "Ask lists and continues only the chats that belong to the Space you are in.",
+      "platforms": ["ios"]
+    },
+    {
+      "id": "ios-ask-offline-send",
+      "category": "fixed",
+      "message": "Send waits until a paired Mac can answer, and your prompt stays in the field until then.",
+      "platforms": ["ios"]
+    },
+    {
+      "id": "ios-address-after-ask",
+      "category": "fixed",
+      "message": "Switching from an address to Ask and back no longer empties the address field.",
+      "platforms": ["ios"]
+    },
+    {
+      "id": "ios-page-shrinks-into-card",
+      "category": "improved",
+      "message": "On iPhone, a page shrinks into its card when you open your tabs and grows out of it when you pick one.",
+      "platforms": ["ios"]
+    },
+    {
+      "id": "ios-address-bar-swipe-slides-pages",
+      "category": "improved",
+      "message": "Swiping along the address bar on iPhone slides the next tab's page in under your finger.",
+      "platforms": ["ios"]
+    },
+    {
+      "id": "ios-swipe-card-to-close",
+      "category": "new",
+      "message": "Swipe a tab's card to the left to close it on iPhone.",
+      "platforms": ["ios"]
+    },
+    {
+      "id": "ios-address-bar-moves-as-one",
+      "category": "improved",
+      "message": "The address bar on iPhone tucks away as you scroll and opens into the address field in one smooth movement.",
+      "platforms": ["ios"]
+    },
+    {
+      "id": "ipados-tab-strip-animates",
+      "category": "improved",
+      "message": "Tabs on iPad open, close and switch smoothly, and the page no longer jumps as the row of tabs appears.",
+      "platforms": ["ios"]
+    },
+    {
+      "id": "ios-strong-passwords",
+      "category": "new",
+      "platforms": ["ios"],
+      "message": "New-password fields on iPhone and iPad offer a strong password, which Ohm saves as it fills."
+    },
+    {
+      "id": "ios-verification-codes",
+      "category": "new",
+      "platforms": ["ios"],
+      "message": "Verification-code fields on iPhone and iPad offer the codes saved in Ohm above the keyboard."
+    },
+    {
+      "id": "mac-ask-native-controls",
+      "category": "improved",
+      "platforms": ["mac"],
+      "message": "Ask on the Mac uses the system's own lists, menus, search fields and buttons, so its sidebar, tab and message field match the rest of the browser."
+    },
+    {
+      "id": "mac-ask-activity-button",
+      "category": "improved",
+      "platforms": ["mac"],
+      "message": "Ask activity is a single toolbar icon with a popover shaped like Downloads, and leaves room for the Ask sidebar's own buttons."
+    },
+    {
+      "id": "mac-ask-notifications",
+      "category": "new",
+      "platforms": ["mac"],
+      "message": "Ask sends a notification when a chat finishes or needs you and you're in another tab or app."
+    },
+    {
+      "id": "mac-ask-composer-contrast",
+      "category": "improved",
+      "platforms": ["mac"],
+      "message": "Ask's message field is easier to see, and you can choose the model for your next message while a reply is still being written."
+    },
+    {
+      "id": "mac-ask-sidebar-toolbar",
+      "category": "improved",
+      "platforms": ["mac"],
+      "message": "Opening Ask beside a page keeps your toolbar as you arranged it. Your buttons stay above the page, and Ask's own sit above Ask."
+    },
+    {
+      "id": "mac-chromium-on-demand",
+      "category": "new",
+      "message": "Open any page or website in Chromium when you want to. New pages open in WebKit, and Chromium loads only when you use it.",
+      "platforms": ["mac"]
+    },
+    {
+      "id": "mac-one-extension-list",
+      "category": "new",
+      "message": "Extensions you add work in both WebKit and Chromium pages, with the same icons, order and website access.",
+      "platforms": ["mac"]
+    },
+    {
+      "id": "mac-extension-website-access",
+      "category": "new",
+      "message": "Choose which websites an extension can use, when you add it or later in Extensions settings.",
+      "platforms": ["mac"]
+    },
+    {
+      "id": "mac-extension-updates",
+      "category": "new",
+      "message": "Extensions update on their own. One that asks for more access waits for you.",
+      "platforms": ["mac"]
+    },
+    {
+      "id": "mac-extension-order-and-popups",
+      "category": "improved",
+      "message": "Drag extensions into order in settings, and click an open extension again to close it.",
+      "platforms": ["mac"]
+    },
+    {
+      "id": "mac-extension-side-panels",
+      "category": "fixed",
+      "message": "Extension side panels show beside Chromium pages.",
+      "platforms": ["mac"]
+    },
+    {
+      "id": "mac-website-permissions-list",
+      "category": "new",
+      "message": "See, change and remove what each website may do in Privacy settings.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "mac-allow-blocked-popups",
+      "category": "fixed",
+      "message": "When a pop-up is blocked, you can allow that website’s pop-ups.",
+      "platforms": ["mac"]
+    },
+    {
+      "id": "mac-notice-actions",
+      "category": "fixed",
+      "message": "Notices show their buttons, such as Undo and Move Back.",
+      "platforms": ["mac"]
+    },
+    {
+      "id": "mac-new-window-start-page",
+      "category": "improved",
+      "platforms": ["mac"],
+      "message": "New Window opens on the Start Page, so the page you were on stays in its window."
+    },
+    {
+      "id": "mac-password-suggestions",
+      "category": "new",
+      "platforms": ["mac"],
+      "message": "Sign-in fields now offer your saved passwords, passkeys and verification codes from a key button and a list under the field."
+    },
+    {
+      "id": "mac-password-save-offer",
+      "category": "new",
+      "platforms": ["mac"],
+      "message": "Ohm suggests strong passwords for new accounts and asks to save or update a password after you sign in."
+    },
+    {
+      "id": "multi-site-password-fill",
+      "category": "fixed",
+      "platforms": ["mac"],
+      "message": "A password saved for several websites now fills on each of them."
+    },
+    {
+      "id": "mac-permission-questions-like-safari",
+      "category": "improved",
+      "message": "A website that asks for your location, camera, microphone or anything else asks in one small box that names the site, as in Safari, and remembers your answer only when you choose to.",
+      "platforms": ["mac"]
+    },
+    {
+      "id": "mac-ad-blocker-popover-like-safari",
+      "category": "improved",
+      "message": "The Ad Blocker popover names the trackers blocked on the page, like Safari's Privacy Report, and stays still while you open its list.",
+      "platforms": ["mac"]
+    },
+    {
+      "id": "mac-privacy-report",
+      "category": "new",
+      "message": "A Privacy Report shows the trackers Ohm blocked in the last 30 days and the websites that contacted them. It leaves private windows out, and clearing your history clears it.",
+      "platforms": ["mac"]
+    },
+    {
+      "id": "mac-selection-ask-translate",
+      "category": "improved",
+      "message": "Select text on a page to get Ask and Translate right where you stopped selecting. Ask opens beside the page with your selection attached, ready for your question.",
+      "platforms": ["mac"]
+    },
+    {
+      "id": "mac-settings-safari-layout",
+      "category": "improved",
+      "message": "Settings looks and works like Safari’s, with every pane in the toolbar and the window sized to fit.",
+      "platforms": ["mac"]
+    },
+    {
+      "id": "mac-settings-space-retention-downloads",
+      "category": "new",
+      "message": "Choose how long each Space keeps history, archived tabs and downloads, and where its downloads go.",
+      "platforms": ["mac"]
+    },
+    {
+      "id": "mac-settings-browsing-preferences",
+      "category": "new",
+      "message": "Choose what Ohm opens with, whether it asks before quitting, whether new tabs become active, and the search engine for private windows.",
+      "platforms": ["mac"]
+    },
+    {
+      "id": "mac-settings-feature-flags",
+      "category": "new",
+      "message": "Turn on Show WebKit feature flags in Advanced settings to try web features early.",
+      "platforms": ["mac"]
+    },
+    {
+      "id": "mac-tab-menu-close-move-arrange",
+      "category": "new",
+      "message": "A tab's menu on the Mac can close the other tabs or the ones after it, move the tab to a new window, and arrange your tabs by title or website.",
+      "platforms": ["mac"]
+    },
+    {
+      "id": "mac-tab-motion",
+      "category": "improved",
+      "message": "Tabs open, close and change places smoothly in every layout. Close several in a row without moving the pointer.",
+      "platforms": ["mac"]
+    },
+    {
+      "id": "mac-launch-question-timeout",
+      "category": "fixed",
+      "message": "Your other devices can reach a Mac again when Ohm reopens after a crash and nobody is there to answer.",
+      "platforms": ["mac"]
+    },
+    {
+      "id": "mac-separate-tabs-capsule",
+      "category": "improved",
+      "message": "Separate tabs on the Mac lie in one gray capsule with the selected tab raised out of it, so you can see at a glance which tab is open.",
+      "platforms": ["mac"]
+    },
+    {
+      "id": "mac-tabs-switch-at-once",
+      "category": "improved",
+      "message": "Switching tabs on the Mac moves the selection at once, and a new tab slides in from the side with its title.",
+      "platforms": ["mac"]
+    },
+    {
+      "id": "mac-webkit-chrome-extensions",
+      "category": "new",
+      "message": "Add extensions from the Chrome Web Store. Their icons appear in the toolbar.",
+      "platforms": ["mac"]
+    },
+    {
+      "id": "mac-default-browser-setting",
+      "category": "new",
+      "message": "Make Ohm your default browser from General settings.",
+      "platforms": ["mac"]
+    },
+    {
+      "id": "mac-new-tabs-at-end",
+      "category": "improved",
+      "message": "New tabs open at the right end of the tab bar.",
+      "platforms": ["mac"]
+    },
+    {
+      "id": "mac-compact-toolbar-color",
+      "category": "fixed",
+      "message": "In Compact, the toolbar takes the color at the top of the page.",
+      "platforms": ["mac"]
+    },
+    {
+      "id": "mac-downloads-popover",
+      "category": "improved",
+      "message": "Downloads has larger file icons and a simpler list.",
+      "platforms": ["mac"]
+    },
+    {
+      "id": "mac-vertical-tabs-card",
+      "category": "improved",
+      "message": "With vertical tabs, the page sits in a card beside a quieter sidebar that names your Space.",
+      "platforms": ["mac"]
+    },
+    {
+      "id": "mac-ask-address-chats",
+      "category": "new",
+      "message": "Ask in the address field lists recent chats. Press Option-Up or Option-Down to choose a Mac.",
+      "platforms": ["mac"]
+    },
+    {
+      "id": "mac-shield-popover",
+      "category": "new",
+      "message": "Click the shield beside the address to see what was blocked on the page, turn blocking off for the site, or hide something on the page.",
+      "platforms": ["mac"]
+    },
+    {
+      "id": "mac-permission-guide",
+      "category": "new",
+      "message": "Drag Ohm straight into System Settings when it needs Accessibility or Screen Recording.",
+      "platforms": ["mac"]
+    },
+    {
+      "id": "mac-private-window-toolbar",
+      "category": "fixed",
+      "message": "Opening another window no longer quits Ohm.",
+      "platforms": ["mac"]
+    },
+    {
+      "id": "scriptlet-resources-recovery",
+      "category": "fixed",
+      "message": "Ad blocking recovers within the hour after a failed update.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "menus-say-what-they-do",
+      "category": "improved",
+      "message": "Menu items say what they will do now, such as Hide Sidebar, Unpin Tab and Close Tab.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "mobile-site-permission-questions",
+      "category": "fixed",
+      "message": "Websites on iPhone and iPad can ask for your location, camera and microphone, and Ohm asks you first, as Safari does.",
+      "platforms": ["ios"]
+    },
+    {
+      "id": "nearby-devices-on-request",
+      "category": "fixed",
+      "message": "Devices in Settings looks for nearby Macs only when you ask, so your device no longer asks for local network access just because you opened it.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "ohm-command-says-what-is-missing",
+      "category": "fixed",
+      "platforms": ["mac"],
+      "message": "A copy of the `ohm` command taken out of the app says what it is missing instead of crashing."
+    },
+    {
+      "id": "ohm-command-tabs-stay",
+      "category": "fixed",
+      "platforms": ["mac"],
+      "message": "A tab opened with `ohm open` is one of your own tabs, so the next `ohm` command can read it and work in it."
+    },
+    {
+      "id": "passwords-import-complete",
+      "category": "fixed",
+      "message": "Importing from Passwords keeps both passwords when one account has two, saves every website of a login, and says how many items it added, already had or couldn't import, and why.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "passwords-import-responsive",
+      "category": "fixed",
+      "message": "Ohm stays responsive while it imports thousands of passwords, shows how far it is, and can stop and continue later.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "passwords-export",
+      "category": "new",
+      "message": "Export a Space's passwords, verification codes and passkeys to Passwords or another password app.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "passwords-view-copy-edit",
+      "category": "new",
+      "message": "See, copy, add, edit and delete passwords in Settings, with live verification codes. Ohm asks for Touch ID or your passcode first.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "mac-ask-settled-shelf",
+      "category": "improved",
+      "message": "Settled chats sit at the bottom of the Ask sidebar with their count.",
+      "platforms": ["mac"]
+    },
+    {
+      "id": "mac-extension-toolbar-items",
+      "category": "improved",
+      "message": "Add or remove each extension's icon on its own when you customize the toolbar.",
+      "platforms": ["mac"]
+    },
+    {
+      "id": "mac-toolbar-arrange-freely",
+      "category": "improved",
+      "message": "Put any toolbar button where you want it, even beside the address field. Ohm keeps your arrangement.",
+      "platforms": ["mac"]
+    },
+    {
+      "id": "ask-chat-list-details",
+      "category": "improved",
+      "message": "Each chat shows its site or folder, its Mac and the models that answered.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "mac-ask-chat-list-width",
+      "category": "improved",
+      "message": "Drag the edge of the Ask sidebar to resize it.",
+      "platforms": ["mac"]
+    },
+    {
+      "id": "passwords-own-view",
+      "category": "new",
+      "platforms": ["mac", "ios"],
+      "message": "Passwords has a view of its own, with categories for passkeys and codes, website icons, sorting, and each account on one card. On the Mac it is a window in the Ohm menu."
+    },
+    {
+      "id": "passkeys-for-two-factor-sign-in",
+      "category": "fixed",
+      "platforms": ["mac"],
+      "message": "Websites that ask for a passkey as a second factor now accept one saved in Ohm, and can save a new one there. When Ohm has no passkey for a site, it says so and offers to import yours."
+    },
+    {
+      "id": "reload-in-other-engine",
+      "category": "new",
+      "message": "Right-click or press and hold Reload to reload a page in Chromium or WebKit, or to always use that engine for the website.",
+      "platforms": ["mac"]
+    },
+    {
+      "id": "engine-name-beside-address",
+      "category": "improved",
+      "message": "A page that isn’t in your default engine names its engine beside the address. Click the name to go back.",
+      "platforms": ["mac"]
+    },
+    {
+      "id": "seamless-engine-switch",
+      "category": "improved",
+      "message": "Switching a page’s engine keeps your place on the page and shows the old page until the new one is ready.",
+      "platforms": ["mac"]
+    },
+    {
+      "id": "site-answers-last-for-the-page-in-chromium",
+      "category": "improved",
+      "message": "An answer you give a website without saving it lasts until the page reloads or you leave it, and it never reaches other tabs or blocks the site later."
+    },
+    {
+      "id": "translate-pages",
+      "category": "new",
+      "message": "Translate a whole page into your language on your device. A button appears beside the address on Mac, and in the page menu on iPhone and iPad, when a page is in another language, and View Original brings the page back.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "youtube-start-without-ads",
+      "category": "fixed",
+      "message": "YouTube videos start right away with ads blocked, instead of staying black under an \"Experiencing interruptions?\" message.",
+      "platforms": ["mac"]
+    },
+    {
+      "id": "scriptlets-in-frames",
+      "category": "improved",
+      "message": "Ad blocking now runs more of the filter lists' page fixes, and runs them in videos embedded on other sites too.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "ask-plain-pi",
+      "category": "fixed",
+      "message": "Ask works with Pi as you installed it, with nothing to add, and offers the models Pi itself has. An agent that is installed but can't run now says why in Settings, instead of \"Not installed\".",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "ask-finds-agents-like-terminal",
+      "category": "improved",
+      "message": "Ask finds the agents Terminal finds, including ones set up with fnm, nvm or mise, lists the models of Kiro, fx and OpenCode, and says when an agent only took too long to answer.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "ask-file-editing-off-holds",
+      "category": "fixed",
+      "message": "With file editing off, in Read only and in Private Spaces, no agent can change files or run commands without Ohm. OpenCode gets only Ohm's own tools there, and agents Ohm can't hold, such as Cursor, Grok, Kiro and fx, say that they don't run.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "ask-offers-every-listed-model",
+      "category": "fixed",
+      "message": "Ask and its settings offer every model your provider lists, new ones included, and drop the ones it no longer has.",
+      "platforms": [
+        "mac",
+        "ios"
+      ]
+    },
+    {
+      "id": "icloud-sync-signed",
+      "category": "fixed",
+      "message": "iCloud sync works on Mac, iPhone and iPad.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "mac-compact-single-field",
+      "category": "improved",
+      "message": "In Compact, one tab is one plain field, and the current tab among several sits evenly in the strip.",
+      "platforms": ["mac"]
+    },
+    {
+      "id": "ios-page-color-behind-clock",
+      "category": "fixed",
+      "message": "The space behind the clock takes the page's own background, so a white page no longer has a black top.",
+      "platforms": ["ios"]
+    },
+    {
+      "id": "apple-link-by-number",
+      "category": "improved",
+      "message": "Connect an iPhone, iPad or Mac to your Mac without typing a code. Choose the Mac, and it asks you by itself. Check that both screens show the same number, then choose Connect on both.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "apple-icloud-one-switch",
+      "category": "improved",
+      "message": "iCloud sync is one switch, with one line that says how it stands and what to do when it needs you.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "sync-keeps-a-used-space",
+      "category": "fixed",
+      "message": "Syncing with another device never replaces a Space you've used. What each device holds is kept."
+    },
+    {
+      "id": "ask-sends-in-every-chat",
+      "category": "fixed",
+      "message": "A chat whose Space or page is gone sends again, and a chat that can't send says why.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "ask-model-picker",
+      "category": "improved",
+      "message": "Choose a model from a picker with your favorites, every provider down the side and a search across them all. Effort has its own menu beside it.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "ad-block-lists-from-text",
+      "category": "new",
+      "message": "Add filter lists from pasted text or from files, as well as by address.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "mac-field-button-feedback",
+      "category": "improved",
+      "message": "Reload and the other buttons in the address field light up under the pointer and when pressed.",
+      "platforms": ["mac"]
+    },
+    {
+      "id": "ask-notification-returns",
+      "category": "improved",
+      "message": "Clicking a chat's notification goes back to the page you were on, with the chat beside it.",
+      "platforms": ["mac"]
+    },
+    {
+      "id": "mac-tab-titles-steady",
+      "category": "fixed",
+      "message": "Tabs in the toolbar open, close and change size without their titles shimmering or jumping ahead.",
+      "platforms": ["mac"]
+    },
+    {
+      "id": "mac-close-settings-shortcut",
+      "category": "fixed",
+      "message": "Command-W closes Settings and other windows that aren't browser windows.",
+      "platforms": ["mac"]
+    },
+    {
+      "id": "ask-page-cards",
+      "category": "improved",
+      "message": "The pages a chat works in are small live cards beside it, newest first. Click one to go to the tab, or close it there.",
+      "platforms": ["mac"]
+    },
+    {
+      "id": "ask-shows-pages",
+      "category": "improved",
+      "message": "Ask opens a page in front of you whenever that's what you want, however you ask, and a task has no cap on tabs, searches or fetched pages.",
+      "platforms": ["mac"]
+    },
+    {
+      "id": "ask-answers-page-questions",
+      "category": "fixed",
+      "platforms": ["mac"],
+      "message": "Ask answers a page's own dialogs and file choosers itself, so none come up in your window while it works in the background."
+    },
+    {
+      "id": "ask-reaches-everything-on-a-page",
+      "category": "new",
+      "platforms": ["mac"],
+      "message": "Ask can use forms embedded from other sites, drawings and maps, and it can drag, double-click and right-click."
+    },
+    {
+      "id": "ask-uploads-any-size",
+      "category": "improved",
+      "platforms": ["mac"],
+      "message": "Ask uploads several files at once, of any size."
+    },
+    {
+      "id": "ask-browser-commands",
+      "category": "new",
+      "platforms": ["mac"],
+      "message": "Ask can use Ohm itself: Reader, translation, zoom, pinning, muting, your downloads and history, full-page pictures and saving a page as a PDF."
+    },
+    {
+      "id": "ask-long-pages",
+      "category": "improved",
+      "platforms": ["mac"],
+      "message": "Ask reads long pages and big PDFs to the end, repeats a step as often as you ask, and fills in several fields in one go without starting over."
+    },
+    {
+      "id": "ask-no-questions-switch",
+      "category": "new",
+      "platforms": ["mac"],
+      "message": "One switch in Ask settings lets Full Access do everything without asking, after Touch ID or your password. It's off by default and stays on this Mac. If you had already let Ask pay without asking, that stays exactly as it was."
+    },
+    {
+      "id": "mac-settings-pictures",
+      "category": "improved",
+      "message": "Choose the appearance, what the command bar opens with and what agents may do from small pictures in Settings, as you choose a tab layout.",
+      "platforms": ["mac"]
+    },
+    {
+      "id": "mac-settings-ask-page",
+      "category": "improved",
+      "message": "Ask settings fit in one place, with General and your providers in a list. A provider’s name, folders and command line are under Details.",
+      "platforms": ["mac"]
+    },
+    {
+      "id": "mac-settings-simpler-pages",
+      "category": "improved",
+      "message": "Privacy, Devices and Advanced settings are shorter. Clearing data, the command line and the apps Ask can use each open on their own.",
+      "platforms": ["mac"]
+    },
+    {
+      "id": "mac-extension-welcome-pages-once",
+      "category": "fixed",
+      "message": "Extensions open their welcome and setup pages when you add them, and not again when you reload a page in Chromium, switch engines or reopen Ohm.",
+      "platforms": ["mac"]
+    },
+    {
+      "id": "ask-settle-open-chat",
+      "category": "improved",
+      "message": "Settle the chat you have open from the list, a new one included. Ask moves on to the next chat, and Undo brings it back as it was.",
+      "platforms": ["mac"]
+    },
+    {
+      "id": "ask-settle-motion",
+      "category": "fixed",
+      "message": "Settled chats leave the list in one smooth motion, with nothing jumping under the pointer.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "ask-swipe-actions",
+      "category": "new",
+      "message": "Swipe left on a chat to settle, pin, copy, mark unread or delete it. Choose what a full swipe and the second button do in Settings > Ask.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "space-sheet",
+      "category": "improved",
+      "message": "Make and edit Spaces in one sheet, and share website sign-ins with the Space you’re in.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "phone-chats-keep-their-space",
+      "category": "improved",
+      "message": "Chats from your iPhone or iPad work in their own Space on your Mac.",
+      "platforms": ["ios"]
+    },
+    {
+      "id": "ohm-command-waits-for-answers",
+      "category": "fixed",
+      "message": "When the ohm command asks you something in Ohm, the question now stays until you answer it.",
+      "platforms": ["mac"]
+    },
+    {
+      "id": "ohm-exec-opens-in-its-space",
+      "category": "fixed",
+      "message": "Pages an agent opens with ohm exec --space go to that Space, whichever one is on screen.",
+      "platforms": ["mac"]
+    },
+    {
+      "id": "agents-rename-spaces-unasked",
+      "category": "improved",
+      "message": "Ask renames a Space or changes its icon and color right away when you ask, with Undo.",
+      "platforms": ["mac"]
+    },
+    {
+      "id": "ask-knows-when-you-are-signed-in",
+      "category": "fixed",
+      "platforms": ["mac"],
+      "message": "Ask no longer takes a page for one you're signed in to because it mentions passwords or accounts, and names the right page when it asks."
+    },
+    {
+      "id": "ask-reads-project-files-quietly",
+      "category": "fixed",
+      "platforms": ["mac"],
+      "message": "Reading your own project's files no longer makes Ask check with you before each search and new site. It still asks before it sends a passage from one, and names the file."
+    },
+    {
+      "id": "mac-whole-page-pictures",
+      "category": "fixed",
+      "platforms": ["mac"],
+      "message": "A picture of a whole page shows all of it, not only what the window had room for."
+    },
+    {
+      "id": "ask-keeps-its-pages-loaded",
+      "category": "fixed",
+      "platforms": ["mac"],
+      "message": "The pages Ask works in stay as it left them when your Mac runs low on memory."
+    },
+    {
+      "id": "tab-icons-before-opening",
+      "category": "improved",
+      "message": "Pinned and saved tabs show their site’s icon before you open them.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "space-setup-question-short",
+      "category": "improved",
+      "message": "When Ask sets up a Space, its question fits on a few lines.",
+      "platforms": ["mac"]
+    },
+    {
+      "id": "space-chats-know-its-pages",
+      "category": "improved",
+      "message": "Chats in a Space know the pages and files you keep there, and open them instead of searching for them.",
+      "platforms": ["mac"]
+    },
+    {
+      "id": "start-page-every-favorite",
+      "category": "improved",
+      "message": "The start page shows every pinned site, as many in a row as fit.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "ios-settings-show-everything",
+      "category": "fixed",
+      "message": "Settings on iPhone and iPad lists every memory note and every site with stored data.",
+      "platforms": ["ios"]
+    },
+    {
+      "id": "settings-plain-words-2",
+      "category": "improved",
+      "message": "Settings speaks plainly about memory, passwords and using Ask on your Mac.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "sync-one-switch",
+      "category": "improved",
+      "message": "Sync is one switch in Settings, on Mac, iPhone and iPad. Ohm uses iCloud and the Macs you connected to by itself, and one line says how it stands.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "sync-by-itself",
+      "category": "improved",
+      "message": "Changes to Spaces, pinned and saved tabs, folders and history show up on your other devices within a couple of seconds, and when you wake a device or come back online.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "open-tabs-per-device",
+      "category": "improved",
+      "message": "Open tabs belong to the device they’re open on, as in Safari. Opening or closing one on your iPhone leaves your Mac’s alone. Pinned and saved tabs are still everywhere.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "tabs-from-other-devices",
+      "category": "new",
+      "message": "See what’s open on your other devices on the start page and, on iPhone and iPad, at the end of the tab overview. Open a page here, or close its tab there.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "handoff-both-ways",
+      "category": "new",
+      "message": "Handoff works both ways: the page you’re on waits in the Dock or app switcher of your other devices.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "sync-deletes-stay-deleted",
+      "category": "fixed",
+      "message": "A tab deleted on one device no longer stays on another, and moving a tab while another device changes it is no longer lost.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "locked-spaces-stay-home",
+      "category": "improved",
+      "message": "What’s in a locked Space stays on its device, over iCloud too. Your other devices lock their copy.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "ios-address-placeholder",
+      "category": "fixed",
+      "message": "The search field’s placeholder on iPhone sits at its leading edge, as in Safari.",
+      "platforms": ["ios"]
+    },
+    {
+      "id": "site-skills-removed",
+      "category": "internal",
+      "message": "Removes the site skills agents had to look up, which didn't make them faster or more accurate.",
+      "platforms": ["mac"]
+    },
+    {
+      "id": "linking-starts-sync",
+      "category": "fixed",
+      "message": "Linking an iPhone or another Mac is all it takes to sync with it.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "mac-compact-pin-opens",
+      "category": "improved",
+      "message": "In Compact, a pinned tab opens into the address where it is, as in Safari, instead of moving every tab.",
+      "platforms": ["mac"]
+    },
+    {
+      "id": "passwords-outlive-spaces",
+      "category": "fixed",
+      "message": "Your passwords and passkeys stay when a Space is deleted, on this device or another.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "passkeys-shared-like-passwords",
+      "category": "fixed",
+      "message": "Spaces that share sign-ins share passkeys as well as passwords.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "remember-provider-sign-ins",
+      "category": "new",
+      "message": "Ohm remembers when you sign in to a website with Google, Apple, your school or another account, lists it in Passwords, and offers it the next time you sign in.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "passwords-one-library",
+      "category": "improved",
+      "message": "Every Space uses the same passwords, passkeys and codes, and nothing that happens to a Space can remove them.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "ask-signs-in-by-itself",
+      "category": "improved",
+      "message": "Ask signs in to a website the way you last did, with a password and its code, a passkey, or an account such as Google. It starts from any page of the site and asks you only for what it can't do itself.",
+      "platforms": ["mac"]
+    },
+    {
+      "id": "ask-asks-before-signing-in",
+      "category": "new",
+      "message": "Outside Full Access, Ask can use a saved sign-in after asking you, and you can always allow it for that website.",
+      "platforms": ["mac"]
+    },
+    {
+      "id": "iphone-every-macs-chats",
+      "category": "new",
+      "message": "On iPhone and iPad, the chats of all your Macs are in one list, with whatever their agents are doing now. Tap the title to see one Mac’s.",
+      "platforms": ["ios"]
+    },
+    {
+      "id": "iphone-new-chat-picks-its-mac",
+      "category": "improved",
+      "message": "A new chat on iPhone and iPad picks the Mac you last used there that’s online. You can change it above the prompt.",
+      "platforms": ["ios"]
+    },
+    {
+      "id": "iphone-chats-change-on-the-mac",
+      "category": "improved",
+      "message": "Pinning, renaming, settling, reading or deleting a chat on iPhone or iPad does the same on its Mac.",
+      "platforms": ["ios"]
+    },
+    {
+      "id": "iphone-offline-mac-keeps-chats",
+      "category": "fixed",
+      "message": "A chat on iPhone and iPad no longer says it failed when its Mac goes offline. You can read it, and it catches up when the Mac is back.",
+      "platforms": ["ios"]
+    },
+    {
+      "id": "mac-questions-readable",
+      "category": "fixed",
+      "message": "Questions Ohm asks keep their glass and stay readable over a dark page.",
+      "platforms": ["mac"]
+    },
+    {
+      "id": "never-ask-covers-command-line",
+      "category": "improved",
+      "message": "Never ask in Full Access also covers agents that use the ohm command.",
+      "platforms": ["mac"]
+    },
+    {
+      "id": "agent-hooks-and-commands-end-on-time",
+      "category": "fixed",
+      "message": "Codex and other agents no longer wait up to 30 seconds before each step when they have hooks, and finished commands no longer show as running.",
+      "platforms": ["mac"]
+    },
+    {
+      "id": "ask-model-name-one-line",
+      "category": "fixed",
+      "message": "The model's name stays on one line when Ask's sidebar is narrow.",
+      "platforms": ["mac"]
+    },
+    {
+      "id": "agent-tab-opens-in-place",
+      "category": "improved",
+      "message": "In the Compact layout, an agent's tab opens out of the agents' button, so your own tabs stay where they are.",
+      "platforms": ["mac"]
+    },
+    {
+      "id": "queued-message-one-click",
+      "category": "improved",
+      "message": "Send Now, Edit and Remove are one click away on a message waiting its turn in Ask.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "ask-inline-math-sharp",
+      "category": "fixed",
+      "message": "Formulas within a sentence in Ask are as sharp as the text around them.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "ad-block-from-the-first-page",
+      "category": "fixed",
+      "message": "Promoted posts on Reddit and ads on similar sites stay hidden from the first page, even when a filter list is slow or its server is down, and pages already open catch up without reloading.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "ad-block-restyling-filters",
+      "category": "fixed",
+      "message": "Filters that restyle a page now work, so pages such as CNN keep no blank space where an ad was."
+    },
+    {
+      "id": "ad-block-toggle-reloads-chromium",
+      "category": "fixed",
+      "message": "Turning the Ad Blocker off or on takes effect at once on the Chromium page in front of you.",
+      "platforms": ["mac"]
+    },
+    {
+      "id": "ad-block-choose-what-goes",
+      "category": "new",
+      "message": "Choose what the Ad Blocker blocks and hides, from ads, trackers and malware to cookie notices, app banners, pop-ups, social and chat widgets, and AI features."
+    },
+    {
+      "id": "ad-block-filter-list-browser",
+      "category": "new",
+      "message": "Turn any filter list on or off, find regional ones by language, see what each does and when it last updated, and choose the websites it applies on."
+    },
+    {
+      "id": "ad-block-my-filters",
+      "category": "new",
+      "message": "Write filters of your own in an editor that says which lines Ohm can’t use and why, and import or export them.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "ad-block-updates-and-backup",
+      "category": "new",
+      "message": "Choose how often filter lists update, and carry your Ad Blocker settings to another device in one file.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "ad-block-hides-notices-by-default",
+      "category": "improved",
+      "message": "The Ad Blocker now starts with cookie notices and app banners hidden and known malware addresses blocked."
+    },
+    {
+      "id": "agent-tab-with-its-chat-at-once",
+      "category": "fixed",
+      "message": "An agent's page and its chat open together in one step, instead of the page filling the window first.",
+      "platforms": ["mac"]
+    },
+    {
+      "id": "ask-app-cards",
+      "category": "new",
+      "message": "When Ask uses another app, you see its window live beside the chat, with where Ask points, clicks and types. Click it to go to the app. In the sidebar it shows above the message field.",
+      "platforms": ["mac"]
+    },
+    {
+      "id": "ask-pointer",
+      "category": "new",
+      "message": "Ask has its own pointer, which glides over the page or app it works in and never moves yours.",
+      "platforms": ["mac"]
+    },
+    {
+      "id": "ask-computer-more",
+      "category": "improved",
+      "message": "Ask can do more in other apps: choose from menus, open shortcut menus, double-click, scroll, drag, set sliders and pop-up menus, select and read text, wait for something to finish, and use menu bar apps.",
+      "platforms": ["mac"]
+    },
+    {
+      "id": "ask-computer-faster",
+      "category": "improved",
+      "message": "Ask works in other apps in fewer steps, and gives the front back to the app you were using.",
+      "platforms": ["mac"]
+    },
+    {
+      "id": "ask-computer-secrets",
+      "category": "improved",
+      "message": "Pictures of other apps' windows cover passwords and card numbers, for you and for Ask.",
+      "platforms": ["mac"]
+    },
+    {
+      "id": "ask-math-on-colored-sidebar",
+      "category": "fixed",
+      "message": "Formulas show in Ask's sidebar when it takes on a page's color.",
+      "platforms": ["mac"]
+    },
+    {
+      "id": "ask-formulas-whole",
+      "category": "fixed",
+      "message": "Formulas in Ask are never cut short, whatever their size.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "ask-steps-open",
+      "category": "new",
+      "message": "Ask’s steps open: a command with what it printed, a diff of each file it changed, the lines it read, its plan and what it found. A page step takes you to its tab.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "ask-text-selects",
+      "category": "improved",
+      "message": "You can select and copy across a whole answer in Ask, and code comes in color with buttons to wrap and copy it.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "ask-find-in-chat",
+      "category": "new",
+      "message": "Find in Chat looks through a chat’s messages and answers. Press ⌘F on the Mac.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "ask-tables-copy",
+      "category": "improved",
+      "message": "Tables in Ask copy as a table, Markdown, CSV or a picture.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "ask-read-aloud",
+      "category": "new",
+      "message": "Ask can read an answer aloud, from the start or from words you select.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "ask-streams-smoothly",
+      "category": "improved",
+      "message": "Long answers in Ask stream smoothly, however long the chat.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "ask-thought-titles",
+      "category": "fixed",
+      "message": "Titles of Ask’s thoughts no longer run together, and an attempt it recovered from no longer shows in red.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "ask-short-prompts-fold",
+      "category": "improved",
+      "message": "A long message you sent to Ask folds until you open it, and pictures you attached show as pictures.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "agent-tab-back-after-quit",
+      "category": "fixed",
+      "message": "The page you're working in with Ask comes back with its chat when you reopen Ohm.",
+      "platforms": ["mac"]
+    },
+    {
+      "id": "ask-interactive-drawings",
+      "category": "improved",
+      "message": "Explore interactive diagrams and simulations in Ask, pick up where you left off, or save a visual as an HTML file.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "ask-codex-uses-ohm-tools",
+      "category": "fixed",
+      "message": "Codex uses Ohm's own computer use, browser and visuals in Ask instead of its own.",
+      "platforms": ["mac"]
+    },
+    {
+      "id": "iphone-agent-notifications",
+      "category": "new",
+      "message": "iPhone and iPad tell you when an agent on your Mac finishes, fails or needs an answer, even with Ohm closed. Allow or Don’t Allow right from the notification.",
+      "platforms": ["ios"]
+    },
+    {
+      "id": "iphone-agent-live-activity",
+      "category": "new",
+      "message": "A Live Activity shows what your agents are doing on the Lock Screen and in the Dynamic Island.",
+      "platforms": ["ios"]
+    },
+    {
+      "id": "mac-chats-unread-behind-other-apps",
+      "category": "fixed",
+      "message": "A chat that finishes while Ohm is behind another app or the screen is locked stays unread until you’re back.",
+      "platforms": ["mac"]
+    },
+    {
+      "id": "ask-stays-at-its-end-on-resize",
+      "category": "fixed",
+      "message": "A chat keeps its latest answer in view when you resize it.",
+      "platforms": ["mac"]
+    },
+    {
+      "id": "ask-chats-by-space",
+      "category": "improved",
+      "message": "A chat now lives in one Space. Switching Spaces swaps the Ask sidebar to that Space's chat along with its tabs, and each Space remembers its own.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "ask-other-spaces",
+      "category": "new",
+      "message": "The chat list shows this Space's chats first, then other Spaces' chats that are running or need an answer. Search covers every Space, and opening a chat takes you to its Space and page.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "ask-move-to-space",
+      "category": "new",
+      "message": "Move a chat to another Space from its menu. A deleted Space's chats go to your default Space.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "ask-quotes",
+      "category": "new",
+      "message": "Select words anywhere in a chat to quote them in your next message, with a comment. A quote you sent leads back to its words.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "ask-tables-select",
+      "category": "improved",
+      "message": "Tables, equations and your own messages in Ask are selected, copied and searched like the text around them.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "ask-long-chats-steady",
+      "category": "fixed",
+      "message": "Long chats in Ask no longer jump or go blank.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "ask-one-stepper-control",
+      "category": "improved",
+      "message": "Walkthroughs in Ask have one small control to step through them.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "ohm-exec-works-in-its-folder",
+      "category": "fixed",
+      "message": "ohm exec --cwd works in that folder, with its AGENTS.md or CLAUDE.md.",
+      "platforms": ["mac"]
+    },
+    {
+      "id": "ad-blocker-simple-and-advanced",
+      "category": "improved",
+      "message": "Ad Blocker settings open on a few simple switches, with lists, your own filters and backups under Advanced.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "linked-devices-change-permissions",
+      "category": "fixed",
+      "message": "Change what Ask may do on another Mac from any device you let run Ask there, with nothing to approve on that Mac.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "chats-start-in-last-folder",
+      "category": "new",
+      "message": "A new chat starts in the folder you last used in its Space. Clear the folder in the message field to work without one.",
+      "platforms": ["mac"]
+    },
+    {
+      "id": "ask-files-open-in-ohm",
+      "category": "improved",
+      "message": "Notes and other files you click in a chat open in a tab in Ohm. Markdown shows as a page you can read, and follows the file as it changes.",
+      "platforms": ["mac"]
+    },
+    {
+      "id": "iphone-swipe-up-opens-tabs",
+      "category": "fixed",
+      "message": "Swipe up from the address bar to see your tabs. The page follows your finger the whole way, and swiping past the last tab opens a new one, as in Safari.",
+      "platforms": ["ios"]
+    },
+    {
+      "id": "mobile-drag-tabs-to-reorder",
+      "category": "new",
+      "message": "Hold a tab and drag it to put it somewhere else, in the tab overview on iPhone and in the tab strip on iPad.",
+      "platforms": ["ios"]
+    },
+    {
+      "id": "iphone-address-and-tabs-menus",
+      "category": "improved",
+      "message": "Hold the address to copy it or paste and go, hold the Tabs button to close this tab or all of them, and tap beside the tabs to go back to your page.",
+      "platforms": ["ios"]
+    },
+    {
+      "id": "ask-folder-picker",
+      "category": "new",
+      "message": "Choose a chat's folder from the ones you used last, find any other by name or path, and pick the Mac it runs on in the same place. Click the folder above the message field, or type / in a new chat.",
+      "platforms": ["mac"]
+    },
+    {
+      "id": "ask-folder-picker-ios",
+      "category": "new",
+      "message": "Choose the folder a chat works in, and which Mac it's on, from your iPhone or iPad.",
+      "platforms": ["ios"]
+    },
+    {
+      "id": "ask-chats-by-folder",
+      "category": "new",
+      "message": "Show one folder's chats, or group the list by folder, from the buttons beside Search. The same repository on two Macs is one group.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "ask-folder-settings",
+      "category": "new",
+      "message": "Give a folder its own name, icon, agent and permissions for its chats. Right-click the folder above the message field, or use its heading in the chat list.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "ask-new-chat-beside-a-new-page",
+      "category": "fixed",
+      "message": "Opening Ask beside a page brings back that tab's own chat or starts a new one, instead of the last chat you had anywhere.",
+      "platforms": ["mac"]
+    },
+    {
+      "id": "ask-sidebar-keeps-its-color",
+      "category": "fixed",
+      "message": "The Ask sidebar keeps its own color beside a page with a colored header.",
+      "platforms": ["mac"]
+    },
+    {
+      "id": "ohm-command-ad-blocker",
+      "category": "new",
+      "message": "Manage the Ad Blocker from the command line with `ohm adblock`. Add filter lists by address or file, turn lists on or off, write your own filters, and pause a site.",
+      "platforms": ["mac"]
+    },
+    {
+      "id": "ask-long-chats-open-at-once",
+      "category": "fixed",
+      "message": "Long chats in Ask open at once and scroll smoothly, however long they are.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "full-access-without-a-folder",
+      "category": "fixed",
+      "message": "In Full Access, a chat with no folder can use your files and commands too, starting from your home folder.",
+      "platforms": ["mac"]
+    },
+    {
+      "id": "visit-a-site-with-a-bad-certificate",
+      "category": "new",
+      "message": "When Ohm can't verify a site's certificate, Visit Website lets you go on, as in Safari.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "ask-folder-menu",
+      "category": "improved",
+      "message": "Choose where a chat works from a plain menu of recent folders under each Mac, on Mac, iPhone and iPad.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "linked-devices-offline-only-when-away",
+      "category": "fixed",
+      "message": "A linked Mac is called offline only when Ohm can't reach it again, not each time its connection starts over.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "youtube-phone-site-starts-at-once",
+      "category": "fixed",
+      "message": "Videos on YouTube's phone site start at once with ads blocked, as they do on its full site.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "mac-reopened-window-keeps-its-tab",
+      "category": "fixed",
+      "message": "A window you close and open again comes back on the tab you left, without a new one.",
+      "platforms": ["mac"]
+    },
+    {
+      "id": "ohm-tab-icon",
+      "category": "new",
+      "message": "Ohm has a new icon, a browser tab shaped like an Ω, in Liquid Glass.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "computer-use-checks-itself",
+      "category": "fixed",
+      "message": "Ask and the ohm command click and type in apps behind other windows without bringing them forward, check that it did something, and say so when it didn't.",
+      "platforms": ["mac"]
+    },
+    {
+      "id": "app-icon-background",
+      "category": "new",
+      "message": "Put Ohm's icon on another background in General settings, or on the Mac on any color you pick.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "desktop-tab-icon",
+      "category": "new",
+      "message": "Ohm's start page, menu, setup and settings wear its new icon, a browser tab shaped like an Ω.",
+      "platforms": ["windows", "linux"]
+    },
+    {
+      "id": "passwords-sync-icloud",
+      "category": "fixed",
+      "message": "Passwords and verification codes stay the same on all your devices through iCloud Keychain, and a device that is behind no longer brings an old password back.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "passkeys-sync-icloud",
+      "category": "fixed",
+      "message": "Passkeys saved in Ohm sync to your other devices through iCloud Keychain.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "ios-keyboard-autofill",
+      "category": "new",
+      "message": "Your passwords and verification codes in Ohm appear above the iPhone and iPad keyboard, in Ohm and in other apps, and fill with Face ID.",
+      "platforms": ["ios"]
+    },
+    {
+      "id": "ios-page-passkeys",
+      "category": "new",
+      "message": "Websites in Ohm on iPhone and iPad accept the passkeys saved in Ohm and can save new ones.",
+      "platforms": ["ios"]
+    },
+    {
+      "id": "earlier-passwords",
+      "category": "new",
+      "message": "When two devices had different passwords for an account, Ohm uses the newest and keeps the other under Earlier Passwords.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "passwords-appear-live",
+      "category": "fixed",
+      "message": "Passwords that arrive from another device show up and fill without restarting Ohm.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "passwords-saved-counts",
+      "category": "new",
+      "message": "Password settings and ohm doctor say how many passwords, codes and passkeys are saved, and how many are in iCloud.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "ask-visuals-grow-in-place",
+      "category": "fixed",
+      "message": "A visual in a chat builds up in place without flickering, and its top is never cut off.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "ask-words-come-in-evenly",
+      "category": "improved",
+      "message": "Replies in Ask come in word by word at an even pace, and the chat glides along with them.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "ask-jumps-land",
+      "category": "fixed",
+      "message": "Going to a quote or a found word in a long chat always lands on it.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "ask-find-types-in-its-field",
+      "category": "fixed",
+      "message": "Find in Chat takes what you type at once, even with the chat list open, and Tab no longer stops at every paragraph of a chat.",
+      "platforms": ["mac"]
+    },
+    {
+      "id": "ask-message-rail",
+      "category": "new",
+      "message": "A long chat in a wide window has a mark for each of your messages at its side. Point at one to see what it says, and click to go there.",
+      "platforms": ["mac"]
+    },
+    {
+      "id": "ask-footnotes",
+      "category": "improved",
+      "message": "Footnotes in Ask's replies show as small raised numbers.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "video-returns-to-its-tab",
+      "category": "fixed",
+      "message": "A floating video goes back into its page when you return to its tab, also when that tab was open as Ohm started.",
+      "platforms": ["mac"]
+    },
+    {
+      "id": "ask-shows-pictures-codex-makes",
+      "category": "fixed",
+      "message": "Ask shows the pictures Codex makes, and a chat with a large one in it keeps working.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "ask-keeps-the-cursor",
+      "category": "fixed",
+      "message": "Ask keeps the cursor in the message field after a chat's first message.",
+      "platforms": ["mac"]
+    },
+    {
+      "id": "ask-chat-goes-on-with-another-agent",
+      "category": "fixed",
+      "message": "A chat whose agent is no longer on your Mac goes on with the one shown beside the message field, and returns to its own once that is back.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "ask-plays-video-and-sound",
+      "category": "new",
+      "message": "Videos and sound files in Ask's replies play right in the chat, once you press play.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "ask-reads-quotes-aloud",
+      "category": "fixed",
+      "message": "Reading a reply aloud no longer says the marks of a quote in it.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "ask-draws-on-the-gpu",
+      "category": "new",
+      "message": "Ask’s visuals can trace rays and draw 3D scenes on the GPU, which you turn by dragging.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "tab-close-button-has-room",
+      "category": "fixed",
+      "message": "A tab’s close button no longer touches its icon.",
+      "platforms": ["mac"]
+    },
+    {
+      "id": "ask-shows-a-sent-message-at-once",
+      "category": "fixed",
+      "message": "A message you send in Ask shows at once, also in a long chat.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "computer-use-with-ohm-in-front",
+      "category": "fixed",
+      "message": "Ohm no longer quits when Ask uses another app while Ohm is in front.",
+      "platforms": ["mac"]
+    },
+    {
+      "id": "switching-to-a-shorter-chat",
+      "category": "fixed",
+      "message": "Ohm no longer quits when you go from a long chat to a shorter one.",
+      "platforms": ["mac"]
+    },
+    {
+      "id": "links-open-without-a-window",
+      "category": "fixed",
+      "message": "A link from another app opens when Ohm runs with no window open.",
+      "platforms": ["mac"]
+    },
+    {
+      "id": "last-tab-closes-the-window",
+      "category": "new",
+      "message": "Closing a window’s last tab closes the window, which Settings > Tabs can turn off.",
+      "platforms": ["mac"]
+    },
+    {
+      "id": "ready-to-type-when-ohm-opens",
+      "category": "improved",
+      "message": "The address field is ready to type in when Ohm opens on the Start Page.",
+      "platforms": ["mac"]
+    },
+    {
+      "id": "address-suggestions-stay-put",
+      "category": "fixed",
+      "message": "Suggestions in the address field stay in place as you type instead of blinking out with every letter, and web addresses no longer show up as searches.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "iphone-ask-opens-on-your-chats",
+      "category": "improved",
+      "message": "Ask opens on your chats on iPhone and iPad. Tap one to open it, swipe back for the list, or just type to start a new one.",
+      "platforms": ["ios"]
+    },
+    {
+      "id": "iphone-tabs-keep-up-with-your-finger",
+      "category": "fixed",
+      "message": "Swiping up to your tabs on iPhone keeps up with your finger however many are open, and each tab's close button is there as soon as the tab is.",
+      "platforms": ["ios"]
+    },
+    {
+      "id": "sync-ad-blocker",
+      "category": "new",
+      "message": "Your Ad Blocker follows you to your other devices: which lists are on, the lists you added, your own filters and the websites you paused.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "sync-settings",
+      "category": "new",
+      "message": "Settings about you follow too, such as your search engine, theme, Start Page, keyboard shortcuts and how tabs behave. What agents may do without asking stays on each device.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "sync-choose-parts",
+      "category": "new",
+      "message": "Choose what syncs on each device: Spaces and Tabs, History, Passwords, Ad Blocker and Settings.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "ad-blocker-panel-leads-with-its-switch",
+      "category": "improved",
+      "message": "The Ad Blocker’s panel leads with the switch for the site, and names what it blocked right there.",
+      "platforms": ["mac"]
+    },
+    {
+      "id": "covered-safari-stays-behind",
+      "category": "fixed",
+      "message": "Ask fills in a web page in Safari without bringing Safari to the front.",
+      "platforms": ["mac"]
+    },
+    {
+      "id": "ask-files-from-the-mac",
+      "category": "new",
+      "message": "Pictures, videos and sounds in a chat on your Mac now show on your iPhone and iPad, and stay there when the Mac is away.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "ask-every-agent-follows-the-folder",
+      "category": "fixed",
+      "message": "Every agent now gets a folder's instructions before your first message, whichever permission mode or model you use. That covers CLAUDE.md, AGENTS.md and any files they import.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "ask-says-when-a-folder-is-unusable",
+      "category": "fixed",
+      "message": "If a chat's folder was moved or can't be used, Ask now tells you instead of working somewhere else.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "ohm-exec-says-what-the-agent-gets",
+      "category": "improved",
+      "message": "ohm exec tells you when the agent doesn't have the folder you're in, or can't open its files.",
+      "platforms": ["mac"]
+    },
+    {
+      "id": "mac-sidebar-opens-smoothly",
+      "category": "improved",
+      "platforms": ["mac"],
+      "message": "The sidebar and Ask open and close smoothly beside any page, however heavy. The page stays still as they slide over it."
+    },
+    {
+      "id": "mac-sidebar-shortcut-slides",
+      "category": "fixed",
+      "platforms": ["mac"],
+      "message": "The sidebar slides when you show or hide it from the keyboard or the menu bar, as it does from its button."
+    },
+    {
+      "id": "pages-open-faster",
+      "category": "improved",
+      "message": "Pages open faster and use less memory: Ohm’s own page tools share one place, visited links are kept as you go, and nothing in the window redraws for a page that is there at once.",
+      "platforms": ["mac"]
+    },
+    {
+      "id": "idle-saves-battery",
+      "category": "improved",
+      "message": "Ohm uses less battery behind other apps, where it no longer checks for new saved passwords.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "ask-links-show-their-site",
+      "category": "new",
+      "message": "Links in Ask's replies show their site's icon, and on the Mac a card with the page's title and address when you rest the pointer on one.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "frames-with-fields-let-go",
+      "category": "fixed",
+      "message": "A page no longer keeps every frame whose field you used in memory.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "mac-ask-tab-slides-with-the-sidebar",
+      "category": "improved",
+      "platforms": ["mac"],
+      "message": "Ask’s tab moves smoothly as the sidebar opens and closes beside it."
+    },
+    {
+      "id": "mac-many-tabs-stay-quick",
+      "category": "fixed",
+      "platforms": ["mac"],
+      "message": "Switching tabs no longer takes more work with every tab opened since Ohm started."
+    },
+    {
+      "id": "ad-list-updates-are-quiet",
+      "category": "improved",
+      "message": "Updating the ad blocker’s lists no longer holds up the window or leaves memory behind.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "ask-page-pictures-in-replies",
+      "category": "new",
+      "message": "Ask can show you a page, all of it or just a part, as a picture in its reply. Click it to look closer, or its caption to open the page.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "ask-long-chats-send-at-once",
+      "category": "improved",
+      "message": "Sending a message in a long chat no longer waits while Ohm gathers the chat for the agent.",
+      "platforms": ["mac"]
+    },
+    {
+      "id": "memory-goes-back",
+      "category": "improved",
+      "message": "Ohm gives back the memory that updating the ad blocker takes.",
+      "platforms": ["mac", "ios"]
+    }
+  ]
+}

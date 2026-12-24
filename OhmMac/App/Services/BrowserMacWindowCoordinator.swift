@@ -35,6 +35,17 @@ final class BrowserMacWindowCoordinator {
     /// The page pool of each open window.
     var openWindowPages: [BrowserPagePool] { windows.values.map(\.pages) }
 
+    /// The same, with the window in front first.
+    var orderedWindowPages: [BrowserPagePool] {
+        // The window server knows the order, and answers in milliseconds.
+        guard windows.count > 1 else { return openWindowPages }
+        let order = NSApp.orderedWindows
+        let place = { (pool: BrowserPagePool) in
+            pool.presentationWindow.flatMap { order.firstIndex(of: $0) } ?? order.endIndex
+        }
+        return openWindowPages.sorted { place($0) < place($1) }
+    }
+
     func preparePresentation(_ window: NSWindow, for id: UUID) {
         guard let model = windows[id] else { return }
         model.window = window
@@ -79,6 +90,7 @@ final class BrowserMacWindowCoordinator {
         }
         model.window = window
         model.pages.bindNativeWindow(window)
+        model.browser.closesWithLastTab = { [weak window] in window?.performClose(nil) }
         return windows[id] === model
     }
 
@@ -143,7 +155,7 @@ final class BrowserMacWindowCoordinator {
         guard model.browser.spaceModel(matching: item.spaceAssignment) != nil else { return false }
         let question = CanTearOff(
             windowID: model.browser.windowID, spaceID: item.spaceID, profileID: item.profileID,
-            tabID: item.tabID, draggedTabs: item.selection?.ids)
+            tabID: item.tabID, draggedTabs: nil)
         return (try? model.browser.core.query(question))?.allowed == true
     }
 

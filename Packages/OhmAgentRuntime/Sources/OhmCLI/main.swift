@@ -31,11 +31,12 @@ struct OhmCLI {
             case "guide": handleGuide(rest)
             case "skills": handleSkills(rest)
             case "memory": await handleMemory(rest)
-            case "doctor": handleDoctor()
+            case "doctor": handleDoctor(target: target)
             case "session": await handleSession(rest)
             case "repl": await handleREPL(rest, target: target)
             case "status": handleStatus(rest, target: target)
             case "tabs": handleTabs(rest, target: target)
+            case "space": handleSpace(rest, target: target)
             case "open": handleOpenCommand(rest, target: target)
             case "snapshot": handleSnapshot(rest, target: target)
             case "act": handleAct(rest, target: target)
@@ -43,9 +44,10 @@ struct OhmCLI {
             case "browse": handleBrowse(rest, target: target)
             case "devices": handleDevices(rest, target: target)
             case "sync": handleSync(rest, target: target)
+            case "adblock": handleAdBlocker(rest, target: target)
             case "service": handleService(rest)
             case "computer": handleComputer(rest, target: target)
-            case "vault": handleVault(rest, target: target)
+            case "sign-in": handleSignIn(rest, target: target)
             case "mcp": handleMCP(target: target)
             case "connect": handleConnect(rest)
             case "exec": await handleExec(rest, target: target)
@@ -66,28 +68,34 @@ struct OhmCLI {
         USAGE:
           ohm tabs [--json]
           ohm open <url> [--background]
+          ohm space [<name|id> [--name <new>] [--symbol <sf-symbol>] [--color indigo|orange|teal|rose]
+                    [--pin <url|file>]... [--folder <name>] [--save <url|file>]... [--open <url|file>]...
+                    [--chat] [--cwd <folder>] [--message <text>] [--note <text>]
+                    [--separate]]
           ohm snapshot [--tab <id>] [--all] [--selector <css>] [--ref <ref>] [--json]
           ohm act <ref> <click|fill|type|press|select|hover|focus|scroll|upload> [text] [--tab <id>] [--json]
           ohm repl <js-code>
           ohm browse script [-e <code> | --file <path>] [--close]
           ohm screenshot [--tab <id>] [--annotated] [--format jpeg|png] [--out <path>] [--json]
           ohm devices [list | host --on|--off | pair [<invite-url>] | access <device> tabs|ask | revoke <device> | tabs <device> | open <device> <url> | send <device> <prompt> [--cwd <path>] [--session <id>] | steer <device> <session-id> <prompt> | stop <device> <session-id>] [--json]
-          ohm sync [status | host --on|--off | invite | pair <invite-url> [--no-enable] | allow <device> | deny <device> | enable | disable | now [<device>]] [--json]
+          ohm sync [status | on | off] [--json]
+          ohm adblock [status | lists | rules | on | off | update | add <url|file>... | enable <list>... | disable <list>...
+                      | remove <list>... | rule <filter>... | pause <site>... | resume <site>...] [--json]
           ohm service install [--binary <path>] | uninstall | status [--json]
-          ohm skills install | list | show <name> | status [--json]
+          ohm skills install | status [--json]
           ohm status [--json]
-          ohm exec [--model <m>] [--harness auto|claude|codex|acp]
+          ohm exec [--model <m>] [--harness auto|claude|codex|acp|pi]
                    [--effort low|medium|high|max] [--timeout <duration>]
-                   [--permission ask|guard|full-access] [--cwd <path>]
+                   [--permission ask|guard|full-access] [--folder <path>]
                    [--space <name|id>] [--json] [--incognito] <prompt>
-          ohm computer apps|windows|tree|click|type|key|open|screenshot
+          ohm computer apps|windows|open|tree|click|type|key|scroll|drag|set|select|menu|read|wait|screenshot|steps
                        [--app <name>] [--bundle-id <id>] [--pid <n>] [--window-id <n>]
                        [--ref <ref>] [--x <n>] [--y <n>] [--text <text>] [--key <key>]
-                       [--modifiers command,shift] [--depth <n>] [--max-nodes <n>]
-          ohm vault list [--origin <url>] [--json]
-          ohm vault fill [--tab <id>] --credential <id> [--json]
-          ohm vault totp [--tab <id>] --credential <id> [--json]
-          ohm vault passkey [--tab <id>] --credential <id> [--json]
+                       [--modifiers command,shift] [--button right] [--count 2] [--replace true]
+                       [--to-ref <ref>] [--to-x <n>] [--to-y <n>] [--direction <way>] [--pages <n>]
+                       [--path "File > Save"] [--seconds <n>] [--gone true] [--steps <json>]
+                       [--depth <n>] [--max-nodes <n>]
+          ohm sign-in [--tab <id>] [--account <name>]
           ohm mcp
           ohm connect [--install|--uninstall claude|codex|cursor|opencode|all]
                       [--scope user|project] [--binary <path>] [--json]
@@ -135,7 +143,7 @@ struct OhmCLI {
                   click(ref)                   type(ref, text)             press(ref, key)
                   hover(ref)                   focus(ref)                  scroll(ref, dir?)
                   read()
-                  screenshot(annotated?)       memorySearch(query, limit?) skillsList() / skillsShow(name)
+                  screenshot(annotated?)       memorySearch(query, limit?)
                   sleep(ms)                    console.log(...)
                   fs.{mkdir, writeFile, readFile, stat, readdir} (jailed strictly inside ./artifacts/)
                 Page methods:
@@ -154,16 +162,18 @@ struct OhmCLI {
                 # Ohm CLI Guide (`ohm`)
                 - Shorthand: `ohm https://example.com` opens a URL; `ohm "Summarize this page"` runs `ohm exec`.
                 - `ohm doctor` inspects your login shell, discovery PATH, harnesses (`claude`, `codex`, `agy`, `opencode`, `gemini`), and MCP configs.
-                - `ohm exec` runs tasks through Claude Code, Codex, or ACP harnesses with `--effort`, `--timeout`, `--permission`, and `--space`.
+                - `ohm space "Interview Prep" --symbol book --pin https://leetcode.com --folder Reading --save notes.pdf --cwd . --note "Check STUDY.md first"` sets up a Space in one step, once the person allows it: its look, pinned (`--pin`), saved (`--save`, in the `--folder` before it) and open tabs of sites or local files, an Ask chat that works in `--cwd` (`--message` starts it), and a memory note for that project, or for the Space without one. `--separate` keeps a new Space's sign-ins to itself. Asked to set something up in Ohm, run this instead of describing the steps. Run it again to check or add to it: nothing doubles, a page already there moves, and the reply gives each ID and what changed. `ohm space` lists Spaces.
+                - `ohm exec` runs tasks through Claude Code, Codex, or ACP harnesses with `--effort`, `--timeout`, `--permission`, and `--space`. With `--folder` (or `--cwd`) it works in that folder, follows its AGENTS.md or CLAUDE.md, and reads, edits and runs commands there; with `--permission guard` it only reads it.
                 - `ohm session` manages persisted runs: `list`, `resume`, `steer`, `queue`, `stop`, `archive`, `delete --yes`.
                 - `ohm status`, `ohm tabs`, `ohm open <url>`, `ohm snapshot`, `ohm act`, and `ohm screenshot` drive your running Ohm app directly (auto-discovers your local socket and 0600 key).
                 - `ohm repl` executes persistent sandboxed Playwright-style JavaScript against Ohm tabs, memory, and jailed `./artifacts/`.
                 - `ohm browse script -e 'await withTabs([a, b], p => p.title())'` runs JavaScript in the running Ohm app (or `--file`, or stdin). The result prints as one line of JSON; console output goes to stderr. `--close` closes every tab the script opens.
-                - `ohm devices` lists paired Macs and drives remote tabs, pairing, or agent sessions via Ohm or `ohmd` (`list`, `host`, `pair`, `access`, `revoke`, `tabs`, `open`, `send`, `steer`, `stop`).
-                - `ohm sync` sets up and runs direct peer sync (Spaces, folders, tabs, archived tabs, history) over LAN and Tailscale with zero iCloud (`status`, `host --on|--off`, `invite`, `pair <invite-url>`, `enable`, `disable`, `now [<device>]`).
-                - `ohm computer` uses Mac apps outside Ohm when computer use is on: `apps`, `windows`, `tree`, `click`, `type`, `key`, `open`, `screenshot`.
+                - `ohm devices` lists linked devices and drives their tabs, linking, or agent sessions via Ohm or `ohmd` (`list`, `host`, `pair`, `access`, `revoke`, `tabs`, `open`, `send`, `steer`, `stop`).
+                - `ohm sync` says how Sync stands, or turns it `on` or `off`. Sync keeps Spaces, saved tabs and history the same on the person's devices, by itself; `ohm devices` connects them.
+                - `ohm adblock` shows and changes the Ad Blocker: `add <url|file>` adds a filter list, `enable`, `disable` and `remove` take a list's name, `rule` adds to My Filters, and `pause` and `resume` take a site.
+                - `ohm computer` uses Mac apps outside Ohm when computer use is on: `apps`, `windows`, `open`, `tree`, `click`, `type`, `key`, `scroll`, `drag`, `set`, `select`, `menu`, `read`, `wait`, `screenshot`, `steps`.
                 - `ohm memory` searches/lists/reads accepted Markdown vault cards (disabled in `--incognito`).
-                - `ohm skills` prints pure-Markdown site skills (`youtube`, `github`, `gmail`, `slack`, `notion`, `linear`, `google-docs`, `google-sheets`, `google-search`, `linkedin`, `calendar`, `ohm`). `ohm skills install` adds the Ohm skill to `~/.agents/skills/ohm`, Claude Code, Codex, and Antigravity; `ohm skills status` shows where it stands.
+                - `ohm skills install` adds the Ohm skill to `~/.agents/skills/ohm`, Claude Code, Codex, and Antigravity; `ohm skills status` shows where it stands.
                 - `ohm mcp` serves MCP over stdio (NDJSON and Content-Length), answers setup requests even while Ohm is closed, starts Ohm in the background on the first tool call, and reconnects if Ohm restarts.
                 - `ohm connect` shows which AI apps are installed and use Ohm; `ohm connect --install claude|codex|cursor|opencode|all` adds Ohm to them (no keys in their config).
                 """)
@@ -253,6 +263,40 @@ struct OhmCLI {
             let marker = tab.isActive ? "*" : " "
             print("\(marker) \(tab.id.uuidString)  \(tab.title.isEmpty ? "(untitled)" : tab.title)  \(tab.urlString)")
         }
+    }
+
+    /// Prints the app's reply, which an agent checks its setup by.
+    private static func handleSpace(_ args: [String], target: OhmLiveTarget) {
+        let arguments: [String: Any]
+        do {
+            arguments = try OhmCLIArgParser.parseSpace(args)
+        } catch {
+            fail("ohm space: \(OhmSocketClient.plainMessage("\(error)"))", code: 2)
+        }
+        do {
+            print(try OhmSocketClient(target: target).callTool("browser_spaces", arguments: arguments))
+        } catch {
+            fail("ohm space: \(error)")
+        }
+    }
+
+    /// The Space named `space` and what an agent working there is told of its pages, as the running app holds it. A Space that is
+    /// locked, gone or one of several by that name is refused, never guessed.
+    private static func openSpace(_ space: String, from live: OhmSocketClient) throws -> (id: UUID, context: String?) {
+        struct Held: Decodable { let keeps: [String]? }
+        let open = try JSONDecoder().decode(
+            [AgentSpaceSummary].self, from: Data(live.callTool("browser_spaces").utf8)
+        ).filter { $0.id == UUID(uuidString: space) || $0.name.localizedCaseInsensitiveCompare(space) == .orderedSame }
+        guard open.count == 1 else {
+            throw AgentSessionRegistryError.invalidInput(
+                open.isEmpty
+                    ? "No open Space is named “\(space)”. It may be locked."
+                    : "Several Spaces are named “\(space)”. Pass an ID.")
+        }
+        let held = try JSONDecoder().decode(
+            Held.self,
+            from: Data(live.callTool("browser_spaces", arguments: ["space": open[0].id.uuidString]).utf8))
+        return (open[0].id, OhmContextLayer.keptPages(held.keeps ?? []))
     }
 
     private static func handleSnapshot(_ args: [String], target: OhmLiveTarget) {
@@ -470,12 +514,7 @@ struct OhmCLI {
                     print(OhmJSONPretty.string(reply))
                 } else {
                     let isOn = reply["isHosting"] as? Bool ?? enabled
-                    var summary = "Device Link hosting is \(isOn ? "on" : "off")."
-                    if isOn, let ts = (reply["tailscaleDNS"] as? String) ?? (reply["tailscaleIPv4"] as? String) {
-                        let port = (reply["listeningPort"] as? Int).map { ":\($0)" } ?? ""
-                        summary += " Tailscale: \(ts)\(port)."
-                    }
-                    print(summary)
+                    print(isOn ? "Other devices can connect to this Mac." : "Other devices can’t connect to this Mac.")
                 }
             case "pair":
                 if let inviteURL = rest.first {
@@ -500,7 +539,6 @@ struct OhmCLI {
                     if asJSON {
                         print(OhmJSONPretty.string(reply))
                     } else {
-                        if let code = reply["code"] as? String { print("Pairing code: \(code)") }
                         if let url = reply["url"] as? String, !url.isEmpty { print("Invite link:  \(url)") }
                         if let ts = (reply["tailscaleDNS"] as? String) ?? (reply["tailscaleIPv4"] as? String) {
                             let port = (reply["listeningPort"] as? Int).map { ":\($0)" } ?? ""
@@ -613,209 +651,85 @@ struct OhmCLI {
     }
 
     private static func handleSync(_ args: [String], target: OhmLiveTarget) {
-        let syncUsage =
-            "Usage: ohm sync status | host --on|--off | invite | pair <invite-url> [--no-enable] | allow <device> | deny <device> | enable | disable | now [<device>] [--json]"
-        let asJSON = args.contains("--json")
-        let filtered = args.filter { $0 != "--json" }
-        let action = filtered.first ?? "status"
-        let rest = Array(filtered.dropFirst())
-        let service = OhmServiceManager()
-
+        let usage = "Usage: ohm sync [status] | on | off [--json]"
+        let words = args.filter { $0 != "--json" }
+        guard words.count < 2, let action = ["status", "on", "off"].first(where: { $0 == words.first ?? "status" })
+        else { fail(usage, code: 2) }
         do {
-            switch action {
-            case "status":
-                let reply = try service.callAppControl(["action": "status"], nonce: target.nonce)
-                guard reply["ok"] as? Bool == true else {
-                    fail("ohm sync status: \((reply["error"] as? String) ?? "failed")")
-                }
-                if asJSON {
-                    print(OhmJSONPretty.string(reply))
-                    return
-                }
-                let host = (reply["host"] as? String) ?? "This Mac"
-                let hosting = (reply["isHosting"] as? Bool) == true ? "on" : "off"
-                let peerSync = (reply["peerSyncEnabled"] as? Bool) == true ? "on" : "off"
-                let port = (reply["listeningPort"] as? Int).map { ":\($0)" } ?? ""
-                print("Host:      \(host) (hosting: \(hosting), peer sync: \(peerSync))")
-                if let dns = reply["tailscaleDNS"] as? String {
-                    print("Tailscale: \(dns)\(port)")
-                } else if let ip = reply["tailscaleIPv4"] as? String {
-                    print("Tailscale: \(ip)\(port)")
-                } else {
-                    print("Tailscale: not detected")
-                }
-                let paired = (reply["paired"] as? [[String: Any]]) ?? []
-                if paired.isEmpty {
-                    print("Peers:     none")
-                } else {
-                    print("Peers:")
-                    for peer in paired {
-                        let name = (peer["name"] as? String) ?? "?"
-                        let id = (peer["id"] as? String) ?? ""
-                        let online = (peer["isReachable"] as? Bool) == true ? "online" : "offline"
-                        let syncFlag = (peer["syncGranted"] as? Bool) == true ? "sync=on" : "sync=off"
-                        let route = (peer["activeRoute"] as? String).map { " (\($0))" } ?? ""
-                        print("  - \(name)\t\(id)\t\(online)\t\(syncFlag)\(route)")
-                    }
-                }
-                if let last = reply["lastSync"] as? [String: Any],
-                    let peerName = last["peerName"] as? String
-                {
-                    let pulled = (last["pulled"] as? Int) ?? 0
-                    let pushed = (last["pushed"] as? Int) ?? 0
-                    let skipped = (last["skippedLocked"] as? Int) ?? 0
-                    print("Last sync: \(peerName) (pulled \(pulled), pushed \(pushed), skippedLocked \(skipped))")
-                }
-
-            case "host":
-                let enabled: Bool
-                if rest.contains("--on") {
-                    enabled = true
-                } else if rest.contains("--off") {
-                    enabled = false
-                } else {
-                    fail("Usage: ohm sync host --on | --off [--json]", code: 2)
-                }
-                let reply = try service.callAppControl(
-                    [
-                        "action": "host",
-                        "enabled": enabled,
-                        "peerSync": enabled,
-                    ],
-                    nonce: target.nonce
-                )
-                guard reply["ok"] as? Bool == true else {
-                    fail("ohm sync host: \((reply["error"] as? String) ?? "failed")")
-                }
-                if asJSON {
-                    print(OhmJSONPretty.string(reply))
-                } else {
-                    var msg = "Hosting and Direct Sync turned \(enabled ? "on" : "off")."
-                    if enabled, let ts = (reply["tailscaleDNS"] as? String) ?? (reply["tailscaleIPv4"] as? String) {
-                        let port = (reply["listeningPort"] as? Int).map { ":\($0)" } ?? ""
-                        msg += " Tailscale: \(ts)\(port)."
-                    }
-                    print(msg)
-                }
-
-            case "invite":
-                let reply = try service.callAppControl(
-                    [
-                        "action": "pair",
-                        "autoHost": true,
-                        "enableSync": true,
-                    ],
-                    nonce: target.nonce
-                )
-                guard reply["ok"] as? Bool == true else {
-                    fail("ohm sync invite: \((reply["error"] as? String) ?? "failed")")
-                }
-                if asJSON {
-                    print(OhmJSONPretty.string(reply))
-                } else {
-                    if let code = reply["code"] as? String { print("Pairing code: \(code)") }
-                    if let url = reply["url"] as? String { print("Invite link:  \(url)") }
-                    if let ts = (reply["tailscaleDNS"] as? String) ?? (reply["tailscaleIPv4"] as? String) {
-                        let port = (reply["listeningPort"] as? Int).map { ":\($0)" } ?? ""
-                        print("Tailscale:    \(ts)\(port)")
-                    }
-                }
-
-            case "pair":
-                let enableSync = !rest.contains("--no-enable")
-                let positional = rest.filter { $0 != "--no-enable" }
-                guard let inviteURL = positional.first else {
-                    fail("Usage: ohm sync pair <invite-url> [--no-enable] [--json]", code: 2)
-                }
-                let reply = try service.callAppControl(
-                    [
-                        "action": "pair",
-                        "url": inviteURL,
-                        "enableSync": enableSync,
-                    ],
-                    nonce: target.nonce,
-                    timeoutSeconds: 60
-                )
-                guard reply["ok"] as? Bool == true else {
-                    fail("ohm sync pair: \((reply["error"] as? String) ?? "failed")")
-                }
-                if asJSON {
-                    print(OhmJSONPretty.string(reply))
-                } else if let device = reply["device"] as? [String: Any], let name = device["name"] as? String {
-                    let route = (device["activeRoute"] as? String).map { " via \($0)" } ?? ""
-                    let syncNote = enableSync ? " (Direct Sync enabled)" : ""
-                    print("Paired with \(name)\(route)\(syncNote).")
-                } else {
-                    print("Paired.")
-                }
-
-            case "allow", "deny":
-                guard let device = rest.first else {
-                    fail("Usage: ohm sync \(action) <device> [--json]", code: 2)
-                }
-                let enabled = action == "allow"
-                let reply = try service.callAppControl(
-                    ["action": "sync-grant", "device": device, "enabled": enabled],
-                    nonce: target.nonce
-                )
-                guard reply["ok"] as? Bool == true else {
-                    fail("ohm sync \(action): \((reply["error"] as? String) ?? "failed")")
-                }
-                if asJSON {
-                    print(OhmJSONPretty.string(reply))
-                } else {
-                    print("Direct Sync \(enabled ? "allowed" : "denied") for \(device).")
-                }
-
-            case "enable", "disable":
-                let enabled = action == "enable"
-                let reply = try service.callAppControl(
-                    ["action": "sync-enable", "enabled": enabled],
-                    nonce: target.nonce
-                )
-                guard reply["ok"] as? Bool == true else {
-                    fail("ohm sync \(action): \((reply["error"] as? String) ?? "failed")")
-                }
-                if asJSON {
-                    print(OhmJSONPretty.string(reply))
-                } else {
-                    print("Direct Sync \(enabled ? "enabled" : "disabled").")
-                }
-
-            case "now":
-                var payload: [String: Any] = ["action": "sync-now"]
-                if let device = rest.first {
-                    payload["device"] = device
-                }
-                let reply = try service.callAppControl(payload, nonce: target.nonce, timeoutSeconds: 90)
-                guard reply["ok"] as? Bool == true else {
-                    fail("ohm sync now: \((reply["error"] as? String) ?? "failed")")
-                }
-                if asJSON {
-                    print(OhmJSONPretty.string(reply))
-                } else if reply["busy"] as? Bool == true {
-                    print("Sync already in progress; queued another pass.")
-                } else {
-                    let summaries = (reply["summaries"] as? [[String: Any]]) ?? []
-                    if summaries.isEmpty {
-                        print("No sync-approved Macs to sync.")
-                    } else {
-                        for s in summaries {
-                            let name = (s["peerName"] as? String) ?? "?"
-                            let route = (s["routeKind"] as? String).map { " via \($0)" } ?? ""
-                            let pulled = (s["pulled"] as? Int) ?? 0
-                            let pushed = (s["pushed"] as? Int) ?? 0
-                            let skipped = (s["skippedLocked"] as? Int) ?? 0
-                            print("\(name)\(route): pulled \(pulled), pushed \(pushed), skippedProtected \(skipped)")
-                        }
-                    }
-                }
-
-            default:
-                fail(syncUsage, code: 2)
+            let request: [String: Any] =
+                action == "status" ? ["action": action] : ["action": "sync", "enabled": action == "on"]
+            let reply = try OhmServiceManager().callAppControl(request, nonce: target.nonce)
+            guard reply["ok"] as? Bool == true else {
+                fail("ohm sync \(action): \((reply["error"] as? String) ?? "failed")")
+            }
+            if args.contains("--json") { return print(OhmJSONPretty.string(reply)) }
+            let isOn = reply["sync"] as? Bool == true
+            let status = reply["syncStatus"] as? String ?? ""
+            print(isOn ? "Sync is on. \(status)" : "Sync is off.")
+            for device in reply["paired"] as? [[String: Any]] ?? [] {
+                let name = device["name"] as? String ?? "?"
+                print("  \(name)\t\(device["isConnected"] as? Bool == true ? "connected" : "not connected")")
             }
         } catch {
             fail("ohm sync: \(error)")
+        }
+    }
+
+    private static func handleAdBlocker(_ args: [String], target: OhmLiveTarget) {
+        let usage =
+            "Usage: ohm adblock [status | lists | rules | on | off | update | add <url|file>... | enable <list>... | disable <list>... | remove <list>... | rule <filter>... | pause <site>... | resume <site>...] [--json]"
+        var words = args.filter { $0 != "--json" }
+        let verb = words.isEmpty ? "status" : words.removeFirst()
+        let reads = ["status", "lists", "rules"].contains(verb)
+        let takesNothing = reads || ["on", "off", "update"].contains(verb)
+        guard takesNothing || ["add", "enable", "disable", "remove", "rule", "pause", "resume"].contains(verb),
+            takesNothing == words.isEmpty
+        else { fail(usage, code: 2) }
+        func call(_ verb: String, _ words: [String], text: String? = nil) throws -> [String: Any] {
+            var request: [String: Any] = ["action": "adblock", "verb": verb, "words": words]
+            if let text { request["text"] = text }
+            let reply = try OhmServiceManager().callAppControl(request, nonce: target.nonce, timeoutSeconds: 180)
+            guard reply["ok"] as? Bool == true else {
+                fail("ohm adblock \(verb): \((reply["error"] as? String) ?? "failed")")
+            }
+            return reply
+        }
+        do {
+            var reply: [String: Any] = [:]
+            if verb == "add" {
+                for word in words {
+                    let file = URL(filePath: (word as NSString).expandingTildeInPath)
+                    let isFile = FileManager.default.fileExists(atPath: file.path)
+                    reply =
+                        isFile
+                        ? try call(
+                            verb, [file.deletingPathExtension().lastPathComponent],
+                            text: String(decoding: Data(contentsOf: file), as: UTF8.self)) : try call(verb, [word])
+                }
+            } else {
+                reply = try call(reads ? "status" : verb, words)
+            }
+            if args.contains("--json") { return print(OhmJSONPretty.string(reply)) }
+            let rules = reply["rules"] as? [String] ?? []
+            let lists = reply["lists"] as? [[String: Any]] ?? []
+            switch verb {
+            case "rules", "rule": print(rules.joined(separator: "\n"))
+            case "lists", "add", "remove":
+                // What was added is what these two change.
+                for list in lists where verb == "lists" || list["isAdded"] as? Bool == true {
+                    let isOn = list["isOn"] as? Bool == true
+                    let notes = [list["group"], list["url"], list["note"]].compactMap { $0 as? String }
+                    print("\(isOn ? "on " : "off") \(list["name"] as? String ?? "?")\t\(notes.joined(separator: "  "))")
+                }
+            default:
+                let paused = reply["pausedSites"] as? [String] ?? []
+                print("The Ad Blocker is \(reply["isOn"] as? Bool == true ? "on" : "off").")
+                print("  \(lists.count { $0["isOn"] as? Bool == true }) of \(lists.count) filter lists on")
+                print("  \(rules.count) of your own filters")
+                print("  Paused on \(paused.isEmpty ? "no sites" : paused.joined(separator: ", "))")
+            }
+        } catch {
+            fail("ohm adblock: \(error)")
         }
     }
 
@@ -875,15 +789,6 @@ struct OhmCLI {
             fail("\(error)", code: 2)
         }
         switch command {
-        case .list:
-            for skill in SkillsCatalog.list() {
-                print("\(skill.name)\t\(skill.domain)\t\(skill.summary)")
-            }
-        case .show(let name):
-            guard let skill = SkillsCatalog.show(name: name) else {
-                fail("ohm skills: no skill named '\(name)'. Run `ohm skills list` to see them.")
-            }
-            print(skill.markdown)
         case .installAuto:
             do {
                 printSkillStatuses(try ExternalAgentSetup.installSkillsAuto())
@@ -969,42 +874,12 @@ struct OhmCLI {
         }
     }
 
-    private static func handleVault(_ args: [String], target: OhmLiveTarget) {
-        let command: OhmCLIVaultCommand
+    private static func handleSignIn(_ args: [String], target: OhmLiveTarget) {
         do {
-            command = try OhmCLIArgParser.parseVault(args)
+            let arguments = try OhmCLIArgParser.parseSignIn(args)
+            print(try OhmSocketClient(target: target).callTool("browser_sign_in", arguments: arguments))
         } catch {
-            fail("ohm vault: \(OhmSocketClient.plainMessage("\(error)"))", code: 2)
-        }
-        do {
-            let reply = try OhmSocketClient(target: target).callTool(command.toolName, arguments: command.toolArguments)
-            if command.asJSON {
-                print(reply)
-                return
-            }
-            if case .list = command,
-                let data = reply.data(using: .utf8),
-                let items = try? JSONDecoder().decode([VaultCredentialSummary].self, from: data)
-            {
-                if items.isEmpty {
-                    print("No matching credentials in Ohm Vault.")
-                } else {
-                    for item in items {
-                        var kinds: [String] = []
-                        if item.hasPassword { kinds.append("password") }
-                        if item.hasTOTP { kinds.append("totp") }
-                        if item.hasPasskey { kinds.append("passkey") }
-                        let site = item.rpId ?? item.origin
-                        print(
-                            "\(item.id.uuidString)\t\(site)\t\(item.username)\t[\(kinds.joined(separator: ","))]\tpolicy=\(item.policy.rawValue)"
-                        )
-                    }
-                }
-                return
-            }
-            print(reply)
-        } catch {
-            fail("ohm vault: \(error)")
+            fail("ohm sign-in: \(OhmSocketClient.plainMessage("\(error)"))", code: 2)
         }
     }
 
@@ -1105,7 +980,7 @@ struct OhmCLI {
         }
     }
 
-    private static func handleDoctor() {
+    private static func handleDoctor(target: OhmLiveTarget) {
         let report = HarnessDiscovery.scan(checkAuth: true)
         print("Ohm Metaharness Doctor")
         print("Login Shell: \(report.loginShell)")
@@ -1119,6 +994,18 @@ struct OhmCLI {
                     "  - \(h.displayName) (\(h.name)): \(h.executablePath) [kind: \(h.harnessKind.rawValue), auth: \(h.authStatus.rawValue)]"
                 )
             }
+        }
+        print("Passwords:")
+        // Counts alone: no name, site or secret leaves Ohm.
+        guard let reply = try? OhmServiceManager().callAppControl(["action": "passwords"], nonce: target.nonce),
+            reply["ok"] as? Bool == true
+        else { return print("  (Ohm isn't running, or its Keychain didn't answer)") }
+        print("  Sync: \(reply["syncs"] as? Bool == true ? "on" : "off")")
+        for kind in ["passwords", "codes", "passkeys"] {
+            guard let count = reply[kind] as? [String: Any] else { continue }
+            func number(_ name: String) -> Int { (count[name] as? NSNumber)?.intValue ?? 0 }
+            print(
+                "  \(kind): \(number("saved")), \(number("inICloud")) in iCloud, \(number("unreadable")) can't be read")
         }
     }
 
@@ -1258,7 +1145,7 @@ struct OhmCLI {
         } catch {
             if "\(error)".contains("Browser bridge unavailable") {
                 fail(
-                    "ohm repl: browser functions need the running Ohm app. Launch Ohm (with Command Line enabled in Settings -> AI & Memory) and re-run `ohm repl <code>`."
+                    "ohm repl: browser functions need the running Ohm app. Launch Ohm (with Command Line enabled in Settings → Advanced) and re-run `ohm repl <code>`."
                 )
             }
             fail("ohm repl: \(error)")
@@ -1457,8 +1344,24 @@ struct OhmCLI {
         case .codex: "--harness codex needs the `codex` CLI on your login-shell PATH (see `ohm doctor`)."
         case .acp:
             "--harness acp needs an ACP agent (antigravity/agy, opencode, or cursor-agent) on your PATH (see `ohm doctor`)."
-        case .foundationModels, .swiftLite: "Only claude, codex, and acp harnesses are supported."
+        case .pi: "--harness pi needs the `pi` CLI on your login-shell PATH (see `ohm doctor`)."
+        case .foundationModels, .swiftLite: "Only claude, codex, acp, and pi harnesses are supported."
         }
+    }
+
+    /// What the person should know of the folder before the agent starts, or nil when it gets all of it.
+    private static func folderWarning(for request: HarnessRequest) -> String? {
+        guard let folder = request.folderInstructions else {
+            let here = URL(filePath: FileManager.default.currentDirectoryPath, directoryHint: .isDirectory)
+            return FolderInstructions(of: here).isEmpty
+                ? nil
+                : "the agent isn't working in this folder and doesn't have its instructions. Add --folder . for that."
+        }
+        if request.policyContext.isPrivateSpace {
+            return "with --incognito the agent has this folder's instructions but can't open its files."
+        }
+        return folder.leftOut.isEmpty
+            ? nil : "the agent doesn't get \(folder.leftOut.joined(separator: ", ")): secret, not text or too long."
     }
 
     private static func handleExec(_ args: [String], target: OhmLiveTarget) async {
@@ -1469,28 +1372,32 @@ struct OhmCLI {
             fail("ohm exec: \(error). Run `ohm exec --help` for usage.", code: 2)
         }
         guard !opts.prompt.isEmpty else { fail(usage(for: "exec"), code: 2) }
+        let folder = opts.workingDirectoryPath.map {
+            URL(filePath: $0, directoryHint: .isDirectory).standardizedFileURL
+        }
+        if let folder, (try? folder.resourceValues(forKeys: [.isDirectoryKey]))?.isDirectory != true {
+            fail("ohm exec: there's no folder at \(folder.path).", code: 2)
+        }
 
         let report = HarnessDiscovery.scan(checkAuth: false)
-        let preferredOrder: [HarnessKind] = [.claudeCode, .codex, .acp]
         let selected: HarnessKind
         if let requested = opts.harness {
             guard report.harnesses.contains(where: { $0.harnessKind == requested }) else {
                 fail("ohm exec: \(unavailableHarnessMessage(requested))")
             }
             selected = requested
-        } else if let first = preferredOrder.first(where: { kind in
+        } else if let first = HarnessKind.agents.first(where: { kind in
             report.harnesses.contains(where: { $0.harnessKind == kind })
         }) {
             selected = first
         } else {
-            fail("ohm exec: no supported CLI harness found (install claude, codex, or antigravity).")
+            fail("ohm exec: no supported CLI harness found (install claude, codex, antigravity, or pi).")
         }
 
         let ohmPath = OhmCLIArgParser.currentExecutablePath()
         guard let matchedHarness = report.harnesses.first(where: { $0.harnessKind == selected }) else {
             fail("ohm exec: \(unavailableHarnessMessage(selected))")
         }
-        let transport = matchedHarness.makeTransport(ohmBinaryPath: ohmPath)
 
         let sessionID = UUID()
         let registry = AgentSessionRegistry(isPrivateSpace: opts.isPrivate)
@@ -1502,30 +1409,29 @@ struct OhmCLI {
             status: .running
         )
 
-        let effectivePermissionMode: HarnessPermissionMode = opts.isPrivate ? .guardMode : opts.permissionMode
-        let workingDirectoryURL: URL = {
-            if let cwd = opts.workingDirectoryPath, !cwd.isEmpty {
-                return URL(fileURLWithPath: cwd, isDirectory: true).standardizedFileURL
-            }
-            return URL(fileURLWithPath: FileManager.default.currentDirectoryPath, isDirectory: true)
-        }()
-
-        let contextPrompt = await OhmContextLayer.buildSystemPrompt(
-            prompt: opts.prompt,
-            isPrivateSpace: opts.isPrivate,
-            includeMCPToolGuidance: true,
-            permissionMode: effectivePermissionMode,
-            workingDirectory: workingDirectoryURL
-        )
-
-        var systemPromptParts: [String] = [contextPrompt]
-        if let space = opts.space, !space.isEmpty, !opts.isPrivate {
-            systemPromptParts.append("Target Ohm Space: \(space)")
-        }
+        var systemPromptParts = [
+            OhmContextLayer.execPrompt(
+                isPrivateSpace: opts.isPrivate, permissionMode: opts.permissionMode,
+                workingDirectory: folder)
+        ]
         systemPromptParts.append("Reasoning Effort: \(opts.effortLabel)")
         let live = OhmSocketClient(target: target)
         let liveSocketPath =
             (!opts.isPrivate && FileManager.default.fileExists(atPath: live.socketPath)) ? live.socketPath : nil
+        var bridgeArguments = ["mcp"]
+        if let space = opts.space, !space.isEmpty, !opts.isPrivate {
+            systemPromptParts.append("Target Ohm Space: \(space)")
+            if liveSocketPath != nil {
+                do {
+                    let open = try openSpace(space, from: live)
+                    bridgeArguments += ["--home-space", open.id.uuidString]
+                    if let context = open.context { systemPromptParts.append(context) }
+                } catch {
+                    fail("ohm exec: \(OhmSocketClient.plainMessage("\(error)"))")
+                }
+            }
+        }
+        let transport = matchedHarness.makeTransport(ohmBinaryPath: ohmPath, ohmMCPBaseArgs: bridgeArguments)
         let req = HarnessRequest(
             sessionID: sessionID,
             prompt: opts.prompt,
@@ -1533,15 +1439,17 @@ struct OhmCLI {
             model: opts.model,
             reasoningEffort: opts.effort,
             fastMode: opts.fastMode,
-            workingDirectory: workingDirectoryURL,
+            workingDirectory: folder,
             policyContext: AgentPolicyContext(
                 isPrivateSpace: opts.isPrivate,
                 trustDialMode: opts.trustDialMode
             ),
-            permissionMode: effectivePermissionMode,
+            permissionMode: opts.permissionMode,
             mcpSocketPath: liveSocketPath,
             mcpNonce: liveSocketPath == nil ? nil : live.resolvedNonce()
         )
+
+        if let warning = folderWarning(for: req) { fputs("ohm exec: \(warning)\n", stderr) }
 
         let emitJSON = opts.asJSON
         let failedFlag = ManagedExitCode()

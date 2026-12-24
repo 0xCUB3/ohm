@@ -1122,7 +1122,7 @@ public final class ProviderAuthController {
             // Only remove Ohm's profile token and record `.signed-out` so existing `settings.json`
             // (including GCP project/location) is preserved and terminal `agy` stays signed in.
             do {
-                try AntigravityProfileSupport.markSignedOutOrThrow(
+                try AntigravityProfileSupport.markSignedOut(
                     profileDir: AntigravityProfileSupport.profileDirectory(for: providerID)
                 )
                 return nil
@@ -1268,10 +1268,6 @@ public final class ProviderAuthController {
             return code
         }
         return trimmed.contains(where: \.isWhitespace) ? nil : trimmed
-    }
-
-    func shouldAutoOpenAuthorizationURL() -> Bool {
-        !didOpenAuthorizationURL
     }
 
     @discardableResult

@@ -1,8 +1,7 @@
 import AppKit
 
 /// A command the menu bar offers beside Ohm's shortcut commands, which the
-/// shell runs: the application's own, under the application's and the Help
-/// menus, and the few of a page's that no shortcut names.
+/// shell runs, under the application's menu.
 @MainActor
 struct BrowserMacApplicationAction: Hashable {
     // MARK: - Static Variables
@@ -16,36 +15,30 @@ struct BrowserMacApplicationAction: Hashable {
     static let settings = BrowserMacApplicationAction(
         name: "settings", title: "Settings…", symbol: "gearshape", keyEquivalent: ","
     ) { $0.openSettings() }
-    /// Ends every agent's connection and keeps agents out of the tabs they
-    /// used until Ohm quits, while any agent is connected.
-    static let stopAllAgents = BrowserMacApplicationAction(
-        name: "stop-all-agents", title: "Stop All Agents", symbol: "stop.circle",
-        isEnabled: { $0.hasConnectedAgents }, perform: { $0.stopAllAgents() })
-    static let gettingStarted = BrowserMacApplicationAction(
-        name: "getting-started", title: "Getting Started with Ohm", symbol: "graduationcap"
-    ) { $0.openGettingStarted() }
-    /// Translates the whole shown page, offered while the translation toolbar
-    /// is.
-    static let translatePage = BrowserMacApplicationAction(
-        name: "translate-page", title: "Translate Page", symbol: "translate", offeredWith: .toggleTranslationToolbar,
-        isEnabled: { $0.pageActions?.canPerform(.toggleTranslationToolbar) == true },
-        perform: { $0.pageActions?.translatePage() })
-    static let all: [BrowserMacApplicationAction] = [
-        about, updates, settings, stopAllAgents, gettingStarted, translatePage,
-    ]
+    static let passwords = BrowserMacApplicationAction(name: "passwords", title: "Passwords…", symbol: "key") {
+        $0.openPasswords()
+    }
+    static let commandLineAgents = BrowserMacApplicationAction(
+        name: "commandLineAgents", title: "Stop Command Line Agents", symbol: "stop.circle", keyEquivalent: ".",
+        modifiers: [.command, .option],
+        titled: { $0.commandLine?.isStopped == true ? "Let Command Line Agents Continue" : nil },
+        isEnabled: { $0.commandLine?.isListening == true },
+        perform: {
+            guard let agents = $0.commandLine else { return }
+            if agents.isStopped { agents.letAgentsContinue() } else { agents.stopAgents() }
+        })
 
     // MARK: - Variables
 
     /// The action's name, which identifies it.
     nonisolated let name: String
-    let title: LocalizedStringResource
+    private let title: LocalizedStringResource
     /// The symbol its menu item shows, or none.
     let symbol: String?
-    /// The key that runs it with Command, or none.
+    /// The key that runs it with `modifiers`, or none.
     let keyEquivalent: String
-    /// The shortcut command the device must offer for the menu to show the
-    /// action, or nil when it always shows.
-    let offeredWith: ShortcutCommand?
+    let modifiers: NSEvent.ModifierFlags
+    private let otherTitle: @MainActor (BrowserMacShell) -> LocalizedStringResource?
     private let availability: @MainActor (BrowserMacShell) -> Bool
     private let run: @MainActor (BrowserMacShell) -> Void
 
@@ -53,24 +46,25 @@ struct BrowserMacApplicationAction: Hashable {
 
     private init(
         name: String, title: LocalizedStringResource, symbol: String? = nil, keyEquivalent: String = "",
-        offeredWith: ShortcutCommand? = nil, isEnabled: @escaping @MainActor (BrowserMacShell) -> Bool = { _ in true },
+        modifiers: NSEvent.ModifierFlags = .command,
+        titled: @escaping @MainActor (BrowserMacShell) -> LocalizedStringResource? = { _ in nil },
+        isEnabled: @escaping @MainActor (BrowserMacShell) -> Bool = { _ in true },
         perform: @escaping @MainActor (BrowserMacShell) -> Void
     ) {
         self.name = name
         self.title = title
         self.symbol = symbol
         self.keyEquivalent = keyEquivalent
-        self.offeredWith = offeredWith
+        self.modifiers = modifiers
+        otherTitle = titled
         availability = isEnabled
         run = perform
     }
 
     // MARK: - Actions - Running
 
-    /// Whether the menu shows the action, as the read model `state` says.
-    func isOffered(in state: CoreState) -> Bool {
-        offeredWith?.isOffered(in: state) ?? true
-    }
+    /// What its menu item says now.
+    func title(in shell: BrowserMacShell) -> String { String(localized: otherTitle(shell) ?? title) }
 
     /// Whether `shell` can run the action now.
     func isEnabled(in shell: BrowserMacShell) -> Bool {

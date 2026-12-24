@@ -13,14 +13,6 @@ public struct MemoryFileStamp: Sendable, Equatable, Hashable {
     public let modifiedNanoseconds: Int64
     public let changedNanoseconds: Int64
 
-    public init(device: Int64, inode: Int64, size: Int64, modifiedNanoseconds: Int64, changedNanoseconds: Int64) {
-        self.device = device
-        self.inode = inode
-        self.size = size
-        self.modifiedNanoseconds = modifiedNanoseconds
-        self.changedNanoseconds = changedNanoseconds
-    }
-
     /// `lstat` of a regular file, or `nil` when it is missing, a symlink, or not a regular file.
     public static func of(path: String) -> MemoryFileStamp? {
         var st = stat()
@@ -154,6 +146,14 @@ extension MemorySearchIndex {
         ftsTableCache.removeAll()
         if handleBox.close() {
             spy?.recordIndexOperation("close")
+        }
+    }
+
+    /// Closes the connection and deletes the index, which the next query starts anew.
+    func discard() {
+        close()
+        for suffix in ["", "-wal", "-shm"] {
+            try? FileManager.default.removeItem(atPath: databaseURL.path + suffix)
         }
     }
 

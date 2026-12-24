@@ -16,15 +16,13 @@ Use any of these paths:
 - Drag a sidebar tab onto the current page.
 - Open the tab context menu and choose the Split View action.
 - Right-click or touch and hold a page link, then choose **Open Link in Split View**.
-- Run **Split With Next Tab** from the command palette or assign it a shortcut.
+- Run **Split With Next Tab** from the command bar or assign it a shortcut.
 
 A one-card placeholder lets you add the next tab without losing the first page.
 
 ## Focus a card
 
 Click or tap a card. On a keyboard, use **Control-Command-Left** and **Control-Command-Right**. The address, Back and Forward, Reload, Find, Reader, page tools, Peek, and extension popups follow the focused card.
-
-On Mac, turn on **Focus follows pointer** in **Settings → Tabs** to make pointer movement choose the active card automatically.
 
 ## Resize and reorder
 

@@ -21,16 +21,22 @@ enum BrowserEngineRegistration {
     /// public find API has no match count. On the Mac, before-unload uses
     /// WebKit's desktop close and prompt SPI; a WebKit without it closes pages
     /// without asking.
-    static let webKit = BrowserAdapterRegistration(
-        kind: .webKit,
-        implementation: webKitImplementation,
-        supported: [
-            .pages, .navigation, .find, .zoom, .interactionState, .pageResidency,
-            .popups, .workspaceProfiles, .workspaceTransfer, .profileDeletion,
-            .contentBlocking, .downloads, .permissions, .reader, .translation,
-            .selectionTranslation, .localFiles, .protectedMedia, .pdf, .webArchive, .print,
-        ] + desktopWebKit,
-        archiveFormat: .webArchive)
+    static let webKit = webKit(extensions: [])
+    /// WebKit where the composition also runs Chrome Web Store extensions in it.
+    static let webKitWithExtensions = webKit(extensions: [.extensions])
+
+    private static func webKit(extensions: [EngineCapability]) -> BrowserAdapterRegistration {
+        BrowserAdapterRegistration(
+            kind: .webKit,
+            implementation: webKitImplementation,
+            supported: [
+                .pages, .navigation, .find, .zoom, .interactionState, .pageResidency,
+                .popups, .workspaceProfiles, .workspaceTransfer, .profileDeletion,
+                .contentBlocking, .downloads, .permissions, .reader, .translation,
+                .selectionTranslation, .localFiles, .protectedMedia, .pdf, .webArchive, .print,
+            ] + desktopWebKit + extensions,
+            archiveFormat: .webArchive)
+    }
 
     /// The native macOS Chromium host with Ohm's page and profile ports.
     ///
@@ -52,9 +58,11 @@ enum BrowserEngineRegistration {
     /// - A page's web notifications reach Ohm's own system delivery, which
     ///   the WebKit pages share; a service worker's or an extension's
     ///   notifications are closed without showing.
-    /// - Content blocking checks each request of a page against the core's
-    ///   filter; Ohm's cosmetic bridge hides what the lists hide, as on
-    ///   WebKit. Scriptlets are not applied.
+    /// - Content blocking checks each request of a page, its workers and its
+    ///   WebSockets against the core's filter, and counts what it stops. The
+    ///   lists' scriptlets run in every document, in the page's own world and
+    ///   in one of Ohm's, and Ohm's cosmetic bridge hides what the lists hide,
+    ///   as on WebKit.
     static let chromium = BrowserAdapterRegistration(
         kind: .chromium,
         implementation: .chromiumMacOS,

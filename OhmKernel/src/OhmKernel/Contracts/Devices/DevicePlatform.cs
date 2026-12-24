@@ -36,7 +36,7 @@ public sealed class DevicePlatform {
         supportsMenuSelectionActions: false,
         supportsCompactHeaderActions: false,
         supportsDeveloperTools: true,
-        supportsDeveloperToolbar: true,
+        supportsDeveloperToolbar: false,
         supportsPageCapture: true,
         supportsHardReload: true,
         supportsMultipleEngines: true,

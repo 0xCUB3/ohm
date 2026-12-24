@@ -1,8 +1,8 @@
 import SwiftUI
 
 /// The floating player's controls, laid out as the system's own player lays
-/// them out: closing, returning and Settings at the top, playback in the
-/// middle and the timeline along the bottom, each on its own glass.
+/// them out: closing and returning at the top, playback in the middle and the
+/// timeline along the bottom, each on its own glass.
 enum BrowserPictureInPictureControls {
     // MARK: - Types
 
@@ -12,11 +12,10 @@ enum BrowserPictureInPictureControls {
         let skip: (TimeInterval) -> Void
         let seek: (TimeInterval) -> Void
         let restore: () -> Void
-        let settings: () -> Void
         let close: () -> Void
     }
 
-    /// Close, Return to Tab and Settings, in one capsule at the top's middle.
+    /// Close and Return to Tab, in one capsule at the top's middle.
     struct Top: View {
         let actions: Actions
 
@@ -24,7 +23,6 @@ enum BrowserPictureInPictureControls {
             HStack(spacing: 4) {
                 control("Close", symbol: "xmark", action: actions.close)
                 control("Return to Tab", symbol: "pip.exit", action: actions.restore)
-                control("Picture in Picture Settings", symbol: "gearshape", action: actions.settings)
             }
             .padding(4)
             .background(.ultraThinMaterial, in: Capsule())

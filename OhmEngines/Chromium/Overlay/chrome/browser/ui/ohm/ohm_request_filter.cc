@@ -10,9 +10,11 @@
 
 #include <algorithm>
 #include <atomic>
+#include <map>
 #include <optional>
 #include <string>
 #include <utility>
+#include <vector>
 
 #include "base/base64.h"
 #include "base/byte_size.h"
@@ -20,13 +22,20 @@
 #include "base/no_destructor.h"
 #include "base/task/sequenced_task_runner.h"
 #include "base/task/thread_pool.h"
+#include "base/time/time.h"
 #include "chrome/browser/ui/ohm/ohm_chrome_hooks.h"
 #include "chrome/browser/ui/ohm/ohm_content_filter.h"
 #include "chrome/browser/ui/ohm/ohm_core.h"
 #include "chrome/browser/ui/ohm/ohm_engine_binding.h"
 #include "chrome/browser/ui/ohm/ohm_engine_page.h"
+#include "content/public/browser/browser_context.h"
+#include "content/public/browser/browser_task_traits.h"
+#include "content/public/browser/browser_thread.h"
 #include "content/public/browser/render_frame_host.h"
+#include "content/public/browser/visibility.h"
 #include "content/public/browser/web_contents.h"
+#include "extensions/browser/api/web_request/web_request_api.h"
+#include "extensions/browser/browser_context_keyed_api_factory.h"
 #include "mojo/public/cpp/bindings/pending_receiver.h"
 #include "mojo/public/cpp/bindings/pending_remote.h"
 #include "mojo/public/cpp/bindings/receiver_set.h"
@@ -35,6 +44,8 @@
 #include "mojo/public/cpp/system/data_pipe.h"
 #include "net/base/isolation_info.h"
 #include "net/base/net_errors.h"
+#include "net/base/schemeful_site.h"
+#include "net/http/http_request_headers.h"
 #include "net/http/http_response_headers.h"
 #include "net/url_request/redirect_info.h"
 #include "services/network/public/cpp/http_request_headers_update_params.h"
@@ -46,12 +57,17 @@
 #include "services/network/public/mojom/url_loader.mojom.h"
 #include "services/network/public/mojom/url_loader_factory.mojom.h"
 #include "services/network/public/mojom/url_response_head.mojom.h"
+#include "services/network/public/mojom/websocket.mojom.h"
+#include "third_party/blink/public/mojom/loader/resource_load_info.mojom-shared.h"
 #include "url/origin.h"
 #include "url/scheme_host_port.h"
 
 namespace ohm {
 
 namespace {
+
+// How long what the filter stopped waits to be reported together.
+constexpr base::TimeDelta kReportInterval = base::Milliseconds(250);
 
 using SlotCheck = int32_t (*)(const ohm_content_filter_slot_t* slot,
                               const ohm_content_filter_request_t* request,
@@ -135,10 +151,15 @@ scoped_refptr<base::SequencedTaskRunner> FilterSequence() {
   return *sequence;
 }
 
-// What the content filter calls a request's destination. A main frame's or a
-// fenced frame's own document is never filtered.
-std::optional<uint8_t> KindOf(network::mojom::RequestDestination destination) {
+// What the content filter calls a request. A main frame's or a fenced frame's
+// own document is never filtered. Only its resource type tells a beacon or a
+// link's ping from a script's own fetch.
+std::optional<uint8_t> KindOf(const network::ResourceRequest& request) {
   using Destination = network::mojom::RequestDestination;
+  const Destination destination = request.destination;
+  if (request.resource_type == static_cast<int>(blink::mojom::ResourceType::kPing)) {
+    return OHM_CONTENT_FILTER_PING;
+  }
   switch (destination) {
     case Destination::kDocument:
     case Destination::kFencedframe:
@@ -189,18 +210,21 @@ ohm_content_filter_text_t Text(const std::string& text) {
   return {reinterpret_cast<const uint8_t*>(text.data()), text.size()};
 }
 
+// The page a factory's requests belong to: its filter, the document they count
+// for, and the address of the top-level page.
+struct Asker {
+  scoped_refptr<PageFilter> filter;
+  uint64_t document;
+  std::string top;
+};
+
 // What a request asks for, or the request a redirect makes of it.
 struct Asked {
   GURL url;
   std::string method;
-  network::mojom::RequestDestination destination;
+  std::optional<uint8_t> kind;
   std::optional<url::Origin> initiator;
 };
-
-bool IsFrame(network::mojom::RequestDestination destination) {
-  return destination == network::mojom::RequestDestination::kIframe ||
-         destination == network::mojom::RequestDestination::kFrame;
-}
 
 // What the filter in force decides for `asked` of a page that shows `top`,
 // the top-level page the request belongs to, as Brave passes it: a filter's
@@ -211,15 +235,13 @@ Verdict Decide(const Asked& asked, const PageFilter& page, const std::string& to
   const ohm_content_filter_slot_t* slot = Filter().slot.load();
   const SlotCheck check = Filter().check.load();
   const BufferFree free = Filter().free.load();
-  if (!slot || !check || !free || !page.Blocks()) return {};
+  if (!slot || !check || !free || !page.Blocks() || !asked.kind) return {};
   if (!asked.url.SchemeIsHTTPOrHTTPS() && !asked.url.SchemeIsWSOrWSS()) return {};
-  const std::optional<uint8_t> kind = KindOf(asked.destination);
-  if (!kind) return {};
   const std::string& url = asked.url.possibly_invalid_spec();
   const std::string source = !top.empty()       ? top
                              : asked.initiator ? asked.initiator->GetURL().possibly_invalid_spec()
                                                : url;
-  const ohm_content_filter_request_t request{Text(url), Text(source), *kind, MethodOf(asked.method)};
+  const ohm_content_filter_request_t request{Text(url), Text(source), *asked.kind, MethodOf(asked.method)};
   ohm_content_filter_decision_t decision{OHM_CONTENT_FILTER_ALLOW};
   ohm_content_filter_buffer_t redirect{nullptr, 0};
   if (check(slot, &request, &decision, &redirect) != OHM_CONTENT_FILTER_OK) return {};
@@ -231,11 +253,20 @@ Verdict Decide(const Asked& asked, const PageFilter& page, const std::string& to
   return verdict;
 }
 
+// The same, counting for `asker`'s document a request the filter stops. On the
+// filter sequence.
+Verdict Check(const Asked& asked, const Asker& asker) {
+  Verdict verdict = Decide(asked, *asker.filter, asker.top);
+  if (verdict.verdict != OHM_CONTENT_FILTER_ALLOW) {
+    asker.filter->Count(asker.document, asked.url.GetHost());
+  }
+  return verdict;
+}
+
 // Answers `client` for a request or hop the filter did not allow: with the
 // resource it redirects to, for anything but a frame, or as blocked.
-void Refuse(network::mojom::URLLoaderClient& client, const Verdict& verdict,
-            network::mojom::RequestDestination destination) {
-  if (verdict.verdict == OHM_CONTENT_FILTER_REDIRECT && !IsFrame(destination)) {
+void Refuse(network::mojom::URLLoaderClient& client, const Verdict& verdict, const Asked& asked) {
+  if (verdict.verdict == OHM_CONTENT_FILTER_REDIRECT && asked.kind != OHM_CONTENT_FILTER_SUBDOCUMENT) {
     if (auto resource = DataURL(verdict.redirect)) {
       Serve(client, resource->first, resource->second);
       return;
@@ -258,9 +289,9 @@ class FilteringLoader final : public network::mojom::URLLoader, public network::
                     const network::ResourceRequest& request,
                     mojo::PendingRemote<network::mojom::URLLoaderClient> client,
                     const net::MutableNetworkTrafficAnnotationTag& annotation,
-                    scoped_refptr<PageFilter> page,
-                    std::string top) {
-    auto* filtering = new FilteringLoader(std::move(loader), std::move(client), request, std::move(page), std::move(top));
+                    Asked asked,
+                    Asker asker) {
+    auto* filtering = new FilteringLoader(std::move(loader), std::move(client), std::move(asked), std::move(asker));
     target.CreateLoaderAndStart(filtering->target_loader_.BindNewPipeAndPassReceiver(), request_id, options, request,
                                 filtering->target_client_.BindNewPipeAndPassRemote(), annotation);
     // The loader that serves the request may close its pipe before its
@@ -297,9 +328,9 @@ class FilteringLoader final : public network::mojom::URLLoader, public network::
   void OnReceiveRedirect(const net::RedirectInfo& redirect_info, network::mojom::URLResponseHeadPtr head) override {
     asked_.url = redirect_info.new_url;
     asked_.method = redirect_info.new_method;
-    const Verdict verdict = Decide(asked_, *page_, top_);
+    const Verdict verdict = Check(asked_, asker_);
     if (verdict.verdict != OHM_CONTENT_FILTER_ALLOW) {
-      Refuse(*client_, verdict, asked_.destination);
+      Refuse(*client_, verdict, asked_);
       Gone();
       return;
     }
@@ -319,14 +350,12 @@ class FilteringLoader final : public network::mojom::URLLoader, public network::
  private:
   FilteringLoader(mojo::PendingReceiver<network::mojom::URLLoader> loader,
                   mojo::PendingRemote<network::mojom::URLLoaderClient> client,
-                  const network::ResourceRequest& request,
-                  scoped_refptr<PageFilter> page,
-                  std::string top)
+                  Asked asked,
+                  Asker asker)
       : loader_receiver_(this, std::move(loader)),
         client_(std::move(client)),
-        asked_{request.url, request.method, request.destination, request.request_initiator},
-        page_(std::move(page)),
-        top_(std::move(top)) {
+        asked_(std::move(asked)),
+        asker_(std::move(asker)) {
     loader_receiver_.set_disconnect_handler(base::BindOnce(&FilteringLoader::Gone, base::Unretained(this)));
   }
 
@@ -339,8 +368,7 @@ class FilteringLoader final : public network::mojom::URLLoader, public network::
   mojo::Remote<network::mojom::URLLoader> target_loader_;
   mojo::Receiver<network::mojom::URLLoaderClient> target_client_{this};
   Asked asked_;
-  const scoped_refptr<PageFilter> page_;
-  const std::string top_;
+  const Asker asker_;
 };
 
 // A factory in front of the one a page's document or frame navigation would
@@ -351,9 +379,8 @@ class FilteringFactory final : public network::mojom::URLLoaderFactory {
  public:
   static void Start(mojo::PendingReceiver<network::mojom::URLLoaderFactory> receiver,
                     mojo::PendingRemote<network::mojom::URLLoaderFactory> target,
-                    scoped_refptr<PageFilter> page,
-                    std::string top) {
-    new FilteringFactory(std::move(receiver), std::move(target), std::move(page), std::move(top));
+                    Asker asker) {
+    new FilteringFactory(std::move(receiver), std::move(target), std::move(asker));
   }
 
   FilteringFactory(const FilteringFactory&) = delete;
@@ -365,18 +392,18 @@ class FilteringFactory final : public network::mojom::URLLoaderFactory {
                             const network::ResourceRequest& request,
                             mojo::PendingRemote<network::mojom::URLLoaderClient> client,
                             const net::MutableNetworkTrafficAnnotationTag& annotation) override {
-    const Asked asked{request.url, request.method, request.destination, request.request_initiator};
-    const Verdict verdict = Decide(asked, *page_, top_);
+    Asked asked{request.url, request.method, KindOf(request), request.request_initiator};
+    const Verdict verdict = Check(asked, asker_);
     if (verdict.verdict != OHM_CONTENT_FILTER_ALLOW) {
       mojo::Remote<network::mojom::URLLoaderClient> refused(std::move(client));
-      Refuse(*refused, verdict, request.destination);
+      Refuse(*refused, verdict, asked);
       return;
     }
     // A request whose redirects could be blocked passes through a loader
     // that checks each of them; the rest go straight on.
-    if (page_->Blocks() && KindOf(request.destination)) {
+    if (asker_.filter->Blocks() && asked.kind) {
       FilteringLoader::Start(*target_, std::move(loader), request_id, options, request, std::move(client), annotation,
-                             page_, top_);
+                             std::move(asked), asker_);
       return;
     }
     target_->CreateLoaderAndStart(std::move(loader), request_id, options, request, std::move(client), annotation);
@@ -389,9 +416,8 @@ class FilteringFactory final : public network::mojom::URLLoaderFactory {
  private:
   FilteringFactory(mojo::PendingReceiver<network::mojom::URLLoaderFactory> receiver,
                    mojo::PendingRemote<network::mojom::URLLoaderFactory> target,
-                   scoped_refptr<PageFilter> page,
-                   std::string top)
-      : target_(std::move(target)), page_(std::move(page)), top_(std::move(top)) {
+                   Asker asker)
+      : target_(std::move(target)), asker_(std::move(asker)) {
     receivers_.Add(this, std::move(receiver));
     receivers_.set_disconnect_handler(
         base::BindRepeating(&FilteringFactory::ReceiverGone, base::Unretained(this)));
@@ -408,34 +434,193 @@ class FilteringFactory final : public network::mojom::URLLoaderFactory {
 
   mojo::ReceiverSet<network::mojom::URLLoaderFactory> receivers_;
   mojo::Remote<network::mojom::URLLoaderFactory> target_;
-  const scoped_refptr<PageFilter> page_;
-  const std::string top_;
+  const Asker asker_;
 };
 
-// The top-level page a factory's requests belong to: the top frame of the
-// document it serves, or for a frame's navigation, the page around the frame.
-std::string TopLevelURL(content::RenderFrameHost* frame, const net::IsolationInfo& isolation_info) {
+// The top-level page the requests of a page's own factory belong to: the top
+// frame of the document it serves, or the page around the frame that
+// navigates or runs the worker. A main frame's own navigation has none.
+std::string TopLevelURL(content::RenderFrameHost* frame,
+                        content::ContentBrowserClient::URLLoaderFactoryType type,
+                        const net::IsolationInfo& isolation_info) {
   std::optional<url::Origin> top = isolation_info.top_frame_origin();
-  if (!top && frame->GetParentOrOuterDocument()) top = frame->GetOutermostMainFrame()->GetLastCommittedOrigin();
+  if (!top && (frame->GetParentOrOuterDocument() ||
+               type != content::ContentBrowserClient::URLLoaderFactoryType::kNavigation)) {
+    top = frame->GetOutermostMainFrame()->GetLastCommittedOrigin();
+  }
   if (!top) return {};
   const GURL url = top->GetTupleOrPrecursorTupleIfOpaque().GetURL();
   return url.is_valid() ? url.spec() : std::string();
 }
 
+// The filters of the sites whose shared and service workers run, by profile
+// and site, for as long as a worker of theirs loads through one. On the UI
+// thread.
+using SiteFilters = std::map<std::pair<std::string, url::Origin>, scoped_refptr<PageFilter>>;
+
+SiteFilters& WorkerFilters() {
+  static base::NoDestructor<SiteFilters> filters;
+  return *filters;
+}
+
+// The page that shows the site at `origin` in the profile `profile`, one on
+// screen before the others, or nullptr.
+EnginePage* PageShowing(const std::string& profile, const url::Origin& origin) {
+  EnginePage* showing = nullptr;
+  for (EnginePage* page : EngineBinding::Get().LivePages()) {
+    content::WebContents* contents = page->web_contents();
+    if (contents->GetBrowserContext()->UniqueId() != profile ||
+        contents->GetPrimaryMainFrame()->GetLastCommittedOrigin() != origin) {
+      continue;
+    }
+    showing = page;
+    if (contents->GetVisibility() == content::Visibility::VISIBLE) break;
+  }
+  return showing;
+}
+
+// The filter for a worker without a page of its own, which `initiator` runs in
+// `context` for the site `isolation_info` names: whether it blocks is the
+// core's answer for that site in the profile. Null in a profile no page of
+// Ohm's shows, and for an extension's worker.
+std::optional<Asker> WorkerAsker(content::BrowserContext& context,
+                                 const url::Origin& initiator,
+                                 const net::IsolationInfo& isolation_info) {
+  const std::optional<url::Origin>& top = isolation_info.top_frame_origin();
+  const url::Origin site =
+      top && net::SchemefulSite(*top) != net::SchemefulSite(initiator) ? *top : initiator;
+  const GURL url = site.GetURL();
+  if (!url.SchemeIsHTTPOrHTTPS()) return std::nullopt;
+  const std::string profile = context.UniqueId();
+  SiteFilters& filters = WorkerFilters();
+  std::erase_if(filters, [](const auto& kept) { return kept.second->HasOneRef(); });
+  scoped_refptr<PageFilter>& filter = filters[{profile, site}];
+  if (!filter) {
+    const auto pages = EngineBinding::Get().LivePages();
+    const auto page = std::ranges::find_if(
+        pages, [&](EnginePage* live) { return live->web_contents()->GetBrowserContext() == &context; });
+    if (page == pages.end()) {
+      filters.erase({profile, site});
+      return std::nullopt;
+    }
+    filter = base::MakeRefCounted<PageFilter>(base::BindRepeating(
+        [](const std::string& showing, const url::Origin& at, uint64_t, const BlockedHosts& hosts) {
+          if (EnginePage* shown = PageShowing(showing, at)) {
+            shown->Blocked(shown->RequestFilter()->document(), hosts);
+          }
+        },
+        profile, site));
+    filter->SetBlocks(EngineBinding::Get().BlocksContent((*page)->id(), url));
+  }
+  return Asker{filter, 0, url.spec()};
+}
+
 }  // namespace
 
-void FilterRequests(content::RenderFrameHost* frame,
+PageFilter::PageFilter(Report report) : report_(std::move(report)) {}
+
+PageFilter::~PageFilter() = default;
+
+void PageFilter::Count(uint64_t document, const std::string& host) {
+  if (document != counted_document_) {
+    Send();
+    counted_document_ = document;
+  }
+  ++counted_[host];
+  if (report_due_) return;
+  report_due_ = true;
+  FilterSequence()->PostDelayedTask(FROM_HERE, base::BindOnce(
+                                                   [](scoped_refptr<PageFilter> filter) {
+                                                     filter->report_due_ = false;
+                                                     filter->Send();
+                                                   },
+                                                   base::WrapRefCounted(this)),
+                                    kReportInterval);
+}
+
+void PageFilter::Send() {
+  if (counted_.empty()) return;
+  content::GetUIThreadTaskRunner({})->PostTask(
+      FROM_HERE, base::BindOnce(report_, counted_document_, std::exchange(counted_, {})));
+}
+
+void FilterRequests(content::BrowserContext* context,
+                    content::RenderFrameHost* frame,
                     content::ContentBrowserClient::URLLoaderFactoryType type,
+                    const url::Origin& initiator,
                     const net::IsolationInfo& isolation_info,
                     network::URLLoaderFactoryBuilder& builder) {
   using Type = content::ContentBrowserClient::URLLoaderFactoryType;
-  if (!IsEnabled() || !frame || (type != Type::kDocumentSubResource && type != Type::kNavigation)) return;
-  EnginePage* page = EngineBinding::Get().PageFor(content::WebContents::FromRenderFrameHost(frame));
-  if (!page) return;
-  std::string top = TopLevelURL(frame, isolation_info);
+  if (!IsEnabled()) return;
+  std::optional<Asker> asker;
+  switch (type) {
+    case Type::kNavigation:
+    case Type::kDocumentSubResource:
+    case Type::kWorkerMainResource:
+    case Type::kWorkerSubResource:
+    case Type::kServiceWorkerSubResource:
+    case Type::kPrefetch:
+    case Type::kEarlyHints:
+      if (!frame) {
+        if (context) asker = WorkerAsker(*context, initiator, isolation_info);
+      } else if (EnginePage* page = EngineBinding::Get().PageFor(content::WebContents::FromRenderFrameHost(frame))) {
+        asker = Asker{page->RequestFilter(), page->RequestFilter()->document(), TopLevelURL(frame, type, isolation_info)};
+      }
+      break;
+    // A download the person keeps, a service worker's own script, which its
+    // site cannot run without, and the developer tools.
+    case Type::kDownload:
+    case Type::kServiceWorkerScript:
+    case Type::kDevTools:
+      break;
+  }
+  if (!asker) return;
   auto [receiver, target] = builder.Append();
   FilterSequence()->PostTask(FROM_HERE, base::BindOnce(&FilteringFactory::Start, std::move(receiver),
-                                                       std::move(target), page->RequestFilter(), std::move(top)));
+                                                       std::move(target), *std::move(asker)));
+}
+
+void BlockInWorkers(content::BrowserContext& context, const url::Origin& origin, bool blocks) {
+  const auto kept = WorkerFilters().find({context.UniqueId(), origin});
+  if (kept != WorkerFilters().end()) kept->second->SetBlocks(blocks);
+}
+
+bool FiltersWebSockets(content::RenderFrameHost* frame) {
+  EnginePage* page = IsEnabled() && frame
+                         ? EngineBinding::Get().PageFor(content::WebContents::FromRenderFrameHost(frame))
+                         : nullptr;
+  return page && page->RequestFilter()->Blocks();
+}
+
+bool FilterWebSocket(content::RenderFrameHost* frame,
+                     const GURL& url,
+                     const std::optional<std::string>& user_agent,
+                     content::ContentBrowserClient::WebSocketFactory& factory,
+                     mojo::PendingRemote<network::mojom::WebSocketHandshakeClient>& client,
+                     content::ContentBrowserClient::WebSocketOptions& options) {
+  if (!FiltersWebSockets(frame)) return false;
+  const scoped_refptr<PageFilter> filter =
+      EngineBinding::Get().PageFor(content::WebContents::FromRenderFrameHost(frame))->RequestFilter();
+  const Asked asked{url, net::HttpRequestHeaders::kGetMethod, OHM_CONTENT_FILTER_WEBSOCKET,
+                    frame->GetLastCommittedOrigin()};
+  const std::string top = frame->GetOutermostMainFrame()->GetLastCommittedOrigin().GetURL().spec();
+  if (Decide(asked, *filter, top).verdict != OHM_CONTENT_FILTER_ALLOW) {
+    FilterSequence()->PostTask(
+        FROM_HERE, base::BindOnce(&PageFilter::Count, filter, filter->document(), url.GetHost()));
+    // The page hears that the connection failed.
+    client.reset();
+    return true;
+  }
+  auto* web_request =
+      extensions::BrowserContextKeyedAPIFactory<extensions::WebRequestAPI>::Get(frame->GetBrowserContext());
+  if (web_request && web_request->MayHaveProxiesForFrame(frame)) return false;
+  std::vector<network::mojom::HttpHeaderPtr> headers;
+  if (user_agent) {
+    headers.push_back(network::mojom::HttpHeader::New(net::HttpRequestHeaders::kUserAgent, *user_agent));
+  }
+  std::move(factory).Run(url, std::move(headers), std::move(client), mojo::NullRemote(),
+                         std::move(options.header_client));
+  return true;
 }
 
 namespace {

@@ -2,36 +2,65 @@ import SwiftUI
 import UIKit
 import WebKit
 
-struct OrbitSandboxedVisualWebView: UIViewRepresentable {
+/// The page an Ask visual is drawn in, which lets the chat behind it show and scroll.
+final class OrbitAskVisualWebView: WKWebView {
     // MARK: - Variables
 
-    let html: String
-    @Binding var contentHeight: CGFloat
+    /// Whether the page scrolls, as it does in a sheet.
+    var scrollsItself = false {
+        didSet { scrollView.isScrollEnabled = scrollsItself }
+    }
+
+    // MARK: - Actions
+
+    func showNothingBehind() {
+        isOpaque = false
+        backgroundColor = .clear
+        underPageBackgroundColor = .clear
+        scrollView.backgroundColor = .clear
+        scrollView.isScrollEnabled = false
+        scrollView.contentInsetAdjustmentBehavior = .never
+        for drag in interactions where drag is UIDragInteraction || drag is UIDropInteraction {
+            removeInteraction(drag)
+        }
+    }
+}
+
+/// Shows a visual's page in the chat. The page belongs to the visual, which
+/// may take it back or show it elsewhere.
+struct OrbitAskVisualSurface: UIViewRepresentable {
+    // MARK: - Variables
+
+    let webView: OrbitAskVisualWebView
 
     // MARK: - UIViewRepresentable
 
-    func makeCoordinator() -> OrbitAskVisualDocument {
-        let contentHeight = $contentHeight
-        return OrbitAskVisualDocument { height in
-            if abs(contentHeight.wrappedValue - height) > 2 {
-                contentHeight.wrappedValue = height
-            }
-        }
+    func makeUIView(context: Context) -> UIView {
+        let view = UIView()
+        hold(in: view)
+        return view
     }
 
-    func makeUIView(context: Context) -> WKWebView {
-        let webView = context.coordinator.makeWebView(html: html)
-        webView.isOpaque = false
-        webView.backgroundColor = .clear
-        webView.scrollView.isScrollEnabled = false
-        return webView
+    func updateUIView(_ view: UIView, context: Context) {
+        hold(in: view)
     }
 
-    func updateUIView(_ webView: WKWebView, context: Context) {
-        context.coordinator.loadIfNeeded(html, in: webView)
+    static func dismantleUIView(_ view: UIView, coordinator: ()) {
+        for shown in view.subviews { shown.removeFromSuperview() }
     }
 
-    static func dismantleUIView(_ webView: WKWebView, coordinator: OrbitAskVisualDocument) {
-        OrbitAskVisualDocument.dismantle(webView)
+    // MARK: - Actions
+
+    private func hold(in view: UIView) {
+        guard webView.superview !== view else { return }
+        for shown in view.subviews { shown.removeFromSuperview() }
+        webView.frame = view.bounds
+        webView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        view.addSubview(webView)
     }
+}
+
+extension UIImage {
+    /// The picture's pixels.
+    var ohmCGImage: CGImage? { cgImage }
 }

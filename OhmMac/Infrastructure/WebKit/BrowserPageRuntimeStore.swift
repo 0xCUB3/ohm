@@ -29,7 +29,6 @@ final class BrowserPageRuntimeStore {
         get { host.revision }
         set { host.revision = newValue }
     }
-    var tabState: BrowserTabStateCoordinator { host.tabState }
     var nativeTabs: BrowserNativeTabStore { host.nativeTabs }
 
     init(archive: (any BrowserTabStateArchiving)? = nil) {

@@ -9,6 +9,9 @@ final class BrowserShortcutSettingsModel {
     var searchText = ""
     var validationIssue: BrowserShortcutValidationIssue?
     var pendingConflict: BrowserShortcutPendingConflict?
+    /// The person's own shortcuts as they were before the last reset, until it is taken back.
+    private var beforeReset: [(ShortcutCommand, BrowserShortcut?, ShortcutPreference)] = []
+    var canBringBackShortcuts: Bool { !beforeReset.isEmpty && !hasOhmCustomizations }
 
     @ObservationIgnored private var searchProvider: any BrowserShortcutSearchProviding
     @ObservationIgnored private var cachedGroupsQuery: String?
@@ -100,14 +103,6 @@ final class BrowserShortcutSettingsModel {
         return groups
     }
 
-    func updateSearchProvider(
-        _ searchProvider: any BrowserShortcutSearchProviding
-    ) {
-        self.searchProvider = searchProvider
-        cachedGroupsRevision &+= 1
-        cachedGroups = nil
-    }
-
     func record(
         _ shortcut: BrowserShortcut?,
         for command: ShortcutCommand
@@ -140,9 +135,22 @@ final class BrowserShortcutSettingsModel {
         validationIssue = nil
     }
 
+    /// Resets every shortcut, which `bringBackShortcuts` takes back.
     func resetAllOhmShortcuts() {
+        beforeReset = shortcuts.offeredCommands.filter(shortcuts.isCustomized).map {
+            ($0, shortcuts.shortcut(for: $0), shortcuts.preference(for: $0))
+        }
         shortcuts.resetAll()
         validationIssue = nil
+    }
+
+    func bringBackShortcuts() {
+        for (command, _, _) in beforeReset { shortcuts.clearShortcut(for: command) }
+        for (command, shortcut, preference) in beforeReset {
+            if let shortcut { _ = shortcuts.reassign(shortcut, to: command) }
+            if shortcuts.choosesPreference(command) { shortcuts.choose(preference, for: command) }
+        }
+        beforeReset = []
     }
 
     func reportInvalidShortcut() {

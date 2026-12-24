@@ -2,6 +2,9 @@ using System.Buffers;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Nodes;
+
+using OhmKernel.Contracts;
 
 using static OhmKernel.Application.ContentFilterLibrary;
 
@@ -58,8 +61,10 @@ internal sealed class ContentFilter : IDisposable {
     /// hiding off orbitgether, the procedural filters and actions no style
     /// sheet expresses, each as the engine's JSON for a page script to apply,
     /// and the scriptlets to run in the page's own world before its scripts.
+    /// A filter that only restyles what a plain selector matches is a style rule
+    /// among `StyleRules`, rather than a procedural action.
     public sealed record PageResources(IReadOnlyList<string> HideSelectors, IReadOnlyList<string> Exceptions, bool GenericHide,
-        IReadOnlyList<string> ProceduralActions, string InjectedScript);
+        IReadOnlyList<string> ProceduralActions, IReadOnlyList<string> StyleRules, string InjectedScript);
 
     /// A call that uses lists lent to the library.
     private unsafe delegate void LentTexts(Text* texts, nuint count);
@@ -80,6 +85,10 @@ internal sealed class ContentFilter : IDisposable {
 
     internal FilterHandle Handle { get; }
 
+    /// Whether the filter holds a list the device downloaded, rather than
+    /// only Ohm's own rules.
+    public bool HoldsLists { get; set; }
+
     /// The resources of the pages asked about lately, most recent first, and
     /// each one's place among them by address, under `cacheGate`. The
     /// library is asked outside it, so pages never wait on each other's ask.
@@ -87,6 +96,8 @@ internal sealed class ContentFilter : IDisposable {
     private readonly Dictionary<string, LinkedListNode<(string Url, PageResources Resources)>> cachedPages =
         new(StringComparer.Ordinal);
     private readonly LinkedList<(string Url, PageResources Resources)> recentPages = new();
+    /// The hiding rules every site gets with its own, once asked for.
+    private IReadOnlySet<string>? sharedSelectors;
     /// Counts the times the kept pages were let go of, so an answer the
     /// library gave from before is not kept after.
     private long cacheEpoch;
@@ -251,6 +262,29 @@ internal sealed class ContentFilter : IDisposable {
 
     #region Actions - Hiding
 
+    /// The style rules the lists write for the site at `url` alone.
+    public IReadOnlyList<string> SiteRules(string url) {
+        sharedSelectors ??= DescribedPage(NoSite).HideSelectors.ToHashSet(StringComparer.Ordinal);
+        var page = ResourcesFor(url);
+        return [.. page.HideSelectors.Where(selector => !sharedSelectors.Contains(selector)).Select(HidingRule), .. page.StyleRules];
+    }
+
+    /// The style rule that hides what `selector` matches.
+    public static string HidingRule(string selector) => selector + "{display:none!important}";
+
+    /// The style rule the procedural filter `action` amounts to, when it only
+    /// restyles what a plain selector matches, or null.
+    private static string? StyleRule(string action) {
+        if (!action.Contains("\"style\"", StringComparison.Ordinal)) return null;
+        var filter = JsonNode.Parse(action)!;
+        return filter["action"]?["type"]?.GetValue<string>() == "style" && filter["selector"]?.AsArray() is [{ } only]
+            && only["type"]?.GetValue<string>() == "css-selector"
+            ? $"{only["arg"]!.GetValue<string>()}{{{filter["action"]!["arg"]!.GetValue<string>()}}}" : null;
+    }
+
+    /// An address no list names, which gets only what every site does.
+    private const string NoSite = "https://site.invalid/";
+
     /// What a page at `url` hides by the filter's site rules: from the
     /// pages the filter answered lately, or from the library.
     public PageResources ResourcesFor(string url) {
@@ -260,6 +294,7 @@ internal sealed class ContentFilter : IDisposable {
             if (Recent(url) is { } cached) return cached;
             epoch = cacheEpoch;
         }
+        Interlocked.Increment(ref nativeResourceLookups);
         var resources = DescribedPage(url);
         lock (cacheGate) {
             // Another ask for the page may have kept it meanwhile, and
@@ -286,7 +321,6 @@ internal sealed class ContentFilter : IDisposable {
 
     /// What the library answers for a page at `url`.
     private unsafe PageResources DescribedPage(string url) {
-        Interlocked.Increment(ref nativeResourceLookups);
         var json = LendText(url, text => {
             Allocation buffer = default;
             Require(ohm_content_filter_page_resources(Handle, text, &buffer), "describe a page");
@@ -318,7 +352,8 @@ internal sealed class ContentFilter : IDisposable {
         RequireEnd(ref reader);
         return hide is not null && exceptions is not null && procedural is not null && genericHide is { } generic
             && injected is not null
-            ? new(hide, exceptions, generic, procedural, injected)
+            ? new(hide, exceptions, generic, [.. procedural.Where(action => StyleRule(action) is null)],
+                [.. procedural.Select(StyleRule).OfType<string>()], injected)
             : throw new InvalidOperationException("The page's resources lack a member.");
     }
 
@@ -355,6 +390,18 @@ internal sealed class ContentFilter : IDisposable {
         var strings = new List<string>();
         while (reader.Read() && reader.TokenType != JsonTokenType.EndArray) strings.Add(reader.GetString() ?? "");
         return strings;
+    }
+
+    /// What keeps lines of `text` from being used, one problem a line at most.
+    public static unsafe IReadOnlyList<FilterProblem> ProblemsIn(string text) {
+        RequireCompatibleLibrary();
+        var json = LendText(text, lent => {
+            Allocation buffer = default;
+            Require(ohm_content_filter_problems(lent, &buffer), "check filters");
+            return Take(ref buffer);
+        });
+        return [.. JsonNode.Parse(json)!.AsArray().Select(problem =>
+            new FilterProblem(problem!["line"]!.GetValue<int>(), FilterProblemKind.Named(problem["kind"]!.GetValue<string>())))];
     }
 
     /// Requires the reader to have read the whole answer: anything after its

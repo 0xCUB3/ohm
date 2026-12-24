@@ -1,5 +1,6 @@
 import Foundation
 import OSLog
+import OhmCore
 import OhmDeviceLink
 import OhmMemory
 
@@ -13,7 +14,7 @@ final class OhmRemoteAskBackend: BrowserAskBackend {
 
     private static let logger = Logger(subsystem: "app.ohm.browser", category: "RemoteAskBackend")
     private static let pollInterval: Duration = .milliseconds(700)
-    /// How long a turn may go without the Mac answering before it fails.
+    /// How long a turn may go without the Mac answering before its chat says the Mac is offline.
     private static let silenceLimit: Duration = .seconds(30)
 
     // MARK: - Variables
@@ -131,13 +132,15 @@ final class OhmRemoteAskBackend: BrowserAskBackend {
                         continuation.yield(.modelResolved(label))
                     case .toolCallStarted(let id, let toolName):
                         continuation.yield(.stepStarted(id: id, toolName: toolName))
-                    case .toolCallDetail(let id, let detail, let kind):
+                    case .toolCallDetail(let id, let detail, let kind, let intent):
                         continuation.yield(
                             .stepDetail(
                                 id: id, detail: detail.isEmpty ? nil : detail,
-                                kind: kind.flatMap(BrowserAskStepKind.init(rawValue:))))
+                                kind: kind.flatMap(BrowserAskStepKind.init(rawValue:)), intent: intent))
                     case .toolCallFinished(let id, let isError):
                         continuation.yield(.stepFinished(id: id, isError: isError))
+                    case .toolCallWork(let id, let work): continuation.yield(.stepWork(id: id, work))
+                    case .toolCallOutput(let id, let chunk): continuation.yield(.stepOutput(id: id, chunk))
                     case .approvalRequired(let approval):
                         liveApprovalEpoch += 1
                         liveApprovalSeenEpoch[approval.id] = liveApprovalEpoch
@@ -177,24 +180,29 @@ final class OhmRemoteAskBackend: BrowserAskBackend {
         }
         defer { liveTask?.cancel() }
 
-        let sentPrompt = Self.handoffPrompt(for: request, isNewSession: request.remoteSessionID == nil)
+        let isRunningThere = request.isRunningThere
+        let sentPrompt =
+            isRunningThere
+            ? request.prompt : Self.handoffPrompt(for: request, isNewSession: request.remoteSessionID == nil)
         let send = RemoteChatSendRequest(
             sessionID: plannedSessionID, prompt: sentPrompt, steer: request.steer,
             activeTabURL: request.page?.address, activeTabTitle: request.page?.title,
             workspacePath: request.workspacePath, clearWorkspace: request.clearWorkspace,
             turnID: turnID.uuidString,
-            providerID: request.providerID, modelID: request.modelID, effortID: request.effortID)
+            providerID: request.providerID, modelID: request.modelID, effortID: request.effortID,
+            takenOutPages: request.takenOutPages.sorted(), spaceID: request.spaceID, quotes: request.page?.quotes)
         let sendStartEpoch = liveApprovalEpoch
         var detail: RemoteChatSessionDetail
         do {
             detail = try await bridge.call(host) {
                 try Task.checkCancellation()
-                return try await $0.sendChatMessage(send)
+                return isRunningThere
+                    ? try await $0.fetchChatSession(plannedSessionID) : try await $0.sendChatMessage(send)
             }
         } catch is CancellationError {
             return
         } catch {
-            continuation.yield(.failed(error.localizedDescription))
+            continuation.yield(isRunningThere ? .lost : .failed(error.localizedDescription))
             return
         }
         var detailEpoch = sendStartEpoch
@@ -268,9 +276,14 @@ final class OhmRemoteAskBackend: BrowserAskBackend {
                 knownWorkspacePath = workspace
                 continuation.yield(.workspacePathSynced(workspace))
             }
+            if request.spaceID == nil, let spaceID = snapshot.session.spaceID {
+                continuation.yield(.spaceSynced(spaceID))
+            }
             return (last, isStreaming)
         }
 
+        // A turn that already ran has words its stream won't say again.
+        var readsReply = isRunningThere
         while !Task.isCancelled, activeTurnsBySession[plannedSessionID] == turnID {
             if let terminal = liveTerminalEvent {
                 let pollStartEpoch = liveApprovalEpoch
@@ -284,7 +297,8 @@ final class OhmRemoteAskBackend: BrowserAskBackend {
                 return
             }
             let (last, isStreaming) = reconcile(
-                detail, includeReply: !sawLiveFrame || !liveStreamActive, fetchedAtEpoch: detailEpoch)
+                detail, includeReply: readsReply || !sawLiveFrame || !liveStreamActive, fetchedAtEpoch: detailEpoch)
+            readsReply = false
             if !isStreaming, !detail.session.isRunning, let last {
                 guard activeTurnsBySession[plannedSessionID] == turnID else { return }
                 continuation.yield(Self.outcome(of: last))
@@ -312,7 +326,7 @@ final class OhmRemoteAskBackend: BrowserAskBackend {
                 return
             } catch {
                 if ContinuousClock.now - lastAnswer < Self.silenceLimit { continue }
-                continuation.yield(.failed(error.localizedDescription))
+                continuation.yield(.lost)
                 return
             }
         }
@@ -352,10 +366,12 @@ final class OhmRemoteAskBackend: BrowserAskBackend {
     }
 
     @discardableResult
-    func answer(approvalID: UUID, allowed: Bool, hostDeviceID: UUID?) async -> Bool {
+    func answer(approvalID: UUID, allowed: Bool, always: Bool, hostDeviceID: UUID?) async -> Bool {
         guard let host = hostDeviceID else { return false }
         do {
-            try await bridge.call(host) { try await $0.respondApproval(approvalID: approvalID, approved: allowed) }
+            try await bridge.call(host) {
+                try await $0.respondApproval(approvalID: approvalID, approved: allowed, always: always)
+            }
             return true
         } catch {
             recordApprovalFailure(approvalID: approvalID, error: error)
@@ -386,12 +402,116 @@ final class OhmRemoteAskBackend: BrowserAskBackend {
         )
     }
 
+    // MARK: - Actions - Chats
+
+    /// Refuses a list that isn't whole, which says nothing of the chats it leaves out.
+    func chats(on hostDeviceID: UUID) async throws -> BrowserAskHostedChats {
+        let list = try await bridge.call(hostDeviceID, retryOnTransportError: true) { try await $0.listChatSessions() }
+        guard list.isComplete else { throw CancellationError() }
+        return .init(
+            chats: list.chats.map { Self.chat($0, on: hostDeviceID) }, spaceIDs: list.spaceIDs,
+            folders: list.folders ?? [])
+    }
+
+    func turns(of sessionID: UUID, on hostDeviceID: UUID) async throws -> [BrowserAskTurn] {
+        let detail = try await bridge.call(hostDeviceID, retryOnTransportError: true) {
+            try await $0.fetchChatSession(sessionID)
+        }
+        return Self.turns(in: detail, on: hostDeviceID)
+    }
+
+    func work(_ workID: UUID, of sessionID: UUID, on hostDeviceID: UUID) async -> AgentStepWork? {
+        try? await bridge.call(hostDeviceID, retryOnTransportError: true) {
+            try await $0.fetchStepWork(workID, in: sessionID)
+        }
+    }
+
+    func file(_ request: ChatFileRequest, on hostDeviceID: UUID) async throws -> ChatFilePiece? {
+        do {
+            return try await bridge.call(hostDeviceID, retryOnTransportError: true) { try await $0.fetchFile(request) }
+        } catch  where OhmDeviceLinkBridge.wasRefused(error) {
+            return nil
+        }
+    }
+
+    func chatChanges(on hostDeviceID: UUID) async -> AsyncStream<Void>? {
+        await bridge.subscribeChatsChanged(on: hostDeviceID)
+    }
+
+    func changeFolder(_ path: String, _ settings: ChatFolderSettings, on hostDeviceID: UUID) async -> Bool {
+        (try? await bridge.call(hostDeviceID, retryOnTransportError: true) {
+            try await $0.changeFolder(path, settings)
+        }) != nil
+    }
+
+    /// A Mac that says no has heard it. Only one that couldn't be reached is asked again.
+    func change(_ sessionID: UUID, _ change: ChatChange, on hostDeviceID: UUID) async -> Bool {
+        do {
+            try await bridge.call(hostDeviceID, retryOnTransportError: true) {
+                try await $0.changeChat(sessionID, change)
+            }
+            return true
+        } catch {
+            return OhmDeviceLinkBridge.wasRefused(error)
+        }
+    }
+
+    func view(_ sessionID: UUID?, on hostDeviceID: UUID) async {
+        try? await bridge.call(hostDeviceID) { try await $0.viewChat(sessionID) }
+    }
+
+    private static func chat(_ summary: RemoteChatSessionSummary, on mac: UUID) -> BrowserAskHostedChat {
+        var thread = BrowserAskThread(
+            id: summary.id, title: summary.title, hostDeviceID: mac, remoteSessionID: summary.id,
+            workspacePath: summary.workspacePath, providerID: summary.providerID, modelID: summary.modelID,
+            effortID: summary.effortID, updatedAt: summary.updatedAt, boundTabID: summary.tabID,
+            spaceID: summary.spaceID, isPinned: summary.isPinned ?? false, settledAt: summary.settledAt,
+            hasUnread: summary.isUnread ?? false)
+        thread.takesUnlocking = summary.takesUnlocking ?? false
+        // Reading, pinning or naming a chat leaves its turns as they were.
+        thread.remoteVersion =
+            "\(summary.messageCount) \(summary.isRunning) \(summary.updatedAt.timeIntervalSinceReferenceDate) "
+            + BrowserAskPageContext.fingerprint(of: summary.preview)
+        return BrowserAskHostedChat(thread: thread, isWithheld: summary.isWithheld ?? false)
+    }
+
+    /// The turns of `detail`, each a prompt and the reply after it.
+    static func turns(in detail: RemoteChatSessionDetail, on mac: UUID) -> [BrowserAskTurn] {
+        zip(detail.messages, detail.messages.dropFirst()).compactMap { prompt, reply in
+            guard prompt.role == "user", reply.role == "assistant" else { return nil }
+            let kept = reply.record.flatMap { try? JSONDecoder().decode(BrowserAskTurn.self, from: $0) }
+            var turn =
+                kept
+                ?? BrowserAskTurn(
+                    id: reply.id, prompt: "", pendingApprovals: (reply.pendingApprovals ?? []).map(approval),
+                    state: reply.isStreaming
+                        ? .running
+                        : reply.errorMessage.map { .failed($0) } ?? (reply.wasStopped == true ? .stopped : .done),
+                    modelTitle: reply.routeLabel, startedAt: prompt.timestamp,
+                    actionReceipts: (reply.actionReceipts ?? []).map(actionReceipt))
+            turn.prompt = prompt.text
+            turn.reply = reply.text
+            turn.host = .init(deviceID: mac)
+            turn.remoteMessageID = reply.id
+            turn.memoryReceipts = (reply.memoryReceipts ?? []).map(receipt)
+            return turn
+        }
+    }
+
+    // MARK: - Actions - Memory
+
     func memoryReceipts(sessionID: UUID, hostDeviceID: UUID) async -> [UUID: [BrowserAskMemoryReceipt]]? {
         guard let detail = try? await bridge.call(hostDeviceID, { try await $0.fetchChatSession(sessionID) })
         else { return nil }
         let replies = detail.messages.filter { $0.role == "assistant" }
         return Dictionary(
             replies.map { ($0.id, ($0.memoryReceipts ?? []).map(Self.receipt)) }, uniquingKeysWith: { _, last in last })
+    }
+
+    /// Has the Mac that runs the chat name it. A Mac that predates titles refuses, which leaves the local one.
+    func title(for request: ChatTitleRequest, hostDeviceID: UUID?) async -> String? {
+        guard let hostDeviceID else { return nil }
+        return try? await bridge.call(hostDeviceID) { try await $0.writeChatTitle(request) }
     }
 
     func shutdown() async {
@@ -416,13 +536,15 @@ final class OhmRemoteAskBackend: BrowserAskBackend {
     }
 
     private static func approval(_ approval: RemoteChatApproval) -> BrowserAskApproval {
-        BrowserAskApproval(
+        var shown = BrowserAskApproval(
             id: approval.id, summary: approval.summary, site: approval.site, toolName: approval.toolName,
             kind: BrowserAskApproval.Kind(rawValue: approval.kind) ?? .action,
             candidatePath: approval.candidatePath, detail: approval.detail,
             fieldDiffs: approval.fieldDiffs ?? [:],
             actionVerb: approval.actionVerb,
-            isUndoable: approval.isUndoable ?? false)
+            isUndoable: approval.isUndoable ?? false, reason: approval.reason)
+        shown.alwaysTitle = approval.alwaysTitle
+        return shown
     }
 
     private static func actionReceipt(_ receipt: RemoteChatActionReceipt) -> BrowserAskActionReceipt {

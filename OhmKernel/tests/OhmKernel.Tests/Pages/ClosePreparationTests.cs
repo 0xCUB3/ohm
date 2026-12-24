@@ -185,7 +185,7 @@ public sealed partial class BrowserContractsTests {
         var restored = Guid.NewGuid();
         var opened = Assert.Single(app.Send(new RestoreTabPage(restored, workspace, fixture.Space, tab, window))
             .OfType<PageOpened>());
-        Assert.Equal(engineState, Assert.IsType<CreatePage>(binding.Commands[^1]).RestoreState);
+        Assert.Equal(engineState, binding.Commands.OfType<CreatePage>().Last().RestoreState);
         Assert.True(opened.Page.Live.CanGoBack);
 
         app.Report(engine, new PageCreated(restored));

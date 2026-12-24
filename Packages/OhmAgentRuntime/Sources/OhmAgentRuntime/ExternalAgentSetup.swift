@@ -1,6 +1,7 @@
 import CryptoKit
 import Darwin
 import Foundation
+import OhmCore
 import OhmMemory
 
 /// AI apps that can use Ohm as an MCP server. All config formats and command strings live here so `Apps/` code
@@ -127,13 +128,6 @@ public struct ManagedSkillTargetStatus: Sendable, Codable, Equatable, Identifiab
     public let agentName: String
     public let destinationPath: String
     public let state: State
-
-    public init(id: String, agentName: String, destinationPath: String, state: State) {
-        self.id = id
-        self.agentName = agentName
-        self.destinationPath = destinationPath
-        self.state = state
-    }
 }
 
 public enum ExternalAgentSetupError: LocalizedError, Sendable, Equatable {
@@ -388,6 +382,9 @@ public struct ExternalAgentSetup: Sendable {
 
     // MARK: - Managed Skill
 
+    /// The Ohm skill as the `SKILL.md` a coding agent loads from its own skills folder.
+    static var agentSkillFile: String { AskPack.current[.agentSkill] + "\n" }
+
     private struct ManagedSkillTarget {
         let id: String
         let displayName: String
@@ -448,7 +445,7 @@ public struct ExternalAgentSetup: Sendable {
         let saved = try setup.readSkillManifest(at: manifestURL)
         var manifest = saved
         let detected = detectedAgents ?? detectSkillAgents(homeDirectory: homeDirectory)
-        let skill = Data(SkillsCatalog.agentSkillFile.utf8)
+        let skill = Data(agentSkillFile.utf8)
         var failure: Error?
         for target in skillTargets {
             let isDetected = target.client.map { detected.contains($0) } ?? true
@@ -532,7 +529,7 @@ public struct ExternalAgentSetup: Sendable {
         }
         guard let data = try? Data(contentsOf: url) else { return .foreign }
         let found = Self.sha256(data)
-        if found == Self.sha256(Data(SkillsCatalog.agentSkillFile.utf8)) { return .installed }
+        if found == Self.sha256(Data(Self.agentSkillFile.utf8)) { return .installed }
         guard let writtenSHA256 else { return .foreign }
         return found == writtenSHA256 ? .stale : .edited
     }

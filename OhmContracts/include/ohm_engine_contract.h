@@ -29,7 +29,7 @@ namespace ohm::engine {
 // SHA-256 of the engine contract alone. A binding registers with it, so the
 // core refuses an engine built against any other contract.
 inline constexpr std::array<uint8_t, 32> kFingerprint = {
-    0x5f, 0xb6, 0x33, 0x57, 0x41, 0x4c, 0xb0, 0xcd, 0x72, 0xd1, 0xbb, 0xf5, 0x64, 0x3a, 0xec, 0xfa, 0xc3, 0x03, 0x04, 0x7b, 0x3b, 0x81, 0xa7, 0x88, 0x9d, 0xca, 0xa2, 0x2f, 0xc9, 0x24, 0x2d, 0xc3};
+    0xad, 0x9b, 0x95, 0x7b, 0x68, 0x21, 0x6a, 0x30, 0xe3, 0x40, 0x74, 0x51, 0x68, 0xdf, 0xcc, 0x2c, 0x2b, 0x3e, 0xa5, 0xf3, 0xde, 0xd0, 0x77, 0x5e, 0x73, 0xc4, 0x4a, 0x41, 0xd2, 0x54, 0x3d, 0x19};
 
 // A GUID in RFC 4122 byte order, as the wire carries it.
 using Guid = std::array<uint8_t, 16>;
@@ -292,6 +292,18 @@ enum class AuthenticationScheme : uint32_t {
 inline void Write(WireWriter& writer, AuthenticationScheme value) { writer.WriteVarint(static_cast<uint32_t>(value)); }
 inline bool Read(WireReader& reader, AuthenticationScheme& value) {
   value = static_cast<AuthenticationScheme>(reader.ReadEnum(3));
+  return reader.ok();
+}
+
+enum class CookieSameSite : uint32_t {
+  kUnspecified = 0,
+  kNone = 1,
+  kLax = 2,
+  kStrict = 3,
+};
+inline void Write(WireWriter& writer, CookieSameSite value) { writer.WriteVarint(static_cast<uint32_t>(value)); }
+inline bool Read(WireReader& reader, CookieSameSite& value) {
+  value = static_cast<CookieSameSite>(reader.ReadEnum(4));
   return reader.ok();
 }
 
@@ -988,6 +1000,21 @@ inline bool Read(WireReader& reader, BeforeUnloadAnswered& value) {
       && Read(reader, value.proceeds);
 }
 
+struct BlockedHost {
+  std::string host;
+  int32_t count = 0;
+
+  friend bool operator==(const BlockedHost&, const BlockedHost&) = default;
+};
+inline void Write(WireWriter& writer, const BlockedHost& value) {
+  Write(writer, value.host);
+  Write(writer, value.count);
+}
+inline bool Read(WireReader& reader, BlockedHost& value) {
+  return Read(reader, value.host)
+      && Read(reader, value.count);
+}
+
 struct BrandColor {
   double red = 0;
   double green = 0;
@@ -1342,10 +1369,26 @@ inline bool Read(WireReader& reader, DataErased& value) {
       && Read(reader, value.erased);
 }
 
+struct DocumentScriptlets {
+  std::string page;
+  std::string isolated;
+
+  friend bool operator==(const DocumentScriptlets&, const DocumentScriptlets&) = default;
+};
+inline void Write(WireWriter& writer, const DocumentScriptlets& value) {
+  Write(writer, value.page);
+  Write(writer, value.isolated);
+}
+inline bool Read(WireReader& reader, DocumentScriptlets& value) {
+  return Read(reader, value.page)
+      && Read(reader, value.isolated);
+}
+
 struct DownloadExtension {
   Guid install_id = {};
   Guid profile_id = {};
   std::string extension_id;
+  std::optional<std::string> package;
 
   friend bool operator==(const DownloadExtension&, const DownloadExtension&) = default;
 };
@@ -1353,11 +1396,13 @@ inline void Write(WireWriter& writer, const DownloadExtension& value) {
   Write(writer, value.install_id);
   Write(writer, value.profile_id);
   Write(writer, value.extension_id);
+  Write(writer, value.package);
 }
 inline bool Read(WireReader& reader, DownloadExtension& value) {
   return Read(reader, value.install_id)
       && Read(reader, value.profile_id)
-      && Read(reader, value.extension_id);
+      && Read(reader, value.extension_id)
+      && Read(reader, value.package);
 }
 
 struct DownloadRiskFacts {
@@ -1746,14 +1791,17 @@ inline bool Read(WireReader& reader, ExtensionDownloadProgressed& value) {
 
 struct ExtensionDownloaded {
   Guid install_id = {};
+  std::optional<std::string> package;
 
   friend bool operator==(const ExtensionDownloaded&, const ExtensionDownloaded&) = default;
 };
 inline void Write(WireWriter& writer, const ExtensionDownloaded& value) {
   Write(writer, value.install_id);
+  Write(writer, value.package);
 }
 inline bool Read(WireReader& reader, ExtensionDownloaded& value) {
-  return Read(reader, value.install_id);
+  return Read(reader, value.install_id)
+      && Read(reader, value.package);
 }
 
 struct ExtensionIcon {
@@ -1879,6 +1927,21 @@ inline bool Read(WireReader& reader, ExtensionInstalled& value) {
       && Read(reader, value.profile_id);
 }
 
+struct ExtensionSiteAccess {
+  bool only_on_sites = false;
+  std::vector<std::string> sites;
+
+  friend bool operator==(const ExtensionSiteAccess&, const ExtensionSiteAccess&) = default;
+};
+inline void Write(WireWriter& writer, const ExtensionSiteAccess& value) {
+  Write(writer, value.only_on_sites);
+  Write(writer, value.sites);
+}
+inline bool Read(WireReader& reader, ExtensionSiteAccess& value) {
+  return Read(reader, value.only_on_sites)
+      && Read(reader, value.sites);
+}
+
 struct ExtensionsChanged {
   Guid profile_id = {};
 
@@ -1901,6 +1964,9 @@ struct InstalledExtension {
   std::vector<std::string> permissions;
   bool from_web_store = false;
   std::optional<std::string> options_url;
+  bool pinned = false;
+  std::optional<ExtensionSiteAccess> site_access;
+  std::vector<EngineKind> unavailable_engines;
 
   friend bool operator==(const InstalledExtension&, const InstalledExtension&) = default;
 };
@@ -1914,6 +1980,9 @@ inline void Write(WireWriter& writer, const InstalledExtension& value) {
   Write(writer, value.permissions);
   Write(writer, value.from_web_store);
   Write(writer, value.options_url);
+  Write(writer, value.pinned);
+  Write(writer, value.site_access);
+  Write(writer, value.unavailable_engines);
 }
 inline bool Read(WireReader& reader, InstalledExtension& value) {
   return Read(reader, value.id)
@@ -1924,7 +1993,10 @@ inline bool Read(WireReader& reader, InstalledExtension& value) {
       && Read(reader, value.changeable)
       && Read(reader, value.permissions)
       && Read(reader, value.from_web_store)
-      && Read(reader, value.options_url);
+      && Read(reader, value.options_url)
+      && Read(reader, value.pinned)
+      && Read(reader, value.site_access)
+      && Read(reader, value.unavailable_engines);
 }
 
 struct ExtensionsListed {
@@ -2937,17 +3009,20 @@ inline bool Read(WireReader& reader, PageIconImage& value) {
 
 struct PageInjectedScript {
   Guid page_id = {};
-  std::string url;
+  std::string site_url;
+  std::string document_url;
 
   friend bool operator==(const PageInjectedScript&, const PageInjectedScript&) = default;
 };
 inline void Write(WireWriter& writer, const PageInjectedScript& value) {
   Write(writer, value.page_id);
-  Write(writer, value.url);
+  Write(writer, value.site_url);
+  Write(writer, value.document_url);
 }
 inline bool Read(WireReader& reader, PageInjectedScript& value) {
   return Read(reader, value.page_id)
-      && Read(reader, value.url);
+      && Read(reader, value.site_url)
+      && Read(reader, value.document_url);
 }
 
 struct PageInputDelivered {
@@ -3655,6 +3730,27 @@ inline bool Read(WireReader& reader, ReadPageNetwork& value) {
       && Read(reader, value.after);
 }
 
+struct ReadSiteCookies {
+  Guid profile_id = {};
+  std::string host;
+  std::vector<std::string> sign_in_hosts;
+  Guid reading_id = {};
+
+  friend bool operator==(const ReadSiteCookies&, const ReadSiteCookies&) = default;
+};
+inline void Write(WireWriter& writer, const ReadSiteCookies& value) {
+  Write(writer, value.profile_id);
+  Write(writer, value.host);
+  Write(writer, value.sign_in_hosts);
+  Write(writer, value.reading_id);
+}
+inline bool Read(WireReader& reader, ReadSiteCookies& value) {
+  return Read(reader, value.profile_id)
+      && Read(reader, value.host)
+      && Read(reader, value.sign_in_hosts)
+      && Read(reader, value.reading_id);
+}
+
 struct ReadSiteData {
   Guid profile_id = {};
   bool ephemeral = false;
@@ -3749,6 +3845,24 @@ inline void Write(WireWriter& writer, const RemoveEngineDownload& value) {
 inline bool Read(WireReader& reader, RemoveEngineDownload& value) {
   return Read(reader, value.profile_id)
       && Read(reader, value.download_id);
+}
+
+struct RequestsBlocked {
+  Guid page_id = {};
+  bool starts_document = false;
+  std::vector<BlockedHost> hosts;
+
+  friend bool operator==(const RequestsBlocked&, const RequestsBlocked&) = default;
+};
+inline void Write(WireWriter& writer, const RequestsBlocked& value) {
+  Write(writer, value.page_id);
+  Write(writer, value.starts_document);
+  Write(writer, value.hosts);
+}
+inline bool Read(WireReader& reader, RequestsBlocked& value) {
+  return Read(reader, value.page_id)
+      && Read(reader, value.starts_document)
+      && Read(reader, value.hosts);
 }
 
 struct ResetPageScale {
@@ -3881,6 +3995,24 @@ inline bool Read(WireReader& reader, ScrollPage& value) {
       && Read(reader, value.point)
       && Read(reader, value.delta_x)
       && Read(reader, value.delta_y);
+}
+
+struct SetEngineExtensionSites {
+  Guid profile_id = {};
+  std::string extension_id;
+  ExtensionSiteAccess access;
+
+  friend bool operator==(const SetEngineExtensionSites&, const SetEngineExtensionSites&) = default;
+};
+inline void Write(WireWriter& writer, const SetEngineExtensionSites& value) {
+  Write(writer, value.profile_id);
+  Write(writer, value.extension_id);
+  Write(writer, value.access);
+}
+inline bool Read(WireReader& reader, SetEngineExtensionSites& value) {
+  return Read(reader, value.profile_id)
+      && Read(reader, value.extension_id)
+      && Read(reader, value.access);
 }
 
 struct SetSitePermission {
@@ -4085,6 +4217,72 @@ inline bool Read(WireReader& reader, SidePanelRequested& value) {
   return Read(reader, value.page_id)
       && Read(reader, value.extension_id)
       && Read(reader, value.request);
+}
+
+struct SiteCookie {
+  std::string name;
+  std::string value;
+  std::string domain;
+  bool host_only = false;
+  std::string path;
+  std::optional<Date> expires;
+  bool secure = false;
+  bool http_only = false;
+  CookieSameSite same_site = {};
+  std::optional<std::string> partition;
+
+  friend bool operator==(const SiteCookie&, const SiteCookie&) = default;
+};
+inline void Write(WireWriter& writer, const SiteCookie& value) {
+  Write(writer, value.name);
+  Write(writer, value.value);
+  Write(writer, value.domain);
+  Write(writer, value.host_only);
+  Write(writer, value.path);
+  Write(writer, value.expires);
+  Write(writer, value.secure);
+  Write(writer, value.http_only);
+  Write(writer, value.same_site);
+  Write(writer, value.partition);
+}
+inline bool Read(WireReader& reader, SiteCookie& value) {
+  return Read(reader, value.name)
+      && Read(reader, value.value)
+      && Read(reader, value.domain)
+      && Read(reader, value.host_only)
+      && Read(reader, value.path)
+      && Read(reader, value.expires)
+      && Read(reader, value.secure)
+      && Read(reader, value.http_only)
+      && Read(reader, value.same_site)
+      && Read(reader, value.partition);
+}
+
+struct SiteCookiesRead {
+  Guid reading_id = {};
+  std::vector<SiteCookie> cookies;
+
+  friend bool operator==(const SiteCookiesRead&, const SiteCookiesRead&) = default;
+};
+inline void Write(WireWriter& writer, const SiteCookiesRead& value) {
+  Write(writer, value.reading_id);
+  Write(writer, value.cookies);
+}
+inline bool Read(WireReader& reader, SiteCookiesRead& value) {
+  return Read(reader, value.reading_id)
+      && Read(reader, value.cookies);
+}
+
+struct SiteCookiesWritten {
+  Guid writing_id = {};
+
+  friend bool operator==(const SiteCookiesWritten&, const SiteCookiesWritten&) = default;
+};
+inline void Write(WireWriter& writer, const SiteCookiesWritten& value) {
+  Write(writer, value.writing_id);
+}
+inline bool Read(WireReader& reader, SiteCookiesWritten& value) {
+  return Read(reader, value.writing_id);
 }
 
 struct StoredSite {
@@ -4309,6 +4507,27 @@ inline bool Read(WireReader& reader, WebNotificationPosted& value) {
       && Read(reader, value.silent);
 }
 
+struct WriteSiteCookies {
+  Guid profile_id = {};
+  std::string url;
+  std::vector<SiteCookie> cookies;
+  Guid writing_id = {};
+
+  friend bool operator==(const WriteSiteCookies&, const WriteSiteCookies&) = default;
+};
+inline void Write(WireWriter& writer, const WriteSiteCookies& value) {
+  Write(writer, value.profile_id);
+  Write(writer, value.url);
+  Write(writer, value.cookies);
+  Write(writer, value.writing_id);
+}
+inline bool Read(WireReader& reader, WriteSiteCookies& value) {
+  return Read(reader, value.profile_id)
+      && Read(reader, value.url)
+      && Read(reader, value.cookies)
+      && Read(reader, value.writing_id);
+}
+
 struct ZoomPage {
   Guid page_id = {};
   double factor = 0;
@@ -4324,7 +4543,7 @@ inline bool Read(WireReader& reader, ZoomPage& value) {
       && Read(reader, value.factor);
 }
 
-using EngineCommand = std::variant<AdoptOfferedPage, ApproveEngineDownload, CancelEngineDownload, ChangeEngineExtension, CheckBeforeUnload, ClosePage, CreatePage, DownloadExtension, DropStagedLink, EndExtensionInstall, EraseBrowsingData, EraseProfileData, EraseSiteData, ExitPictureInPicture, GoToHistoryEntry, GroupPages, InstallExtensionPackage, ListEngineExtensions, LoadPage, MoveEngineExtensionPin, PauseEngineDownload, ReadSiteData, RecoverPage, RejectOfferedPage, RemoveEngineDownload, ResumeEngineDownload, SettleAuthentication, SettleDownloadDestination, SettleExtensionInstall, SettlePermission, SettleScriptDialog, StageNavigation>;
+using EngineCommand = std::variant<AdoptOfferedPage, ApproveEngineDownload, CancelEngineDownload, ChangeEngineExtension, CheckBeforeUnload, ClosePage, CreatePage, DownloadExtension, DropStagedLink, EndExtensionInstall, EraseBrowsingData, EraseProfileData, EraseSiteData, ExitPictureInPicture, GoToHistoryEntry, GroupPages, InstallExtensionPackage, ListEngineExtensions, LoadPage, MoveEngineExtensionPin, PauseEngineDownload, ReadSiteCookies, ReadSiteData, RecoverPage, RejectOfferedPage, RemoveEngineDownload, ResumeEngineDownload, SetEngineExtensionSites, SettleAuthentication, SettleDownloadDestination, SettleExtensionInstall, SettlePermission, SettleScriptDialog, StageNavigation, WriteSiteCookies>;
 inline void Write(WireWriter& writer, const EngineCommand& value) {
   writer.WriteVarint(value.index());
   std::visit([&writer](const auto& member) { Write(writer, member); }, value);
@@ -4458,67 +4677,85 @@ inline bool Read(WireReader& reader, EngineCommand& value) {
       return true;
     }
     case 21: {
-      ReadSiteData member;
+      ReadSiteCookies member;
       if (!Read(reader, member)) return false;
       value = std::move(member);
       return true;
     }
     case 22: {
-      RecoverPage member;
+      ReadSiteData member;
       if (!Read(reader, member)) return false;
       value = std::move(member);
       return true;
     }
     case 23: {
-      RejectOfferedPage member;
+      RecoverPage member;
       if (!Read(reader, member)) return false;
       value = std::move(member);
       return true;
     }
     case 24: {
-      RemoveEngineDownload member;
+      RejectOfferedPage member;
       if (!Read(reader, member)) return false;
       value = std::move(member);
       return true;
     }
     case 25: {
-      ResumeEngineDownload member;
+      RemoveEngineDownload member;
       if (!Read(reader, member)) return false;
       value = std::move(member);
       return true;
     }
     case 26: {
-      SettleAuthentication member;
+      ResumeEngineDownload member;
       if (!Read(reader, member)) return false;
       value = std::move(member);
       return true;
     }
     case 27: {
-      SettleDownloadDestination member;
+      SetEngineExtensionSites member;
       if (!Read(reader, member)) return false;
       value = std::move(member);
       return true;
     }
     case 28: {
-      SettleExtensionInstall member;
+      SettleAuthentication member;
       if (!Read(reader, member)) return false;
       value = std::move(member);
       return true;
     }
     case 29: {
-      SettlePermission member;
+      SettleDownloadDestination member;
       if (!Read(reader, member)) return false;
       value = std::move(member);
       return true;
     }
     case 30: {
-      SettleScriptDialog member;
+      SettleExtensionInstall member;
       if (!Read(reader, member)) return false;
       value = std::move(member);
       return true;
     }
     case 31: {
+      SettlePermission member;
+      if (!Read(reader, member)) return false;
+      value = std::move(member);
+      return true;
+    }
+    case 32: {
+      SettleScriptDialog member;
+      if (!Read(reader, member)) return false;
+      value = std::move(member);
+      return true;
+    }
+    case 33: {
       StageNavigation member;
+      if (!Read(reader, member)) return false;
+      value = std::move(member);
+      return true;
+    }
+    case 34: {
+      WriteSiteCookies member;
       if (!Read(reader, member)) return false;
       value = std::move(member);
       return true;
@@ -4529,7 +4766,7 @@ inline bool Read(WireReader& reader, EngineCommand& value) {
   }
 }
 
-using EngineEvent = std::variant<AuthenticationChallenged, BeforeUnloadAnswered, DataErased, EngineDownloadChanged, EngineDownloadDestinationRequested, ExtensionDownloaded, ExtensionInstallFailed, ExtensionInstallRequested, ExtensionInstalled, ExtensionsListed, InternalLinkFollowed, NavigationCommitted, NavigationFailed, NavigationFinished, NavigationStarted, PageCloseRequested, PageClosed, PageCrashed, PageCreated, PageCreationFailed, PageGroupChanged, PageHistoryReported, PageIconChanged, PageOffered, PageStateChanged, PermissionRequested, PictureInPictureReturned, PromptWithdrawn, ProtectedMediaUnavailable, ScriptDialogOpened, SiteDataRead, StagedLinkUnavailable>;
+using EngineEvent = std::variant<AuthenticationChallenged, BeforeUnloadAnswered, DataErased, EngineDownloadChanged, EngineDownloadDestinationRequested, ExtensionDownloaded, ExtensionInstallFailed, ExtensionInstallRequested, ExtensionInstalled, ExtensionsListed, InternalLinkFollowed, NavigationCommitted, NavigationFailed, NavigationFinished, NavigationStarted, PageCloseRequested, PageClosed, PageCrashed, PageCreated, PageCreationFailed, PageGroupChanged, PageHistoryReported, PageIconChanged, PageOffered, PageStateChanged, PermissionRequested, PictureInPictureReturned, PromptWithdrawn, ProtectedMediaUnavailable, ScriptDialogOpened, SiteCookiesRead, SiteCookiesWritten, SiteDataRead, StagedLinkUnavailable>;
 inline void Write(WireWriter& writer, const EngineEvent& value) {
   writer.WriteVarint(value.index());
   std::visit([&writer](const auto& member) { Write(writer, member); }, value);
@@ -4717,12 +4954,24 @@ inline bool Read(WireReader& reader, EngineEvent& value) {
       return true;
     }
     case 30: {
-      SiteDataRead member;
+      SiteCookiesRead member;
       if (!Read(reader, member)) return false;
       value = std::move(member);
       return true;
     }
     case 31: {
+      SiteCookiesWritten member;
+      if (!Read(reader, member)) return false;
+      value = std::move(member);
+      return true;
+    }
+    case 32: {
+      SiteDataRead member;
+      if (!Read(reader, member)) return false;
+      value = std::move(member);
+      return true;
+    }
+    case 33: {
       StagedLinkUnavailable member;
       if (!Read(reader, member)) return false;
       value = std::move(member);
@@ -5259,7 +5508,7 @@ inline bool Read(WireReader& reader, PageRequest& value) {
   }
 }
 
-using EnginePresentation = std::variant<AudioSpectrumChanged, ContentFullscreenChanged, ContentMessagePosted, ContentScriptEvaluated, ExtensionDownloadProgressed, ExtensionsChanged, FindFinished, InfoBarRemoved, InfoBarShown, InspectorClosed, InspectorLayoutChanged, LinkHovered, MediaSessionChanged, PageCaptured, PageContentPainted, PageExported, PageInputDelivered, PageInteracted, PageLoadProgressed, PageLoadingChanged, PageNavigationCommitted, PageNavigationFailed, PageNavigationStarted, PagePasswordControlChanged, PageRendererGone, PageScriptEvaluated, PageThemeChanged, PageViewClosed, PageViewReady, PageViewUnavailable, PeekRequested, PopupBlocked, ProfileNotificationClosed, ProfileNotificationPosted, ProfileReleased, ScreenCaptureAccessMissing, ShareSourcesOffered, ShareSourcesWithdrawn, SidePanelRequested, StoreInstallRequested, StoreRemovalRequested, TabSharingChanged, WebNotificationClosed, WebNotificationPosted>;
+using EnginePresentation = std::variant<AudioSpectrumChanged, ContentFullscreenChanged, ContentMessagePosted, ContentScriptEvaluated, ExtensionDownloadProgressed, ExtensionsChanged, FindFinished, InfoBarRemoved, InfoBarShown, InspectorClosed, InspectorLayoutChanged, LinkHovered, MediaSessionChanged, PageCaptured, PageContentPainted, PageExported, PageInputDelivered, PageInteracted, PageLoadProgressed, PageLoadingChanged, PageNavigationCommitted, PageNavigationFailed, PageNavigationStarted, PagePasswordControlChanged, PageRendererGone, PageScriptEvaluated, PageThemeChanged, PageViewClosed, PageViewReady, PageViewUnavailable, PeekRequested, PopupBlocked, ProfileNotificationClosed, ProfileNotificationPosted, ProfileReleased, RequestsBlocked, ScreenCaptureAccessMissing, ShareSourcesOffered, ShareSourcesWithdrawn, SidePanelRequested, StoreInstallRequested, StoreRemovalRequested, TabSharingChanged, WebNotificationClosed, WebNotificationPosted>;
 inline void Write(WireWriter& writer, const EnginePresentation& value) {
   writer.WriteVarint(value.index());
   std::visit([&writer](const auto& member) { Write(writer, member); }, value);
@@ -5477,54 +5726,60 @@ inline bool Read(WireReader& reader, EnginePresentation& value) {
       return true;
     }
     case 35: {
-      ScreenCaptureAccessMissing member;
+      RequestsBlocked member;
       if (!Read(reader, member)) return false;
       value = std::move(member);
       return true;
     }
     case 36: {
-      ShareSourcesOffered member;
+      ScreenCaptureAccessMissing member;
       if (!Read(reader, member)) return false;
       value = std::move(member);
       return true;
     }
     case 37: {
-      ShareSourcesWithdrawn member;
+      ShareSourcesOffered member;
       if (!Read(reader, member)) return false;
       value = std::move(member);
       return true;
     }
     case 38: {
-      SidePanelRequested member;
+      ShareSourcesWithdrawn member;
       if (!Read(reader, member)) return false;
       value = std::move(member);
       return true;
     }
     case 39: {
-      StoreInstallRequested member;
+      SidePanelRequested member;
       if (!Read(reader, member)) return false;
       value = std::move(member);
       return true;
     }
     case 40: {
-      StoreRemovalRequested member;
+      StoreInstallRequested member;
       if (!Read(reader, member)) return false;
       value = std::move(member);
       return true;
     }
     case 41: {
-      TabSharingChanged member;
+      StoreRemovalRequested member;
       if (!Read(reader, member)) return false;
       value = std::move(member);
       return true;
     }
     case 42: {
-      WebNotificationClosed member;
+      TabSharingChanged member;
       if (!Read(reader, member)) return false;
       value = std::move(member);
       return true;
     }
     case 43: {
+      WebNotificationClosed member;
+      if (!Read(reader, member)) return false;
+      value = std::move(member);
+      return true;
+    }
+    case 44: {
       WebNotificationPosted member;
       if (!Read(reader, member)) return false;
       value = std::move(member);
@@ -5549,7 +5804,7 @@ struct EngineQuestionAnswer<PageBlocksContent> {
 };
 template <>
 struct EngineQuestionAnswer<PageInjectedScript> {
-  using Type = std::string;
+  using Type = DocumentScriptlets;
 };
 inline void Write(WireWriter& writer, const EngineQuestion& value) {
   writer.WriteVarint(value.index());

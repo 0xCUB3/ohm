@@ -41,6 +41,26 @@ final class BrowserCloudRecordCodecTests: XCTestCase {
         XCTAssertThrowsError(try review.record(for: source, reusing: liveRecord))
     }
 
+    /// Settings travel in a zone an earlier Ohm never reads, under a record
+    /// type the container already has, and belong to no Space.
+    func testSettingsTravelApartFromTheSpaces() throws {
+        let codec = BrowserCloudRecordCodec()
+        XCTAssertNotEqual(codec.settingsZoneID, codec.recordZoneID)
+        for kind in SyncRecordKind.all where kind.isSetting {
+            let source = SyncRecord(
+                kind: kind, id: UUID(), spaceID: UUID(), version: SyncVersion(clock: 3, deviceID: UUID()), schema: 1,
+                body: Data("{}".utf8), isTombstone: false)
+            let cloud = try codec.record(for: source)
+            XCTAssertEqual(cloud.recordID.zoneID, codec.settingsZoneID)
+            XCTAssertEqual(cloud.recordType, "OhmSpace")
+            XCTAssertNil(cloud["space"])
+            XCTAssertEqual(codec.syncRecord(from: cloud), source)
+            // One in the Spaces' zone is not where Ohm puts it.
+            let misplaced = CKRecord.ID(recordName: cloud.recordID.recordName, zoneID: codec.recordZoneID)
+            XCTAssertNil(codec.reference(for: misplaced))
+        }
+    }
+
     /// A record that is not one of Ohm's is nobody's to read: another zone,
     /// a type its name does not match, a missing schema, clock or identity, or
     /// both or neither of a payload and a tombstone.

@@ -33,6 +33,7 @@
                     url: { [weak self] in self?.native.currentURL },
                     translation: $0.translation))
         }
+        var canDraw: Bool { native.canDraw }
         // Chromium presents favicons and its error pages itself.
         var faviconSession: BrowserFaviconSession? { nil }
         /// The engine's request filter blocks for the document the page shows

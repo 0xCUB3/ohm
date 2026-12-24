@@ -1,5 +1,6 @@
 import Darwin
 import Foundation
+import OhmCore
 import OhmMemory
 import Synchronization
 
@@ -44,20 +45,35 @@ public struct MCPClientIdentity: Sendable, Equatable, Hashable, Codable {
     public let clientPID: Int32?
     /// Kernel-verified PID of the process on the other end of the socket (usually `ohm mcp`).
     public let peerPID: Int32
+    /// The chat `ohmd` runs that the connection works for, which has rules of its own about the person's tabs.
+    public let chatID: UUID?
+    /// The Space the connection works in, or nil for the one on screen.
+    public let spaceID: UUID?
 
     public init(
         connectionID: UUID = UUID(),
         clientName: String? = nil,
         clientVersion: String? = nil,
         clientPID: Int32? = nil,
-        peerPID: Int32 = 0
+        peerPID: Int32 = 0,
+        chatID: UUID? = nil,
+        spaceID: UUID? = nil
     ) {
         self.connectionID = connectionID
         self.clientName = clientName
         self.clientVersion = clientVersion
         self.clientPID = clientPID
         self.peerPID = peerPID
+        self.chatID = chatID
+        self.spaceID = spaceID
     }
+
+    /// What each `ohm` command calls itself; `ohm mcp` gives the name of the app that runs it.
+    static let commandName = "ohm-cli"
+
+    /// Whether this is one `ohm` command, whose connection ends with its answer: the next command is another connection,
+    /// so nothing it opens can wait for it.
+    public var isOneCommand: Bool { clientName == Self.commandName }
 
     /// Human name for UI ("Claude Code", "Codex", "Cursor", ...).
     public var displayName: String {
@@ -133,11 +149,6 @@ public struct MCPConnectedClient: Sendable, Equatable, Identifiable {
     public var id: UUID { identity.connectionID }
     public let identity: MCPClientIdentity
     public let connectedAt: Date
-
-    public init(identity: MCPClientIdentity, connectedAt: Date) {
-        self.identity = identity
-        self.connectedAt = connectedAt
-    }
 }
 
 /// MCP protocol pieces shared by `OhmUnixMCPServer` and the `ohm mcp` stdio bridge, so the bridge can answer
@@ -148,16 +159,11 @@ public enum OhmMCPProtocol {
     public static let serverName = "ohm"
     public static let serverVersion = "1.0.0"
 
-    public static let instructions = """
-        Ohm is the user's Mac browser. Verify live facts rather than answering from memory. Answer from \
-        `<active_page_excerpt>` when provided and sufficient; call `browser_read` only when truncated or needing more \
-        detail, and `browser_snapshot` only to inspect interactive elements or act (`browser_act`/`browser_batch`). \
-        Public URLs/APIs: `browser_fetch`. JS- or cookie-heavy pages: `browser_open(returnRead: true)`. Multi-step \
-        JS: `browser_repl`. Localhost debug: `browser_console`/`browser_network`. Private Space tabs are off-limits. \
-        On `kind: "stopped_by_user"`, stop immediately.
-        """
-
-    public static let stoppedByUserKind = "stopped_by_user"
+    /// Tells Ohm which pages the person took out of a chat `ohmd` runs, as fingerprints of their addresses.
+    static let chatPagesMethod = "ohm_chat_pages"
+    static let stoppedByUserKind = "stopped_by_user"
+    public static let stoppedByUserMessage =
+        "The user stopped this agent's access to Ohm. Don't retry; tell the user and wait for new instructions."
     public static let accessOffMessage =
         "Ohm external agent access is turned off. Open Ohm Settings -> AI Apps -> Other Apps and enable 'Let other AI apps use Ohm'."
 
@@ -166,7 +172,7 @@ public enum OhmMCPProtocol {
         return requested
     }
 
-    public static func initializeResult(params: [String: Any]?) -> [String: Any] {
+    public static func initializeResult(params: [String: Any]?, pack: AskPack = .current) -> [String: Any] {
         [
             "protocolVersion": negotiateProtocolVersion(params?["protocolVersion"] as? String),
             "serverInfo": ["name": serverName, "version": serverVersion],
@@ -174,18 +180,18 @@ public enum OhmMCPProtocol {
                 "tools": ["listChanged": false],
                 "resources": ["listChanged": false, "subscribe": false],
             ],
-            "instructions": instructions,
+            "instructions": pack[.mcp],
         ]
     }
 
     /// `includeWorkspaceTools` adds the `workspace_*` tools that only Ohm's own Ask harnesses may call.
-    public static func toolsListResult(includeWorkspaceTools: Bool = false) -> [String: Any] {
+    public static func toolsListResult(includeWorkspaceTools: Bool = false, pack: AskPack = .current) -> [String: Any] {
         let catalog = includeWorkspaceTools ? AgentToolCatalog.askMCPTools : AgentToolCatalog.mcpTools
         let tools: [[String: Any]] = catalog.map { def in
             let schema = (try? JSONSerialization.jsonObject(with: Data(def.inputSchemaJSON.utf8))) ?? ["type": "object"]
             return [
                 "name": def.name,
-                "description": def.description,
+                "description": pack.description(ofTool: def.name),
                 "inputSchema": schema,
                 "annotations": [
                     "readOnlyHint": def.isReadOnly,
@@ -199,7 +205,7 @@ public enum OhmMCPProtocol {
     }
 
     public static func resourcesListResult() -> [String: Any] {
-        var resources: [[String: Any]] = [
+        let resources: [[String: Any]] = [
             [
                 "uri": "ohm://tabs", "name": "Open tabs", "mimeType": "application/json",
                 "description": "Open non-private tabs with Space and split info.",
@@ -209,12 +215,6 @@ public enum OhmMCPProtocol {
                 "description": "Non-private Spaces and their tab counts.",
             ],
         ]
-        for skill in SkillsCatalog.list() {
-            resources.append([
-                "uri": "ohm://skills/\(skill.name)", "name": "Skill: \(skill.name)", "mimeType": "text/markdown",
-                "description": skill.summary,
-            ])
-        }
         return ["resources": resources]
     }
 
@@ -224,21 +224,17 @@ public enum OhmMCPProtocol {
                 [
                     "uriTemplate": "ohm://tab/{id}/text", "name": "Tab text", "mimeType": "text/markdown",
                     "description": "Clean readable text of a non-private tab (ids from ohm://tabs).",
-                ],
-                [
-                    "uriTemplate": "ohm://skills/{name}", "name": "Site skill", "mimeType": "text/markdown",
-                    "description": "Markdown site skill by name.",
-                ],
+                ]
             ]
         ]
     }
 
-    public static func stoppedPayload(kind: String = stoppedByUserKind) -> [String: Any] {
-        [
-            "kind": kind,
-            "message":
-                "The user stopped this agent's access to Ohm. Don't retry; tell the user and wait for new instructions.",
-        ]
+    /// What a call of `method` gets once the person stopped its agent.
+    static func stoppedReply(id: Any, method: String) -> [String: Any] {
+        let payload = ["kind": stoppedByUserKind, "message": stoppedByUserMessage]
+        return method == "tools/call"
+            ? result(id: id, toolTextResult(OhmJSON.string(payload), isError: true))
+            : error(id: id, code: -32004, message: stoppedByUserMessage, data: payload)
     }
 
     /// `tools/call` result for a dispatched tool. Screenshots become a native MCP image block plus a metadata text
@@ -259,7 +255,16 @@ public enum OhmMCPProtocol {
                 "isError": false,
             ]
         }
-        return toolTextResult(result.contentJSON, isError: result.isError)
+        var reply = toolTextResult(result.contentJSON, isError: result.isError)
+        // The picture itself saves an agent the call that opens its file.
+        if !result.isError, result.toolName == "computer", let meta = OhmJSON.parseObject(result.contentJSON),
+            let path = meta["path"] as? String, let mimeType = meta["mimeType"] as? String,
+            let picture = FileManager.default.contents(atPath: path)
+        {
+            let image = ["type": "image", "data": picture.base64EncodedString(), "mimeType": mimeType]
+            reply["content"] = [image] + (reply["content"] as? [[String: String]] ?? [])
+        }
+        return reply
     }
 
     public static func toolTextResult(_ text: String, isError: Bool) -> [String: Any] {

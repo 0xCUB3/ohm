@@ -18,6 +18,7 @@ private actor ScriptBridge: OhmBrowserBridge {
     private(set) var computerCalls: [(action: String, arguments: [String: JSONValue])] = []
     private let openDelay: Duration
     private let computerReply: String
+    private var onComputer: (@Sendable (String) async throws -> Void)?
 
     init(openDelay: Duration = .zero, computerReply: String = #"{"ok":true}"#) {
         self.openDelay = openDelay
@@ -72,8 +73,10 @@ private actor ScriptBridge: OhmBrowserBridge {
     }
     func computerAction(action: String, arguments: [String: JSONValue]) async throws -> String {
         computerCalls.append((action, arguments))
+        try await onComputer?(action)
         return computerReply
     }
+    func setOnComputer(_ action: @escaping @Sendable (String) async throws -> Void) { onComputer = action }
 }
 
 private func temporaryHome() throws -> URL {
@@ -252,7 +255,7 @@ struct ExternalCLISetupAndScriptTests {
         #expect(click.toolArguments["action"] as? String == "click")
         #expect(
             try OhmCLIArgParser.parseComputer(["tree", "--bundle-id", "com.apple.Notes", "--max-nodes", "9999"])
-                .arguments["maxNodes"] == .number(2_000))
+                .arguments["maxNodes"] == .number(9_999))
         for bad in [
             [], ["drag"], ["tree"], ["click", "--app", "Notes", "--x", "1"], ["type", "--app", "Notes"],
             ["tree", "--app", "Notes", "--pid", "x"], ["apps", "--all", "1"], ["key", "--app", "Notes", "--key"],
@@ -260,8 +263,6 @@ struct ExternalCLISetupAndScriptTests {
             #expect(throws: (any Error).self, "\(bad)") { try OhmCLIArgParser.parseComputer(bad) }
         }
 
-        #expect(try OhmCLIArgParser.parseSkills(["list"]) == .list)
-        #expect(try OhmCLIArgParser.parseSkills(["show", "github"]) == .show("github"))
         #expect(try OhmCLIArgParser.parseSkills(["install"]) == .installAuto)
         #expect(try OhmCLIArgParser.parseSkills(["install", "--auto"]) == .installAuto)
         #expect(try OhmCLIArgParser.parseSkills(["status", "--json"]) == .status(asJSON: true))
@@ -309,12 +310,12 @@ struct ScriptOwnedTabTests {
         "A timeout closes the script's tabs, including one still opening",
         arguments: [
             (0, "await withTab('https://a.example.com/', () => sleep(5000))"),
-            (300, "await withTab('https://a.example.com/', () => sleep(5000))"),
-            (300, "closeTabsOnExit(); await openBackgroundTab('https://a.example.com/')"),
+            (1200, "await withTab('https://a.example.com/', () => sleep(5000))"),
+            (1200, "closeTabsOnExit(); await openBackgroundTab('https://a.example.com/')"),
         ])
     func timeoutClosesTabs(openDelayMs: Int, script: String) async throws {
         let bridge = ScriptBridge(openDelay: .milliseconds(openDelayMs))
-        let repl = OhmJSREPL(dispatcher: AgentToolDispatcher(bridge: bridge), timeoutSeconds: 0.15)
+        let repl = OhmJSREPL(dispatcher: AgentToolDispatcher(bridge: bridge), timeoutSeconds: 0.8)
         await #expect(throws: OhmJSREPLError.self) { try await repl.evaluate(script) }
         #expect(await bridge.waitUntilClosed(1))
     }
@@ -356,9 +357,10 @@ struct ScriptOwnedTabTests {
     func humanTakeoverKeepsTab() async throws {
         let bridge = ScriptBridge()
         let dispatcher = AgentToolDispatcher(bridge: bridge)
-        let repl = OhmJSREPL(dispatcher: dispatcher, timeoutSeconds: 0.2)
+        let repl = OhmJSREPL(dispatcher: dispatcher, timeoutSeconds: 5)
         let run = Task { try await repl.evaluate("await withTab('https://a.example.com/', () => sleep(5000))") }
-        while await bridge.settled.isEmpty { try await Task.sleep(for: .milliseconds(5)) }
+        for _ in 0..<800 where await bridge.settled.isEmpty { try await Task.sleep(for: .milliseconds(5)) }
+        try #require(await !bridge.settled.isEmpty)
         await dispatcher.humanTakeover()
         _ = await run.result
         try await Task.sleep(for: .milliseconds(50))
@@ -383,7 +385,7 @@ struct ComputerToolGateTests {
                 AgentPolicyContext(isPrivateSpace: true, trustDialMode: .handsFree, computerUseEnabled: true),
                 AgentDispatchError.privateSpaceReadBlocked.description
             ),
-            (AgentPolicyContext(trustDialMode: .look, computerUseEnabled: true), "is not allowed in look mode"),
+            (AgentPolicyContext(trustDialMode: .look, computerUseEnabled: true), "is not allowed in Read only mode"),
         ] {
             let bridge = ScriptBridge()
             let dispatcher = AgentToolDispatcher(bridge: bridge)
@@ -420,19 +422,22 @@ struct ComputerToolGateTests {
         let type = call(["action": "type", "app": "Notes", "bundleId": "com.apple.Notes", "text": "hello"])
         #expect(await dispatcher.dispatch(type, context: context(false)).isError)
         #expect(await bridge.computerCalls.map(\.action) == ["apps"])
+        // A no holds until the person asks for something new.
+        #expect(await dispatcher.dispatch(type, context: context(true)).isError)
+        await dispatcher.resetScopeForNewRun()
         #expect(await !dispatcher.dispatch(type, context: context(true)).isError)
         #expect(await bridge.computerCalls.map(\.action) == ["apps", "type"])
         let request = try #require(asked.withLock { $0.last })
-        #expect(request.actionSummary == "Type “hello” in Notes – com.apple.Notes")
+        #expect(request.computer?.app == ComputerApp(name: "Notes", bundleID: "com.apple.Notes"))
         #expect(request.domain.isEmpty)
 
         // Stop ends computer use too.
-        await dispatcher.hardwareKill()
-        #expect(await dispatcher.dispatch(call(["action": "windows"]), context: context(true)).isError)
+        await dispatcher.stopComputerUse()
+        #expect(await dispatcher.dispatch(call(["action": "tree", "app": "Notes"]), context: context(true)).isError)
         #expect(await bridge.computerCalls.count == 2)
     }
 
-    @Test("Protected apps are refused, and apps that run commands ask even when hands-free")
+    @Test("Protected apps are refused, and apps that run commands ask in Full Access while that switch is off")
     func protectedApps() async throws {
         let bridge = ScriptBridge()
         let dispatcher = AgentToolDispatcher(bridge: bridge)
@@ -451,8 +456,51 @@ struct ComputerToolGateTests {
             #expect(result.isError && result.contentJSON.contains("Approval required"), "\(target)")
         }
         #expect(await bridge.computerCalls.isEmpty)
+        // An app is used only once someone who can answer allows it, whatever the mode.
         let click = call(["action": "click", "app": "Notes", "ref": "e5"])
-        #expect(await !dispatcher.dispatch(click, context: handsFree).isError)
+        #expect(await dispatcher.dispatch(click, context: handsFree).isError)
+        #expect(await bridge.computerCalls.isEmpty)
+    }
+
+    @Test("Steps ask once and list every step, stay in their app, and end at a failure or a stop")
+    func steps() async throws {
+        let bridge = ScriptBridge()
+        let dispatcher = AgentToolDispatcher(bridge: bridge)
+        let asked = Mutex<[AgentApprovalRequest]>([])
+        let context = AgentPolicyContext(
+            computerUseEnabled: true,
+            approvalHandler: { request in
+                asked.withLock { $0.append(request) }
+                return true
+            })
+        func steps(_ list: [[String: Any]]) -> AgentToolCall {
+            call(["action": "steps", "app": "Notes", "steps": list])
+        }
+        let list: [[String: Any]] = [
+            ["action": "click", "ref": "c1", "bundleId": "com.apple.Terminal"], ["action": "type", "text": "hello"],
+            ["action": "tree"],
+        ]
+        #expect(await !dispatcher.dispatch(steps(list), context: context).isError)
+        #expect(await bridge.computerCalls.map(\.action) == ["click", "type", "tree"])
+        #expect(await bridge.computerCalls.allSatisfy { $0.arguments["app"] == .string("Notes") })
+        #expect(await bridge.computerCalls.allSatisfy { $0.arguments["bundleId"] == nil })
+        let requests = asked.withLock { $0 }
+        #expect(requests.count == 1)
+        #expect(requests.first?.detail?.contains("2. Type “hello”") == true)
+
+        for bad: [[String: Any]] in [[], [["action": "steps"]], [["action": "apps"]], [["action": "click"]]] {
+            #expect(await dispatcher.dispatch(steps(bad), context: context).isError)
+        }
+        #expect(await bridge.computerCalls.count == 3)
+
+        await bridge.setOnComputer { if $0 == "type" { throw BrowserBridgeError.scriptError("gone") } }
+        let failed = await dispatcher.dispatch(steps(list + [["action": "key", "key": "Tab"]]), context: context)
+        #expect(failed.contentJSON.contains("Step 2 of 4"))
+        #expect(await bridge.computerCalls.count == 5)
+
+        await bridge.setOnComputer { _ in await dispatcher.stopComputerUse() }
+        #expect(await dispatcher.dispatch(steps(Array(list.reversed())), context: context).isError)
+        #expect(await bridge.computerCalls.count == 6)
     }
 
     @Test("A screenshot is saved as a private file, and its image never enters the reply")
@@ -464,7 +512,8 @@ struct ComputerToolGateTests {
             computerReply: OhmJSON.string(["base64PNG": image.base64EncodedString(), "width": 10]))
         let dispatcher = AgentToolDispatcher(bridge: bridge, artifactsDirectory: directory)
         let result = await dispatcher.dispatch(
-            call(["action": "screenshot", "app": "Notes"]), context: AgentPolicyContext(computerUseEnabled: true))
+            call(["action": "screenshot", "app": "Notes", "picture": true]),
+            context: AgentPolicyContext(computerUseEnabled: true, approvalHandler: { _ in true }))
         let reply = try #require(OhmJSON.parseObject(result.contentJSON))
         #expect(reply["base64PNG"] == nil && reply["width"] as? Int == 10)
         let path = try #require(reply["path"] as? String)

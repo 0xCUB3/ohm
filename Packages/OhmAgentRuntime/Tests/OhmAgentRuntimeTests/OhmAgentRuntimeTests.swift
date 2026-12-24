@@ -24,6 +24,7 @@ actor MockBrowserBridge: OhmBrowserBridge {
     var ioDelay: Duration = .zero
     func setSnapshotTree(_ tree: String?) { snapshotTreeOverride = tree }
     func setIODelay(_ delay: Duration) { ioDelay = delay }
+    func setTabs(_ tabs: [AgentTabSummary], active: UUID) { (self.tabs, activeID) = (tabs, active) }
 
     var spaces: [AgentSpaceSummary] = [
         AgentSpaceSummary(id: UUID(), name: "Work", isActive: true, tabCount: 2),
@@ -196,34 +197,10 @@ struct OhmAgentRuntimeCoreTests {
         )
     }
 
-    @Test("Loop breaker trips after 3 identical consecutive calls and resets cleanly")
-    func loopBreakerTrips() async {
-        let dispatcher = AgentToolDispatcher(bridge: MockBrowserBridge(), loopThreshold: 3)
-        let call = AgentToolCall(name: "skills_list")
-        #expect(!(await dispatcher.dispatch(call)).isError)
-        #expect(!(await dispatcher.dispatch(call)).isError)
-        let third = await dispatcher.dispatch(call)
-        #expect(
-            third.isError
-                && third.contentJSON.contains(
-                    AgentDispatchError.loopBreakerTripped(tool: "skills_list", consecutiveCount: 3).description)
-        )
-        await dispatcher.resetLoopBreaker()
-        #expect(!(await dispatcher.dispatch(call)).isError)
-    }
-
-    @Test("SpendLedger enforces hard monthly cap with reserve, settle, and release")
-    func spendLedgerCap() async throws {
-        let ledger = SpendLedger(monthlyCapMicros: 1_000)
-        let r1 = try await ledger.reserve(estimatedMicros: 600)
-        #expect(await ledger.remainingMicros == 400)
-        await #expect(throws: SpendLedgerError.self) { _ = try await ledger.reserve(estimatedMicros: 500) }
-        await ledger.settle(reservation: r1, actualMicros: 350)
-        #expect(await ledger.spentMicros == 350)
-        #expect(await ledger.remainingMicros == 650)
-        let r2 = try await ledger.reserve(estimatedMicros: 650)
-        await ledger.release(reservation: r2)
-        #expect(await ledger.remainingMicros == 650)
+    @Test("The same call runs as often as it is asked for")
+    func repeatedCalls() async {
+        let dispatcher = AgentToolDispatcher(bridge: MockBrowserBridge())
+        for _ in 0..<12 { #expect(!(await dispatcher.dispatch(AgentToolCall(name: "browser_tabs"))).isError) }
     }
 
     @Test("Lean AgentToolCatalog keeps workspace tools off external MCP and removes speculative tools")

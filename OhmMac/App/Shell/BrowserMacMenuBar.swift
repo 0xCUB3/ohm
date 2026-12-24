@@ -27,16 +27,13 @@ final class BrowserMacMenuBar: NSObject, NSMenuDelegate, NSMenuItemValidation {
     /// Each command's item, whose chord and visibility follow the read model,
     /// with the title it was made with.
     private var commandItems: [(command: ShortcutCommand, item: NSMenuItem, title: String)] = []
-    /// Each application action's item, whose visibility follows the read
-    /// model.
-    private var actionItems: [(action: BrowserMacApplicationAction, item: NSMenuItem)] = []
     /// The menus that hold commands, whose separators follow what is offered.
     private var commandMenus: [NSMenu] = []
     /// The Page menu, which ends with a row for each engine the shown page
     /// can move to.
     private weak var pageMenu: NSMenu?
     /// The Page menu's engine rows as last built, with their separator.
-    private var engineMoveItems: [NSMenuItem] = []
+    private var engineItems: [NSMenuItem] = []
     /// The History menu, which shows recent visits from the active Space.
     private weak var historyMenu: NSMenu?
     /// The History menu's dynamic recent-visit rows, with their separator.
@@ -58,8 +55,7 @@ final class BrowserMacMenuBar: NSObject, NSMenuDelegate, NSMenuItemValidation {
     /// Makes these menus the application's: the application menu, then the
     /// core's menus of Ohm's commands in the core's order, with AppKit's
     /// Edit menu after File, then Window and Help. AppKit's own items join the
-    /// core's menus where the Mac keeps them: whole-page translation leads
-    /// Page, and full screen ends View.
+    /// core's menus where the Mac keeps them: full screen ends View.
     func install() {
         let bar = BrowserMacMainMenu()
         bar.shell = shell
@@ -67,7 +63,6 @@ final class BrowserMacMenuBar: NSObject, NSMenuDelegate, NSMenuItemValidation {
         for menu in ShortcutMenu.all {
             let items = submenu(String(localized: menu.title), in: bar)
             if menu == .page {
-                applicationItem(.translatePage, in: items)
                 pageMenu = items
             }
             let groups: [[ShortcutCommand]]
@@ -90,9 +85,7 @@ final class BrowserMacMenuBar: NSObject, NSMenuDelegate, NSMenuItemValidation {
             if menu == .navigate { historySubmenu(in: bar) }
         }
         windowMenu(in: bar)
-        let help = submenu(String(localized: "Help"), in: bar)
-        applicationItem(.gettingStarted, in: help)
-        NSApp.helpMenu = help
+        NSApp.helpMenu = submenu(String(localized: "Help"), in: bar)
         NSApp.mainMenu = bar
         observeReadModel()
     }
@@ -103,7 +96,8 @@ final class BrowserMacMenuBar: NSObject, NSMenuDelegate, NSMenuItemValidation {
         applicationItem(.updates, in: app)
         app.addItem(.separator())
         applicationItem(.settings, in: app)
-        applicationItem(.stopAllAgents, in: app)
+        applicationItem(.passwords, in: app)
+        applicationItem(.commandLineAgents, in: app)
         NSApp.servicesMenu = submenu(String(localized: "Services"), in: app)
         app.addItem(.separator())
         standard(String(localized: "Hide Ohm"), #selector(NSApplication.hide(_:)), key: "h", in: app, target: NSApp)
@@ -173,7 +167,7 @@ final class BrowserMacMenuBar: NSObject, NSMenuDelegate, NSMenuItemValidation {
 
     func menuNeedsUpdate(_ menu: NSMenu) {
         loadSymbols(in: menu)
-        if menu === pageMenu { refreshEngineMoves() }
+        if menu === pageMenu { refreshEngineRows() }
         if menu === historyMenu { refreshRecentHistory() }
         refreshBindings()
         refreshOffers()
@@ -186,6 +180,7 @@ final class BrowserMacMenuBar: NSObject, NSMenuDelegate, NSMenuItemValidation {
             return shell.canPerform(command)
         }
         if let action = item.representedObject as? BrowserMacApplicationAction {
+            item.title = action.title(in: shell)
             return action.isEnabled(in: shell)
         }
         if item.action == #selector(pasteAsPlainText(_:)) {
@@ -259,18 +254,9 @@ final class BrowserMacMenuBar: NSObject, NSMenuDelegate, NSMenuItemValidation {
         action.perform(in: shell)
     }
 
-    @objc private func movePage(_ item: NSMenuItem) {
-        guard let engine = item.representedObject as? EngineKind else { return }
-        shell.pageActions?.movePage(to: engine)
-    }
-
-    @objc private func openSiteInEngine(_ item: NSMenuItem) {
-        guard let engine = item.representedObject as? EngineKind else { return }
-        shell.pageActions?.openSite(on: engine)
-    }
-
-    @objc private func forgetSiteEngineRule(_ item: NSMenuItem) {
-        shell.pageActions?.forgetSavedSiteEngineRule()
+    @objc private func chooseEngine(_ item: NSMenuItem) {
+        guard let choice = item.representedObject as? MenuChoice else { return }
+        shell.pageActions?.chooseEngine(choice)
     }
 
     @objc private func showHistory(_ item: NSMenuItem) {
@@ -367,49 +353,21 @@ final class BrowserMacMenuBar: NSObject, NSMenuDelegate, NSMenuItemValidation {
         }
     }
 
-    /// Ends the Page menu with a row for each registered engine the shown
-    /// page is not on. Moving depends only on the engine being registered,
-    /// so the rows are there before any page has opened on it.
-    private func refreshEngineMoves() {
+    /// Ends the Page menu with the rows for the shown page's engine.
+    private func refreshEngineRows() {
         guard let pageMenu else { return }
-        for item in engineMoveItems { pageMenu.removeItem(item) }
-        engineMoveItems = []
-        let engines = shell.pageActions?.pageEngineMoves ?? []
-        guard !engines.isEmpty else { return }
-        let siteOrigin = shell.pageActions?.pageEngineSiteOrigin
-        let isPrivate = shell.pageActions?.pageEngineIsPrivate ?? false
-        engineMoveItems.append(.separator())
-        for engine in engines {
-            let engineName = String(localized: engine.title)
-            let item = NSMenuItem(
-                title: String(localized: "Open Page in \(engineName)"),
-                action: #selector(movePage(_:)), keyEquivalent: "")
-            item.image = NSImage(systemSymbolName: "arrow.triangle.swap", accessibilityDescription: nil)
+        for item in engineItems { pageMenu.removeItem(item) }
+        let rows = shell.pageActions?.pageEngineRows ?? []
+        engineItems = rows.isEmpty ? [] : [.separator()]
+        for row in rows {
+            let item = NSMenuItem(title: row.title, action: #selector(chooseEngine(_:)), keyEquivalent: "")
+            item.image = NSImage(systemSymbolName: row.symbol, accessibilityDescription: nil)
+            item.state = row.isOn == true ? .on : .off
             item.target = self
-            item.representedObject = engine
-            engineMoveItems.append(item)
-
-            if let siteOrigin {
-                let siteItem = NSMenuItem(
-                    title: isPrivate
-                        ? String(localized: "Use \(engineName) for \(siteOrigin.shortDisplayName) This Session")
-                        : String(localized: "Always Open \(siteOrigin.shortDisplayName) in \(engineName)"),
-                    action: #selector(openSiteInEngine(_:)), keyEquivalent: "")
-                siteItem.image = NSImage(systemSymbolName: "globe", accessibilityDescription: nil)
-                siteItem.target = self
-                siteItem.representedObject = engine
-                engineMoveItems.append(siteItem)
-            }
+            item.representedObject = row.choice
+            engineItems.append(item)
         }
-        if let rule = shell.pageActions?.savedPageSiteEngineRule {
-            let resetItem = NSMenuItem(
-                title: String(localized: "Use Default Engine for \(rule.origin.shortDisplayName)"),
-                action: #selector(forgetSiteEngineRule(_:)), keyEquivalent: "")
-            resetItem.image = NSImage(systemSymbolName: "arrow.uturn.backward", accessibilityDescription: nil)
-            resetItem.target = self
-            engineMoveItems.append(resetItem)
-        }
-        for item in engineMoveItems { pageMenu.addItem(item) }
+        for item in engineItems { pageMenu.addItem(item) }
     }
 
     /// Names each command in `menu` as the key window calls it now, such as
@@ -426,9 +384,6 @@ final class BrowserMacMenuBar: NSObject, NSMenuDelegate, NSMenuItemValidation {
     private func refreshOffers() {
         for (command, item, _) in commandItems {
             item.isHidden = !command.isOffered(in: state) || BrowserMacCommand.of(command)?.isOfferedInMenuBar == false
-        }
-        for (action, item) in actionItems {
-            item.isHidden = !action.isOffered(in: state)
         }
         for menu in commandMenus {
             var lastShown: NSMenuItem?
@@ -466,13 +421,13 @@ final class BrowserMacMenuBar: NSObject, NSMenuDelegate, NSMenuItemValidation {
 
     private func applicationItem(_ action: BrowserMacApplicationAction, in menu: NSMenu) {
         let item = NSMenuItem(
-            title: String(localized: action.title), action: #selector(runApplicationAction(_:)),
+            title: action.title(in: shell), action: #selector(runApplicationAction(_:)),
             keyEquivalent: action.keyEquivalent)
+        item.keyEquivalentModifierMask = action.modifiers
         setSymbol(action.symbol, of: item)
         item.target = self
         item.representedObject = action
         menu.addItem(item)
-        actionItems.append((action, item))
     }
 
     /// The Edit menu's text submenus, which AppKit's responder chain answers
@@ -538,11 +493,8 @@ final class BrowserMacMenuBar: NSObject, NSMenuDelegate, NSMenuItemValidation {
     }
 
     /// Adds an item that asks the focused text view's own find for `action`.
-    private func textFinder(
-        _ title: String, _ action: NSTextFinder.Action, key: String = "", modifiers: NSEvent.ModifierFlags = .command,
-        in menu: NSMenu
-    ) {
-        standard(title, #selector(NSResponder.performTextFinderAction(_:)), key: key, modifiers: modifiers, in: menu)
+    private func textFinder(_ title: String, _ action: NSTextFinder.Action, in menu: NSMenu) {
+        standard(title, #selector(NSResponder.performTextFinderAction(_:)), in: menu)
         menu.items.last?.tag = action.rawValue
     }
 

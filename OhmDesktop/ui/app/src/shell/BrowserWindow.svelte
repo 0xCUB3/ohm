@@ -214,7 +214,7 @@
                             {/if}
                             <ArtworkCreditsSheet questions={spaceQuestions} />
                             <QuestionSheets questions={windowQuestions} />
-                            <Notices shell={shell ?? session.engine?.shellStandIn ?? null} core={session.core} />
+                            <Notices {shell} core={session.core} />
                         </div>
                     {/if}
                 {/snippet}

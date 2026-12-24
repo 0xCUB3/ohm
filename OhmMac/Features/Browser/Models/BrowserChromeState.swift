@@ -5,19 +5,20 @@ import SwiftUI
 enum BrowserCommandPaletteMode: Equatable, Sendable {
     case newTab
     case commandBar
-    case search(opensInNewTab: Bool)
+    case history
     case editLocation(String)
     case ask(attachingPage: Bool)
-
-    var initialQuery: String {
-        if case .editLocation(let text) = self { return text }
-        return ""
-    }
 }
 
+/// What a window's Ask sidebar is asked to do.
+enum BrowserAskDrawerRequest: Equatable {
+    case toggle
+    case show(UUID)
+}
+
+/// Asks the open command palette to become a question for Ask.
 struct BrowserCommandPaletteAskSwitchRequest: Equatable, Sendable {
     let id: Int
-    let isAsk: Bool
     let attachPage: Bool
 }
 
@@ -36,11 +37,16 @@ final class BrowserChromeState {
         set { publish(newValue, into: \.commandPaletteModeStorage, as: \.commandPaletteMode) }
     }
     @ObservationIgnored private var commandPaletteModeStorage: BrowserCommandPaletteMode?
+    /// Counts how often the sidebar was asked to open or close, which the window's shell does.
+    private(set) var sidebarToggles = 0
+    private(set) var paletteRevision = 0
     private(set) var askModeSwitchRequest: BrowserCommandPaletteAskSwitchRequest?
-    private(set) var startPageFocusRequest = 0
     var isDownloadsPresented = false
+    /// The download shown in Quick Look, which goes when its Space locks or another shows.
+    var downloadPreviewURL: URL?
     var isAskDrawerPresented = false
-    private(set) var askDrawerToggleRequest = 0
+    /// What the window's sidebar is to do next, which it takes once it can.
+    var askDrawerRequest: BrowserAskDrawerRequest?
 
     var isCommandPalettePresented: Bool { commandPaletteMode != nil }
 
@@ -53,36 +59,18 @@ final class BrowserChromeState {
         columnVisibilityStorage = sidebarIsPresented ? .all : .detailOnly
     }
 
-    func hideSidebar() {
-        columnVisibility = .detailOnly
-    }
-
-    func showSidebar() {
-        columnVisibility = .all
-    }
-
-    func requestToggleAskDrawer() {
-        askDrawerToggleRequest &+= 1
-    }
+    func toggleSidebar() { sidebarToggles &+= 1 }
 
     func openLocation(_ address: String = "") {
         open(.editLocation(address))
     }
 
-    func toggleLocation(_ address: String) {
-        if isEditingLocation {
-            dismissCommandPalette()
-        } else {
-            openLocation(address)
-        }
+    func showHistory() {
+        open(.history)
     }
 
     func presentCommandPalette() {
         open(.newTab)
-    }
-
-    func openSearch(opensInNewTab: Bool = false) {
-        open(.search(opensInNewTab: opensInNewTab))
     }
 
     func toggleCommandBar() {
@@ -97,7 +85,7 @@ final class BrowserChromeState {
         if isCommandPalettePresented {
             let nextID = (askModeSwitchRequest?.id ?? 0) &+ 1
             askModeSwitchRequest = BrowserCommandPaletteAskSwitchRequest(
-                id: nextID, isAsk: true, attachPage: attachingPage)
+                id: nextID, attachPage: attachingPage)
             return
         }
         open(.ask(attachingPage: attachingPage))
@@ -106,24 +94,21 @@ final class BrowserChromeState {
     private func open(_ mode: BrowserCommandPaletteMode) {
         askModeSwitchRequest = nil
         commandPaletteMode = mode
+        paletteRevision &+= 1
     }
 
-    func openNewTab(isStartPageSelected: Bool) {
-        if isCommandPalettePresented, !isStartPageSelected {
-            dismissCommandPalette()
-            return
-        }
-        guard isStartPageSelected else {
-            presentCommandPalette()
-            return
-        }
-        commandPaletteMode = nil
-        startPageFocusRequest &+= 1
+    func openNewTab(in browser: BrowserStore, pages: BrowserPagePool, spaceAccess: BrowserSpaceAccessController) {
+        guard let space = browser.shownSpace, !spaceAccess.isLocked(space),
+            browser.openNewTab() != nil
+        else { return }
+        pages.select()
+        openLocation()
     }
 
     func dismissCommandPalette() {
         askModeSwitchRequest = nil
         commandPaletteMode = nil
+        paletteRevision &+= 1
     }
 
     func showNotice(_ notice: BrowserNotice) {

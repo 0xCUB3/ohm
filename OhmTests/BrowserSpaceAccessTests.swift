@@ -22,8 +22,7 @@ final class BrowserSpaceAccessTests: XCTestCase {
         session.spaces[0].settings.accessPolicy = .deviceOwnerAuthentication
         let store = BrowserStore(seed: session)
         stores.append(store)
-        let access = BrowserSpaceAccessController(authenticator: authenticator)
-        store.attachSpaceAccess(access)
+        let access = BrowserSpaceAccessController(core: store.core, authenticator: authenticator)
         return (store, access, try XCTUnwrap(store.spaceModels.first))
     }
 
@@ -35,28 +34,40 @@ final class BrowserSpaceAccessTests: XCTestCase {
 
         XCTAssertFalse(unlocked)
         XCTAssertTrue(access.isLocked(space))
-        XCTAssertEqual(access.failure, .authenticationDenied)
+        XCTAssertEqual(access.lock(of: space), .locked)
     }
 
-    func testUnattachedControllerFailsClosed() throws {
-        let (store, _, protectedSpace) = try guardedStore(
-            authenticator: BrowserDeviceAuthenticatorStub(results: []))
-        let unattached = BrowserSpaceAccessController(
-            authenticator: BrowserDeviceAuthenticatorStub(results: []))
-        let model = BrowserRootModel(
-            browser: store,
-            pages: BrowserPagePool(browser: store),
-            chrome: BrowserChromeState(),
-            spaceAccess: unattached,
-            windowState: nil,
-            startupBehavior: .lastActiveTab,
-            persistedSidebarWidth: BrowserChromeLayout.sidebarIdealWidth
-        )
+    func testALockWhileTheSystemAsksKeepsTheSpaceLocked() async throws {
+        let authenticator = BrowserDeviceAuthenticatorStub(results: [.success(true)])
+        let (_, access, space) = try guardedStore(authenticator: authenticator)
+        authenticator.meanwhile = {
+            XCTAssertEqual(access.lock(of: space), .asking)
+            XCTAssertTrue(access.isLocked(space))
+            access.lock(space.id)
+        }
 
-        XCTAssertFalse(unattached.isAttached)
-        XCTAssertTrue(unattached.isLocked(protectedSpace))
-        XCTAssertEqual(model.lockedSpaceIDs, Set(store.spaceModels.map(\.id)))
-        XCTAssertFalse(model.lockedSpaceIDs.isEmpty)
+        let unlocked = await access.unlock(space)
+
+        XCTAssertFalse(unlocked)
+        XCTAssertEqual(access.lock(of: space), .locked)
+    }
+
+    /// The switch in a Space's settings: on locks at once, and only the owner takes it off.
+    func testTheLockTurnsOnAtOnceAndOffOnlyOnceUnlocked() async throws {
+        let (store, access, space) = try guardedStore(
+            authenticator: BrowserDeviceAuthenticatorStub(results: [.success(true), .success(true)]))
+        XCTAssertNotNil(store.setSpaceLock(false, in: space.id))
+        XCTAssertEqual(access.lock(of: space), .locked)
+
+        await access.unlock(space)
+        XCTAssertNil(store.setSpaceLock(false, in: space.id))
+        XCTAssertEqual(access.lock(of: space), .open)
+
+        XCTAssertNil(store.setSpaceLock(true, in: space.id))
+        XCTAssertEqual(access.lock(of: space), .locked)
+        let unlocked = await access.unlock(space)
+        XCTAssertTrue(unlocked)
+        XCTAssertEqual(access.lock(of: space), .unlocked)
     }
 
     func testLockedSpaceIDsTracksProtectedSpacesAcrossWorkspaces() async throws {
@@ -75,7 +86,6 @@ final class BrowserSpaceAccessTests: XCTestCase {
             core: firstStore.core
         )
         stores.append(secondStore)
-        secondStore.attachSpaceAccess(access)
         let secondSpace = try XCTUnwrap(secondStore.spaceModels.first)
         XCTAssertNotEqual(firstSpace.id, secondSpace.id)
         XCTAssertTrue(secondSpace.settings.requiresAuthentication)
@@ -120,7 +130,7 @@ final class BrowserSpaceAccessTests: XCTestCase {
         XCTAssertFalse(bridge.allowsMemory(MemoryAccessContext(spaceID: "not-a-uuid", isPrivateSpace: false)))
         XCTAssertFalse(bridge.allowsMemory(MemoryAccessContext(spaceID: UUID().memorySpaceID, isPrivateSpace: false)))
 
-        XCTAssertNil(application.browser.updateSpaceAccessPolicy(.deviceOwnerAuthentication, in: space.id))
+        XCTAssertNil(application.browser.setSpaceLock(true, in: space.id))
         application.spaceAccess.lock(space.id)
         XCTAssertFalse(bridge.allowsMemory(unlockedAccess))
 
@@ -138,14 +148,14 @@ final class BrowserSpaceAccessTests: XCTestCase {
 @MainActor
 private final class BrowserDeviceAuthenticatorStub: BrowserDeviceAuthenticating {
     private var results: [Result<Bool, Error>]
-    private(set) var reasons: [String] = []
+    var meanwhile: @MainActor () -> Void = {}
 
     init(results: [Result<Bool, Error>]) {
         self.results = results
     }
 
     func authenticate(reason: String) async throws -> Bool {
-        reasons.append(reason)
+        meanwhile()
         return try results.removeFirst().get()
     }
 }

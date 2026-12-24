@@ -10,9 +10,26 @@ namespace OhmKernel.Application;
 
 /// What one intent of the cloud transport needs: the sync component the
 /// session stages into, the time it runs at, where the identities repair gives
-/// come from, and the lock the host's intents take, which a merge or
-/// replacement commits holding, taken before its journal transaction.
-internal sealed record CloudSyncTurn(NativeSyncAuthority Sync, DateTimeOffset Now, IIdSource Ids, Lock CommitGate);
+/// come from, the lock the host's intents take, which a merge or
+/// replacement commits holding, taken before its journal transaction, the
+/// settings that sync beside the session, and the parts kept off this device.
+internal sealed record CloudSyncTurn(NativeSyncAuthority Sync, DateTimeOffset Now, IIdSource Ids, Lock CommitGate, SettingsSync Settings,
+    IReadOnlySet<SyncPart> Off) {
+    #region Actions - Parts
+
+    /// The session's records among `records`, which came `from` there, once
+    /// the settings took theirs.
+    public IReadOnlyList<SyncRecord> Session(IReadOnlyList<SyncRecord> records, SettingsSource from) => Settings.Take(records, from);
+
+    /// Those with this device's own of each part it keeps to itself, so
+    /// replacing the rest leaves it as it is.
+    public IReadOnlyList<SyncRecord> Whole(IReadOnlyList<SyncRecord> records) {
+        Sync.Flush();
+        return [.. Session(records, SettingsSource.WholeCloud), .. Sync.Snapshot.UploadingKinds(kind => Off.Contains(SyncPart.Of(kind)))];
+    }
+
+    #endregion
+}
 
 #endregion
 
@@ -36,6 +53,9 @@ public sealed partial class NativeSessionAuthority {
 
     #region Variables
 
+    /// The last state seen to hold no tab another device closed.
+    private SessionState? settled;
+
     /// Whether this session is the disposable seed a first launch made, which
     /// never syncs.
     internal bool IsDisposableSeed {
@@ -56,10 +76,11 @@ public sealed partial class NativeSessionAuthority {
     /// order whole; an intent about the journal alone never takes it. Answers
     /// the intent's receipts: `SyncRecordsSkipped` when it left records out.
     /// Throws `Rejected`.
-    internal IReadOnlyList<Change> Handle(CloudSyncIntent intent, DateTimeOffset now, IIdSource ids, Lock commitGate) {
+    internal IReadOnlyList<Change> Handle(CloudSyncIntent intent, DateTimeOffset now, IIdSource ids, Lock commitGate, SettingsSync settings,
+        IReadOnlySet<SyncPart> off) {
         ArgumentNullException.ThrowIfNull(intent);
         ArgumentNullException.ThrowIfNull(ids);
-        var records = intent.Apply(this, new CloudSyncTurn(AttachedSync(), now, ids, commitGate));
+        var records = intent.Apply(this, new CloudSyncTurn(AttachedSync(), now, ids, commitGate, settings, off));
         return records?.Receipt ?? [];
     }
 
@@ -182,9 +203,29 @@ public sealed partial class NativeSessionAuthority {
         if (!replacing) records.RequireSameSpaces(journal);
         var emptySpace = SpaceTemplate.Ordinary.Make(Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid, number: 1, now);
         var result = NativeSyncSessionTransition.Prepare(journal, basis, records.Batch(), replacing, now, emptySpace, Access, ids,
-            pendingRemovals.Reasons(SyncDeletionReason.Superseded), pendingRemovals.Emptied, markPending: markPending);
+            Device?.OnScreen(WorkspaceId, basis) ?? new HashSet<Guid>(), pendingRemovals.Reasons(SyncDeletionReason.Superseded), pendingRemovals.Emptied, markPending: markPending);
         _ = result.Journal.Read();
         return new(result.Journal, result.Session, new(Copies(basis, result.Session, result.Origins), Favicon: null));
+    }
+
+    /// Closes each tab another device closed that no window shows any more, as
+    /// a merge does with one no window showed. Called with no lock held.
+    internal void LeaveClosedTabs() {
+        SessionState previous, next;
+        lock (Gate) {
+            if (ReferenceEquals(session, settled) || !TakesEdits()) return;
+            var closed = session.Spaces.SelectMany(space => space.ClosedElsewhere).ToHashSet();
+            if (closed.Count == 0) {
+                settled = session;
+                return;
+            }
+            closed.ExceptWith(device?.OnScreen(workspaceId, session) ?? new HashSet<Guid>());
+            if (closed.Count == 0) return;
+            var now = Stamp(sync?.Clock.Now ?? DateTimeOffset.UtcNow);
+            next = session with { Spaces = [.. session.Spaces.Select(space => space.Closing(closed, now))] };
+            previous = Accept(next);
+        }
+        Published(previous, next, followUp: null, SessionTabEvents.None);
     }
 
     /// The tabs repair gave a new identity that the session held before, each
@@ -254,6 +295,20 @@ public sealed partial class NativeSessionAuthority {
         }
     }
 
+    /// Has this device's tabs carry its `name` and `symbol`, saved before it returns.
+    internal static void Naming(NativeSyncAuthority sync, string name, string symbol) {
+        if (ReferenceEquals(sync.Snapshot.Named(name, symbol), sync.Snapshot)) return;
+        var transaction = sync.BeginTransaction();
+        try {
+            transaction.Name(name, symbol);
+            _ = transaction.Seal();
+            transaction.CommitDurably();
+        } catch (Exception error) {
+            transaction.Dispose();
+            throw Refusal(error);
+        }
+    }
+
     /// The rejection `error`, a failure to take the cloud's records, stands
     /// for. A save that failed is `SaveFailed`; a rule that names a flaw of
     /// the records is `InvalidSyncRecords` with that flaw; a rule that names
@@ -281,12 +336,12 @@ public sealed partial class NativeSessionAuthority {
 
     #region Actions - Uploads
 
-    /// The records of this session's journal that wait to upload; none while
-    /// it is a disposable seed. Throws `Rejected` as `AttachedSync` does.
-    internal PendingUploadList Answer(PendingUploads query) {
-        ArgumentNullException.ThrowIfNull(query);
+    /// The records of this session's journal that wait to upload, without
+    /// those of a part in `off`; none while it is a disposable seed. Throws
+    /// `Rejected` as `AttachedSync` does.
+    internal IReadOnlyList<SyncRecordReference> PendingRecords(IReadOnlySet<SyncPart> off) {
         var (journal, uploadsNothing) = SyncedJournal();
-        return new(uploadsNothing ? [] : journal.PendingReferences());
+        return uploadsNothing ? [] : [.. journal.PendingReferences().Where(record => !off.Contains(SyncPart.Of(record.Kind)))];
     }
 
     /// The journal this session's sync accepted last, and whether this session

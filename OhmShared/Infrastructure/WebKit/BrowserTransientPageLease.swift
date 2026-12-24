@@ -20,7 +20,6 @@ final class BrowserTransientPageLease {
     /// pressure takes the page back.
     private(set) var pageID: UUID
     private(set) var wasReleasedForMemoryPressure = false
-    var recoverableURL: URL { page?.live.documentURL ?? reloadURL }
     var canBeReused: Bool { page != nil || wasReleasedForMemoryPressure }
 
     @ObservationIgnored private(set) var isActive = true
@@ -110,21 +109,6 @@ final class BrowserTransientPageLease {
         page = nil
         unloaded?.release(keepingState: false)
         unloaded = nil
-    }
-
-    /// Lets the page go for good as far as this lease goes, but unloads it
-    /// with its state kept, so the core still knows what it showed, and hands
-    /// its owner the core page to release for good once nothing will keep or
-    /// archive it.
-    func unload() -> CorePage? {
-        isInvalidated = true
-        if let page {
-            unloaded = page.corePage
-            page.release(keepingState: true)
-            self.page = nil
-        }
-        defer { unloaded = nil }
-        return unloaded
     }
 
     @discardableResult

@@ -177,7 +177,9 @@ final class BrowserContentBlockingTests: XCTestCase {
 
     func testScriptletsStayInstalledAcrossPagesOfOneSite() throws {
         var sources = ["https://a.example/one": "a();", "https://a.example/two": "a();", "https://b.example/": "b();"]
-        let session = BrowserPageScriptletSession { sources[$0.absoluteString] ?? "" }
+        let session = BrowserPageScriptletSession { _, document in
+            DocumentScriptlets(page: sources[document.absoluteString] ?? "", isolated: "")
+        }
         let controller = WKUserContentController()
         let before = WKUserScript(source: "before();", injectionTime: .atDocumentStart, forMainFrameOnly: false)
         controller.addUserScript(before)
@@ -211,12 +213,41 @@ final class BrowserContentBlockingTests: XCTestCase {
         XCTAssertTrue(controller.userScripts.elementsEqual([before, after], by: ===))
     }
 
+    func testFramesRunTheirHostsScriptletsUnderThePagesSite() throws {
+        // The page's site decides whether a frame runs any, not the frame's.
+        let session = BrowserPageScriptletSession { site, document in
+            site.host() == "off.example"
+                ? .none : DocumentScriptlets(page: "page('\(document.host()!)');", isolated: "isolated();")
+        }
+        let controller = WKUserContentController()
+        let other = WKUserScript(source: "other();", injectionTime: .atDocumentStart, forMainFrameOnly: false)
+        controller.addUserScript(other)
+        let site = URL(string: "https://a.example/")!
+        let frame = URL(string: "https://video.example/embed/1")!
+
+        session.navigating(to: site, in: controller)
+        let main = Array(controller.userScripts.dropFirst())
+        XCTAssertEqual(main.map(\.isForMainFrameOnly), [true, true])
+        session.navigatingFrame(to: frame, in: controller)
+        session.navigatingFrame(to: URL(string: "https://video.example/embed/2")!, in: controller)
+        let framed = Array(controller.userScripts.dropFirst(3))
+        XCTAssertEqual(framed.map(\.isForMainFrameOnly), [false, false])
+        XCTAssertTrue(framed.allSatisfy { $0.source.contains("location.hostname === 'video.example'") })
+
+        // A navigation takes the frames' scripts away and leaves the rest.
+        session.navigating(to: site, in: controller)
+        XCTAssertTrue(controller.userScripts.elementsEqual([other] + main, by: ===))
+        session.navigating(to: URL(string: "https://off.example/")!, in: controller)
+        session.navigatingFrame(to: frame, in: controller)
+        XCTAssertTrue(controller.userScripts.elementsEqual([other], by: ===))
+    }
+
     func testScriptletsDifferingOnlyInUnicodeNormalizationReplaceTheScript() throws {
         // Swift's String equality holds these the same; JavaScript does not.
         let composed = "label('caf\u{00E9}');"
         let decomposed = "label('cafe\u{0301}');"
         var source = composed
-        let session = BrowserPageScriptletSession { _ in source }
+        let session = BrowserPageScriptletSession { _, _ in DocumentScriptlets(page: source, isolated: "") }
         let controller = WKUserContentController()
         let url = URL(string: "https://a.example/")!
 
@@ -262,8 +293,11 @@ final class BrowserContentBlockingTests: XCTestCase {
         var answered: [ObjectIdentifier] = []
         let asked = expectation(description: "Answered every batch that asks")
         asked.expectedFulfillmentCount = 5
+        let core = OhmKernel()
+        // Off, so each ask is answered at once rather than once the filter compiles.
+        _ = try? core.send(SetContentBlocking(isOn: false))
         let session = BrowserCosmeticFilterSession(
-            core: OhmKernel(), spaceID: UUID(), picker: picker,
+            core: core, spaceID: UUID(), picker: picker,
             siteURL: { URL(string: "https://site.example/") },
             evaluate: { _, _, frame in
                 answered.append(ObjectIdentifier(frame.handle))
@@ -278,25 +312,22 @@ final class BrowserContentBlockingTests: XCTestCase {
 
         // The top document's picker reports update the bar and get no answer.
         let top = frame(main: true)
-        session.receive(
-            ["url": url, "picker": ["active": true, "selector": "#ad", "canWiden": true, "canNarrow": false]],
-            from: top)
+        session.receive(["url": url, "picker": ["active": true, "hidden": 1, "canRedo": true]], from: top)
         XCTAssertTrue(picker.isActive)
-        XCTAssertEqual(picker.selector, "#ad")
-        XCTAssertTrue(picker.canWiden)
-        XCTAssertFalse(picker.canNarrow)
+        XCTAssertEqual(picker.hiddenCount, 1)
+        XCTAssertTrue(picker.canRedo)
 
-        // A number where a boolean belongs rejects the report, as JSON decoding
-        // would; a null selector reads as none.
-        session.receive(["url": url, "picker": ["active": true, "selector": "#other", "canNarrow": 1]], from: top)
-        XCTAssertEqual(picker.selector, "#ad")
-        XCTAssertFalse(picker.canNarrow)
-        session.receive(
-            ["url": url, "picker": ["active": true, "selector": NSNull(), "canWiden": false, "canNarrow": true]],
-            from: top)
-        XCTAssertTrue(picker.isActive)
-        XCTAssertNil(picker.selector)
-        XCTAssertTrue(picker.canNarrow)
+        // A number where a boolean belongs rejects the report, as JSON decoding would.
+        session.receive(["url": url, "picker": ["active": true, "hidden": 2, "canRedo": 1]], from: top)
+        XCTAssertEqual(picker.hiddenCount, 1)
+
+        // What the person hides is kept as a rule for the site, and undoing it takes the rule back.
+        let hidden = BrowserBlockedElements(core: core, pageURL: URL(string: url))
+        session.receive(["url": url, "block": "#promo"], from: top)
+        session.receive(["url": url, "block": "#other"], from: top)
+        XCTAssertEqual(hidden.selectors, ["#promo", "#other"])
+        session.receive(["url": url, "unblock": "#other"], from: top)
+        XCTAssertEqual(hidden.selectors, ["#promo"])
 
         // A message with a field of the wrong type gets no answer.
         let image = ["kind": "image", "url": "https://ads.example/a.png"]
@@ -471,6 +502,57 @@ final class BrowserContentBlockingTests: XCTestCase {
         XCTAssertEqual(callCount, 2)
         XCTAssertNil(rules.errorDescription)
         XCTAssertEqual(rules.balancedRuleLists?.map(\.identifier), [compiled.identifier])
+    }
+
+    func testPagesWaitForTheFirstRulesOnlyUntilTheLimit() async throws {
+        let store = try isolatedRuleListStore()
+        defer { store.remove() }
+        let compiled = try await BrowserContentRuleListCompiler.compile(
+            identifier: "app.ohm.browser.content-filter.wait-\(UUID().uuidString)",
+            source: blockingRuleSource(matching: "wait\\.js$"),
+            store: store.store
+        )
+        let clock = ContinuousClock()
+
+        // Ready: a page loads at once.
+        let ready = WebKitContentRules(provider: GatedContentRuleListProvider { [compiled] })
+        await ready.prepare()
+        XCTAssertTrue(ready.isSettled)
+
+        // Not ready, then ready: the core first answers no rules, and a page
+        // waits until it answers some.
+        var answer: [WKContentRuleList] = []
+        let late = WebKitContentRules(provider: GatedContentRuleListProvider { answer })
+        let page = Task { await late.settle(within: .seconds(60)) }
+        try await Task.sleep(for: .milliseconds(50))
+        XCTAssertFalse(late.isSettled)
+        answer = [compiled]
+        await page.value
+        XCTAssertTrue(late.isSettled)
+        XCTAssertEqual(late.balancedRuleLists?.count, 1)
+
+        // Limit reached: the page loads without rules, no later page waits
+        // again, and the rules still arrive.
+        var gate: CheckedContinuation<Void, Never>?
+        let slow = WebKitContentRules(
+            provider: GatedContentRuleListProvider {
+                await withCheckedContinuation { gate = $0 }
+                return [compiled]
+            })
+        let waited = await clock.measure { await slow.settle(within: .milliseconds(100)) }
+        XCTAssertGreaterThanOrEqual(waited, .milliseconds(100))
+        XCTAssertTrue(slow.isSettled)
+        XCTAssertNil(slow.balancedRuleLists)
+        await slow.settle(within: .seconds(60))
+        try XCTUnwrap(gate).resume()
+        await slow.prepare()
+        XCTAssertEqual(slow.balancedRuleLists?.count, 1)
+
+        // Rules that cannot be compiled hold nothing up.
+        let failing = WebKitContentRules(
+            provider: GatedContentRuleListProvider { throw ContentBlockingTestError.unavailableRuleListStore })
+        await failing.settle(within: .seconds(60))
+        XCTAssertTrue(failing.isSettled)
     }
 
     func testOlderReconciliationCannotUndoNewerPolicy() async throws {

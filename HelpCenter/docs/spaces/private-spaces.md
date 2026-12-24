@@ -11,9 +11,9 @@ Open a private window with **New Private Window** (**Shift-Command-N**) when the
 
 Private Spaces use non-persistent website storage. They do not write normal history or participate in ordinary Ohm sync. Closing the private session discards its transient pages and website data.
 
-## Add device authentication
+## Lock a Space
 
-You can require Touch ID, Face ID, or the device passcode before opening a protected Private Space. On Mac, turn on **Require Touch ID or password** on the Space’s Privacy page in Settings. Locking any Space of a [Sub-Space](./sub-spaces.md) group locks the whole group. Ohm can relock protected content when the app leaves the foreground so another person cannot return to it from the app switcher.
+A Space you keep can ask for you before it shows its tabs. In **Settings → Spaces**, choose the Space and turn on **Require Touch ID or password**, or **Require Face ID, Touch ID or passcode** on iPhone and iPad. The Space locks at once, and again whenever you leave Ohm. Unlock it to turn the lock off. Locking any Space of a [Sub-Space](./sub-spaces.md) group locks the whole group. Private windows can't be locked; close them instead.
 
 ## What private browsing does not do
 

@@ -1,75 +1,43 @@
 ---
 title: Let coding agents use Ohm
-description: Let coding agents on your Mac read and act on tabs in the Spaces you choose, through the Model Context Protocol server Ohm includes.
+description: Let coding agents on your Mac read and act on your tabs with the ohm command or its Model Context Protocol server.
 slug: /coding-agents
-keywords: [agents, AI, MCP, Model Context Protocol, coding agents, Claude Code, Codex, automation]
+keywords: [agents, AI, MCP, Model Context Protocol, coding agents, Claude Code, Codex, automation, command line, ohm]
 ---
 
 # Let coding agents use Ohm
 
-On Mac, coding agents you run, such as Claude Code or Codex, can use Ohm as their browser: list and open tabs, read pages, click and type, take screenshots, and read a page's console and network requests. They work in the Spaces you choose, with the sites you're already signed in to there.
+On Mac, coding agents you run, such as Claude Code or Codex, can use Ohm as their browser: list and open tabs, read pages, click and type, take screenshots, and read a page's console and network requests. They use the `ohm` command, and they work in your Spaces with the sites you're already signed in to.
 
-Agents are off until you turn them on.
+The command works while Ohm is open. **Settings > Advanced > Use Ohm from the command line** is on until you turn it off, and turning it off disconnects every agent at once.
 
-## Turn on agents
+## Connect an agent
 
-1. Open **Settings > Agents**.
-2. Turn on **Allow agents to use Ohm**.
-3. Under **Spaces**, turn on each Space agents may use. Turning on a Space of a [Sub-Space](../spaces/sub-spaces.md) group turns on the whole group.
-4. Under **Connect an Agent**, choose **Copy Setup** for your agent, and paste it in your agent's terminal or settings.
+Ohm links the command at `~/.local/bin/ohm`. If your terminal can't find it, add `~/.local/bin` to your `PATH`.
 
-Ohm must be open while an agent works. Before an agent opens a window, Ohm asks you; you can let it open windows without asking until it disconnects, except private windows, which Ohm always asks about.
+- In **Settings > Advanced**, choose **Install or Update Skills** to teach the agents Ohm finds on your Mac how to use the command.
+- For an agent that speaks the Model Context Protocol, run `ohm connect --install` with `claude`, `codex`, `cursor` or `opencode`. For any other, set it to run `ohm mcp`.
 
-To start Ohm without bringing it to the front, a tool can run `open -g --env OHM_BACKGROUND_LAUNCH=1 -a Ohm`. Ohm opens your windows behind the app you're using, and comes forward only to ask you something, such as about an agent it hasn't met.
+Run `ohm --help` for every command, and `ohm doctor` when an agent can't connect.
 
-## Allow an agent
+## What Ohm asks you
 
-The first time an agent uses Ohm, Ohm asks whether to allow it. The question names the program macOS verified by its code signature, not the name the agent gives itself. Ohm remembers your answer and lists the agent under **Allowed agents**. Choose **Forget** to disconnect it; Ohm asks again the next time it connects.
+**Agent permissions** in **Settings > Ask** applies to these agents too:
 
-When the program is a general interpreter, such as node or python, allowing it covers any program it runs under the same agent name.
+- **Read only**: they read pages and never click, type or change anything.
+- **Ask**: they read and browse freely, and Ohm asks before they submit, sign in, send, delete, upload, download, run a script or buy.
+- **Full Access**: they work on their own, and Ohm still asks before a payment.
 
-## See what agents do
+When Ohm asks, it names what the agent wants to do and the site. Choose **Don't Allow** or **Allow**. For something that can be undone, you can also choose to always allow it on that site. **Manage Trusted Sites…** in **Settings > Ask** lists those sites.
 
-- Each tab an agent uses shows the agent's badge and an outline in its colour, and the page shows a bar naming the agent.
-- A pointer in the agent's colour shows where it clicks, hovers, fills and scrolls.
-- Choose **Stop** in that bar, or **Stop Agent in This Tab** from the badge, to keep the agent out of that tab, through any of its connections, until Ohm quits or you forget the agent.
-- **Settings > Agents** lists the agents connected now, with what each did lately, such as the tabs it opened and closed. Choose **Disconnect** to end one's connection.
-- Choose **Stop All Agents** in the Ohm menu, or in **Settings > Agents**, to disconnect every agent and keep agents out of the tabs they used until Ohm quits.
-- Before an agent deletes history, Ohm asks you, naming the agent, the address and the Space.
-- Turning agents off disconnects every agent.
+To stop them, choose **Ohm > Stop Command Line Agents** or press **Option-Command-Period**, or click **Stop** when Ohm says one is using your page. That ends what they are doing and refuses anything more until you choose **Ohm > Let Command Line Agents Continue** or open Ohm again.
 
 ## What agents can reach
 
-- Only the Spaces you turned on. A locked Space shows agents its name and nothing in it.
-- Never into a private window, even one an agent opened for you, and never Ohm's own pages, such as Settings, a browser or extension page, or a file. An agent opens an address in a private window only when it opens a new one.
-- History only in the Spaces you turned on, never private history.
-- Only `http` and `https` pages, and blank ones.
-- Not your saved passwords. Ohm's password and autofill suggestions open and fill only for your own clicks and keys, never an agent's. A password field's value is left out of what agents read, cookies and sign-in headers are hidden in the requests they read, and request and response bodies are never shown.
-- Scripts in a page's own world only when you turn on **Let agents run scripts in pages**. A script runs with the page's own access, so it can read anything the page holds, including a password filled in on it.
+- The tabs of your unlocked Spaces. A locked Space, its name and its tabs stay out of reach until you unlock it.
+- Never a private window. Agents don't see its tabs and can't open one.
+- Only web pages, never Ohm's own pages, such as Settings.
+- Not your passwords. An agent can ask Ohm to sign in to a website with what you let agents use: a password and its code, a passkey, or an account such as Google. Ohm does it and tells the agent only whether it worked. When a site sends you a code or asks something only you can answer, Ohm asks you. Ohm's own password suggestions open only for your clicks and keys.
+- Other apps only while **Settings > Advanced > Let command line agents use other apps** is on.
 
-Any program that runs as you on your Mac can run an agent you allowed. Ohm's question tells agents apart so you can see and control them; it is not a defense against harmful software already on your Mac. Allow only agents you trust, and turn agents off when you don't need them.
-
-## For agent authors
-
-Ohm includes a Model Context Protocol server as a helper inside the app, which an agent runs over its standard input and output:
-
-```text
-/Applications/Ohm.app/Contents/Helpers/ohm-browser mcp
-```
-
-It speaks protocol version 2026-07-28 and the earlier versions that open with `initialize`. Call `identify` first with your name and brand colour as `#RRGGBB`, so the person sees which tabs you use. Then use `list_spaces` and `list_tabs`, and read pages with `take_snapshot`, whose element `uid`s `click`, `hover`, `fill` and `scroll` take. The other tools are `open_tab`, `navigate`, `show_tab`, `close_tab`, `screenshot`, `type_text`, `press_key`, `wait_for`, `list_console_messages`, `list_network_requests`, `get_network_request`, `evaluate_script`, `read_page_text`, `handle_dialog`, `search_history`, `delete_history`, `list_search_providers`, `open_window`, `open_blank_window`, `open_quick_window` and `open_private_window`.
-
-`read_page_text` answers a page's readable text as Markdown, without any form field's value. `handle_dialog` answers a page's alert, confirm or prompt, but never a question about leaving the page. `wait_for` also takes `url`, to wait until the tab's address contains it. Tools that open a window wait while Ohm asks the person.
-
-When a page runs on WebKit, input reaches it as script events, which some pages ignore, and its network requests show their address, type and timing without their method, status or headers.
-
-## Launchers and other tools
-
-Launchers and other local tools use the same helper, approval and Spaces as coding agents.
-
-- `list_spaces` says which Space is active and includes each unlocked Space's artwork. `list_tabs` says whether each tab is pinned or saved and which folders hold it.
-- `show_tab` shows the tab itself, opening a normal window over its Space only when none is open. `close_tab` closes only open tabs.
-- `search_history` searches the history of the allowed, unlocked Spaces, newest first. Every word of `query` must appear in the title or address, `domain` matches a host and its subdomains, and `limit` takes 1 through 1000, 25 by default.
-- `delete_history` removes every visit to one `url`, without its fragment, from one allowed, unlocked `space`, once the person agrees. An address with no visits removes nothing and asks nothing.
-- `list_search_providers` lists the enabled search providers and a Space's default.
-- `open_window`, `open_blank_window` and `open_quick_window` open a window over an allowed, unlocked Space, at an `http` or `https` address where they take one. `open_private_window` answers only with the window's ID; an address opens only in a new Private Window.
+Any program that runs as you on your Mac can run the command. Use agents you trust, and turn the command line off when you don't need it.

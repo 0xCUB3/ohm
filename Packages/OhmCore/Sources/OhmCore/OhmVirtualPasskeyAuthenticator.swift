@@ -4,68 +4,33 @@ import Security
 
 // MARK: - Types
 
-/// Storage abstraction for Ohm Vault passkeys (implemented by Keychain in production and in-memory for tests).
+/// Storage abstraction for Ohm Vault passkeys (implemented by Keychain in production and in-memory for tests):
+/// one library every Space uses and none owns.
 public protocol VaultPasskeyStoring: Sendable {
-    func passkeys(in spaceID: UUID) async throws -> [VaultPasskeyMetadata]
-    func passkeys(matchingRPID rpId: String, in spaceID: UUID) async throws -> [VaultPasskeyMetadata]
-    func passkeyRecord(id: UUID, in spaceID: UUID) async throws -> VaultPasskeyRecord?
-    func savePasskey(_ record: VaultPasskeyRecord, in spaceID: UUID) async throws
-    func deletePasskey(id: UUID, in spaceID: UUID) async throws
-    func copyAll(from source: UUID, to destination: UUID) async throws
-    func deleteAll(in spaceID: UUID) async throws
+    /// Has the next read bring in what is yet to be moved into the library or iCloud.
+    func lookAgain() async
+    func passkeys() async throws -> [VaultPasskeyMetadata]
+    /// The Space each passkey was saved in, those behind a lock now included.
+    func homes() async throws -> [UUID: UUID]
+    func passkeyRecord(id: UUID) async throws -> VaultPasskeyRecord?
+    func savePasskey(_ record: VaultPasskeyRecord) async throws
+    /// Notes that this device used a passkey, and how far it counted. What is
+    /// saved stays as it is.
+    func noteUse(of id: UUID, at date: Date, signCount: UInt32) async throws
+    /// Whether the passkey `id`, or one saved now, is kept on the person's
+    /// other devices too.
+    func isBackedUp(_ id: UUID?) async -> Bool
+    /// Deletes a passkey for good, which only the person asks for.
+    func deletePasskey(id: UUID) async throws
 }
 
 extension VaultPasskeyStoring {
-    public func copyAll(from source: UUID, to destination: UUID) async throws {
-        guard source != destination else { return }
-        let sourceMetadata = try await passkeys(in: source)
-        guard !sourceMetadata.isEmpty else { return }
-        let destinationMetadata = try await passkeys(in: destination)
-        var existingKeys = Set(
-            destinationMetadata.map {
-                PasskeyDeduplicationKey(rpId: $0.rpId, credentialID: $0.credentialID)
-            }
-        )
-        var existingIDs = Set(destinationMetadata.map(\.id))
-        for metadata in sourceMetadata {
-            let key = PasskeyDeduplicationKey(rpId: metadata.rpId, credentialID: metadata.credentialID)
-            guard existingKeys.insert(key).inserted,
-                let record = try await passkeyRecord(id: metadata.id, in: source)
-            else { continue }
-            let copiedID = existingIDs.insert(record.metadata.id).inserted ? record.metadata.id : UUID()
-            existingIDs.insert(copiedID)
-            let copied = VaultPasskeyRecord(
-                metadata: VaultPasskeyMetadata(
-                    id: copiedID,
-                    spaceID: destination,
-                    credentialID: record.metadata.credentialID,
-                    rpId: record.metadata.rpId,
-                    userHandle: record.metadata.userHandle,
-                    userName: record.metadata.userName,
-                    userDisplayName: record.metadata.userDisplayName,
-                    signCount: record.metadata.signCount,
-                    createdAt: record.metadata.createdAt,
-                    lastUsedAt: record.metadata.lastUsedAt,
-                    agentPolicy: record.metadata.agentPolicy,
-                    hasHMACSecretExtension: record.metadata.hasHMACSecretExtension,
-                    hasLargeBlobExtension: record.metadata.hasLargeBlobExtension
-                ),
-                privateKeyData: record.privateKeyData
-            )
-            try await savePasskey(copied, in: destination)
-        }
-    }
+    public func lookAgain() async {}
 
-    public func deleteAll(in spaceID: UUID) async throws {
-        for metadata in try await passkeys(in: spaceID) {
-            try await deletePasskey(id: metadata.id, in: spaceID)
-        }
+    public func passkeys(matchingRPID rpId: String) async throws -> [VaultPasskeyMetadata] {
+        let rpId = rpId.lowercased()
+        return try await passkeys().filter { $0.rpId == rpId }
     }
-}
-
-private struct PasskeyDeduplicationKey: Hashable {
-    let rpId: String
-    let credentialID: Data
 }
 
 /// WebAuthn assertion response produced by `OhmVirtualPasskeyAuthenticator`.
@@ -89,6 +54,7 @@ public struct WebAuthnAttestationResponse: Equatable, Sendable {
     public let recordID: UUID
     public let credentialID: Data
     public let attestationObject: Data
+    public let authenticatorData: Data
     public let clientDataJSON: Data
     public let publicKeySPKI: Data
 
@@ -167,7 +133,7 @@ private actor PasskeyAssertionSerializer {
 
 /// Local FIDO2 / WebAuthn P-256 virtual authenticator backed by Ohm Vault.
 /// Strictly binds every creation and assertion to the active tab's verified `origin` and `rpId`,
-/// blocks Private Spaces, enforces `VaultAgentPolicy`, increments `signCount`, and logs every use
+/// blocks Private Spaces, enforces `VaultAgentPolicy`, counts uses, and logs every one
 /// to `VaultAuditLog` without ever exposing private key bytes.
 public struct OhmVirtualPasskeyAuthenticator: Sendable {
     // MARK: - Static Variables
@@ -216,7 +182,7 @@ public struct OhmVirtualPasskeyAuthenticator: Sendable {
             throw error
         }
 
-        guard let record = try await store.passkeyRecord(id: recordID, in: context.spaceID),
+        guard let record = try await store.passkeyRecord(id: recordID),
             record.metadata.rpId == rpId.lowercased()
         else {
             throw OhmVaultError.credentialNotFound(recordID)
@@ -282,7 +248,7 @@ public struct OhmVirtualPasskeyAuthenticator: Sendable {
             throw error
         }
 
-        let candidates = try await store.passkeys(matchingRPID: rpId.lowercased(), in: context.spaceID)
+        let candidates = try await store.passkeys(matchingRPID: rpId)
         let allowedSet = Set(allowCredentialIDs)
         let matching: [VaultPasskeyMetadata] = candidates.filter { meta in
             if let preferredRecordID, meta.id != preferredRecordID { return false }
@@ -293,7 +259,7 @@ public struct OhmVirtualPasskeyAuthenticator: Sendable {
         guard
             let selectedMeta = matching.sorted(by: { ($0.lastUsedAt ?? $0.createdAt) > ($1.lastUsedAt ?? $1.createdAt) }
             ).first,
-            let initialRecord = try await store.passkeyRecord(id: selectedMeta.id, in: context.spaceID)
+            let initialRecord = try await store.passkeyRecord(id: selectedMeta.id)
         else {
             throw OhmVaultError.credentialNotFound(preferredRecordID ?? UUID())
         }
@@ -332,43 +298,30 @@ public struct OhmVirtualPasskeyAuthenticator: Sendable {
         await Self.signCountSerializer.acquire(recordID)
         var lockedWhileQueued = false
         do {
-            guard var record = try await store.passkeyRecord(id: recordID, in: context.spaceID) else {
+            guard let record = try await store.passkeyRecord(id: recordID) else {
                 throw OhmVaultError.credentialNotFound(recordID)
             }
             if let check = context.isSpaceLockedCheck, await check() {
                 lockedWhileQueued = true
                 throw OhmVaultError.lockedSpaceBlocked
             }
-            let privateKey = try Self.importP256PrivateKey(from: record.privateKeyData)
-            let newSignCount = record.metadata.signCount &+ 1
             let clientDataJSON = try Self.makeClientDataJSON(
                 type: "webauthn.get",
                 challenge: challenge,
                 origin: Self.canonicalOriginString(tabOrigin)
             )
-            let authenticatorData = Self.makeAssertionAuthenticatorData(
-                rpId: rpId.lowercased(),
-                signCount: newSignCount,
-                userVerified: userVerified
-            )
-
-            var signedPayload = Data()
-            signedPayload.append(authenticatorData)
-            signedPayload.append(Data(SHA256.hash(data: clientDataJSON)))
-
-            let signature = try privateKey.signature(for: signedPayload).derRepresentation
-
-            record.metadata.signCount = newSignCount
-            record.metadata.lastUsedAt = Date()
-            try await store.savePasskey(record, in: context.spaceID)
+            let assertion = try record.assertion(
+                clientDataHash: Data(SHA256.hash(data: clientDataJSON)), userVerified: userVerified,
+                isBackedUp: await store.isBackedUp(recordID))
+            try await store.noteUse(of: recordID, at: Date(), signCount: assertion.signCount)
 
             response = WebAuthnAssertionResponse(
                 credentialID: record.metadata.credentialID,
-                authenticatorData: authenticatorData,
+                authenticatorData: assertion.authenticatorData,
                 clientDataJSON: clientDataJSON,
-                signature: signature,
+                signature: assertion.signature,
                 userHandle: record.metadata.userHandle,
-                signCount: newSignCount
+                signCount: assertion.signCount
             )
             await Self.signCountSerializer.release(recordID)
         } catch {
@@ -388,12 +341,12 @@ public struct OhmVirtualPasskeyAuthenticator: Sendable {
         return response
     }
 
-    /// Deletes a passkey under the same per-record serializer used by `assert` so a concurrent
-    /// assertion can never save an incremented `signCount` over a deleted credential.
-    public func deletePasskey(id: UUID, in spaceID: UUID) async throws {
+    /// Deletes a passkey under the same per-record serializer used by `assert`, so a concurrent
+    /// assertion never notes a use of a deleted one.
+    public func deletePasskey(id: UUID) async throws {
         await Self.signCountSerializer.acquire(id)
         do {
-            try await store.deletePasskey(id: id, in: spaceID)
+            try await store.deletePasskey(id: id)
             await Self.signCountSerializer.release(id)
         } catch {
             await Self.signCountSerializer.release(id)
@@ -430,49 +383,30 @@ public struct OhmVirtualPasskeyAuthenticator: Sendable {
             userVerified = true
         }
 
-        let privateKey = P256.Signing.PrivateKey()
-        let credentialID = try Self.randomBytes(count: 32)
-        let normalizedRPID = rpId.lowercased()
-
         let clientDataJSON = try Self.makeClientDataJSON(
             type: "webauthn.create",
             challenge: challenge,
             origin: Self.canonicalOriginString(tabOrigin)
         )
-
-        let cosePublicKey = Self.encodeCOSEP256PublicKey(privateKey.publicKey)
-        let authData = Self.makeAttestationAuthenticatorData(
-            rpId: normalizedRPID,
-            signCount: 0,
-            credentialID: credentialID,
-            cosePublicKey: cosePublicKey,
-            userVerified: userVerified
-        )
-        let attestationObject = Self.encodeNoneAttestationObject(authData: authData)
-
-        let metadata = VaultPasskeyMetadata(
-            spaceID: context.spaceID,
-            credentialID: credentialID,
-            rpId: normalizedRPID,
-            userHandle: userHandle,
-            userName: userName,
-            userDisplayName: userDisplayName.isEmpty ? userName : userDisplayName,
-            signCount: 0,
-            agentPolicy: policy
-        )
-        let record = VaultPasskeyRecord(metadata: metadata, privateKeyData: privateKey.derRepresentation)
-        try await store.savePasskey(record, in: context.spaceID)
+        let record = try VaultPasskeyRecord.make(
+            rpId: rpId, userHandle: userHandle, userName: userName, userDisplayName: userDisplayName,
+            spaceID: context.spaceID, agentPolicy: policy)
+        let metadata = record.metadata
+        let attestation = try record.attestation(
+            userVerified: userVerified, isBackedUp: await store.isBackedUp(nil))
+        try await store.savePasskey(record)
 
         await recordAudit(
-            context: context, origin: tabOrigin, rpId: normalizedRPID, credentialID: metadata.id,
+            context: context, origin: tabOrigin, rpId: metadata.rpId, credentialID: metadata.id,
             action: .createPasskey, outcome: .allowed, detail: "Created P-256 passkey")
 
         return WebAuthnAttestationResponse(
             recordID: metadata.id,
-            credentialID: credentialID,
-            attestationObject: attestationObject,
+            credentialID: metadata.credentialID,
+            attestationObject: attestation.object,
+            authenticatorData: attestation.authenticatorData,
             clientDataJSON: clientDataJSON,
-            publicKeySPKI: privateKey.publicKey.derRepresentation
+            publicKeySPKI: attestation.publicKeySPKI
         )
     }
 
@@ -509,18 +443,6 @@ public struct OhmVirtualPasskeyAuthenticator: Sendable {
             return key
         }
         throw OhmVaultError.invalidPrivateKey
-    }
-
-    /// Verifies a `WebAuthnAssertionResponse` against a P-256 public key (used in tests and self-checks).
-    public static func verifyAssertion(
-        _ response: WebAuthnAssertionResponse,
-        publicKey: P256.Signing.PublicKey
-    ) throws -> Bool {
-        var signedPayload = Data()
-        signedPayload.append(response.authenticatorData)
-        signedPayload.append(Data(SHA256.hash(data: response.clientDataJSON)))
-        let signature = try P256.Signing.ECDSASignature(derRepresentation: response.signature)
-        return publicKey.isValidSignature(signature, for: signedPayload)
     }
 
     // MARK: - Actions - Policy & Encoding Helpers
@@ -627,186 +549,31 @@ public struct OhmVirtualPasskeyAuthenticator: Sendable {
         encoder.outputFormatting = [.withoutEscapingSlashes]
         return try encoder.encode(payload)
     }
-
-    private static func makeAssertionAuthenticatorData(
-        rpId: String,
-        signCount: UInt32,
-        userVerified: Bool
-    ) -> Data {
-        var data = Data()
-        data.reserveCapacity(37)
-        data.append(contentsOf: SHA256.hash(data: Data(rpId.utf8)))
-        // Flags: UP (0x01), plus UV (0x04) only when real user verification occurred.
-        data.append(userVerified ? 0x05 : 0x01)
-        var counterBE = signCount.bigEndian
-        data.append(Data(bytes: &counterBE, count: 4))
-        return data
-    }
-
-    private static func makeAttestationAuthenticatorData(
-        rpId: String,
-        signCount: UInt32,
-        credentialID: Data,
-        cosePublicKey: Data,
-        userVerified: Bool
-    ) -> Data {
-        var data = Data()
-        data.append(contentsOf: SHA256.hash(data: Data(rpId.utf8)))
-        // Flags: UP (0x01) | AT (0x40), plus UV (0x04) only when real user verification occurred.
-        data.append(userVerified ? 0x45 : 0x41)
-        var counterBE = signCount.bigEndian
-        data.append(Data(bytes: &counterBE, count: 4))
-        // Attested Credential Data: 16-byte AAGUID (all zeros) + 2-byte credIdLen + credId + COSE_Key
-        data.append(Data(repeating: 0, count: 16))
-        var lenBE = UInt16(credentialID.count).bigEndian
-        data.append(Data(bytes: &lenBE, count: 2))
-        data.append(credentialID)
-        data.append(cosePublicKey)
-        return data
-    }
-
-    /// Minimal deterministic CBOR encoder for ES256 COSE_Key:
-    /// `{ 1: 2 (EC2), 3: -7 (ES256), -1: 1 (P-256), -2: x (32B), -3: y (32B) }`.
-    private static func encodeCOSEP256PublicKey(_ publicKey: P256.Signing.PublicKey) -> Data {
-        let raw = publicKey.rawRepresentation  // 64 bytes: x (32) || y (32)
-        let x = raw.prefix(32)
-        let y = raw.suffix(32)
-        var out = Data()
-        out.append(0xA5)  // CBOR map of 5 pairs
-        out.append(contentsOf: [0x01, 0x02])  // 1 (kty): 2 (EC2)
-        out.append(contentsOf: [0x03, 0x26])  // 3 (alg): -7 (ES256 -> major 1, value 6 => 0x26)
-        out.append(contentsOf: [0x20, 0x01])  // -1 (crv): 1 (P-256)
-        out.append(0x21)  // -2 (x)
-        out.append(cborByteString(x))
-        out.append(0x22)  // -3 (y)
-        out.append(cborByteString(y))
-        return out
-    }
-
-    /// Minimal CBOR encoder for `{ "fmt": "none", "attStmt": {}, "authData": bstr }`.
-    private static func encodeNoneAttestationObject(authData: Data) -> Data {
-        var out = Data()
-        out.append(0xA3)  // CBOR map of 3 pairs
-        out.append(cborTextString("fmt"))
-        out.append(cborTextString("none"))
-        out.append(cborTextString("attStmt"))
-        out.append(0xA0)  // empty map {}
-        out.append(cborTextString("authData"))
-        out.append(cborByteString(authData))
-        return out
-    }
-
-    private static func cborHeader(major: UInt8, length: Int) -> Data {
-        let prefix = major << 5
-        if length < 24 {
-            return Data([prefix | UInt8(length)])
-        } else if length <= Int(UInt8.max) {
-            return Data([prefix | 24, UInt8(length)])
-        } else if length <= Int(UInt16.max) {
-            var val = UInt16(length).bigEndian
-            var data = Data([prefix | 25])
-            data.append(Data(bytes: &val, count: 2))
-            return data
-        } else {
-            var val = UInt32(length).bigEndian
-            var data = Data([prefix | 26])
-            data.append(Data(bytes: &val, count: 4))
-            return data
-        }
-    }
-
-    private static func cborByteString(_ bytes: Data) -> Data {
-        var data = cborHeader(major: 2, length: bytes.count)
-        data.append(bytes)
-        return data
-    }
-
-    private static func cborTextString(_ text: String) -> Data {
-        let utf8 = Data(text.utf8)
-        var data = cborHeader(major: 3, length: utf8.count)
-        data.append(utf8)
-        return data
-    }
-
-    private static func randomBytes(count: Int) throws -> Data {
-        var bytes = [UInt8](repeating: 0, count: count)
-        let status = SecRandomCopyBytes(kSecRandomDefault, count, &bytes)
-        guard status == errSecSuccess else {
-            throw OhmVaultError.fillFailed("Secure random generation failed (status \(status)).")
-        }
-        return Data(bytes)
-    }
 }
 
 // MARK: - In-Memory Passkey Store (Testing & Isolation)
 
 public actor InMemoryVaultPasskeyStore: VaultPasskeyStoring {
-    private var recordsBySpace: [UUID: [UUID: VaultPasskeyRecord]] = [:]
+    private var records: [UUID: VaultPasskeyRecord] = [:]
 
     public init() {}
 
-    public func passkeys(in spaceID: UUID) async -> [VaultPasskeyMetadata] {
-        recordsBySpace[spaceID, default: [:]].values
-            .map(\.metadata)
-            .sorted { $0.createdAt < $1.createdAt }
+    public func passkeys() async -> [VaultPasskeyMetadata] {
+        records.values.map(\.metadata).sorted { $0.createdAt < $1.createdAt }
     }
 
-    public func passkeys(matchingRPID rpId: String, in spaceID: UUID) async -> [VaultPasskeyMetadata] {
-        let target = rpId.lowercased()
-        return recordsBySpace[spaceID, default: [:]].values
-            .map(\.metadata)
-            .filter { $0.rpId == target }
+    public func homes() async -> [UUID: UUID] { records.mapValues(\.metadata.spaceID) }
+
+    public func passkeyRecord(id: UUID) async -> VaultPasskeyRecord? { records[id] }
+
+    public func savePasskey(_ record: VaultPasskeyRecord) async { records[record.metadata.id] = record }
+
+    public func noteUse(of id: UUID, at date: Date, signCount: UInt32) async {
+        records[id]?.metadata.lastUsedAt = date
+        records[id]?.metadata.signCount = signCount
     }
 
-    public func passkeyRecord(id: UUID, in spaceID: UUID) async -> VaultPasskeyRecord? {
-        recordsBySpace[spaceID]?[id]
-    }
+    public func isBackedUp(_ id: UUID?) async -> Bool { false }
 
-    public func savePasskey(_ record: VaultPasskeyRecord, in spaceID: UUID) async {
-        recordsBySpace[spaceID, default: [:]][record.metadata.id] = record
-    }
-
-    public func deletePasskey(id: UUID, in spaceID: UUID) async {
-        recordsBySpace[spaceID]?[id] = nil
-    }
-
-    public func copyAll(from source: UUID, to destination: UUID) async {
-        guard source != destination, let sourceRecords = recordsBySpace[source], !sourceRecords.isEmpty else { return }
-        let destinationRecords = recordsBySpace[destination, default: [:]]
-        var existingKeys = Set(
-            destinationRecords.values.map {
-                PasskeyDeduplicationKey(rpId: $0.metadata.rpId, credentialID: $0.metadata.credentialID)
-            }
-        )
-        var existingIDs = Set(destinationRecords.keys)
-        for record in sourceRecords.values {
-            let key = PasskeyDeduplicationKey(rpId: record.metadata.rpId, credentialID: record.metadata.credentialID)
-            guard existingKeys.insert(key).inserted else { continue }
-            let copiedID = existingIDs.insert(record.metadata.id).inserted ? record.metadata.id : UUID()
-            existingIDs.insert(copiedID)
-            let copiedMetadata = VaultPasskeyMetadata(
-                id: copiedID,
-                spaceID: destination,
-                credentialID: record.metadata.credentialID,
-                rpId: record.metadata.rpId,
-                userHandle: record.metadata.userHandle,
-                userName: record.metadata.userName,
-                userDisplayName: record.metadata.userDisplayName,
-                signCount: record.metadata.signCount,
-                createdAt: record.metadata.createdAt,
-                lastUsedAt: record.metadata.lastUsedAt,
-                agentPolicy: record.metadata.agentPolicy,
-                hasHMACSecretExtension: record.metadata.hasHMACSecretExtension,
-                hasLargeBlobExtension: record.metadata.hasLargeBlobExtension
-            )
-            recordsBySpace[destination, default: [:]][copiedMetadata.id] = VaultPasskeyRecord(
-                metadata: copiedMetadata,
-                privateKeyData: record.privateKeyData
-            )
-        }
-    }
-
-    public func deleteAll(in spaceID: UUID) async {
-        recordsBySpace[spaceID] = nil
-    }
+    public func deletePasskey(id: UUID) async { records[id] = nil }
 }

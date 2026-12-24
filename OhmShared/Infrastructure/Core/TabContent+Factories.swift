@@ -1,9 +1,6 @@
 import Foundation
 
 extension TabContent {
-    /// The Start Page, which the core names.
-    static let startPage = TabContent(address: nil, view: nil, title: nil)
-
     /// The page at `url`, called `title` until it reports its own, or by its
     /// host when the core is given no title.
     static func page(_ url: URL, title: String? = nil) -> TabContent {

@@ -81,7 +81,7 @@ public enum ProbeScript {
                       }
                     }
                     const tag = el.tagName ? el.tagName.toLowerCase() : '';
-                    const type = (el.getAttribute('type') || el.type || '').toLowerCase();
+                    const type = String(el.getAttribute('type') || el.type || '').toLowerCase();
                     if (tag === 'input' && type === 'password') return true;
                     const acRaw = (el.getAttribute('autocomplete') || '').trim().toLowerCase();
                     if (acRaw) {
@@ -160,7 +160,29 @@ public enum ProbeScript {
                   };
         """
 
-    private static let resolveProbeEntryJSHelper = """
+    /// `inOrder` and `partlyKnown`, for the lists that keep only the rows near what is on screen: such a list holds them
+    /// in the order they were last drawn and places each with CSS, so a person reads them by where they lie.
+    static let placedRowsJSHelper = """
+                  const inOrder = (el) => {
+                    const kids = el.children, last = kids[kids.length - 1];
+                    if (kids.length < 3 || kids[0].tagName !== last.tagName) return kids;
+                    if (![kids[0], last].every((k) => styleOf(k).position === 'absolute') && !/reverse$/.test(styleOf(el).flexDirection)) return kids;
+                    return Array.from(kids, (k) => [k, k.getBoundingClientRect()])
+                      .sort(([, a], [, b]) => Math.round(a.top) - Math.round(b.top) || a.left - b.left).map(([k]) => k);
+                  };
+                  // What of a list, table or terminal the page holds, when it isn't all.
+                  const partlyKnown = (el) => {
+                    if (el.matches('.xterm')) return 'the lines of this terminal on screen';
+                    const total = Number(el.getAttribute('aria-rowcount')) || 0, have = total ? el.querySelectorAll('tr, [role="row"]').length : 0;
+                    if (total && (total < 0 || total > have)) return have + ' of ' + (total < 0 ? 'an unknown number of' : total) + ' rows';
+                    const view = el.ownerDocument.defaultView || window, box = el.getBoundingClientRect();
+                    if (el.children.length < 3 || box.height < view.innerHeight * 2) return '';
+                    const rows = inOrder(el), blank = box.height - (rows[rows.length - 1].getBoundingClientRect().bottom - rows[0].getBoundingClientRect().top);
+                    return blank > view.innerHeight ? 'the rows of this list near what is on screen' : '';
+                  };
+        """
+
+    static let resolveProbeEntryJSHelper = """
                   const resolveProbeEntry = (map, rawRef) => {
                     if (!(map instanceof Map) || typeof rawRef !== 'string' || !rawRef) return null;
                     if (map.has(rawRef)) return map.get(rawRef);
@@ -223,7 +245,7 @@ public enum ProbeScript {
                     if (tag === 'nav') return 'navigation';
                     if (/^h[1-6]$/.test(tag)) return 'heading';
                     if (tag === 'input') {
-                      const t = (el.getAttribute('type') || el.type || 'text').toLowerCase();
+                      const t = String(el.getAttribute('type') || el.type || 'text').toLowerCase();
                       if (t === 'submit' || t === 'reset' || t === 'button') return 'button';
                       if (t === 'checkbox') return 'checkbox';
                       if (t === 'radio') return 'radio';
@@ -240,7 +262,7 @@ public enum ProbeScript {
                   // label/button wraps or labels, e.g. MUI `<Button component="label"><input hidden>`.
                   const fileInputFor = (el) => {
                     const isFile = (n) => Boolean(n && n.tagName && n.tagName.toLowerCase() === 'input' &&
-                      (n.getAttribute('type') || n.type || '').toLowerCase() === 'file');
+                      String(n.getAttribute('type') || n.type || '').toLowerCase() === 'file');
                     if (isFile(el)) return el;
                     const tag = el.tagName.toLowerCase();
                     if (tag !== 'label' && tag !== 'button' && (el.getAttribute('role') || '').toLowerCase() !== 'button') return null;
@@ -272,7 +294,7 @@ public enum ProbeScript {
                     const tag = el.tagName.toLowerCase();
                     const id = el.id || '';
                     const name = el.getAttribute('name') || '';
-                    const type = tag === 'input' ? ((el.getAttribute('type') || el.type || 'text').toLowerCase()) : '';
+                    const type = tag === 'input' ? (String(el.getAttribute('type') || el.type || 'text').toLowerCase()) : '';
                     let sibIndex = 0;
                     if (el.parentElement) {
                       const siblings = el.parentElement.children;
@@ -288,13 +310,16 @@ public enum ProbeScript {
     ///
     /// The walker itself is compiled once per page and world and cached under a name derived from its source,
     /// so repeat snapshots (every agent step) run already-compiled code instead of re-parsing and interpreting it.
+    /// `editors` is the JSON `PageEditors.readScript` answered.
     public static func snapshotScript(
         generation: Int,
         interactiveOnly: Bool = false,
         showHidden: Bool = false,
         selector: String? = nil,
         previousTree: String? = nil,
-        rootRef: String? = nil
+        rootRef: String? = nil,
+        frameBase: Int = 0,
+        editors: String = "[]"
     ) -> String {
         let selectorJSON = encodeJSONString(selector)
         let prevTreeJSON = encodeJSONString(previousTree)
@@ -311,7 +336,7 @@ public enum ProbeScript {
               const PREV_TREE = \(prevTreeJSON);
               const ROOT_REF = \(rootRefJSON);
               const snapshotWalker = globalThis.\(snapshotWalkerName) ??= \(snapshotWalkerSource);
-              return snapshotWalker(GEN, INTERACTIVE_ONLY, SHOW_HIDDEN, SELECTOR, PREV_TREE, ROOT_REF);
+              return snapshotWalker(GEN, INTERACTIVE_ONLY, SHOW_HIDDEN, SELECTOR, PREV_TREE, ROOT_REF, \(frameBase), \(editors));
             })()
             """
     }
@@ -321,10 +346,10 @@ public enum ProbeScript {
 
     /// The snapshot walker. Every piece of per-run state is declared inside it, so a cached walker starts fresh.
     private static let snapshotWalkerSource = """
-        (GEN, INTERACTIVE_ONLY, SHOW_HIDDEN, SELECTOR, PREV_TREE, ROOT_REF) => {
+        (GEN, INTERACTIVE_ONLY, SHOW_HIDDEN, SELECTOR, PREV_TREE, ROOT_REF, FRAME_BASE, ASKED) => {
           const REDACTED = "[REDACTED]";
-          const MAX_REFS = 400;
-          const MAX_CONTENT_LINES = 250;
+          const MAX_REFS = 20000;
+          const MAX_CONTENT_LINES = 20000;
           const MAX_SUMMARY_LINES = 15;
 
           if (!(globalThis.__ohmProbeMap instanceof Map)) {
@@ -342,6 +367,9 @@ public enum ProbeScript {
         \(roleAndFingerprintJSHelper)
 
         \(renderedVisibilityJSHelper)
+        \(placedRowsJSHelper)
+        \(PageEditors.listJSHelper)
+        \(PageEditors.heldJSHelper)
 
           const topOriginStr = originForDocument(document, 'null');
           const SKIP_TAGS = new Set(['script', 'style', 'noscript', 'template', 'head', 'meta', 'link', 'br', 'hr']);
@@ -477,7 +505,7 @@ public enum ProbeScript {
               // Only custom-styled controls need their label as the click target; a visible control is its
               // own ref, so its label is a duplicate even when styled cursor:pointer.
               if (target && ['input', 'select', 'textarea'].includes((target.tagName || '').toLowerCase())) {
-                return ['radio', 'checkbox'].includes((target.getAttribute('type') || target.type || '').toLowerCase()) &&
+                return ['radio', 'checkbox'].includes(String(target.getAttribute('type') || target.type || '').toLowerCase()) &&
                   !(isRenderedVisible(target) && rectOf(target).width > 0);
               }
             }
@@ -561,12 +589,13 @@ public enum ProbeScript {
           const extractElementSafeText = (node, win) => {
             const tag = node.tagName ? node.tagName.toLowerCase() : '';
             if (SKIP_TAGS.has(tag)) return '';
+            if (tag === 'input' || tag === 'textarea' || tag === 'select' || isEditorRoot(node)) return '';
             if (isSensitiveElement(node)) return REDACTED;
             if (!isVisibleEl(node, win)) return '';
             if (!SHOW_HIDDEN && isTransparent(node, styleOf(node, win || window))) return '';
-            if (tag === 'input' || tag === 'textarea' || tag === 'select') return '';
             let out = '';
-            for (const child of node.childNodes) {
+            const placed = inOrder(node);
+            for (const child of placed === node.children ? node.childNodes : placed) {
               const part = extractSafeText(child, win);
               if (part) out += (out ? ' ' : '') + part;
             }
@@ -613,7 +642,7 @@ public enum ProbeScript {
               if (t) return t;
             }
             if (tag === 'input') {
-              const t = (el.getAttribute('type') || el.type || 'text').toLowerCase();
+              const t = String(el.getAttribute('type') || el.type || 'text').toLowerCase();
               if (t === 'submit' || t === 'button' || t === 'reset') {
                 return clean(el.value) || clean(el.getAttribute('placeholder')) || t;
               }
@@ -767,7 +796,7 @@ public enum ProbeScript {
           let startRoot = null;
           let startDoc = document;
           let startWin = window;
-          let startFrameID = 0;
+          let startFrameID = FRAME_BASE;
           let startFrameChain = [];
           let startOffset = { x: 0, y: 0 };
 
@@ -790,6 +819,7 @@ public enum ProbeScript {
           if (SELECTOR) {
             try {
               startRoot = scopeEl?.matches?.(SELECTOR) ? scopeEl : (scopeEl || document).querySelector(SELECTOR);
+              startRoot = editorOf(startRoot) || startRoot;
             } catch (_) {
               return { error: 'Invalid CSS selector: ' + SELECTOR };
             }
@@ -835,9 +865,14 @@ public enum ProbeScript {
           const controlRows = new Set();
           let contentLineCount = 0;
           let busyLines = 0;
+          let partLines = 0;
           let truncated = false;
           const hinted = new Set();
           const hintOnce = (key, text) => { if (!hinted.has(key)) { hinted.add(key); treeLines.push('# ' + key + ': ' + text); } };
+
+          // The element the agent asked for by selector gets a ref whatever it is, to act on.
+          const chosen = SELECTOR && ROOT_REF === null ? startRoot : null;
+          const cut = (text) => text.length > 120 ? text.slice(0, 120) + '… (' + (text.length - 120) + ' more characters)' : text;
 
           const CAMEL_BOUNDARY = /([a-z])([A-Z])/g;
           const NON_LETTERS = /[^a-z]+/;
@@ -915,7 +950,13 @@ public enum ProbeScript {
 
               if (isVisibleEl(el, win)) {
                 const scrollableBox = isScrollableContainer(el, win);
-                const interactive = isInteractiveEl(el, win);
+                const isEditor = isEditorRoot(el);
+                const interactive = isEditor || el === chosen || isInteractiveEl(el, win);
+                const part = isEditor ? '' : partlyKnown(el);
+                if (part && partLines++ < 5) treeLines.push('# only ' + part + ' are known; scroll it for others');
+                if (tag === 'canvas' && styleOf(el, win).pointerEvents !== 'none' && rectOf(el).width * rectOf(el).height > win.innerWidth * win.innerHeight / 4) {
+                  hintOnce('canvas', 'the page draws part of itself, which this outline has no text of; browser_screenshot shows it');
+                }
                 const explicitRole = clean(el.getAttribute('role')).toLowerCase();
                 const isHeading = HEADING_TAG.test(tag) || explicitRole === 'heading';
                 let emitAsRef = interactive;
@@ -957,7 +998,7 @@ public enum ProbeScript {
                     // A row reads as one `|`-joined line and is never deduped: repeated cell values are real data.
                     dataItems.add(el);
                     const isRow = tag === 'tr' || explicitRole === 'row';
-                    const cells = isRow ? Array.from(el.children) : [];
+                    const cells = isRow ? Array.from(inOrder(el)) : [];
                     const txt = sensitiveNonInteractive ? REDACTED : (cells.length > 1
                       ? cells.map((c) => extractSafeText(c, win)).join(' | ')
                       : extractSafeText(el, win)).slice(0, 400);
@@ -999,18 +1040,19 @@ public enum ProbeScript {
                   const raw = 'g' + REF_GEN + '-f' + frameID + '-e' + idx;
                   // A plain scrolling container (chat log, table viewport) reads as a scrollbox named by
                   // its label or id; its whole text would repeat every row and message inside it.
-                  const typeLower = tag === 'input' ? (el.getAttribute('type') || el.type || 'text').toLowerCase() : '';
+                  const typeLower = tag === 'input' ? String(el.getAttribute('type') || el.type || 'text').toLowerCase() : '';
                   const plainScroller = scrollableBox && roleOf(el) === tag && !el.isContentEditable;
                   // A label standing in for a hidden custom radio/checkbox reads as that control, with its state.
                   const proxied = tag === 'label' && el.control && ['radio', 'checkbox'].includes((el.control.type || '').toLowerCase()) ? el.control : null;
                   const stateEl = proxied || el;
                   const choiceType = proxied ? proxied.type.toLowerCase() : typeLower;
-                  const role = plainScroller ? 'scrollbox' : roleOf(stateEl);
+                  const role = isEditor ? 'editor' : plainScroller ? 'scrollbox' : roleOf(stateEl);
                   const rawHref = tag === 'a' ? (hrefOf(el) || null) : null;
                   const sensitive = isSensitiveElement(el) || isSensitiveHref(rawHref);
                   const href = (rawHref && sensitive) ? REDACTED : (rawHref ? clean(rawHref) : null);
                   const name = sensitive
                     ? (clean(el.getAttribute('aria-label')) || clean(el.getAttribute('placeholder')) || clean(el.getAttribute('name')) || (tag === 'a' ? 'Sensitive link' : 'Password'))
+                    : isEditor ? (clean(el.getAttribute('aria-label')) || clean(el.id) || 'Code editor')
                     : (plainScroller
                       ? (clean(el.getAttribute('aria-label')) || clean(el.id) || extractSafeText(el, win).slice(0, 40))
                       : labelFor(el, doc, win));
@@ -1018,18 +1060,26 @@ public enum ProbeScript {
                   const absRect = { x: r.x + offsetX, y: r.y + offsetY, width: r.width, height: r.height };
                   // APG sliders and spinbuttons are divs that hold their value in aria-valuenow and take keys.
                   const ariaRange = tag !== 'input' && ['slider', 'spinbutton'].includes(role) && el.hasAttribute('aria-valuenow');
-                  const editable = !isDisabled(el) && !el.readOnly && (
+                  // Text of more than one line is written out under its control, each line numbered, so nothing in it can
+                  // pass for a line of the outline.
+                  const held = !sensitive && (isEditor || (tag === 'textarea' && /\\n/.test(el.value))) ? heldBy(el) : null;
+                  const editable = !isDisabled(el) && !el.readOnly && !held?.locked && (
+                    isEditor ||
                     ariaRange ||
                     tag === 'textarea' ||
                     el.isContentEditable ||
-                    (tag === 'input' && !['button', 'submit', 'reset', 'checkbox', 'radio', 'hidden', 'file', 'image'].includes((el.getAttribute('type') || el.type || 'text').toLowerCase()))
+                    (tag === 'input' && !['button', 'submit', 'reset', 'checkbox', 'radio', 'hidden', 'file', 'image'].includes(String(el.getAttribute('type') || el.type || 'text').toLowerCase()))
                   );
-                  const submitLike = (tag === 'button' && (el.getAttribute('type') || 'submit').toLowerCase() === 'submit') ||
+                  // A button outside a form submits nothing, whatever its type says.
+                  const submitLike = (tag === 'button' && !!el.form && (el.getAttribute('type') || 'submit').toLowerCase() === 'submit') ||
                     (tag === 'input' && (typeLower === 'submit' || typeLower === 'image'));
 
                   let val = null;
                   if (sensitive) {
-                    val = REDACTED;
+                    // An empty one holds nothing to hide, and says nobody has filled it.
+                    if (typeof el.value !== 'string' || el.value) val = REDACTED;
+                  } else if (held) {
+                    // Written out below.
                   } else if (tag === 'select' && el.multiple) {
                     const picked = Array.from(el.selectedOptions, (o) => clean(o.textContent)).join(', ');
                     if (picked) val = picked.slice(0, 120);
@@ -1037,10 +1087,10 @@ public enum ProbeScript {
                     // The implicit "on" (or a value equal to the label) says nothing the checked flag does not.
                   } else if (tag === 'input' || tag === 'textarea' || tag === 'select') {
                     const rawVal = el.value ?? '';
-                    if (rawVal.length > 0) val = String(rawVal).slice(0, 120);
+                    if (rawVal.length > 0) val = cut(String(rawVal));
                   } else if (el.isContentEditable) {
                     const rawVal = extractSafeText(el, win);
-                    if (rawVal.length > 0) val = rawVal.slice(0, 120);
+                    if (rawVal.length > 0) val = cut(rawVal);
                   } else if (ariaRange) {
                     const now = clean(el.getAttribute('aria-valuenow')), text = clean(el.getAttribute('aria-valuetext'));
                     val = (text && text !== now ? now + ' (' + text + ')' : now).slice(0, 120);
@@ -1132,7 +1182,9 @@ public enum ProbeScript {
                     hintOnce('tree', 'press ArrowRight on a collapsed treeitem to expand it, ArrowLeft to collapse (clicking one may only select or navigate)');
                   }
                   if (ariaRange && editable) hintOnce(role, 'type a number into it to set its value');
-                  treeLines.push(line);
+                  treeLines.push(line + (held?.about || '') + (held?.locked && !states.includes('readonly') ? ' readonly' : ''));
+                  if (held) for (const [number, text] of held.rows) treeLines.push(String(number).padStart(4) + '| ' + text);
+                  if (held?.note) treeLines.push('# ' + held.note);
                 } else if (el.getAttribute('aria-busy') === 'true' && !transparent && busyLines++ < 3) {
                   const label = clean(el.getAttribute('aria-label')) || textOfIds(el, 'aria-labelledby');
                   const busyId = sanitizeId(el.id);
@@ -1141,13 +1193,18 @@ public enum ProbeScript {
                 }
               }
 
+              // The rest of an editor is how it draws its text, but for what it opens over it.
+              if (isEditorRoot(el)) {
+                for (const n of el.querySelectorAll('.find-widget, .suggest-widget, .zone-widget, .cm-panel, .CodeMirror-dialog, .ace_search')) visit(n, transparent);
+                return;
+              }
               if (el.shadowRoot) {
                 for (const sc of el.shadowRoot.children) {
                   if (truncated) break;
                   visit(sc, transparent);
                 }
               }
-              for (const child of el.children) {
+              for (const child of inOrder(el)) {
                 if (truncated) break;
                 visit(child, transparent);
               }
@@ -1239,98 +1296,71 @@ public enum ProbeScript {
         return String(hash, radix: 16)
     }
 
-    /// Read-only detection script for interstitial bot challenges. Returns the first matched
-    /// `{ kind, ref, rect }` or `null`; never mutates the page, so it is safe on any document.
-    public static let challengeDetectionScript: String = """
-        (() => {
-          const q = (sel) => { try { return document.querySelector(sel); } catch (_) { return null; } };
-          const frameWith = (frag) => {
-            const list = Array.from(document.querySelectorAll('iframe'));
-            return list.find((f) => (f.src || '').indexOf(frag) !== -1) || null;
-          };
-          const refFor = (el) => {
-            if (!(globalThis.__ohmProbeMap instanceof Map)) return null;
-            for (const [raw, entry] of globalThis.__ohmProbeMap) {
-              if (entry && entry.el === el) return raw;
+    /// Whether an element's middle shows in the viewport, clear of the edges its scrollers clip and of a sticky or fixed
+    /// bar lying over it.
+    private static let inViewJSHelper = """
+          const inView = (el, chain) => {
+            const doc = el.ownerDocument || document;
+            const win = doc.defaultView || window;
+            const r = el.getBoundingClientRect();
+            const x = r.x + r.width / 2, y = r.y + r.height / 2;
+            if (x < 0 || y < 0 || x > win.innerWidth || y > win.innerHeight) return false;
+            if (r.height <= win.innerHeight && (r.top < -1 || r.bottom > win.innerHeight + 1)) return false;
+            const root = el.getRootNode();
+            const top = (typeof root.elementFromPoint === 'function' ? root : doc).elementFromPoint(x, y);
+            for (let n = top; n && n !== el && !n.contains(el) && !el.contains(n); n = n.parentElement) {
+              if (/^(fixed|sticky)$/.test(win.getComputedStyle(n).position)) return false;
             }
-            return null;
-          };
-          const match = () => {
-            let el = q('#g-recaptcha-response') || q('.g-recaptcha') || q('#recaptcha-anchor')
-              || q('.grecaptcha-badge') || frameWith('google.com/recaptcha');
-            if (el) return { kind: 'recaptcha', el };
-            el = q('#cf-chl') || q('#cf-chl-widget') || q('[id^="cf-chl-widget"]')
-              || q('#challenge-running') || frameWith('challenges.cloudflare.com');
-            if (el) return { kind: 'turnstile', el };
-            el = q('.h-captcha') || q('[id^="hcaptcha"]') || frameWith('hcaptcha.com');
-            if (el) return { kind: 'hcaptcha', el };
-            el = q('#t-captcha') || q('.tcaptcha-transform') || q('#TCaptcha_iframe') || frameWith('tcaptcha');
-            if (el) return { kind: 'tencent', el };
-            el = Array.from(document.querySelectorAll('iframe')).find((f) => (f.src || '').indexOf('captcha') !== -1) || null;
-            if (el) return { kind: 'image_text', el };
-            const bodyText = document.body ? (document.body.innerText || '') : '';
-            if (/verify you are human|protected by|checking your browser/i.test(bodyText)) {
-              return { kind: 'image_text', el: document.body };
+            for (let n = el.parentElement; n && n !== doc.body && n !== doc.documentElement; n = n.parentElement) {
+              if (!/(auto|scroll|hidden|clip)/.test(win.getComputedStyle(n).overflow)) continue;
+              const box = n.getBoundingClientRect();
+              if (x < box.left || x > box.right || y < box.top || y > box.bottom) return false;
             }
-            return null;
+            const frames = (chain || []).filter(Boolean);
+            const frame = frames[frames.length - 1];
+            return !frame || inView(frame, frames.slice(0, -1));
           };
-
-          const hit = match();
-          if (!hit || !hit.el) return null;
-          const box = hit.el.getBoundingClientRect();
-          return {
-            kind: hit.kind,
-            ref: refFor(hit.el),
-            rect: { x: box.left, y: box.top, width: box.width, height: box.height }
-          };
-        })()
         """
 
-    /// Decodes `challengeDetectionScript` output; `null`, a missing kind, or a zero-area rect
-    /// all mean no challenge on the page.
-    public static func decodeChallenge(from raw: Any?) -> ChallengeDescriptor? {
-        guard let dict = raw as? [String: Any], let kind = dict["kind"] as? String, !kind.isEmpty else {
-            return nil
-        }
-        let ref = (dict["ref"] as? String).flatMap { $0.isEmpty ? nil : $0 }
-        let rect = decodeRect(dict["rect"]).flatMap { $0.width > 0 && $0.height > 0 ? $0 : nil }
-        return ChallengeDescriptor(kind: kind, ref: ref, rect: rect)
-    }
-
-    /// Fallback scanner over an already-captured accessibility tree, used when a bridge has no
-    /// dedicated challenge probe. Matched in vendor order, first hit wins.
-    public static func detectChallenge(inTree tree: String) -> ChallengeDescriptor? {
-        let lowered = tree.lowercased()
-        let pairs: [([String], String)] = [
-            (["g-recaptcha-response", "g-recaptcha", "recaptcha-anchor", "grecaptcha"], "recaptcha"),
-            (["cf-chl", "challenge-running", "challenges.cloudflare.com"], "turnstile"),
-            (["h-captcha", "hcaptcha"], "hcaptcha"),
-            (["t-captcha", "tcaptcha"], "tencent"),
-        ]
-        for (tokens, kind) in pairs where tokens.contains(where: { lowered.contains($0) }) {
-            return ChallengeDescriptor(kind: kind, ref: nil, rect: nil)
-        }
-        if lowered.contains("verify you are human") || lowered.contains("checking your browser")
-            || lowered.contains("protected by")
-        {
-            return ChallengeDescriptor(kind: "image_text", ref: nil, rect: nil)
-        }
-        return nil
+    /// Brings `ref` into view as the person watches, before an action on it: nothing moves when it already shows, and
+    /// the page glides rather than jumps. Answers a `PageShowOutcome`.
+    public static func revealScript(ref: String) -> String {
+        """
+        (async () => {
+          const REF = \(encodeJSONString(ref));
+        \(resolveProbeEntryJSHelper)
+        \(inViewJSHelper)
+        \(PageShowScript.glideJSHelper)
+          const entry = resolveProbeEntry(globalThis.__ohmProbeMap, REF);
+          // A ref that is gone is the action's to report, with what to do about it.
+          if (!entry?.el?.isConnected || inView(entry.el, entry.frameChain)) return { outcome: 'shown' };
+          for (const f of entry.frameChain || []) if (f && !(await glide(f, true))) return { outcome: 'interrupted' };
+          return { outcome: (await glide(entry.el, true)) ? 'shown' : 'interrupted' };
+        })()
+        """
     }
 
     /// Generates an isolated-world script to validate and optionally execute an action on `ref`.
-    /// When `prepareOnly == true`, validates ref/fingerprint/origin, scrolls into view, and returns
+    /// When `prepareOnly == true`, validates ref/fingerprint/origin, brings it into view if it isn't, and returns
     /// live rect coordinates for native CDP event dispatch.
+    ///
+    /// `point`, in the page's viewport, is where in the element a press goes instead of its middle.
     public static func actOnRefScript(
         ref: String,
         action: PageActionKind,
         expectedOrigin: String? = nil,
-        prepareOnly: Bool = false
+        prepareOnly: Bool = false,
+        point: CGPoint? = nil
     ) -> String {
-        let actionDict: [String: Any]
+        var actionDict: [String: Any]
         switch action {
-        case .click:
-            actionDict = ["kind": "click"]
+        case .click, .doubleClick, .rightClick:
+            // The DOM numbers the right button 2.
+            actionDict = [
+                "kind": "click", "button": action == .rightClick ? 2 : 0, "count": action == .doubleClick ? 2 : 1,
+            ]
+        case .drag(let to, let toRef):
+            actionDict = ["kind": "drag", "toRef": toRef ?? "", "toX": to?.x ?? 0, "toY": to?.y ?? 0]
         case .type(let text, let clearFirst):
             actionDict = ["kind": "type", "text": text, "clearFirst": clearFirst]
         case .select(let value):
@@ -1341,18 +1371,19 @@ public enum ProbeScript {
             actionDict = ["kind": "focus"]
         case .hover:
             actionDict = ["kind": "hover"]
-        case .upload(let fileName, let content, let mimeType):
-            actionDict = ["kind": "upload", "fileName": fileName, "content": content, "mimeType": mimeType]
+        case .upload:
+            actionDict = ["kind": "upload"]
         case .press(let keys):
             actionDict = ["kind": "press", "keys": keys]
         }
+        if let point { actionDict["at"] = ["x": point.x, "y": point.y] }
         let actionJSON = encodeJSONDictionary(actionDict)
         let refJSON = encodeJSONString(ref)
         let originJSON = encodeJSONString(expectedOrigin)
         let prepareFlag = prepareOnly ? "true" : "false"
 
         return """
-            (() => {
+            (async () => {
               const REF = \(refJSON);
               const ACTION = \(actionJSON);
               const EXPECTED_ORIGIN = \(originJSON);
@@ -1370,6 +1401,7 @@ public enum ProbeScript {
                 return { succeeded: false, error: 'Ref not found or expired: ' + REF };
               }
             \(roleAndFingerprintJSHelper)
+            \(PageEditors.listJSHelper)
 
               const chainValid = !Array.isArray(entry.frameChain) || entry.frameChain.every((f) => f && f.isConnected);
               if (chainValid && entry.el && !entry.el.isConnected) {
@@ -1394,31 +1426,33 @@ public enum ProbeScript {
               const tag = el.tagName.toLowerCase();
               const role = roleOf(el);
               const fp = fingerprintFor(el, role);
-              if (entry.fingerprint && entry.fingerprint !== fp && !REF.includes('-p')) {
+              // One that only moved among its siblings is still the same control.
+              const moved = (entry.fingerprint || '').replace(/\\|\\d+$/, '') === fp.replace(/\\|\\d+$/, '') &&
+                entry.text === clean(el.textContent).slice(0, 160);
+              if (entry.fingerprint && entry.fingerprint !== fp && !moved && !REF.includes('-p')) {
                 return { succeeded: false, error: 'Element fingerprint mutated since snapshot' };
               }
 
-              if (Array.isArray(entry.frameChain)) {
-                for (const f of entry.frameChain) {
-                  if (f && typeof f.scrollIntoView === 'function') {
-                    f.scrollIntoView({ block: 'nearest', inline: 'nearest', behavior: 'instant' });
-                  }
-                }
-              }
-              if (typeof el.scrollIntoView === 'function') {
-                el.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' });
+            \(inViewJSHelper)
+              // An element the person can already see is acted on where it is; the page moves only for one they can't.
+              if (!ACTION.at && !inView(el, entry.frameChain)) {
+                for (const f of entry.frameChain || []) f?.scrollIntoView?.({ block: 'nearest', inline: 'nearest', behavior: 'instant' });
+                el.scrollIntoView?.({ block: 'center', inline: 'center', behavior: 'instant' });
               }
 
               const r = el.getBoundingClientRect();
               const off = viewportOffsetForFrameChain(entry.frameChain);
               const rectObj = { x: r.x + off.x, y: r.y + off.y, width: r.width, height: r.height };
               const elWin = el.ownerDocument?.defaultView || window;
+              // Where a press lands, in the element's own document.
+              const spot = ACTION.at ? { x: ACTION.at.x - off.x, y: ACTION.at.y - off.y } : { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+              if (ACTION.at) { rectObj.x = ACTION.at.x; rectObj.y = ACTION.at.y; rectObj.width = 0; rectObj.height = 0; }
 
               // One gate ahead of both paths: Compatibility mode's prepare pass hands these coordinates to
               // trusted CDP input, so it must refuse exactly what Fast mode's execute pass refuses.
               // `:disabled` covers the attribute and fieldset[disabled] inheritance (minus the first-legend
               // exemption). aria-disabled blocks activation but, per ARIA, not focus or keys.
-              const GATE = { click: 'aria', select: 'aria', upload: 'aria', type: 'write', focus: 'native', press: 'native' }[ACTION.kind];
+              const GATE = { click: 'aria', drag: 'native', select: 'aria', upload: 'aria', type: 'write', focus: 'native', press: 'native' }[ACTION.kind];
               if (GATE) {
                 const target = ACTION.kind === 'upload' ? (fileInputFor(el) || el) : el;
                 const reason = target.matches(':disabled') ? (target.disabled ? 'disabled' : 'inside a disabled fieldset')
@@ -1465,18 +1499,8 @@ public enum ProbeScript {
                   return { succeeded: false, error: 'Element is not an <input type="file"> or a label/button for one', rect: rectObj };
                 }
                 const dt = new win.DataTransfer();
-                // Binary files arrive as a base64 `data:` URL; text arrives as is.
-                const raw = actionObj.content ?? 'Sample document';
-                const encoded = /^data:[^,]*;base64,/.exec(raw);
-                const body = encoded
-                  ? win.Uint8Array.from(win.atob(raw.slice(encoded[0].length)), (c) => c.charCodeAt(0))
-                  : raw;
-                const file = new win.File(
-                  [body],
-                  actionObj.fileName || 'document.txt',
-                  { type: actionObj.mimeType || 'text/plain' }
-                );
-                dt.items.add(file);
+                for (const f of globalThis.__ohmFiles || []) dt.items.add(new win.File(f.parts, f.name, { type: f.type }));
+                globalThis.__ohmFiles = [];
                 fileEl.files = dt.files;
                 fileEl.dispatchEvent(new win.Event('input', { bubbles: true }));
                 fileEl.dispatchEvent(new win.Event('change', { bubbles: true }));
@@ -1618,26 +1642,67 @@ public enum ProbeScript {
                 if (text) step('insertText', text);
               };
 
-              // Mirrors a real primary click: pointer/mouse down (focus unless prevented), up, then click.
+              // Mirrors a real press: pointer/mouse down (focus unless prevented), up, then what the button means.
               // Widgets such as MUI Select or RNW Pressables open on mousedown/pointerdown, not click.
-              const realisticClick = (target, win) => {
-                const b = target.getBoundingClientRect();
-                const base = { bubbles: true, cancelable: true, composed: true, view: win, button: 0,
-                  clientX: b.left + b.width / 2, clientY: b.top + b.height / 2 };
-                const pointer = (type, buttons) => {
-                  if (typeof win.PointerEvent === 'function') {
-                    target.dispatchEvent(new win.PointerEvent(type, Object.assign({ pointerId: 1, isPrimary: true, pointerType: 'mouse', buttons }, base)));
-                  }
-                };
-                pointer('pointerover', 0);
-                target.dispatchEvent(new win.MouseEvent('mouseover', base));
-                pointer('pointerdown', 1);
-                if (target.dispatchEvent(new win.MouseEvent('mousedown', Object.assign({ buttons: 1 }, base)))) {
-                  focusWithEvents(target, win);
+              const pointerSender = (win, extra) => (type, target, at, buttons, more) => {
+                const isPointer = type.startsWith('pointer');
+                if (isPointer && typeof win.PointerEvent !== 'function') return true;
+                const Kind = isPointer ? win.PointerEvent : win.MouseEvent;
+                return target.dispatchEvent(new Kind(type, Object.assign({ bubbles: true, cancelable: true, composed: true, view: win,
+                  clientX: at.x, clientY: at.y, screenX: at.x, screenY: at.y, buttons }, isPointer ? { pointerId: 1, isPrimary: true, pointerType: 'mouse', pressure: buttons ? 0.5 : 0 } : {}, extra, more)));
+              };
+              const realisticClick = (target, win, at, button, count) => {
+                const send = pointerSender(win, { button });
+                const held = button === 2 ? 2 : 1;
+                for (const type of ['pointerover', 'mouseover', 'pointermove', 'mousemove']) send(type, target, at, 0, { button: 0 });
+                for (let detail = 1; detail <= count; detail++) {
+                  send('pointerdown', target, at, held);
+                  if (send('mousedown', target, at, held, { detail })) focusWithEvents(target, win);
+                  send('pointerup', target, at, 0);
+                  send('mouseup', target, at, 0, { detail });
+                  if (button === 2) send('contextmenu', target, at, 0, { detail });
+                  else if (ACTION.at || detail > 1) send('click', target, at, 0, { detail });
+                  else target.click();
                 }
-                pointer('pointerup', 0);
-                target.dispatchEvent(new win.MouseEvent('mouseup', base));
-                target.click();
+                if (count === 2) send('dblclick', target, at, 0, { detail: 2 });
+              };
+
+              // Takes what is at one place to another: HTML drag and drop where the page declares it, and otherwise the
+              // pointer moves with its button held, as canvases, sliders and sortable lists follow.
+              const dragTo = async (target, win, from, to) => {
+                const doc = target.ownerDocument, tick = () => new Promise((done) => setTimeout(done, 16));
+                const under = (p) => { let n = doc.elementFromPoint(p.x, p.y); while (n?.shadowRoot?.elementFromPoint(p.x, p.y) && n.shadowRoot.elementFromPoint(p.x, p.y) !== n) n = n.shadowRoot.elementFromPoint(p.x, p.y); return n || doc.documentElement; };
+                const send = pointerSender(win, { button: 0 });
+                const at = (i) => ({ x: from.x + (to.x - from.x) * i / 12, y: from.y + (to.y - from.y) * i / 12 });
+                const source = target.closest?.('[draggable="true"]') || (target.matches?.('a[href], img') ? target : null);
+                send('pointerover', target, from, 0); send('pointermove', target, from, 0); send('mousemove', target, from, 0);
+                send('pointerdown', target, from, 1); send('mousedown', target, from, 1, { detail: 1 });
+                if (source && source.draggable) {
+                  const data = new win.DataTransfer();
+                  const drag = (type, node, p) => node.dispatchEvent(new win.DragEvent(type, { bubbles: true, cancelable: true, composed: true, view: win, clientX: p.x, clientY: p.y, dataTransfer: data }));
+                  if (drag('dragstart', source, from)) {
+                    let over = null, accepted = false;
+                    for (let i = 1; i <= 12; i++) {
+                      const p = at(i), node = under(p);
+                      drag('drag', source, p);
+                      if (node !== over) { if (over) drag('dragleave', over, p); drag('dragenter', node, p); over = node; }
+                      accepted = !drag('dragover', node, p);
+                      await tick();
+                    }
+                    if (accepted) drag('drop', over, to);
+                    drag('dragend', source, to);
+                    return accepted ? null : 'nothing there takes what was dragged';
+                  }
+                }
+                // A target that captures the pointer goes on hearing of it wherever it is.
+                for (let i = 1; i <= 12; i++) {
+                  const p = at(i), node = target.hasPointerCapture?.(1) ? target : under(p);
+                  send('pointermove', node, p, 1); send('mousemove', node, p, 1);
+                  await tick();
+                }
+                const end = target.hasPointerCapture?.(1) ? target : under(to);
+                send('pointerup', end, to, 0); send('mouseup', end, to, 0, { detail: 1 });
+                return null;
               };
 
               const KEY_ALIASES = { enter: 'Enter', return: 'Enter', tab: 'Tab', escape: 'Escape', esc: 'Escape',
@@ -1661,7 +1726,7 @@ public enum ProbeScript {
                 if (t === 'textarea') return true;
                 if (t !== 'input') return false;
                 return !['button', 'submit', 'reset', 'checkbox', 'radio', 'file', 'image', 'range', 'color', 'hidden']
-                  .includes((node.getAttribute('type') || node.type || 'text').toLowerCase());
+                  .includes(String(node.getAttribute('type') || node.type || 'text').toLowerCase());
               };
               const nextFocusable = (from, backwards) => {
                 const doc = from.ownerDocument || document;
@@ -1757,8 +1822,35 @@ public enum ProbeScript {
                 return null;
               };
 
+              // An editor takes the keyboard in a field of its own.
+              const isEditor = isEditorRoot(el);
+              const field = isEditor ? el.querySelector('.cm-content, .native-edit-context, textarea, [contenteditable="true"]') || el : el;
+              if (isEditor && ['type', 'press', 'focus'].includes(ACTION.kind)) focusWithEvents(field, elWin);
+              if (isEditor && ACTION.kind === 'type' && PREPARE_ONLY) {
+                return { succeeded: true, rect: rectObj, navigatedURL: location.href, editor: editorsIn(document).indexOf(el) };
+              }
+              if (isEditor && ACTION.kind === 'type') {
+                // Its model is out of reach, so the text goes in the way a person pastes it.
+                if (ACTION.clearFirst) pressKeys(field, 'Meta+a', elWin);
+                const data = new elWin.DataTransfer();
+                data.setData('text/plain', ACTION.text);
+                field.dispatchEvent(new elWin.ClipboardEvent('paste', { clipboardData: data, bubbles: true, cancelable: true }));
+                const ASKED = [];
+                \(PageEditors.heldJSHelper)
+                // An editor may draw a tab as spaces.
+                const bare = (line) => line.replace(/\\s/g, ''), wanted = ACTION.text.split(/\\r\\n?|\\n/).map(bare);
+                let took = false;
+                for (let i = 0; i < 10 && !took; i++) {
+                  await new Promise((done) => setTimeout(done, 100));
+                  const rows = heldBy(el).rows.map(([n, row]) => [n, bare(row)]);
+                  took = rows.length > 0 && (ACTION.clearFirst ? rows.every(([n, row]) => n === '?' ? wanted.includes(row) : wanted[n - 1] === row) : rows.some(([, row]) => row.includes(wanted[0])));
+                }
+                return took ? { succeeded: true, rect: rectObj, navigatedURL: location.href, error: 'Only the lines on screen could be checked.' }
+                  : { succeeded: false, rect: rectObj, error: 'This editor did not take the text as it is. Read it again, then click in it and press keys instead.' };
+              }
+
               if (PREPARE_ONLY && ACTION.kind === 'press') {
-                pressKeys(el, ACTION.keys, elWin);
+                pressKeys(field, ACTION.keys, elWin);
                 return { succeeded: true, rect: rectObj, navigatedURL: location.href };
               }
 
@@ -1776,7 +1868,7 @@ public enum ProbeScript {
                     }
                   }
                 } else if (ACTION.kind === 'focus') {
-                  focusWithEvents(el, elWin);
+                  focusWithEvents(field, elWin);
                 } else if (ACTION.kind === 'select') {
                   if (tag === 'select') {
                     applySelectValue(el, ACTION.value, elWin);
@@ -1793,7 +1885,7 @@ public enum ProbeScript {
 
               switch (ACTION.kind) {
                 case 'click':
-                  realisticClick(el, elWin);
+                  realisticClick(el, elWin, spot, ACTION.button, ACTION.count);
                   break;
                 case 'type': {
                   focusWithEvents(el, elWin);
@@ -1837,6 +1929,18 @@ public enum ProbeScript {
                   }
                   break;
                 }
+                case 'drag': {
+                  let to = { x: ACTION.toX - off.x, y: ACTION.toY - off.y };
+                  if (ACTION.toRef) {
+                    const end = resolveProbeEntry(map, ACTION.toRef);
+                    if (!end?.el?.isConnected) return { succeeded: false, error: 'Ref not found or expired: ' + ACTION.toRef };
+                    const b = end.el.getBoundingClientRect();
+                    to = { x: b.left + b.width / 2, y: b.top + b.height / 2 };
+                  }
+                  const err = await dragTo(el, elWin, spot, to);
+                  if (err) return { succeeded: false, error: err, rect: rectObj };
+                  break;
+                }
                 case 'select':
                   if (tag !== 'select') return { succeeded: false, error: 'Element is not a <select>', rect: rectObj };
                   applySelectValue(el, ACTION.value, elWin);
@@ -1847,13 +1951,13 @@ public enum ProbeScript {
                   applyScrollAction(el, ACTION.deltaX || 0, ACTION.deltaY || 0, elWin);
                   break;
                 case 'focus':
-                  focusWithEvents(el, elWin);
+                  focusWithEvents(field, elWin);
                   break;
                 case 'hover':
                   applyHoverAction(el, elWin);
                   break;
                 case 'press':
-                  pressKeys(el, ACTION.keys, elWin);
+                  pressKeys(field, ACTION.keys, elWin);
                   break;
                 default:
                   return { succeeded: false, error: 'Unsupported action kind', rect: rectObj };
@@ -1864,131 +1968,108 @@ public enum ProbeScript {
             """
     }
 
-    /// Generates an isolated-world script verifying that `ref` still matches its generation,
-    /// fingerprint, bounding rect, document URL/origin, and optional focus state before CDP input delivery.
-    public static func verifyRefScript(
-        ref: String,
-        expectedGeneration: Int? = nil,
-        expectedOrigin: String? = nil,
-        expectedURL: String? = nil,
-        expectedRect: CGRect? = nil,
-        requireFocused: Bool = false
-    ) -> String {
-        let refJSON = encodeJSONString(ref)
-        let originJSON = encodeJSONString(expectedOrigin)
-        let urlJSON = encodeJSONString(expectedURL)
-        let genJSON = expectedGeneration.map(String.init) ?? "null"
-        let rectJSON: String
-        if let r = expectedRect {
-            rectJSON = encodeJSONDictionary([
-                "x": Double(r.origin.x),
-                "y": Double(r.origin.y),
-                "width": Double(r.size.width),
-                "height": Double(r.size.height),
-            ])
-        } else {
-            rectJSON = "null"
-        }
-        let requireFocusedFlag = requireFocused ? "true" : "false"
-
-        return """
-            (() => {
-              const REF = \(refJSON);
-              const EXPECTED_GEN = \(genJSON);
-              const EXPECTED_ORIGIN = \(originJSON);
-              const EXPECTED_URL = \(urlJSON);
-              const EXPECTED_RECT = \(rectJSON);
-              const REQUIRE_FOCUSED = \(requireFocusedFlag);
-              const clean = (s) => (s ?? '').replace(/\\s+/g, ' ').trim();
-
-              if (EXPECTED_GEN !== null) {
-                const m = /^g(\\d+)-/.exec(REF);
-                if (m && Number(m[1]) !== EXPECTED_GEN) {
-                  return { succeeded: false, error: 'Ref generation mismatch for ' + REF };
-                }
-              }
-
-            \(resolveProbeEntryJSHelper)
-
-              const map = globalThis.__ohmProbeMap;
-              const entry = resolveProbeEntry(map, REF);
-              if (!entry) {
-                return { succeeded: false, error: 'Ref not found or expired: ' + REF };
-              }
-            \(roleAndFingerprintJSHelper)
-
-              const chainValid = !Array.isArray(entry.frameChain) || entry.frameChain.every((f) => f && f.isConnected);
-              if (chainValid && entry.el && !entry.el.isConnected) {
-                const twin = reacquireDetached(entry);
-                if (twin) entry.el = twin;
-              }
-              const el = entry.el;
-              if (!el || !el.isConnected || !chainValid) {
-                return { succeeded: false, error: 'Element is disconnected from DOM' };
-              }
-
-              const topOrigin = originForDocument(document, 'null');
-              const elOrigin = originForDocument(el.ownerDocument, topOrigin);
-
-              if (EXPECTED_ORIGIN !== null && topOrigin !== EXPECTED_ORIGIN) {
-                return { succeeded: false, error: 'Origin mismatch: expected ' + EXPECTED_ORIGIN + ', got ' + topOrigin };
-              }
-              if (entry.origin && entry.origin !== elOrigin) {
-                return { succeeded: false, error: 'Ref origin changed since snapshot' };
-              }
-              if (EXPECTED_URL !== null && (location.href || '') !== EXPECTED_URL) {
-                return { succeeded: false, error: 'Document URL changed before input delivery' };
-              }
-
-              const role = roleOf(el);
-              const fp = fingerprintFor(el, role);
-              if (entry.fingerprint && entry.fingerprint !== fp && !REF.includes('-p')) {
-                return { succeeded: false, error: 'Element fingerprint mutated before input delivery' };
-              }
-
-              const r = el.getBoundingClientRect();
-              const off = viewportOffsetForFrameChain(entry.frameChain);
-              const rectObj = { x: r.x + off.x, y: r.y + off.y, width: r.width, height: r.height };
-              if (r.width <= 0 || r.height <= 0) {
-                return { succeeded: false, error: 'Target element has zero bounding rect', rect: rectObj };
-              }
-              if (EXPECTED_RECT !== null) {
-                const dx = Math.abs(rectObj.x - EXPECTED_RECT.x);
-                const dy = Math.abs(rectObj.y - EXPECTED_RECT.y);
-                const dw = Math.abs(rectObj.width - EXPECTED_RECT.width);
-                const dh = Math.abs(rectObj.height - EXPECTED_RECT.height);
-                if (dx > 2 || dy > 2 || dw > 2 || dh > 2) {
-                  return { succeeded: false, error: 'Target element moved before input delivery', rect: rectObj };
-                }
-              }
-
-              if (REQUIRE_FOCUSED) {
-                const elDoc = el.ownerDocument || document;
-                const rootNode = typeof el.getRootNode === 'function' ? el.getRootNode() : elDoc;
-                const active = (rootNode && 'activeElement' in rootNode) ? rootNode.activeElement : elDoc.activeElement;
-                if (active !== el && elDoc.activeElement !== el) {
-                  return { succeeded: false, error: 'Target element lost focus before typing', rect: rectObj };
-                }
-              }
-
-              return { succeeded: true, rect: rectObj, navigatedURL: location.href };
-            })()
-            """
+    /// The ref of what is at a point of the viewport, or without one of what has the keyboard: the control the last outline lists there, or a ref made for whatever
+    /// else it is, such as a canvas or another site's frame.
+    public static func refAtPointScript(_ point: CGPoint?) -> String {
+        """
+        (() => {
+          const clean = (s) => (s ?? '').replace(/\\s+/g, ' ').trim();
+          const X = \(point?.x ?? 0), Y = \(point?.y ?? 0), FOCUSED = \(point == nil);
+        \(resolveProbeEntryJSHelper)
+        \(roleAndFingerprintJSHelper)
+        \(PageEditors.listJSHelper)
+          const map = globalThis.__ohmProbeMap instanceof Map ? globalThis.__ohmProbeMap : (globalThis.__ohmProbeMap = new Map());
+          const gen = globalThis.__ohmLatestGen ??= 0;
+          const chain = [];
+          let doc = document, x = X, y = Y, el = null;
+          for (;;) {
+            el = FOCUSED ? doc.activeElement || doc.body : doc.elementFromPoint(x, y);
+            while (FOCUSED && el?.shadowRoot?.activeElement) el = el.shadowRoot.activeElement;
+            while (!FOCUSED && el?.shadowRoot) { const inner = el.shadowRoot.elementFromPoint(x, y); if (!inner || inner === el) break; el = inner; }
+            let inside = null;
+            try { inside = el?.tagName === 'IFRAME' ? el.contentDocument : null; } catch (_) {}
+            if (!inside) break;
+            chain.push(el);
+            const o = viewportOffsetForFrameChain(chain);
+            doc = inside; x = X - o.x; y = Y - o.y;
+          }
+          if (!el) return null;
+          el = editorOf(el) || el;
+          const known = new Map();
+          let last = 0;
+          for (const [raw, entry] of map) {
+            const m = /^g(\\d+)-f(\\d+)-e(\\d+)$/.exec(raw);
+            if (!m || Number(m[1]) !== gen) continue;
+            known.set(entry.el, raw);
+            if (m[2] === '0') last = Math.max(last, Number(m[3]));
+          }
+          for (let n = el; n; n = FOCUSED ? null : n.parentElement || n.getRootNode()?.host) if (known.has(n)) return { known: known.get(n) };
+          const role = roleOf(el), raw = 'g' + gen + '-f0-e' + (last + 1), r = el.getBoundingClientRect();
+          const origin = originForDocument(el.ownerDocument, 'null'), fingerprint = fingerprintFor(el, role);
+          map.set(raw, { el, fingerprint, origin, frameID: 0, frameChain: chain });
+          return { raw, generation: gen, frameID: 0, elementIndex: last + 1, role, tag: el.tagName.toLowerCase(), origin, fingerprint,
+            name: clean(el.getAttribute('aria-label') || el.getAttribute('title')).slice(0, 80),
+            rect: { x: r.x, y: r.y, width: r.width, height: r.height } };
+        })()
+        """
     }
 
-    /// Generates an isolated-world script checking whether `selector` matches an element in the document.
-    public static func waitForSelectorScript(_ selector: String) -> String {
-        let selectorJSON = encodeJSONString(selector)
-        return """
-            (() => {
-              try {
-                const sel = \(selectorJSON);
-                return typeof sel === 'string' && sel.length > 0 ? Boolean(document.querySelector(sel)) : false;
-              } catch (_) {
-                return false;
-              }
-            })()
-            """
+    /// For the next second, remembers a file field the page's own scripts press until it has files, and unless the chooser
+    /// `opens` keeps it from opening. A page may hold such a field nowhere else, and one nothing holds can go before its
+    /// files come. It runs in the page's world, whose scripts press it.
+    public static func catchFileField(opens: Bool) -> String {
+        """
+        (() => {
+          const kept = {};
+          globalThis.__ohmFileField = null;
+          for (const name of ['click', 'showPicker']) {
+            const own = HTMLInputElement.prototype[name];
+            if (typeof own !== 'function' || own.__ohm) continue;
+            kept[name] = own;
+            const stand = function (...values) {
+              if (this.type !== 'file') return own.apply(this, values);
+              globalThis.__ohmFileField = this;
+              // The page may empty the field as it takes the files, so their count says nothing.
+              this.addEventListener('change', () => { globalThis.__ohmFileField = null; }, { capture: true, once: true });
+              if (\(opens)) return own.apply(this, values);
+            };
+            stand.__ohm = true;
+            HTMLInputElement.prototype[name] = stand;
+          }
+          setTimeout(() => Object.assign(HTMLInputElement.prototype, kept), 1000);
+          return 'ok';
+        })()
+        """
+    }
+
+    public static let hasCaughtFileField = "globalThis.__ohmFileField ? 'yes' : 'no'"
+    /// Gives the field the files handed over before it.
+    public static let fillCaughtFileField = """
+        (() => {
+          const field = globalThis.__ohmFileField, data = new DataTransfer();
+          for (const f of globalThis.__ohmFiles || []) data.items.add(new File(f.parts, f.name, { type: f.type }));
+          globalThis.__ohmFiles = [];
+          globalThis.__ohmFileField = null;
+          field.files = data.files;
+          for (const type of ['input', 'change']) field.dispatchEvent(new Event(type, { bubbles: true }));
+          return 'ok';
+        })()
+        """
+
+    /// Hands the page's agent world one piece of a file, for the upload that follows. The first of a file starts it.
+    public static func filePartScript(
+        _ base64: String, name: String, type: String, startsFile: Bool, startsUpload: Bool
+    )
+        -> String
+    {
+        """
+        (() => {
+          if (\(startsUpload)) globalThis.__ohmFiles = [];
+          if (\(startsFile)) globalThis.__ohmFiles.push({ name: \(encodeJSONString(name)), type: \(encodeJSONString(type)), parts: [] });
+          globalThis.__ohmFiles.at(-1).parts.push(Uint8Array.from(atob("\(base64)"), (c) => c.charCodeAt(0)));
+          return true;
+        })()
+        """
     }
 
     /// Computes a deterministic line-level diff between two snapshot trees.
@@ -2046,7 +2127,9 @@ public enum ProbeScript {
         let error = dict["error"] as? String
         let rect = decodeRect(dict["rect"])
         let navigatedURL = dict["navigatedURL"] as? String
-        return PageActionResult(succeeded: succeeded, error: error, rect: rect, navigatedURL: navigatedURL)
+        return PageActionResult(
+            succeeded: succeeded, error: error, rect: rect, navigatedURL: navigatedURL,
+            editor: intValue(dict["editor"]))
     }
 
     public static func decodeRef(_ raw: Any?) -> PageRef? {
@@ -2095,13 +2178,23 @@ public enum ProbeScript {
     /// emits each text unit once (headings, paragraphs, `- ` list items, `|`-joined table rows, fenced `<pre>` code,
     /// `dt`/`dd`, and bare-text `<div>`s) without self-link, copy-button, or footnote noise, starts at the URL `#fragment`
     /// target when present, redacts sensitive inputs and `otpauth:` URIs, and enforces strict character and link budgets.
-    public static func readableContentScript(maxChars: Int = 14_000, maxLinks: Int = 45) -> String {
-        let charBudget = max(1_000, min(maxChars, 40_000))
-        let linkBudget = max(5, min(maxLinks, 120))
+    ///
+    /// It only reads: a long page continues from `offset`, the `nextOffset` of the part before, rather than by scrolling,
+    /// and `includesHidden` adds what the page already holds but keeps folded, rather than unfolding it. `fromTop`
+    /// ignores the `#fragment`.
+    public static func readableContentScript(
+        maxChars: Int = 14_000, maxLinks: Int = 45, offset: Int = 0, includesHidden: Bool = false,
+        fromTop: Bool = false,
+        editors: String = "[]"
+    ) -> String {
+        let charBudget = max(1_000, maxChars)
+        let linkBudget = max(5, maxLinks)
         return #"""
             (() => {
               const MAX_CHARS = __OHM_MAX_CHARS__;
               const MAX_LINKS = __OHM_MAX_LINKS__;
+              const ASKED = __OHM_EDITORS__;
+              const OFFSET = __OHM_OFFSET__, WITH_HIDDEN = __OHM_WITH_HIDDEN__, FROM_TOP = __OHM_FROM_TOP__;
               const clean = (s) => (s ?? '').replace(/\s+/g, ' ').trim();
               const SKIP_CONTAINER = 'script, style, noscript, template, [aria-hidden="true"], [hidden]';
               const BOILERPLATE = 'nav, footer, aside, [role="navigation"], [role="banner"], [role="contentinfo"], .navbox, .reflist, .mw-editsection, .vector-sidebar, .vector-toc, .sidebar, .sphinxsidebar, .cookie-banner';
@@ -2112,7 +2205,14 @@ public enum ProbeScript {
               // XML/XHTML documents preserve lowercase tagName; localName normalized to uppercase works for both HTML and XML.
               const tagOf = (el) => (el.localName || el.tagName || '').toUpperCase();
             __OHM_VISIBILITY_HELPER__
-              const isVisible = (el) => Boolean(el) && !el.closest(SKIP_CONTAINER) && isRenderedVisible(el);
+            __OHM_MEDIA_HELPER__
+            __OHM_ORDER_HELPER__
+            __OHM_EDITORS_HELPER__
+              const isSensitiveElement = (() => {
+            __OHM_SENSITIVE_HELPER__
+                return isSensitiveElement;
+              })();
+              const isVisible = (el) => Boolean(el) && (WITH_HIDDEN ? !el.closest('script, style, noscript, template') : !el.closest(SKIP_CONTAINER) && isRenderedVisible(el));
               const containsSensitiveInput = (el) => Boolean(
                 el.matches('input, textarea, select, [data-ohm-sensitive], [data-ohm-vault-filled]') ||
                 el.closest('[data-ohm-sensitive], [data-ohm-vault-filled]') ||
@@ -2173,11 +2273,15 @@ public enum ProbeScript {
               };
               const handledMedia = new WeakSet();
               // Bare-text divs (arXiv dateline, comment bodies) are units too, except inside table rows, which read per cell.
-              const isTextDiv = (el) => tagOf(el) === 'DIV' && !el.closest('tr') && (
+              const isTextDiv = (el) => (tagOf(el) === 'DIV' || tagOf(el).includes('-')) && !el.closest('tr') && (
                 Array.from(el.childNodes).some(n => n.nodeType === 3 && /\S/.test(n.data)) ||
                 (Array.from(el.children).every(c => PHRASING.test(tagOf(c))) && /\S/.test(el.textContent))
               );
-              const isUnit = (el) => el.matches(UNIT) || isTextDiv(el);
+              // Words in a span beside boxes, straight inside a site's own element (YouTube's transcript rows), belong to no
+              // unit, so the span is one, in its place among them.
+              const isLooseText = (el) => /^(SPAN|B|STRONG|EM|I|SMALL)$/.test(tagOf(el)) && Boolean(el.parentElement) && tagOf(el.parentElement).includes('-') &&
+                /\S/.test(el.textContent) && !isTextDiv(el.parentElement) && !el.closest(UNIT);
+              const isUnit = (el) => el.matches(UNIT) || isTextDiv(el) || isLooseText(el);
               // An <aside> inside the main content is a fact sidebar (npm's Version/License/Weekly Downloads) or a
               // callout unless most of its text is links (an "In this article" TOC).
               let mainRoot = null;
@@ -2214,9 +2318,9 @@ public enum ProbeScript {
                 const walker = document.createTreeWalker(el, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT, { acceptNode: (n) => {
                   if (n.nodeType === 3) return NodeFilter.FILTER_ACCEPT;
                   const tag = tagOf(n);
-                  if (n.matches(NOISE) || n.matches(SKIP_CONTAINER) || isUnit(n)) return NodeFilter.FILTER_REJECT;
+                  if (n.matches(NOISE) || n.matches(WITH_HIDDEN ? 'script, style, noscript, template' : SKIP_CONTAINER) || isUnit(n)) return NodeFilter.FILTER_REJECT;
                   const st = styleOf(n, window);
-                  if (st.display === 'none' || st.visibility === 'hidden') return NodeFilter.FILTER_REJECT;
+                  if (!WITH_HIDDEN && (st.display === 'none' || st.visibility === 'hidden')) return NodeFilter.FILTER_REJECT;
                   if (tag === 'IMG' || tag === 'SVG') {
                     if (isVisible(n)) {
                       const label = meaningfulMediaLabel(n);
@@ -2271,17 +2375,20 @@ public enum ProbeScript {
                   }
                 }
                 const rawText = redactText((rootEl?.textContent || '').trim());
-                const capped = rawText.length > MAX_CHARS ? rawText.slice(0, MAX_CHARS - 1) + '…' : rawText;
+                const next = OFFSET + MAX_CHARS - 1;
+                const part = rawText.slice(OFFSET, next);
+                const more = next < rawText.length;
+                const capped = more ? part + '…' : part;
                 const xmlBlocks = rawLinks.length > 0
                   ? ['XML sitemap (' + rawLinks.length + ' entries):', ...rawLinks.map(l => l.url)]
                   : (capped ? [capped] : []);
-                return { title: clean(document.title) || location.pathname, blocks: xmlBlocks, links: rawLinks };
+                return { title: clean(document.title) || location.pathname, blocks: xmlBlocks, links: rawLinks, nextOffset: more && !rawLinks.length ? next : null };
               }
 
               // `page#section-15.5.19` reads from that section instead of the top of a long document.
               let start = null;
               try {
-                const id = decodeURIComponent(location.hash.slice(1));
+                const id = FROM_TOP ? '' : decodeURIComponent(location.hash.slice(1));
                 const target = id ? (document.getElementById(id) || document.getElementsByName(id)[0]) : null;
                 start = target ? (target.closest(UNIT) || target) : null;
               } catch (_) {}
@@ -2293,12 +2400,15 @@ public enum ProbeScript {
               };
               const frameBody = (el) => { try { return tagOf(el) === 'IFRAME' && isVisible(el) && el.contentDocument?.body; } catch (_) { return null; } };
               function* elementsIn(root) {
-                const doc = root.ownerDocument || document;
-                const walker = doc.createTreeWalker(root, NodeFilter.SHOW_ELEMENT);
-                for (let el = walker.nextNode(); el; el = walker.nextNode()) {
+                const next = [];
+                const add = (parent) => { const kids = parent.host ? parent.children : inOrder(parent); for (let i = kids.length - 1; i >= 0; i--) next.push(kids[i]); };
+                add(root);
+                while (next.length) {
+                  const el = next.pop();
                   yield el;
+                  add(el);
                   const inner = el.shadowRoot || frameBody(el);
-                  if (inner) yield* elementsIn(inner);
+                  if (inner) add(inner);
                 }
               }
               const fromStart = (el) => !start || el === start || Boolean(start.compareDocumentPosition(hostOf(el)) & Node.DOCUMENT_POSITION_FOLLOWING);
@@ -2306,25 +2416,58 @@ public enum ProbeScript {
               const blocks = [];
               const seenText = new Set();
               let totalChars = 0;
-              const pushText = (raw, maxLen, keepLines = false) => {
-                if (totalChars >= MAX_CHARS || blocks.length >= 300) return;
+              // How far into the page's text this part has come, and where the next one starts once this one is full.
+              let position = 0;
+              let nextOffset = null;
+              const pushText = (raw, maxLen, keepLines = false, fenced = false) => {
+                const step = Math.min(maxLen, MAX_CHARS - 10) - 1;
+                if (nextOffset !== null) return;
                 const redacted = redactText(raw);
-                let txt = keepLines ? redacted.trim() : clean(redacted);
-                if (!txt || seenText.has(txt)) return;
-                if (txt.length > maxLen) txt = txt.slice(0, maxLen).trim() + '…';
-                const remaining = MAX_CHARS - totalChars;
-                if (remaining <= 24) return;
-                if (txt.length > remaining) txt = txt.slice(0, remaining).trim() + '…';
-                seenText.add(txt);
-                blocks.push(txt);
-                totalChars += txt.length + 1;
+                const whole = keepLines ? (fenced ? redacted : redacted.trim()) : clean(redacted);
+                if (!whole || seenText.has(whole)) return;
+                seenText.add(whole);
+                // A long passage reads as several blocks rather than losing its end.
+                for (let from = 0; from < whole.length;) {
+                  let to = Math.min(whole.length, from + step);
+                  if (to < whole.length) { const space = whole.lastIndexOf(keepLines ? '\n' : ' ', to); if (space > from + step / 2) to = space; }
+                  const isRest = from > 0;
+                  const txt = fenced ? whole.slice(from, to).replace(isRest ? /^\n/ : '', '') : whole.slice(from, to).trim();
+                  from = to;
+                  if (!txt) continue;
+                  const block = fenced ? '```\n' + txt + '\n```' : txt;
+                  // A block the last part ended inside is read again, never skipped.
+                  if (position + txt.length + 1 > OFFSET) {
+                    if (blocks.length >= 300 || totalChars + block.length > MAX_CHARS) {
+                      nextOffset = position;
+                      if (isRest && blocks.length && !blocks[blocks.length - 1].endsWith('```')) blocks[blocks.length - 1] += '…';
+                      return;
+                    }
+                    blocks.push(block);
+                    totalChars += block.length + 1;
+                  }
+                  position += txt.length + 1;
+                }
               };
 
+              // A code editor or a text area reads as one block, in its own lines.
+              const pushed = new Set();
+              const pushEditor = (el) => {
+                if (pushed.has(el) || !isVisible(el) || isSensitiveElement(el) || (el.tagName === 'TEXTAREA' && !el.value.trim())) return;
+                const { rows, about, note } = heldBy(el), text = rows.map(([, row]) => row).join('\n');
+                pushText((el.tagName === 'TEXTAREA' ? 'Text field' : 'Code editor') + about + (note ? '. ' + note : '') + ':', 400);
+                pushed.add(el);
+                seenText.delete(text);
+                pushText(text, MAX_CHARS, true, true);
+              };
               const collectFrom = (root, skipBoilerplate) => {
                 if (!root) return;
                 for (const el of elementsIn(root)) {
-                  if (totalChars >= MAX_CHARS || blocks.length >= 300) break;
-                  const tag = tagOf(el).toLowerCase();
+                  if (nextOffset !== null) break;
+                  const tag = tagOf(el).toLowerCase(), editor = editorOf(el);
+                  if (editor || tag === 'textarea') {
+                    if ((!editor || editor === el) && fromStart(el) && (!mainRoot || mainRoot.contains(hostOf(el)))) pushEditor(el);
+                    continue;
+                  }
                   if (tag === 'img' || tag === 'svg') {
                     if (handledMedia.has(el)) continue;
                     if (!fromStart(el) || (skipBoilerplate && (inChrome(el) || inChrome(hostOf(el))))) continue;
@@ -2356,7 +2499,7 @@ public enum ProbeScript {
                     // Code keeps its lines; a lone <pre> is a raw JSON/text document and may use the whole budget.
                     const code = codeText(el).replace(/[ \t]+$/gm, '').replace(/\n{3,}/g, '\n\n').trim();
                     const whole = el.parentElement === document.body && document.body.childElementCount === 1;
-                    if (code) pushText(whole ? code : '```\n' + code + '\n```', whole ? MAX_CHARS : 2400, true);
+                    if (code) pushText(code, whole ? MAX_CHARS : 2400, true, !whole);
                     continue;
                   }
                   const prefix = /^h[1-6]$/.test(tag) ? ('#'.repeat(Number(tag[1])) + ' ') : (tag === 'li' ? '- ' : '');
@@ -2369,23 +2512,29 @@ public enum ProbeScript {
                 const cand = document.querySelector(sel);
                 if (cand && (cand.innerText || '').trim().length >= 80) { mainRoot = cand; break; }
               }
+              // The editor a person has in front of them comes first, before what a short excerpt may be cut after, and so do
+              // the fields beside the main content.
+              const isInFront = (el) => { const r = hostOf(el).getBoundingClientRect(); return isEditorRoot(el) && r.bottom > 0 && r.top < innerHeight && r.width * r.height > innerWidth * innerHeight / 8; };
+              for (const el of start ? [] : [...editorsIn(document), ...document.querySelectorAll('textarea')]) {
+                if (isInFront(el) || (mainRoot && !mainRoot.contains(hostOf(el)) && (isEditorRoot(el) || !editorOf(el)))) pushEditor(el);
+              }
               if (mainRoot) {
                 collectFrom(mainRoot, true);
               }
-              if (start && totalChars === 0) {
+              if (start && position === 0) {
                 // The fragment pointed at chrome or a stub (e.g. `#References`): read the page from the top instead.
                 start = null;
                 if (mainRoot) collectFrom(mainRoot, true);
               }
-              if (totalChars < 240) {
+              if (position < 240) {
                 collectFrom(document.body || document.documentElement, false);
               }
-              if (totalChars < 600) {
+              if (position < 600) {
                 const leafRoot = mainRoot || document.body || document.documentElement;
                 if (leafRoot) {
                   for (const el of leafRoot.querySelectorAll('div, span, strong')) {
-                    if (totalChars >= MAX_CHARS || blocks.length >= 160) break;
-                    if (el.children.length !== 0 || el.closest('pre') || !fromStart(el) || !isVisible(el) || containsSensitiveInput(el)) continue;
+                    if (nextOffset !== null || blocks.length >= 160) break;
+                    if (el.children.length !== 0 || el.closest('pre') || editorOf(el) || !fromStart(el) || !isVisible(el) || containsSensitiveInput(el)) continue;
                     pushText(el.innerText || el.textContent, 240);
                   }
                 }
@@ -2394,7 +2543,7 @@ public enum ProbeScript {
               const links = [];
               const seenURLs = new Set();
               const linkRoot = mainRoot || document.body || document.documentElement;
-              if (linkRoot) {
+              if (linkRoot && OFFSET === 0) {
                 for (const a of linkRoot.querySelectorAll('a[*|href]')) {
                   if (links.length >= MAX_LINKS) break;
                   if (!isVisible(a)) continue;
@@ -2411,16 +2560,39 @@ public enum ProbeScript {
                 }
               }
 
+              // What the page says about itself in its head, which no scrolling would show.
+              const said = (names) => { for (const name of names) { const text = clean(document.querySelector(`meta[name="${name}" i], meta[property="${name}" i], meta[itemprop="${name}" i]`)?.content); if (text) return redactText(text).slice(0, 500); } return null; };
+              const metadata = { description: said(['description', 'og:description']), author: said(['author', 'article:author']),
+                published: said(['article:published_time', 'datePublished', 'date']), modified: said(['article:modified_time', 'dateModified']), site: said(['og:site_name']) };
+
               return {
                 title: clean(document.title) || clean(document.querySelector('h1')?.textContent) || '',
                 blocks,
                 links,
+                nextOffset,
+                startsAtFragment: Boolean(start) && OFFSET === 0,
+                media: OFFSET === 0 ? describeMedia() : [],
+                metadata: OFFSET === 0 && Object.values(metadata).some(Boolean) ? metadata : null,
               };
             })()
             """#
             .replacingOccurrences(of: "__OHM_MAX_CHARS__", with: "\(charBudget)")
             .replacingOccurrences(of: "__OHM_MAX_LINKS__", with: "\(linkBudget)")
+            .replacingOccurrences(of: "__OHM_OFFSET__", with: "\(max(0, offset))")
+            .replacingOccurrences(of: "__OHM_WITH_HIDDEN__", with: includesHidden ? "true" : "false")
+            .replacingOccurrences(of: "__OHM_FROM_TOP__", with: fromTop ? "true" : "false")
             .replacingOccurrences(of: "__OHM_VISIBILITY_HELPER__", with: renderedVisibilityJSHelper)
+            .replacingOccurrences(of: "__OHM_ORDER_HELPER__", with: placedRowsJSHelper)
+            .replacingOccurrences(
+                of: "__OHM_EDITORS_HELPER__", with: PageEditors.listJSHelper + PageEditors.heldJSHelper
+            )
+            .replacingOccurrences(of: "__OHM_SENSITIVE_HELPER__", with: sensitiveElementJSHelper)
+            .replacingOccurrences(
+                of: "__OHM_MEDIA_HELPER__",
+                with: PageMediaScript.mainMediaJSHelper + "\n" + PageMediaScript.summaryJSHelper
+            )
+            // Last, so nothing the page says in an editor is taken for one of these names.
+            .replacingOccurrences(of: "__OHM_EDITORS__", with: editors)
     }
 
     private static func decodeRect(_ raw: Any?) -> CGRect? {
@@ -2448,7 +2620,7 @@ public enum ProbeScript {
         return nil
     }
 
-    private static func encodeJSONString(_ string: String?) -> String {
+    static func encodeJSONString(_ string: String?) -> String {
         guard let string else { return "null" }
         guard let data = try? JSONSerialization.data(withJSONObject: [string], options: []),
             let encoded = String(data: data, encoding: .utf8),

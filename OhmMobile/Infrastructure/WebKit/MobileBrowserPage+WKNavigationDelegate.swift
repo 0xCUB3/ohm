@@ -1,38 +1,8 @@
-import Dispatch
-import Observation
 import UIKit
-import UniformTypeIdentifiers
 import WebKit
 
 extension MobileBrowserPage: WKNavigationDelegate {
-    private func downloadFeedbackSource(
-        for destinationURL: URL?,
-        in webView: WKWebView
-    ) -> BrowserDownloadFeedbackSource? {
-        guard
-            let capture = downloadSourceStore.consume(
-                destinationURL: destinationURL
-            ),
-            let window = webView.window,
-            webView.bounds.width > 0,
-            webView.bounds.height > 0
-        else { return nil }
-        let pointInWebView = CGPoint(
-            x: capture.normalizedTouchPoint.x * webView.bounds.width,
-            y: capture.normalizedTouchPoint.y * webView.bounds.height
-        )
-        let pointInWindow = webView.convert(pointInWebView, to: window)
-        guard pointInWindow.x.isFinite, pointInWindow.y.isFinite else {
-            return nil
-        }
-        return BrowserDownloadFeedbackSource(
-            pointInGlobal: pointInWindow,
-            windowIdentifier: ObjectIdentifier(window)
-        )
-    }
-
     func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation?) {
-        invalidateFindDocument()
         translation.reset()
         sitePermissionSession.resetMediaGrants()
         sitePermissionRequests.cancelAll()
@@ -41,7 +11,7 @@ extension MobileBrowserPage: WKNavigationDelegate {
         // app-level load path. Retire the old document's session as soon as
         // WebKit starts any replacement navigation.
         mediaSessionCoordinator?.prepareForNavigation()
-        elementPicker.cancel()
+        elementPicker.finish()
         isAwaitingPopupNavigation = false
         beginBlockedPopupNavigation()
         beginGeolocationNavigation()
@@ -49,7 +19,6 @@ extension MobileBrowserPage: WKNavigationDelegate {
         // that came with it is spent.
         consumeAppInitiatedURL()
         pendingServerTrustIdentity = nil
-        linkActivationSourceStore.removeAll()
         credentialState.didStartNavigation()
         readerModeSession.invalidate()
         faviconSession.invalidate()
@@ -58,12 +27,13 @@ extension MobileBrowserPage: WKNavigationDelegate {
 
     func webView(_ webView: WKWebView, didCommit navigation: WKNavigation?) {
         guard isCurrentNavigation(navigation) else { return }
-        invalidateFindDocument()
         if let reload = webKitPage.engine.reloadAfterRestoreIfNeeded() {
             activeNavigation = reload
             return
         }
+        blockedRequests.send()
         if let url = webView.url { reporter.committed(url) }
+        blockedRequests.startDocument()
         zoomSession.committed(webView.url)
         mediaSessionCoordinator?.didCommitNavigation()
         committedNavigationCount &+= 1
@@ -72,6 +42,18 @@ extension MobileBrowserPage: WKNavigationDelegate {
         navigationHistory.documentDidCommit(in: webView.backForwardList)
         refreshNavigationState()
         webKitPage.resetAutomaticDownloads()
+    }
+
+    /// WebKit names this only privately. A system without it reports nothing, and the page shows no count.
+    @objc(_webView:contentRuleListWithIdentifier:performedAction:forURL:)
+    func webView(
+        _ webView: WKWebView, contentRuleListWithIdentifier identifier: String, performedAction action: NSObject,
+        forURL url: URL
+    ) {
+        guard action.responds(to: NSSelectorFromString("blockedLoad")),
+            action.value(forKey: "blockedLoad") as? Bool == true, let host = url.host()
+        else { return }
+        blockedRequests.record(host)
     }
 
     func webView(
@@ -90,6 +72,9 @@ extension MobileBrowserPage: WKNavigationDelegate {
         mediaSessionCoordinator?.didFinishNavigation()
         Task { [weak self] in
             await self?.refreshReaderModeAvailability()
+        }
+        Task { [weak self] in
+            await self?.translation.look(at: self?.translationDocument)
         }
         Task {
             await httpAuthenticationSession.authenticationSucceeded()
@@ -118,15 +103,10 @@ extension MobileBrowserPage: WKNavigationDelegate {
         ).apply(to: self, for: navigationAction, in: webView, decisionHandler: decisionHandler)
     }
 
-    /// Where the person touched the link `navigationAction` follows, for a
-    /// link they activated at the top level, which a Peek grows from.
+    /// A Peek here comes up in the middle, not out of its link.
     func linkSourcePresentation(
         for navigationAction: WKNavigationAction, in webView: WKWebView
-    ) -> BrowserPeekSourcePresentation? {
-        let gesture = navigationAction.linkGesture
-        return gesture.userActivated && gesture.topLevel
-            ? linkActivationSourceStore.consume(destinationURL: navigationAction.request.url) : nil
-    }
+    ) -> BrowserPeekSourcePresentation? { nil }
 
     func webView(
         _ webView: WKWebView,
@@ -150,11 +130,7 @@ extension MobileBrowserPage: WKNavigationDelegate {
         navigationAction: WKNavigationAction,
         didBecome download: WKDownload
     ) {
-        let feedbackSource = downloadFeedbackSource(
-            for: navigationAction.request.url,
-            in: webView
-        )
-        startDownload(download, feedbackSource: feedbackSource)
+        startDownload(download, from: navigationAction.request.url)
         discardDownloadOnlySurfaceIfNeeded()
     }
 
@@ -163,22 +139,16 @@ extension MobileBrowserPage: WKNavigationDelegate {
         navigationResponse: WKNavigationResponse,
         didBecome download: WKDownload
     ) {
-        let feedbackSource = downloadFeedbackSource(
-            for: download.originalRequest?.url
-                ?? navigationResponse.response.url,
-            in: webView
-        )
-        startDownload(download, feedbackSource: feedbackSource)
+        startDownload(download, from: download.originalRequest?.url ?? navigationResponse.response.url)
         discardDownloadOnlySurfaceIfNeeded()
     }
 
     /// Hands a download the page's web view started to WebKit's binding, which
     /// runs it as the engine's own. Only Ohm's trusted activation bridge counts
     /// it as the person's own.
-    private func startDownload(_ download: WKDownload, feedbackSource: BrowserDownloadFeedbackSource?) {
-        webKitPage.startDownload(
-            download,
-            isUserInitiated: feedbackSource != nil)
+    private func startDownload(_ download: WKDownload, from url: URL?) {
+        let isPressed = downloadSourceStore.consume(destinationURL: url) != nil
+        webKitPage.startDownload(download, isUserInitiated: isPressed && webView.window != nil)
     }
 
     func webView(
@@ -196,7 +166,6 @@ extension MobileBrowserPage: WKNavigationDelegate {
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
         webKitPage.engine.cancelPendingRestoreReload()
         faviconSession.invalidate()
-        invalidateFindDocument()
         translation.reset()
         readerModeSession.invalidate()
         mediaSessionCoordinator?.webContentProcessDidTerminate()

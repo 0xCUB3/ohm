@@ -17,15 +17,16 @@ public sealed record CloudComparison(IReadOnlyList<SyncRecord> Cloud) : Query<Cl
 
     #region Actions - Answering
 
-    internal override CloudContentComparison Answer(OhmApp app) => Answer(app.StoredSyncSession());
+    internal override CloudContentComparison Answer(OhmApp app) => Answer(app.StoredSyncSession(), app.Device.SyncPartsOff);
 
     /// How this session's journal compares with the cloud's records, holding
     /// nothing while this session is a disposable seed. Throws `Rejected` as
     /// `AttachedSync` does, and with `InvalidSyncRecords` for a cloud record
     /// whose body cannot be read.
-    private CloudContentComparison Answer(NativeSessionAuthority workspace) {
+    private CloudContentComparison Answer(NativeSessionAuthority workspace, IReadOnlySet<SyncPart> off) {
         var (journal, holdsNothing) = workspace.SyncedJournal();
-        return journal.Comparing(Cloud, holdsNothing);
+        // The settings always merge, so only the session's records are a choice.
+        return journal.Comparing([.. Cloud.Where(record => !record.Kind.IsSetting)], holdsNothing, off);
     }
 
     #endregion

@@ -41,7 +41,10 @@
         /// The Chromium version a page's saved history belongs to: the running
         /// engine's, or before it starts, the version of the framework it
         /// loads, so the tabs a launch shows restore their history.
-        var version: String? { host?.engineVersion() ?? Self.bundledVersion }
+        var version: String? { host?.engineVersion() ?? store?.package?.version ?? Self.bundledVersion }
+
+        /// Where the engine comes from while it hasn't started.
+        private(set) weak var store: ChromiumEngineStore?
 
         // MARK: - Initializers
 
@@ -60,6 +63,7 @@
 
         init(runtime: ChromiumRuntime) {
             table = runtime.table
+            store = runtime.store
             fingerprint = CoreCodec.engineFingerprint
             pages = NativeEnginePages(
                 start: { [weak runtime] in runtime?.requestStart() },
@@ -150,6 +154,9 @@
             hosted[pageID]?.page
         }
 
+        /// Whether a page still waits for the engine or shows it.
+        var hasPages: Bool { hosted.values.contains { $0.page?.disposed == false } }
+
         private func hold(_ native: ChromiumNativePage) {
             hosted = hosted.filter { $0.value.page != nil }
             hosted[native.pageID] = WeakNativePage(page: native)
@@ -187,16 +194,13 @@
         func ask(_ asked: PermissionAsked) {
             guard let page = hosted[asked.pageID]?.page else {
                 guard !isAnotherEnginesPage(asked.pageID) else { return }
-                return answer(AnswerPermission(promptID: asked.promptID, grants: false, remembers: false))
+                return answer(LeavePermission(promptID: asked.promptID))
             }
             page.ask(asked, dismissal: dismissal(for: asked.promptID))
         }
 
-        /// The install review shows the question, or declines one no review
-        /// shows any more.
-        func ask(_ asked: ExtensionInstallAsked) {
-            ChromiumComposition.extensions.review(asked)
-        }
+        /// The app asks about an extension once, whichever engine runs it.
+        func ask(_ asked: ExtensionInstallAsked) {}
 
         /// The download prompts choose where a download goes.
         func ask(_ asked: DownloadDestinationAsked) {}
@@ -212,6 +216,10 @@
         }
     }
 
+    extension ChromiumEngine: BrowserExtensionPlaceProviding {
+        var extensionPlace: any BrowserExtensionPlace { ChromiumComposition.extensions }
+    }
+
     /// A hosted page, held weakly so it goes with its owner.
     private struct WeakNativePage {
         weak var page: ChromiumNativePage?
@@ -225,6 +233,14 @@
     @MainActor
     @_cdecl("ohm_native_host_run")
     public func ohmNativeHostRun() -> Int32 { ChromiumComposition.runNative() }
+
+    /// The framework the launcher loads once `ohm_native_host_run` asks for
+    /// Chromium, or null for the one inside the app.
+    @MainActor
+    @_cdecl("ohm_native_engine_framework")
+    public func ohmNativeEngineFramework() -> UnsafePointer<CChar>? {
+        ChromiumComposition.runtime?.store.framework.flatMap { strdup($0.path) }.map { UnsafePointer($0) }
+    }
 
     @MainActor
     @_cdecl("ohm_chromium_ui_start")

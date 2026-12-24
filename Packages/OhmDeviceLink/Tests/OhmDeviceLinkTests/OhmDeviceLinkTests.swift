@@ -9,6 +9,26 @@ import Testing
 @Suite("OhmDeviceLink Modular Crypto, Privacy Wall, Scopes & RPC")
 struct OhmDeviceLinkTests {
     @Test(
+        "An isolated copy links only with another, though it holds the right invite", arguments: [true, false],
+        [true, false])
+    func isolatedCopiesKeepToThemselves(host: Bool, client: Bool) async throws {
+        let hostID = DeviceIdentity(name: "Host", kind: .macDesktop, isIsolated: host)
+        let clientID = DeviceIdentity(name: "Client", kind: .macDesktop, isIsolated: client)
+        #expect((hostID.serviceType == clientID.serviceType) == (host == client))
+
+        let (clientPipe, hostPipe) = await InMemoryLinkPipe.makePair()
+        let secret = Data("invite".utf8)
+        async let hosted = try? SecureChannel.establish(
+            over: hostPipe, localIdentity: hostID, isInitiator: false, preSharedSecret: secret,
+            timeout: .seconds(5))
+        let dialed = try? await SecureChannel.establish(
+            over: clientPipe, localIdentity: clientID, isInitiator: true, preSharedSecret: secret,
+            timeout: .seconds(5))
+        #expect((dialed != nil) == (host == client))
+        #expect((await hosted != nil) == (host == client))
+    }
+
+    @Test(
         "Noise-style P-256 + X25519 + ChaChaPoly handshake succeeds, rejects wrong PSK, and rejects fingerprint mismatch"
     )
     func secureChannelHandshakeAndAuth() async throws {
@@ -116,8 +136,8 @@ struct OhmDeviceLinkTests {
         async let cChTask = SecureChannel.establish(over: cPipe, localIdentity: phoneID, isInitiator: true)
         let (sCh, cCh) = try await (sChTask, cChTask)
 
-        let hostSession = LinkSession(channel: sCh, grantedScope: .tabsOnly, hostTrustDial: .handsFree)
-        let clientSession = LinkSession(channel: cCh, grantedScope: .tabsOnly, hostTrustDial: .handsFree)
+        let hostSession = LinkSession(channel: sCh, grantedScope: .tabsOnly)
+        let clientSession = LinkSession(channel: cCh, grantedScope: .tabsOnly)
         let tabsCap = TabsLinkCapability(
             fetchShareableTabs: {
                 hostTabs.filter { !$0.isPrivate }.map(\.tab)
@@ -151,7 +171,7 @@ struct OhmDeviceLinkTests {
         await hostSession.close()
     }
 
-    @Test("Single authorization choke point enforces scope ceiling, host Trust Dial cap, and instant revoke")
+    @Test("Single authorization choke point enforces each device's own scope, and instant revoke")
     func scopeEnforcementAndInstantRevoke() async throws {
         let hostID = DeviceIdentity(name: "Mac mini", kind: .macDesktop)
         let phoneID = DeviceIdentity(name: "iPhone", kind: .iPhone)
@@ -160,9 +180,9 @@ struct OhmDeviceLinkTests {
         async let cChTask = SecureChannel.establish(over: cPipe, localIdentity: phoneID, isInitiator: true)
         let (sCh, cCh) = try await (sChTask, cChTask)
 
-        // Peer granted Tabs Only on a Hands-Free host -> agents.run & approvals.respond MUST be blocked!
-        let hostSession = LinkSession(channel: sCh, grantedScope: .tabsOnly, hostTrustDial: .handsFree)
-        let clientSession = LinkSession(channel: cCh, grantedScope: .tabsOnly, hostTrustDial: .handsFree)
+        // Peer granted Tabs Only -> agents.run & approvals.respond MUST be blocked!
+        let hostSession = LinkSession(channel: sCh, grantedScope: .tabsOnly)
+        let clientSession = LinkSession(channel: cCh, grantedScope: .tabsOnly)
 
         await hostSession.register(
             AgentRelayCapability { req, _ in
@@ -182,18 +202,15 @@ struct OhmDeviceLinkTests {
             #expect(error.localizedDescription.contains("Full Control"))
         }
 
-        // 2. Upgrade peer to Full Control, but cap host Trust Dial to .ask -> still blocked for Full Control, allowed for Approve!
-        await hostSession.updateScope(.fullControl, hostTrustDial: .ask)
+        // 2. Approve answers questions, and still can't do what needs Full Control.
+        await hostSession.updateScope(.approve)
         try await client.respondApproval(approvalID: UUID(), approved: true)
-        do {
-            _ = try await client.runRemoteAsk(RemoteAskRequest(prompt: "Check Stripe"))
-            Issue.record("Host Trust Dial (.ask) must cap Full Control remote agent execution")
-        } catch {
-            // Expected ceiling block
+        await #expect(throws: (any Error).self) {
+            try await client.runRemoteAsk(RemoteAskRequest(prompt: "Check Stripe"))
         }
 
-        // 3. Raise host Trust Dial to .handsFree -> Full Control now succeeds!
-        await hostSession.updateScope(.fullControl, hostTrustDial: .handsFree)
+        // 3. Full Control does.
+        await hostSession.updateScope(.fullControl)
         let res = try await client.runRemoteAsk(RemoteAskRequest(prompt: "Check Stripe"))
         #expect(res.accepted)
 
@@ -209,12 +226,12 @@ struct OhmDeviceLinkTests {
     }
 
     @Test(
-        "Pairing ceremony enforces 3-attempt lockout, 2-min TTL expiry, QR universal link round-trip, and universal input parser"
+        "An invite link round-trips, expires, and is told apart from an address"
     )
     func pairingCeremonyAndUniversalParser() throws {
         let hostID = DeviceIdentity(name: "Mac mini", kind: .macDesktop)
         let t0 = Date(timeIntervalSince1970: 1_700_000_000)
-        var ceremony = ActivePairingCeremony(
+        let ceremony = ActivePairingCeremony(
             identity: hostID,
             routes: [LinkRoute(kind: .tailscaleHTTPS, endpoint: "https://mini.tailnet.ts.net")],
             now: t0
@@ -226,42 +243,15 @@ struct OhmDeviceLinkTests {
         let decoded = try #require(DeviceInvitePayload.fromUniversalURL(url))
         #expect(decoded == ceremony.invite)
 
-        // Universal paste parser recognizes invite link, Tailscale HTTPS, and bare 6-digit code!
+        // Universal paste parser recognizes an invite link and a Tailscale HTTPS address.
         #expect(UniversalLinkInputParser.parse(url.absoluteString) == .invite(ceremony.invite))
         if case .directRoute(let route)? = UniversalLinkInputParser.parse("https://mini.tailnet.ts.net") {
             #expect(route.kind == .tailscaleHTTPS)
         } else {
             Issue.record("Expected Tailscale direct route")
         }
-        #expect(UniversalLinkInputParser.parse("482 917") == .pairingCode("482917"))
-
-        // Expiry check (> 120s)
-        do {
-            try ceremony.validateCode(ceremony.invite.code, now: t0.addingTimeInterval(125))
-            Issue.record("Expired code must be rejected")
-        } catch let err as DeviceLinkError {
-            #expect(err == .pairingExpired)
-        }
-
-        // 3 wrong attempts lock out the ceremony permanently!
-        for attempt in 1...3 {
-            do {
-                try ceremony.validateCode(
-                    "000000" == ceremony.invite.code ? "111111" : "000000", now: t0.addingTimeInterval(10))
-                Issue.record("Wrong code must fail")
-            } catch let err as DeviceLinkError {
-                if attempt == 3 {
-                    #expect(err == .pairingLockedOut)
-                }
-            }
-        }
-        // Even the real code fails once locked out!
-        do {
-            try ceremony.validateCode(ceremony.invite.code, now: t0.addingTimeInterval(12))
-            Issue.record("Locked-out ceremony must reject even valid code")
-        } catch let err as DeviceLinkError {
-            #expect(err == .pairingLockedOut)
-        }
+        #expect(!ceremony.invite.isExpired(now: t0.addingTimeInterval(119)))
+        #expect(ceremony.invite.isExpired(now: t0.addingTimeInterval(120)))
     }
 
     @Test("SecureChannel rejects replayed ciphertext even when counter prefix is rewritten to the next expected value")
@@ -547,11 +537,10 @@ struct OhmDeviceLinkTests {
             let (sCh, cCh) = try await (sChTask, cChTask)
 
             let (closedStream, closedContinuation) = AsyncStream<Void>.makeStream()
-            let hostSession = LinkSession(channel: sCh, grantedScope: .tabsOnly, hostTrustDial: .handsFree)
+            let hostSession = LinkSession(channel: sCh, grantedScope: .tabsOnly)
             let clientSession = LinkSession(
                 channel: cCh,
                 grantedScope: .tabsOnly,
-                hostTrustDial: .handsFree,
                 onClosed: { closedContinuation.finish() }
             )
             await hostSession.start()
@@ -575,11 +564,10 @@ struct OhmDeviceLinkTests {
             let (sCh, cCh) = try await (sChTask, cChTask)
 
             let (closedStream, closedContinuation) = AsyncStream<Void>.makeStream()
-            let hostSession = LinkSession(channel: sCh, grantedScope: .tabsOnly, hostTrustDial: .handsFree)
+            let hostSession = LinkSession(channel: sCh, grantedScope: .tabsOnly)
             let clientSession = LinkSession(
                 channel: cCh,
                 grantedScope: .tabsOnly,
-                hostTrustDial: .handsFree,
                 onClosed: { closedContinuation.finish() }
             )
             await hostSession.start()

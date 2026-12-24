@@ -1,6 +1,8 @@
 /// How the person answered a site's permission prompt: whether the request
 /// goes ahead, and the decision saved for the site's later requests, if any.
-/// Dismissing the prompt answers `denyOnce`, so it never saves a denial.
+/// Dismissing the prompt answers `denyOnce`, so it never saves a denial. An
+/// answer that saves none holds in the core until the page shows another
+/// document.
 struct BrowserSitePermissionPromptResponse: Hashable, Sendable {
     // MARK: - Variables
 

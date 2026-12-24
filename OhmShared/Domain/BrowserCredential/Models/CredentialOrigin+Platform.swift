@@ -18,6 +18,9 @@ extension CredentialOrigin {
 
     var isSecure: Bool { WebScheme.named(scheme)?.isSecure == true }
 
+    /// The site as people write it: without the scheme, which only one that isn't secure keeps.
+    var shortName: String { isSecure ? String(description.dropFirst("\(scheme)://".count)) : description }
+
     // MARK: - Initializers
 
     init?(url: URL) {

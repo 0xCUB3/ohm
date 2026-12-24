@@ -3,7 +3,7 @@ import WebKit
 @MainActor
 enum BrowserLinkHoverContentBridge {
     static let name = "ohmLinkHover"
-    static let world = WKContentWorld.world(name: "com.pauldavis.ohm.link-hover")
+    static let world = WKContentWorld.ohm
 
     static func install(in controller: WKUserContentController) {
         // A popup shares this controller. Route by the sending web view rather
@@ -145,12 +145,19 @@ enum BrowserLinkHoverContentBridge {
             if (next !== link) update(null);
             if (!event.relatedTarget) point = null;
           }, options);
-          addEventListener("scroll", () => { update(null); schedule(); }, options);
+          // What the pointer rests on is looked up once the page stands still: a
+          // lookup during a scroll costs each of its frames a layout.
+          const moved = () => {
+            update(null);
+            clearTimeout(recheck);
+            recheck = point ? setTimeout(() => { recheck = 0; schedule(); }, 100) : 0;
+          };
+          addEventListener("scroll", moved, options);
           for (const name of ["pointerdown", "pointercancel", "dragstart", "keydown", "pagehide", "blur"]) {
             addEventListener(name, clear, options);
           }
           addEventListener("visibilitychange", () => { if (document.hidden) clear(); }, options);
-          addEventListener("resize", () => { update(null); schedule(); }, options);
+          addEventListener("resize", moved, options);
         })();
         """#
 }

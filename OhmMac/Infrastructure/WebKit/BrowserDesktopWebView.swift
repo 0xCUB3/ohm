@@ -79,6 +79,8 @@ final class BrowserDesktopWebView: WKWebView {
     weak var focusRestoration: BrowserWebFocusRestorationController?
     weak var linkHover: BrowserLinkHoverController?
     weak var linkDrag: BrowserLinkDragController?
+    /// Told each time the view joins or leaves a window, while an agent holds its page.
+    var onWindowChange: (() -> Void)?
     private var wheelGestureStart: TimeInterval?
     private var backSwipeIndicator: BackSwipeIndicator?
     private var restoreBackSwipeEdge: (() -> Void)?
@@ -117,6 +119,7 @@ final class BrowserDesktopWebView: WKWebView {
             linkHover?.invalidate()
             linkDrag?.detach()
         }
+        onWindowChange?()
     }
 
     func recordExternalLinkDrag(url: URL, label: String?) {

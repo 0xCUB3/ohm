@@ -1,6 +1,6 @@
 import Foundation
 
-/// Deterministic per-turn context assembly. Each eligible Ask turn gets the matching site playbook, bound project
+/// Deterministic per-turn context assembly. Each eligible Ask turn gets the matching site notes, bound project
 /// conventions, Space rules, and pinned notes (plus optional lexical matches) as quoted reference text, bounded by a
 /// token budget, with a receipt for every delivered block. Lookups are indexed `(owner, kind, key)` probes; nothing
 /// walks the vault on this path, and a Private Space turn returns before any store is touched.
@@ -136,9 +136,6 @@ public actor MemoryRouter {
         if let host = context.effectiveHost {
             keys.append((.init(kind: "host", key: host), .exactOrigin))
             keys.append((.init(kind: "alias", key: host), .hostAlias))
-            for alias in SkillsCatalog.aliasDomains(forHost: host) where alias != host {
-                keys.append((.init(kind: "host", key: alias), .hostAlias))
-            }
         }
         if let slug = context.projectSlug?.lowercased(), !slug.isEmpty {
             keys.append((.init(kind: "project", key: slug), .projectBinding))

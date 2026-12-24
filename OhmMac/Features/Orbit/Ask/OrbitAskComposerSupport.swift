@@ -7,12 +7,34 @@ import SwiftUI
 /// - `Return` sends (or queues when running); `⌘Return` steers immediately.
 /// - `⇧Return` / `⌥Return` inserts a newline natively.
 /// - `Esc` dismisses open suggestions, stops a running turn when empty, closes the Side drawer, or unfocuses while keeping the draft intact.
-/// - `Up Arrow` at position 0 on an empty draft recalls the last user prompt.
+/// - Arrows, Tab and Backspace go to the composer first, which moves through suggestions, chips and earlier prompts.
 struct OrbitAskComposerTextView: NSViewRepresentable {
+    // MARK: - Types
+
+    /// A key the composer may take before the text does, pressed without modifiers and with nothing selected.
+    enum Key: UInt16 {
+        case left = 123
+        case right = 124
+        case down = 125
+        case up = 126
+        case delete = 51
+        case tab = 48
+    }
+
+    struct Ghost: Equatable {
+        /// The text it belongs to. While the field has any other, there is nothing to say.
+        let text: String
+        let words: String
+        var takesTab = false
+    }
+
     // MARK: - Variables
 
     @Binding var text: String
-    let placeholder: String
+    /// Where the insertion point is, in UTF-16 units.
+    @Binding var caret: Int
+    /// Gray words after the text: what to type, or what the agent suggests, which Tab takes.
+    let ghost: Ghost
     let fontSize: CGFloat
     let focusRequest: Int
     @Binding var isFocused: Bool
@@ -23,14 +45,8 @@ struct OrbitAskComposerTextView: NSViewRepresentable {
     let onSubmit: (Bool) -> Void
     /// Returns `true` when Escape was consumed.
     let onEscape: () -> Bool
-    /// Returns `true` when Up Arrow was consumed (hybrid omnibox navigation).
-    var onMoveUp: (() -> Bool)? = nil
-    /// Returns `true` when Down Arrow was consumed (hybrid omnibox navigation).
-    var onMoveDown: (() -> Bool)? = nil
-    /// Returns `true` when Tab was consumed (hybrid omnibox mode toggle).
-    var onTab: (() -> Bool)? = nil
-    /// Returns the recalled prompt text when Up Arrow is pressed at offset 0 on an empty draft.
-    var onRecallLastPrompt: (() -> String?)? = nil
+    /// Returns `true` when the composer took the key.
+    let onKey: (Key) -> Bool
     /// Returns `true` when paste attached files or images; `false` falls through to AppKit paste.
     var onPaste: (() -> Bool)? = nil
 
@@ -71,7 +87,7 @@ struct OrbitAskComposerTextView: NSViewRepresentable {
         textView.textColor = .labelColor
         textView.insertionPointColor = .labelColor
         textView.string = text
-        textView.placeholder = placeholder
+        textView.ghost = ghost
         textView.isVisible = isVisible
         textView.coordinator = context.coordinator
 
@@ -89,17 +105,14 @@ struct OrbitAskComposerTextView: NSViewRepresentable {
         textView.maxSize = NSSize(
             width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
 
-        if textView.placeholder != placeholder {
-            textView.placeholder = placeholder
-            textView.needsDisplay = true
-        }
+        textView.ghost = ghost
         let targetFont = NSFont.systemFont(ofSize: fontSize)
         if textView.font != targetFont {
             textView.font = targetFont
         }
         if !textView.hasMarkedText(), textView.string != text {
             context.coordinator.isApplyingProgrammatic = true
-            let clamped = min(textView.selectedRange().location, text.utf16.count)
+            let clamped = min(caret, text.utf16.count)
             textView.string = text
             textView.setSelectedRange(NSRange(location: clamped, length: 0))
             textView.undoManager?.removeAllActions(withTarget: textView)
@@ -189,19 +202,10 @@ struct OrbitAskComposerTextView: NSViewRepresentable {
             }
         }
 
-        func applyRecalledPrompt(_ prompt: String) {
-            guard let textView else { return }
-            isApplyingProgrammatic = true
-            textView.string = prompt
-            textView.setSelectedRange(NSRange(location: prompt.utf16.count, length: 0))
-            textView.undoManager?.removeAllActions(withTarget: textView)
-            isApplyingProgrammatic = false
-            if parent.text != prompt {
-                parent.text = prompt
-            }
-            textView.needsDisplay = true
-            textView.invalidateIntrinsicContentSize()
-            textView.scrollRangeToVisible(textView.selectedRange())
+        func textViewDidChangeSelection(_ notification: Notification) {
+            guard !isApplyingProgrammatic, let textView else { return }
+            let location = textView.selectedRange().location
+            if parent.caret != location { parent.caret = location }
         }
     }
 }
@@ -210,12 +214,15 @@ struct OrbitAskComposerTextView: NSViewRepresentable {
 final class OrbitAskComposerNSTextView: NSTextView {
     private static let returnKeyCodes: Set<UInt16> = [36, 76]
     private static let escapeKeyCode: UInt16 = 53
-    private static let upArrowKeyCode: UInt16 = 126
-    private static let downArrowKeyCode: UInt16 = 125
-    private static let tabKeyCode: UInt16 = 48
 
     weak var coordinator: OrbitAskComposerTextView.Coordinator?
-    var placeholder: String = ""
+    var ghost: OrbitAskComposerTextView.Ghost? {
+        didSet {
+            guard ghost != oldValue else { return }
+            setAccessibilityPlaceholderValue(ghost?.words)
+            needsDisplay = true
+        }
+    }
     var isVisible: Bool = true
     private var pendingFocus = false
     private var focusGeneration: UInt64 = 0
@@ -261,16 +268,25 @@ final class OrbitAskComposerNSTextView: NSTextView {
 
     override func draw(_ dirtyRect: NSRect) {
         super.draw(dirtyRect)
-        guard string.isEmpty, !hasMarkedText(), !placeholder.isEmpty else { return }
-        let attrs: [NSAttributedString.Key: Any] = [
-            .font: font ?? NSFont.systemFont(ofSize: 13.5),
-            .foregroundColor: NSColor.placeholderTextColor,
-        ]
-        let origin = NSPoint(
-            x: textContainerInset.width + (textContainer?.lineFragmentPadding ?? 0),
-            y: textContainerInset.height
-        )
-        (placeholder as NSString).draw(at: origin, withAttributes: attrs)
+        guard let ghost, string == ghost.text, !hasMarkedText(), let textContainer, let layoutManager else { return }
+        var origin = NSPoint(
+            x: textContainerInset.width + textContainer.lineFragmentPadding, y: textContainerInset.height)
+        if !string.isEmpty {
+            let last = NSRange(location: layoutManager.numberOfGlyphs - 1, length: 1)
+            let end = layoutManager.boundingRect(forGlyphRange: last, in: textContainer)
+            origin = NSPoint(x: origin.x + end.maxX, y: origin.y + end.minY)
+        }
+        let font = font ?? NSFont.systemFont(ofSize: 13.5)
+        let words = NSMutableAttributedString(
+            string: ghost.words, attributes: [.font: font, .foregroundColor: NSColor.secondaryLabelColor])
+        if ghost.takesTab {
+            words.append(
+                NSAttributedString(
+                    string: "  ⇥", attributes: [.font: font, .foregroundColor: NSColor.tertiaryLabelColor]))
+        }
+        words.draw(
+            with: NSRect(x: origin.x, y: origin.y, width: bounds.width - origin.x, height: bounds.height - origin.y),
+            options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine])
     }
 
     override func paste(_ sender: Any?) {
@@ -312,28 +328,11 @@ final class OrbitAskComposerNSTextView: NSTextView {
             return
         }
 
-        if event.keyCode == Self.upArrowKeyCode, modifiers.isEmpty {
-            if coordinator.parent.onMoveUp?() == true { return }
-            if selectedRange() == NSRange(location: 0, length: 0), string.isEmpty,
-                let recalled = coordinator.parent.onRecallLastPrompt?(), !recalled.isEmpty
-            {
-                coordinator.applyRecalledPrompt(recalled)
-                return
-            }
-            super.keyDown(with: event)
-            return
-        }
-
-        if event.keyCode == Self.downArrowKeyCode, modifiers.isEmpty {
-            if coordinator.parent.onMoveDown?() == true { return }
-            super.keyDown(with: event)
-            return
-        }
-
-        if event.keyCode == Self.tabKeyCode, modifiers.isEmpty {
-            if coordinator.parent.onTab?() == true { return }
-            super.keyDown(with: event)
-            return
+        if modifiers.isEmpty, selectedRange().length == 0,
+            let key = OrbitAskComposerTextView.Key(rawValue: event.keyCode)
+        {
+            coordinator.syncLiveText()
+            if coordinator.parent.onKey(key) { return }
         }
 
         super.keyDown(with: event)
@@ -364,24 +363,13 @@ final class OrbitAskComposerNSTextView: NSTextView {
     }
 }
 
-/// Quiet host switcher rendered when paired Macs are available via Device Link.
+/// Host switcher shown when paired Macs are available via Device Link.
 struct OrbitAskHostMenu: View {
-    // MARK: - Types
-
-    enum Style {
-        case inline
-        case pill
-    }
-
     // MARK: - Variables
 
     let ask: AskSessionStore
     let selectedHostID: UUID?
-    var isDisabled: Bool = false
-    var style: Style = .inline
     let onSelect: (UUID?) -> Void
-
-    @Environment(\.colorScheme) private var colorScheme
 
     private var selectedHost: BrowserAskHost? {
         ask.hosts.first { $0.id == selectedHostID } ?? ask.hosts.first
@@ -407,115 +395,15 @@ struct OrbitAskHostMenu: View {
             }
             .labelStyle(.titleAndIcon)
         } label: {
-            switch style {
-            case .inline:
-                HStack(spacing: 4) {
-                    Image(systemName: selectedHost?.symbol ?? "desktopcomputer").font(.system(size: 10.5))
-                    Text(verbatim: selectedHost?.name ?? "This Mac").font(.system(size: 11.5)).lineLimit(1)
-                }
-                .foregroundStyle(.secondary)
-            case .pill:
-                HStack(spacing: 6) {
-                    Image(systemName: selectedHost?.symbol ?? "desktopcomputer")
-                        .font(.system(size: 11, weight: .medium))
-                        .foregroundStyle(.secondary)
-                    Text(verbatim: selectedHost?.name ?? "This Mac")
-                        .font(.system(size: 12, weight: .medium))
-                        .foregroundStyle(.primary.opacity(0.84))
-                        .lineLimit(1)
-                }
-                .padding(.horizontal, 10)
-                .padding(.vertical, 5)
-                .background(
-                    Color.primary.opacity(colorScheme == .dark ? 0.08 : 0.055),
-                    in: RoundedRectangle(cornerRadius: 8, style: .continuous)
-                )
-            }
+            Label(
+                selectedHost?.name ?? String(localized: "This Mac"),
+                systemImage: selectedHost?.symbol ?? "desktopcomputer"
+            )
+            .labelStyle(.titleAndIcon)
         }
-        .menuStyle(.borderlessButton)
-        .menuIndicator(.hidden)
+        .menuStyle(.button)
+        .buttonStyle(.borderless)
         .fixedSize()
-        .disabled(isDisabled)
         .help("Switch Mac")
-    }
-}
-
-// MARK: - Hybrid New Tab Omnibox Routing
-
-enum OrbitNewTabOmniboxRouter {
-    // MARK: - Static Variables
-
-    private static let maxSearchOnlyLength = 80
-    private static let askLeadWords: Set<String> = [
-        "what", "whats", "what's", "why", "how", "who", "when", "where", "which",
-        "can", "could", "would", "should", "is", "are", "do", "does", "did",
-        "explain", "summarize", "compare", "write", "draft", "make", "create",
-        "build", "chart", "plot", "graph", "help", "find", "show", "tell",
-        "give", "list", "analyze", "debug", "fix", "check", "translate", "rewrite",
-    ]
-
-    // MARK: - Actions
-
-    static func isCommandQuery(_ query: String) -> Bool {
-        query.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix(">")
-    }
-
-    static func looksLikeAddress(_ text: String) -> Bool {
-        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, !trimmed.contains(where: \.isWhitespace) else { return false }
-        let lower = trimmed.lowercased()
-        if lower.hasPrefix("http://") || lower.hasPrefix("https://")
-            || lower == "localhost" || lower.hasPrefix("localhost:") || lower.hasPrefix("localhost/")
-            || lower.hasPrefix("127.0.0.1")
-        {
-            return true
-        }
-        guard trimmed.contains("."), !trimmed.hasPrefix("."), !trimmed.hasSuffix("."), !trimmed.contains("..") else {
-            return false
-        }
-        let hostAndPort = trimmed.split(separator: "/", maxSplits: 1).first.map(String.init) ?? trimmed
-        let host = hostAndPort.split(separator: ":", maxSplits: 1).first.map(String.init) ?? hostAndPort
-        let tld = host.split(separator: ".").last.map(String.init) ?? ""
-        return tld.count >= 2 && tld.allSatisfy(\.isLetter)
-    }
-
-    /// Single source of truth for whether remote OpenSearch suggestions may be queried.
-    /// Ambiguous or default-mode drafts never leave the device: remote suggestions require
-    /// explicit Search mode (`override == false`), a non-private Space, no Ask context,
-    /// single-line input, and core permission.
-    static func shouldFetchRemoteSuggestions(
-        prompt: String,
-        hasAskContext: Bool,
-        override: Bool?,
-        isPrivateSpace: Bool,
-        coreAllowsSuggestions: Bool = true
-    ) -> Bool {
-        guard override == false, !isPrivateSpace, !hasAskContext, coreAllowsSuggestions else { return false }
-        let trimmed = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, !isCommandQuery(trimmed), !trimmed.contains(where: \.isNewline),
-            trimmed.count <= maxSearchOnlyLength, !looksLikeAddress(trimmed)
-        else { return false }
-        return true
-    }
-
-    /// Computes whether Return routes to Ask by default purely from the prompt, attached
-    /// context, and explicit mode override so async suggestions never shift the Return target.
-    static func prefersAskByDefault(prompt: String, hasAskContext: Bool, override: Bool?) -> Bool {
-        if isCommandQuery(prompt) { return false }
-        if hasAskContext { return true }
-        if let override { return override }
-        let trimmed = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return false }
-        if trimmed.contains(where: \.isNewline) { return true }
-        if looksLikeAddress(trimmed) { return false }
-        if trimmed.count > maxSearchOnlyLength { return true }
-        if trimmed.contains("?") { return true }
-        let words = trimmed.split(whereSeparator: \.isWhitespace)
-        if words.count >= 4 { return true }
-        if words.count >= 2, let first = words.first {
-            let lead = String(first).lowercased().trimmingCharacters(in: .punctuationCharacters)
-            if askLeadWords.contains(lead) { return true }
-        }
-        return false
     }
 }

@@ -7,6 +7,7 @@ public sealed partial class ShortcutCommand {
 
     public static readonly ShortcutCommand ToggleReaderMode = new(Kinds.ToggleReaderMode, name: "toggleReaderMode",
         ShortcutSection.Page, title: "Show or Hide Reader", symbol: "doc.plaintext", searchTerms: "reader reading mode",
+        menuTitle: "Show Reader",
         requiredCapability: EngineCapability.Reader, actsOnPage: true,
         availableWhen: (_, page) => page?.CanToggleReaderMode ?? true,
         pageToggle: (platform, page, _) => {
@@ -29,19 +30,19 @@ public sealed partial class ShortcutCommand {
         perform: run => run.ShownPage?.ToggleContentBlocking(run));
 
     public static readonly ShortcutCommand BlockElement = new(Kinds.BlockElement, name: "blockElement",
-        ShortcutSection.Page, title: "Block Element", symbol: "eye.slash",
-        searchTerms: "hide remove ads annoyance picker filter", requiredCapability: EngineCapability.ContentBlocking,
+        ShortcutSection.Page, title: "Hide Elements", symbol: "eye.slash",
+        searchTerms: "block element zapper remove ads annoyance picker filter", requiredCapability: EngineCapability.ContentBlocking,
         supportedOn: platform => platform.SupportsElementBlocking,
         availableWhen: ShowingWebPage, actsOnPage: true,
         perform: run => {
-            if (run.CommandPage is { ShowsSite: true } page && run.App.Device.ContentBlockingLevel.BlocksContent
+            if (run.CommandPage is { ShowsSite: true } page && run.App.Device.BlocksContent
                 && page.Supports(EngineCapability.ContentBlocking)) {
                 run.Request(new StartElementBlocking(page.Id, FromContextMenu: false));
             }
         });
 
     public static readonly ShortcutCommand ShowBlockedElements = new(Kinds.ShowBlockedElements,
-        name: "showBlockedElements", ShortcutSection.Page, title: "Show Blocked Elements", symbol: "eye",
+        name: "showBlockedElements", ShortcutSection.Page, title: "Show Hidden Elements", symbol: "eye",
         searchTerms: "unhide restore undo picker filter", requiredCapability: EngineCapability.ContentBlocking,
         availableWhen: ShowingWebPage, actsOnPage: true,
         perform: run => run.CommandPage?.ShowBlockedElements(run));

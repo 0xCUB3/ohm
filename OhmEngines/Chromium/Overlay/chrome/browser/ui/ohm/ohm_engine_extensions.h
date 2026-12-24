@@ -138,6 +138,10 @@ class EngineExtensions final {
   // Makes a change the core found the person may make. The engine's own
   // management policy still decides, and a change it refuses changes nothing.
   void Change(Profile* profile, const std::string& extension_id, engine::ExtensionChange change);
+  // Lets an extension use the websites `access` names and no other, or every
+  // one it asks for.
+  void SetSites(Profile* profile, const std::string& profile_id, const std::string& extension_id,
+                const engine::ExtensionSiteAccess& access);
   // Whether `extension`'s action can run on the tab `tab` of `contents`, as
   // its toolbar button would.
   static bool IsEnabled(content::WebContents* contents, const extensions::Extension& extension,

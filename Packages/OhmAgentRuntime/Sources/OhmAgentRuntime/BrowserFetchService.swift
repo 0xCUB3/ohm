@@ -34,6 +34,8 @@ public enum BrowserFetchService {
         /// True when a bot challenge (Cloudflare and similar) or a TLS failure stopped the fetch, so the page has to
         /// be read in a real, signed-in browser tab; nil otherwise, which keeps it out of every ordinary result.
         public var needsBrowserFallback: Bool? = nil
+        /// The `offset` that reads on, when the page is longer than this part.
+        public var nextOffset: Int? = nil
     }
 
     /// Text in a PDF that a reader cannot see but an extractor reads, the way "AI bait" and prompt injections hide.
@@ -142,7 +144,7 @@ public enum BrowserFetchService {
             newRequest request: URLRequest,
             completionHandler: @escaping (URLRequest?) -> Void
         ) {
-            guard WatchProbe.isResolvedTargetAllowed(initialURL: initialURL, candidateURL: request.url),
+            guard FetchTargetPolicy.isResolvedTargetAllowed(initialURL: initialURL, candidateURL: request.url),
                 BrowserFetchService.isOriginAllowed(request.url, allowedOrigins: allowedOrigins)
             else {
                 blocked.withLock { $0 = true }
@@ -164,7 +166,7 @@ public enum BrowserFetchService {
                     continue
                 }
                 guard let remoteAddress = transaction.remoteAddress, !remoteAddress.isEmpty,
-                    WatchProbe.isAllowedResolvedIPAddress(remoteAddress, initialURL: initialURL)
+                    FetchTargetPolicy.isAllowedResolvedIPAddress(remoteAddress, initialURL: initialURL)
                 else {
                     blocked.withLock { $0 = true }
                     task.cancel()
@@ -278,16 +280,18 @@ public enum BrowserFetchService {
     }
 
     public static let maxBatchConcurrency = 4
-    public static let maxResponseBodyBytes = 2 * 1024 * 1024
+    /// What one page may hold in memory while Ohm reads it, far past any document people read.
+    public static let maxResponseBodyBytes = 512 * 1024 * 1024
 
     public static func fetchMany(
         urls: [String],
         maxChars: Int = 12_000,
         maxLinks: Int = 40,
         grep: String? = nil,
+        offset: Int = 0,
         allowedOrigins: Set<String>? = nil
     ) async -> [FetchedPage] {
-        let capped = Array(urls.prefix(10))
+        let capped = urls
         guard !capped.isEmpty else { return [] }
         let normalizedOrigins = normalizeAllowedOrigins(allowedOrigins)
         let limit = min(maxBatchConcurrency, capped.count)
@@ -298,7 +302,7 @@ public enum BrowserFetchService {
                 let raw = capped[index]
                 group.addTask {
                     let page = await fetchOne(
-                        rawURL: raw, maxChars: maxChars, maxLinks: maxLinks, grep: grep,
+                        rawURL: raw, maxChars: maxChars, maxLinks: maxLinks, grep: grep, offset: offset,
                         allowedOrigins: normalizedOrigins)
                     return (index, page)
                 }
@@ -312,7 +316,7 @@ public enum BrowserFetchService {
                     let raw = capped[spawnIndex]
                     group.addTask {
                         let nextPage = await fetchOne(
-                            rawURL: raw, maxChars: maxChars, maxLinks: maxLinks, grep: grep,
+                            rawURL: raw, maxChars: maxChars, maxLinks: maxLinks, grep: grep, offset: offset,
                             allowedOrigins: normalizedOrigins)
                         return (spawnIndex, nextPage)
                     }
@@ -355,13 +359,17 @@ public enum BrowserFetchService {
         return URL(string: sanitized, encodingInvalidCharacters: false) ?? URL(string: sanitized)
     }
 
+    /// Reads `maxChars` of one page from `offset` on, which the part before gives as its `nextOffset`.
     public static func fetchOne(
         rawURL: String,
         maxChars: Int = 12_000,
         maxLinks: Int = 40,
         grep: String? = nil,
+        offset: Int = 0,
         allowedOrigins: Set<String>? = nil
     ) async -> FetchedPage {
+        let budget = max(1_000, maxChars)
+        let linkCap = offset > 0 ? 0 : max(5, maxLinks)
         let normalizedOrigins = normalizeAllowedOrigins(allowedOrigins)
         guard let url = parseURL(rawURL),
             let scheme = url.scheme?.lowercased(),
@@ -376,7 +384,7 @@ public enum BrowserFetchService {
                 url: rawURL, finalURL: rawURL, status: 0, contentType: "", title: "", text: "", links: [],
                 truncated: false, error: "Blocked private or disallowed host")
         }
-        if !(await WatchProbe.isResolvedTargetAllowedAsync(initialURL: url, candidateURL: url)) {
+        if !(await FetchTargetPolicy.isResolvedTargetAllowedAsync(initialURL: url, candidateURL: url)) {
             return FetchedPage(
                 url: rawURL, finalURL: rawURL, status: 0, contentType: "", title: "", text: "", links: [],
                 truncated: false, error: "Blocked private or disallowed host")
@@ -404,14 +412,12 @@ public enum BrowserFetchService {
                     url: rawURL, finalURL: finalURL.absoluteString, status: status, contentType: "", title: "",
                     text: "", links: [], truncated: false, error: "Blocked redirect to disallowed host")
             }
-            if !(await WatchProbe.isResolvedTargetAllowedAsync(initialURL: url, candidateURL: finalURL)) {
+            if !(await FetchTargetPolicy.isResolvedTargetAllowedAsync(initialURL: url, candidateURL: finalURL)) {
                 return FetchedPage(
                     url: rawURL, finalURL: finalURL.absoluteString, status: status, contentType: "", title: "",
                     text: "", links: [], truncated: false, error: "Blocked redirect to disallowed host")
             }
             let contentType = (http?.value(forHTTPHeaderField: "Content-Type") ?? "").lowercased()
-            let budget = max(1_000, min(maxChars, 32_000))
-            let linkCap = max(5, min(maxLinks, 120))
             let grepTerms = parseGrepTerms(grep)
 
             var data = Data()
@@ -467,7 +473,7 @@ public enum BrowserFetchService {
                 }
                 return extractPDF(
                     data: data, rawURL: rawURL, finalURL: finalURL.absoluteString, status: status,
-                    contentType: contentType, pages: pdfPages(fragment: url.fragment), budget: budget,
+                    contentType: contentType, pages: pdfPages(fragment: url.fragment), budget: budget, offset: offset,
                     grepTerms: grepTerms)
             }
 
@@ -493,16 +499,15 @@ public enum BrowserFetchService {
                 )
             }
 
-            let boundedData = data.count > 768_000 ? data.prefix(768_000) : data
-            let rawText = String(decoding: boundedData, as: UTF8.self)
+            let rawText = String(decoding: data, as: UTF8.self)
 
             if contentType.contains("json") || contentType.contains("text/plain") || contentType.contains("csv") {
-                let finalBody = applyGrepIfNeeded(rawText, terms: grepTerms, budget: budget)
+                let finalBody = applyGrepIfNeeded(rawText, terms: grepTerms, budget: budget, offset: offset)
                 return FetchedPage(
                     url: rawURL, finalURL: finalURL.absoluteString, status: status,
                     contentType: contentType, title: "",
                     text: finalBody.text,
-                    links: [], truncated: finalBody.truncated || bodyTruncated || data.count > 768_000, error: nil
+                    links: [], truncated: finalBody.truncated || bodyTruncated, error: nil, nextOffset: finalBody.next
                 )
             }
 
@@ -514,16 +519,16 @@ public enum BrowserFetchService {
                 return FetchedPage(
                     url: rawURL, finalURL: finalURL.absoluteString, status: status,
                     contentType: contentType, title: title, text: body,
-                    links: links, truncated: trunc || bodyTruncated || data.count > 768_000, error: nil
+                    links: links, truncated: trunc || bodyTruncated, error: nil
                 )
             }
 
-            let (title, body, links, trunc) = extractHTML(
-                rawText, baseURL: finalURL, budget: budget, linkCap: linkCap, grepTerms: grepTerms)
+            let (title, body, links, trunc, next) = extractHTML(
+                rawText, baseURL: finalURL, budget: budget, linkCap: linkCap, grepTerms: grepTerms, offset: offset)
             return FetchedPage(
                 url: rawURL, finalURL: finalURL.absoluteString, status: status,
                 contentType: contentType, title: title, text: body,
-                links: links, truncated: trunc || bodyTruncated || data.count > 768_000, error: nil
+                links: links, truncated: trunc || bodyTruncated, error: nil, nextOffset: next
             )
         } catch {
             if redirectGuard.wasBlocked {
@@ -558,12 +563,14 @@ public enum BrowserFetchService {
             .filter { !$0.isEmpty }
     }
 
-    private static func applyGrepIfNeeded(_ text: String, terms: [String], budget: Int) -> (
-        text: String, truncated: Bool
+    /// `budget` characters of `text` from `offset` on and where the rest starts, or the lines that hold a term.
+    private static func applyGrepIfNeeded(_ text: String, terms: [String], budget: Int, offset: Int = 0) -> (
+        text: String, truncated: Bool, next: Int?
     ) {
         guard !terms.isEmpty else {
-            let trunc = text.count > budget
-            return (trunc ? String(text.prefix(budget)) + "…" : text, trunc)
+            let rest = text.dropFirst(offset)
+            guard rest.count > budget else { return (String(rest), false, nil) }
+            return (String(rest.prefix(budget)) + "…", true, offset + budget)
         }
         let lines = text.components(separatedBy: .newlines)
         var out = ""
@@ -591,7 +598,7 @@ public enum BrowserFetchService {
         if hitCount == 0 {
             out += "(no matching lines)\n"
         }
-        return (out, truncated)
+        return (out, truncated, nil)
     }
 
     private static func extractPDF(
@@ -602,11 +609,11 @@ public enum BrowserFetchService {
         contentType: String,
         pages: ClosedRange<Int>?,
         budget: Int,
+        offset: Int,
         grepTerms: [String]
     ) -> FetchedPage {
         #if canImport(PDFKit)
-            let cappedData = data.count > 12_000_000 ? data.prefix(12_000_000) : data
-            guard let doc = PDFDocument(data: Data(cappedData)) else {
+            guard let doc = PDFDocument(data: data) else {
                 return FetchedPage(
                     url: rawURL, finalURL: finalURL, status: status, contentType: contentType, title: "", text: "",
                     links: [], truncated: false, error: "Could not parse PDF")
@@ -614,11 +621,12 @@ public enum BrowserFetchService {
             let docTitle =
                 (doc.documentAttributes?[PDFDocumentAttribute.titleAttribute] as? String)?
                 .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            let extracted = pdfText(doc, pages: pages, budget: budget, grepTerms: grepTerms)
+            let extracted = pdfText(doc, pages: pages, budget: offset + budget, grepTerms: grepTerms)
             return FetchedPage(
                 url: rawURL, finalURL: finalURL, status: status, contentType: contentType,
                 title: docTitle.isEmpty ? (URL(string: finalURL)?.lastPathComponent ?? "PDF") : docTitle,
-                text: extracted.text, links: [], truncated: extracted.truncated, error: nil
+                text: String(extracted.text.dropFirst(offset)), links: [], truncated: extracted.truncated, error: nil,
+                nextOffset: extracted.truncated && grepTerms.isEmpty ? offset + budget : nil
             )
         #else
             return FetchedPage(
@@ -628,7 +636,7 @@ public enum BrowserFetchService {
     }
 
     /// The 1-based pages a PDF address's `#page=N` or `#page=N-M` fragment names, or nil for the whole document.
-    static func pdfPages(fragment: String?) -> ClosedRange<Int>? {
+    public static func pdfPages(fragment: String?) -> ClosedRange<Int>? {
         guard let fragment,
             let match = pdfPageFragmentRx.firstMatch(
                 in: fragment, range: NSRange(location: 0, length: fragment.utf16.count)),
@@ -916,16 +924,16 @@ public enum BrowserFetchService {
         return (resolvedTitle, res.text, links, res.truncated)
     }
 
-    static func extractHTML(_ html: String, baseURL: URL, budget: Int, linkCap: Int, grepTerms: [String]) -> (
-        String, String, [AgentPageLink], Bool
-    ) {
+    static func extractHTML(
+        _ html: String, baseURL: URL, budget: Int, linkCap: Int, grepTerms: [String], offset: Int = 0
+    ) -> (String, String, [AgentPageLink], Bool, Int?) {
         let title = replacing(whitespaceRx, in: decodeEntities(firstCapture(html, titleRx) ?? ""), with: " ")
             .trimmingCharacters(in: .whitespacesAndNewlines)
 
         var links: [AgentPageLink] = []
         var seen: Set<String> = []
         let ns = html as NSString
-        for m in anchorRx.matches(in: html, range: NSRange(location: 0, length: min(ns.length, 300_000))) {
+        for m in anchorRx.matches(in: html, range: NSRange(location: 0, length: ns.length)) {
             if links.count >= linkCap { break }
             let rawHref = decodeEntities(
                 ns.substring(with: m.range(at: 1)).trimmingCharacters(in: .whitespacesAndNewlines))
@@ -966,12 +974,15 @@ public enum BrowserFetchService {
             .filter { !$0.isEmpty }
             .joined(separator: "\n")
 
-        guard !structured.text.isEmpty else {
-            let res = applyGrepIfNeeded(text, terms: grepTerms, budget: budget)
-            return (title, res.text, links, res.truncated)
+        // The tables go with the first part, and what follows reads on in the text alone.
+        guard !structured.text.isEmpty, offset == 0 else {
+            let res = applyGrepIfNeeded(text, terms: grepTerms, budget: budget, offset: offset)
+            return (title, res.text, links, res.truncated, res.next)
         }
         let res = applyGrepIfNeeded(text, terms: grepTerms, budget: max(500, budget - structured.text.count - 2))
-        return (title, res.text + "\n\n" + structured.text, links, res.truncated || structured.truncated)
+        return (
+            title, res.text + "\n\n" + structured.text, links, res.truncated || structured.truncated, res.next
+        )
     }
 
     private static func firstCapture(_ text: String, _ rx: NSRegularExpression) -> String? {
@@ -1377,8 +1388,9 @@ public enum BrowserFetchService {
         default:
             guard !content.contains(0) else { return ("(binary content, not previewed)", false) }
             let text = String(decoding: content, as: UTF8.self).replacingOccurrences(of: "\r\n", with: "\n")
-            return applyGrepIfNeeded(
+            let read = applyGrepIfNeeded(
                 text.trimmingCharacters(in: .whitespacesAndNewlines), terms: grepTerms, budget: budget)
+            return (read.text, read.truncated)
         }
     }
 
@@ -1504,7 +1516,7 @@ public enum BrowserFetchService {
     public struct SearchResponse: Sendable, Codable {
         public let query: String
         public let hits: [SearchHit]
-        public let fetched: [FetchedPage]?
+        public var fetched: [FetchedPage]?
         public let error: String?
     }
 
@@ -1515,8 +1527,7 @@ public enum BrowserFetchService {
         grep: String? = nil,
         maxChars: Int = 6_000
     ) async -> [SearchResponse] {
-        let capped = Array(queries.prefix(5))
-        return await capped.concurrentMap { q in
+        await queries.concurrentMap { q in
             await searchOne(query: q, limit: limit, fetchTop: fetchTop, grep: grep, maxChars: maxChars)
         }
     }
@@ -1561,7 +1572,7 @@ public enum BrowserFetchService {
                 data.append(byte)
             }
             let html = String(decoding: data.prefix(250_000), as: UTF8.self)
-            let hits = parseDDGLite(html: html, limit: max(1, min(limit, 15)))
+            let hits = parseDDGLite(html: html, limit: max(1, limit))
             let fetchCount = max(0, min(fetchTop, min(4, hits.count)))
             let fetched: [FetchedPage]?
             if fetchCount > 0 {

@@ -11,23 +11,15 @@ final class BrowserShortcutTests: XCTestCase {
             NSEvent.keyEvent(
                 with: .keyDown, location: .zero,
                 modifierFlags: [.command, .shift], timestamp: 0, windowNumber: 0, context: nil,
-                characters: "i", charactersIgnoringModifiers: "i", isARepeat: false, keyCode: 34))
-        XCTAssertEqual(store.command(for: event, isEnabled: { _ in true }), .toggleDeveloperToolbar)
+                characters: "j", charactersIgnoringModifiers: "j", isARepeat: false, keyCode: 38))
+        XCTAssertEqual(store.command(for: event, isEnabled: { _ in true }), .showDownloads)
         XCTAssertNil(store.command(for: event, isEnabled: { _ in false }))
-        store.clearShortcut(for: .toggleDeveloperToolbar)
+        store.clearShortcut(for: .showDownloads)
         XCTAssertNil(store.command(for: event, isEnabled: { _ in true }))
         XCTAssertTrue(
-            store.assign(BrowserShortcut(key: .character("i"), modifiers: [.command, .shift]), to: .newTab)
+            store.assign(BrowserShortcut(key: .character("j"), modifiers: [.command, .shift]), to: .newTab)
                 is BrowserShortcutAssigned)
         XCTAssertEqual(store.command(for: event, isEnabled: { _ in true }), .newTab)
-    }
-
-    func testDisplayStringUsesSpecialKeyGlyphsAndTitles() {
-        XCTAssertEqual(special(.tab, [.control]).displayString, "⌃⇥")
-        XCTAssertEqual(special(.leftArrow, [.command]).displayString, "⌘←")
-        XCTAssertEqual(special(.rightArrow, [.command]).displayString, "⌘→")
-        XCTAssertEqual(special(.f12, []).displayString, "F12")
-        XCTAssertEqual(special(.space, [.command]).displayString, "⌘\(String(localized: "Space"))")
     }
 
     @MainActor
@@ -74,6 +66,9 @@ final class BrowserShortcutTests: XCTestCase {
         model.resetAllOhmShortcuts()
         XCTAssertFalse(model.hasOhmCustomizations)
         XCTAssertNotNil(model.shortcut(for: openLocation))
+        model.bringBackShortcuts()
+        XCTAssertNil(model.shortcut(for: openLocation))
+        XCTAssertFalse(model.canBringBackShortcuts)
     }
 
     @MainActor

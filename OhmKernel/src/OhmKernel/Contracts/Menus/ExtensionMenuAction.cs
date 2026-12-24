@@ -2,9 +2,7 @@ using OhmKernel.Application;
 
 namespace OhmKernel.Contracts;
 
-/// A row of an extension's toolbar menu, as the Mac's
-/// `ChromiumExtensionStore.presentMenu` offers it, with the pages its
-/// `ExtensionCommand` opens: the extension's own settings, pinning and turning
+/// A row of an extension's toolbar menu on Windows, with the pages it opens: the extension's own settings, pinning and turning
 /// it on or off, the engine's pages that manage extensions, its store
 /// listing, and removing it. The core decides whether the Space's extensions
 /// may change, so a private window offers only the rows that open pages.
@@ -110,7 +108,7 @@ public sealed class ExtensionMenuAction {
     /// The row for `subject`, or null when its menu does not hold it.
     internal MenuRow? Row(ExtensionMenuSubject subject) => offers(subject)
         ? new MenuActionRow(Label.Plain(), new SymbolMenuIcon(Symbol),
-            new ExtensionMenuChoice(subject.SpaceId, subject.Engine, subject.ExtensionId, this), allows(subject))
+            new ExtensionMenuChoice(subject.SpaceId, subject.ExtensionId, this), allows(subject))
         : null;
 
     /// Does what choosing the row asks, when `subject`'s menu still holds it
@@ -133,7 +131,7 @@ public sealed class ExtensionMenuAction {
     /// the engine refuses the rest, which the core announces.
     private static ExtensionMenuAction Changing(string name, MenuLabel label, string symbol, ExtensionChange change,
         Func<ExtensionMenuSubject, bool> offers) => new(name, label, symbol, offers, _ => true, (subject, turn) => {
-            turn.Commit(new ChangeExtension(subject.SpaceId, subject.Engine, subject.ExtensionId, change));
+            turn.Commit(new ChangeExtension(subject.SpaceId, subject.ExtensionId, change));
             turn.Request(new RefreshExtensionActions());
         });
 

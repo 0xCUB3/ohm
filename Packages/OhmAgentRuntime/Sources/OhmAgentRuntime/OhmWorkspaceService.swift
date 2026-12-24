@@ -270,7 +270,7 @@ public actor OhmWorkspaceService {
     public static let maxReadBytes = 512 * 1024
     public static let maxRunOutputBytes = 64 * 1024
     public static let defaultRunTimeout: Double = 30
-    public static let maxRunTimeout: Double = 120
+    public static let maxRunTimeout: Double = 3_600
     static let sandboxExecutable = "/usr/bin/sandbox-exec"
     static let maxCandidates = 8
     static let maxScanDepth = 3
@@ -357,6 +357,22 @@ public actor OhmWorkspaceService {
         guard let canonical = try? candidateDirectory(rawPath) else { return nil }
         approvalStore.approve(canonical)
         return canonical
+    }
+
+    /// The folder a new chat is to work in, and whether the person let agents work there before.
+    func folderForChat(_ path: String) throws -> (path: String, isApproved: Bool) {
+        let canonical = try candidateDirectory(path)
+        return (canonical, approvalStore.isApproved(canonical))
+    }
+
+    /// Asks once, as before the first write in a folder, whether a new chat may work in `path`. Answers the folder the
+    /// person allowed, and leaves this thread's own as it is.
+    func askForChatFolder(_ path: String, context: AgentPolicyContext) async throws -> String {
+        let chosen = try await askForFolder(
+            known: path, toolName: "browser_spaces", summary: "Let a new chat work in \(abbreviateHome(path))?",
+            context: context)
+        approvalStore.approve(chosen)
+        return chosen
     }
 
     // MARK: - Create
@@ -625,11 +641,23 @@ public actor OhmWorkspaceService {
     /// Asks the user to confirm `known` (or choose a folder when nil), then binds and approves the answer. A
     /// cancelled turn binds nothing, whatever the answer.
     private func requestFolder(known: String?, toolName: String, context: AgentPolicyContext) async throws -> String {
+        let root = try await askForFolder(
+            known: known, toolName: toolName,
+            summary: known.map { "Make these changes in \(abbreviateHome($0))?" }
+                ?? "Choose a folder for these changes",
+            context: context)
+        try bind(root)
+        approvalStore.approve(root)
+        return root
+    }
+
+    private func askForFolder(known: String?, toolName: String, summary: String, context: AgentPolicyContext)
+        async throws -> String
+    {
         let request = WorkspaceApprovalRequest(
             kind: known == nil ? .chooseFolder : .confirmCandidate,
             candidatePath: known,
-            actionSummary: known.map { "Make these changes in \(abbreviateHome($0))?" }
-                ?? "Choose a folder for these changes",
+            actionSummary: summary,
             toolName: toolName)
         guard let handler = context.workspaceApprovalHandler else { throw WorkspaceError.writeCancelled }
         let decision = await handler(request)
@@ -637,10 +665,7 @@ public actor OhmWorkspaceService {
         guard decision.allowed, let chosen = decision.chosenWorkspacePath.flatMap(Self.nonEmpty) ?? known else {
             throw WorkspaceError.writeCancelled
         }
-        let root = try candidateDirectory(chosen)
-        try bind(root)
-        approvalStore.approve(root)
-        return root
+        return try candidateDirectory(chosen)
     }
 
     private func bind(_ canonicalPath: String) throws {
@@ -758,8 +783,14 @@ public actor OhmWorkspaceService {
         guard !trimmed.contains("\0") else { throw WorkspaceError.invalidArguments("Invalid path: \(raw)") }
         var relative = Substring(trimmed)
         if trimmed.hasPrefix("/") {
-            guard Self.isInside(trimmed, root: root) else { throw WorkspaceError.outsideWorkspace(raw) }
-            relative = trimmed.dropFirst(root.count)
+            // The root has no links in it, and the agent may name a file by a path that does.
+            let file = URL(filePath: trimmed)
+            let path =
+                Self.isInside(trimmed, root: root)
+                ? trimmed
+                : Self.canonicalPath(file.deletingLastPathComponent().path).map { $0 + "/" + file.lastPathComponent }
+            guard let path, Self.isInside(path, root: root) else { throw WorkspaceError.outsideWorkspace(raw) }
+            relative = path.dropFirst(root.count)
         }
         let components = relative.split(separator: "/").map(String.init).filter { $0 != "." }
         guard !components.contains("..") else { throw WorkspaceError.outsideWorkspace(raw) }
@@ -771,6 +802,12 @@ public actor OhmWorkspaceService {
             throw WorkspaceError.sensitiveLocation(raw)
         }
         return components
+    }
+
+    /// Whether `path` is a credential file or in a credential folder.
+    static func holdsSecrets(_ path: String) -> Bool {
+        let names = path.lowercased().split(separator: "/").map(String.init)
+        return !secretNames.isDisjoint(with: names) || names.last.map(isSensitiveSecretFile) == true
     }
 
     private static func isSensitiveSecretFile(_ loweredName: String) -> Bool {
@@ -937,7 +974,9 @@ public actor OhmWorkspaceService {
             let file = OpenDescriptor(fd)
             // A rewritten script stays executable.
             if let original { fchmod(fd, original.st_mode & 0o7777) }
-            try writeAll(data, to: file, raw: raw)
+            guard PrivateFile.writeAll(data, to: file.fd) else {
+                throw WorkspaceError.io("Could not write \(raw): \(errorText())")
+            }
             guard fsync(fd) == 0 else { throw WorkspaceError.io("Could not write \(raw): \(errorText())") }
             written = try file.status()
         }
@@ -959,19 +998,6 @@ public actor OhmWorkspaceService {
         }
         committed = true
         return written
-    }
-
-    private static func writeAll(_ data: Data, to file: OpenDescriptor, raw: String) throws {
-        try data.withUnsafeBytes { buffer in
-            guard let base = buffer.baseAddress else { return }
-            var offset = 0
-            while offset < buffer.count {
-                let count = Darwin.write(file.fd, base + offset, buffer.count - offset)
-                if count < 0, errno == EINTR { continue }
-                guard count > 0 else { throw WorkspaceError.io("Could not write \(raw): \(errorText())") }
-                offset += count
-            }
-        }
     }
 
     static func errorText() -> String { String(cString: strerror(errno)) }

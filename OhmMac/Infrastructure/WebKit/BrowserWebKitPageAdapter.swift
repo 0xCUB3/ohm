@@ -1,7 +1,6 @@
 import AppKit
 import Combine
 import Foundation
-import OhmPageProbe
 import WebKit
 
 /// The desktop WebKit adapter for one page: the `BrowserDesktopWebView`, its
@@ -159,19 +158,9 @@ final class BrowserWebKitPageAdapter: BrowserPageEngineAdapter {
             credentialMessageProxy = BrowserCredentialContentBridge.install(in: controller) { [weak page] message in
                 page?.receiveCredentialMessage(message)
             }
-            let webAuthnProxy = BrowserScriptMessageProxy { [weak page] message in
+            webAuthnMessageProxy = BrowserPage.installPasskeyBridge(in: controller) { [weak page] message in
                 page?.receiveWebAuthnScriptMessage(message)
             }
-            controller.add(webAuthnProxy, contentWorld: .page, name: "ohmWebAuthn")
-            controller.addUserScript(
-                WKUserScript(
-                    source: ProbeScript.webAuthnPageBridgeScript(handlerName: "ohmWebAuthn"),
-                    injectionTime: .atDocumentStart,
-                    forMainFrameOnly: true,
-                    in: .page
-                )
-            )
-            webAuthnMessageProxy = webAuthnProxy
         }
         // Private and isolated launches split exactly like a standard one, and
         // the bridge reports a destination rather than storing anything, so the
@@ -181,6 +170,7 @@ final class BrowserWebKitPageAdapter: BrowserPageEngineAdapter {
             BrowserLinkHoverContentBridge.install(in: controller)
             BrowserLinkDragContentBridge.install(in: controller)
             BrowserFirstPaintContentBridge.install(in: controller)
+            BrowserPage.installNoteBridge(in: controller)
             linkContextMessageProxy = BrowserLinkContextContentBridge.install(in: controller) { [weak page] message in
                 page?.receiveLinkContextMessage(message)
             }
@@ -223,12 +213,31 @@ final class BrowserWebKitPageAdapter: BrowserPageEngineAdapter {
         webKitPage.attach(page)
     }
 
+    var leavesViewBehind: Bool { true }
+
+    /// The web view draws until WebKit closes its page, which waits for the
+    /// picture.
+    func leaveView(in cover: BrowserPageEngineCover) {
+        cover.hold(webView)
+        let configuration = WKSnapshotConfiguration()
+        configuration.afterScreenUpdates = false
+        webView.pauseAllMediaPlayback()
+        webKit.finalPicture = Task { [webView, weak cover] in
+            // A page too busy to draw a picture closes without one.
+            let picture: NSImage? = await Duration.seconds(1).awaitAnswer { finish in
+                webView.takeSnapshot(with: configuration) { picture, _ in finish(picture) }
+            }
+            if let picture { cover?.show(picture) }
+        }
+    }
+
     func detach(from page: BrowserPage) {
+        webKitPage.binding?.enginePages.agents.leave(webKitPage)
         enginePage.close()
         webView.linkHover = nil
         webView.linkDrag = nil
         webView.stopLoading()
-        webView.removeFromSuperview()
+        if !(webView.superview is BrowserPageEngineCover) { webView.removeFromSuperview() }
         webView.navigationDelegate = nil
         webView.uiDelegate = nil
         webView.menuHost = nil
@@ -260,7 +269,7 @@ final class BrowserWebKitPageAdapter: BrowserPageEngineAdapter {
             credentialMessageProxy, name: BrowserCredentialContentBridge.messageHandlerName,
             world: BrowserCredentialContentBridge.contentWorld)
         credentialMessageProxy = nil
-        remove(webAuthnMessageProxy, name: "ohmWebAuthn", world: .page)
+        remove(webAuthnMessageProxy, name: BrowserPage.passkeyMessageHandlerName, world: .page)
         webAuthnMessageProxy = nil
         remove(
             linkContextMessageProxy, name: BrowserLinkContextContentBridge.messageHandlerName,
@@ -388,6 +397,14 @@ final class BrowserWebKitPageAdapter: BrowserPageEngineAdapter {
             MainActor.assumeIsolated {
                 self?.page?.receive(BrowserPageThemeColorChanged(color: value))
                 self?.reporter?.themeChanged(self?.page?.siteThemeIconAccent)
+            }
+        }
+        .store(in: &observations)
+        webView.publisher(for: \.isLoading).combineLatest(webView.publisher(for: \.url)).sink {
+            [weak self] loading, url in
+            MainActor.assumeIsolated {
+                guard !loading, url != nil else { return }
+                self?.page?.topColor.settled()
             }
         }
         .store(in: &observations)

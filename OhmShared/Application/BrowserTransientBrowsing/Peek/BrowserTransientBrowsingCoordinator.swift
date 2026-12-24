@@ -23,10 +23,6 @@ final class BrowserTransientBrowsingCoordinator {
         peeks.first { $0.request == request }?.phase
     }
 
-    func motionState(for request: BrowserPeekRequest) -> BrowserPeekMotionState? {
-        peeks.first { $0.request == request }?.motion
-    }
-
     func handleLinkDrag(_ event: any BrowserPeekInteractionEvent) {
         event.apply(to: self)
     }
@@ -107,22 +103,6 @@ final class BrowserTransientBrowsingCoordinator {
     func presentQuickWindow(_ request: BrowserQuickWindowRequest) {
         quickWindowRequest = request
         dismissPeek()
-    }
-
-    func dismissQuickWindow() {
-        quickWindowRequest = nil
-    }
-
-    func isPresentingQuickWindow(_ request: BrowserQuickWindowRequest) -> Bool {
-        guard let current = quickWindowRequest else { return false }
-        return current.hasSamePresentationIdentity(as: request)
-    }
-
-    @discardableResult
-    func dismissQuickWindow(_ request: BrowserQuickWindowRequest) -> Bool {
-        guard isPresentingQuickWindow(request) else { return false }
-        dismissQuickWindow()
-        return true
     }
 }
 

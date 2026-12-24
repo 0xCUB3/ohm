@@ -1,8 +1,6 @@
 import { type PaletteRemoteReply, ParseOpenSearchSuggestions } from "@ohm/contracts";
 import type { OhmKernel, ShellFetched, ShellTransport } from "@ohm/core-client";
 
-import { PaletteSnapshotFixture } from "../dev-engine/PaletteSnapshotFixture";
-
 // #region Types
 
 /** The interaction whose edit owns a suggestion request. */
@@ -25,7 +23,7 @@ export class PaletteSuggestionFetch {
 
     // #region Variables
 
-    private readonly transport: Pick<ShellTransport, "fetchText"> | undefined;
+    private readonly shell: ShellTransport | null;
     private readonly core: OhmKernel;
     private readonly origin: PaletteSuggestionOrigin;
 
@@ -35,7 +33,7 @@ export class PaletteSuggestionFetch {
 
     /** Binds fetch and parse to the palette owning the current revision. */
     public constructor(shell: ShellTransport | null, core: OhmKernel, origin: PaletteSuggestionOrigin) {
-        this.transport = shell ?? PaletteSnapshotFixture.requested();
+        this.shell = shell;
         this.core = core;
         this.origin = origin;
     }
@@ -46,11 +44,11 @@ export class PaletteSuggestionFetch {
 
     /** Parses a bounded successful reply still owned by the current edit. */
     public async reply(address: string, revision: number): Promise<PaletteRemoteReply | null> {
-        const transport = this.transport;
-        if (!transport) return null;
+        const shell = this.shell;
+        if (!shell) return null;
         await new Promise<void>((done) => setTimeout(done, PaletteSuggestionFetch.debounce));
         if (!this.origin.isCurrent(revision)) return null;
-        const result = await this.response(transport, address);
+        const result = await this.response(shell, address);
         if (
             !this.origin.isCurrent(revision) ||
             !result ||
@@ -67,16 +65,13 @@ export class PaletteSuggestionFetch {
         return { address, suggestions: parsed.suggestions };
     }
 
-    private async response(
-        transport: Pick<ShellTransport, "fetchText">,
-        address: string,
-    ): Promise<ShellFetched | null> {
+    private async response(shell: ShellTransport, address: string): Promise<ShellFetched | null> {
         let timer: ReturnType<typeof setTimeout> | undefined;
         const late = new Promise<null>((done) => {
             timer = setTimeout(() => done(null), PaletteSuggestionFetch.timeout);
         });
         try {
-            return await Promise.race([transport.fetchText(address), late]);
+            return await Promise.race([shell.fetchText(address), late]);
         } catch {
             return null;
         } finally {

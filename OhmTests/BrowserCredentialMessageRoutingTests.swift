@@ -52,10 +52,10 @@ final class BrowserCredentialMessageRoutingTests: XCTestCase {
         try await Task.sleep(for: .milliseconds(500))
 
         XCTAssertNil(
-            page.credentialSaveCandidate,
+            page.credentialState.saveCandidate,
             "A popup's form submission must not be attributed to the opener page."
         )
-        XCTAssertNil(page.credentialFillRequest)
+        XCTAssertNil(page.credentialState.fillRequest)
     }
 
     func testPageFillsTheRequestedPasswordFieldAndRevocationRejectsFurtherFills() async throws {
@@ -75,7 +75,7 @@ final class BrowserCredentialMessageRoutingTests: XCTestCase {
         )
 
         try await page.fillCredential(credential, for: request.id)
-        XCTAssertNil(page.credentialFillRequest)
+        XCTAssertNil(page.credentialState.fillRequest)
         let filled =
             try await page.webView.evaluateJavaScript(
                 "[document.querySelector('input[autocomplete=username]').value, document.querySelector('input[type=password]').value]"
@@ -87,11 +87,11 @@ final class BrowserCredentialMessageRoutingTests: XCTestCase {
         )
         let generationRequest = try await focusPassword(in: page)
         try await page.fillGeneratedPassword("generated-secret", for: generationRequest.id)
-        XCTAssertNil(page.credentialFillRequest)
+        XCTAssertNil(page.credentialState.fillRequest)
 
         let revokedRequest = try await focusPassword(in: page)
         page.setCredentialAccessEnabled(false)
-        XCTAssertNil(page.credentialFillRequest)
+        XCTAssertNil(page.credentialState.fillRequest)
         do {
             try await page.fillGeneratedPassword("rejected-secret", for: revokedRequest.id)
             XCTFail("A revoked credential request must not fill the page")
@@ -106,7 +106,7 @@ final class BrowserCredentialMessageRoutingTests: XCTestCase {
     }
 
     private func focusPassword(in page: BrowserPage) async throws -> BrowserCredentialFillRequest {
-        let previousRequestID = page.credentialFillRequest?.id
+        let previousRequestID = page.credentialState.fillRequest?.id
         let focused = try await page.webView.callAsyncJavaScript(
             """
             const input = document.querySelector(selector);
@@ -120,9 +120,9 @@ final class BrowserCredentialMessageRoutingTests: XCTestCase {
         )
         XCTAssertEqual(focused as? Bool, true)
         try await waitUntil {
-            page.credentialFillRequest != nil && page.credentialFillRequest?.id != previousRequestID
+            page.credentialState.fillRequest != nil && page.credentialState.fillRequest?.id != previousRequestID
         }
-        return try XCTUnwrap(page.credentialFillRequest)
+        return try XCTUnwrap(page.credentialState.fillRequest)
     }
 
     private static let loginDocument = """

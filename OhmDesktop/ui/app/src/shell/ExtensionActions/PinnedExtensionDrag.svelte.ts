@@ -1,4 +1,4 @@
-import { EngineKind, MovePinnedExtension, type SpaceState } from "@ohm/contracts";
+import { MovePinnedExtension, type SpaceState } from "@ohm/contracts";
 
 import type { Session } from "../../Session";
 
@@ -134,7 +134,6 @@ export class PinnedExtensionDrag {
             .sendQuietly(
                 MovePinnedExtension({
                     spaceId,
-                    engine: EngineKind.chromium,
                     extensionId,
                     beforeExtensionId: remaining[landing] ?? null,
                 }),

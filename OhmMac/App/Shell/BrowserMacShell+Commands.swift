@@ -76,7 +76,7 @@ extension BrowserMacShell {
         // Window's page, a Peek, or the active tab. It goes ahead of the page,
         // as an extension's shortcut expects.
         guard let page = pageActions?.commandPage else { return false }
-        return engineHost.handleUnclaimedShortcut(event, page: page)
+        return application.browser.core.engines.macExtensions?.performShortcut(for: event, page: page) == true
     }
 
     /// Whether `command` runs before the focused page sees `event`, a press of
@@ -122,8 +122,8 @@ extension BrowserMacShell {
 
     /// Whether `command` can run now: never while a quit is prepared or a
     /// modal window or sheet is up, and otherwise as the key window's own
-    /// commands say. A new window needs no window, and any window the shell
-    /// opened, such as a Quick Window or setup, can close itself.
+    /// commands say. A new window needs no window, and any other window that
+    /// has a close button, such as Settings, can close itself.
     func canPerform(_ command: ShortcutCommand) -> Bool {
         guard !isQuitting, NSApp.modalWindow == nil, NSApp.keyWindow?.attachedSheet == nil else { return false }
         if let windowless = BrowserMacCommand.of(command)?.withoutWindow, let windows {
@@ -142,6 +142,10 @@ extension BrowserMacShell {
         guard canPerform(command) else { return }
         if let actions = actions(for: command) {
             actions.perform(command)
+            // Mount the address editor before AppKit delivers the next key to the page.
+            if command == .openLocation, actions.chrome.isEditingLocation {
+                NSApp.keyWindow?.contentView?.layoutSubtreeIfNeeded()
+            }
             return
         }
         if let windows { BrowserMacCommand.of(command)?.withoutWindow?.run(windows) }
@@ -199,20 +203,8 @@ extension BrowserMacShell {
         application?.openSettings(in: context.windowID)
     }
 
-    /// Whether any agent is connected now.
-    var hasConnectedAgents: Bool {
-        application?.browser.core.state.agentSessions.isEmpty == false
-    }
-
-    /// Stops every agent at once.
-    func stopAllAgents() {
-        _ = try? application?.browser.core.send(StopAllAgents())
-    }
-
-    /// Opens Getting Started in the browser window the person is using,
-    /// opening one only when none is open.
-    func openGettingStarted() {
-        guard let context = windows?.contextBringingBrowserWindowForward() else { return }
-        application?.openGettingStarted(in: context.windowID)
+    /// Opens the passwords of the Space the person is using.
+    func openPasswords() {
+        application?.openPasswords()
     }
 }

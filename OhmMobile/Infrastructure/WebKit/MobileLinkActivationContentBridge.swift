@@ -1,7 +1,4 @@
-import Dispatch
-import Observation
 import UIKit
-import UniformTypeIdentifiers
 import WebKit
 
 /// Reports a press on a link with its geometry, and when it began, was held,
@@ -15,14 +12,12 @@ import WebKit
 @MainActor
 enum MobileLinkActivationContentBridge {
     static let messageHandlerName = "ohmLinkActivation"
-    static let contentWorld = WKContentWorld.world(
-        name: "com.pauldavis.ohm.link-activation"
-    )
+    static let contentWorld = WKContentWorld.ohm
 
     static func install(
-        in userContentController: WKUserContentController
-    ) -> MobileLinkActivationScriptMessageProxy {
-        let proxy = MobileLinkActivationScriptMessageProxy()
+        in userContentController: WKUserContentController, receive: @escaping @MainActor (WKScriptMessage) -> Void
+    ) -> BrowserScriptMessageProxy {
+        let proxy = BrowserScriptMessageProxy(receive: receive)
         userContentController.add(
             proxy,
             contentWorld: contentWorld,
@@ -112,12 +107,6 @@ enum MobileLinkActivationContentBridge {
             const viewportWidth = Math.max(globalThis.innerWidth, 1);
             const viewportHeight = Math.max(globalThis.innerHeight, 1);
             const pressID = `${Date.now()}-${++pressSequence}`;
-            const label = (
-              link.innerText ||
-              link.getAttribute('aria-label') ||
-              link.getAttribute('title') ||
-              destination.hostname
-            ).trim();
             // The held link keeps its text and its callout to itself, so the
             // press opens Peek rather than a selection or the link menu.
             const heldProperties = [
@@ -156,13 +145,10 @@ enum MobileLinkActivationContentBridge {
               phase: 'began',
               pressID,
               href: destination.href,
-              label,
               minX: rect.left / viewportWidth,
               minY: rect.top / viewportHeight,
               width: rect.width / viewportWidth,
-              height: rect.height / viewportHeight,
-              touchX: event.clientX / viewportWidth,
-              touchY: event.clientY / viewportHeight
+              height: rect.height / viewportHeight
             });
           }, { capture: true, passive: true });
 

@@ -3,59 +3,15 @@ import Darwin
 import Foundation
 import OhmCore
 
-public enum MemoryCategory: Sendable, Equatable, Hashable, Codable {
-    case general
-    case user
-    case site
-    case person(slug: String)
-    case project(slug: String)
-    case org(slug: String)
-    case episodic(month: String?)
-}
-
-public struct MemoryWriteUndo: Sendable, Equatable, Codable {
-    public let blockID: String
-    public let relativePath: String
-
-    public init(blockID: String, relativePath: String) {
-        self.blockID = blockID
-        self.relativePath = relativePath
-    }
-}
-
-public struct QuarantineProposal: Sendable, Equatable, Codable, Identifiable {
-    public let id: String
-    public let taskID: String
-    public let sourceURL: URL
-    public let host: String?
-    public let category: MemoryCategory
-    public let content: String
-    public let contentSHA256: String
-    public let createdAt: Date
-    public let expiresAt: Date
-    public let riskReport: MemoryRiskReport
-    public let relativePath: String
-}
-
 public struct MemorySearchHit: Sendable, Equatable, Codable {
     public let relativePath: String
     public let section: String
     public let blockID: String
     public let snippet: String
     public let rank: Double
-
-    public init(relativePath: String, section: String, blockID: String, snippet: String, rank: Double) {
-        self.relativePath = relativePath
-        self.section = section
-        self.blockID = blockID
-        self.snippet = snippet
-        self.rank = rank
-    }
 }
 
 public enum MemoryVaultError: Error, Sendable, Equatable {
-    case missingHostForSiteCategory
-    case invalidSlug(String)
     case invalidRelativePath(String)
 }
 
@@ -169,21 +125,17 @@ public struct DiskMemoryVaultIO: MemoryVaultIO {
     }
 }
 
-/// Sovereign Markdown Memory Vault with `^block-id` lossless editing, site-scoped sections,
-/// 14-day quarantined web proposals, a SHA-256 approval ledger, and a Private Space zero-I/O wall.
+/// Sovereign Markdown Memory Vault with the v1 files' `^block-id` cards, read only, v2 notes,
+/// proposals that wait for the person, a SHA-256 approval ledger, and a Private Space zero-I/O wall.
 public actor MemoryVault {
     public let rootDirectory: URL
     let io: any MemoryVaultIO
     let searchIndex: MemorySearchIndex?
     let nowProvider: @Sendable () -> Date
-    private var quarantineGates: [String: MemoryQuarantineGate] = [:]
     var indexTail: Task<Void, any Error>?
+    var isRebuildingIndex = false
     /// Approval ledger, loaded on first v2 use and dropped by `relieveMemoryPressure()`.
     var approvalLedger: MemoryApprovalLedger?
-    private(set) var journalMaxBytes = MemoryChangeJournal.defaultMaxBytes
-    private(set) var journalMaxTransactions = MemoryChangeJournal.defaultMaxTransactions
-
-    public static let quarantineRetentionSeconds: TimeInterval = 14 * 24 * 60 * 60
 
     public static var defaultRootDirectory: URL {
         let base =
@@ -213,155 +165,6 @@ public actor MemoryVault {
         self.nowProvider = nowProvider
     }
 
-    /// Caps the undo journal (default 256 KiB and 128 transactions); older transactions rotate out whole.
-    public func setJournalLimits(maxBytes: Int, maxTransactions: Int) {
-        journalMaxBytes = max(4 * 1024, maxBytes)
-        journalMaxTransactions = max(1, maxTransactions)
-    }
-
-    // MARK: - Direct User Teaching
-
-    /// Writes a user-supplied fact straight to accepted Markdown memory, scrubbing secrets first.
-    /// Returns `nil` immediately with zero I/O when `isPrivateSpace == true`.
-    @discardableResult
-    public func rememberDirect(
-        text: String,
-        category: MemoryCategory = .general,
-        host: String? = nil,
-        isPrivateSpace: Bool
-    ) async throws -> MemoryWriteUndo? {
-        var gate = MemoryQuarantineGate()
-        gate.propose(isPrivate: isPrivateSpace, webDerived: false, riskChip: false)
-        gate.indexIfPublished()
-        guard !isPrivateSpace, gate.publishedReadable else { return nil }
-
-        return try await writeVerifiedCard(
-            text: text,
-            category: category,
-            host: host,
-            shouldIndex: gate.indexedInFTS
-        )
-    }
-
-    /// Patches a single `^block-id` card in place while preserving frontmatter and all unrelated bytes.
-    public func editBlock(
-        blockID: String,
-        in relativePath: String,
-        newText: String,
-        isPrivateSpace: Bool
-    ) async throws -> Bool {
-        guard !isPrivateSpace else { return false }
-        let safePath = try validateMainRelativePath(relativePath)
-        let fileURL = rootDirectory.appendingPathComponent(safePath)
-        try Self.assertNoSymlinks(under: rootDirectory, to: fileURL)
-        guard io.fileExists(at: fileURL) else { return false }
-
-        let (scrubbed, _) = MemoryRiskScanner.scrubSecrets(newText)
-        let data = try io.readData(at: fileURL)
-        let patched = try MemoryBlockParser.patchBlock(in: data, id: blockID, newContent: normalizeCardText(scrubbed))
-        try io.writeData(patched, to: fileURL)
-        try await reindex(safePath, patched)
-        return true
-    }
-
-    /// Removes a single `^block-id` card without touching surrounding frontmatter or whitespace.
-    public func forgetBlock(
-        blockID: String,
-        in relativePath: String,
-        isPrivateSpace: Bool
-    ) async throws -> Bool {
-        guard !isPrivateSpace else { return false }
-        let safePath = try validateMainRelativePath(relativePath)
-        let fileURL = rootDirectory.appendingPathComponent(safePath)
-        try Self.assertNoSymlinks(under: rootDirectory, to: fileURL)
-        guard io.fileExists(at: fileURL) else { return false }
-
-        let data = try io.readData(at: fileURL)
-        let updated = try MemoryBlockParser.removeBlock(in: data, id: blockID)
-        try io.writeData(updated, to: fileURL)
-        try await reindex(safePath, updated)
-        return true
-    }
-
-    public func undo(_ undoHandle: MemoryWriteUndo, isPrivateSpace: Bool) async throws -> Bool {
-        try await forgetBlock(blockID: undoHandle.blockID, in: undoHandle.relativePath, isPrivateSpace: isPrivateSpace)
-    }
-
-    // MARK: - Quarantine Workflow
-
-    /// Writes web-derived memory ONLY to `quarantine/<task-id>/<proposal-id>.md`.
-    /// Never indexed or searchable until explicitly accepted by exact SHA-256 content hash.
-    public func proposeFromWeb(
-        text: String,
-        sourceURL: URL,
-        taskID: String,
-        host: String? = nil,
-        category: MemoryCategory = .site,
-        isPrivateSpace: Bool
-    ) throws -> QuarantineProposal? {
-        var gate = MemoryQuarantineGate()
-        if isPrivateSpace {
-            gate.propose(isPrivate: true, webDerived: true, riskChip: false)
-            return nil
-        }
-
-        let safeTaskID = sanitizeComponent(taskID)
-        guard !safeTaskID.isEmpty else {
-            throw MemoryVaultError.invalidRelativePath(taskID)
-        }
-        let sourceURL = Self.redactedSourceURL(sourceURL)
-        let proposalID = UUID().uuidString.lowercased()
-        let rawReport = MemoryRiskScanner.scan(text)
-        gate.propose(isPrivate: false, webDerived: true, riskChip: !rawReport.chips.isEmpty)
-        let report = MemoryRiskReport(
-            chips: rawReport.chips,
-            scrubbedText: rawReport.scrubbedText,
-            bulkKeepAllowed: gate.bulkKeepAllowed,
-            reasons: rawReport.reasons,
-            scrubbedSecretKinds: rawReport.scrubbedSecretKinds
-        )
-        let normalizedContent = normalizeCardText(report.scrubbedText)
-        let createdAt = nowProvider()
-        let expiresAt = createdAt.addingTimeInterval(Self.quarantineRetentionSeconds)
-        let effectiveHost = normalizeHost(host ?? sourceURL.host)
-        let contentHash = try Self.proposalApprovalDigest(
-            id: proposalID,
-            taskID: safeTaskID,
-            sourceURL: sourceURL,
-            host: effectiveHost,
-            category: category,
-            expiresAt: expiresAt,
-            content: normalizedContent
-        )
-        let relativePath = "quarantine/\(safeTaskID)/\(proposalID).md"
-
-        let proposal = QuarantineProposal(
-            id: proposalID,
-            taskID: safeTaskID,
-            sourceURL: sourceURL,
-            host: effectiveHost,
-            category: category,
-            content: normalizedContent,
-            contentSHA256: contentHash,
-            createdAt: createdAt,
-            expiresAt: expiresAt,
-            riskReport: report,
-            relativePath: relativePath
-        )
-
-        let targetURL = rootDirectory.appendingPathComponent(relativePath)
-        try Self.assertNoSymlinks(under: rootDirectory, to: targetURL)
-        quarantineGates[gateKey(taskID: safeTaskID, proposalID: proposalID)] = gate
-        let fileData = try encodeProposalMarkdown(proposal, gate: gate)
-        try io.writeData(fileData, to: targetURL)
-        return proposal
-    }
-
-    public func quarantineGateState(taskID: String, proposalID: String) -> MemoryQuarantineGate? {
-        let key = gateKey(taskID: sanitizeComponent(taskID), proposalID: sanitizeComponent(proposalID))
-        return quarantineGates[key]
-    }
-
     // MARK: - Reading & Searching Verified Memories
 
     /// Lists accepted Markdown files (never `quarantine/`, `routines/`, or `.index/`).
@@ -387,112 +190,10 @@ public actor MemoryVault {
         return String(decoding: data, as: UTF8.self)
     }
 
-    /// Reads only the `^block-id` cards under `## host: <exact-host>` in `sites/<etld+1>.md`.
-    public func readSiteBlocks(host: String, isPrivateSpace: Bool) throws -> [MemoryBlock] {
-        guard !isPrivateSpace else { return [] }
-        guard let normalizedHost = normalizeHost(host) else { return [] }
-        let etld1 = PublicSuffix.etldPlusOne(for: normalizedHost)
-        let rel = "sites/\(sanitizeComponent(etld1)).md"
-        let url = rootDirectory.appendingPathComponent(rel)
-        try Self.assertNoSymlinks(under: rootDirectory, to: url)
-        guard io.fileExists(at: url) else { return [] }
-        let data = try io.readData(at: url)
-        return MemoryBlockParser.parse(data).filter { $0.hostSection == normalizedHost }
-    }
-
     public func search(query: String, limit: Int = 10, isPrivateSpace: Bool) async throws -> [MemorySearchHit] {
         guard !isPrivateSpace else { return [] }
         guard let searchIndex else { return [] }
         return try await searchIndex.search(query: query, limit: limit, isPrivateSpace: false)
-    }
-
-    public func rebuildIndex(isPrivateSpace: Bool) async throws {
-        guard !isPrivateSpace, searchIndex != nil else { return }
-        let files = try listFiles(isPrivateSpace: false)
-        var documents: [(relativePath: String, blocks: [MemoryBlock])] = []
-        for rel in files {
-            let url = rootDirectory.appendingPathComponent(rel)
-            let data = try io.readData(at: url)
-            documents.append((rel, MemoryBlockParser.parse(data)))
-        }
-        try await serializedIndex { [documents] in try await $0.rebuild(documents: documents, isPrivateSpace: false) }
-    }
-
-    // MARK: - Internal Helpers
-
-    private func writeVerifiedCard(
-        text: String,
-        category: MemoryCategory,
-        host: String?,
-        shouldIndex: Bool,
-        fixedBlockID: String? = nil
-    ) async throws -> MemoryWriteUndo {
-        let (undo, updatedData) = try writeVerifiedCardSync(
-            text: text,
-            category: category,
-            host: host,
-            fixedBlockID: fixedBlockID
-        )
-        if shouldIndex {
-            try await reindex(undo.relativePath, updatedData)
-        }
-        return undo
-    }
-
-    private func reindex(_ relativePath: String, _ data: Data) async throws {
-        let blocks = MemoryBlockParser.parse(data)
-        try await serializedIndex {
-            try await $0.indexDocument(relativePath: relativePath, blocks: blocks, isPrivateSpace: false)
-        }
-    }
-
-    /// Applies index updates in file-write order. Each write suspends at `await`, and actor queues run by
-    /// priority, so without this chain an older snapshot could land after a newer one and leave FTS stale.
-    private func serializedIndex(_ operation: @escaping @Sendable (MemorySearchIndex) async throws -> Void) async throws
-    {
-        guard let searchIndex else { return }
-        let previous = indexTail
-        let task = Task {
-            _ = await previous?.result
-            try await operation(searchIndex)
-        }
-        indexTail = task
-        try await task.value
-    }
-
-    private func writeVerifiedCardSync(
-        text: String,
-        category: MemoryCategory,
-        host: String?,
-        fixedBlockID: String? = nil
-    ) throws -> (MemoryWriteUndo, Data) {
-        let (scrubbed, _) = MemoryRiskScanner.scrubSecrets(text)
-        let normalizedLine = normalizeCardText(scrubbed)
-        let (relativePath, normalizedHost) = try resolveRelativePath(for: category, host: host)
-        let blockID = fixedBlockID ?? generateBlockID()
-        let fileURL = rootDirectory.appendingPathComponent(relativePath)
-        try Self.assertNoSymlinks(under: rootDirectory, to: fileURL)
-
-        let existingData: Data = io.fileExists(at: fileURL) ? try io.readData(at: fileURL) : Data()
-        if let fixedBlockID,
-            MemoryBlockParser.parse(existingData).contains(where: { $0.id == fixedBlockID })
-        {
-            return (MemoryWriteUndo(blockID: fixedBlockID, relativePath: relativePath), existingData)
-        }
-        let updatedData = appendCard(
-            to: existingData,
-            cardText: normalizedLine,
-            blockID: blockID,
-            hostSection: normalizedHost,
-            category: category
-        )
-
-        try io.writeData(updatedData, to: fileURL)
-        return (MemoryWriteUndo(blockID: blockID, relativePath: relativePath), updatedData)
-    }
-
-    private func gateKey(taskID: String, proposalID: String) -> String {
-        "\(taskID)/\(proposalID)"
     }
 
     public static func isExcludedPath(_ relativePath: String) -> Bool {
@@ -512,63 +213,26 @@ public actor MemoryVault {
             || (normalized.count == 1 && first == "manifest.sig.json")
     }
 
-    /// Drops URL userinfo and secret-looking query values so quarantine files never persist credentials.
-    static func redactedSourceURL(_ url: URL) -> URL {
-        guard var parts = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return url }
+    /// `source` without a web address's user, password and secret-looking query values, so no note keeps them.
+    static func redactedSource(_ source: String) -> String {
+        guard var parts = URLComponents(string: source), parts.host != nil else { return source }
         let isSecret: (URLQueryItem) -> Bool = { item in
             let name = item.name.lowercased()
             return ["token", "secret", "password"].contains(where: name.contains)
                 || ["key", "apikey", "api_key", "sig", "signature", "code"].contains(name)
         }
         guard parts.user != nil || parts.password != nil || parts.queryItems?.contains(where: isSecret) == true else {
-            return url
+            return source
         }
         parts.user = nil
         parts.password = nil
         parts.queryItems = parts.queryItems?.map { isSecret($0) ? URLQueryItem(name: $0.name, value: "REDACTED") : $0 }
-        return parts.url ?? url
+        return parts.string ?? source
     }
 
     public static func sha256Hex(_ data: Data) -> String {
         let digest = SHA256.hash(data: data)
         return digest.map { String(format: "%02x", $0) }.joined()
-    }
-
-    private struct ProposalApprovalPayload: Codable {
-        let id: String
-        let taskID: String
-        let sourceURL: String
-        let host: String
-        let category: MemoryCategory
-        let expiresAt: String
-        let content: String
-    }
-
-    public static func proposalApprovalDigest(
-        id: String,
-        taskID: String,
-        sourceURL: URL,
-        host: String?,
-        category: MemoryCategory,
-        expiresAt: Date,
-        content: String
-    ) throws -> String {
-        let formatter = ISO8601DateFormatter()
-        formatter.timeZone = TimeZone(secondsFromGMT: 0)
-        formatter.formatOptions = [.withInternetDateTime]
-        let payload = ProposalApprovalPayload(
-            id: id,
-            taskID: taskID,
-            sourceURL: sourceURL.absoluteString,
-            host: host ?? "",
-            category: category,
-            expiresAt: formatter.string(from: expiresAt),
-            content: content
-        )
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
-        let data = try encoder.encode(payload)
-        return sha256Hex(data)
     }
 
     public static func assertNoSymlinks(under rootDirectory: URL, to targetURL: URL) throws {
@@ -595,130 +259,6 @@ public actor MemoryVault {
             if lstat(cursor.path, &st) == 0 && (st.st_mode & S_IFMT) == S_IFLNK {
                 throw MemoryVaultError.invalidRelativePath(cursor.path)
             }
-        }
-    }
-
-    private func resolveRelativePath(for category: MemoryCategory, host: String?) throws -> (String, String?) {
-        switch category {
-        case .general:
-            return ("MEMORY.md", nil)
-        case .user:
-            return ("USER.md", nil)
-        case .site:
-            guard let normalizedHost = normalizeHost(host) else {
-                throw MemoryVaultError.missingHostForSiteCategory
-            }
-            let safeDomain = sanitizeComponent(PublicSuffix.etldPlusOne(for: normalizedHost))
-            guard !safeDomain.isEmpty else { throw MemoryVaultError.missingHostForSiteCategory }
-            return ("sites/\(safeDomain).md", normalizedHost)
-        case .person(let slug):
-            let clean = sanitizeComponent(slug)
-            guard !clean.isEmpty else { throw MemoryVaultError.invalidSlug(slug) }
-            return ("entities/people/\(clean).md", nil)
-        case .project(let slug):
-            let clean = sanitizeComponent(slug)
-            guard !clean.isEmpty else { throw MemoryVaultError.invalidSlug(slug) }
-            return ("entities/projects/\(clean).md", nil)
-        case .org(let slug):
-            let clean = sanitizeComponent(slug)
-            guard !clean.isEmpty else { throw MemoryVaultError.invalidSlug(slug) }
-            return ("entities/orgs/\(clean).md", nil)
-        case .episodic(let month):
-            let label: String
-            if let month, !month.isEmpty {
-                label = sanitizeComponent(month)
-                guard !label.isEmpty else { throw MemoryVaultError.invalidSlug(month) }
-            } else {
-                let formatter = DateFormatter()
-                formatter.calendar = Calendar(identifier: .gregorian)
-                formatter.timeZone = TimeZone(secondsFromGMT: 0)
-                formatter.dateFormat = "yyyy-MM"
-                label = formatter.string(from: nowProvider())
-            }
-            return ("episodic/\(label).md", nil)
-        }
-    }
-
-    private func appendCard(
-        to existingData: Data,
-        cardText: String,
-        blockID: String,
-        hostSection: String?,
-        category: MemoryCategory
-    ) -> Data {
-        var existingText = String(decoding: existingData, as: UTF8.self)
-        // Match a CRLF file's line endings; lines below split on scalars, so CRLF lines keep their `\r`.
-        let cr = existingText.contains("\r\n") ? "\r" : ""
-        let cardLine = "- \(cardText) ^\(blockID)"
-
-        if existingText.isEmpty {
-            let header = defaultHeader(for: category)
-            if let hostSection {
-                return Data("\(header)\n## host: \(hostSection)\n\(cardLine)\n".utf8)
-            } else {
-                return Data("\(header)\n\(cardLine)\n".utf8)
-            }
-        }
-
-        if existingData.last != UInt8(ascii: "\n") {
-            existingText.append("\(cr)\n")
-        }
-        if let hostSection {
-            let lines = existingText.unicodeScalars.split(separator: "\n", omittingEmptySubsequences: false).map(
-                String.init)
-            let isBlank = { (line: String) in line.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
-            var foundSectionIndex: Int?
-            var insertLineIndex: Int?
-            for (idx, line) in lines.enumerated() {
-                if let parsedHost = MemoryBlockParser.parseHostHeader(
-                    line.trimmingCharacters(in: .whitespacesAndNewlines))
-                {
-                    if parsedHost == hostSection {
-                        foundSectionIndex = idx
-                    } else if foundSectionIndex != nil {
-                        insertLineIndex = idx
-                        break
-                    }
-                }
-            }
-
-            if let foundIdx = foundSectionIndex {
-                var mutableLines = lines
-                let targetIdx = insertLineIndex ?? mutableLines.count
-                // Insert right before the next section (or before trailing empty line at EOF).
-                var effectiveIdx = targetIdx
-                while effectiveIdx > foundIdx + 1 && isBlank(mutableLines[effectiveIdx - 1]) {
-                    effectiveIdx -= 1
-                }
-                mutableLines.insert(cardLine + cr, at: effectiveIdx)
-                return Data(mutableLines.joined(separator: "\n").utf8)
-            } else {
-                // `lines` always ends with the empty string after the final newline.
-                if !isBlank(lines.dropLast().last ?? "") {
-                    existingText.append("\(cr)\n")
-                }
-                existingText.append("## host: \(hostSection)\(cr)\n\(cardLine)\(cr)\n")
-                return Data(existingText.utf8)
-            }
-        }
-
-        existingText.append("\(cardLine)\(cr)\n")
-        return Data(existingText.utf8)
-    }
-
-    private func defaultHeader(for category: MemoryCategory) -> String {
-        normalizeCardText(rawHeader(for: category))
-    }
-
-    private func rawHeader(for category: MemoryCategory) -> String {
-        switch category {
-        case .general: return "# Memory"
-        case .user: return "# User"
-        case .site: return "# Site Memory"
-        case .person(let slug): return "# Person: \(slug)"
-        case .project(let slug): return "# Project: \(slug)"
-        case .org(let slug): return "# Organization: \(slug)"
-        case .episodic(let month): return "# Episodic \(month ?? "")"
         }
     }
 
@@ -793,80 +333,5 @@ public actor MemoryVault {
             return String(filePath.dropFirst(rootPath.count))
         }
         return url.lastPathComponent
-    }
-
-    /// Lowercases and strips trailing dots; rejects anything that is not a hostname (spaces, newlines, `/`, `#`)
-    /// so a model-supplied host can never break out of its `## host:` heading into new Markdown lines.
-    private func normalizeHost(_ host: String?) -> String? {
-        guard var h = host?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(), !h.isEmpty else {
-            return nil
-        }
-        while h.hasSuffix(".") { h.removeLast() }
-        guard !h.isEmpty, h.unicodeScalars.allSatisfy(Self.hostScalars.contains) else { return nil }
-        return h
-    }
-
-    private static let hostScalars = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: ".-_:[]"))
-
-    /// Folds every Unicode line break (CR, LF, NEL, U+2028/9) into spaces so a card stays one Markdown line.
-    private func normalizeCardText(_ text: String) -> String {
-        text.split(whereSeparator: \.isNewline).joined(separator: " ").trimmingCharacters(in: .whitespaces)
-    }
-
-    private func sanitizeComponent(_ raw: String) -> String {
-        let lower = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        let allowed = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "._-"))
-        let mapped = lower.unicodeScalars.map { allowed.contains($0) ? Character($0) : "-" }
-        let collapsed = String(mapped).replacingOccurrences(of: "-{2,}", with: "-", options: .regularExpression)
-        return collapsed.trimmingCharacters(in: CharacterSet(charactersIn: ".-"))
-    }
-
-    private func generateBlockID() -> String {
-        let raw = UUID().uuidString.lowercased().replacingOccurrences(of: "-", with: "")
-        return "mem-\(raw.prefix(10))"
-    }
-
-    // MARK: - Quarantine Serialization
-
-    private struct ProposalFrontmatter: Codable {
-        let id: String
-        let taskID: String
-        let sourceURL: String
-        let host: String?
-        let category: MemoryCategory
-        let contentSHA256: String
-        let createdAt: Date
-        let expiresAt: Date
-        let riskChips: [MemoryRiskChip]
-        let bulkKeepAllowed: Bool
-        let reasons: [String]
-        let scrubbedSecretKinds: [String]
-        let quarantineGate: MemoryQuarantineGate?
-    }
-
-    private func encodeProposalMarkdown(_ proposal: QuarantineProposal, gate: MemoryQuarantineGate? = nil) throws
-        -> Data
-    {
-        let frontmatter = ProposalFrontmatter(
-            id: proposal.id,
-            taskID: proposal.taskID,
-            sourceURL: proposal.sourceURL.absoluteString,
-            host: proposal.host,
-            category: proposal.category,
-            contentSHA256: proposal.contentSHA256,
-            createdAt: proposal.createdAt,
-            expiresAt: proposal.expiresAt,
-            riskChips: proposal.riskReport.chips,
-            bulkKeepAllowed: proposal.riskReport.bulkKeepAllowed,
-            reasons: proposal.riskReport.reasons,
-            scrubbedSecretKinds: proposal.riskReport.scrubbedSecretKinds,
-            quarantineGate: gate
-        )
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = [.sortedKeys]
-        encoder.dateEncodingStrategy = .iso8601
-        let metaJSON = String(decoding: try encoder.encode(frontmatter), as: UTF8.self)
-        let doc = "---\n\(metaJSON)\n---\n\n\(proposal.content)\n"
-        return Data(doc.utf8)
     }
 }

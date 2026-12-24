@@ -27,7 +27,6 @@ public sealed record AppMenu(Guid? WindowId, Guid? PageId, CommandPageFacts? Pag
             .Add(AppMenuAction.CheckForUpdates.Row(subject, CanCheckForUpdates))
             .Separator()
             .Add(AppMenuAction.Settings.Row(subject))
-            .Add(AppMenuAction.StopAllAgents.Row(subject))
             .Separator()
             .Add(StandardMenuAction.Quit.Row())
             .Separator();

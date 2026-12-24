@@ -45,19 +45,20 @@ struct MobileBrowserPageViewport: Equatable {
     let bottomChromeHeight: CGFloat
 
     /// How far the web view's frame stands in from its host: clear of the
-    /// side and top safe areas, and full height so content scrolls on under
-    /// the bottom chrome.
+    /// side safe areas, and full height so content scrolls on under the status
+    /// bar and the bottom chrome.
     var webViewFrameInsets: UIEdgeInsets {
         guard obscuresSystemSafeAreas else { return .zero }
         return UIEdgeInsets(
-            top: systemSafeAreaInsets.top,
+            top: 0,
             left: systemSafeAreaInsets.left,
             bottom: 0,
             right: systemSafeAreaInsets.right
         )
     }
 
-    /// What the bottom safe area and chrome cover of the page.
+    /// What the status bar, the bottom safe area and the chrome cover of the
+    /// page.
     var chromeOverlayInsets: UIEdgeInsets {
         guard obscuresSystemSafeAreas else { return .zero }
         return Self.chromeOverlayInsets(
@@ -105,7 +106,7 @@ struct MobileBrowserPageViewport: Equatable {
         bottomChromeHeight: CGFloat
     ) -> UIEdgeInsets {
         UIEdgeInsets(
-            top: 0,
+            top: safeAreaInsets.top,
             left: 0,
             bottom: safeAreaInsets.bottom + max(0, bottomChromeHeight),
             right: 0

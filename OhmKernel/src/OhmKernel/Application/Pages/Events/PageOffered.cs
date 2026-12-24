@@ -23,6 +23,8 @@ public sealed record PageOffered(Guid OfferId, Guid ProfileId, Guid? SourcePageI
     ///   own, opens as a Quick Window in its opener's Space and window, so a
     ///   sign-in popup stays one window whose redirects stay in it, keeps its
     ///   opener, and closes itself when it is done.
+    /// - An agent's hidden page opens no window, and keeps the other pages it
+    ///   opens as a Peek does.
     /// - A Quick Window's or Peek's page keeps the other pages it opens. The engine
     ///   closes the offered page, and the page that opened it loads its web
     ///   address, as a popup there does on every engine.
@@ -33,6 +35,9 @@ public sealed record PageOffered(Guid OfferId, Guid ProfileId, Guid? SourcePageI
     /// - Any other page joins the window that holds it: the Space its engine
     ///   window was reserved for, or else the Space the window shows, after
     ///   the tab the window shows there.
+    ///
+    /// What the page of a tab an agent opened asks for, a window of its own
+    /// included, opens as another tab of that agent, never shown.
     ///
     /// The new tab owns the offered page, and the window shows it when the
     /// engine brought the page to the front. A Space that is locked, being
@@ -52,7 +57,8 @@ public sealed record PageOffered(Guid OfferId, Guid ProfileId, Guid? SourcePageI
             && ReferenceEquals(opener.Engine, engine) && opener.ProfileId == ProfileId
                 ? opener
                 : null;
-        if (source is not null && SpaceId is not null) {
+        var agentId = source is null ? null : AgentTab(pages, source)?.AgentId;
+        if (source is { IsHidden: false } && SpaceId is not null && agentId is null) {
             if (!AdoptedAsWindow(pages, engine, source, turn)) turn.Issue(engine, new RejectOfferedPage(OfferId));
             return;
         }
@@ -61,12 +67,12 @@ public sealed record PageOffered(Guid OfferId, Guid ProfileId, Guid? SourcePageI
             LoadInSource(pages, source, turn);
             return;
         }
-        if (!Adopted(pages, engine, source, turn)) turn.Issue(engine, new RejectOfferedPage(OfferId));
+        if (!Adopted(pages, engine, source, agentId, turn)) turn.Issue(engine, new RejectOfferedPage(OfferId));
     }
 
     /// Opens the offered page's tab and gives the page to it, and answers
     /// whether a Space took it.
-    private bool Adopted(Pages pages, Engine engine, Page? source, PageTurn turn) {
+    private bool Adopted(Pages pages, Engine engine, Page? source, Guid? agentId, PageTurn turn) {
         Guid workspaceId, windowId, spaceId;
         Guid? afterTabId;
         if (source is { TabId: { } sourceTab }) {
@@ -82,9 +88,11 @@ public sealed record PageOffered(Guid OfferId, Guid ProfileId, Guid? SourcePageI
         if (space is null || space.ProfileId != ProfileId) return false;
         var tabId = pages.Ids.Next();
         try {
-            workspace.Handle(new OpenTab(workspaceId, windowId, space.Id, tabId,
-                new TabContent(Url, View: null, Title: null), TabPlacement.Current, afterTabId, Foreground),
-                pages.Clock.Now, pages.Ids, pages);
+            SessionIntent opening = agentId is { } agent
+                ? new OpenAgentTab(workspaceId, space.Id, tabId, agent, Url)
+                : new OpenTab(workspaceId, windowId, space.Id, tabId, new TabContent(Url, View: null, Title: null),
+                    TabPlacement.Current, afterTabId, Foreground);
+            workspace.Handle(opening, pages.Clock.Now, pages.Ids, pages);
         } catch (Rejected) {
             // The Space's tabs are full, or the address is one no tab shows.
             return false;
@@ -93,13 +101,19 @@ public sealed record PageOffered(Guid OfferId, Guid ProfileId, Guid? SourcePageI
         // extension, never by the person, so it may close itself as it would
         // in any browser, and it stays on the engine that opened it.
         var page = new Page(pages.Ids.Next(), engine, space.ProfileId, workspaceId, space.Id, tabId, windowId, transient: null,
-            openedByPage: true, openerTabId: source?.TabId);
+            openedByPage: true, openerTabId: source?.TabId, signIn: source?.SignIn);
         pages.Add(page);
         turn.Changes.Publish(new PageOpened(page.State));
-        turn.Changes.Publish(new OfferedPageAdopted(page.Id, workspaceId, windowId, space.Id, tabId, Foreground));
+        turn.Changes.Publish(new OfferedPageAdopted(page.Id, workspaceId, windowId, space.Id, tabId,
+            Foreground && agentId is null));
         turn.Issue(engine, new AdoptOfferedPage(page.Id, OfferId, page.ProfileId, workspace.IsPrivateBrowsing, windowId));
         return true;
     }
+
+    /// The tab an agent opened whose page is `source`, or null.
+    private static TabState? AgentTab(Pages pages, Page source) =>
+        pages.Device.Attached(source.WorkspaceId)?.Current.Spaces.FirstOrDefault(space => space.Id == source.SpaceId)?
+            .Tabs.FirstOrDefault(tab => tab.Id == source.TabId && !tab.Placement.IsPersons);
 
     /// Opens the Quick Window page the window `source` asked for becomes, in
     /// `source`'s Space and window, gives it the offered page, and answers
@@ -109,7 +123,7 @@ public sealed record PageOffered(Guid OfferId, Guid ProfileId, Guid? SourcePageI
             || OpenerSpace(pages.Device, workspace, source) is not { } space || space.ProfileId != ProfileId)
             return false;
         var page = new Page(pages.Ids.Next(), engine, space.ProfileId, source.WorkspaceId, space.Id, tabId: null, source.WindowId,
-            TransientPresentation.QuickWindow, openedByPage: true);
+            TransientPresentation.QuickWindow, openedByPage: true, signIn: source.SignIn);
         pages.Add(page);
         turn.Changes.Publish(new PageOpened(page.State));
         var adopted = new OfferedWindowAdopted(page.Id, source.Id, source.WorkspaceId, source.WindowId, space.Id, Url,
@@ -161,7 +175,9 @@ public sealed record PageOffered(Guid OfferId, Guid ProfileId, Guid? SourcePageI
     #region Actions - Routing
 
     internal override void Route(OhmApp app, Engine engine, ChangeFeed changes) {
-        Apply(app.Pages, engine, new PageTurn(changes, app.Issue, app.ClosePreparations));
+        // Only an extension opens a page that no page asked for.
+        if (SourcePageId is null && app.Extensions.RepeatsFirstRun(engine.Kind, ProfileId, Url)) app.Issue(engine, new RejectOfferedPage(OfferId));
+        else Apply(app.Pages, engine, new PageTurn(changes, app.Issue, app.ClosePreparations));
         app.AfterPageReport(changes);
     }
 

@@ -2,45 +2,38 @@ using OhmKernel.Contracts;
 
 namespace OhmKernel.Application;
 
-/// Ad Blocking settings, as the Mac's `BrowserAdBlockingSettingsPane` shows
-/// them: the blocking level (with its summary beneath, and, while a list was
-/// turned against the level, "Customized" beside it and its reset, which
-/// chooses the level in force again), the built-in filter lists by group,
-/// when they were last updated with Update Now, the person's own lists, their
-/// own filters, and the sites with blocking off. Every row below the level
-/// waits while blocking is off.
+/// Ad Blocking settings: whether Ohm blocks, with "Customized" beside it and
+/// its reset while a built-in list differs from what it starts as, a switch
+/// for each kind of thing it blocks, the built-in lists by group, how often
+/// they update and when they last did with Update Now, the person's own lists,
+/// their own filters, and the sites with blocking off. Every row below the
+/// first waits while blocking is off.
 internal sealed class AdBlockingSettingsPage() : SettingsPageDescription(Sections) {
     #region Static Variables
 
     /// Whether blocking is on at all; every row below the level waits while off.
     private static readonly Func<SettingsPageContext, bool> BlocksContent = context =>
-        context.FilterLists.Level.BlocksContent;
+        context.FilterLists.IsOn;
 
     private static readonly IReadOnlyList<SettingsSectionDescription> Sections = [
-        new(SettingsSection.ContentBlockingLevel, [
-            new SegmentedChoiceRowDescription<ContentBlockingLevel>(SettingsItem.ContentBlockingLevel,
-                options: _ => ContentBlockingLevel.All,
-                isSelected: (context, level) => context.FilterLists.Level == level,
-                title: level => new SettingsContentBlockingLevelText(level),
-                choosing: (_, level) => new SetContentBlockingLevel(level)) {
+        new(SettingsSection.ContentBlocking, [
+            new SwitchRowDescription(SettingsItem.ContentBlocking, isOn: BlocksContent,
+                setting: (_, on) => new SetContentBlocking(on)) {
                 Note = context => context.FilterLists.IsCustomized ? new SettingsLabelText(SettingsLabel.Customized) : null,
                 Reset = new SettingsRowReset(isDefault: context => !context.FilterLists.IsCustomized,
-                    restoring: context => new SetContentBlockingLevel(context.FilterLists.Level))
-            }
-        ], footer: context => new SettingsContentBlockingLevelSummaryText(context.FilterLists.Level)),
-        new(SettingsSection.AdsAndTrackers, [
-            new SurfaceRowDescription(SettingsItem.AdsAndTrackersFilterLists, SettingsSurface.AdsAndTrackersFilterLists,
-                enabled: BlocksContent)
+                    restoring: _ => new ResetFilterLists())
+            },
+            new SurfaceRowDescription(SettingsItem.FilterKinds, SettingsSurface.FilterKinds, enabled: BlocksContent)
         ]),
-        new(SettingsSection.RegionalFilterLists, [
-            new SurfaceRowDescription(SettingsItem.RegionalFilterLists, SettingsSurface.RegionalFilterLists,
-                enabled: BlocksContent)
-        ]),
-        new(SettingsSection.AnnoyancesFilterLists, [
-            new SurfaceRowDescription(SettingsItem.AnnoyancesFilterLists, SettingsSurface.AnnoyancesFilterLists,
-                enabled: BlocksContent)
+        new(SettingsSection.FilterLists, [
+            new SurfaceRowDescription(SettingsItem.FilterLists, SettingsSurface.FilterLists, enabled: BlocksContent)
         ]),
         new(SettingsSection.FilterListUpdates, [
+            new MenuChoiceRowDescription<FilterUpdateSchedule>(SettingsItem.FilterSchedule,
+                options: _ => FilterUpdateSchedule.All,
+                isSelected: (context, schedule) => context.FilterLists.Schedule == schedule,
+                title: schedule => new SettingsFilterUpdateScheduleText(schedule),
+                choosing: (_, schedule) => new SetFilterSchedule(schedule), enabled: BlocksContent),
             new SurfaceRowDescription(SettingsItem.FilterListUpdates, SettingsSurface.FilterListUpdates,
                 enabled: BlocksContent)
         ]),

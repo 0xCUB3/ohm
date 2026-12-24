@@ -98,15 +98,20 @@ internal sealed partial class PageHistory {
     /// The engine of the run the page shows, or null.
     public EngineKind? Engine => live >= 0 ? runs[live].Engine : null;
 
-    public bool CanGoBack => Current > 0;
-    public bool CanGoForward => Current >= 0 && Current < Entries.Count - 1;
+    /// How many entries lie behind the page, and the index of the first ahead
+    /// of it. A page that just moved engine shows no entry until that engine
+    /// reports one, and lies between what it left behind and what lay ahead.
+    private int Behind => live < 0 ? 0 : runs.Take(live).Sum(run => run.Entries.Count) + Math.Max(runs[live].Current, 0);
+    private int Ahead => live < 0 ? 0 : Behind + (runs[live].Current < 0 ? 0 : 1);
+
+    public bool CanGoBack => Behind > 0;
+    public bool CanGoForward => live >= 0 && Ahead < Entries.Count;
 
     /// The entries the page can go back to, nearest first.
-    public IReadOnlyList<PageHistoryEntry> Back => [.. Entries.Take(Math.Max(Current, 0)).Reverse()];
+    public IReadOnlyList<PageHistoryEntry> Back => [.. Entries.Take(Behind).Reverse()];
 
-    /// The entries the page can go forward to, nearest first. A page that
-    /// shows no entry yet, as one that just moved engine, has none.
-    public IReadOnlyList<PageHistoryEntry> Forward => Current < 0 ? [] : [.. Entries.Skip(Current + 1)];
+    /// The entries the page can go forward to, nearest first.
+    public IReadOnlyList<PageHistoryEntry> Forward => live < 0 ? [] : [.. Entries.Skip(Ahead)];
 
     #endregion
 
@@ -445,17 +450,16 @@ internal sealed partial class PageHistory {
     /// The entry `offset` steps from the current one, back when negative, or
     /// null when the history has none there.
     public PageHistoryEntry? Step(int offset) {
-        int current = Current;
-        int index = current + offset;
+        int index = offset < 0 ? Behind + offset : Ahead + offset - 1;
         var entries = Entries;
-        return offset != 0 && current >= 0 && index >= 0 && index < entries.Count ? entries[index] : null;
+        return offset != 0 && live >= 0 && index >= 0 && index < entries.Count ? entries[index] : null;
     }
 
     /// Whether the history holds the entry `entryId` names, other than the
     /// current one.
     public bool Reaches(Guid entryId) {
         int current = Current;
-        return current >= 0 && Entries.Where((entry, index) => index != current).Any(entry => entry.Id == entryId);
+        return live >= 0 && Entries.Where((entry, index) => index != current).Any(entry => entry.Id == entryId);
     }
 
     /// Whether the page's engine holds the entry `entryId` names now, so it

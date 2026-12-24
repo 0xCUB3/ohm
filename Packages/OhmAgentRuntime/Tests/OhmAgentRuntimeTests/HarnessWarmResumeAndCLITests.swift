@@ -44,7 +44,7 @@ struct MockACPAgent {
     func makeHarness() -> ACPHarness {
         ACPHarness(
             executablePath: "/usr/bin/python3", arguments: [script.path], displayName: "MockACP",
-            idleTimeoutSeconds: 10.0)
+            idleTimeoutSeconds: 10.0, guardSetup: ACPGuard())
     }
 
     func remove() {
@@ -90,7 +90,11 @@ struct ACPWarmModelSelectionTests {
         #expect(finals.count == 3)
         #expect(finals.last?.contains("Turn three") == true)
         #expect(await harness.warmSessionReuseCount == 2)
-        await harness.stop()
+        // As the app holds it, where a protocol default would say otherwise.
+        let held: any HarnessTransport = harness
+        #expect(await held.hasWarmSession)
+        await held.stop()
+        #expect(await held.hasWarmSession == false)
     }
 }
 
@@ -202,8 +206,7 @@ struct ACPAuthAndEnvironmentTests {
             idleTimeoutSeconds: 10.0,
             authMethodID: "oauth-business",
             extraEnvironment: ["OHM_TEST_EXTRA": "yes"],
-            strippedEnvironmentKeys: ["OHM_TEST_STRIP"]
-        )
+            strippedEnvironmentKeys: ["OHM_TEST_STRIP"], guardSetup: ACPGuard())
         var events: [HarnessEvent] = []
         for await event in await harness.start(request: HarnessRequest(prompt: "hi")) {
             events.append(event)
@@ -227,8 +230,7 @@ struct ACPAuthAndEnvironmentTests {
             executablePath: "/usr/bin/python3",
             arguments: [mock.script.path, "retry", mock.log.path],
             displayName: "CustomACP",
-            idleTimeoutSeconds: 10.0
-        )
+            idleTimeoutSeconds: 10.0, guardSetup: ACPGuard())
         var events: [HarnessEvent] = []
         for await event in await harness.start(request: HarnessRequest(prompt: "hi")) {
             events.append(event)
@@ -248,8 +250,7 @@ struct ACPAuthAndEnvironmentTests {
             arguments: [mock.script.path, "no-browser", mock.log.path],
             displayName: "Antigravity",
             idleTimeoutSeconds: 10.0,
-            authMethodID: "oauth-personal"
-        )
+            authMethodID: "oauth-personal", guardSetup: ACPGuard())
         var failure: String?
         for await event in await harness.start(request: HarnessRequest(prompt: "hi")) {
             if case .failed(let message) = event { failure = message }
@@ -295,15 +296,13 @@ struct ACPAuthAndEnvironmentTests {
     func authURLNotReopenedAfterSubmit() throws {
         let controller = ProviderAuthController()
         let url = try #require(URL(string: "https://claude.ai/oauth/authorize?code=true"))
-        #expect(controller.shouldAutoOpenAuthorizationURL())
         #expect(controller.recordAuthorizationURL(url))
-        #expect(!controller.shouldAutoOpenAuthorizationURL())
         #expect(!controller.recordAuthorizationURL(url))
         controller.resetUI(phase: .verifying, status: "Completing sign-in…")
         #expect(controller.authorizationURL == nil)
-        #expect(!controller.shouldAutoOpenAuthorizationURL())
+        #expect(!controller.recordAuthorizationURL(url))
         controller.cancel()
-        #expect(controller.shouldAutoOpenAuthorizationURL())
+        #expect(controller.recordAuthorizationURL(url))
     }
 
     @Test("LocalProviderSettingsService keeps API keys out of JSON, migrates legacy keys, and throws on write failure")
@@ -575,7 +574,7 @@ struct ACPAuthAndEnvironmentTests {
         #expect(result.status == .authenticated)
         #expect(!FileManager.default.fileExists(atPath: profileDir.path))
 
-        AntigravityProfileSupport.markSignedOut(profileDir: profileDir)
+        try AntigravityProfileSupport.markSignedOut(profileDir: profileDir)
         let afterSignOut = AntigravityProfileSupport.probeAuth(profileDir: profileDir, userHomeDirectory: fakeHome)
         #expect(afterSignOut.status == .unauthenticated)
 
@@ -597,98 +596,6 @@ struct ACPAuthAndEnvironmentTests {
 
         let codexHome = CodexHarness.codexHomeURL(extraEnvironment: ["CODEX_HOME": "/tmp/custom-codex"])
         #expect(codexHome.path == "/tmp/custom-codex")
-    }
-}
-
-@Suite("OhmContextLayer multi-tab @-mention attachments")
-struct OhmContextLayerMultiTabTests {
-    private func tab(_ title: String, _ url: String, active: Bool = false, isPrivate: Bool = false) -> AgentTabSummary {
-        AgentTabSummary(id: UUID(), title: title, urlString: url, isPrivate: isPrivate, isActive: active)
-    }
-
-    private func occurrences(of needle: String, in haystack: String) -> Int {
-        haystack.components(separatedBy: needle).count - 1
-    }
-
-    @Test("Comparing 3 tabs lists each title, URL and id once, caps the snapshot, and refuses Private tabs")
-    func compareThreeTabsCompactly() async {
-        let pr = tab("Pull Request #42 · acme/ohm", "https://github.com/acme/ohm/pull/42", active: true)
-        let mdn = tab(
-            "Array.prototype.sort() - MDN",
-            "https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Array/sort")
-        let apple = tab(
-            "sort(by:) | Apple Developer", "https://developer.apple.com/documentation/swift/array/sort(by:)")
-        let secret = tab("Bank statement", "https://bank.example.com/statements/2026-11", isPrivate: true)
-        let hugeTree = (0..<4000).map { "[e\($0)] button \"Row \($0)\"" }.joined(separator: "\n")
-        let snapshot = AgentSnapshotResult(
-            tree: hugeTree, diff: "", generation: 7, url: pr.urlString, title: pr.title, refsCount: 4000)
-
-        let baseline = await OhmContextLayer.buildSystemPrompt(prompt: "Compare these")
-        let prompt = await OhmContextLayer.buildSystemPrompt(
-            prompt: "Compare these",
-            activeTab: pr,
-            attachedTabs: [pr, mdn, secret, apple],
-            initialSnapshot: snapshot
-        )
-
-        #expect(prompt.contains("- Active tab title: \(pr.title)"))
-        #expect(prompt.contains("- Active tab URL: \(pr.urlString)"))
-        #expect(prompt.contains("- Attached tabs (3 total):"))
-        for other in [mdn, apple] {
-            #expect(prompt.contains("  - \(other.title) (\(other.urlString)) [id: \(other.id.uuidString)]"))
-            #expect(occurrences(of: other.urlString, in: prompt) == 1)
-        }
-        // The active tab is not repeated in the attached list.
-        #expect(!prompt.contains("[id: \(pr.id.uuidString)]"))
-
-        // Private tabs never reach the prompt, even when @-mentioned alongside normal tabs.
-        #expect(!prompt.contains(secret.title))
-        #expect(!prompt.contains(secret.urlString))
-        #expect(!prompt.contains(secret.id.uuidString))
-
-        // Only the active tab carries a live snapshot, capped at 7000 characters; attached tabs stay one line each.
-        #expect(prompt.contains("## Active Tab Live Snapshot (gen 7, 4000 refs)"))
-        #expect(prompt.contains("… (truncated)"))
-        #expect(!prompt.contains("[e3999]"))
-        #expect(prompt.count - baseline.count < 7000 + 1500)
-    }
-
-    @Test("Attached-tab count matches the tabs actually attached when the active tab was not @-mentioned")
-    func attachedCountExcludesUnattachedActiveTab() async {
-        let active = tab("Inbox", "https://mail.example.com", active: true)
-        let first = tab("Spec A", "https://example.com/a")
-        let second = tab("Spec B", "https://example.com/b")
-        let prompt = await OhmContextLayer.buildSystemPrompt(
-            prompt: "Diff A and B", activeTab: active, attachedTabs: [first, second])
-        #expect(prompt.contains("- Attached tabs (2 total):"))
-        #expect(prompt.contains("Spec A (https://example.com/a)"))
-        #expect(prompt.contains("Spec B (https://example.com/b)"))
-    }
-
-    @Test("A Private Space or Private active tab drops every attached tab and the snapshot")
-    func privateSpaceRefusesAllTabs() async {
-        let pr = tab("Pull Request #42", "https://github.com/acme/ohm/pull/42", active: true)
-        let docs = tab("Docs", "https://developer.apple.com")
-        let snapshot = AgentSnapshotResult(
-            tree: "[e1] button \"Merge\"", diff: "", generation: 1, url: pr.urlString, title: pr.title, refsCount: 1)
-
-        let privateSpace = await OhmContextLayer.buildSystemPrompt(
-            prompt: "Compare", activeTab: pr, attachedTabs: [pr, docs], isPrivateSpace: true, initialSnapshot: snapshot
-        )
-        let privateActive = await OhmContextLayer.buildSystemPrompt(
-            prompt: "Compare",
-            activeTab: tab("Private tab", "https://private.example.com", active: true, isPrivate: true),
-            attachedTabs: [docs],
-            initialSnapshot: snapshot
-        )
-        for prompt in [privateSpace, privateActive] {
-            #expect(prompt.contains("Private Space is active"))
-            #expect(!prompt.contains("Browser Context"))
-            #expect(!prompt.contains("developer.apple.com"))
-            #expect(!prompt.contains("github.com/acme"))
-            #expect(!prompt.contains("private.example.com"))
-            #expect(!prompt.contains("Live Snapshot"))
-        }
     }
 }
 
@@ -720,17 +627,37 @@ struct OhmCLIErgonomicsTests {
         }
     }
 
+    @Test("ohm exec works in the folder it is given, asking about the web as ever")
+    func execWorksInItsFolder() throws {
+        let plain = try OhmCLIArgParser.parseExec(["hi"])
+        #expect(plain.permissionMode == .guardMode)
+        let folder = try OhmCLIArgParser.parseExec(["--cwd", "/tmp/work", "hi"])
+        #expect(folder.permissionMode == .fullAccess && folder.trustDialMode == plain.trustDialMode)
+        #expect(
+            try OhmCLIArgParser.parseExec(["--cwd", "/tmp/work", "--incognito", "hi"]).permissionMode == .guardMode)
+        #expect(
+            try OhmCLIArgParser.parseExec(["--permission", "guard", "--cwd", "/tmp/work", "hi"]).permissionMode
+                == .readFolder)
+        #expect(try OhmCLIArgParser.parseExec(["--permission", "full-access", "hi"]).permissionMode == .fullAccess)
+    }
+
     @Test("--socket/--nonce are hoisted from anywhere and never reach an agent prompt")
     func liveTargetIsHoisted() throws {
         let copied = ["--socket", "/tmp/ohm.sock", "--nonce", "s3cr3t-key", "tabs", "--json"]
         let (target, rest) = OhmCLIArgParser.extractLiveTarget(copied)
         #expect(target == OhmLiveTarget(socketPath: "/tmp/ohm.sock", nonce: "s3cr3t-key"))
         #expect(rest == ["tabs", "--json"])
+        let space = UUID()
+        #expect(
+            OhmCLIArgParser.extractLiveTarget(["mcp", "--home-space", space.uuidString]).target
+                == OhmLiveTarget(spaceID: space))
 
         let (_, promptArgs) = OhmCLIArgParser.extractLiveTarget(["Summarize", "--nonce", "s3cr3t-key", "this"])
         let opts = try OhmCLIArgParser.parseExec(promptArgs)
         #expect(opts.prompt == "Summarize this")
         #expect(!opts.prompt.contains("s3cr3t"))
+        let placed = try OhmCLIArgParser.parseExec(["--space", "Prep", "--folder", "/tmp/prep", "Quiz me"])
+        #expect(placed.space == "Prep" && placed.workingDirectoryPath == "/tmp/prep" && placed.prompt == "Quiz me")
 
         // The bare command Connect Terminal Tools copies checks status in a terminal and serves MCP for a client.
         let (bareTarget, bareRest) = OhmCLIArgParser.extractLiveTarget(["--socket", "/tmp/ohm.sock", "--nonce", "k"])
@@ -798,7 +725,7 @@ struct OhmCLIErgonomicsTests {
     @Test("CLI-facing errors read as sentences, not Swift enum dumps")
     func errorDescriptionsArePlain() {
         let messages = [
-            "\(AgentSessionRegistryError.invalidInput("Invalid --harness 'claud' (expected auto|claude|codex|acp)"))",
+            "\(AgentSessionRegistryError.invalidInput("Invalid --harness 'claud' (expected auto|claude|codex|acp|pi)"))",
             "\(OhmSocketClientError.notRunning)",
             "\(OhmSocketClientError.needsSessionKey)",
         ]
@@ -806,7 +733,7 @@ struct OhmCLIErgonomicsTests {
             #expect(!message.contains("invalidInput("))
             #expect(!message.contains("errno"))
         }
-        #expect(messages[0] == "Invalid --harness 'claud' (expected auto|claude|codex|acp)")
+        #expect(messages[0] == "Invalid --harness 'claud' (expected auto|claude|codex|acp|pi)")
 
         let bare = #"{"error":"invalidArguments(\"Browser bridge unavailable\")"}"#
         #expect("\(OhmJSREPLError.bridgeFailed(bare))" == "Browser bridge unavailable")
@@ -862,7 +789,7 @@ struct OhmCLIErgonomicsTests {
     func probeDrainsLargeOutput() {
         let clock = ContinuousClock()
         let start = clock.now
-        let result = HarnessDiscovery.runProbeWithStatus(
+        let result = try? HarnessDiscovery.probe(
             executable: "/bin/sh",
             arguments: ["-c", "dd if=/dev/zero bs=1024 count=160 2>/dev/null | tr '\\0' 'a'"],
             timeoutSeconds: 5.0
@@ -881,7 +808,7 @@ struct OhmCLIErgonomicsTests {
 
         let clock = ContinuousClock()
         let start = clock.now
-        let result = HarnessDiscovery.runProbeWithStatus(
+        let result = try? HarnessDiscovery.probe(
             executable: "/bin/sh",
             arguments: ["-c", "sleep 30 & echo $! > '\(pidFile.path)'; echo ok"],
             timeoutSeconds: 5.0
@@ -1221,7 +1148,7 @@ struct HarnessApprovalRoutingTests {
         let sanitizedReq = try #require(capturedRequests.first)
         #expect(!sanitizedReq.actionSummary.contains("\u{202E}"))
         #expect(!sanitizedReq.actionSummary.contains("\u{0007}"))
-        #expect(sanitizedReq.actionSummary.hasPrefix("Run command (outside sandbox): "))
+        #expect(sanitizedReq.actionSummary.hasPrefix("Run command: "))
         #expect(sanitizedReq.actionSummary.contains("… [truncated, \(expectedSanitizedCommand.count) chars total]"))
         let detail = try #require(sanitizedReq.detail)
         #expect(!detail.contains("\u{202E}"))
@@ -1380,8 +1307,7 @@ struct HarnessApprovalRoutingTests {
                 executablePath: "/usr/bin/python3",
                 arguments: [script.path],
                 displayName: "MockACP",
-                idleTimeoutSeconds: 10.0
-            )
+                idleTimeoutSeconds: 10.0, guardSetup: ACPGuard())
             let request = HarnessRequest(
                 prompt: "run echo",
                 policyContext: policy,
@@ -1420,13 +1346,13 @@ struct HarnessApprovalRoutingTests {
     func activityClockPausesWatchdogDuringApproval() async {
         let clock = ActivityClock()
         let fired = Mutex(false)
-        let watchdog = clock.startWatchdog(timeoutSeconds: 0.15) {
+        let watchdog = clock.startWatchdog(timeoutSeconds: 0.6) {
             fired.withLock { $0 = true }
         }
         defer { watchdog.cancel() }
 
         await clock.withWatchdogPaused {
-            try? await Task.sleep(for: .milliseconds(300))
+            try? await Task.sleep(for: .milliseconds(900))
             #expect(!fired.withLock { $0 })
         }
 
@@ -1435,7 +1361,7 @@ struct HarnessApprovalRoutingTests {
         try? await Task.sleep(for: .milliseconds(60))
         #expect(!fired.withLock { $0 })
 
-        let deadline = ContinuousClock().now.advanced(by: .milliseconds(500))
+        let deadline = ContinuousClock().now.advanced(by: .seconds(2))
         while !fired.withLock({ $0 }) && ContinuousClock().now < deadline {
             try? await Task.sleep(for: .milliseconds(15))
         }
@@ -1711,7 +1637,7 @@ struct HarnessPrewarmAndSteerTests {
 
         let acp = ACPHarness(
             executablePath: "/usr/bin/python3", arguments: [acpScript.path], displayName: "MockACP",
-            idleTimeoutSeconds: 10.0)
+            idleTimeoutSeconds: 10.0, guardSetup: ACPGuard())
         _ = await acp.start(request: HarnessRequest(sessionID: sessionID, prompt: "slow", persistSession: true))
         #expect(await waitForFile(acpReady))
         #expect(await acp.interrupt())
@@ -1801,7 +1727,7 @@ struct HarnessPrewarmAndSteerTests {
             if case .completed(let text) = event { codexFinal = text }
         }
         #expect(codexFinal == "fresh codex")
-        #expect(await codex.lastThreadID == "thr-fresh")
+        #expect(await codex.lastSessionID == "thr-fresh")
         #expect(await codex.spawnCount == 1)
         await codex.stop()
     }
@@ -1847,7 +1773,7 @@ struct HarnessPrewarmAndSteerTests {
         let sessionID = UUID()
         let acp = ACPHarness(
             executablePath: "/usr/bin/python3", arguments: [script.path], displayName: "MockACP",
-            idleTimeoutSeconds: 10.0)
+            idleTimeoutSeconds: 10.0, guardSetup: ACPGuard())
         for await _ in await acp.start(
             request: HarnessRequest(sessionID: sessionID, prompt: "t1", persistSession: true))
         {}
@@ -1910,7 +1836,7 @@ struct HarnessPrewarmAndSteerTests {
             if method == "initialize":
                 with open(ready_path, "w") as f:
                     f.write("1")
-                time.sleep(0.35)
+                time.sleep(5)
                 send({"jsonrpc": "2.0", "id": rid, "result": {"protocolVersion": 1}})
             elif method == "session/new":
                 send({"jsonrpc": "2.0", "id": rid, "result": {"sessionId": "pw-sess-1"}})
@@ -1924,7 +1850,7 @@ struct HarnessPrewarmAndSteerTests {
 
         let harness = ACPHarness(
             executablePath: "/usr/bin/python3", arguments: [script.path], displayName: "MockACP",
-            idleTimeoutSeconds: 10.0)
+            idleTimeoutSeconds: 10.0, guardSetup: ACPGuard())
         let req = HarnessRequest(sessionID: UUID(), prompt: "late turn", persistSession: true)
 
         let prewarmTask = Task { await harness.prewarm(request: req) }
@@ -1941,7 +1867,7 @@ struct HarnessPrewarmAndSteerTests {
             }
             return events
         }
-        try await Task.sleep(for: .milliseconds(40))
+        while await harness.warm.turnGeneration == 0 { try await Task.sleep(for: .milliseconds(5)) }
         await harness.stop()
         let events = await startTask.value
         await prewarmTask.value
@@ -1984,7 +1910,7 @@ struct HarnessPrewarmAndSteerTests {
             displayName: "MockACP",
             idleTimeoutSeconds: 10.0,
             warmIdleTimeoutSeconds: 10.0,
-            spareWarmIdleTimeoutSeconds: 1.0)
+            spareWarmIdleTimeoutSeconds: 1.0, guardSetup: ACPGuard())
         let req = HarnessRequest(sessionID: UUID(), prompt: "wait longer than spare timer", persistSession: true)
         await harness.prewarm(request: req)
         #expect(await harness.hasWarmSession)
@@ -2035,7 +1961,7 @@ struct HarnessPrewarmAndSteerTests {
 
         let acp = ACPHarness(
             executablePath: "/usr/bin/python3", arguments: [acpScript.path], displayName: "MockACP",
-            idleTimeoutSeconds: 10.0)
+            idleTimeoutSeconds: 10.0, guardSetup: ACPGuard())
         for await _ in await acp.start(
             request: HarnessRequest(
                 prompt: "short",
@@ -2056,6 +1982,7 @@ struct HarnessPrewarmAndSteerTests {
         #!/usr/bin/env python3
         import json, sys
         log_path = \(String(reflecting: claudeLog.path))
+        sys.stdin.readline()  # initialize
         line = sys.stdin.readline()
         payload = json.loads(line)
         with open(log_path, "a") as f:

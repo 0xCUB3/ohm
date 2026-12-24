@@ -1,32 +1,58 @@
 import AppKit
 import QuickLook
 import SwiftUI
+import UniformTypeIdentifiers
 
-/// Orbit's exact `40 pt` Topbar:
-/// `[traffic lights spacer 70pt] [sidebar.left] [SpacePicker ⌄] [←] [→] [↻]
-///  [compact 30×30 Favorites if any] [left-aligned horizontal tabs] [Spacer]
-///  [+] [Downloads button ONLY when non-empty]`
-///
-/// Strict restraint: ZERO permanent URL bar, ZERO extension icons, ZERO ad-block
-/// shield button, ZERO AI toolbar button.
+/// Compact tabs share the toolbar with the location field. Separate tabs fill the row below.
 struct OrbitTopbarView: View {
+    // MARK: - Static Variables
+
+    /// How a tab turns into the address and back. What leaves goes at once, since the address already shows the tab
+    /// selected next, and the ground under it fades.
+    private static let swap = AnyTransition.asymmetric(
+        insertion: .opacity, removal: .opacity.animation(.linear(duration: 0.01)))
+
+    // MARK: - Variables
+
     let model: BrowserRootModel
-    let tabsNamespace: Namespace.ID
-    let isFullScreen: Bool
-    let onToggleSidebar: () -> Void
-    let onNewTab: () -> Void
-    let onToggleAskDrawer: () -> Void
-    let isAskDrawerVisible: Bool
-    let agentBeads: OrbitAgentBeadsController
-    var activeDrawerThreadID: UUID? = nil
+    let compact: Bool
+    var editor: OrbitCommandPaletteOverlay?
+    /// Where the page is in the window, for a strip in the toolbar to center on.
+    var page: ClosedRange<CGFloat> = 0...0
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.layoutDirection) private var layoutDirection
+    @State private var hoveredTabID: UUID?
+    @State private var isPointerInside = false
+    /// How many tabs the widths make room for. Closing tabs with the pointer over them keeps their widths,
+    /// so the next close button comes under it.
+    @State private var heldCount: Int?
+
+    private var motion: Animation? { reduceMotion ? nil : OrbitTokens.tabMotion }
+
+    var supportsInlineEditing: Bool {
+        selectedPin != nil || isAgentTabSelected
+            || horizontalEntries.contains { $0.tabs.count == 1 && $0.id == selectedTabID }
+    }
+
+    private var selectedPin: TabStateModel? {
+        pinnedTabs.first { $0.id == selectedTabID }
+    }
+
+    /// An agent's tab by itself shows at the agents' button, not among the person's own.
+    private var isAgentTabSelected: Bool {
+        !isActiveSpaceLocked && model.browser.shownCards.count == 1 && model.browser.shownTab?.placement == .agent
+    }
 
     @Environment(OhmIntelligenceHost.self) private var ohm: OhmIntelligenceHost?
-    @State private var fadesLeadingEdge = false
-    @State private var fadesTrailingEdge = false
 
-    private struct ScrollEdgeFade: Equatable {
-        let leading: Bool
-        let trailing: Bool
+    private var agentGroups: [OrbitAgentTabGroup] {
+        guard let space = activeSpace else { return [] }
+        return model.agentTabGroups(in: space, ask: ohm?.intelligence?.ask)
+    }
+
+    var needsStrip: Bool {
+        !pinnedTabs.isEmpty || activeSpace?.tabs.models.contains { $0.placement == .agent } == true
+            || horizontalEntries.count > 1 || (horizontalEntries.first?.tabs.count ?? 0) > 1
     }
 
     private var activeSpace: SpaceModel? {
@@ -43,11 +69,6 @@ struct OrbitTopbarView: View {
         return model.browser.shownTab?.id
     }
 
-    private var activeSplitTabIDs: Set<UUID> {
-        guard !isActiveSpaceLocked else { return [] }
-        return Set(model.browser.shownCards.map(\.id))
-    }
-
     private var pinnedTabs: [TabStateModel] {
         guard !isActiveSpaceLocked else { return [] }
         return activeSpace?.shownPins ?? []
@@ -59,33 +80,26 @@ struct OrbitTopbarView: View {
     }
 
     /// Left-aligned horizontal tabs and paired split groups for the active Space
-    /// (preserving Sidebar order, split grouping, and matched-geometry identity).
+    /// preserving sidebar order and split groups.
     private var horizontalEntries: [TopbarEntry] {
         guard let space = activeSpace, !isActiveSpaceLocked else { return [] }
         var ordered: [TopbarEntry] = []
         var seen: Set<UUID> = []
 
-        let showStartTabs = !model.browser.isPrivateBrowsing && !isActiveSpaceLocked && ohm != nil
+        func append(_ ids: [UUID], groupID: UUID) {
+            let tabs = ids.compactMap(space.shownTab).filter { seen.insert($0.id).inserted }
+            guard let first = tabs.first else { return }
+            ordered.append(TopbarEntry(id: tabs.count > 1 ? groupID : first.id, tabs: tabs))
+        }
+
         func appendRows(_ rows: [SidebarRow]) {
             for row in rows {
                 if row.kind == .folder {
                     appendRows(space.sidebar.inside(row.id).rows)
                 } else if row.kind == .split {
-                    let members = row.members.compactMap { memberID -> TabStateModel? in
-                        guard let tab = space.shownTab(memberID), showStartTabs || !tab.isStartPage,
-                            seen.insert(tab.id).inserted
-                        else { return nil }
-                        return tab
-                    }
-                    if members.count > 1 {
-                        ordered.append(TopbarEntry(id: row.id, tabs: members))
-                    } else if let tab = members.first {
-                        ordered.append(TopbarEntry(id: tab.id, tabs: [tab]))
-                    }
-                } else if let tab = space.shownTab(row.id), showStartTabs || !tab.isStartPage,
-                    seen.insert(tab.id).inserted
-                {
-                    ordered.append(TopbarEntry(id: tab.id, tabs: [tab]))
+                    append(row.members, groupID: row.id)
+                } else {
+                    append([row.id], groupID: row.id)
                 }
             }
         }
@@ -93,7 +107,7 @@ struct OrbitTopbarView: View {
         appendRows(space.sidebar.section(.current).rows)
         // Include any active saved tabs (keeping active split members grouped) so they remain visible in Topbar mode too.
         let missingShown = model.browser.shownCards.filter {
-            (showStartTabs || !$0.isStartPage) && seen.insert($0.id).inserted
+            $0.placement != .pinned && !isAgentTabSelected && seen.insert($0.id).inserted
         }
         if missingShown.count > 1,
             let groupID = missingShown.first?.splitGroupID,
@@ -101,162 +115,372 @@ struct OrbitTopbarView: View {
         {
             ordered.insert(TopbarEntry(id: groupID, tabs: missingShown), at: 0)
         } else {
+            // A saved tab leads the open ones. A new tab, which the sidebar lists once it has a page, comes last.
             for shown in missingShown.reversed() {
-                ordered.insert(TopbarEntry(id: shown.id, tabs: [shown]), at: 0)
+                let entry = TopbarEntry(id: shown.id, tabs: [shown])
+                ordered.insert(entry, at: shown.placement == .saved ? 0 : ordered.endIndex)
             }
         }
         return ordered
     }
 
     var body: some View {
-        let locked = isActiveSpaceLocked
-        let showsAskControls = !model.browser.isPrivateBrowsing && !locked && ohm != nil
-        let isOnAskSurface = model.isShowingAskSurface
-
-        return ZStack {
-            // Empty regions of the Topbar smoothly drag the borderless window.
-            OrbitWindowDragArea()
-
-            HStack(spacing: 4) {
-                // 1. Reserve exact space for the real macOS traffic lights at x = 14, y = 20.
-                Color.clear
-                    .frame(
-                        width: isFullScreen ? 8 : OrbitTokens.trafficLightsSpacerWidth,
-                        height: OrbitTokens.controlHeight
+        if let space = activeSpace, !isActiveSpaceLocked {
+            let pins = pinnedTabs
+            let entries = horizontalEntries
+            GeometryReader { proxy in
+                // In the toolbar the strip has all the room between the buttons, and takes its place in it.
+                let room = proxy.frame(in: .global)
+                let span =
+                    compact
+                    ? span(of: entries.count, pins: pins.count, in: room.minX...room.maxX) : room.minX...room.maxX
+                let total = span.upperBound - span.lowerBound
+                strip(entries: entries, pins: pins, in: space, width: total)
+                    .frame(width: total, height: compact ? 36 : OrbitTabTrack.height)
+                    .clipShape(Capsule())
+                    .modifier(OrbitTabStripSurface(isShown: compact))
+                    .modifier(OrbitTabTrack(isShown: !compact))
+                    .padding(
+                        .leading,
+                        layoutDirection == .rightToLeft ? room.maxX - span.upperBound : span.lowerBound - room.minX
                     )
-                    .allowsHitTesting(false)
-
-                // 2. Layout Toggle (`Topbar <-> Sidebar`).
-                OrbitButton(
-                    systemImage: "sidebar.left",
-                    accessibilityLabel: "Toggle Sidebar",
-                    action: onToggleSidebar
-                )
-
-                // 3. Space Picker (`Space Name ⌄`).
-                OrbitSpacePickerView(model: model, style: .topbarPill)
-                    .fixedSize(horizontal: true, vertical: false)
-
-                // 4. Navigation Controls (`←`, `→`, `↻`).
-                OrbitNavigationControls(model: model, isLocked: locked)
-                    .padding(.leading, 2)
-
-                if !locked, !pinnedTabs.isEmpty {
-                    OrbitFavoritesMenuButton(
-                        pinnedTabs: pinnedTabs,
-                        selectedTabID: selectedTabID,
-                        model: model
-                    )
-                }
-
-                // 5. Left-aligned horizontal tabs (and paired split pills) with matched-geometry morph to Sidebar.
-                if let space = activeSpace, !locked, !horizontalEntries.isEmpty {
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(spacing: 4) {
-                            ForEach(horizontalEntries) { entry in
-                                if entry.tabs.count > 1 {
-                                    OrbitInlineSplitTabRowView(
-                                        members: entry.tabs,
-                                        space: space,
-                                        model: model,
-                                        layoutMode: .topbar,
-                                        tabsNamespace: tabsNamespace,
-                                        selectedTabID: selectedTabID,
-                                        isMorphSource: true
-                                    )
-                                } else if let tab = entry.tabs.first {
-                                    OrbitTabRowView(
-                                        tab: tab,
-                                        space: space,
-                                        model: model,
-                                        layoutMode: .topbar,
-                                        isActive: tab.id == selectedTabID,
-                                        isPartOfActiveSplit: activeSplitTabIDs.count > 1
-                                            && activeSplitTabIDs.contains(tab.id),
-                                        tabsNamespace: tabsNamespace,
-                                        isMorphSource: true
-                                    )
-                                }
-                            }
-                            OrbitTabTrailingDropZone(
-                                axis: .horizontal,
-                                placement: .current,
-                                folderID: nil,
-                                space: space,
-                                model: model,
-                                length: 24
-                            )
-                        }
-                        .padding(.horizontal, 2)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .onHover { inside in
+                        isPointerInside = inside
+                        if !inside { heldCount = nil }
                     }
-                    .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
-                    .onScrollGeometryChange(for: ScrollEdgeFade.self) { geometry in
-                        ScrollEdgeFade(
-                            leading: geometry.contentOffset.x + geometry.contentInsets.leading > 1,
-                            trailing: geometry.contentSize.width + geometry.contentInsets.trailing
-                                - geometry.containerSize.width - geometry.contentOffset.x > 1
-                        )
-                    } action: { _, newValue in
-                        if fadesLeadingEdge != newValue.leading { fadesLeadingEdge = newValue.leading }
-                        if fadesTrailingEdge != newValue.trailing { fadesTrailingEdge = newValue.trailing }
+                    .onChange(of: entries.map(\.id)) { old, new in
+                        let isClosing = isPointerInside && new.count < old.count
+                        heldCount = isClosing ? max(heldCount ?? 0, old.count) : nil
                     }
-                    .mask {
-                        HStack(spacing: 0) {
-                            if fadesLeadingEdge {
-                                LinearGradient(colors: [.clear, .black], startPoint: .leading, endPoint: .trailing)
-                                    .frame(width: 12)
-                            }
-                            Color.black
-                            if fadesTrailingEdge {
-                                LinearGradient(colors: [.black, .clear], startPoint: .leading, endPoint: .trailing)
-                                    .frame(width: 12)
-                            }
-                        }
-                    }
-                    .frame(height: OrbitTokens.controlHeight)
-                    .layoutPriority(1)
-                }
+                    .animation(motion, value: entries.map(\.id))
+                    .animation(motion, value: pins.map(\.id))
+                    .animation(motion, value: agentGroups.isEmpty)
+                    // Below the toolbar choosing a tab changes nothing's size, so it shows at once. In the toolbar
+                    // the chosen tab becomes the address, and the others make room.
+                    .animation(motion, value: compact ? selectedTabID : nil)
+                    .animation(motion, value: heldCount)
+            }
+            .frame(height: compact ? 36 : OrbitTabTrack.height)
+            .padding(.horizontal, compact ? 0 : 8)
+            .padding(.bottom, compact ? 0 : 6)
+        }
+    }
 
-                // 7. Draggable open spacer keeping tabs strictly left-aligned.
-                Spacer(minLength: 12)
+    // MARK: - Actions - Strip
 
-                // 8. Trailing adaptive Agent status pill, right Ask sidebar toggle, `+`, and optional Downloads.
-                HStack(spacing: 6) {
-                    if showsAskControls {
-                        OrbitAgentBeadsButton(
-                            ohm: ohm,
-                            controller: agentBeads,
-                            activeDrawerThreadID: activeDrawerThreadID,
-                            currentSpaceID: activeSpace?.id,
-                            isOnAskTab: isOnAskSurface
-                        )
+    /// Where the strip goes in the toolbar. It leaves the middle before a tab has no room for its title, or the
+    /// address for itself.
+    private func span(of count: Int, pins: Int, in room: ClosedRange<CGFloat>) -> ClosedRange<CGFloat> {
+        // Always with room for the address of a pin or an agent's tab, so choosing one never moves the strip.
+        let count = CGFloat(max(1, count, heldCount ?? 0) + (pins == 0 && agentGroups.isEmpty ? 0 : 1))
+        let beside = CGFloat(pins) * 37 + (agentGroups.isEmpty ? 0 : OrbitAgentTabsButton.width)
+        return BrowserToolbarState.stripSpan(
+            in: room, around: (page.lowerBound + page.upperBound) / 2,
+            comfortable: beside + 420 + (count - 1) * 160, most: beside + count * 624)
+    }
 
-                        if !isOnAskSurface {
-                            OrbitButton(
-                                systemImage: "sidebar.right",
-                                accessibilityLabel: "Toggle Ask Sidebar",
-                                isActive: isAskDrawerVisible,
-                                action: onToggleAskDrawer
-                            )
-                            .help("Toggle Ask Sidebar (⌥⌘A)")
-                        }
-                    }
+    private func strip(
+        entries: [TopbarEntry], pins: [TabStateModel], in space: SpaceModel, width total: CGFloat
+    ) -> some View {
+        let slots = max(1, Int((total * 0.4) / 37))
+        let visibleCount = pins.count > slots ? slots - 1 : pins.count
+        let open = compact ? pins.firstIndex { $0.id == selectedTabID } : nil
+        // A pin from the menu shows while it is the address.
+        let visible = pins.prefix(visibleCount) + (open.map { $0 < visibleCount ? [] : [pins[$0]] } ?? [])
+        let hasMenu = pins.count > visibleCount
+        let agents = agentGroups
+        let room =
+            total - CGFloat(visible.count + (hasMenu ? 1 : 0)) * 37 - (agents.isEmpty ? 0 : OrbitAgentTabsButton.width)
+        let isAgentOpen = compact && isAgentTabSelected && !agents.isEmpty
+        let opensInPlace = open != nil || isAgentOpen
+        let count = CGFloat(max(1, entries.count + (opensInPlace ? 1 : 0), heldCount ?? 0))
+        let extra: CGFloat = compact && room / count < 260 ? 80 : 0
+        // The tabs fill the strip but for the same margin at either end.
+        let width = max(compact ? 78 : 108, (room - 3 - extra) / count)
+        let address = opensInPlace ? width + extra : 0
+        return HStack(spacing: 0) {
+            ForEach(visible) { pinnedTab($0, in: space, address: address).transition(.opacity) }
+            if hasMenu { overflowMenu(of: pins.dropFirst(visibleCount), in: space) }
+            tabs(entries, in: space, available: room - address, total: total, width: width, extra: extra)
+            if !agents.isEmpty {
+                agentTabs(agents, in: space, address: isAgentOpen ? address : 0).transition(.opacity)
+            }
+        }
+        .overlay(alignment: .leading) {
+            if pins.isEmpty {
+                OrbitTabTrailingDropZone(
+                    axis: .horizontal, placement: .pinned, space: space, model: model, length: 12)
+            }
+        }
+    }
 
-                    if !locked {
-                        OrbitButton(
-                            systemImage: "plus",
-                            accessibilityLabel: "New Tab",
-                            action: onNewTab
-                        )
-                    }
-
-                    OrbitDownloadsButton(model: model, arrowEdge: .bottom)
+    private func overflowMenu(of pins: ArraySlice<TabStateModel>, in space: SpaceModel) -> some View {
+        Menu {
+            ForEach(pins) { pin in
+                Button {
+                    guard model.browser.shownSpace?.id == space.id, !model.spaceAccess.isLocked(space),
+                        space.shownPins.contains(where: { $0.id == pin.id })
+                    else { return }
+                    model.browser.selectTab(pin.id)
+                    model.pages.select()
+                } label: {
+                    Label(
+                        pin.shownTitle(in: model.browser.core.state),
+                        systemImage: pin.id == selectedTabID ? "checkmark" : "pin")
                 }
             }
-            .padding(.horizontal, OrbitTokens.bezel)
+        } label: {
+            Image(systemName: "chevron.right.2")
+                .frame(width: 34, height: 28)
+                .background(.primary.opacity(pins.contains { $0.id == selectedTabID } ? 0.12 : 0), in: Capsule())
         }
-        .frame(height: OrbitTokens.topbarHeight)
-        .frame(maxWidth: .infinity)
+        .menuIndicator(.hidden)
+        .menuStyle(.button)
+        .buttonStyle(.plain)
+        .accessibilityLabel("More Pinned Tabs")
+        .help("More Pinned Tabs")
+        .frame(width: 37)
+    }
+
+    /// A pin in the toolbar opens into the address where it is, as in Safari: its icon stays put and the address comes
+    /// out from behind it, `address` wide.
+    private func pinnedTab(_ pin: TabStateModel, in space: SpaceModel, address: CGFloat) -> some View {
+        let isOpen = compact && pin.id == selectedTabID
+        return ZStack(alignment: .leading) {
+            if isOpen {
+                Capsule().fill(.primary.opacity(0.13)).frame(height: 32).transition(.opacity)
+                selectedTab(pin, in: space).transition(Self.swap)
+            }
+            OrbitPinnedTab(
+                tab: pin, space: space, model: model, selected: pin.id == selectedTabID && !isOpen,
+                isInTrack: !compact
+            )
+            .allowsHitTesting(!isOpen)
+            .opacity(isOpen && editor != nil ? 0 : 1)
+        }
+        .frame(width: 37 + (isOpen ? address : 0), alignment: .leading)
+        .clipShape(Capsule())
+        .geometryGroup()
+    }
+
+    /// The agents' button opens into the address of the agent's tab chosen from it, as a pin does: the button stays put
+    /// and the address, `address` wide, comes out from behind it.
+    private func agentTabs(_ groups: [OrbitAgentTabGroup], in space: SpaceModel, address: CGFloat) -> some View {
+        ZStack(alignment: .trailing) {
+            if address > 0, let tab = model.browser.shownTab {
+                Capsule().fill(.primary.opacity(0.13)).frame(height: 32).transition(.opacity)
+                selectedTab(tab, in: space)
+                    .frame(width: address)
+                    .padding(.trailing, OrbitAgentTabsButton.width)
+                    .transition(Self.swap)
+            }
+            OrbitAgentTabsButton(groups: groups, space: space, model: model)
+                .background { if !compact && isAgentTabSelected { OrbitSelectedTabPill() } }
+        }
+        .frame(width: OrbitAgentTabsButton.width + address, alignment: .trailing)
+        .clipShape(Capsule())
+        .geometryGroup()
+    }
+
+    private func tabs(
+        _ entries: [TopbarEntry], in space: SpaceModel, available: CGFloat, total: CGFloat, width: CGFloat,
+        extra: CGFloat
+    ) -> some View {
+        let beforeSelection = entries.prefix { $0.id != selectedTabID }.last?.id
+        return ScrollViewReader { scroll in
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 1) {
+                    ForEach(entries) { entry in
+                        let isSelected = entry.id == selectedTabID
+                        content(of: entry, in: space, isAlone: entries.count == 1 && available == total)
+                            .modifier(OrbitTabWidth(width: width - 1 + (isSelected ? extra : 0)))
+                            .overlay(alignment: .trailing) {
+                                if entry.id != entries.last?.id && !isSelected && entry.id != beforeSelection {
+                                    Rectangle().fill(.separator).frame(width: 1, height: 16)
+                                }
+                            }
+                            // What comes into a tab as it changes roles moves with it, not straight to where it ends up.
+                            .geometryGroup()
+                            .id(entry.id)
+                            .transition(entrance(isLast: entry.id == entries.last?.id, width: width))
+                    }
+                }
+                .overlay(alignment: .trailing) {
+                    OrbitTabTrailingDropZone(
+                        axis: .horizontal, placement: .current, space: space, model: model, length: 4)
+                }
+                .frame(height: 36)
+            }
+            .frame(width: max(0, available - 4))
+            .padding(.horizontal, 2)
+            .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
+            .onChange(of: selectedTabID, initial: true) { _, selected in
+                guard let selected, let entry = entries.first(where: { $0.tabs.contains { $0.id == selected } })
+                else { return }
+                withAnimation(motion) { scroll.scrollTo(entry.id) }
+            }
+            .onChange(of: available) {
+                guard let entry = entries.first(where: { $0.tabs.contains { $0.id == selectedTabID } }) else { return }
+                scroll.scrollTo(entry.id)
+            }
+        }
+    }
+
+    /// A tab at the end slides in from the side, opaque and whole, as the others make room. One between others
+    /// opens where they part.
+    private func entrance(isLast: Bool, width: CGFloat) -> AnyTransition {
+        guard isLast else { return .tabGrowth }
+        let distance = layoutDirection == .rightToLeft ? -width : width
+        return .asymmetric(insertion: .offset(x: distance), removal: .tabGrowth)
+    }
+
+    @ViewBuilder
+    private func content(of entry: TopbarEntry, in space: SpaceModel, isAlone: Bool) -> some View {
+        if entry.tabs.count > 1 {
+            OrbitInlineSplitTabRowView(
+                members: entry.tabs, space: space, model: model, layoutMode: .topbar, selectedTabID: selectedTabID)
+        } else if let tab = entry.tabs.first {
+            // Both kinds share the place.
+            ZStack {
+                if compact && tab.id == selectedTabID {
+                    // A tab by itself is the whole field, as in Safari, so nothing sets it apart.
+                    if !isAlone { Capsule().fill(.primary.opacity(0.13)).frame(height: 32).transition(.opacity) }
+                    selectedTab(tab, in: space).transition(Self.swap)
+                } else {
+                    OrbitTabRowView(
+                        tab: tab, space: space, model: model, layoutMode: .topbar, isActive: tab.id == selectedTabID
+                    )
+                    .transition(Self.swap)
+                }
+            }
+        }
+    }
+
+    /// The selected tab in the toolbar, which is the address field too.
+    private func selectedTab(_ tab: TabStateModel, in space: SpaceModel) -> some View {
+        ZStack {
+            if let editor { editor } else { address(of: tab, in: space) }
+        }
+        .frame(height: 32)
+        .animation(nil, value: editor != nil)
+    }
+
+    private func address(of tab: TabStateModel, in space: SpaceModel) -> some View {
+        let showsClose = tab.placement != .pinned && hoveredTabID == tab.id
+        return BrowserLocationButton(
+            model: model, compact: true, showsCloseButton: showsClose, followsPin: tab.placement == .pinned
+        )
+        .overlay(alignment: .leading) {
+            BrowserTabCloseButton(tab: tab, space: space, model: model, isShown: showsClose)
+        }
+        .onHover { hovering in
+            withAnimation(OrbitTokens.hoverFade) { hoveredTabID = hovering ? tab.id : nil }
+        }
+        .draggable(
+            OrbitTabDragTracker.shared.beginDrag(
+                BrowserTabDragItem(tabID: tab.id, spaceID: space.id, profileID: space.profileID))
+        )
+        .contextMenu {
+            OrbitTabContextMenuContent(tab: tab, space: space, model: model, isInStrip: true)
+            Divider()
+            BrowserCustomizeToolbarButton()
+        }
+    }
+}
+
+extension EnvironmentValues {
+    /// How much of its width a tab has while it opens or closes.
+    @Entry fileprivate var tabGrowth: CGFloat = 1
+}
+
+/// Slides a tab in at its full width as the tabs beside it make room, and closes its room the same way.
+private struct OrbitTabGrowth: ViewModifier, Animatable {
+    nonisolated var part: CGFloat
+    nonisolated var animatableData: CGFloat {
+        get { part }
+        set { part = newValue }
+    }
+
+    func body(content: Content) -> some View {
+        content.environment(\.tabGrowth, part)
+    }
+}
+
+extension AnyTransition {
+    /// A tab that closes has no address of its own any more, so what it shows goes at once and its room follows.
+    fileprivate static var tabGrowth: AnyTransition {
+        let growth = AnyTransition.modifier(active: OrbitTabGrowth(part: 0), identity: OrbitTabGrowth(part: 1))
+        return .asymmetric(
+            insertion: growth, removal: growth.combined(with: .opacity.animation(.linear(duration: 0.03))))
+    }
+}
+
+private struct OrbitTabWidth: ViewModifier {
+    let width: CGFloat
+    @Environment(\.tabGrowth) private var growth
+
+    func body(content: Content) -> some View {
+        // What shows is laid out for the whole width from the start, so its title comes in with it.
+        content.frame(width: width).frame(width: max(0, width * growth), alignment: .leading)
+            .clipShape(Rectangle().inset(by: growth < 1 ? 0 : -8))
+    }
+}
+
+/// An icon the size of the window toolbar's own, for a header drawn where no toolbar reaches.
+struct OrbitToolbarIconStyle: LabelStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        Label(configuration)
+            .labelStyle(.iconOnly)
+            .font(.system(size: 15))
+            .frame(width: 36, height: 36)
+            .contentShape(Rectangle())
+    }
+}
+
+/// The glass behind a strip in the toolbar. The strip draws it itself, so it changes size with the tabs
+/// rather than a moment after them.
+struct OrbitTabStripSurface: ViewModifier {
+    let isShown: Bool
+
+    func body(content: Content) -> some View {
+        if #available(macOS 26, *), isShown {
+            content.glassEffect(.regular, in: .capsule)
+        } else {
+            content
+        }
+    }
+}
+
+/// The gray capsule the tabs below the toolbar lie in, as Safari's do. It darkens or lightens what is under it,
+/// so it suits a toolbar in a page's color too.
+private struct OrbitTabTrack: ViewModifier {
+    static let height: CGFloat = 32
+
+    let isShown: Bool
+    @Environment(\.colorScheme) private var colorScheme
+
+    func body(content: Content) -> some View {
+        if isShown {
+            content
+                .background { colorScheme == .dark ? Color.white.opacity(0.136) : Color.black.opacity(0.125) }
+                .clipShape(Capsule())
+        } else {
+            content
+        }
+    }
+}
+
+/// The selected tab in the track, an outlined pill nearer the toolbar's own color than the track is: lighter in
+/// the light, and darker in the dark.
+struct OrbitSelectedTabPill: View {
+    @Environment(\.colorScheme) private var colorScheme
+
+    var body: some View {
+        let isDark = colorScheme == .dark
+        Capsule()
+            .fill(isDark ? .black.opacity(0.11) : .white.opacity(0.28))
+            .overlay { Capsule().strokeBorder(.black.opacity(isDark ? 0.38 : 0.14), lineWidth: 0.5) }
     }
 }
 
@@ -265,11 +489,6 @@ struct OrbitTopbarView: View {
 struct OrbitDownloadsButton: View {
     let model: BrowserRootModel
     var arrowEdge: Edge = .bottom
-    var presentsPopover: Bool = true
-    var size: CGFloat = OrbitTokens.controlHeight
-    var iconSize: CGFloat = 13.5
-
-    @State private var previewURL: URL?
 
     private var activeSpace: SpaceModel? {
         model.browser.shownSpace
@@ -289,12 +508,10 @@ struct OrbitDownloadsButton: View {
         downloads.contains { $0.phase.isLive }
     }
 
-    private var showsDownloadsButton: Bool {
+    /// Whether there is anything to show it for.
+    var isShown: Bool {
         guard !isActiveSpaceLocked else { return false }
-        return hasLiveDownload
-            || !model.newUtilityDownloads.isEmpty
-            || model.chrome.isDownloadsPresented
-            || previewURL != nil
+        return !downloads.isEmpty || model.chrome.isDownloadsPresented
     }
 
     private var popoverPresentationBinding: Binding<Bool> {
@@ -314,90 +531,53 @@ struct OrbitDownloadsButton: View {
         return !model.spaceAccess.isLocked(shownSpace)
     }
 
+    @ViewBuilder var popover: some View {
+        if let spaceID = activeSpace?.id, let profileID = activeSpace?.profileID, !isActiveSpaceLocked {
+            OrbitDownloadsPopoverView(
+                downloads: downloads,
+                downloadCenter: model.pages.downloadCenter,
+                profileID: profileID,
+                previewURL: Bindable(model.chrome).downloadPreviewURL,
+                canAccessFiles: { canAccessDownloads(spaceID: spaceID, profileID: profileID) }
+            )
+        }
+    }
+
     var body: some View {
         Group {
-            if showsDownloadsButton {
-                let spaceID = activeSpace?.id
-                let profileID = activeSpace?.profileID
-                let button = OrbitButton(
-                    systemImage: hasLiveDownload ? "arrow.down.circle.fill" : "arrow.down.circle",
-                    accessibilityLabel: "Downloads",
-                    isActive: model.chrome.isDownloadsPresented && !isActiveSpaceLocked,
-                    size: size,
-                    iconSize: iconSize,
-                    action: {
-                        guard !isActiveSpaceLocked else {
-                            model.chrome.isDownloadsPresented = false
-                            return
-                        }
-                        model.chrome.isDownloadsPresented.toggle()
-                    }
-                )
-                if presentsPopover {
-                    button.popover(isPresented: popoverPresentationBinding, arrowEdge: arrowEdge) {
-                        if let profileID, !isActiveSpaceLocked {
-                            OrbitDownloadsPopoverView(
-                                downloads: downloads,
-                                downloadCenter: model.pages.downloadCenter,
-                                profileID: profileID,
-                                previewURL: $previewURL,
-                                canAccessFiles: { canAccessDownloads(spaceID: spaceID, profileID: profileID) }
-                            )
-                            .orbitPopoverSurface()
-                        }
-                    }
-                } else {
-                    button
+            if isShown {
+                Button(
+                    "Downloads", systemImage: hasLiveDownload ? "arrow.down.circle.fill" : "arrow.down.circle"
+                ) {
+                    model.chrome.isDownloadsPresented = !model.chrome.isDownloadsPresented && !isActiveSpaceLocked
                 }
+                .labelStyle(.iconOnly)
+                .help("Downloads")
+                .popover(isPresented: popoverPresentationBinding, arrowEdge: arrowEdge) { popover }
             }
-        }
-        .quickLookPreview($previewURL)
-        .onChange(of: model.selectedSpaceIsLocked) { _, isLocked in
-            if isLocked { previewURL = nil }
-        }
-        .onChange(of: model.browser.shownSpace?.id) { _, _ in
-            previewURL = nil
-        }
-        .onChange(of: model.browser.shownSpace?.profileID) { _, _ in
-            previewURL = nil
         }
     }
 }
 
-// MARK: - Favorites Menu Button (30 pt, matching `OrbitButton`)
+// MARK: - Downloads Popover
 
-private struct OrbitFavoritesMenuButton: View {
-    let pinnedTabs: [TabStateModel]
-    let selectedTabID: UUID?
-    let model: BrowserRootModel
+/// The one filled symbol at the end of a row, as in Safari's Downloads popover.
+struct PopoverRowButton: View {
+    let title: LocalizedStringKey
+    let symbol: String
+    let action: () -> Void
 
     var body: some View {
-        Menu {
-            ForEach(pinnedTabs) { tab in
-                Button {
-                    model.browser.selectTab(tab.id)
-                    model.pages.select()
-                } label: {
-                    let title = tab.shownTitle(in: model.browser.core.state)
-                    Label(title, systemImage: tab.id == selectedTabID ? "checkmark" : "star")
-                }
-                .labelStyle(.titleAndIcon)
-            }
-        } label: {
-            Image(systemName: "star")
-                .font(.system(size: 13.5, weight: .medium))
+        Button(action: action) {
+            Image(systemName: symbol)
+                .font(.system(size: 14))
                 .foregroundStyle(.secondary)
-                .frame(width: OrbitTokens.controlHeight, height: OrbitTokens.controlHeight)
+                .contentShape(Circle())
         }
-        .menuStyle(.borderlessButton)
-        .menuIndicator(.hidden)
-        .fixedSize()
-        .accessibilityLabel("Favorites")
-        .help("Favorites")
+        .accessibilityLabel(title)
+        .help(title)
     }
 }
-
-// MARK: - Minimal Frosted Downloads Popover
 
 private struct OrbitDownloadsPopoverView: View {
     let downloads: [DownloadState]
@@ -410,28 +590,22 @@ private struct OrbitDownloadsPopoverView: View {
     @State private var existingFilePaths: Set<String> = []
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            HStack {
-                Text("Downloads")
-                    .font(.system(size: 12.5, weight: .semibold))
-                    .foregroundStyle(.primary)
-                Spacer()
-                if downloads.contains(where: { !$0.phase.isLive }) {
-                    Button("Clear") {
-                        guard canAccessFiles() else { return }
-                        for item in downloads where !item.phase.isLive {
-                            downloadCenter.clear(item.id)
+        VStack(spacing: 0) {
+            // Metrics follow Safari's popover: a centered title with Clear in the corner.
+            Text("Downloads")
+                .frame(maxWidth: .infinity)
+                .frame(height: 24)
+                .overlay(alignment: .trailing) {
+                    if downloads.contains(where: { !$0.phase.isLive }) {
+                        Button("Clear") {
+                            guard canAccessFiles() else { return }
+                            for item in downloads where !item.phase.isLive {
+                                downloadCenter.clear(item.id)
+                            }
                         }
                     }
-                    .buttonStyle(OrbitPressButtonStyle(pressedScale: 0.96, showsHoverFill: true))
-                    .font(.system(size: 11.5, weight: .medium))
-                    .foregroundStyle(.secondary)
                 }
-            }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 9)
-
-            Divider()
+                .padding(8)
 
             if downloads.isEmpty {
                 ContentUnavailableView("No Downloads", systemImage: "arrow.down.circle")
@@ -440,7 +614,7 @@ private struct OrbitDownloadsPopoverView: View {
                     .padding(.vertical, 12)
             } else {
                 ScrollView {
-                    LazyVStack(spacing: 2) {
+                    LazyVStack(spacing: 0) {
                         ForEach(downloads) { item in
                             let path = item.destinationURL.flatMap { $0.isFileURL ? $0.path : nil }
                             OrbitDownloadRow(
@@ -449,21 +623,19 @@ private struct OrbitDownloadsPopoverView: View {
                                 canAccessFiles: canAccessFiles,
                                 cachedIcon: path.flatMap { cachedIcons[$0] },
                                 isKnownExisting: path.map { existingFilePaths.contains($0) } ?? false,
-                                onProbeFile: { url in
-                                    probeFile(at: url)
-                                },
-                                onQuickLook: { url in
-                                    previewURL = url
-                                }
+                                onProbeFile: probeFile,
+                                onQuickLook: { previewURL = $0 }
                             )
                         }
                     }
-                    .padding(6)
+                    .padding(.bottom, 10)
                 }
-                .frame(maxHeight: 280)
+                .frame(maxHeight: 420)
+                .fixedSize(horizontal: false, vertical: true)
             }
         }
-        .frame(width: 280)
+        .font(.system(size: 13))
+        .frame(width: 320)
         .onAppear {
             guard canAccessFiles() else { return }
             _ = downloadCenter.acknowledgeItems(for: profileID)
@@ -528,6 +700,26 @@ private struct OrbitDownloadRow: View {
         return url
     }
 
+    private func open() {
+        if let url = validatedFileURL() { NSWorkspace.shared.open(url) }
+    }
+
+    private func reveal() {
+        if let url = validatedFileURL() { NSWorkspace.shared.activateFileViewerSelecting([url]) }
+    }
+
+    /// An item that does nothing once the files are out of reach, as the menu may still be open.
+    private func menuItem(
+        _ title: LocalizedStringKey, symbol: String, role: ButtonRole? = nil, action: @escaping () -> Void
+    ) -> some View {
+        Button(title, systemImage: symbol, role: role) { if canAccessFiles() { action() } }
+    }
+
+    private var typeIcon: NSImage {
+        let ending = (item.filename as NSString).pathExtension
+        return NSWorkspace.shared.icon(for: UTType(filenameExtension: ending) ?? .data)
+    }
+
     var body: some View {
         let canAccess = canAccessFiles()
         let knownFileURL =
@@ -536,43 +728,25 @@ private struct OrbitDownloadRow: View {
         let completedFileURL = item.phase.isComplete ? knownFileURL : nil
         let canOpen = completedFileURL != nil
 
-        HStack(spacing: 4) {
-            Button {
-                guard let url = validatedFileURL() else { return }
-                NSWorkspace.shared.open(url)
-            } label: {
-                HStack(spacing: 10) {
-                    if completedFileURL != nil, let cachedIcon {
-                        Image(nsImage: cachedIcon)
-                            .resizable()
-                            .aspectRatio(contentMode: .fit)
-                            .frame(width: 20, height: 20)
-                    } else {
-                        Image(systemName: item.phase.isComplete ? "doc.fill" : "arrow.down.circle")
-                            .font(.system(size: 14, weight: .medium))
-                            .foregroundStyle(.secondary)
-                            .frame(width: 20)
-                    }
+        HStack(spacing: 8) {
+            Button(action: open) {
+                HStack(spacing: 8) {
+                    Image(nsImage: (canAccess ? cachedIcon : nil) ?? typeIcon)
+                        .resizable()
+                        .aspectRatio(contentMode: .fit)
+                        .frame(width: 32, height: 32)
 
-                    VStack(alignment: .leading, spacing: 2) {
+                    VStack(alignment: .leading, spacing: 1) {
                         Text(verbatim: item.filename)
-                            .font(.system(size: 12.5, weight: .medium))
-                            .foregroundStyle(.primary)
                             .lineLimit(1)
                             .truncationMode(.middle)
-
                         if item.phase.isLive {
                             ProgressView(value: item.progress)
                                 .progressViewStyle(.linear)
-                                .controlSize(.mini)
-                            if let summary = item.liveStatusSummary {
-                                Text(verbatim: summary)
-                                    .font(.system(size: 10.5))
-                                    .foregroundStyle(.secondary)
-                                    .lineLimit(1)
-                            }
-                        } else {
-                            Text(verbatim: item.statusSummary)
+                                .controlSize(.small)
+                        }
+                        if let summary = item.phase.isLive ? item.liveStatusSummary : item.statusSummary {
+                            Text(verbatim: summary)
                                 .font(.system(size: 11))
                                 .foregroundStyle(.secondary)
                                 .lineLimit(1)
@@ -580,143 +754,43 @@ private struct OrbitDownloadRow: View {
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
                 }
-                .padding(.horizontal, 8)
-                .padding(.vertical, 6)
+                .contentShape(Rectangle())
             }
-            .buttonStyle(OrbitPressButtonStyle(pressedScale: 0.98, showsHoverFill: true))
-            .disabled(!canOpen)
+            .allowsHitTesting(canOpen)
 
             if item.phase.isLive {
-                Button {
+                PopoverRowButton(title: "Cancel Download", symbol: "xmark.circle.fill") {
                     guard canAccessFiles() else { return }
                     downloadCenter.cancel(item.id)
-                } label: {
-                    Image(systemName: "xmark")
-                        .font(.system(size: 10, weight: .semibold))
-                        .foregroundStyle(.secondary)
-                        .frame(width: 22, height: 22)
                 }
-                .buttonStyle(OrbitPressButtonStyle(pressedScale: 0.92, showsHoverFill: true))
-                .accessibilityLabel("Cancel Download")
-                .help("Cancel Download")
             } else if knownFileURL != nil {
-                if item.phase.isComplete {
-                    Button {
-                        guard let url = validatedFileURL() else { return }
-                        onQuickLook(url)
-                    } label: {
-                        Image(systemName: "eye")
-                            .font(.system(size: 11, weight: .medium))
-                            .foregroundStyle(.secondary)
-                            .frame(width: 22, height: 22)
-                    }
-                    .buttonStyle(OrbitPressButtonStyle(pressedScale: 0.92, showsHoverFill: true))
-                    .accessibilityLabel("Quick Look")
-                    .help("Quick Look")
-                }
-
-                Button {
-                    guard let url = validatedFileURL() else { return }
-                    NSWorkspace.shared.activateFileViewerSelecting([url])
-                } label: {
-                    Image(systemName: "magnifyingglass")
-                        .font(.system(size: 11, weight: .medium))
-                        .foregroundStyle(.secondary)
-                        .frame(width: 22, height: 22)
-                }
-                .buttonStyle(OrbitPressButtonStyle(pressedScale: 0.92, showsHoverFill: true))
-                .accessibilityLabel("Show in Finder")
-                .help("Show in Finder")
+                PopoverRowButton(title: "Show in Finder", symbol: "magnifyingglass.circle.fill", action: reveal)
             }
         }
-        .padding(.trailing, 4)
+        .buttonStyle(.plain)
+        .padding(.leading, 28)
+        .padding(.trailing, 37)
+        .frame(height: item.phase.isLive ? 60 : 52)
         .orbitOptionalFileDraggable(completedFileURL)
         .task(id: fileProbeKey) {
             guard !fileProbeKey.isEmpty, let url = item.destinationURL else { return }
             onProbeFile(url)
         }
         .contextMenu {
-            let fileURL = validatedFileURL()
+            let hasFile = validatedFileURL() != nil
             Group {
-                if item.phase.isComplete {
-                    if fileURL != nil {
-                        Button {
-                            guard let url = validatedFileURL() else { return }
-                            NSWorkspace.shared.open(url)
-                        } label: {
-                            Label("Open", systemImage: "arrow.up.forward.app")
-                        }
-
-                        Button {
-                            guard let url = validatedFileURL() else { return }
-                            onQuickLook(url)
-                        } label: {
-                            Label("Quick Look", systemImage: "eye")
-                        }
-
-                        Button {
-                            guard let url = validatedFileURL() else { return }
-                            NSWorkspace.shared.activateFileViewerSelecting([url])
-                        } label: {
-                            Label("Show in Finder", systemImage: "folder")
-                        }
-
-                        Divider()
-                    }
-
-                    Button {
-                        guard canAccessFiles() else { return }
-                        downloadCenter.clear(item.id)
-                    } label: {
-                        Label("Remove from List", systemImage: "xmark.circle")
-                    }
+                if item.phase.isComplete, hasFile {
+                    menuItem("Open", symbol: "arrow.up.forward.app", action: open)
+                    menuItem("Quick Look", symbol: "eye") { if let url = validatedFileURL() { onQuickLook(url) } }
+                }
+                if item.canPause { menuItem("Pause", symbol: "pause.circle") { downloadCenter.pause(item.id) } }
+                if item.canResume { menuItem("Resume", symbol: "play.circle") { downloadCenter.resume(item.id) } }
+                if item.phase.isLive {
+                    menuItem("Cancel", symbol: "xmark.circle", role: .destructive) { downloadCenter.cancel(item.id) }
                 } else {
-                    if item.canPause {
-                        Button {
-                            guard canAccessFiles() else { return }
-                            downloadCenter.pause(item.id)
-                        } label: {
-                            Label("Pause", systemImage: "pause.circle")
-                        }
-                    }
-
-                    if item.canResume {
-                        Button {
-                            guard canAccessFiles() else { return }
-                            downloadCenter.resume(item.id)
-                        } label: {
-                            Label("Resume", systemImage: "play.circle")
-                        }
-                    }
-
-                    if item.phase.isLive {
-                        Button(role: .destructive) {
-                            guard canAccessFiles() else { return }
-                            downloadCenter.cancel(item.id)
-                        } label: {
-                            Label("Cancel", systemImage: "xmark.circle")
-                        }
-                    } else {
-                        if fileURL != nil {
-                            Button {
-                                guard let url = validatedFileURL() else { return }
-                                NSWorkspace.shared.activateFileViewerSelecting([url])
-                            } label: {
-                                Label("Show in Finder", systemImage: "folder")
-                            }
-                        }
-
-                        if item.canPause || item.canResume || fileURL != nil {
-                            Divider()
-                        }
-
-                        Button {
-                            guard canAccessFiles() else { return }
-                            downloadCenter.clear(item.id)
-                        } label: {
-                            Label("Remove from List", systemImage: "xmark.circle")
-                        }
-                    }
+                    if hasFile { menuItem("Show in Finder", symbol: "folder", action: reveal) }
+                    if item.canPause || item.canResume || hasFile { Divider() }
+                    menuItem("Remove from List", symbol: "xmark.circle") { downloadCenter.clear(item.id) }
                 }
             }
             .labelStyle(.titleAndIcon)

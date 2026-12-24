@@ -34,37 +34,24 @@ final class CorePage {
     /// What the page shows now as the core holds it: its engine's latest
     /// report and why its latest navigation failed. Blank until the core
     /// holds the page.
-    var live: PageLiveState { state?.live ?? .blank }
+    var live: PageLiveStateModel { state?.live ?? .blank }
 
-    /// The engine currently hosting this page, or nil before the core holds it.
-    var currentEngine: EngineKind? { state?.engine }
+    /// What the content filter stopped of the document the page shows.
+    var blocking: PageBlocking { core?.state.pageBlocking[id] ?? .none }
 
-    /// The registered engines this page can move to: every one but its own.
-    /// Empty before the core holds the page or while one engine is registered.
-    var otherEngines: [EngineKind] {
-        guard let current = state?.engine, let engines else { return [] }
-        return engines.engines.map(\.kind).filter { $0 != current }
+    /// The rows that say which engine this page and its site use, the same
+    /// wherever Ohm offers them. Empty on a device with one engine. Read as
+    /// state, so a view follows what the rows are made from.
+    var engineRows: [BrowserEngineRow] {
+        guard !isReleased, let core, let state, (engines?.engines.count ?? 0) > 1 else { return [] }
+        _ = (state.engine, live.address, core.state.enginePreferences)
+        return (try? core.query(PageEngineMenu(pageID: id)))?.rows.compactMap(BrowserEngineRow.init) ?? []
     }
 
-    /// Whether this page lives in a Private workspace, whose site engine
-    /// choices stay in memory for the session and never appear in Settings.
-    var isInPrivateWorkspace: Bool {
-        guard let workspaceID = state?.workspaceID else { return false }
-        return core?.state.workspaces[workspaceID]?.kind.isPrivate == true
-    }
-
-    /// The web origin of the page's current address, matching what
-    /// `open(_:in:on:)` validates in the core.
-    var currentSiteOrigin: SiteOrigin? {
-        guard let address = live.address, let url = URL(string: address), url.webScheme != nil else { return nil }
-        return SiteOrigin(url: url)
-    }
-
-    /// The persistent site engine rule saved for this page's current origin,
-    /// or nil in a Private workspace or when the site uses the default engine.
-    var savedSiteEngineRule: SiteEngineRule? {
-        guard !isInPrivateWorkspace, let origin = currentSiteOrigin else { return nil }
-        return core?.state.enginePreferences.rules.first { $0.origin == origin }
+    /// The page's engine, while it is not the one new pages open on.
+    var unusualEngine: EngineKind? {
+        guard let engine = state?.engine, engines?.badged.contains(engine) == true else { return nil }
+        return engine
     }
 
     // MARK: - Initializers
@@ -101,6 +88,38 @@ final class CorePage {
     /// as long as `owner` lives.
     func followSiteZoom(_ owner: AnyObject, _ handler: @escaping @MainActor (SiteZoomChanged) -> Void) {
         core?.followSiteZoom(owner, handler)
+    }
+
+    // MARK: - Actions - Content blocking
+
+    /// Has the core count the requests the content filter stopped of the
+    /// page's document, from nothing when the document is new.
+    func recordBlocked(_ hosts: [BlockedHost], startsDocument: Bool) {
+        guard !isReleased else { return }
+        _ = try? core?.send(RecordBlockedRequests(pageID: id, startsDocument: startsDocument, hosts: hosts))
+    }
+
+    // MARK: - Actions - Sign-ins
+
+    /// Where the page stands in signing in with an account the person has elsewhere.
+    var signInStage: SignInStage { state?.signIn ?? .none }
+
+    /// Tells the core the person pressed `control` in the document or a frame at `origin`.
+    func pressed(_ control: String?, at origin: CredentialOrigin, showing sight: SignInSight) {
+        guard !isReleased else { return }
+        _ = try? core?.send(PressSignIn(pageID: id, frame: origin, sight: sight, control: control))
+    }
+
+    /// Tells the core what the page shows while it signs in.
+    func saw(_ sight: SignInSight) {
+        guard !isReleased else { return }
+        _ = try? core?.send(SeeSignIn(pageID: id, sight: sight))
+    }
+
+    /// Calls `handler` with each sign-in with an account from elsewhere that
+    /// worked, for as long as `owner` lives.
+    func followProviderSignIns(_ owner: AnyObject, _ handler: @escaping @MainActor (SignedInWithProvider) -> Void) {
+        core?.followProviderSignIns(owner, handler)
     }
 
     // MARK: - Actions - Engines
@@ -276,37 +295,17 @@ final class CorePage {
     /// or nil before one registered.
     var engines: EngineRoster? { core?.state.engines }
 
-    /// Opens `origin`'s pages on `engine` from now on, as a choice made in
-    /// `spaceID`, and moves this page there, which loads what it showed.
-    /// False when a rule refuses either, such as a locked Space.
-    @discardableResult
-    func open(_ origin: SiteOrigin, in spaceID: UUID, on engine: EngineKind) -> Bool {
-        guard !isReleased, let core else { return false }
-        return core.open(origin, in: spaceID, on: engine, moving: id)
-    }
-
-    /// Remembers `engine` for this page's current web origin (for this session
-    /// only in Private Spaces, persistently otherwise) and moves this page
-    /// there. False when the page has no web origin or a rule refuses it.
-    @discardableResult
-    func openCurrentSite(on engine: EngineKind) -> Bool {
-        guard !isReleased, let spaceID = state?.spaceID, let origin = currentSiteOrigin else { return false }
-        return open(origin, in: spaceID, on: engine)
-    }
-
-    /// Removes the persistent site engine rule for this page's current web
-    /// origin so future pages use the default engine.
-    @discardableResult
-    func forgetSavedSiteEngineRule() -> Bool {
-        guard !isReleased, !isInPrivateWorkspace, let core, let origin = currentSiteOrigin else { return false }
+    /// Runs `choice`, one of the page's `engineRows`.
+    func choose(_ choice: MenuChoice) {
+        guard !isReleased, let core else { return }
+        let context = CommandContext(
+            windowID: state?.windowID, pageID: id, layoutDirection: .leftToRight, pageFacts: nil,
+            selectionRevision: nil)
         do {
-            try core.send(ForgetEngineRule(origin: origin))
-            return true
+            try core.send(ChooseMenuEntry(choice: choice, context: context))
         } catch {
             Self.logger.debug(
-                "The core kept the site engine rule for \(origin.displayName, privacy: .public): \(String(describing: error))"
-            )
-            return false
+                "The core kept page \(self.id, privacy: .public) on its engine: \(String(describing: error))")
         }
     }
 

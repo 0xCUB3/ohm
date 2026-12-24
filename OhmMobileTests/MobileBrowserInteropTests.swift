@@ -41,7 +41,7 @@ final class MobileBrowserInteropTests: XCTestCase {
         defer {
             server.stop()
             try? FileManager.default.removeItem(at: destination)
-            pages.downloadRiskConfirmation.cancelAll()
+            pages.downloadRiskConfirmation.cancelAll(profileIDs: [privateSpace.profileID])
             pages.closePrivateBrowsingSession(browser.spaceModels.map(BrowserSpaceRuntimeAssignment.init(space:)))
         }
 
@@ -58,7 +58,7 @@ final class MobileBrowserInteropTests: XCTestCase {
         XCTAssertEqual(request.assessment.sanitizedFilename, filename)
         XCTAssertTrue(request.assessment.reasons.contains(.dangerousTypeMismatch))
         XCTAssertEqual(request.spaceName, "Private")
-        XCTAssertEqual(request.sourceLabel, "localhost")
+        XCTAssertEqual(request.sourceHost, "localhost")
         XCTAssertEqual(pages.downloadCenter.items.first?.phase, .awaitingApproval)
         XCTAssertEqual(
             pages.downloadCenter.items.first?.profileID,
@@ -230,11 +230,6 @@ final class MobileBrowserInteropTests: XCTestCase {
         XCTAssertEqual(onlyOpen.identifier, UIAction.Identifier("WKElementActionTypeOpen"))
     }
 
-    // MARK: - Archived tab state
-
-    // MARK: - Idle unloading
-
-    // MARK: - Relocking a protected Space
 }
 
 private enum MobileBrowserInteropTestError: Error {
@@ -246,8 +241,6 @@ private final class MobileDownloadHTTPServer: @unchecked Sendable {
     private let listener: NWListener
     private let queue = DispatchQueue(label: "com.pauldavis.ohm.tests.mobile-download")
     private let responseData: Data
-    private let unauthorizedResponseData: Data
-    private let requiredAuthorizationHeader: String?
     /// The page `GET /page` answers with, when the server has one.
     private let pageResponseData: Data?
 
@@ -255,7 +248,6 @@ private final class MobileDownloadHTTPServer: @unchecked Sendable {
         payload: Data,
         filename: String,
         mimeType: String = "application/octet-stream",
-        basicAuthentication: (username: String, password: String)? = nil,
         pageHTML: String? = nil
     ) throws {
         listener = try NWListener(using: .tcp, on: .any)
@@ -281,20 +273,6 @@ private final class MobileDownloadHTTPServer: @unchecked Sendable {
 
             """
         responseData = Data(header.utf8) + payload
-        unauthorizedResponseData = Data(
-            """
-            HTTP/1.1 401 Unauthorized\r
-            WWW-Authenticate: Basic realm="Ohm Tests"\r
-            Content-Length: 0\r
-            Connection: close\r
-            \r
-
-            """.utf8
-        )
-        requiredAuthorizationHeader = basicAuthentication.map {
-            let encoded = Data("\($0.username):\($0.password)".utf8).base64EncodedString()
-            return "authorization: basic \(encoded)".lowercased()
-        }
         listener.newConnectionHandler = { [weak self] connection in
             self?.serve(connection)
         }
@@ -339,13 +317,7 @@ private final class MobileDownloadHTTPServer: @unchecked Sendable {
                 }
                 let request = data.flatMap { String(data: $0, encoding: .utf8) }?.lowercased()
                 let response =
-                    if let pageResponseData, request?.hasPrefix("get /page ") == true {
-                        pageResponseData
-                    } else {
-                        requiredAuthorizationHeader.map {
-                            request?.contains($0) == true ? responseData : unauthorizedResponseData
-                        } ?? responseData
-                    }
+                    request?.hasPrefix("get /page ") == true ? pageResponseData ?? responseData : responseData
                 connection.send(
                     content: response,
                     contentContext: .defaultMessage,

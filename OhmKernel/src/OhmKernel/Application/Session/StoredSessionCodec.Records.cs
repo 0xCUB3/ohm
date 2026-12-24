@@ -29,7 +29,8 @@ internal static partial class StoredSessionCodec {
             Text(value[Key.CustomTitle]), OptionalDate(value[Key.TitleModifiedAt]),
             Flag(value[Key.KeepsPageLoaded]) ?? false,
             native is null ? Text(value[Key.SavedTitle]) : null, native is null ? Text(value[Key.SavedFaviconUrl]) : null,
-            native is null && value[Key.SavedIconAccent] is JsonObject savedAccent ? DecodeIconAccent(savedAccent) : null);
+            native is null && value[Key.SavedIconAccent] is JsonObject savedAccent ? DecodeIconAccent(savedAccent) : null,
+            OptionalIdentity(value[Key.AgentId]));
     }
 
     internal static JsonObject Encode(TabState tab) {
@@ -49,6 +50,7 @@ internal static partial class StoredSessionCodec {
         if (tab.IconAccent is { } accent) value[Key.IconAccent] = Encode(accent);
         if (tab.StoredIconMode is { } mode) value[Key.StoredIconMode] = mode.Name;
         value[Key.Placement] = tab.Placement.Name;
+        if (tab.AgentId is { } agent) value[Key.AgentId] = BareIdentity(agent);
         if (tab.FolderId is { } folder) value[Key.FolderId] = WrappedIdentity(folder);
         if (tab.SplitGroupId is { } group) value[Key.SplitGroupId] = WrappedIdentity(group);
         value[Key.LastActivatedAt] = Seconds(tab.LastActivatedAt);

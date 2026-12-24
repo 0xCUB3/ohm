@@ -59,14 +59,11 @@ public sealed class SettingsSurface {
     /// and edited, and the ways to add one and to restore the built-ins.
     public static readonly SettingsSurface SearchProviders = new(name: "searchProviders");
 
-    /// Built-in Ads and Trackers filter lists, each with its own switch and failure note.
-    public static readonly SettingsSurface AdsAndTrackersFilterLists = new(name: "adsAndTrackersFilterLists");
+    /// A switch for each `ContentBlockKind`.
+    public static readonly SettingsSurface FilterKinds = new(name: "filterKinds");
 
-    /// Built-in Regional filter lists, each with its own switch and failure note.
-    public static readonly SettingsSurface RegionalFilterLists = new(name: "regionalFilterLists");
-
-    /// Built-in Annoyances filter lists, each with its own switch and failure note.
-    public static readonly SettingsSurface AnnoyancesFilterLists = new(name: "annoyancesFilterLists");
+    /// The built-in filter lists by group, each with its own switch and note.
+    public static readonly SettingsSurface FilterLists = new(name: "filterLists");
 
     /// When the filter lists were last updated, with the Update Now button.
     public static readonly SettingsSurface FilterListUpdates = new(name: "filterListUpdates");
@@ -104,8 +101,7 @@ public sealed class SettingsSurface {
     /// while the Space's accent is in charge.
     public static readonly SettingsSurface AppearanceAccent = new(name: "appearanceAccent");
 
-    /// The app's icons to choose from, Ohm's and the houses', as the system
-    /// draws them.
+    /// The app's icon on each background to choose from.
     public static readonly SettingsSurface AppIcon = new(name: "appIcon");
 
     /// Where a Space's downloads land, the platform's folder panel that
@@ -145,7 +141,7 @@ public sealed class SettingsSurface {
     public static IReadOnlyList<SettingsSurface> All { get; } = [
         DefaultBrowser, TranslationLanguages, PictureInPicturePreview, TabTidying, SidebarWidgets, LinkRoutes,
         AppIdentity, SoftwareUpdates, ReleaseNotes, DataPortability, PaletteSections, SearchProviders,
-        AdsAndTrackersFilterLists, RegionalFilterLists, AnnoyancesFilterLists, FilterListUpdates,
+        FilterKinds, FilterLists, FilterListUpdates,
         CustomFilterLists, CustomFilters, BlockingSites, Shortcuts, EngineFeatureFlags, LookAndFeelPreview,
         AddressBarPlacement, SpaceIconDisplay, AppearanceAccent, AppIcon, DownloadLocation, SpaceLock, SystemPermissions,
         ChosenSpacePrivacy, SpaceExtensions, SavedSitePermissions, WebsiteData, ClearBrowsingData

@@ -4,6 +4,13 @@ import XCTest
 @testable import Ohm
 
 final class BrowserAskMathRendererTests: XCTestCase {
+    func testFootnotesShowTheirNumbersAndCodeKeepsItsOwn() {
+        func shown(_ text: String) -> String { String(BrowserAskRichParagraph.inlineMarkdown(text).characters) }
+        XCTAssertEqual(shown("It holds[^1]: see below[^12]."), "It holds¹: see below¹².")
+        XCTAssertEqual(shown("[^1]: The *first* source\n[^2]: Another"), "¹ The first source\n² Another")
+        XCTAssertEqual(shown("Use `[^1]` to leave out a 1"), "Use [^1] to leave out a 1")
+    }
+
     func testSplitsGaussSeidelMultiEquationBlock() {
         let input = #"""
             M = \begin{pmatrix} 1 & 0 \\ -c & 1 \end{pmatrix},\quad K = \begin{pmatrix} 0 & c \\ 0 & 0 \end{pmatrix},\quad M^{-1} = \begin{pmatrix} 1 & 0 \\ c & 1 \end{pmatrix},\; R = M^{-1}K = \begin{pmatrix} 0 & c \\ 0 & c^2 \end{pmatrix}
@@ -198,9 +205,12 @@ final class BrowserAskMathRendererTests: XCTestCase {
                     XCTAssertEqual(attr.link, expectedURL)
                     sawLinkedText = true
                 }
-            case .math(let latex, _, let link):
+            case .math(let latex, let raw, let link):
                 XCTAssertEqual(latex, "f(x)")
                 XCTAssertEqual(link, expectedURL)
+                let fallback = BrowserAskRichParagraph.linkedMathFallback(latex: latex, raw: raw, link: expectedURL)
+                XCTAssertEqual(String(fallback.characters), "f(x)")
+                XCTAssertEqual(fallback.link, expectedURL)
                 sawLinkedMath = true
             }
         }
@@ -208,7 +218,7 @@ final class BrowserAskMathRendererTests: XCTestCase {
         XCTAssertTrue(sawLinkedMath)
     }
 
-    func testAdjacentBlockquoteSplitsFromSurroundingParagraphs() {
+    func testBlockquoteSplittingAndBareQuoteMarker() {
         let markdown = """
             Intro paragraph
             > Quoted line 1
@@ -223,6 +233,99 @@ final class BrowserAskMathRendererTests: XCTestCase {
                 .paragraph("Following paragraph"),
             ]
         )
+
+        let bare = ">\n> quoted"
+        XCTAssertEqual(BrowserAskMathParser.blocks(in: bare), [.paragraph(">\n> quoted")])
+        let firstLine =
+            bare.split(separator: "\n", maxSplits: 1, omittingEmptySubsequences: false).first
+            .map(String.init) ?? ""
+        XCTAssertTrue(BrowserAskMathParser.isQuoteLine(firstLine))
+    }
+
+    @MainActor
+    func testAReplyReadsTheSameInPartsAsWholeAtEveryLength() {
+        let reply = """
+            Intro, then a list:
+
+            1. One
+
+               with more
+            2. Two
+               - nested
+
+            After it.
+
+            ```swift
+            let a = 1
+
+            let b = 2
+            ```
+
+            $$
+            x = 1
+
+            y = 2
+            $$
+
+            | A | B |
+            |---|---|
+            | 1 | 2 |
+
+            <details><summary>Why</summary>
+
+            Because.
+
+            </details>
+
+            > Quoted
+
+            Done.
+            """
+        XCTAssertGreaterThan(OrbitAskMarkdown.parts(of: reply).count, 5)
+        for length in 1...reply.count {
+            let text = String(reply.prefix(length))
+            XCTAssertEqual(OrbitAskMarkdown.parts(of: text).joined(), text)
+            let blocks = OrbitAskMarkdown.pieces(of: text).flatMap { piece -> [BrowserAskMathParser.Block] in
+                if case .blocks(let blocks) = piece { blocks } else { [] }
+            }
+            let whole = OrbitAskRichBlockParser.parse(text).flatMap { segment -> [BrowserAskMathParser.Block] in
+                if case .markdown(let text) = segment { BrowserAskMathParser.blocks(in: text) } else { [] }
+            }
+            XCTAssertEqual(blocks, whole)
+        }
+    }
+
+    func testListsKeepTheirMarkersNestingAndWrappedLines() {
+        let markdown = """
+            Here is why:
+            - **First**: one
+              goes on
+            - Second
+              - [x] Nested
+
+            1. One
+
+            2. Two
+            Done in 2019. That was it.
+
+            After
+            """
+        XCTAssertEqual(
+            BrowserAskMathParser.blocks(in: markdown),
+            [
+                .paragraph("Here is why:"),
+                .list([
+                    .init(marker: .bullet, depth: 0, text: "**First**: one\ngoes on"),
+                    .init(marker: .bullet, depth: 0, text: "Second"),
+                    .init(marker: .task(isDone: true), depth: 1, text: "Nested"),
+                    .init(marker: .number("1."), depth: 0, text: "One", isLoose: true),
+                    .init(marker: .number("2."), depth: 0, text: "Two\nDone in 2019. That was it.", isLoose: true),
+                ]),
+                .paragraph("After"),
+            ])
+        XCTAssertEqual(
+            BrowserAskMathParser.blocks(in: "It came out in\n2019. A good year."),
+            [.paragraph("It came out in\n2019. A good year.")])
     }
 
     func testCombiningMarkAfterInlineMathKeepsMathRunAndDropsPlaceholder() {
@@ -246,16 +349,6 @@ final class BrowserAskMathRendererTests: XCTestCase {
         XCTAssertEqual(textChunks, ["a ", "\u{0301}b"])
     }
 
-    func testBareQuoteMarkerStartsBlockquoteParagraph() {
-        let markdown = ">\n> quoted"
-        let blocks = BrowserAskMathParser.blocks(in: markdown)
-        XCTAssertEqual(blocks, [.paragraph(">\n> quoted")])
-        let firstLine =
-            markdown.split(separator: "\n", maxSplits: 1, omittingEmptySubsequences: false).first
-            .map(String.init) ?? ""
-        XCTAssertTrue(BrowserAskMathParser.isQuoteLine(firstLine))
-    }
-
     func testLinkedMathFallbackPreservesDestinationURL() {
         let url = URL(string: "https://example.com/formula")!
         let runs = BrowserAskRichParagraph.inlineRuns(in: "[see $x^2$](https://example.com/formula)")
@@ -272,8 +365,8 @@ final class BrowserAskMathRendererTests: XCTestCase {
         XCTAssertEqual(fallback.link, url)
     }
 
-    func testNestedBacktickCodeFenceDoesNotCloseEarlyOrParseMath() {
-        let markdown = [
+    func testNestedAndTildeCodeFencesDoNotCloseEarlyOrParseMath() {
+        let nested = [
             "````markdown",
             "```swift",
             "let note = \"keep literal\"",
@@ -284,7 +377,7 @@ final class BrowserAskMathRendererTests: XCTestCase {
         ].joined(separator: "\n")
 
         XCTAssertEqual(
-            BrowserAskMathParser.blocks(in: markdown),
+            BrowserAskMathParser.blocks(in: nested),
             [
                 .code(
                     language: "markdown",
@@ -298,10 +391,8 @@ final class BrowserAskMathRendererTests: XCTestCase {
                 .paragraph("Outside $z$"),
             ]
         )
-    }
 
-    func testTildeCodeFenceDoesNotParseMathOrCloseOnBackticks() {
-        let markdown = [
+        let tilde = [
             "~~~tex",
             "```",
             "$y^2$",
@@ -309,32 +400,29 @@ final class BrowserAskMathRendererTests: XCTestCase {
         ].joined(separator: "\n")
 
         XCTAssertEqual(
-            BrowserAskMathParser.blocks(in: markdown),
+            BrowserAskMathParser.blocks(in: tilde),
             [
                 .code(language: "tex", code: "```\n$y^2$")
             ]
         )
     }
 
-    @MainActor
-    func testInlineMathCacheCachesFailedRenders() {
-        let cache = BrowserAskInlineMathCache()
-        let invalid = ""
-        XCTAssertNil(cache.render(latex: invalid, fontSize: 14.5, colorScheme: .light, scale: 2.0))
-        XCTAssertEqual(cache.renderAttemptCount, 1)
-        XCTAssertNil(cache.render(latex: invalid, fontSize: 14.5, colorScheme: .light, scale: 2.0))
-        XCTAssertEqual(cache.renderAttemptCount, 1)
-
-        let malformed = #"\frac{"#
-        XCTAssertNil(cache.render(latex: malformed, fontSize: 14.5, colorScheme: .dark, scale: 2.0))
-        XCTAssertEqual(cache.renderAttemptCount, 2)
-        XCTAssertNil(cache.render(latex: malformed, fontSize: 14.5, colorScheme: .dark, scale: 2.0))
-        XCTAssertEqual(cache.renderAttemptCount, 2)
-
-        let valid = cache.render(latex: "x^2", fontSize: 14.5, colorScheme: .light, scale: 2.0)
-        XCTAssertNotNil(valid)
-        XCTAssertEqual(cache.renderAttemptCount, 3)
-        XCTAssertTrue(valid === cache.render(latex: "x^2", fontSize: 14.5, colorScheme: .light, scale: 2.0))
-        XCTAssertEqual(cache.renderAttemptCount, 3)
+    /// The math library drops part of a formula it has to break, which a width rounded to the screen's pixels is enough
+    /// for.
+    func testAFormulaIsNeverBrokenByARoundedWidth() {
+        for formula in [#"x = \frac{1}{2}"#, "O(n)", "a + b = c", "x^2"] {
+            let whole = BrowserAskDisplayMathBlock.unbroken(#"\displaystyle "# + formula)
+            for step in 0...20 {
+                let font = Math.Font(name: .latinModern, size: 13 + CGFloat(step) * 0.15)
+                func size(_ latex: String, fitting width: CGFloat?) -> CGSize {
+                    Math.typographicBounds(
+                        for: latex, fitting: .init(width: width, height: nil), font: font, style: .display
+                    ).size
+                }
+                let natural = size(whole, fitting: nil)
+                XCTAssertEqual(natural.width, size(formula, fitting: nil).width, accuracy: 0.5)
+                XCTAssertEqual(size(whole, fitting: natural.width - 0.5), natural, formula)
+            }
+        }
     }
 }

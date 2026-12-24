@@ -11,7 +11,6 @@ final class BrowserRootModel {
     let spaceAccess: BrowserSpaceAccessController
     let windowState: BrowserWindowStateStore?
     var windowID: UUID { windowState?.id ?? pages.windowID }
-    let layoutPersistence: BrowserWindowLayoutPersistence
     let startupBehavior: StartupBehavior
 
     var address = ""
@@ -40,9 +39,9 @@ final class BrowserRootModel {
         !isWindowFocused || isAddressEditing || chrome.isCommandPalettePresented
     }
 
-    var sidebarWidthTransaction: BrowserSidebarWidthTransaction
-    var splitWidthTransaction = BrowserSplitWidthTransaction(persistedFractions: [1])
     let extensionSidePanel = BrowserExtensionSidePanelHost()
+    /// The Space the window makes or edits in a sheet.
+    var spaceSheet: SpaceSheet.Subject?
 
     init(
         browser: BrowserStore,
@@ -50,17 +49,14 @@ final class BrowserRootModel {
         chrome: BrowserChromeState,
         spaceAccess: BrowserSpaceAccessController,
         windowState: BrowserWindowStateStore?,
-        startupBehavior: StartupBehavior,
-        persistedSidebarWidth: CGFloat
+        startupBehavior: StartupBehavior
     ) {
         self.browser = browser
         self.pages = pages
         self.chrome = chrome
         self.spaceAccess = spaceAccess
         self.windowState = windowState
-        layoutPersistence = BrowserWindowLayoutPersistence(windowState: windowState)
         self.startupBehavior = startupBehavior
-        sidebarWidthTransaction = BrowserSidebarWidthTransaction(persistedWidth: persistedSidebarWidth)
         _ = isWindowFocusedBinding
         registerForNotices()
         browser.clearUndo = self
@@ -75,10 +71,7 @@ final class BrowserRootModel {
 
 extension BrowserRootModel {
     func prepareBrowser() async {
-        windowState?.captureSidebar(
-            width: Double(sidebarWidth),
-            isPresented: chrome.columnVisibility != .detailOnly
-        )
+        windowState?.captureSidebar(isPresented: chrome.columnVisibility != .detailOnly)
         guard !isPrepared, !isPreparingBrowser else { return }
         isPreparingBrowser = true
         defer { isPreparingBrowser = false }
@@ -87,28 +80,22 @@ extension BrowserRootModel {
             browser.presentStartPageForLaunch()
             address = ""
         }
-        if !selectedSpaceIsLocked, pages.showsOnlyNativeContent {
-            defersContentBlocking = true
-            isPrepared = true
-            synchronizeSelection()
-            return
-        }
-        await pages.prepareContentBlocking()
+        // A page waits for its content rules itself, a moment at most, so the
+        // window never waits for them, nor compiles them before it shows one.
+        defersContentBlocking = !selectedSpaceIsLocked && pages.showsOnlyNativeContent
         isPrepared = true
-        await pages.reconcileContentBlocking()
         synchronizeSelection()
+        // As in Safari, a window on the Start Page is ready to type in. One with no tab shows it too.
+        if !selectedSpaceIsLocked, (browser.shownTab?.surface ?? .startPage) == .startPage { chrome.openLocation() }
+        if !defersContentBlocking { await pages.reconcileContentBlocking() }
     }
 
-    @discardableResult
-    func prepareDeferredContentBlocking() -> Bool {
-        guard defersContentBlocking, !pages.showsOnlyNativeContent else { return false }
+    /// Compiles content blocking's rules once the window first shows a web
+    /// page, which waits for them itself.
+    func prepareDeferredContentBlocking() {
+        guard defersContentBlocking, !pages.showsOnlyNativeContent else { return }
         defersContentBlocking = false
-        Task { [self] in
-            await pages.prepareContentBlocking()
-            await pages.reconcileContentBlocking()
-            synchronizeSelection()
-        }
-        return true
+        Task { await pages.reconcileContentBlocking() }
     }
 
     func reconcilePages() {
@@ -152,38 +139,12 @@ extension BrowserRootModel {
         address = (page.live.displayURL ?? browser.shownTab?.address)?.absoluteString ?? ""
     }
 
-    /// True when the active window surface is the unified New Tab / Ask Home canvas
-    /// (non-private, unlocked Space showing an empty Space, Start Page, or Ask tab).
     var isShowingAskSurface: Bool {
-        guard !browser.isPrivateBrowsing, !selectedSpaceIsLocked else { return false }
-        guard let tab = browser.shownTab else { return true }
-        return tab.isStartPage || tab.nativeView == .ask
+        !browser.isPrivateBrowsing && !selectedSpaceIsLocked && browser.shownTab?.nativeView == .ask
     }
 
     func openNewTab() {
-        if !browser.isPrivateBrowsing, !selectedSpaceIsLocked {
-            if browser.shownTab?.isStartPage != true {
-                _ = browser.openNewTab()
-                pages.select()
-            }
-            chrome.openNewTab(isStartPageSelected: true)
-            return
-        }
-        chrome.openNewTab(isStartPageSelected: browser.shownTab?.surface == .startPage)
-    }
-
-    func submitAddress() {
-        let input = address
-        if browser.shownTab?.surface.showsPage == false {
-            guard browser.navigateSelectedTab(to: input) else { return }
-            pages.select()
-        } else {
-            pages.select()
-            guard pages.navigate(to: input) else { return }
-        }
-        address = (selectedPage?.live.displayURL ?? browser.shownTab?.address)?.absoluteString ?? input
-        isAddressEditing = false
-        AddressFocusAction.resign()
+        chrome.openNewTab(in: browser, pages: pages, spaceAccess: spaceAccess)
     }
 
     func synchronizeAfterSelectionChange() {
@@ -222,10 +183,7 @@ extension BrowserRootModel {
             showAddressAtOnce("")
             return
         }
-        if prepareDeferredContentBlocking() {
-            showAddressAtOnce(browser.shownTab?.url ?? "")
-            return
-        }
+        prepareDeferredContentBlocking()
         if browser.shownTab?.surface.showsPage != true, browser.shownCards.count < 2 {
             pages.leavePagePresentation()
         } else {

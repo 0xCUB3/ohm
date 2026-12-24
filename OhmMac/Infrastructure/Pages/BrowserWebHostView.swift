@@ -330,10 +330,6 @@ enum BrowserPagePresentation {
     /// engine treats it as hidden, as it does a tab the person switched away
     /// from.
     case hidden
-    /// On screen in a Space the person swipes to or from, which draws the
-    /// page as it moves. The engine keeps rendering the page, which takes no
-    /// input or focus until its Space settles.
-    case preview
     /// The page the window presents to the person.
     case presented
 }
@@ -350,7 +346,6 @@ protocol BrowserNativePageSurfaceLifecycle: AnyObject {
     /// Space did, while the view stayed in it; see
     /// `BrowserWebHostView.presentation`.
     func presentationDidChange(in host: BrowserWebHostView)
-    func presentationGeometryDidChange()
     /// Whether a page this view gives way to should stay on screen above the
     /// view that replaces it until that one has drawn. An engine whose page
     /// draws nothing for a few frames after it is shown again sets it, so a
@@ -360,7 +355,6 @@ protocol BrowserNativePageSurfaceLifecycle: AnyObject {
 
 extension BrowserNativePageSurfaceLifecycle {
     func presentationDidChange(in host: BrowserWebHostView) {}
-    func presentationGeometryDidChange() {}
     var holdsReplacedPageUntilDrawn: Bool { false }
 }
 
@@ -411,6 +405,10 @@ final class BrowserWebHostView: NSView {
     /// window: longer than SwiftUI takes to make and place the host replacing
     /// a dismantled one, which can take several turns of the main queue.
     private static let keptWebViewWait = Duration.milliseconds(500)
+    /// How long the page keeps its final place while a sidebar moves, a little longer than one takes, and
+    /// how its old picture fades meanwhile.
+    private static let layoutHold = Duration.milliseconds(500)
+    private static let pictureFade: TimeInterval = 0.22
 
     // MARK: - Variables
 
@@ -449,6 +447,10 @@ final class BrowserWebHostView: NSView {
     private var replacedWebView: NSView?
     private var replacedFramesLeft = 0
     private var replacedDisplayLink: CADisplayLink?
+    /// What this host shows over its page while the page moves to another
+    /// engine.
+    private var cover: BrowserPageEngineCover?
+    private var pageHold: PageHold?
 
     // MARK: - Actions - Hosting
 
@@ -486,6 +488,7 @@ final class BrowserWebHostView: NSView {
             }
         }
 
+        dropHold()
         let attachInterval = Self.lifecycleSignposter.beginInterval(
             "Attach Page View"
         )
@@ -541,6 +544,7 @@ final class BrowserWebHostView: NSView {
     }
 
     private func detach(keepingInWindow: Bool) {
+        dropHold()
         releaseReplacedWebView()
         awaitsWindow = false
         guard let hostedWebView else { return }
@@ -679,10 +683,67 @@ final class BrowserWebHostView: NSView {
         replaced.removeFromSuperview()
     }
 
+    /// Shows `cover` over the page, whichever view that is, or takes the last
+    /// one away.
+    func cover(with cover: BrowserPageEngineCover?) {
+        guard cover !== self.cover else { return }
+        if self.cover?.superview === self { self.cover?.removeFromSuperview() }
+        self.cover = cover
+        guard let cover else { return }
+        cover.frame = bounds
+        addSubview(cover)
+    }
+
+    /// Keeps the page where it is in the window while a sidebar moves beside it, and lays it out once for where it
+    /// ends up, `change` inside its place now. A picture of what it showed fades over it there.
+    func holdLayout(insetBy change: NSEdgeInsets, pictured page: BrowserPage) {
+        let place = pageHold?.place ?? convert(bounds, to: nil)
+        let start = pageHold?.end ?? place
+        let end = NSRect(
+            x: start.minX + change.left, y: start.minY + change.bottom,
+            width: start.width - change.left - change.right, height: start.height - change.top - change.bottom)
+        guard end.width > 200 else { return endHold() }
+        pageHold?.steps.cancel()
+        clipsToBounds = true
+        let steps = Task { [weak self] in
+            async let isOver: Void? = try? Task.sleep(for: Self.layoutHold)
+            let picture = await page.picture()
+            guard !Task.isCancelled, let self else { return }
+            pageHold?.place = end
+            if let picture { fade(PagePicture(of: picture, at: place), once: page) }
+            layoutHostedWebView()
+            await isOver
+            if !Task.isCancelled { endHold() }
+        }
+        pageHold = PageHold(place: place, end: end, steps: steps)
+    }
+
+    private func fade(_ picture: PagePicture, once page: BrowserPage) {
+        addSubview(picture, positioned: .above, relativeTo: hostedWebView)
+        Task {
+            await page.drawing()
+            picture.fade(over: Self.pictureFade)
+        }
+    }
+
+    private func endHold() {
+        guard let pageHold else { return }
+        pageHold.steps.cancel()
+        self.pageHold = nil
+        layoutHostedWebView()
+        titleBarTracker.checkPointerSoon()
+    }
+
+    /// Ends the hold for a page that leaves, with what is left of its picture.
+    private func dropHold() {
+        endHold()
+        for case let picture as PagePicture in subviews { picture.removeFromSuperview() }
+    }
+
     // MARK: - Actions - Showing
 
     /// Puts `webView`, which this host claimed, on screen here, beneath
-    /// `replaced` while that one is held there.
+    /// `replaced` while that one is held there, and beneath the cover.
     private func show(
         _ webView: NSView, focusRestoration: BrowserWebFocusRestorationController?, below replaced: NSView? = nil
     ) {
@@ -719,8 +780,8 @@ final class BrowserWebHostView: NSView {
         let addInterval = Self.lifecycleSignposter.beginInterval(
             "Add Page View Subview"
         )
-        if let replaced, replaced.superview === self {
-            addSubview(webView, positioned: .below, relativeTo: replaced)
+        if let above = [replaced, cover].compactMap({ $0 }).first(where: { $0.superview === self }) {
+            addSubview(webView, positioned: .below, relativeTo: above)
         } else {
             addSubview(webView)
         }
@@ -908,7 +969,7 @@ final class BrowserWebHostView: NSView {
     override func layout() {
         super.layout()
         layoutHostedWebView()
-        titleBarTracker.checkPointerSoon()
+        if pageHold == nil { titleBarTracker.checkPointerSoon() }
     }
 
     override func resizeSubviews(withOldSize oldSize: NSSize) {
@@ -918,12 +979,10 @@ final class BrowserWebHostView: NSView {
     }
 
     private func layoutHostedWebView() {
-        guard !bounds.isEmpty,
-            let hostedWebView,
-            hostedWebView.superview === self,
-            hostedWebView.frame != bounds
-        else { return }
-        hostedWebView.frame = bounds
+        guard !bounds.isEmpty, let hostedWebView, hostedWebView.superview === self else { return }
+        let place = pageHold.map { convert($0.place, from: nil) } ?? bounds
+        if hostedWebView.frame != place { hostedWebView.frame = place }
+        for case let picture as PagePicture in subviews { picture.frame = convert(picture.place, from: nil) }
     }
 
     // MARK: - Actions - Window
@@ -934,6 +993,7 @@ final class BrowserWebHostView: NSView {
             releaseReplacedWebView()
             firstResponderObservation = nil
             stopWatchingWindow()
+            dropHold()
         }
         super.viewWillMove(toWindow: newWindow)
     }
@@ -980,6 +1040,48 @@ final class BrowserWebHostView: NSView {
             titleBarTrackingArea = area
         }
         titleBarTracker.checkPointerSoon()
+    }
+}
+
+/// Where a page stays in the window while a sidebar moves beside it, and where it ends up.
+private struct PageHold {
+    var place: NSRect
+    let end: NSRect
+    let steps: Task<Void, Never>
+}
+
+/// What a page showed, at the place in the window where it showed it.
+private final class PagePicture: NSView {
+    let place: NSRect
+
+    init(of picture: CGImage, at place: NSRect) {
+        self.place = place
+        super.init(frame: .zero)
+        let layer = CALayer()
+        layer.contents = picture
+        layer.contentsGravity = .topLeft
+        layer.contentsScale = CGFloat(picture.width) / max(1, place.width)
+        self.layer = layer
+        wantsLayer = true
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+    /// Fades out and goes. The animator ends at once for a view that is new in the layout it is asked in.
+    func fade(over duration: TimeInterval) {
+        let fade = CABasicAnimation(keyPath: "opacity")
+        fade.fromValue = 1
+        fade.duration = duration
+        fade.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+        CATransaction.begin()
+        CATransaction.setCompletionBlock { [weak self] in
+            MainActor.assumeIsolated { self?.removeFromSuperview() }
+        }
+        layer?.opacity = 0
+        layer?.add(fade, forKey: "fade")
+        CATransaction.commit()
     }
 }
 

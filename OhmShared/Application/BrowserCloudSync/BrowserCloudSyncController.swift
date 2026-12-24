@@ -42,24 +42,8 @@ final class BrowserCloudSyncController {
         }
     }
 
-    var accountState: CloudAccountState { status.account }
-
-    var phase: CloudSyncPhase { status.phase }
-
-    var lastAttemptAt: Date? { status.lastAttemptAt }
-    var lastSuccessAt: Date? { status.lastSuccessAt }
-    var requiresAppUpdate: Bool { status.requiresAppUpdate }
-    var cloudDataWasRemoved: Bool { status.cloudDataRemoved }
-    var conflict: BrowserCloudSyncConflictSummary? { status.conflict.map(BrowserCloudSyncConflictSummary.init) }
-
-    /// What the error line says: a failure in the platform's own words, or
-    /// the words for the reason the core found, which for this device's
-    /// unsaved changes are what the platform knows of them.
-    var errorDescription: String? {
-        guard let problem = status.problem else { return status.failureMessage }
-        guard problem.reportsError else { return nil }
-        return problem.message.map { String(localized: $0) } ?? localErrorDescription
-    }
+    /// How the two copies compare while the person has to choose one.
+    var conflict: CloudContentComparison? { status.conflict }
 
     /// Why this device's changes cannot reach sync: the core could not stage
     /// the latest edits, or could not save them.
@@ -124,18 +108,13 @@ final class BrowserCloudSyncController {
         await run(StartCloudSync())
     }
 
-    func syncNow() async {
+    /// Fetches and sends now, or starts again a launch that couldn't.
+    func refresh() async {
         await run(RequestCloudSync())
     }
 
     func localChangesDidStage() async {
         await run(NotifyCloudLocalChanges())
-    }
-
-    /// Called only after the settings confirmation. A full pull merges content;
-    /// it never chooses either side as an authoritative replacement.
-    func pullFromICloud() async {
-        await run(RequestCloudPull())
     }
 
     func resolveUsingThisDevice(matching token: UUID? = nil) async {
@@ -271,7 +250,7 @@ final class BrowserCloudSyncController {
         guard !isTransportStateOpen else { return }
         let legacy = try core.query(CloudTransport()).isAdopted ? nil : legacyState?.read()
         let core = core
-        let open = OpenCloudTransport(recordSchema: BrowserCloudRecordCodec.currentSchemaVersion, legacy: legacy)
+        let open = OpenCloudTransport(recordSchema: BrowserCloudRecordCodec.transportVersion, legacy: legacy)
         try await Task.detached(priority: .utility) { _ = try core.transport(open) }.value
         isTransportStateOpen = true
     }

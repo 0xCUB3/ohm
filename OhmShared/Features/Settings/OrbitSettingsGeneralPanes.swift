@@ -1,67 +1,7 @@
 import OhmCore
 import SwiftUI
 
-// MARK: - General & Appearance & Engine
-
-#if os(macOS)
-    private struct OrbitAppIconPicker: View {
-        // MARK: - Variables
-
-        private let dock = BrowserMacDockTile.shared
-        @State private var selected =
-            BrowserMacDockTile.shared.defaults.string(forKey: BrowserMacAppIconAssets.preferenceKey) ?? ""
-        @State private var custom = BrowserMacCustomAppIcon.stored(in: BrowserMacDockTile.shared.defaults) ?? .standard
-
-        var body: some View {
-            HStack {
-                OrbitSettingsPlatform.appIconPreview(named: selected, custom: custom, defaults: dock.defaults)
-                    .resizable()
-                    .frame(width: 52, height: 52)
-                    .accessibilityHidden(true)
-                Picker("App icon", selection: Binding(get: { selected }, set: select)) {
-                    Text("Ohm").tag("")
-                    ForEach(SpaceHouse.all, id: \.self) { house in
-                        if let name = house.appIconName {
-                            Text(house.title).tag(name)
-                        }
-                    }
-                    Text("Custom").tag(BrowserMacCustomAppIcon.name)
-                }
-            }
-            if selected == BrowserMacCustomAppIcon.name {
-                HStack {
-                    ForEach(Array([\BrowserMacCustomAppIcon.Face.top, \.middle, \.bottom].enumerated()), id: \.offset) {
-                        index, key in
-                        ColorPicker("Color \(index + 1)", selection: color(key), supportsOpacity: false)
-                    }
-                }
-            }
-        }
-
-        // MARK: - Actions - Selection
-
-        private func select(_ name: String) {
-            if name == BrowserMacCustomAppIcon.name ? dock.wear(custom) : dock.select(name) {
-                selected = name
-            }
-        }
-
-        private func color(_ key: WritableKeyPath<BrowserMacCustomAppIcon.Face, BrowserMacCustomAppIcon.Swatch>)
-            -> Binding<Color>
-        {
-            Binding {
-                let swatch = custom.picked[keyPath: key]
-                return Color(.sRGB, red: swatch.red, green: swatch.green, blue: swatch.blue)
-            } set: { value in
-                guard let rgb = OrbitSettingsPlatform.srgbComponents(of: value) else { return }
-                var face = custom.picked
-                face[keyPath: key] = .init(red: rgb.red, green: rgb.green, blue: rgb.blue)
-                let replacement = BrowserMacCustomAppIcon(colors: face)
-                if dock.wear(replacement) { custom = replacement }
-            }
-        }
-    }
-#endif
+// MARK: - General
 
 struct OrbitGeneralSettingsPane: View {
     // MARK: - Types
@@ -72,15 +12,19 @@ struct OrbitGeneralSettingsPane: View {
 
     // MARK: - Static Variables
 
-    private static let workingShelfKey = "ohm.ask.workingShelfEnabled"
+    static let workingShelfKey = "ohm.ask.workingShelfEnabled"
     private static let legacyRowLayoutKey = "ohm.ask.sidebarRowLayout.v1"
 
     // MARK: - Variables
 
-    let browser: BrowserStore
     let searchCatalog: BrowserSearchCatalog
+    #if os(iOS)
+        let core: OhmKernel
+    #endif
+    @State private var preferences = BrowserAppPreferenceStore.shared
     @State private var appearance = BrowserDeviceAppearanceStore.shared
-    @AppStorage(Self.workingShelfKey) private var workingShelfEnabled = true
+
+    // MARK: - Actions - Migration
 
     /// Migrates the legacy `workingShelfEnabled` preference from the removed row-layout JSON once.
     @discardableResult
@@ -97,434 +41,165 @@ struct OrbitGeneralSettingsPane: View {
         defaults.set(legacyValue, forKey: workingShelfKey)
         return legacyValue
     }
-    #if os(macOS)
-        @State private var engineFailure: String?
-        @State private var newRuleDomain = ""
-        @State private var newRuleEngine: EngineKind?
-        @AppStorage("ohm.emptyPage.showsFavorites") private var showsFavoritesOnBlankPage = false
 
-        private var defaultEngine: EngineKind {
-            browser.core.state.engines?.engines.first(where: \.isDefault)?.kind
-                ?? BrowserEngineRegistration.current.kind
-        }
-
-        private var availableEngines: [EngineKind] {
-            browser.core.state.engines?.engines.map(\.kind) ?? [BrowserEngineRegistration.current.kind]
-        }
-
-        private var engineRules: [SiteEngineRule] {
-            browser.core.state.enginePreferences.rules.sorted { $0.origin.displayName < $1.origin.displayName }
-        }
-    #endif
+    // MARK: - Body
 
     var body: some View {
-        Form {
-            Section("Appearance") {
-                Picker("Theme", selection: $appearance.mode) {
-                    ForEach(BrowserAppearanceMode.all, id: \.self) { mode in
-                        Text(mode.title).tag(mode)
+        #if os(macOS)
+            VStack(spacing: 0) {
+                BrowserDefaultBrowserRow()
+                OrbitSettingsForm {
+                    OrbitSettingsPopUp(SettingsItem.startupBehavior.title, selection: $preferences.startupBehavior) {
+                        ForEach([StartupBehavior.lastActiveTab, .showStartPage], id: \.self) { Text($0.title).tag($0) }
                     }
-                }
-                .pickerStyle(.segmented)
-                #if os(macOS)
-                    OrbitAppIconPicker()
-                    Toggle("Sidebar on right", isOn: $appearance.sidebarOnRight)
-                    Toggle("Show favorites on blank page", isOn: $showsFavoritesOnBlankPage)
-                #endif
-                Toggle(isOn: $workingShelfEnabled) {
-                    Text("Working section")
-                    #if os(macOS)
-                        Text("Group background running threads into a collapsible Working shelf at the bottom.")
-                    #else
-                        Text("Group background running threads into a collapsible Working section.")
-                    #endif
+                    Toggle(isOn: $preferences.confirmsQuit) { Text(SettingsItem.confirmsQuit.title) }
+
+                    OrbitSettingsPictures(
+                        title: "Appearance", choices: BrowserAppearanceMode.all, selection: $appearance.mode
+                    ) {
+                        String(localized: $0.title)
+                    } picture: { mode in
+                        window(in: mode.colorScheme ?? .light)
+                            .overlay {
+                                // The system's is light by day and dark by night.
+                                if mode.colorScheme == nil {
+                                    window(in: .dark).mask(alignment: .trailing) { Rectangle().frame(width: 35) }
+                                }
+                            }
+                    }
+                    .orbitSettingsGroup()
+
+                    OrbitSettingsRow(SettingsItem.appIcon.title) {
+                        OhmIconPicker(selection: $appearance.iconBackground)
+                    }
+                    .orbitSettingsGroup()
+
+                    OrbitSettingsPictures(
+                        title: "Command bar opens with", choices: OrbitCommandBarMode.allCases,
+                        selection: $appearance.defaultCommandBarMode
+                    ) {
+                        $0.title
+                    } picture: {
+                        commandBar($0)
+                    }
+                    .orbitSettingsGroup()
                 }
             }
-
-            Section("Search") {
-                #if os(macOS)
-                    Picker("Default Command Bar Mode", selection: $appearance.defaultCommandBarMode) {
-                        ForEach(OrbitCommandBarMode.allCases) { mode in
+        #else
+            Form {
+                Section("Appearance") {
+                    Picker("Theme", selection: $appearance.mode) {
+                        ForEach(BrowserAppearanceMode.all, id: \.self) { mode in
                             Text(mode.title).tag(mode)
                         }
                     }
                     .pickerStyle(.segmented)
-                #endif
-                if !searchCatalog.defaultChoices.isEmpty {
-                    Picker(
-                        "Search Engine",
-                        selection: Binding(
-                            get: {
-                                searchCatalog.defaultProvider?.name ?? searchCatalog.defaultChoices.first?.name ?? ""
-                            },
-                            set: { name in
-                                if let provider = searchCatalog.defaultChoices.first(where: { $0.name == name }) {
-                                    try? searchCatalog.setDefault(provider)
-                                }
-                            }
-                        )
-                    ) {
-                        ForEach(searchCatalog.defaultChoices, id: \.name) { provider in
-                            Text(provider.title).tag(provider.name)
-                        }
-                    }
                 }
-                Toggle(
-                    "Search Suggestions",
-                    isOn: Binding(
-                        get: { searchCatalog.suggestionsEnabled },
-                        set: { searchCatalog.setSuggestionsEnabled($0) }
-                    )
-                )
-            }
 
-            #if os(macOS)
                 Section {
-                    if availableEngines.count > 1 {
-                        Picker(
-                            "Default Engine",
-                            selection: Binding(
-                                get: { defaultEngine },
-                                set: { selectDefaultEngine($0) }
-                            )
-                        ) {
-                            ForEach(availableEngines, id: \.self) { engine in
-                                Text(engine.title).tag(engine)
-                            }
-                        }
-                        .pickerStyle(.segmented)
-                    } else {
-                        LabeledContent("Default Engine") {
-                            Text(defaultEngine.title)
-                                .foregroundStyle(.secondary)
-                        }
-                    }
-
-                    if browser.core.state.enginePreferences.defaultEngine != nil {
-                        Button("Use Recommended Engine") { selectDefaultEngine(nil) }
-                    }
-
-                    if availableEngines.count > 1 {
-                        HStack(spacing: 8) {
-                            TextField("example.com", text: $newRuleDomain)
-                                .onSubmit(addEngineRule)
-                            Picker(
-                                "Engine",
-                                selection: Binding(
-                                    get: { preferredNewRuleEngine },
-                                    set: { newRuleEngine = $0 }
-                                )
-                            ) {
-                                ForEach(availableEngines, id: \.self) { engine in
-                                    Text(engine.title).tag(engine)
-                                }
-                            }
-                            .labelsHidden()
-                            .frame(width: 116)
-                            Button("Add Rule", action: addEngineRule)
-                                .disabled(newRuleDomain.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                        }
-                    }
-
-                    if !engineRules.isEmpty {
-                        ForEach(engineRules, id: \.origin) { rule in
-                            HStack(spacing: 8) {
-                                Text(rule.origin.displayName)
-                                Spacer()
-                                if availableEngines.count > 1 {
-                                    Picker(
-                                        "Engine",
-                                        selection: Binding(
-                                            get: { rule.engine },
-                                            set: { updateEngineRule(rule, to: $0) }
-                                        )
-                                    ) {
-                                        ForEach(availableEngines, id: \.self) { engine in
-                                            Text(engine.title).tag(engine)
-                                        }
-                                    }
-                                    .labelsHidden()
-                                    .frame(width: 116)
-                                } else {
-                                    Text(rule.engine.title)
-                                        .foregroundStyle(.secondary)
-                                }
-                                Button("Remove", systemImage: "minus.circle") {
-                                    forgetEngineRule(rule.origin)
-                                }
-                                .labelStyle(.iconOnly)
-                                .buttonStyle(.borderless)
-                            }
-                        }
-                    }
-
-                    if let engineFailure {
-                        Text(engineFailure)
-                            .font(.caption)
-                            .foregroundStyle(.red)
-                    }
+                    OhmIconPicker(selection: $appearance.iconBackground)
                 } header: {
-                    Text("Browser Engine")
-                } footer: {
-                    Text(
-                        "Choose WebKit or Chromium as your default engine for new pages. Open pages keep their current engine."
+                    Text(SettingsItem.appIcon.title)
+                }
+
+                Section("Tabs") {
+                    Picker(selection: $preferences.startupBehavior) {
+                        ForEach(StartupBehavior.all, id: \.self) { Text($0.title).tag($0) }
+                    } label: {
+                        Text(SettingsItem.startupBehavior.title)
+                    }
+                    Toggle(isOn: focusesNewTabs) { Text("When a link opens a new tab, make it active") }
+                }
+
+                Section("Search") {
+                    engine("Search Engine", searchCatalog.defaultProvider, choose: searchCatalog.setDefault)
+                    engine(
+                        "Private window search engine", searchCatalog.privateDefaultProvider,
+                        choose: searchCatalog.setPrivateDefault)
+                    Toggle(
+                        "Search Suggestions",
+                        isOn: Binding(
+                            get: { searchCatalog.suggestionsEnabled },
+                            set: { searchCatalog.setSuggestionsEnabled($0) }
+                        )
                     )
                 }
-            #endif
-        }
-        .formStyle(.grouped)
+            }
+            .formStyle(.grouped)
+        #endif
     }
 
     #if os(macOS)
-        private var preferredNewRuleEngine: EngineKind {
-            if let newRuleEngine, availableEngines.contains(newRuleEngine) {
-                return newRuleEngine
-            }
-            return availableEngines.first { $0 != defaultEngine } ?? defaultEngine
-        }
+        // MARK: - Actions - Drawing
 
-        private func selectDefaultEngine(_ engine: EngineKind?) {
-            do {
-                try browser.core.send(SelectDefaultEngine(engine: engine))
-                engineFailure = nil
-            } catch {
-                engineFailure = error.localizedDescription
-            }
-        }
-
-        private func addEngineRule() {
-            guard let origin = SiteOrigin(domainInput: newRuleDomain) else {
-                if !newRuleDomain.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                    engineFailure = String(localized: "Enter a valid domain such as example.com.")
+        private func window(in scheme: ColorScheme) -> some View {
+            VStack(alignment: .leading, spacing: 5) {
+                OrbitSettingsPictureLights()
+                    .padding(4)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(.quaternary)
+                Group {
+                    OrbitSettingsPictureBar(isAccent: true, width: 24)
+                    OrbitSettingsPictureBar(width: 58)
+                    OrbitSettingsPictureBar(width: 44)
                 }
-                return
+                .padding(.leading, 6)
             }
-            do {
-                try browser.core.send(
-                    EditEngineRule(previousOrigin: nil, origin: origin, engine: preferredNewRuleEngine))
-                newRuleDomain = ""
-                engineFailure = nil
-            } catch {
-                engineFailure = error.localizedDescription
-            }
+            .frame(width: 70, height: 48, alignment: .top)
+            .background(Color(nsColor: .textBackgroundColor))
+            .environment(\.colorScheme, scheme)
         }
 
-        private func updateEngineRule(_ rule: SiteEngineRule, to engine: EngineKind) {
-            guard rule.engine != engine else { return }
-            do {
-                try browser.core.send(EditEngineRule(previousOrigin: rule.origin, origin: rule.origin, engine: engine))
-                engineFailure = nil
-            } catch {
-                engineFailure = error.localizedDescription
+        /// An address and what it finds, or a question and its answer.
+        private func commandBar(_ mode: OrbitCommandBarMode) -> some View {
+            VStack(alignment: .leading, spacing: 5) {
+                if mode == .search {
+                    HStack(spacing: 3) {
+                        Image(systemName: "magnifyingglass").font(.system(size: 7, weight: .bold))
+                        OrbitSettingsPictureBar(isAccent: true, width: 26)
+                    }
+                    OrbitSettingsPictureBar()
+                    OrbitSettingsPictureBar()
+                    OrbitSettingsPictureBar(width: 40)
+                } else {
+                    OrbitSettingsPictureBar(isAccent: true, width: 30, height: 9)
+                        .frame(maxWidth: .infinity, alignment: .trailing)
+                    OrbitSettingsPictureBar(width: 46)
+                    OrbitSettingsPictureBar(width: 34)
+                    OrbitSettingsPictureBar(width: 40)
+                }
             }
+            .padding(7)
+        }
+    #else
+        // MARK: - Actions - Rows
+
+        private var focusesNewTabs: Binding<Bool> {
+            Binding(
+                get: { core.state.linkPreferences?.focusesNewTabs == true },
+                set: { _ = try? core.send(SetLinkBehavior(behavior: .focusesNewTabs, isOn: $0)) })
         }
 
-        private func forgetEngineRule(_ origin: SiteOrigin) {
-            do {
-                try browser.core.send(ForgetEngineRule(origin: origin))
-                engineFailure = nil
-            } catch {
-                engineFailure = error.localizedDescription
+        @ViewBuilder
+        private func engine(
+            _ title: LocalizedStringKey, _ provider: SearchProvider?,
+            choose: @escaping (SearchProvider) throws -> Void
+        ) -> some View {
+            let choices = searchCatalog.defaultChoices
+            if !choices.isEmpty {
+                Picker(
+                    title,
+                    selection: Binding(
+                        get: { provider?.name ?? choices.first?.name ?? "" },
+                        set: { name in
+                            if let chosen = choices.first(where: { $0.name == name }) { try? choose(chosen) }
+                        })
+                ) {
+                    ForEach(choices, id: \.name) { Text($0.title).tag($0.name) }
+                }
             }
         }
     #endif
-}
-
-// MARK: - Ad Blocker
-
-struct OrbitAdBlockerSettingsPane: View {
-    // MARK: - Variables
-
-    let browser: BrowserStore
-    let core: OhmKernel
-    let spaceAccess: BrowserSpaceAccessController
-    let filterListUpdater: BrowserFilterListUpdater?
-
-    @State private var isUpdatingLists = false
-    @State private var updateStatus: String?
-    @State private var updateFailed = false
-    @State private var newExceptionDomain = ""
-    @State private var exceptionError: String?
-
-    private var blockingSites: [SiteContentBlocking] {
-        var seen = Set<SiteOrigin>()
-        return core.state.blockingSites
-            .filter { seen.insert($0.origin).inserted }
-            .sorted {
-                $0.origin.displayName.localizedCaseInsensitiveCompare($1.origin.displayName) == .orderedAscending
-            }
-    }
-
-    private func filterListSummary(for lists: FilterLists) -> String {
-        let activeCount = lists.lists.filter(\.isOn).count + lists.customLists.count
-        let failingCount =
-            lists.lists.filter { $0.isOn && $0.isFailing }.count
-            + lists.customLists.filter(\.isFailing).count
-        let countLabel =
-            activeCount == 1
-            ? String(localized: "1 list active")
-            : String(localized: "\(activeCount) lists active")
-        if failingCount > 0 {
-            let failureLabel =
-                failingCount == 1
-                ? String(localized: "1 failed")
-                : String(localized: "\(failingCount) failed")
-            return "\(countLabel) · \(failureLabel)"
-        }
-        return countLabel
-    }
-
-    var body: some View {
-        let lists = core.state.filterLists
-        let lastUpdated = (lists.lists.compactMap(\.updatedAt) + lists.customLists.compactMap(\.updatedAt)).max()
-        Form {
-            Section {
-                Picker(
-                    "Protection Level",
-                    selection: Binding(
-                        get: { lists.level },
-                        set: { _ = try? core.send(SetContentBlockingLevel(level: $0)) }
-                    )
-                ) {
-                    ForEach(ContentBlockingLevel.all, id: \.self) { level in
-                        Text(level.title).tag(level)
-                    }
-                }
-                .pickerStyle(.segmented)
-
-                LabeledContent("Filter Lists", value: filterListSummary(for: lists))
-
-                if let lastUpdated {
-                    LabeledContent(
-                        "Last Updated",
-                        value: lastUpdated.formatted(date: .abbreviated, time: .shortened)
-                    )
-                }
-
-                HStack {
-                    Button {
-                        Task { await updateFilterLists() }
-                    } label: {
-                        if isUpdatingLists {
-                            HStack(spacing: 6) {
-                                ProgressView().controlSize(.small)
-                                Text("Updating Filter Lists…")
-                            }
-                        } else {
-                            Text("Update Filter Lists")
-                        }
-                    }
-                    .disabled(isUpdatingLists)
-
-                    Spacer()
-
-                    if let updateStatus {
-                        Text(updateStatus)
-                            .font(.caption)
-                            .foregroundStyle(updateFailed ? Color.red : Color.secondary)
-                    }
-                }
-            } header: {
-                Text("Content Blocking")
-            } footer: {
-                Text(lists.level.summary)
-            }
-
-            Section("Paused Sites") {
-                HStack(spacing: 8) {
-                    TextField("example.com", text: $newExceptionDomain)
-                        .onSubmit(addException)
-                    Button("Add Exception", action: addException)
-                        .disabled(newExceptionDomain.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                }
-
-                if let exceptionError {
-                    Text(exceptionError)
-                        .font(.caption)
-                        .foregroundStyle(.red)
-                }
-
-                if blockingSites.isEmpty {
-                    Text("No site exceptions")
-                        .foregroundStyle(.secondary)
-                } else {
-                    ForEach(blockingSites, id: \.origin) { site in
-                        HStack {
-                            Text(site.origin.displayName)
-                            Spacer()
-                            Button("Enable Blocking", systemImage: "shield") {
-                                _ = try? core.send(
-                                    SetSiteContentBlocking(
-                                        spaceID: site.spaceID, origin: site.origin, blocks: true)
-                                )
-                            }
-                            .buttonStyle(.borderless)
-                        }
-                    }
-                }
-            }
-        }
-        .formStyle(.grouped)
-    }
-
-    private func addException() {
-        guard
-            let space = browser.spaceModel(browser.selectedSpaceID) ?? browser.spaceModels.first
-        else {
-            exceptionError = String(localized: "No active Space available.")
-            return
-        }
-        guard !spaceAccess.isLocked(space) else {
-            exceptionError = String(localized: "Unlock \(space.settings.name) before adding site exceptions.")
-            return
-        }
-        guard let origin = SiteOrigin(domainInput: newExceptionDomain) else {
-            if !newExceptionDomain.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                exceptionError = String(localized: "Enter a valid domain such as example.com.")
-            }
-            return
-        }
-        do {
-            try core.send(SetSiteContentBlocking(spaceID: space.id, origin: origin, blocks: false))
-            newExceptionDomain = ""
-            exceptionError = nil
-        } catch {
-            exceptionError = error.localizedDescription
-        }
-    }
-
-    private func updateFilterLists() async {
-        isUpdatingLists = true
-        updateFailed = false
-        defer { isUpdatingLists = false }
-        do {
-            try core.send(RefreshFilterLists())
-        } catch {
-            updateFailed = true
-            updateStatus = error.localizedDescription
-            return
-        }
-        guard let filterListUpdater else {
-            updateFailed = true
-            updateStatus = String(localized: "Filter list updater unavailable")
-            return
-        }
-        await filterListUpdater.check()
-        let updatedLists = core.state.filterLists
-        let failingCount =
-            updatedLists.lists.filter { $0.isOn && $0.isFailing }.count
-            + updatedLists.customLists.filter(\.isFailing).count
-        if failingCount > 0 {
-            updateFailed = true
-            updateStatus =
-                failingCount == 1
-                ? String(localized: "1 list failed to update")
-                : String(localized: "\(failingCount) lists failed to update")
-        } else {
-            updateFailed = false
-            updateStatus = String(localized: "Up to date")
-        }
-    }
 }
 
 // MARK: - Spaces
@@ -534,57 +209,120 @@ struct OrbitSpacesSettingsPane: View {
     let spaceAccess: BrowserSpaceAccessController
     let dataDeleter: any BrowserSpaceDataDeleting
 
-    @State private var renamingSpace: SpaceModel?
-    @State private var draftName = ""
-    @State private var renameError: String?
+    #if os(macOS)
+        @State private var selectedSpaceID: UUID?
+        @State private var renameError: String?
+    #endif
+    @State private var editedSpace: SpaceSheet.Subject?
     @State private var deletingSpace: SpaceModel?
     @State private var errorMessage: String?
 
     var body: some View {
-        Form {
-            Section {
-                ForEach(browser.spaceModels) { space in
-                    let isLocked = spaceAccess.isLocked(space)
-                    HStack(spacing: 10) {
-                        Image(systemName: space.settings.symbol)
-                            .frame(width: 20)
-                            .foregroundStyle(.secondary)
-                        Text(space.settings.name)
-                            .fontWeight(.medium)
-                        if isLocked {
-                            Image(systemName: "lock.fill")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                        }
-                        if browser.selectedSpaceID == space.id {
-                            Text("Active")
-                                .font(.caption2)
-                                .padding(.horizontal, 6)
-                                .padding(.vertical, 1)
-                                .background(.secondary.opacity(0.16), in: Capsule())
-                        }
-                        Spacer()
-                        #if os(macOS)
-                            if !isLocked || browser.spaceModels.count > 1 {
-                                Menu {
-                                    spaceActionMenuItems(for: space)
-                                } label: {
-                                    Image(systemName: "ellipsis")
-                                        .foregroundStyle(.secondary)
-                                }
-                                .menuStyle(.borderlessButton)
-                                .menuIndicator(.hidden)
-                                .fixedSize()
-                                .help("Space Actions")
-                                .accessibilityLabel("Space Actions")
+        content
+            .sheet(item: $editedSpace) { SpaceSheet($0, browser: browser, access: spaceAccess) }
+            .confirmationDialog(
+                "Delete “\(deletingSpace?.settings.name ?? "")”?",
+                isPresented: .isPresent($deletingSpace),
+                titleVisibility: .visible
+            ) {
+                if let space = deletingSpace {
+                    Button("Delete Space", role: .destructive) {
+                        deletingSpace = nil
+                        Task {
+                            do {
+                                try await browser.deleteSpace(space.id, dataDeleter: dataDeleter)
+                                errorMessage = nil
+                            } catch {
+                                errorMessage = error.localizedDescription
                             }
-                        #endif
+                        }
                     }
-                    .contentShape(Rectangle())
-                    .contextMenu {
-                        spaceActionMenuItems(for: space)
+                }
+                Button("Cancel", role: .cancel) { deletingSpace = nil }
+            } message: {
+                if deletingSpace?.settings.requiresAuthentication == true {
+                    Text("Everything in it is deleted, with its chats, passwords and passkeys.")
+                } else {
+                    Text(
+                        "Its tabs, history and website data are deleted. Your chats, passwords and passkeys are kept.")
+                }
+            }
+    }
+
+    #if os(macOS)
+        private var selectedSpace: SpaceModel? {
+            browser.spaceModel(selectedSpaceID ?? browser.selectedSpaceID) ?? browser.spaceModels.first
+        }
+
+        private var content: some View {
+            OrbitSettingsListDetail {
+                List(
+                    selection: Binding(get: { selectedSpace?.id }, set: { selectedSpaceID = $0 ?? selectedSpaceID })
+                ) {
+                    ForEach(browser.spaceModels) { space in
+                        HStack {
+                            Label(space.settings.name, systemImage: space.settings.symbol)
+                            Spacer()
+                            if spaceAccess.isLocked(space) {
+                                Image(systemName: "lock.fill").accessibilityLabel("Space Locked")
+                            }
+                        }
+                        .frame(height: 32)
+                        .listRowSeparator(.hidden)
+                        .listItemTint(.monochrome)
                     }
-                    #if os(iOS)
+                }
+            } detail: {
+                if let space = selectedSpace {
+                    OrbitSettingsForm {
+                        if spaceAccess.isLocked(space) {
+                            OrbitSettingsLockedSpaceSection(
+                                space: space, spaceAccess: spaceAccess,
+                                description: "Unlock \(space.settings.name) to change its settings.")
+                        } else {
+                            OrbitSettingsRow("Name") {
+                                OrbitSpaceNameField(name: space.settings.name) { rename(space, to: $0) }
+                            }
+                            OrbitSettingsCaption(failure: renameError)
+                            Button("Edit Space…") { editedSpace = .edit(space.id) }
+                            OrbitSpaceBrowsingRows(browser: browser, space: space)
+                        }
+                    }
+                    .id(space.id)
+                    .frame(maxHeight: .infinity, alignment: .top)
+                }
+            } footer: {
+                Button("New Space…", systemImage: "plus") { editedSpace = .new }
+                    .orbitSettingsListButton()
+                    .help("New Space")
+                Button("Delete Space", systemImage: "minus") { deletingSpace = selectedSpace }
+                    .orbitSettingsListButton()
+                    .help("Delete Space")
+                    .disabled(browser.spaceModels.count < 2)
+                OrbitSettingsCaption(failure: errorMessage)
+            }
+        }
+    #else
+        private var content: some View {
+            Form {
+                Section {
+                    ForEach(browser.spaceModels) { space in
+                        let isLocked = spaceAccess.isLocked(space)
+                        Group {
+                            if browser.isPrivateBrowsing {
+                                // A private Space keeps nothing, so there is nothing to set.
+                                spaceRow(space, isLocked: isLocked)
+                            } else {
+                                NavigationLink {
+                                    OrbitMobileSpaceSettings(browser: browser, space: space, spaceAccess: spaceAccess)
+                                } label: {
+                                    spaceRow(space, isLocked: isLocked)
+                                }
+                            }
+                        }
+                        .contextMenu {
+                            spaceActionMenuItems(for: space)
+                        }
                         .swipeActions(edge: .trailing, allowsFullSwipe: false) {
                             if browser.spaceModels.count > 1 {
                                 Button("Delete", systemImage: "trash") {
@@ -593,147 +331,103 @@ struct OrbitSpacesSettingsPane: View {
                                 .tint(.red)
                             }
                             if !isLocked {
-                                Button("Rename", systemImage: "pencil") {
-                                    beginRenaming(space)
-                                }
-                                .tint(.accentColor)
+                                Button("Edit", systemImage: "pencil") { editedSpace = .edit(space.id) }
+                                    .tint(.accentColor)
                             }
                         }
-                    #endif
-                }
-
-                Button("New Space", systemImage: "plus") {
-                    do {
-                        try browser.addSpace()
-                        errorMessage = nil
-                    } catch {
-                        errorMessage = error.localizedDescription
                     }
-                }
 
-                if let errorMessage {
-                    Text(errorMessage)
-                        .font(.caption)
-                        .foregroundStyle(.red)
-                }
-            } header: {
-                Text("Spaces")
-            } footer: {
-                Text("Each Space keeps its own cookies, tabs, and browsing profile.")
-            }
-        }
-        .formStyle(.grouped)
-        .sheet(item: $renamingSpace) { space in
-            NavigationStack {
-                Form {
-                    TextField("Space Name", text: $draftName)
-                        .onSubmit { saveRenamedSpace(space) }
-                    if let renameError {
-                        Text(renameError)
+                    Button("New Space…", systemImage: "plus") { editedSpace = .new }
+
+                    if let errorMessage {
+                        Text(errorMessage)
                             .font(.caption)
                             .foregroundStyle(.red)
                     }
-                }
-                .formStyle(.grouped)
-                .navigationTitle("Rename Space")
-                .toolbar {
-                    ToolbarItem(placement: .cancellationAction) {
-                        Button("Cancel") {
-                            renameError = nil
-                            renamingSpace = nil
-                        }
-                    }
-                    ToolbarItem(placement: .confirmationAction) {
-                        Button("Save") { saveRenamedSpace(space) }
-                            .disabled(draftName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                    }
+                } header: {
+                    Text("Spaces")
+                } footer: {
+                    Text("Each Space keeps its own cookies, tabs, and browsing profile.")
                 }
             }
-            #if os(macOS)
-                .frame(minWidth: 320, minHeight: 160)
-            #endif
+            .formStyle(.grouped)
         }
-        .confirmationDialog(
-            "Delete “\(deletingSpace?.settings.name ?? "")”?",
-            isPresented: .isPresent($deletingSpace),
-            titleVisibility: .visible
-        ) {
-            if let space = deletingSpace {
-                Button("Delete Space", role: .destructive) {
-                    deletingSpace = nil
-                    Task {
-                        do {
-                            try await browser.deleteSpace(space.id, dataDeleter: dataDeleter)
-                            errorMessage = nil
-                        } catch {
-                            errorMessage = error.localizedDescription
-                        }
-                    }
-                }
-            }
-            Button("Cancel", role: .cancel) { deletingSpace = nil }
-        } message: {
-            Text("This removes the Space and clears its isolated browsing profile.")
-        }
-    }
 
-    @ViewBuilder
-    private func spaceActionMenuItems(for space: SpaceModel) -> some View {
-        let isLocked = spaceAccess.isLocked(space)
-        Group {
-            if !isLocked {
-                Button("Rename", systemImage: "pencil") {
-                    beginRenaming(space)
+        private func spaceRow(_ space: SpaceModel, isLocked: Bool) -> some View {
+            HStack(spacing: 10) {
+                Image(systemName: space.settings.symbol)
+                    .frame(width: 20)
+                    .foregroundStyle(.secondary)
+                Text(space.settings.name)
+                    .fontWeight(.medium)
+                if isLocked {
+                    Image(systemName: "lock.fill")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
                 }
+                if browser.selectedSpaceID == space.id {
+                    Text("Active")
+                        .font(.caption2)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 1)
+                        .background(.secondary.opacity(0.16), in: Capsule())
+                }
+                Spacer()
             }
-            if browser.spaceModels.count > 1 {
+            .contentShape(Rectangle())
+        }
+
+        @ViewBuilder
+        private func spaceActionMenuItems(for space: SpaceModel) -> some View {
+            let isLocked = spaceAccess.isLocked(space)
+            Group {
                 if !isLocked {
-                    Divider()
+                    Button("Edit Space…", systemImage: "pencil") { editedSpace = .edit(space.id) }
                 }
-                Button("Delete Space", systemImage: "trash", role: .destructive) {
-                    deletingSpace = space
+                if browser.spaceModels.count > 1 {
+                    if !isLocked {
+                        Divider()
+                    }
+                    Button("Delete Space", systemImage: "trash", role: .destructive) {
+                        deletingSpace = space
+                    }
                 }
             }
+            .labelStyle(.titleAndIcon)
         }
-        .labelStyle(.titleAndIcon)
-    }
+    #endif
 
-    private func beginRenaming(_ space: SpaceModel) {
-        guard !spaceAccess.isLocked(space) else { return }
-        renameError = nil
-        draftName = space.settings.name
-        renamingSpace = space
-    }
+    #if os(macOS)
+        // MARK: - Actions - Spaces
 
-    private func saveRenamedSpace(_ space: SpaceModel) {
-        let trimmed = draftName.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return }
-        let current = browser.spaceModel(space.id) ?? space
-        if trimmed == current.settings.name {
-            renameError = nil
-            renamingSpace = nil
-            return
+        private func rename(_ space: SpaceModel, to name: String) {
+            let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { return }
+            let current = browser.spaceModel(space.id) ?? space
+            if trimmed == current.settings.name {
+                renameError = nil
+                return
+            }
+            guard !spaceAccess.isLocked(current) else {
+                renameError = String(localized: "Unlock this Space before renaming it.")
+                return
+            }
+            if let rejection = browser.updateSpaceIdentity(
+                current.id,
+                name: trimmed,
+                symbol: current.settings.symbol,
+                accent: current.settings.accent
+            ) {
+                renameError = rejection.localizedDescription
+            } else {
+                renameError = nil
+            }
         }
-        guard !spaceAccess.isLocked(current) else {
-            renameError = String(localized: "Unlock this Space before renaming it.")
-            return
-        }
-        if let rejection = browser.updateSpaceIdentity(
-            current.id,
-            name: trimmed,
-            symbol: current.settings.symbol,
-            accent: current.settings.accent
-        ) {
-            renameError = rejection.localizedDescription
-        } else {
-            renameError = nil
-            renamingSpace = nil
-        }
-    }
+    #endif
 }
 
 extension SiteOrigin {
-    fileprivate init?(domainInput raw: String) {
+    init?(domainInput raw: String) {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
         let candidate = trimmed.contains("://") ? trimmed : "https://\(trimmed)"

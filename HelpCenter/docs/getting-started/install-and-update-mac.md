@@ -26,17 +26,7 @@ Keeping Ohm in Applications gives macOS and the updater one stable installed loc
 
 Ohm uses Sparkle to check for signed updates from inside the installed app. When an update is available, review the release, install it, and let Ohm relaunch. Your Spaces and browsing data remain in their normal app storage rather than inside the application bundle.
 
-Turn automatic checks and installs on or off in **Settings → About**, which also has **Check for Updates…**. You can also open the app menu and choose **Check for Updates**. A manual check uses the same signed update channel as the automatic check.
-
-## Update channels
-
-Use **Settings → About** to choose the update channel:
-
-- **Stable** is the normal public release cadence.
-- **Nightly** receives newer builds sooner and can change more frequently.
-- **Development** follows the latest signed public `main` build and can change several times a day.
-
-Changing channels changes which future update is offered; it does not move or duplicate your profile.
+To check yourself, open the **Ohm** menu and choose **Check for Updates…**.
 
 ## Updating from an older Ohm
 

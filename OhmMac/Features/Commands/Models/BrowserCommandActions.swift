@@ -154,7 +154,7 @@ struct BrowserCommandActions: BrowserNumberedSelectionPerformer {
     }
 
     var canZoom: Bool {
-        commandPageSupports(.zoom) && commandPage?.developerViewport == nil
+        commandPageSupports(.zoom)
     }
 
     /// The same question as `supportsPageCapability` for the page the page
@@ -186,19 +186,11 @@ struct BrowserCommandActions: BrowserNumberedSelectionPerformer {
     // MARK: - Windows
 
     func openNewTab() {
-        if !browser.isPrivateBrowsing, let space = browser.shownSpace, !spaceAccess.isLocked(space) {
-            if browser.shownTab?.isStartPage != true {
-                _ = browser.openNewTab()
-                pages.select()
-            }
-            chrome.openNewTab(isStartPageSelected: true)
-            return
-        }
-        chrome.openNewTab(isStartPageSelected: browser.shownTab?.surface == .startPage)
+        chrome.openNewTab(in: browser, pages: pages, spaceAccess: spaceAccess)
     }
 
     func openNewWindow() {
-        windows?.open(.normal(sourceWindowID: targetWindowID), activation: .key)
+        windows?.openNewWindow(beside: targetWindowID)
     }
 
     func openBlankWindow() {
@@ -214,23 +206,17 @@ struct BrowserCommandActions: BrowserNumberedSelectionPerformer {
         windows?.openPrivateWindow()
     }
 
-    func openQuickWindow() {
-        openBlankWindow()
-    }
-
     func closeKeyWindow() {
         NSApp.keyWindow?.performClose(nil)
     }
 
-    /// Closes the palette when it is open, or else the selected tab the way
-    /// the core closes it, or the window when the core says only the window
-    /// is left to close.
+    /// An inline location editor belongs to the tab. Only a floating palette
+    /// takes precedence over closing the tab.
     func closeTabOrWindow() {
-        // An open palette closes alone, as Escape closes it, since it is in
-        // front of everything else.
         if chrome.isCommandPalettePresented {
+            let inline = chrome.isEditingLocation && !BrowserTabLayout.preferred.showsSidebar
             chrome.dismissCommandPalette()
-            return
+            if !inline { return }
         }
         // A Peek open over the tab closes first, as it is what shows.
         if pages.closePeek() { return }
@@ -270,38 +256,15 @@ struct BrowserCommandActions: BrowserNumberedSelectionPerformer {
         siteContentBlocking?.title ?? "Turn Off Blocking on This Site"
     }
 
-    /// The engines the shown page can move to: every registered engine but
-    /// its own, so the choice is there before any page opens on the others.
-    var pageEngineMoves: [EngineKind] {
-        shownPage?.corePage.otherEngines ?? []
-    }
-
-    var pageEngineSiteOrigin: SiteOrigin? {
-        shownPage?.corePage.currentSiteOrigin
-    }
-
-    var pageEngineIsPrivate: Bool {
-        shownPage?.corePage.isInPrivateWorkspace ?? false
-    }
-
-    var savedPageSiteEngineRule: SiteEngineRule? {
-        shownPage?.corePage.savedSiteEngineRule
-    }
+    /// The rows for the engine the shown page and its site use.
+    var pageEngineRows: [BrowserEngineRow] { shownPage?.corePage.engineRows ?? [] }
 
     // MARK: - Chrome
 
-    func toggleSidebar() {
-        if chrome.columnVisibility == .detailOnly {
-            chrome.showSidebar()
-        } else {
-            chrome.hideSidebar()
-        }
-    }
+    func toggleSidebar() { chrome.toggleSidebar() }
 
-    /// Edits the shown tab's address, or puts the editor away when it is
-    /// already showing, as pressing its keys again does.
     func openLocation() {
-        chrome.toggleLocation(browser.shownTab?.url ?? "")
+        chrome.openLocation(browser.shownTab?.url ?? "")
     }
 
     /// Opens local documents as ordinary tabs in the Space on screen.
@@ -350,27 +313,9 @@ struct BrowserCommandActions: BrowserNumberedSelectionPerformer {
 
     // MARK: - Page
 
-    /// Moves the shown page to `engine`, which loads what it showed there.
-    func movePage(to engine: EngineKind) {
-        shownPage?.corePage.move(to: engine)
-    }
-
-    /// Remembers `engine` for the shown page's current web origin and moves
-    /// the page there.
-    func openSite(on engine: EngineKind) {
-        shownPage?.corePage.openCurrentSite(on: engine)
-    }
-
-    /// Removes any saved persistent site engine rule for the shown page's
-    /// current web origin.
-    func forgetSavedSiteEngineRule() {
-        shownPage?.corePage.forgetSavedSiteEngineRule()
-    }
-
-    /// Translates the whole shown page, which its translation toolbar then
-    /// follows.
-    func translatePage() {
-        shownPage?.translation.present()
+    /// Runs one of the shown page's `pageEngineRows`.
+    func chooseEngine(_ choice: MenuChoice) {
+        shownPage?.choose(choice)
     }
 
     func copyPageLink() {
@@ -421,8 +366,10 @@ struct BrowserCommandActions: BrowserNumberedSelectionPerformer {
     /// shows, reloading the page once the rules without it are in force.
     func showBlockedElements() {
         let elements = commandPageBlockedElements
+        let filters = commandPage?.cosmeticFilters
         Task {
-            await elements.show(refresh: { await pages.reloadContentBlocking() }, reload: { pages.reload(.standard) })
+            await elements.show(
+                in: filters, refresh: { await pages.reloadContentBlocking() }, reload: { pages.reload(.standard) })
         }
     }
 

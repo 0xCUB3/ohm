@@ -14,6 +14,15 @@ extension BrowserStore {
             from: self)
     }
 
+    /// Puts the Space's open tabs in order.
+    @discardableResult
+    func arrangeTabs(by arrangement: TabArrangement, matching assignment: BrowserSpaceRuntimeAssignment) -> Bool {
+        guard spaceModel(matching: assignment) != nil else { return false }
+        return family.send(
+            ArrangeTabs(workspaceID: family.workspaceID, spaceID: assignment.spaceID, arrangement: arrangement),
+            from: self)
+    }
+
     /// The core has accepted each copy's identity and visible URL/title. The
     /// page owner now prepares its engine state before pages mount, from each
     /// source as it was before the intent.

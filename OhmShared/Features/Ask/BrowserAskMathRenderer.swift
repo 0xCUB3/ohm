@@ -19,6 +19,14 @@ enum BrowserAskMathParser {
             }
         }
 
+        var nsAlignment: NSTextAlignment {
+            switch self {
+            case .leading: .natural
+            case .center: .center
+            case .trailing: .right
+            }
+        }
+
         var textAlignment: TextAlignment {
             switch self {
             case .leading: .leading
@@ -31,10 +39,38 @@ enum BrowserAskMathParser {
     enum Block: Hashable {
         case paragraph(String)
         case heading(level: Int, text: String)
+        case list([ListItem])
         case code(language: String?, code: String)
         case displayMath(String)
         case table(headers: [String], alignments: [TableAlignment], rows: [[String]])
+        /// One after another, which go side by side.
+        case pictures([Picture])
+        /// What a reply folds away behind a line.
+        case details(summary: String, body: String)
         case divider
+    }
+
+    /// A picture, video or sound, and the page it is of where the reply says so.
+    struct Picture: Hashable {
+        let name: String
+        let source: String
+        var page: String?
+    }
+
+    struct ListItem: Hashable {
+        enum Marker: Hashable {
+            case bullet
+            /// As written, such as `3.`.
+            case number(String)
+            case task(isDone: Bool)
+        }
+
+        var marker: Marker
+        /// How many lists it is inside of, 0 for an item of the outermost one.
+        var depth: Int
+        var text: String
+        /// A blank line came before it.
+        var isLoose = false
     }
 
     enum InlineSegment: Hashable {
@@ -47,6 +83,22 @@ enum BrowserAskMathParser {
         return trimmed == ">" || trimmed.hasPrefix("> ")
     }
 
+    /// What `line` shows when it is nothing but pictures, each `![name](file)` or, with its page, `[![name](file)](page)`.
+    static func pictures(in line: String) -> [Picture]? {
+        guard line.hasPrefix("![") || line.hasPrefix("[![") else { return nil }
+        var (rest, found): (Substring, [Picture]) = (line[...], [])
+        while !rest.isEmpty {
+            guard
+                let next = rest.prefixMatch(
+                    of: /(\[)?!\[([^\]]*)\]\(\s*<?([^)>\s]+)>?(?:\s+"[^"]*")?\s*\)(?:\]\(\s*<?([^)>\s]+)>?\s*\))?\s*/),
+                (next.1 == nil) == (next.4 == nil)
+            else { return nil }
+            found.append(Picture(name: String(next.2), source: String(next.3), page: next.4.map(String.init)))
+            rest = rest[next.range.upperBound...]
+        }
+        return found
+    }
+
     static func blocks(in text: String) -> [Block] {
         var result: [Block] = []
         var paragraph: [String] = []
@@ -54,8 +106,46 @@ enum BrowserAskMathParser {
         var mathBlock: (closing: String, lines: [String])?
         let lines = text.components(separatedBy: "\n")
         var lineIndex = 0
+        var list: [ListItem] = []
+        /// Where the text of each open list's items starts.
+        var listIndents: [Int] = []
+        var isAfterBlank = false
+
+        func endList() {
+            if !list.isEmpty { result.append(.list(list)) }
+            list = []
+            listIndents = []
+        }
+
+        /// Takes `line` when it starts a list item or goes on with one.
+        func addsToList(_ line: String) -> Bool {
+            let indent = line.prefix { $0 == " " || $0 == "\t" }.reduce(0) { $0 + ($1 == "\t" ? 4 : 1) }
+            guard let item = listItem(line.trimmingCharacters(in: .whitespaces)) else {
+                // A line right below an item belongs to it, as does an indented one after a blank line.
+                guard !list.isEmpty, !isAfterBlank || indent >= 2 else { return false }
+                list[list.count - 1].text += (isAfterBlank ? "\n\n" : "\n") + line.trimmingCharacters(in: .whitespaces)
+                return true
+            }
+            if list.isEmpty, case .number(let number) = item.marker, number.dropLast() != "1", !paragraph.isEmpty {
+                return false
+            }
+            endParagraphText()
+            while let last = listIndents.last, indent < last { listIndents.removeLast() }
+            // Two spaces nest too, which many models write below a numbered item.
+            list.append(
+                ListItem(
+                    marker: item.marker, depth: listIndents.count, text: item.text,
+                    isLoose: isAfterBlank && !list.isEmpty))
+            listIndents.append(indent + 2)
+            return true
+        }
 
         func endParagraph() {
+            endList()
+            endParagraphText()
+        }
+
+        func endParagraphText() {
             if !paragraph.isEmpty {
                 result.append(.paragraph(paragraph.joined(separator: "\n")))
                 paragraph = []
@@ -87,22 +177,10 @@ enum BrowserAskMathParser {
             }
 
             if let openMath = mathBlock {
-                if trimmed == openMath.closing {
+                if trimmed.hasSuffix(openMath.closing) {
                     var mathLines = openMath.lines
-                    if openMath.closing.hasPrefix("\\end{") {
-                        mathLines.append(trimmed)
-                    }
-                    let body = mathLines.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
-                    if !body.isEmpty { result.append(.displayMath(body)) }
-                    mathBlock = nil
-                } else if trimmed.hasSuffix(openMath.closing) {
-                    var mathLines = openMath.lines
-                    if openMath.closing.hasPrefix("\\end{") {
-                        mathLines.append(trimmed)
-                    } else {
-                        let prefix = String(trimmed.dropLast(openMath.closing.count))
-                        if !prefix.isEmpty { mathLines.append(prefix) }
-                    }
+                    let isEnvironment = openMath.closing.hasPrefix("\\end{")
+                    mathLines.append(isEnvironment ? trimmed : String(trimmed.dropLast(openMath.closing.count)))
                     let body = mathLines.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
                     if !body.isEmpty { result.append(.displayMath(body)) }
                     mathBlock = nil
@@ -130,36 +208,35 @@ enum BrowserAskMathParser {
                 }
             }
 
-            if isHorizontalRule(trimmed) {
+            if let pictures = pictures(in: trimmed) {
+                endParagraph()
+                if case .pictures(let before)? = result.last {
+                    result[result.count - 1] = .pictures(before + pictures)
+                } else {
+                    result.append(.pictures(pictures))
+                }
+            } else if trimmed.hasPrefix("<details"),
+                let end = lines[lineIndex...].firstIndex(where: closesDetails)
+            {
+                endParagraph()
+                result.append(details(lines[lineIndex...end].joined(separator: "\n")))
+                lineIndex = end + 1
+                isAfterBlank = false
+                continue
+            } else if isHorizontalRule(trimmed) {
                 endParagraph()
                 result.append(.divider)
-            } else if trimmed.hasPrefix("$$") {
+            } else if let closing = trimmed.hasPrefix("$$") ? "$$" : trimmed.hasPrefix("\\[") ? "\\]" : nil {
                 endParagraph()
                 let afterOpen = String(trimmed.dropFirst(2))
-                if let closeRange = afterOpen.range(of: "$$"), closeRange.upperBound == afterOpen.endIndex {
+                let first = afterOpen.trimmingCharacters(in: .whitespaces)
+                if let closeRange = afterOpen.range(of: closing), closeRange.upperBound == afterOpen.endIndex {
                     let inner = String(afterOpen[..<closeRange.lowerBound]).trimmingCharacters(in: .whitespaces)
                     if !inner.isEmpty { result.append(.displayMath(inner)) }
-                } else if afterOpen.contains("$$"), let inlineSplit = splitInlineDisplayMath(line) {
+                } else if afterOpen.contains(closing), let inlineSplit = splitInlineDisplayMath(line) {
                     result.append(contentsOf: inlineSplit)
                 } else {
-                    var mathLines: [String] = []
-                    let first = afterOpen.trimmingCharacters(in: .whitespaces)
-                    if !first.isEmpty { mathLines.append(first) }
-                    mathBlock = ("$$", mathLines)
-                }
-            } else if trimmed.hasPrefix("\\[") {
-                endParagraph()
-                let afterOpen = String(trimmed.dropFirst(2))
-                if let closeRange = afterOpen.range(of: "\\]"), closeRange.upperBound == afterOpen.endIndex {
-                    let inner = String(afterOpen[..<closeRange.lowerBound]).trimmingCharacters(in: .whitespaces)
-                    if !inner.isEmpty { result.append(.displayMath(inner)) }
-                } else if afterOpen.contains("\\]"), let inlineSplit = splitInlineDisplayMath(line) {
-                    result.append(contentsOf: inlineSplit)
-                } else {
-                    var mathLines: [String] = []
-                    let first = afterOpen.trimmingCharacters(in: .whitespaces)
-                    if !first.isEmpty { mathLines.append(first) }
-                    mathBlock = ("\\]", mathLines)
+                    mathBlock = (closing, first.isEmpty ? [] : [first])
                 }
             } else if let envName = leadingBareDisplayEnvironment(trimmed, allowed: bareDisplayEnvs) {
                 endParagraph()
@@ -171,26 +248,25 @@ enum BrowserAskMathParser {
                 }
             } else if let inlineSplit = splitInlineDisplayMath(line) {
                 endParagraph()
-                for part in inlineSplit {
-                    result.append(part)
-                }
+                result.append(contentsOf: inlineSplit)
             } else if trimmed.isEmpty {
-                endParagraph()
+                endParagraphText()
+                isAfterBlank = true
+                lineIndex += 1
+                continue
             } else if let heading = parseHeading(trimmed) {
                 endParagraph()
                 result.append(.heading(level: heading.level, text: heading.text))
             } else if isQuoteLine(trimmed) {
+                endList()
                 if let last = paragraph.last, !isQuoteLine(last) { endParagraph() }
                 paragraph.append(trimmed)
-            } else {
+            } else if !addsToList(line) {
+                endList()
                 if let last = paragraph.last, isQuoteLine(last) { endParagraph() }
-                if trimmed.hasPrefix("- ") || trimmed.hasPrefix("* ") {
-                    let indent = line.prefix(while: { $0 == " " })
-                    paragraph.append("\(indent)• \(trimmed.dropFirst(2))")
-                } else {
-                    paragraph.append(line)
-                }
+                paragraph.append(line)
             }
+            isAfterBlank = false
             lineIndex += 1
         }
 
@@ -200,10 +276,36 @@ enum BrowserAskMathParser {
         if let openMath = mathBlock {
             // Unclosed display math while streaming: render cleanly as raw text until closed.
             let body = openMath.lines.joined(separator: "\n")
-            if !body.isEmpty { paragraph.append(body) }
+            if !body.isEmpty {
+                endList()
+                paragraph.append(body)
+            }
         }
         endParagraph()
         return result
+    }
+
+    /// Where the code span that opens at `start` ends, past its closing backticks or at the end of the text, and
+    /// whether it closes.
+    private static func codeSpan(in chars: [Character], from start: Int) -> (end: Int, isClosed: Bool) {
+        let ticks = chars[start...].prefix { $0 == "`" }.count
+        var i = start + ticks
+        while i < chars.count {
+            let run = chars[i...].prefix { $0 == "`" }.count
+            i += max(1, run)
+            if run == ticks { return (i, true) }
+        }
+        return (i, false)
+    }
+
+    private static func closesDetails(_ line: String) -> Bool { line.contains("</details>") }
+
+    private static func details(_ html: String) -> Block {
+        let summary = html.firstMatch(of: /<summary[^>]*>([\s\S]*?)<\/summary>/)
+        let body = (summary.map { String(html[$0.range.upperBound...]) } ?? html)
+            .replacing(/<\/?details[^>]*>/, with: "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let title = summary?.1.replacing(/<[^>]+>/, with: "").trimmingCharacters(in: .whitespacesAndNewlines)
+        return .details(summary: title ?? String(localized: "Details"), body: body)
     }
 
     private static func codeFenceMarker(in trimmed: String) -> (character: Character, length: Int)? {
@@ -211,6 +313,23 @@ enum BrowserAskMathParser {
         let length = trimmed.prefix(while: { $0 == first }).count
         guard length >= 3 else { return nil }
         return (first, length)
+    }
+
+    private static func listItem(_ trimmed: String) -> (marker: ListItem.Marker, text: String)? {
+        guard let space = trimmed.firstIndex(of: " ") else { return nil }
+        let marker = trimmed[..<space]
+        let text = trimmed[space...].trimmingCharacters(in: .whitespaces)
+        guard !text.isEmpty else { return nil }
+        if ["-", "*", "+", "•"].contains(marker) {
+            for (box, isDone) in [("[ ] ", false), ("[x] ", true), ("[X] ", true)] where text.hasPrefix(box) {
+                return (.task(isDone: isDone), String(text.dropFirst(box.count)))
+            }
+            return (.bullet, text)
+        }
+        guard marker.count <= 4, marker.hasSuffix(".") || marker.hasSuffix(")"), !marker.dropLast().isEmpty,
+            marker.dropLast().allSatisfy({ $0.isASCII && $0.isNumber })
+        else { return nil }
+        return (.number(String(marker)), text)
     }
 
     private static func isHorizontalRule(_ trimmed: String) -> Bool {
@@ -258,39 +377,17 @@ enum BrowserAskMathParser {
 
         while i < chars.count {
             if chars[i] == "`" {
-                var ticks = 0
-                while i + ticks < chars.count, chars[i + ticks] == "`" { ticks += 1 }
-                let start = i
-                i += ticks
-                while i < chars.count {
-                    if chars[i] == "`" {
-                        var closeTicks = 0
-                        while i + closeTicks < chars.count, chars[i + closeTicks] == "`" { closeTicks += 1 }
-                        i += closeTicks
-                        if closeTicks == ticks { break }
-                    } else {
-                        i += 1
-                    }
-                }
-                buffer.append(contentsOf: chars[start..<i])
+                let end = codeSpan(in: chars, from: i).end
+                buffer.append(contentsOf: chars[i..<end])
+                i = end
                 continue
             }
 
             if i + 1 < chars.count,
                 (chars[i] == "$" && chars[i + 1] == "$") || (chars[i] == "\\" && chars[i + 1] == "[")
             {
-                let isDollar = chars[i] == "$"
-                let closeA: Character = isDollar ? "$" : "\\"
-                let closeB: Character = isDollar ? "$" : "]"
-                var j = i + 2
-                var closeIdx: Int?
-                while j + 1 < chars.count {
-                    if chars[j] == closeA && chars[j + 1] == closeB {
-                        closeIdx = j
-                        break
-                    }
-                    j += 1
-                }
+                let close: [Character] = chars[i] == "$" ? ["$", "$"] : ["\\", "]"]
+                let closeIdx = (i + 2..<max(i + 2, chars.count - 1)).first { chars[$0...($0 + 1)].elementsEqual(close) }
                 if let closeIdx {
                     let inner = String(chars[(i + 2)..<closeIdx]).trimmingCharacters(in: .whitespaces)
                     if !inner.isEmpty {
@@ -345,58 +442,21 @@ enum BrowserAskMathParser {
         var cells: [String] = []
         var current = ""
         let chars = Array(trimmed)
-        var openBacktickCount = 0
-        var inInlineMath = false
         var i = 0
         while i < chars.count {
-            if openBacktickCount > 0 {
-                if chars[i] == "`" {
-                    var ticks = 0
-                    while i + ticks < chars.count, chars[i + ticks] == "`" { ticks += 1 }
-                    current.append(contentsOf: chars[i..<(i + ticks)])
-                    i += ticks
-                    if ticks == openBacktickCount {
-                        openBacktickCount = 0
-                    }
-                } else {
-                    current.append(chars[i])
-                    i += 1
-                }
-                continue
-            }
-
-            if inInlineMath {
-                if chars[i] == "\\", i + 1 < chars.count {
-                    current.append(chars[i])
-                    current.append(chars[i + 1])
-                    i += 2
-                    continue
-                }
-                current.append(chars[i])
-                if chars[i] == "$" {
-                    inInlineMath = false
-                }
-                i += 1
-                continue
-            }
-
             if chars[i] == "`" {
-                var ticks = 0
-                while i + ticks < chars.count, chars[i + ticks] == "`" { ticks += 1 }
-                if hasClosingBackticks(ticks, in: chars, from: i + ticks) {
-                    openBacktickCount = ticks
-                }
-                current.append(contentsOf: chars[i..<(i + ticks)])
-                i += ticks
+                let span = codeSpan(in: chars, from: i)
+                let end = span.isClosed ? span.end : i + chars[i...].prefix { $0 == "`" }.count
+                current.append(contentsOf: chars[i..<end])
+                i = end
                 continue
             }
 
             if chars[i] == "$", i + 1 < chars.count, chars[i + 1] != "$",
-                findClosingDollarMath(in: chars, from: i + 1) != nil
+                let close = findClosingDollarMath(in: chars, from: i + 1)
             {
-                inInlineMath = true
-                current.append("$")
-                i += 1
+                current.append(contentsOf: chars[i...close])
+                i = close + 1
                 continue
             }
 
@@ -422,21 +482,6 @@ enum BrowserAskMathParser {
             cells.removeLast()
         }
         return cells.isEmpty ? nil : cells
-    }
-
-    private static func hasClosingBackticks(_ count: Int, in chars: [Character], from start: Int) -> Bool {
-        var j = start
-        while j < chars.count {
-            if chars[j] == "`" {
-                var run = 0
-                while j + run < chars.count, chars[j + run] == "`" { run += 1 }
-                if run == count { return true }
-                j += run
-            } else {
-                j += 1
-            }
-        }
-        return false
     }
 
     private static func parseTableAlignments(_ line: String) -> [TableAlignment]? {
@@ -480,27 +525,9 @@ enum BrowserAskMathParser {
 
             // Preserve inline code spans verbatim so `$VAR` stays code.
             if ch == "`" {
-                var tickCount = 0
-                while i + tickCount < chars.count, chars[i + tickCount] == "`" { tickCount += 1 }
-                let start = i
-                i += tickCount
-                var foundClose = false
-                while i < chars.count {
-                    if chars[i] == "`" {
-                        var closeTicks = 0
-                        while i + closeTicks < chars.count, chars[i + closeTicks] == "`" { closeTicks += 1 }
-                        if closeTicks == tickCount {
-                            i += closeTicks
-                            foundClose = true
-                            break
-                        }
-                        i += closeTicks
-                    } else {
-                        i += 1
-                    }
-                }
-                buffer.append(contentsOf: chars[start..<i])
-                if !foundClose { break }
+                let end = codeSpan(in: chars, from: i).end
+                buffer.append(contentsOf: chars[i..<end])
+                i = end
                 continue
             }
 
@@ -612,48 +639,25 @@ struct BrowserAskDisplayMathBlock: View {
             if !lines.isEmpty {
                 VStack(alignment: .center, spacing: 6) {
                     ForEach(Array(lines.enumerated()), id: \.offset) { index, line in
-                        let overflows = line.width > availableWidth
                         HStack(alignment: .center, spacing: 12) {
-                            ScrollView(.horizontal, showsIndicators: false) {
-                                let mathView = Math(line.expr)
-                                    .mathTypesettingStyle(.display)
-                                    .mathFont(font)
-                                    .foregroundStyle(.primary)
-                                    .padding(.vertical, 2)
-                                Group {
-                                    if prepared.isBoxed {
-                                        mathView
-                                            .padding(.horizontal, 10)
-                                            .padding(.vertical, 6)
-                                            .overlay {
-                                                RoundedRectangle(cornerRadius: 4, style: .continuous)
-                                                    .strokeBorder(.secondary.opacity(0.6), lineWidth: 1)
-                                            }
-                                    } else {
-                                        mathView
-                                    }
+                            // One that fits has nothing to scroll, and a scroller could open past it.
+                            if line.width > availableWidth {
+                                ScrollView(.horizontal, showsIndicators: false) {
+                                    equation(line.expr, font: font, isBoxed: prepared.isBoxed).padding(.trailing, 28)
                                 }
-                                .padding(.trailing, overflows ? 28 : 0)
-                                .frame(
-                                    minWidth: overflows ? line.width : availableWidth,
-                                    alignment: overflows ? .leading : .center
-                                )
-                            }
-                            .frame(maxWidth: .infinity, alignment: .center)
-                            .mask {
-                                if overflows {
+                                .defaultScrollAnchor(.leading)
+                                .mask {
                                     HStack(spacing: 0) {
                                         Rectangle()
                                         LinearGradient(
-                                            colors: [.black, .clear],
-                                            startPoint: .leading,
-                                            endPoint: .trailing
+                                            colors: [.black, .clear], startPoint: .leading, endPoint: .trailing
                                         )
                                         .frame(width: 24)
                                     }
-                                } else {
-                                    Rectangle()
                                 }
+                            } else {
+                                equation(line.expr, font: font, isBoxed: prepared.isBoxed).frame(maxWidth: .infinity)
+                                    .allowsHitTesting(false)
                             }
 
                             if let tag = prepared.tag, index == lines.count - 1 {
@@ -687,6 +691,27 @@ struct BrowserAskDisplayMathBlock: View {
                 containerWidth = newWidth
             }
         }
+    }
+
+    private func equation(_ latex: String, font: Math.Font, isBoxed: Bool) -> some View {
+        Math(Self.unbroken(#"\displaystyle "# + latex))
+            .mathTypesettingStyle(.display)
+            .mathFont(font)
+            .mathRenderingMode(.multicolor)
+            .padding(.vertical, isBoxed ? 8 : 2)
+            .padding(.horizontal, isBoxed ? 10 : 0)
+            .overlay {
+                if isBoxed {
+                    RoundedRectangle(cornerRadius: 4, style: .continuous)
+                        .strokeBorder(.secondary.opacity(0.6), lineWidth: 1)
+                }
+            }
+    }
+
+    /// `formula` in one piece. The library measures again at a width rounded to the screen's pixels, and where that is a
+    /// hair too narrow it breaks the formula and draws only part of it. The one cell of a matrix never breaks.
+    static func unbroken(_ formula: String) -> String {
+        #"\begin{matrix}"# + formula + #"\end{matrix}"#
     }
 
     struct RenderLine {
@@ -730,31 +755,25 @@ struct BrowserAskDisplayMathBlock: View {
         if whole.width > 0.5, whole.size.height > 0.5 {
             if whole.width > maxWidth {
                 let stacked = splitTopLevelQuadSeparators(prepared)
-                if stacked.count > 1 {
-                    let rendered: [RenderLine] = stacked.compactMap { piece in
-                        let cleaned = prepareForSwiftUIMath(normalize(piece))
-                        let b = Math.typographicBounds(for: cleaned, fitting: .unspecified, font: font, style: .display)
-                        guard b.width > 0.5, b.size.height > 0.5 else { return nil }
-                        return RenderLine(expr: cleaned, width: b.width)
-                    }
-                    if rendered.count == stacked.count {
-                        return rendered
-                    }
-                }
+                if stacked.count > 1, let lines = measured(stacked, font: font) { return lines }
             }
             return [RenderLine(expr: prepared, width: whole.width)]
         }
         // Fallback: unwrap multi-column aligned environments (>2 columns) or split top-level lines.
         let unwrapped = unwrapAlignedEnvironment(prepared)
         let pieces = splitTopLevelEquations(unwrapped)
-        guard !pieces.isEmpty else { return [] }
-        let rendered: [RenderLine] = pieces.compactMap { piece in
+        return measured(pieces, font: font) ?? []
+    }
+
+    /// Each piece as a line of its own, or nil when one of them can't be set.
+    private static func measured(_ pieces: [String], font: Math.Font) -> [RenderLine]? {
+        let lines = pieces.compactMap { piece -> RenderLine? in
             let cleaned = prepareForSwiftUIMath(normalize(piece))
-            let b = Math.typographicBounds(for: cleaned, fitting: .unspecified, font: font, style: .display)
-            guard b.width > 0.5, b.size.height > 0.5 else { return nil }
-            return RenderLine(expr: cleaned, width: b.width)
+            let bounds = Math.typographicBounds(for: cleaned, fitting: .unspecified, font: font, style: .display)
+            guard bounds.width > 0.5, bounds.size.height > 0.5 else { return nil }
+            return RenderLine(expr: cleaned, width: bounds.width)
         }
-        return rendered.count == pieces.count ? rendered : []
+        return lines.count == pieces.count ? lines : nil
     }
 
     /// Translates KaTeX/AMS environments and macros (`align`, `align*`, `equation`,
@@ -829,19 +848,7 @@ struct BrowserAskDisplayMathBlock: View {
                 while i < text.endIndex, text[i].isWhitespace {
                     i = text.index(after: i)
                 }
-                if i < text.endIndex, text[i] == "{" {
-                    var depth = 0
-                    while i < text.endIndex {
-                        let c = text[i]
-                        i = text.index(after: i)
-                        if c == "{" {
-                            depth += 1
-                        } else if c == "}" {
-                            depth -= 1
-                            if depth == 0 { break }
-                        }
-                    }
-                }
+                if i < text.endIndex, text[i] == "{" { i = endOfBraces(in: text, from: i) }
                 continue
             }
             if text[i...].hasPrefix("\\end{array}") {
@@ -853,6 +860,17 @@ struct BrowserAskDisplayMathBlock: View {
             i = text.index(after: i)
         }
         return out
+    }
+
+    /// Past the brace that closes the one at `start`, or the end of the text.
+    private static func endOfBraces(in text: String, from start: String.Index) -> String.Index {
+        var depth = 0
+        for i in text[start...].indices {
+            if text[i] == "{" { depth += 1 }
+            if text[i] == "}" { depth -= 1 }
+            if depth == 0 { return text.index(after: i) }
+        }
+        return text.endIndex
     }
 
     private static func findCommandWithBracedArg(
@@ -923,29 +941,12 @@ struct BrowserAskDisplayMathBlock: View {
                 continue
             }
             let ch = text[i]
-            if ch == "{" {
-                braceDepth += 1
-                current.append(ch)
-                i = text.index(after: i)
-                continue
-            }
-            if ch == "}" {
-                braceDepth = max(0, braceDepth - 1)
-                current.append(ch)
-                i = text.index(after: i)
-                continue
-            }
-            if ch == "(" || ch == "[" {
-                parenDepth += 1
-                current.append(ch)
-                i = text.index(after: i)
-                continue
-            }
-            if ch == ")" || ch == "]" {
-                parenDepth = max(0, parenDepth - 1)
-                current.append(ch)
-                i = text.index(after: i)
-                continue
+            switch ch {
+            case "{": braceDepth += 1
+            case "}": braceDepth = max(0, braceDepth - 1)
+            case "(", "[": parenDepth += 1
+            case ")", "]": parenDepth = max(0, parenDepth - 1)
+            default: break
             }
             if envDepth == 0 && braceDepth == 0 && parenDepth == 0 {
                 if let sep = commaSeparators.first(where: { matches($0) }) {
@@ -1026,18 +1027,9 @@ struct BrowserAskDisplayMathBlock: View {
                     matrixDepth += 1
                     // Skip required column spec for `array`, e.g. `\begin{array}{cc}`.
                     if envName == "array", i < text.endIndex, text[i] == "{" {
-                        var depth = 0
-                        while i < text.endIndex {
-                            let c = text[i]
-                            out.append(c)
-                            i = text.index(after: i)
-                            if c == "{" {
-                                depth += 1
-                            } else if c == "}" {
-                                depth -= 1
-                                if depth == 0 { break }
-                            }
-                        }
+                        let end = endOfBraces(in: text, from: i)
+                        out.append(contentsOf: text[i..<end])
+                        i = end
                     }
                     atCellStart = true
                 }
@@ -1114,9 +1106,6 @@ struct BrowserAskDisplayMathBlock: View {
             if envDepth == 0 {
                 var piece = current.trimmingCharacters(in: .whitespaces)
                 if piece.hasSuffix("\\\\") { piece = String(piece.dropLast(2)) }
-                if piece.hasSuffix(",") || piece.hasSuffix(".") {
-                    // Keep trailing punctuation attached cleanly unless separating equations.
-                }
                 if !piece.isEmpty { result.append(piece) }
                 current = ""
             }
@@ -1142,17 +1131,46 @@ struct BrowserAskRichParagraph: View {
     var mathFontSize: CGFloat = 14
     var isMuted: Bool = false
 
-    @Environment(\.colorScheme) private var colorScheme
-    @Environment(\.displayScale) private var displayScale
-
     static func inlineMarkdown(_ text: String) -> AttributedString {
         if let parsed = try? AttributedString(
-            markdown: text,
+            markdown: raisingNotes(in: text),
             options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)
         ) {
-            return parsed
+            return styled(parsed)
         }
         return AttributedString(text)
+    }
+
+    /// `text` with the numbers of its footnotes raised, both where one is called for and where it stands.
+    private static func raisingNotes(in text: String) -> String {
+        guard text.contains("[^") else { return text }
+        func raised(_ number: Substring) -> String {
+            String(number.map { Array("⁰¹²³⁴⁵⁶⁷⁸⁹")[$0.wholeNumberValue ?? 0] })
+        }
+        // Between two backticks it is code, such as a pattern that leaves something out.
+        return text.components(separatedBy: "`").enumerated().map { index, part in
+            guard index.isMultiple(of: 2) else { return part }
+            return part.replacing(/(?m)^\[\^([0-9]{1,3})\]:[ \t]*/) { raised($0.1) + " " }
+                .replacing(/\[\^([0-9]{1,3})\]/) { raised($0.1) }
+        }.joined(separator: "`")
+    }
+
+    /// Inline code a little smaller than the text around it, which it otherwise outgrows.
+    private func sized(_ text: AttributedString) -> AttributedString {
+        var text = text
+        for run in text.runs where run.inlinePresentationIntent?.contains(.code) == true {
+            text[run.range].font = .system(size: mathFontSize * 0.88, design: .monospaced)
+        }
+        return text
+    }
+
+    /// Sets inline code on a ground of its own, so it stands out of the sentence.
+    private static func styled(_ parsed: AttributedString) -> AttributedString {
+        var parsed = parsed
+        for run in parsed.runs where run.inlinePresentationIntent?.contains(.code) == true {
+            parsed[run.range].backgroundColor = .primary.opacity(0.08)
+        }
+        return parsed
     }
 
     static func linkedMathFallback(latex: String, raw: String, link: URL) -> AttributedString {
@@ -1229,13 +1247,13 @@ struct BrowserAskRichParagraph: View {
     var body: some View {
         let runs = Self.inlineRuns(in: text)
         if runs.count == 1, case .attributed(let attributed) = runs[0] {
-            Text(attributed)
+            Text(sized(attributed))
                 .font(font)
                 .foregroundStyle(isMuted ? .secondary : .primary)
                 .fixedSize(horizontal: false, vertical: true)
         } else if runs.count == 1, case .math(let latex, let raw, let url?) = runs[0] {
             Link(destination: url) {
-                mathText(latex: latex, raw: raw)
+                mathText(latex: latex, raw: raw).modifier(BrowserAskInlineMathOverlay(color: .accentColor))
             }
             .font(font)
             .fixedSize(horizontal: false, vertical: true)
@@ -1243,7 +1261,7 @@ struct BrowserAskRichParagraph: View {
             runs.reduce(Text("")) { partial, run in
                 switch run {
                 case .attributed(let attributed):
-                    partial + Text(attributed)
+                    partial + Text(sized(attributed))
                 case .math(let latex, let raw, let url):
                     if let url {
                         partial + Text(Self.linkedMathFallback(latex: latex, raw: raw, link: url))
@@ -1252,6 +1270,7 @@ struct BrowserAskRichParagraph: View {
                     }
                 }
             }
+            .modifier(BrowserAskInlineMathOverlay(color: isMuted ? .secondary : .primary))
             .font(font)
             .foregroundStyle(isMuted ? .secondary : .primary)
             .fixedSize(horizontal: false, vertical: true)
@@ -1259,321 +1278,136 @@ struct BrowserAskRichParagraph: View {
     }
 
     private func mathText(latex: String, raw: String) -> Text {
-        if let rendered = BrowserAskInlineMathCache.shared.render(
-            latex: latex,
-            fontSize: mathFontSize,
-            colorScheme: colorScheme,
-            scale: displayScale,
-            isMuted: isMuted
-        ) {
-            return Text(rendered.image).baselineOffset(-rendered.descent)
-        }
-        return Text(verbatim: raw)
+        BrowserAskInlineFormula(latex, fontSize: mathFontSize)?.room ?? Text(verbatim: raw)
     }
 }
 
-/// Shared cross-platform Orbit Markdown + native SwiftUIMath + native Grid tables + Swift Charts renderer.
-/// - Prose, LaTeX math, and Markdown tables render 100% natively in SwiftUI (zero WebKit helpers).
-/// - Replies containing `ohm-chart` JSON render natively via Apple's Swift Charts framework.
-/// - Replies containing `ohm-visual`, `svg`, or `mermaid` render in strictly sandboxed zero-network cards.
-struct OrbitAskMarkdownView: View {
-    let text: String
-    var bodyFont: Font = .system(size: 14)
-    var mathFontSize: CGFloat = 14.5
+/// A formula within a sentence. The text leaves room for it, and `BrowserAskInlineMathOverlay` lays the formula there: a
+/// picture inside text is always drawn as pixels first, which blurs wherever it doesn't land on whole ones.
+struct BrowserAskInlineFormula: TextAttribute {
+    /// The formula as the library sets it.
+    let latex: String
+    let font: Math.Font
+    let size: CGSize
+    let descent: CGFloat
 
-    var body: some View {
-        if OrbitAskRichBlockParser.containsRichVisual(text) {
-            let segments = OrbitAskRichBlockParser.parse(text)
-            VStack(alignment: .leading, spacing: 12) {
-                ForEach(Array(segments.enumerated()), id: \.offset) { _, segment in
-                    switch segment {
-                    case .markdown(let chunk):
-                        OrbitAskMarkdownChunkView(
-                            text: chunk,
-                            bodyFont: bodyFont,
-                            mathFontSize: mathFontSize
-                        )
-                    case .chart(let spec, let rawJSON):
-                        OrbitAskChartCard(spec: spec, rawJSON: rawJSON)
-                    case .visual(let kind, let source):
-                        OrbitAskVisualCard(kind: kind, source: source)
-                    }
-                }
-            }
-        } else {
-            OrbitAskMarkdownChunkView(
-                text: text,
-                bodyFont: bodyFont,
-                mathFontSize: mathFontSize
-            )
-        }
+    /// Nothing for what isn't a formula.
+    init?(_ raw: String, fontSize: CGFloat) {
+        let formula = BrowserAskDisplayMathBlock.prepareForSwiftUIMath(BrowserAskDisplayMathBlock.normalize(raw))
+        latex = BrowserAskDisplayMathBlock.unbroken(formula)
+        font = Math.Font(name: .latinModern, size: fontSize)
+        let bounds = Math.typographicBounds(for: latex, fitting: .unspecified, font: font, style: .text)
+        guard bounds.width > 0.5, bounds.size.height > 0.5 else { return nil }
+        size = CGSize(width: bounds.width + 2, height: bounds.size.height)
+        // The cell that keeps it whole hangs it from its middle, so where its letters stand comes from the formula alone.
+        let bare = Math.typographicBounds(for: formula, fitting: .unspecified, font: font, style: .text)
+        descent = bare.descent + (bounds.size.height - bare.size.height) / 2
+    }
+
+    var room: Text {
+        Text(Image(size: size) { _ in }).baselineOffset(-descent).customAttribute(self)
     }
 }
 
-private struct OrbitAskMarkdownChunkView: View {
-    let text: String
-    let bodyFont: Font
-    let mathFontSize: CGFloat
+private struct BrowserAskInlineMathOverlay: ViewModifier {
+    let color: Color
 
-    var body: some View {
-        let blocks = BrowserAskMathParser.blocks(in: text)
-        VStack(alignment: .leading, spacing: 10) {
-            ForEach(Array(blocks.enumerated()), id: \.offset) { _, block in
-                switch block {
-                case .heading(let level, let title):
-                    let headingSize: CGFloat = level <= 1 ? 17 : (level == 2 ? 15.5 : 14.5)
-                    BrowserAskRichParagraph(
-                        text: title,
-                        font: .system(size: headingSize, weight: .semibold),
-                        mathFontSize: headingSize
-                    )
-                    .padding(.top, level <= 2 ? 6 : 4)
-                case .divider:
-                    Divider()
-                        .padding(.vertical, 4)
-                case .paragraph(let body):
-                    let firstLine =
-                        body.split(separator: "\n", maxSplits: 1, omittingEmptySubsequences: false).first
-                        .map(String.init) ?? ""
-                    if BrowserAskMathParser.isQuoteLine(firstLine) {
-                        let quoteText = body.split(separator: "\n", omittingEmptySubsequences: false)
-                            .map { line -> String in
-                                let s = String(line)
-                                if s.hasPrefix("> ") { return String(s.dropFirst(2)) }
-                                if s == ">" { return "" }
-                                return s
-                            }
-                            .joined(separator: "\n")
-                        BrowserAskRichParagraph(
-                            text: quoteText,
-                            font: bodyFont,
-                            mathFontSize: mathFontSize,
-                            isMuted: true
-                        )
-                        .padding(.leading, 12)
-                        .padding(.vertical, 4)
-                        .overlay(alignment: .leading) {
-                            RoundedRectangle(cornerRadius: 1.5, style: .continuous)
-                                .fill(.quaternary)
-                                .frame(width: 2.5)
-                        }
-                    } else {
-                        BrowserAskRichParagraph(text: body, font: bodyFont, mathFontSize: mathFontSize)
-                    }
-                case .displayMath(let latex):
-                    BrowserAskDisplayMathBlock(latex: latex, fontSize: mathFontSize + 1)
-                case .code(let language, let code):
-                    OrbitAskCodeBlockView(language: language, code: code)
-                case .table(let headers, let alignments, let rows):
-                    OrbitAskMarkdownTableView(
-                        headers: headers,
-                        alignments: alignments,
-                        rows: rows,
-                        bodyFont: bodyFont,
-                        mathFontSize: mathFontSize
-                    )
+    private struct Placed: Identifiable {
+        let id: Int
+        let formula: BrowserAskInlineFormula
+        let center: CGPoint
+    }
+
+    func body(content: Content) -> some View {
+        content.overlayPreferenceValue(Text.LayoutKey.self) { layouts in
+            GeometryReader { proxy in
+                ForEach(Self.placed(in: layouts, proxy)) { item in
+                    Math(item.formula.latex)
+                        .mathTypesettingStyle(.text)
+                        .mathFont(item.formula.font)
+                        // The plain mode draws through a mask, which comes out empty on a sidebar in a page's color.
+                        .mathRenderingMode(.multicolor(base: color))
+                        .fixedSize()
+                        .position(item.center)
                 }
             }
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
         }
-        .textSelection(.enabled)
+    }
+
+    private static func placed(in layouts: Text.LayoutKey.Value, _ proxy: GeometryProxy) -> [Placed] {
+        var placed: [Placed] = []
+        for text in layouts {
+            let origin = proxy[text.origin]
+            for run in text.layout.flatMap(Array.init) {
+                guard let formula = run[BrowserAskInlineFormula.self] else { continue }
+                let bounds = run.typographicBounds.rect
+                placed.append(
+                    Placed(
+                        id: placed.count, formula: formula,
+                        center: CGPoint(x: origin.x + bounds.midX, y: origin.y + bounds.midY)))
+            }
+        }
+        return placed
     }
 }
 
-private struct OrbitAskMarkdownTableView: View {
-    let headers: [String]
-    let alignments: [BrowserAskMathParser.TableAlignment]
-    let rows: [[String]]
-    let bodyFont: Font
-    let mathFontSize: CGFloat
-
-    var body: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            Grid(alignment: .leading, horizontalSpacing: 0, verticalSpacing: 0) {
-                GridRow {
-                    ForEach(Array(headers.enumerated()), id: \.offset) { col, header in
-                        let alignment = col < alignments.count ? alignments[col] : .leading
-                        BrowserAskRichParagraph(
-                            text: header,
-                            font: bodyFont.weight(.semibold),
-                            mathFontSize: mathFontSize
-                        )
-                        .multilineTextAlignment(alignment.textAlignment)
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 7)
-                        .gridColumnAlignment(alignment.horizontalAlignment)
-                    }
-                }
-                .background(.quaternary)
-
-                Rectangle()
-                    .fill(.separator)
-                    .frame(height: 0.5)
-                    .gridCellUnsizedAxes(.horizontal)
-
-                ForEach(Array(rows.enumerated()), id: \.offset) { rowIndex, row in
-                    GridRow {
-                        ForEach(Array(row.enumerated()), id: \.offset) { col, cell in
-                            let alignment = col < alignments.count ? alignments[col] : .leading
-                            BrowserAskRichParagraph(
-                                text: cell,
-                                font: bodyFont,
-                                mathFontSize: mathFontSize
-                            )
-                            .multilineTextAlignment(alignment.textAlignment)
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 6)
-                            .gridColumnAlignment(alignment.horizontalAlignment)
-                        }
-                    }
-
-                    if rowIndex < rows.count - 1 {
-                        Rectangle()
-                            .fill(.separator)
-                            .frame(height: 0.5)
-                            .gridCellUnsizedAxes(.horizontal)
-                    }
-                }
-            }
-            .textSelection(.enabled)
-        }
-        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-        .overlay {
-            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .strokeBorder(.separator, lineWidth: 0.5)
-        }
-    }
-}
-
-private struct OrbitAskCodeBlockView: View {
-    let language: String?
-    let code: String
-
-    private var displayLanguage: String? {
-        let trimmed = language?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        return trimmed.isEmpty ? nil : trimmed
-    }
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            HStack(spacing: 8) {
-                if let displayLanguage {
-                    Text(verbatim: displayLanguage)
-                        .font(.system(size: 11, weight: .medium, design: .monospaced))
-                        .foregroundStyle(.secondary)
-                }
-                Spacer(minLength: 8)
-                OrbitCopyButton(text: code, compact: true)
-            }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 6)
-            .background {
-                Rectangle().fill(.quaternary)
-            }
-
-            Rectangle()
-                .fill(.separator)
-                .frame(height: 0.5)
-
-            ScrollView(.horizontal, showsIndicators: false) {
-                Text(verbatim: code)
-                    .font(.system(size: 12.5, design: .monospaced))
-                    .foregroundStyle(.primary)
-                    .textSelection(.enabled)
-                    .padding(12)
-            }
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background {
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .fill(.quaternary.opacity(0.45))
-        }
-        .overlay {
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .strokeBorder(.separator, lineWidth: 0.5)
-        }
-        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-    }
-}
-
+/// A formula in one of Ask's texts, kept as shapes and drawn as such, so it is sharp wherever it lands.
 @MainActor
-final class BrowserAskInlineMathCache {
-    static let shared = BrowserAskInlineMathCache()
+final class BrowserAskFormulaAttachment: NSTextAttachment {
+    // MARK: - Static Variables
 
-    final class Entry {
-        let image: Image
-        let descent: CGFloat
-
-        init(image: Image, descent: CGFloat) {
-            self.image = image
-            self.descent = descent
-        }
-    }
-
-    private final class CachedEntry {
-        let entry: Entry?
-
-        init(_ entry: Entry?) {
-            self.entry = entry
-        }
-    }
-
-    private let cache: NSCache<NSString, CachedEntry> = {
-        let c = NSCache<NSString, CachedEntry>()
-        c.countLimit = 256
-        return c
+    private static let cache: NSCache<NSString, BrowserAskFormulaAttachment> = {
+        let cache = NSCache<NSString, BrowserAskFormulaAttachment>()
+        cache.countLimit = 512
+        return cache
     }()
 
-    private(set) var renderAttemptCount = 0
+    // MARK: - Variables
 
-    func render(
-        latex: String,
-        fontSize: CGFloat,
-        colorScheme: ColorScheme,
-        scale: CGFloat,
-        isMuted: Bool = false
-    ) -> Entry? {
-        let tone = isMuted ? "m" : "p"
-        let key =
-            "\(latex)|\(Int((fontSize * 10).rounded()))|\(colorScheme == .dark ? "d" : "l")|\(tone)|\(Int(scale.rounded()))"
-            as NSString
-        if let hit = cache.object(forKey: key) {
-            return hit.entry
-        }
+    nonisolated(unsafe) private(set) var shapes: CGPDFPage?
 
-        renderAttemptCount += 1
+    // MARK: - Actions
 
-        let normalized = BrowserAskDisplayMathBlock.prepareForSwiftUIMath(
-            BrowserAskDisplayMathBlock.normalize(latex)
-        )
-        let mathFont = Math.Font(name: .latinModern, size: fontSize)
-        let bounds = Math.typographicBounds(for: normalized, fitting: .unspecified, font: mathFont, style: .text)
-        guard bounds.width > 0.5, bounds.size.height > 0.5 else {
-            cache.setObject(CachedEntry(nil), forKey: key)
-            return nil
-        }
-
-        #if os(macOS)
-            let secondaryColor = Color(nsColor: .secondaryLabelColor)
-        #else
-            let secondaryColor = Color(uiColor: .secondaryLabel)
-        #endif
-        let color: Color =
-            isMuted ? secondaryColor : (colorScheme == .dark ? .white.opacity(0.92) : .black.opacity(0.88))
-        let view = Math(normalized)
+    /// The formula `raw` spells, or nothing for what isn't one.
+    static func named(_ raw: String, fontSize: CGFloat, color: Color, colorScheme: ColorScheme)
+        -> BrowserAskFormulaAttachment?
+    {
+        let key = "\(raw)|\(fontSize)|\(color)|\(colorScheme)" as NSString
+        if let hit = cache.object(forKey: key) { return hit }
+        guard let formula = BrowserAskInlineFormula(raw, fontSize: fontSize) else { return nil }
+        let view = Math(formula.latex)
             .mathTypesettingStyle(.text)
-            .mathFont(mathFont)
-            .foregroundStyle(color)
-            .padding(.horizontal, 1)
+            .mathFont(formula.font)
+            .mathRenderingMode(.multicolor(base: color))
+            .fixedSize()
+            .frame(width: formula.size.width, height: formula.size.height)
             .environment(\.colorScheme, colorScheme)
-
-        let renderer = ImageRenderer(content: view)
-        renderer.scale = max(2.0, scale)
-        guard let image = Self.renderImage(from: renderer) else {
-            cache.setObject(CachedEntry(nil), forKey: key)
+        let data = NSMutableData()
+        ImageRenderer(content: view).render { size, draw in
+            var box = CGRect(origin: .zero, size: size)
+            guard let consumer = CGDataConsumer(data: data),
+                let context = CGContext(consumer: consumer, mediaBox: &box, nil)
+            else { return }
+            context.beginPDFPage(nil)
+            draw(context)
+            context.endPDFPage()
+            context.closePDF()
+        }
+        guard let provider = CGDataProvider(data: data), let page = CGPDFDocument(provider)?.page(at: 1) else {
             return nil
         }
-        let entry = Entry(image: image, descent: bounds.descent)
-        cache.setObject(CachedEntry(entry), forKey: key)
-        return entry
+        let attachment = BrowserAskFormulaAttachment(data: nil, ofType: nil)
+        attachment.shapes = page
+        // The text keeps room for it, and `OrbitAskTextLayout` draws it there.
+        #if os(macOS)
+            attachment.image = NSImage(size: formula.size)
+        #else
+            attachment.image = UIImage()
+        #endif
+        attachment.bounds = CGRect(origin: CGPoint(x: 0, y: -formula.descent), size: formula.size)
+        cache.setObject(attachment, forKey: key)
+        return attachment
     }
 }

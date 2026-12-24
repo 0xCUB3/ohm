@@ -74,6 +74,36 @@ extension BrowserStore {
         return family.perform(opening, from: self) == nil ? nil : id
     }
 
+    /// Opens `url` in Space `spaceID` as a tab of agent `agentID`'s own, which
+    /// no window shows.
+    func openAgentTab(_ url: URL, for agentID: UUID, in spaceID: UUID) -> UUID? {
+        let id = UUID()
+        let opening = OpenAgentTab(
+            workspaceID: family.workspaceID, spaceID: spaceID, tabID: id, agentID: agentID, address: url.absoluteString)
+        return family.perform(opening, from: self) == nil ? nil : id
+    }
+
+    /// Closes agent `agentID`'s tabs in every Space. With `keepingShown`, one
+    /// a window shows becomes the person's.
+    @discardableResult
+    func closeAgentTabs(of agentID: UUID, keepingShown: Bool) -> Bool {
+        family.perform(
+            CloseAgentTabs(
+                workspaceID: family.workspaceID, windowID: windowID, agentID: agentID, keepsShown: keepingShown),
+            from: self) != nil
+    }
+
+    /// Makes an agent's tab an ordinary open tab of the person's, after the
+    /// ones there.
+    @discardableResult
+    func keepAgentTab(_ id: UUID, in spaceID: UUID) -> Bool {
+        family.perform(
+            MoveTab(
+                workspaceID: family.workspaceID, spaceID: spaceID, tabID: id, placement: .current, folderID: nil,
+                beforeTabID: nil, leavesSplit: false),
+            from: self) != nil
+    }
+
     /// Closes a tab the way its section closes one: the core archives an open
     /// tab and puts a saved or pinned tab's page away. A window that showed it
     /// returns to the tab it showed before, which the core's device chooses.
@@ -92,15 +122,6 @@ extension BrowserStore {
         let closing = CloseTab(
             workspaceID: family.workspaceID, windowID: windowID, spaceID: spaceID, tabID: id, returnTabID: nil)
         return family.refusal(of: closing, from: self)?.lastStartPage != nil
-    }
-
-    @discardableResult
-    func deleteSessionTab(_ id: UUID, in spaceID: UUID) -> Bool {
-        family.perform(
-            DeleteTab(
-                workspaceID: family.workspaceID, windowID: windowID, spaceID: spaceID,
-                tabID: id),
-            from: self) != nil
     }
 
     /// Archives the open tabs of `spaceID`, but for the tab this window shows
@@ -132,13 +153,6 @@ extension BrowserStore {
             from: self)
     }
 
-    func setSessionTabResidency(_ keep: Bool, tabID: UUID, in spaceID: UUID) -> Bool {
-        family.send(
-            KeepPageLoaded(
-                workspaceID: family.workspaceID, spaceID: spaceID, tabID: tabID, keeps: keep),
-            from: self)
-    }
-
     func renameSessionFolder(_ id: UUID, in spaceID: UUID, title: String) -> Bool {
         family.send(
             RenameFolder(
@@ -161,18 +175,6 @@ extension BrowserStore {
     func deleteSessionFolder(_ id: UUID, in spaceID: UUID) -> Bool {
         family.send(
             DeleteFolder(workspaceID: family.workspaceID, spaceID: spaceID, folderID: id),
-            from: self)
-    }
-
-    func moveSessionFolder(
-        _ id: UUID, in spaceID: UUID, into parentID: UUID?,
-        before siblingID: UUID? = nil, location: BrowserFolderLocation? = nil, beforeTabID: UUID? = nil
-    ) -> Bool {
-        family.send(
-            MoveFolder(
-                workspaceID: family.workspaceID, spaceID: spaceID, folderID: id,
-                placement: location?.tabPlacement, parentID: parentID, beforeFolderID: siblingID,
-                beforeTabID: beforeTabID),
             from: self)
     }
 

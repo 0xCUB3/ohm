@@ -112,10 +112,11 @@ internal sealed partial class Device {
         keptPermissions.Restore(records.SitePermissions);
         keptEngines.Restore(records.SiteEngines);
         keptSiteZoom.Restore(records.SiteZoom);
+        privacyReport.Restore(records.PrivacyReport);
+        extensions = records.Extensions.ToImmutableDictionary();
         defaultEngine = records.DefaultEngine;
         shortcuts = records.Shortcuts;
         links = records.Links;
-        agents = records.Agents;
         keptSetupDraft = platform.KeepsSetupDraft ? records.SetupDraft : null;
         setupCompleted = records.SetupCompleted;
         reopeningPages = quitWhileReopening = records.ReopeningPages;
@@ -129,6 +130,8 @@ internal sealed partial class Device {
         appearance = records.Appearance;
         downloads.AddRange(records.Downloads);
         syncsWithICloud = records.SyncsWithICloud;
+        settingsLedger = records.SettingsLedger;
+        syncPartsOff = [.. records.SyncPartsOff];
         chosenSiteControlTopActions = RestoredSiteControlTopActions(records.SiteControlTopActions, platform);
     }
 
@@ -234,6 +237,13 @@ internal sealed partial class Device {
                 shown.UnionWith(saved.Values.SelectMany(record => record.Tabs).Select(tab => tab.TabId).OfType<Guid>());
             return shown;
         }
+    }
+
+    /// The tabs the workspace's windows show on screen over `session`.
+    public IReadOnlySet<Guid> OnScreen(Guid workspaceId, SessionState session) {
+        lock (gate)
+            return open.Values.Where(window => window.WorkspaceId == workspaceId && window.HasScreen)
+                .SelectMany(window => window.OnScreen(session)).ToHashSet();
     }
 
     /// A workspace accepted `next` in place of `previous`: what the session
@@ -378,9 +388,12 @@ internal sealed partial class Device {
             return records with {
                 SitePermissions = [.. permissions.PersistentRecords],
                 Links = records.Links.Forgetting(spaceId),
-                Agents = records.Agents.Forgetting(spaceId),
                 Downloads = [.. records.Downloads.Where(download => download.SpaceId != spaceId)],
-                SiteZoom = erasing is null ? records.SiteZoom : [.. records.SiteZoom.Where(choice => !erasing.Contains(choice.ProfileId))]
+                SiteZoom = erasing is null ? records.SiteZoom : [.. records.SiteZoom.Where(choice => !erasing.Contains(choice.ProfileId))],
+                PrivacyReport = erasing is null
+                    ? records.PrivacyReport
+                    : records.PrivacyReport.RemoveRange(records.PrivacyReport.Keys.Where(day => erasing.Contains(day.ProfileId))),
+                Extensions = erasing is null ? records.Extensions : extensions.RemoveRange(erasing)
             };
         }
     }
@@ -391,10 +404,12 @@ internal sealed partial class Device {
         new HashSet<DeviceAdoption>(adopted), [.. keptTabGroups], defaultEngine) {
         PaletteMemories = paletteMemories,
         SearchCatalog = searchCatalog,
-        Agents = agents,
         ReopeningPages = reopeningPages,
         LaunchedRelease = launchedRelease,
-        ContentBlockingLevel = contentBlocking.Level,
+        BlocksContent = contentBlocking.BlocksContent,
+        FilterSchedule = contentBlocking.Schedule,
+        HeldFilterLists = contentBlocking.HeldLists,
+        FilterListScopes = contentBlocking.Scopes,
         FilterListChoices = contentBlocking.FilterListChoices,
         BlockingSites = contentBlocking.PersistentBlockingSites,
         CustomFilterLists = contentBlocking.CustomFilterLists,
@@ -404,7 +419,11 @@ internal sealed partial class Device {
         SyncsWithICloud = syncsWithICloud,
         SiteControlTopActions = chosenSiteControlTopActions?.Actions ?? [],
         SiteZoom = [.. keptSiteZoom.Choices],
-        Appearance = appearance
+        PrivacyReport = privacyReport.Days,
+        Extensions = extensions,
+        Appearance = appearance,
+        SettingsLedger = settingsLedger,
+        SyncPartsOff = syncPartsOff
     };
 
     #endregion

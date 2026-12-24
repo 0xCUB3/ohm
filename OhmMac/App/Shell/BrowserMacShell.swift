@@ -19,7 +19,8 @@ final class BrowserMacShell {
         let menuBar: BrowserMacMenuBar
         let dockMenu: BrowserMacDockMenu
         let externalOpening: BrowserMacExternalOpening
-        let agents: BrowserMacAgents
+        /// Lets the `ohm` command, and the agents that run it, reach this app.
+        let commandLine: OhmMacExternalAgentHost
     }
 
     private struct PendingOpen {
@@ -42,6 +43,7 @@ final class BrowserMacShell {
     private var pendingSignIns: [PendingSignIn] = []
     private var pendingCredentialExchangeTokens: [UUID] = []
     private var keyMonitor: Any?
+    private var askNotifier: OhmAskNotifier?
     private let mouseButtons = BrowserMacMouseButtons()
     let pageKeptShortcut = BrowserMacPageKeptShortcut()
 
@@ -49,6 +51,8 @@ final class BrowserMacShell {
     var application: BrowserMacApplication? { running?.application }
     /// The windows, once the launch built the application.
     var windows: BrowserMacWindows? { running?.windows }
+    /// What lets command line agents in, once the launch built the application.
+    var commandLine: OhmMacExternalAgentHost? { running?.commandLine }
     /// Whether a quit is being prepared or finished, so nothing new opens.
     var isQuitting: Bool { running?.quit.isQuitting ?? false }
 
@@ -86,11 +90,12 @@ final class BrowserMacShell {
             quit: BrowserMacQuit(application: application, windows: windows), menuBar: menuBar,
             dockMenu: BrowserMacDockMenu(application: application, windows: windows),
             externalOpening: BrowserMacExternalOpening(application: application, windows: windows),
-            agents: BrowserMacAgents(application: application, windows: windows))
+            commandLine: OhmMacExternalAgentHost(application: application))
         recovery?.close()
         recovery = nil
         guard application.presentsInstalledApplicationUI else { return }
         BrowserMacAppearance.shared.start()
+        askNotifier = OhmAskNotifier(application: application, windows: windows)
         BrowserMacDockTile.shared.start(following: application.browser.core)
         let background = application.launchesInBackground
         windows.openLaunchWindows(activation: background ? .background : .key)
@@ -110,13 +115,22 @@ final class BrowserMacShell {
             return handled ? nil : event
         }
         mouseButtons.start()
-        running?.agents.start()
+        running?.commandLine.start()
         application.ohm.resumeHostingIfChosen()
         application.filterLists.start()
         // Sync waits past the first frame, which it would otherwise contend with.
         Task {
             try? await Task.sleep(for: BrowserCloudSyncController.launchDelay)
-            await application.cloudSync.start()
+            await application.sync.start()
+        }
+        // Another device may have changed something while this Mac slept or the person was elsewhere.
+        for (center, name) in [
+            (NSWorkspace.shared.notificationCenter, NSWorkspace.didWakeNotification),
+            (NotificationCenter.default, NSApplication.didBecomeActiveNotification),
+        ] {
+            center.addObserver(forName: name, object: nil, queue: .main) { [weak application] _ in
+                MainActor.assumeIsolated { application?.sync.refresh() }
+            }
         }
         if !background { NSApp.activate(ignoringOtherApps: true) }
         openPending()
@@ -153,7 +167,8 @@ final class BrowserMacShell {
         return running.quit.request { allowed in
             // No agent reaches a Ohm that is going.
             if allowed {
-                running.agents.stop()
+                running.commandLine.stop()
+                OhmMacComputerScreen.describeBriefly()
                 running.application.stopOhm()
             }
             finish(allowed)
@@ -227,17 +242,10 @@ final class BrowserMacShell {
             return
         }
         let application = running.application
-        guard let spaceID = application.browser.shownSpace?.id ?? application.browser.spaceModels.first?.id else {
-            return
-        }
         OrbitSettingsWindowController.shared.show(application: application, destination: .passwords)
         Task { @MainActor in
             if #available(macOS 26.0, *) {
-                await application.vault.receiveCredentialExchange(
-                    token: token,
-                    into: spaceID,
-                    browser: application.browser
-                )
+                await application.vault.imports.receive(token: token, browser: application.browser)
             }
         }
     }

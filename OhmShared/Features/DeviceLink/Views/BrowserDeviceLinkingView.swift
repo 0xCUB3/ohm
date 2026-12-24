@@ -1,0 +1,122 @@
+import SwiftUI
+
+/// Links this device to a Mac: pick it, check that both screens show one
+/// number, and connect. An invite link stands in for a Mac that isn't nearby.
+struct BrowserDeviceLinkingView: View {
+    // MARK: - Variables
+
+    let deviceLink: DeviceLinkSessionStore
+
+    private var unlinkedNearby: [BrowserNearbyDevice] {
+        let linked = Set(deviceLink.paired.map { $0.id.uuidString.lowercased() })
+        return deviceLink.nearby.filter { !linked.contains($0.id.lowercased()) }
+    }
+
+    // MARK: - Body
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                switch deviceLink.linking {
+                case .idle: EmptyView()
+                case .choosing: choices
+                case .comparing(let mac, nil): OrbitSettingsProgressRow("Connecting to “\(mac)”…")
+                case .comparing(let mac, let number?):
+                    BrowserLinkNumberSection(mac: mac, number: number, confirm: deviceLink.confirmLinking)
+                case .failed(let reason):
+                    Section {
+                        Text(verbatim: reason)
+                        Button("Try Again", action: deviceLink.startLinking)
+                    }
+                }
+            }
+            .formStyle(.grouped)
+            .navigationTitle("Connect to a Mac")
+            #if os(iOS)
+                .navigationBarTitleDisplayMode(.inline)
+            #endif
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel", action: deviceLink.stopLinking)
+                }
+            }
+        }
+        #if os(macOS)
+            .frame(width: 420, height: 330)
+        #endif
+    }
+
+    @ViewBuilder
+    private var choices: some View {
+        Section {
+            ForEach(unlinkedNearby) { mac in
+                Button {
+                    deviceLink.link(with: mac)
+                } label: {
+                    Label(mac.name, systemImage: mac.symbol)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .contentShape(.rect)
+                }
+                #if os(macOS)
+                    .buttonStyle(.plain)
+                #endif
+            }
+            if unlinkedNearby.isEmpty { OrbitSettingsProgressRow("Looking for Macs nearby…") }
+        } footer: {
+            Text(
+                "Don’t see your Mac? On it, open Ohm Settings > Devices and turn on Let other devices connect. Both devices need to be on the same Wi-Fi."
+            )
+        }
+        Section {
+            LabeledContent("Invite link") {
+                PasteButton(payloadType: String.self) { items in
+                    guard let link = items.first else { return }
+                    Task { @MainActor in deviceLink.link(withInvite: link) }
+                }
+            }
+        } footer: {
+            Text("For a Mac that isn’t nearby. Copy the link in Ohm Settings > Devices on that Mac.")
+            Text(BrowserDeviceLinkAccess.linkingGrants)
+        }
+    }
+}
+
+/// The number to compare with the Mac's screen, and what is left to do.
+private struct BrowserLinkNumberSection: View {
+    // MARK: - Variables
+
+    let mac: String
+    let number: String
+    let confirm: () -> Void
+    @State private var hasConfirmed = false
+
+    // MARK: - Body
+
+    var body: some View {
+        Section {
+            Text(verbatim: number)
+                .speechSpellsOutCharacters()
+                .font(.system(size: 44, weight: .semibold, design: .rounded).monospacedDigit())
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 8)
+                .listRowSeparator(.hidden)
+                .accessibilityIdentifier("device-link-number")
+            Text(BrowserDeviceLinkAccess.linkingGrants)
+            Button {
+                hasConfirmed = true
+                confirm()
+            } label: {
+                Text("Connect").frame(maxWidth: .infinity)
+            }
+            .buttonStyle(.borderedProminent)
+            .controlSize(.large)
+            .disabled(hasConfirmed)
+        } footer: {
+            if hasConfirmed {
+                Text("Now click Connect on “\(mac)”.")
+            } else {
+                Text("Check that “\(mac)” shows the same number, then connect on both.")
+            }
+        }
+    }
+}

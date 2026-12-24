@@ -117,15 +117,19 @@ public struct MacProviderSettingsData: Codable, Sendable, Equatable {
     public var providers: [String: ProviderUserConfig]
     /// Preserves display order for user-added / custom provider instances.
     public var addedOrder: [String]
+    /// Who names the chats this Mac runs; nil until the person chooses.
+    public var titleChoice: ChatTitleChoice?
 
     public init(
         defaultProviderID: String? = nil,
         providers: [String: ProviderUserConfig] = [:],
-        addedOrder: [String] = []
+        addedOrder: [String] = [],
+        titleChoice: ChatTitleChoice? = nil
     ) {
         self.defaultProviderID = defaultProviderID
         self.providers = providers
         self.addedOrder = addedOrder
+        self.titleChoice = titleChoice
     }
 
     public init(from decoder: Decoder) throws {
@@ -133,6 +137,7 @@ public struct MacProviderSettingsData: Codable, Sendable, Equatable {
         defaultProviderID = try c.decodeIfPresent(String.self, forKey: .defaultProviderID)
         providers = try c.decodeIfPresent([String: ProviderUserConfig].self, forKey: .providers) ?? [:]
         addedOrder = try c.decodeIfPresent([String].self, forKey: .addedOrder) ?? []
+        titleChoice = (try? c.decodeIfPresent(ChatTitleChoice.self, forKey: .titleChoice)) ?? nil
     }
 }
 
@@ -191,6 +196,45 @@ public struct RemoteProviderModel: Codable, Sendable, Equatable, Identifiable {
         self.efforts = efforts
         self.defaultEffortID = defaultEffortID
         self.isDefault = isDefault
+    }
+}
+
+/// How an agent's CLI on a Mac stands, the one state Settings shows. Sent by raw value.
+public enum HarnessAuthStatus: String, Sendable, Codable, Equatable {
+    case authenticated
+    case configured
+    case unauthenticated
+    /// Not installed.
+    case unavailable
+    /// Installed, but it doesn't start. The detail says why.
+    case broken
+    /// Installed, but it didn't answer in time.
+    case timedOut
+    case unknown
+
+    /// Whether the agent said something, where the others only mean it is worth asking again.
+    public var isAnswer: Bool { self != .unknown && self != .timedOut }
+
+    /// Whether a turn can start with it, as far as anyone knows.
+    public var isReady: Bool {
+        switch self {
+        case .authenticated, .configured, .unknown, .timedOut: true
+        case .unauthenticated, .unavailable, .broken: false
+        }
+    }
+
+    fileprivate func line(detail: String?) -> String {
+        let title =
+            switch self {
+            case .authenticated: "Signed in"
+            case .configured: "Configured"
+            case .unauthenticated: "Not signed in"
+            case .unavailable: "Not installed"
+            case .broken: "Installed, but it can't run"
+            case .timedOut: "Installed · Didn't answer in time"
+            case .unknown: "Installed"
+            }
+        return [title, detail].compactMap { $0?.isEmpty == false ? $0 : nil }.joined(separator: " · ")
     }
 }
 
@@ -308,35 +352,21 @@ public struct RemoteProviderStatus: Codable, Sendable, Equatable, Identifiable {
 
     /// Quiet single-line status shown under the provider name in Settings.
     public var compactStatusLine: String {
-        if !isInstalled { return "Not installed" }
-        if !isEnabled { return "Disabled" }
-        switch authStatus {
-        case "authenticated":
-            if let authDetail, !authDetail.isEmpty {
-                return "Authenticated · \(authDetail)"
-            }
-            return "Authenticated"
-        case "configured":
-            if let authDetail, !authDetail.isEmpty {
-                return "Configured · \(authDetail)"
-            }
-            return "Configured"
-        case "unauthenticated":
-            if let signInHint, !signInHint.isEmpty {
-                return "Not signed in · \(signInHint)"
-            }
-            return "Not signed in"
-        default:
-            if baseKindID == "antigravity" {
-                return "Installed · Sign-in not checked"
-            }
-            return "Installed"
-        }
+        if isInstalled, !isEnabled { return "Disabled" }
+        return state.line(detail: state == .unknown && baseKindID == "antigravity" ? "Sign-in not checked" : authDetail)
+    }
+
+    public var state: HarnessAuthStatus {
+        isInstalled ? HarnessAuthStatus(rawValue: authStatus) ?? .unknown : .unavailable
+    }
+
+    /// The model a new chat with the provider starts with.
+    public var startingModel: RemoteProviderModel? {
+        models.first { $0.id == defaultModelID } ?? models.first(where: \.isDefault) ?? models.first
     }
 
     public var isReadyToRun: Bool {
-        isInstalled && isEnabled
-            && (authStatus == "authenticated" || authStatus == "configured" || authStatus == "unknown")
+        isEnabled && state.isReady
     }
 
     /// Returns a copy with host-local filesystem paths, custom arguments, auth details, and cloud project IDs stripped.
@@ -371,23 +401,56 @@ public struct RemoteProviderStatus: Codable, Sendable, Equatable, Identifiable {
     }
 }
 
+/// How far a Mac lets its agents go without its owner.
+public struct AskPermissions: Codable, Sendable, Equatable {
+    public var dial: TrustDialMode
+    /// Whether Ask edits files and runs commands in a chat's folder without asking.
+    public var editsFiles: Bool
+
+    /// Whether agents work in a chat's folder without asking.
+    public var worksFreely: Bool {
+        AgentPermissions(mode: dial, editsFreely: editsFiles).folder(true, isPrivateSpace: false).changes
+    }
+
+    public init(dial: TrustDialMode, editsFiles: Bool) {
+        self.dial = dial
+        self.editsFiles = editsFiles
+    }
+}
+
 /// Snapshot of a Mac's visible CLI providers, configuration, and `+ Add provider` catalog.
 public struct RemoteProviderSettingsSnapshot: Codable, Sendable, Equatable {
     public let checkedAt: Date
     public let defaultProviderID: String?
     public let providers: [RemoteProviderStatus]
     public let catalog: [RemoteProviderCatalogEntry]
+    /// Whether the Mac answered with what it last knew and is still checking
+    /// its agents, so asking again soon returns more. Nil from an older Mac.
+    public let isRefreshing: Bool?
+    /// The models that can name a chat, the one Automatic uses first. Nil
+    /// from an older Mac.
+    public let titleModels: [ChatTitleModel]?
+    /// Who names the chats the Mac runs. Nil from an older Mac.
+    public let titleChoice: ChatTitleChoice?
+    /// How far the Mac lets its agents go. Nil from an older Mac, and from one without Ohm open.
+    public private(set) var permissions: AskPermissions?
 
     public init(
         checkedAt: Date = Date(),
         defaultProviderID: String? = nil,
         providers: [RemoteProviderStatus] = [],
-        catalog: [RemoteProviderCatalogEntry] = []
+        catalog: [RemoteProviderCatalogEntry] = [],
+        isRefreshing: Bool? = nil,
+        titleModels: [ChatTitleModel]? = nil,
+        titleChoice: ChatTitleChoice? = nil
     ) {
         self.checkedAt = checkedAt
         self.defaultProviderID = defaultProviderID
         self.providers = providers
         self.catalog = catalog
+        self.isRefreshing = isRefreshing
+        self.titleModels = titleModels
+        self.titleChoice = titleChoice
     }
 
     public init(from decoder: Decoder) throws {
@@ -396,6 +459,64 @@ public struct RemoteProviderSettingsSnapshot: Codable, Sendable, Equatable {
         defaultProviderID = try c.decodeIfPresent(String.self, forKey: .defaultProviderID)
         providers = try c.decodeIfPresent([RemoteProviderStatus].self, forKey: .providers) ?? []
         catalog = try c.decodeIfPresent([RemoteProviderCatalogEntry].self, forKey: .catalog) ?? []
+        isRefreshing = try c.decodeIfPresent(Bool.self, forKey: .isRefreshing)
+        titleModels = try c.decodeIfPresent([ChatTitleModel].self, forKey: .titleModels)
+        titleChoice = (try? c.decodeIfPresent(ChatTitleChoice.self, forKey: .titleChoice)) ?? nil
+        permissions = (try? c.decodeIfPresent(AskPermissions.self, forKey: .permissions)) ?? nil
+    }
+
+    public func with(_ permissions: AskPermissions?) -> RemoteProviderSettingsSnapshot {
+        var snapshot = self
+        snapshot.permissions = permissions
+        return snapshot
+    }
+
+    /// The changes that would set this Mac up as `base` is, one for each provider that differs, one for chat titles
+    /// and one for permissions. Leaves out what only `base` has, and everything that belongs to one Mac alone, such
+    /// as accounts, keys and paths.
+    public func patches(toMatch base: RemoteProviderSettingsSnapshot) -> [RemoteProviderSettingsPatch] {
+        var patches: [RemoteProviderSettingsPatch] = []
+        for provider in providers where provider.isInstalled {
+            guard let wanted = base.providers.first(where: { $0.id == provider.id && $0.isInstalled }) else { continue }
+            var patch = RemoteProviderSettingsPatch(providerID: provider.id)
+            if provider.isEnabled != wanted.isEnabled { patch.isEnabled = wanted.isEnabled }
+            if let model = wanted.startingModel, provider.models.contains(where: { $0.id == model.id }) {
+                if provider.startingModel?.id != model.id { patch.defaultModelID = model.id }
+                let effort = wanted.defaultEffortID ?? model.defaultEffortID
+                if (provider.defaultEffortID ?? provider.startingModel?.defaultEffortID) != effort {
+                    patch.defaultEffortID = effort
+                }
+            }
+            if patch != RemoteProviderSettingsPatch(providerID: provider.id) { patches.append(patch) }
+        }
+        if let mine = titleChoice, let wanted = base.titleChoice, mine != wanted {
+            patches.append(RemoteProviderSettingsPatch(titleChoice: wanted))
+        }
+        if let mine = permissions, let wanted = base.permissions, mine != wanted {
+            patches.append(
+                RemoteProviderSettingsPatch(
+                    trustDial: mine.dial == wanted.dial ? nil : wanted.dial,
+                    editsFiles: mine.editsFiles == wanted.editsFiles ? nil : wanted.editsFiles))
+        }
+        return patches
+    }
+
+    /// This snapshot from a Mac still checking its agents, with what it hasn't checked yet as `known` last had it, so
+    /// nothing the Mac offers disappears or changes while it looks.
+    public func filled(from known: RemoteProviderSettingsSnapshot?) -> RemoteProviderSettingsSnapshot {
+        guard isRefreshing == true, let known else { return self }
+        let knownByID = Dictionary(known.providers.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        let found = Set(providers.map(\.id))
+        return RemoteProviderSettingsSnapshot(
+            checkedAt: checkedAt,
+            defaultProviderID: defaultProviderID,
+            providers: providers.map { $0.authStatus == "unknown" ? knownByID[$0.id] ?? $0 : $0 }
+                + known.providers.filter { !found.contains($0.id) },
+            catalog: catalog,
+            isRefreshing: true,
+            titleModels: titleModels?.isEmpty == false ? titleModels : known.titleModels,
+            titleChoice: titleChoice
+        ).with(permissions)
     }
 
     /// Returns a copy safe to send over Device Link without leaking host paths, auth details, or cloud project IDs.
@@ -404,8 +525,11 @@ public struct RemoteProviderSettingsSnapshot: Codable, Sendable, Equatable {
             checkedAt: checkedAt,
             defaultProviderID: defaultProviderID,
             providers: providers.map { $0.redactedForRemote() },
-            catalog: catalog
-        )
+            catalog: catalog,
+            isRefreshing: isRefreshing,
+            titleModels: titleModels,
+            titleChoice: titleChoice
+        ).with(permissions)
     }
 }
 
@@ -425,6 +549,11 @@ public struct RemoteProviderSettingsPatch: Codable, Sendable, Equatable {
     public var displayNameOverride: String?
     public var defaultModelID: String?
     public var defaultEffortID: String?
+    /// Who names the chats the Mac runs.
+    public var titleChoice: ChatTitleChoice?
+    public var trustDial: TrustDialMode?
+    /// Whether agents may edit files and run commands in a project folder.
+    public var editsFiles: Bool?
     /// Empty string clears the custom CLI binary path; nil leaves it unchanged.
     public var customBinaryPath: String?
     public var customArguments: [String]?
@@ -452,6 +581,9 @@ public struct RemoteProviderSettingsPatch: Codable, Sendable, Equatable {
         displayNameOverride: String? = nil,
         defaultModelID: String? = nil,
         defaultEffortID: String? = nil,
+        titleChoice: ChatTitleChoice? = nil,
+        trustDial: TrustDialMode? = nil,
+        editsFiles: Bool? = nil,
         customBinaryPath: String? = nil,
         customArguments: [String]? = nil,
         authMethod: String? = nil,
@@ -469,6 +601,9 @@ public struct RemoteProviderSettingsPatch: Codable, Sendable, Equatable {
         self.displayNameOverride = displayNameOverride
         self.defaultModelID = defaultModelID
         self.defaultEffortID = defaultEffortID
+        self.titleChoice = titleChoice
+        self.trustDial = trustDial
+        self.editsFiles = editsFiles
         self.customBinaryPath = customBinaryPath
         self.customArguments = customArguments
         self.authMethod = authMethod
@@ -486,6 +621,19 @@ public struct RemoteProviderSettingsPatch: Codable, Sendable, Equatable {
         customBinaryPath != nil || customArguments != nil || authMethod != nil
             || apiKey != nil || homePath != nil || gcpProject != nil || gcpLocation != nil
             || resetProvider == true || isEnabled == false
+    }
+
+    /// `current` with this patch's permissions in place of its own.
+    public func permissions(from current: AskPermissions) -> AskPermissions {
+        AskPermissions(dial: trustDial ?? current.dial, editsFiles: editsFiles ?? current.editsFiles)
+    }
+
+    /// The rest of the patch, which the Mac's provider settings keep.
+    public var withoutPermissions: RemoteProviderSettingsPatch {
+        var patch = self
+        patch.trustDial = nil
+        patch.editsFiles = nil
+        return patch
     }
 
     /// Host-local fields present in this patch that must never be modified over Device Link.

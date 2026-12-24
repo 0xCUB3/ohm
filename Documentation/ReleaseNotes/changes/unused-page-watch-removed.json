@@ -1,0 +1,10 @@
+{
+  "entries": [
+    {
+      "id": "unused-page-watch-removed",
+      "category": "internal",
+      "message": "Removed the unused page watcher and network tap, and gave the checks that keep an agent's fetches off private addresses a file of their own.",
+      "platforms": ["mac", "ios"]
+    }
+  ]
+}

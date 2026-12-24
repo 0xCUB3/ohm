@@ -1,10 +1,18 @@
 import AuthenticationServices
 import OhmCore
 import SwiftUI
+import UIKit
 
 @main
 struct OhmMobileApp: App {
+    @UIApplicationDelegateAdaptor private var delegate: OhmMobileDelegate
     @State private var launch = BrowserApplicationLaunch { try BrowserMobileApplication() }
+    @Environment(\.scenePhase) private var scenePhase
+
+    /// The Macs whose chats to keep up to date: all of them while Ohm is on screen.
+    private var followedMacs: [UUID] {
+        scenePhase == .background ? [] : launch.value?.ohm.intelligence?.deviceLink.pairedMacs.map(\.id) ?? []
+    }
 
     var body: some Scene {
         WindowGroup(for: MobileWindowRequest.self) { $request in
@@ -31,6 +39,9 @@ struct OhmMobileApp: App {
         } defaultValue: {
             MobileWindowRequest()
         }
+        .onChange(of: followedMacs, initial: true) { _, macs in launch.value?.follow(macs) }
+        .onChange(of: scenePhase, initial: true) { _, phase in launch.value?.agentRuns.setOnScreen(phase == .active) }
+        .backgroundTask(.appRefresh(MobileAgentRuns.refreshTask)) { await MobileAgentRuns.current?.refresh() }
         .commands {
             if let application = launch.value {
                 MobileBrowserCommands(shortcuts: application.shortcuts)
@@ -42,17 +53,18 @@ struct OhmMobileApp: App {
 @MainActor
 private final class BrowserMobileApplication {
     let browser: BrowserStore
-    let cloudSync: BrowserCloudSyncController
+    let sync: BrowserSync
     let filterLists: BrowserFilterListUpdater
     let pages: MobileBrowserPageStore
     let spaceAccess: BrowserSpaceAccessController
-    let passkeyAccess: BrowserPasskeyAccessController
     let vault: OhmAgentVaultController
+    let savedSignIns: SavedSignInWatch
     let shortcuts: BrowserShortcutStore
     let permissionCenter: BrowserSitePermissionCenter
     let pageStoreRegistry: MobileBrowserPageStoreRegistry
     let mediaSessions: BrowserMediaSessionStore
     let ohm: OhmIntelligenceHost
+    let agentRuns: MobileAgentRuns
     let downloads: MobileBrowserDownloads
     let privateDownloads: MobileBrowserDownloads
     let downloadNotices: BrowserDownloadNotices
@@ -62,6 +74,7 @@ private final class BrowserMobileApplication {
     let usesEphemeralWebsiteDataStores: Bool
     let presentsInstalledApplicationUI: Bool
     let memoryPressure: BrowserMemoryPressureMonitor
+    private var following: Task<Void, Never>?
 
     init() throws {
         #if OHM_REVIEW_BUILD
@@ -72,24 +85,27 @@ private final class BrowserMobileApplication {
         BrowserAutomaticQuoteSubstitutionPreference.registerDefault()
         presentsInstalledApplicationUI = launchEnvironment.presentsInstalledApplicationUI
         let core = try BrowserStore.launchCore(for: launchEnvironment)
-        let spaceAccess = BrowserSpaceAccessController()
+        let spaceAccess = BrowserSpaceAccessController(core: core)
         let ohm = OhmIntelligenceHost { [weak core, weak spaceAccess] in
             let intelligence = OhmIntelligence(local: { _, _ in nil }, hosting: { _, _ in nil })
             intelligence.ask.isSpaceLocked = { [weak core, weak spaceAccess] spaceID in
                 guard let core, let spaceAccess else { return true }
-                for workspace in core.state.workspaces.values {
-                    if let space = workspace.spaces.model(spaceID) {
-                        return spaceAccess.isLocked(space)
-                    }
-                }
-                return true
+                // A Space that is gone locks nothing, so its chats go on.
+                return core.state.space(spaceID).map(spaceAccess.isLocked) ?? false
+            }
+            if let core, let spaceAccess {
+                intelligence.ask.sites = OrbitAskSites(core: core, isLocked: spaceAccess.isLocked)
             }
             intelligence.ask.spaceIDForTab = { [weak core] tabID in
                 core?.state.spaceID(forTab: tabID)
             }
-            if let core, let spaceAccess {
-                intelligence.deviceLink.attachPeerSync(core: core, spaceAccess: spaceAccess)
+            intelligence.ask.homeSpaceID = { [weak core] spaceID in
+                core.flatMap { core in
+                    spaceID.flatMap { core.state.space($0) }?.id
+                        ?? core.state.workspaces.values.first { $0.kind == .persistent }?.defaultSpaceID
+                }
             }
+            if let core { intelligence.deviceLink.attachSync(core: core) }
             return intelligence
         }
         self.ohm = ohm
@@ -100,21 +116,18 @@ private final class BrowserMobileApplication {
         _ = try? core.send(legacyDevice.preferences)
         BrowserDefaultPageZoomStore.configure(core: core)
         let browser = try BrowserStore.production(core: core, launchEnvironment: launchEnvironment)
+        browser.family.spaceWent = { [weak ohm] in ohm?.activate().ask.spaceWent($0, to: $1) }
         BrowserSearchCatalog.restore(into: core)
         BrowserAppPreferenceStore.shared.bind(
             to: browser, legacy: LegacyAppPreferences.read(for: launchEnvironment))
-        let transientBrowsing = BrowserTransientBrowsingCoordinator()
         let cloudSync =
             usesIsolatedLaunch
             ? BrowserCloudSyncController.isolated(core: core)
             : BrowserCloudSyncController(core: core)
-        core.syncJournalChangeHandler = { [weak cloudSync, weak ohm] in
-            Task { await cloudSync?.localChangesDidStage() }
-            Task { @MainActor [weak ohm] in
-                ohm?.intelligence?.deviceLink.localChangesDidStage()
-            }
+        let sync = BrowserSync(core: core, cloud: cloudSync, ohm: ohm)
+        core.syncJournalChangeHandler = { [weak sync] in
+            Task { @MainActor in sync?.localChangesDidStage() }
         }
-        browser.attachSpaceAccess(spaceAccess)
         let permissionCenter = BrowserSitePermissionCenter(core: core)
         permissionCenter.adoptLegacyRecords(legacyDevice.sitePermissions)
         let tabStateArchive = BrowserTabStateArchive.forLaunch(launchEnvironment)
@@ -131,28 +144,41 @@ private final class BrowserMobileApplication {
             permissionCenter: permissionCenter
         )
         let pages = MobileBrowserPageStore(
-            window: browser, usesEphemeralWebsiteDataStores: usesIsolatedLaunch,
-            permissionCenter: permissionCenter,
+            browser: browser, usesEphemeralWebsiteDataStores: usesIsolatedLaunch, permissionCenter: permissionCenter,
             mediaSessionStore: mediaSessions, downloads: downloads, tabStateArchive: tabStateArchive,
-            spaceAccess: spaceAccess, transientBrowsing: transientBrowsing)
+            linkDestinationHost: BrowserLinkDestinationHost(browser: browser, spaceAccess: spaceAccess),
+            transientBrowsing: BrowserTransientBrowsingCoordinator())
 
         self.browser = browser
-        self.cloudSync = cloudSync
+        self.sync = sync
+        agentRuns = MobileAgentRuns(
+            ohm: ohm, isIsolated: usesIsolatedLaunch, usesCloud: { [weak cloudSync] in cloudSync?.isEnabled == true },
+            requiresUnlocking: { [weak core] spaceID in
+                core?.state.space(spaceID)?.settings.requiresAuthentication ?? false
+            })
         filterLists = BrowserFilterListUpdater(core: core)
         _ = try? core.send(AdoptSetupCompletion(completed: true))
         BrowserReleasePage.noteLaunch(in: core, environment: launchEnvironment)
         self.pages = pages
         self.spaceAccess = spaceAccess
         downloadNotices.open = { [weak pages] download in pages?.openDownload(download.id, in: .quickLook) }
-        passkeyAccess = BrowserPasskeyAccessController(core: core)
-        let vault = OhmAgentVaultController(isolated: usesIsolatedLaunch)
+        let vault = OhmAgentVaultController(isolated: usesIsolatedLaunch, locks: core.credentialLocks)
         vault.spaceLockChecker = { [weak browser, weak spaceAccess] spaceID in
             guard let browser, let spaceAccess, let space = browser.spaceModel(spaceID) else { return true }
             return spaceAccess.isLocked(space)
         }
         OhmAgentVaultController.active = vault
         self.vault = vault
-        browser.attachAgentVault(vault)
+        savedSignIns = SavedSignInWatch(
+            vault: browser.credentialVault, passkeys: vault.passkeyStore,
+            locks: { [weak core] in core?.spaceLocks ?? [:] })
+        if !usesIsolatedLaunch {
+            savedSignIns.start(
+                came: UIApplication.didBecomeActiveNotification, left: UIApplication.didEnterBackgroundNotification)
+        }
+        Task { [vault, vaultStore = browser.credentialVault, spaces = browser.spaceModels.map(\.id)] in
+            await vault.adoptSpacePolicies(of: vaultStore, spaces: spaces)
+        }
         shortcuts = BrowserShortcutStore(core: core, legacyOverrides: legacyDevice.shortcuts)
         self.permissionCenter = permissionCenter
         let pageStoreRegistry = MobileBrowserPageStoreRegistry(primary: pages)
@@ -181,6 +207,12 @@ private final class BrowserMobileApplication {
         memoryPressure.ohmIntelligence = { [ohm] in ohm.intelligence }
     }
 
+    /// Follows the chats of `macs`, and no longer those of any other.
+    func follow(_ macs: [UUID]) {
+        following?.cancel()
+        following = macs.isEmpty ? nil : Task { [ohm] in await ohm.intelligence?.ask.followMacs(macs) }
+    }
+
     func windowContent(id windowID: UUID) -> some View {
         MobileBrowserWindowScene(
             id: windowID,
@@ -197,17 +229,15 @@ private final class BrowserMobileApplication {
             downloads: downloads,
             privateDownloads: privateDownloads
         )
-        .environment(cloudSync)
-        .environment(passkeyAccess)
+        .environment(sync)
         .environment(vault)
         .environment(ohm)
         .onContinueUserActivity("ASCredentialExchangeActivity") { activity in
             if #available(iOS 26.0, *),
-                let token = OhmVaultCXFImporter.importToken(from: activity),
-                let spaceID = self.browser.shownSpace?.id
+                let token = OhmVaultCXFImporter.importToken(from: activity)
             {
                 Task {
-                    await self.vault.receiveCredentialExchange(token: token, into: spaceID, browser: self.browser)
+                    await self.vault.imports.receive(token: token, browser: self.browser)
                 }
             }
         }
@@ -215,8 +245,9 @@ private final class BrowserMobileApplication {
         .task {
             self.browser.family.configureSpaceDataCleanup(self.pageStoreRegistry, from: self.browser)
             self.filterLists.start()
+            self.ohm.activateIfLinked()
             guard (try? await Task.sleep(for: BrowserCloudSyncController.launchDelay)) != nil else { return }
-            await self.cloudSync.start()
+            await self.sync.start()
         }
     }
 }

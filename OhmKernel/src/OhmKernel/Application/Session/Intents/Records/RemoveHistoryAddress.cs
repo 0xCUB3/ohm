@@ -17,4 +17,19 @@ public sealed record RemoveHistoryAddress(Guid WorkspaceId, Guid SpaceId, string
     }
 
     #endregion
+
+    #region Actions - Routing
+
+    /// Removes the address, then its website from the privacy report once the
+    /// history holds no other address of it.
+    internal override void Commit(OhmApp app, ChangeFeed changes) {
+        base.Commit(app, changes);
+        var workspace = app.Device.Workspace(WorkspaceId);
+        var spaces = workspace.GroupEditable(workspace.Current, SpaceId).ToArray();
+        if (new WebAddress(Address).Website is { } website
+            && !spaces.Any(space => space.History.Any(entry => new WebAddress(entry.Url).Website == website)))
+            app.Device.ForgetPrivacyReport([.. spaces.Select(space => space.ProfileId)], website);
+    }
+
+    #endregion
 }

@@ -12,15 +12,13 @@ public struct MemoryTransactionID: RawRepresentable, Sendable, Hashable, Codable
     public var description: String { rawValue }
 }
 
-/// One reversible vault change set. `before` holds the scrubbed prior text so undo can restore it; a path whose
-/// current bytes match neither digest was edited since and is never overwritten.
+/// One removal the vault can undo. `before` holds the note's scrubbed text; a path that holds another note by then is
+/// never overwritten.
 public struct MemoryJournalTransaction: Sendable, Codable, Equatable, Identifiable {
     public struct Entry: Sendable, Codable, Equatable {
         public let relativePath: String
-        public let before: String?
-        public let beforeDigest: String?
-        public let afterDigest: String?
-        public let archivePath: String?
+        public let before: String
+        public let beforeDigest: String
     }
 
     public let id: MemoryTransactionID
@@ -29,28 +27,16 @@ public struct MemoryJournalTransaction: Sendable, Codable, Equatable, Identifiab
     public let entries: [Entry]
 }
 
-/// A planned file change for a journaled transaction: expected current digest (`nil` = must not exist),
-/// replacement bytes (`nil` = leaves the vault), and whether removed text is kept under `archive/`.
-struct MemoryPlannedWrite: Sendable {
-    let relativePath: String
-    let baseDigest: String?
-    let newData: Data?
-    let archive: Bool
-}
-
 // MARK: - Journal
 
 /// The bounded undo journal at `.journal/changes.jsonl`. Whole transactions rotate out oldest-first once the file
 /// passes `maxBytes` or holds more than `maxTransactions`, so it can never grow into a multi-megabyte transcript log.
 struct MemoryChangeJournal: Sendable {
-    static let defaultMaxBytes = 256 * 1024
-    static let defaultMaxTransactions = 128
-
     let file: MemoryJSONLFile
     let maxBytes: Int
     let maxTransactions: Int
 
-    init(rootDirectory: URL, maxBytes: Int, maxTransactions: Int) {
+    init(rootDirectory: URL, maxBytes: Int = 256 * 1024, maxTransactions: Int = 128) {
         file = MemoryJSONLFile(
             url: rootDirectory.appendingPathComponent(".journal/changes.jsonl"), rootDirectory: rootDirectory)
         self.maxBytes = maxBytes
@@ -60,7 +46,11 @@ struct MemoryChangeJournal: Sendable {
     /// Largest single transaction accepted, so several always fit inside the cap.
     var maxTransactionBytes: Int { maxBytes / 4 }
 
-    static func encode(_ transaction: MemoryJournalTransaction) throws -> Data {
+    func fits(_ transaction: MemoryJournalTransaction) throws -> Bool {
+        try Self.encode(transaction).count < maxTransactionBytes
+    }
+
+    private static func encode(_ transaction: MemoryJournalTransaction) throws -> Data {
         let encoder = JSONEncoder()
         encoder.dateEncodingStrategy = .iso8601
         encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]

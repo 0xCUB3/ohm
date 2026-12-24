@@ -3,6 +3,12 @@ import Foundation
 
 /// Stable reference to a live DOM element captured inside an isolated probe world.
 public struct PageRef: Sendable, Codable, Equatable {
+    /// Frames of other sites number theirs from here on, each with as many to itself.
+    public static let otherSiteFrames = 100
+
+    /// Whether it is in a frame of another site than the page's own.
+    public var isInOtherSite: Bool { frameID >= Self.otherSiteFrames }
+
     public let raw: String
     public let generation: Int
     public let frameID: Int
@@ -54,22 +60,6 @@ public struct PageRef: Sendable, Codable, Equatable {
         self.href = href
         self.value = value
         self.actions = actions
-    }
-}
-
-/// Read-only description of an interstitial bot challenge detected on the page.
-public struct ChallengeDescriptor: Sendable, Codable, Equatable {
-    /// `recaptcha`, `turnstile`, `hcaptcha`, `tencent`, or `image_text`.
-    public let kind: String
-    /// Snapshot ref of the widget when the probe map already knows the element, else nil.
-    public let ref: String?
-    /// Widget bounds in viewport CSS pixels, ready for a coordinate click or OCR crop.
-    public let rect: CGRect?
-
-    public init(kind: String, ref: String? = nil, rect: CGRect? = nil) {
-        self.kind = kind
-        self.ref = ref
-        self.rect = rect
     }
 }
 
@@ -151,14 +141,21 @@ public struct PageSnapshot: Sendable, Codable, Equatable {
 /// Supported actions executed on a validated `PageRef`.
 public enum PageActionKind: Sendable, Equatable, Codable {
     case click
+    case doubleClick
+    case rightClick
+    /// Takes the element to a point of the viewport, or to the middle of another ref.
+    case drag(to: CGPoint?, toRef: String?)
     case type(text: String, clearFirst: Bool)
     case select(value: String)
     case scroll(deltaX: Double, deltaY: Double)
     case focus
     case hover
-    case upload(fileName: String, content: String, mimeType: String)
+    /// Gives a file field the files handed over before it.
+    case upload
     /// Space-separated key names, each optionally with modifiers (`Enter`, `ArrowRight ArrowRight`, `Shift+Tab`).
     case press(keys: String)
+
+    public var isPress: Bool { if case .press = self { true } else { false } }
 }
 
 /// Outcome of executing a `PageActionKind` against a live `PageRef`.
@@ -167,16 +164,20 @@ public struct PageActionResult: Sendable, Equatable, Codable {
     public let error: String?
     public let rect: CGRect?
     public let navigatedURL: String?
+    /// Which of the page's code editors it is, by `PageEditors`, when its model is to be asked to take the text.
+    public let editor: Int?
 
     public init(
         succeeded: Bool,
         error: String? = nil,
         rect: CGRect? = nil,
-        navigatedURL: String? = nil
+        navigatedURL: String? = nil,
+        editor: Int? = nil
     ) {
         self.succeeded = succeeded
         self.error = error
         self.rect = rect
         self.navigatedURL = navigatedURL
+        self.editor = editor
     }
 }

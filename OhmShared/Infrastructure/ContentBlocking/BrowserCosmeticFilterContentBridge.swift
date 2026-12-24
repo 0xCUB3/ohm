@@ -12,20 +12,32 @@ enum BrowserCosmeticFilterContentBridge {
 
     /// Applies an answer, `answer`, in the document that asked.
     static let applyBody = "globalThis.__ohmCosmetics?.apply(answer); return true;"
+    /// Has the document ask again, once the core has a new filter.
+    static let refreshBody = "globalThis.__ohmCosmetics?.refresh(); return true;"
     /// Starts the element picker in the top document with `options`: the
     /// colour its highlight takes and whether it starts from what the person
     /// last right-clicked. Answers whether it started.
     static let pickBody = "return globalThis.__ohmCosmetics?.pick(options) ?? false;"
-    /// Gives the running picker one of the bar's commands, `command`.
-    static let pickerCommandBody = "globalThis.__ohmCosmetics?.command(command); return true;"
+    /// Gives the running picker one of the bar's commands, `command`, about
+    /// what `selector` hides when it is not empty.
+    static let pickerCommandBody = "globalThis.__ohmCosmetics?.command(command, selector || null); return true;"
+
+    /// Says what each of `selectors` hides in the document, as JSON.
+    static let describeBody = "return globalThis.__ohmCosmetics?.describe(selectors) ?? \"[]\";"
+    /// Shows what `selectors` hide in the document again, and answers whether
+    /// all of it shows.
+    static let revealBody = """
+        const cosmetics = globalThis.__ohmCosmetics;
+        return !!cosmetics && selectors.map((selector) => cosmetics.reveal(selector)).every(Boolean);
+        """
 
     static let source: String = ContentBridge.cosmeticFilter.script().source
 
     // MARK: - Actions - Options
 
     /// What `pickBody` passes the picker: Ohm's accent, which outlines what
-    /// the person points at as it tints the bar's Block button, and whether
-    /// it starts from what they last right-clicked.
+    /// the person points at, and whether it starts from what they last
+    /// right-clicked.
     static func pickerOptions(fromContextMenu: Bool) -> [String: Any] {
         [
             "accent": "rgb(99 102 241)",

@@ -1,4 +1,5 @@
 import Foundation
+import Network
 
 /// Downloads the filter lists the core says are due, the catalog's and the ones
 /// the person added, and hands each one back to the core, which keeps it,
@@ -7,8 +8,13 @@ import Foundation
 /// not changed costs a conditional request. It first asks a minute after the
 /// app starts, so a launch opens no connection and converts no list while the
 /// first window settles, then every hour while it runs, and whenever the lists
-/// change, so a list the person adds or turns on arrives at once. It sends no cookies or stored credentials,
-/// follows redirects to https addresses alone, and stops a download that
+/// change, so a list the person adds or turns on arrives at once. While the
+/// device lacks a list it subscribes to, as on its first launch, it asks at
+/// once and every few seconds instead: nothing blocks what only that list names. It
+/// asks for nothing while the device is offline, so no download fails for that,
+/// and asks as soon as it is back. It
+/// sends no cookies or stored credentials, follows redirects to https addresses
+/// alone, puts a list's included parts in their places, and stops a download that
 /// grows past what the core keeps.
 @MainActor
 final class BrowserFilterListUpdater {
@@ -31,10 +37,18 @@ final class BrowserFilterListUpdater {
     // MARK: - Static Variables
 
     private static let interval: Duration = .seconds(60 * 60)
+    /// How often it asks while a list is missing.
+    private static let missingInterval: Duration = .seconds(15)
     /// How long after launch the first check waits.
     private static let launchDelay: Duration = .seconds(60)
-    /// How long a list's server may go silent before the update gives up.
-    private static let requestTimeout: TimeInterval = 60
+    /// How long a list's server may go silent before the update gives up. The
+    /// lists convert once every download reports, so one silent server holds
+    /// the others back this long.
+    private static let requestTimeout: TimeInterval = 15
+    /// What starts a line that stands for another file of the list.
+    nonisolated private static let include = "!#include "
+    /// How deep a list's parts may include parts of their own.
+    nonisolated private static let maximumDepth = 5
     /// The most a list may hold, as the core keeps it.
     nonisolated private static let maximumBytes = CapacityLimits.current.filterListBytes
 
@@ -46,6 +60,15 @@ final class BrowserFilterListUpdater {
     private var isChecking = false
     /// Whether a check came in while one ran.
     private var checksAgain = false
+    private let network = NWPathMonitor()
+    /// Whether the device reaches the network, as far as the system knows.
+    private(set) var isOnline = true
+
+    /// Whether the device lacks a list it subscribes to.
+    private var lacksList: Bool {
+        let lists = core.state.filterLists
+        return lists.isOn && lists.lists.contains { $0.isOn && $0.updatedAt == nil }
+    }
 
     // MARK: - Initializers
 
@@ -63,16 +86,26 @@ final class BrowserFilterListUpdater {
 
     // MARK: - Actions - Scheduling
 
-    /// Checks a minute from now, then every hour and whenever the lists or
-    /// Super Copy change, until the updater goes away.
+    /// Checks a minute from now, or at once while a list is missing, then as
+    /// often as that asks and whenever the lists or Super Copy change, until
+    /// the updater goes away.
     func start() {
         guard schedule == nil else { return }
+        network.pathUpdateHandler = { [weak self] path in
+            let isOnline = path.status == .satisfied
+            Task { @MainActor [weak self] in
+                guard let self, self.isOnline != isOnline else { return }
+                self.isOnline = isOnline
+                if isOnline { await self.check() }
+            }
+        }
+        network.start(queue: .main)
         schedule = Task { [weak self] in
-            try? await Task.sleep(for: Self.launchDelay)
+            if self?.lacksList != true { try? await Task.sleep(for: Self.launchDelay) }
             self?.checkWhenListsChange()
             while !Task.isCancelled {
                 await self?.check()
-                try? await Task.sleep(for: Self.interval)
+                try? await Task.sleep(for: self?.lacksList == true ? Self.missingInterval : Self.interval)
             }
         }
     }
@@ -94,9 +127,10 @@ final class BrowserFilterListUpdater {
         }
     }
 
-    /// Downloads each list due now, one at a time, and asks again when a check
-    /// came in meanwhile.
+    /// Downloads the lists due now together, and asks again when a check came
+    /// in meanwhile.
     func check() async {
+        guard isOnline else { return }
         guard !isChecking else {
             checksAgain = true
             return
@@ -105,8 +139,10 @@ final class BrowserFilterListUpdater {
         defer { isChecking = false }
         repeat {
             checksAgain = false
-            for fetch in (try? core.query(DueFilterDownloads())) ?? [] {
-                await download(fetch)
+            await withTaskGroup { group in
+                for fetch in (try? core.query(DueFilterDownloads())) ?? [] {
+                    group.addTask { await self.download(fetch) }
+                }
             }
         } while checksAgain
     }
@@ -140,12 +176,43 @@ final class BrowserFilterListUpdater {
             guard let text = String(data: try Data(contentsOf: file), encoding: .utf8) else {
                 return FilterDownloadFailed(id: fetch.id)
             }
-            return FilterDownloadFetched(
-                id: fetch.id, text: text,
-                entityTag: response.value(forHTTPHeaderField: "ETag"),
-                lastModified: response.value(forHTTPHeaderField: "Last-Modified"))
+            guard text.contains(include) else {
+                return FilterDownloadFetched(
+                    id: fetch.id, text: text,
+                    entityTag: response.value(forHTTPHeaderField: "ETag"),
+                    lastModified: response.value(forHTTPHeaderField: "Last-Modified"))
+            }
+            // What the server says of the list alone says nothing of its parts.
+            let whole = await inlined(text, from: url, within: [url], in: session)
+            guard whole.utf8.count <= maximumBytes else { return FilterDownloadTooLarge(id: fetch.id) }
+            return FilterDownloadFetched(id: fetch.id, text: whole, entityTag: nil, lastModified: nil)
         } catch {
             return FilterDownloadFailed(id: fetch.id)
         }
+    }
+
+    /// The list `text` from `url` with each part an `!#include` line names in
+    /// that line's place, from the list's own server alone. A part that does
+    /// not arrive, or that includes itself through `parents`, is left out.
+    nonisolated private static func inlined(
+        _ text: String, from url: URL, within parents: Set<URL>, in session: URLSession
+    ) async -> String {
+        var lines: [String] = []
+        for line in text.split(separator: "\n", omittingEmptySubsequences: false) {
+            guard line.hasPrefix(include) else {
+                lines.append(String(line))
+                continue
+            }
+            let name = line.dropFirst(include.count).trimmingCharacters(in: .whitespacesAndNewlines)
+            guard parents.count <= maximumDepth, let part = URL(string: name, relativeTo: url)?.absoluteURL,
+                part.scheme == url.scheme, part.host() == url.host(), part.port == url.port, !parents.contains(part),
+                let (data, response) = try? await session.data(from: part, delegate: SecureRedirects()),
+                (response as? HTTPURLResponse)?.statusCode == 200, data.count <= maximumBytes
+            else { continue }
+            lines.append(
+                await inlined(
+                    String(decoding: data, as: UTF8.self), from: part, within: parents.union([part]), in: session))
+        }
+        return lines.joined(separator: "\n")
     }
 }

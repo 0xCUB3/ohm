@@ -9,14 +9,14 @@ keywords: [extension compatibility, Chrome Web Store, Chromium, side panel, exte
 
 # Extension compatibility
 
-Extensions in Ohm for Mac run on the Chromium engine. Chromium runs each extension itself, with its own background service worker, APIs and permission checks, so an extension behaves much as its developer built it. Ohm connects the parts that appear in a browser window, such as the toolbar, popups, side panels and shortcuts, to its own interface.
+Extensions in Ohm for Mac run in the engine that shows the page. Chromium runs each one with every API its developer built it for. WebKit runs them through its own web extension support, which covers less. The table of features below describes Chromium pages. Ohm connects the parts that appear in a browser window, such as the toolbar, popups, side panels and shortcuts, to its own interface.
 
 ## Where extensions run
 
 | Where | Extensions |
 | --- | --- |
 | Chromium pages in Ohm for Mac | Extensions from the Chrome Web Store |
-| WebKit pages in Ohm for Mac | None |
+| WebKit pages in Ohm for Mac | The same extensions, on macOS 15.4 or later |
 | Ohm on iPhone and iPad | None |
 
 Ohm installs extensions from the Chrome Web Store, and unpacked ones in developer mode. Many extensions made for other browsers are also published on the store.
@@ -27,16 +27,16 @@ Ohm installs extensions from the Chrome Web Store, and unpacked ones in develope
 | --- | --- |
 | Chrome Web Store extensions | Supported. Chromium checks the publisher's signature and the extension's ID before Ohm shows its install review. |
 | Extensions in more than one Space | Each Space gets its own installation and data, except that the Spaces of a [Sub-Space](../spaces/sub-spaces.md) group share one. A copy reuses your approval only when the extension's identity, version and permission warnings match what you reviewed. |
-| Unpacked extensions | For development. Install them from Chromium's extension manager in developer mode, linked from each Space's Extensions page in Settings. |
+| Unpacked extensions | For development. Install them from Chromium's extension manager in developer mode, at `chrome://extensions` in a tab of the Space. |
 | Extensions in other browsers' formats, including ones inside a Mac app | Not supported. |
 
 ## Browser features extensions use
 
 | Feature | In Ohm |
 | --- | --- |
-| Toolbar actions and popups | The action appears in the Space's extension strip or in Site Controls. Its popup opens below the button in a window attached to the Ohm window. `action.openPopup()` opens it the same way, from the pinned button. Pinned actions belong to the Space, so they appear even on the Start Page. |
+| Toolbar actions and popups | The action appears in the toolbar. Its popup opens below the button in a window attached to the Ohm window. `action.openPopup()` opens it the same way, from the icon. Icons belong to the Space, so they appear even on the Start Page. |
 | Side panels | `chrome.sidePanel` opens as a card beside the page it belongs to. The action's context menu, an icon click set to open the panel, and `sidePanel.open()` and `close()` all reach that card. |
-| Keyboard shortcuts | `chrome.commands` shortcuts work when Ohm's own shortcuts do not use the same keys. Change them on Chromium's extension shortcuts page, linked from each Space's Extensions page in Settings. See [Set extension keyboard shortcuts](./keyboard-shortcuts.md). |
+| Keyboard shortcuts | `chrome.commands` shortcuts work when Ohm's own shortcuts do not use the same keys. Change them on Chromium's extension shortcuts page, at `chrome://extensions/shortcuts` in a tab of the Space. See [Set extension keyboard shortcuts](./keyboard-shortcuts.md). |
 | New windows | `chrome.windows.create` opens a Ohm window in the Space that owns the extension's profile. A popup window, such as a password manager's popout, opens as a tab in the current window instead, and the extension can still find, move and close it as its own window. A requested window state is ignored. A request no Space can host fails with an error. |
 | Tab groups | A group an extension makes with `chrome.tabs.group` or `chrome.tabGroups` appears as a folder in the Space's open tabs, with the group's name and color. Renaming, recoloring, collapsing or deleting the folder, or moving tabs into or out of it, changes the group, and the extension sees the change. A pinned or saved tab an extension groups stays where it is. After Ohm restarts, the folder keeps following the group, which comes back under the same ID as its tabs load. This Mac keeps the link between folder and group; it does not sync to your other devices. |
 | Signing in | `chrome.identity.launchWebAuthFlow` returns to the extension's own sign-in address, so an extension that signs you back in on its own, such as Claude, stays signed in after Ohm restarts. |

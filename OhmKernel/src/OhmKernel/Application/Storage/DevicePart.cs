@@ -114,17 +114,6 @@ internal sealed class DevicePart {
         (records, other) => Equals(records.SearchCatalog, other.SearchCatalog),
         (store, records, _) => store.WriteSearchCatalog(records.SearchCatalog));
 
-    public static readonly DevicePart Agents = new(
-        [
-            "CREATE TABLE IF NOT EXISTS device_agents (id INTEGER PRIMARY KEY CHECK (id = 0), is_on INTEGER NOT NULL, "
-                + "runs_scripts INTEGER NOT NULL)",
-            "CREATE TABLE IF NOT EXISTS device_agent_space (space TEXT PRIMARY KEY, position INTEGER NOT NULL)",
-            "CREATE TABLE IF NOT EXISTS device_agent (position INTEGER PRIMARY KEY, team TEXT, signing TEXT, path TEXT, "
-                + "client TEXT, name TEXT NOT NULL)"
-        ],
-        (records, other) => records.Agents.Equals(other.Agents),
-        (store, records, _) => store.WriteAgents(records.Agents));
-
     public static readonly DevicePart ReopeningPages = new(
         ["CREATE TABLE IF NOT EXISTS device_launch (id INTEGER PRIMARY KEY CHECK (id = 0), reopening_pages INTEGER NOT NULL)"],
         (records, other) => records.ReopeningPages == other.ReopeningPages,
@@ -135,17 +124,33 @@ internal sealed class DevicePart {
         (records, other) => records.LaunchedRelease == other.LaunchedRelease,
         (store, records, _) => store.WriteLaunchedRelease(records.LaunchedRelease));
 
-    public static readonly DevicePart ContentBlockingLevel = new(
-        ["CREATE TABLE IF NOT EXISTS device_content_blocking (id INTEGER PRIMARY KEY CHECK (id = 0), level TEXT NOT NULL)"],
-        (records, other) => records.ContentBlockingLevel == other.ContentBlockingLevel,
-        (store, records, _) => store.WriteContentBlockingLevel(records.ContentBlockingLevel));
-
-    public static readonly DevicePart FilterListChoices = new(
-        ["CREATE TABLE IF NOT EXISTS device_filter_list (name TEXT PRIMARY KEY, is_on INTEGER NOT NULL)"],
-        (records, other) => records.FilterListChoices.Count == other.FilterListChoices.Count
+    /// Whether Ohm blocks, and the lists that differ from what they start as.
+    /// They are written together: a store an earlier build kept at its Strict
+    /// level says so in both, and reads as the lists that turned on.
+    public static readonly DevicePart ContentBlocking = new(
+        [
+            "CREATE TABLE IF NOT EXISTS device_content_blocking (id INTEGER PRIMARY KEY CHECK (id = 0), level TEXT NOT NULL)",
+            "CREATE TABLE IF NOT EXISTS device_filter_list (name TEXT PRIMARY KEY, is_on INTEGER NOT NULL)"
+        ],
+        (records, other) => records.BlocksContent == other.BlocksContent
+            && records.FilterListChoices.Count == other.FilterListChoices.Count
             && records.FilterListChoices.All(entry =>
                 other.FilterListChoices.TryGetValue(entry.Key, out bool isOn) && isOn == entry.Value),
-        (store, records, _) => store.WriteFilterListChoices(records.FilterListChoices));
+        (store, records, _) => store.WriteContentBlocking(records.BlocksContent, records.FilterListChoices));
+
+    public static readonly DevicePart FilterUpdates = new(
+        [
+            "CREATE TABLE IF NOT EXISTS device_filter_schedule (id INTEGER PRIMARY KEY CHECK (id = 0), schedule TEXT NOT NULL)",
+            "CREATE TABLE IF NOT EXISTS device_filter_list_held (id TEXT PRIMARY KEY)"
+        ],
+        (records, other) => records.FilterSchedule == other.FilterSchedule && records.HeldFilterLists.SetEquals(other.HeldFilterLists),
+        (store, records, _) => store.WriteFilterUpdates(records.FilterSchedule, records.HeldFilterLists));
+
+    public static readonly DevicePart FilterListScopes = new(
+        ["CREATE TABLE IF NOT EXISTS device_filter_list_scope (id TEXT PRIMARY KEY, reach TEXT NOT NULL, sites TEXT NOT NULL)"],
+        (records, other) => records.FilterListScopes.Count == other.FilterListScopes.Count
+            && records.FilterListScopes.All(entry => other.FilterListScopes.TryGetValue(entry.Key, out var scope) && scope == entry.Value),
+        (store, records, _) => store.WriteFilterListScopes(records.FilterListScopes));
 
     public static readonly DevicePart BlockingSites = new(
         [
@@ -158,7 +163,8 @@ internal sealed class DevicePart {
     public static readonly DevicePart CustomFilterLists = new(
         [
             "CREATE TABLE IF NOT EXISTS device_custom_filter_list (id TEXT PRIMARY KEY, url TEXT NOT NULL, is_on INTEGER NOT NULL, "
-                + "position INTEGER NOT NULL)"
+                + "position INTEGER NOT NULL)",
+            "CREATE TABLE IF NOT EXISTS device_custom_filter_list_info (id TEXT PRIMARY KEY, name TEXT, summary TEXT, category TEXT NOT NULL)"
         ],
         (records, other) => records.CustomFilterLists.SequenceEqual(other.CustomFilterLists),
         (store, records, _) => store.WriteCustomFilterLists(records.CustomFilterLists));
@@ -202,16 +208,47 @@ internal sealed class DevicePart {
         (records, other) => records.SiteZoom.SequenceEqual(other.SiteZoom),
         (store, records, _) => store.WriteSiteZoom(records.SiteZoom));
 
+    /// What Ohm blocked, by profile and day. A day is replaced only when it
+    /// changed, so it is the same only when it is the one written, and only
+    /// the days that changed are rewritten.
+    public static readonly DevicePart PrivacyReport = new(
+        [
+            "CREATE TABLE IF NOT EXISTS device_privacy_report (profile TEXT NOT NULL, day INTEGER NOT NULL, website TEXT NOT NULL, "
+                + "tracker TEXT NOT NULL, requests INTEGER NOT NULL, PRIMARY KEY (profile, day, website, tracker))"
+        ],
+        (records, other) => ReferenceEquals(records.PrivacyReport, other.PrivacyReport),
+        (store, records, written) => store.WritePrivacyReport(records.PrivacyReport, written?.PrivacyReport));
+
+    /// Each profile's extensions, one document a profile. A library is
+    /// replaced only when it changed, so it is the same only when it is the
+    /// one written.
+    public static readonly DevicePart Extensions = new(
+        ["CREATE TABLE IF NOT EXISTS device_extensions (profile TEXT PRIMARY KEY, document TEXT NOT NULL)"],
+        (records, other) => records.Extensions.Count == other.Extensions.Count
+            && records.Extensions.All(entry => other.Extensions.TryGetValue(entry.Key, out var library) && ReferenceEquals(library, entry.Value)),
+        (store, records, _) => store.WriteExtensions(records.Extensions));
+
     /// How Ohm looks on this device, as one document.
     public static readonly DevicePart Appearance = new(
         ["CREATE TABLE IF NOT EXISTS device_appearance (id INTEGER PRIMARY KEY CHECK (id = 0), document TEXT NOT NULL)"],
         (records, other) => records.Appearance.Equals(other.Appearance),
         (store, records, _) => store.WriteAppearance(records.Appearance));
 
+    /// The settings this device syncs, one document each, of which only the
+    /// ones that changed are rewritten, and the parts of sync it keeps to itself.
+    public static readonly DevicePart SettingsSync = new(
+        [
+            "CREATE TABLE IF NOT EXISTS device_synced_setting (id TEXT PRIMARY KEY, document TEXT NOT NULL)",
+            "CREATE TABLE IF NOT EXISTS device_sync_note (kind TEXT NOT NULL, value TEXT NOT NULL, PRIMARY KEY (kind, value))"
+        ],
+        (records, other) => ReferenceEquals(records.SettingsLedger, other.SettingsLedger) && records.SyncPartsOff.SetEquals(other.SyncPartsOff),
+        (store, records, written) => store.WriteSettingsSync(records, written));
+
     public static IReadOnlyList<DevicePart> All { get; } = [
         Windows, Reopening, SitePermissions, SiteEngines, DefaultEngine, Shortcuts, Links, SetupDraft, SetupCompleted, Adoptions,
-        TabGroups, PaletteMemories, SearchCatalog, Agents, ReopeningPages, LaunchedRelease, ContentBlockingLevel, FilterListChoices,
-        BlockingSites, CustomFilterLists, CustomFilters, Pages, Downloads, SyncsWithICloud, SiteControlTopActions, SiteZoom, Appearance
+        TabGroups, PaletteMemories, SearchCatalog, ReopeningPages, LaunchedRelease, ContentBlocking, FilterUpdates, FilterListScopes,
+        BlockingSites, CustomFilterLists, CustomFilters, Pages, Downloads, SyncsWithICloud, SiteControlTopActions, SiteZoom, PrivacyReport,
+        Extensions, Appearance, SettingsSync
     ];
 
     #endregion

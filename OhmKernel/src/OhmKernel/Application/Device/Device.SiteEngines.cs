@@ -52,6 +52,24 @@ internal sealed partial class Device {
         }
     }
 
+    /// Undoes the choice `Choose` made for `origin` in `spaceId`, so the site
+    /// opens again on the engine it would without it. Throws `Rejected` as
+    /// `Choose` does.
+    public void Unchoose(Guid spaceId, SiteOrigin origin) {
+        ArgumentNullException.ThrowIfNull(origin);
+        if (!origin.IsValid) throw new Rejected(new InvalidSiteOrigin(origin));
+        var (keeps, locked) = ChoiceScope(spaceId);
+        if (locked) throw new Rejected(new SpaceLocked(spaceId));
+        lock (gate) {
+            if (!keeps) {
+                passingEngines.Forget(spaceId, origin);
+            } else if (keptEngines.Forget(null, origin)) {
+                storage?.EnqueueDevice(Records());
+                announce(new EnginePreferencesChanged(EnginePreferences));
+            }
+        }
+    }
+
     #endregion
 
     #region Actions - Engine settings
@@ -101,6 +119,19 @@ internal sealed partial class Device {
         var (keeps, _) = ChoiceScope(spaceId);
         lock (gate) return (keeps ? null : passingEngines.Chosen(spaceId, origin)) ?? keptEngines.Chosen(null, origin);
     }
+
+    /// The engine that would be chosen for `origin` in `spaceId` had nobody
+    /// chosen one there: what a memory-only Space follows of the kept
+    /// choices, and nothing in any other.
+    public EngineKind? InheritedEngine(Guid spaceId, SiteOrigin origin) {
+        ArgumentNullException.ThrowIfNull(origin);
+        var (keeps, _) = ChoiceScope(spaceId);
+        lock (gate) return keeps ? null : keptEngines.Chosen(null, origin);
+    }
+
+    /// Whether the device store keeps the choices made in `spaceId`. Any
+    /// other Space's live as long as the process.
+    public bool KeepsEngineChoices(Guid spaceId) => ChoiceScope(spaceId).Keeps;
 
     #endregion
 }

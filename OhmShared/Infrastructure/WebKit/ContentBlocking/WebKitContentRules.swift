@@ -6,6 +6,13 @@ import WebKit
 @MainActor
 @Observable
 final class WebKitContentRules {
+    // MARK: - Static Variables
+
+    /// The longest the launch's pages wait for their first rules.
+    private static let longestWait: Duration = .seconds(2)
+    /// How soon a waiting page asks again for rules the core had none of yet.
+    private static let askingAgain: Duration = .milliseconds(50)
+
     // MARK: - Variables
 
     /// Why the rules could not be compiled, when they could not.
@@ -23,10 +30,57 @@ final class WebKitContentRules {
     /// a time and a late failure cannot overwrite a newer success.
     @ObservationIgnored private var activePreparation: Task<UInt64?, Never>?
 
+    /// Whether pages stopped waiting for the first rules, which could not be
+    /// compiled or took too long. Nothing waits for them again.
+    @ObservationIgnored private var stoppedWaiting = false
+    /// The navigations waiting for the first rules.
+    @ObservationIgnored private var waiting: [CheckedContinuation<Void, Never>] = []
+
+    /// Whether a page may load now: the rules are there, or are not worth
+    /// waiting for.
+    var isSettled: Bool { provider == nil || balancedRuleLists?.isEmpty == false || stoppedWaiting }
+
     // MARK: - Initializers
 
     init(provider: (any BrowserContentRuleListProviding)?) {
         self.provider = provider
+    }
+
+    // MARK: - Actions - Waiting
+
+    /// Returns once a page may load: when the first rules are compiled, when
+    /// they cannot be, or `limit` after the first page began to wait. The core
+    /// answers no rules while it converts the first ones, so an empty answer
+    /// is waited out too.
+    func settle(within limit: Duration = longestWait) async {
+        guard !isSettled else { return }
+        if waiting.isEmpty {
+            Task { [weak self] in
+                try? await Task.sleep(for: limit)
+                self?.stopWaiting()
+            }
+            Task {
+                while true {
+                    await prepare()
+                    guard !isSettled else { return }
+                    try? await Task.sleep(for: Self.askingAgain)
+                    invalidate()
+                }
+            }
+        }
+        await withCheckedContinuation { waiting.append($0) }
+    }
+
+    private func stopWaiting() {
+        guard !isSettled else { return }
+        stoppedWaiting = true
+        resumeWaiting()
+    }
+
+    private func resumeWaiting() {
+        let resumed = waiting
+        waiting = []
+        for navigation in resumed { navigation.resume() }
     }
 
     // MARK: - Actions - Compiling
@@ -62,10 +116,12 @@ final class WebKitContentRules {
             balancedRuleLists = compiled
             preparedGeneration = target
             errorDescription = nil
+            if isSettled { resumeWaiting() }
             return nil
         } catch {
             guard generation == target else { return nil }
             errorDescription = error.localizedDescription
+            stopWaiting()
             return target
         }
     }

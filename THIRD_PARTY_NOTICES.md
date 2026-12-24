@@ -39,15 +39,25 @@ Crest's emoji picker catalog is generated from the official
 The Unicode data notice is preserved in
 [`ThirdParty/Unicode-LICENSE.txt`](ThirdParty/Unicode-LICENSE.txt).
 
-When the person turns on Tidy, Crest downloads, as data and at runtime, the
-MIT-licensed [potion-base-8M](https://huggingface.co/minishlab/potion-base-8M)
-word-vector table by Minish Lab from Hugging Face, at a pinned revision checked
-by SHA-256. It is not shipped with Crest, and it is deleted when Tidy is
-turned off.
+Ask lays out the diagrams in its visuals with MIT-licensed
+[Dagre](https://github.com/dagrejs/dagre) and draws their maps from the
+ISC-licensed [World Atlas](https://github.com/topojson/world-atlas), made from
+public-domain [Natural Earth](https://www.naturalearthdata.com) data. Their
+notices are in [`ThirdParty/Dagre-LICENSE.txt`](ThirdParty/Dagre-LICENSE.txt) and
+[`ThirdParty/WorldAtlas-LICENSE.txt`](ThirdParty/WorldAtlas-LICENSE.txt).
+
+Ask's agent icons come from MIT-licensed
+[T3 Code](https://github.com/pingdotgg/t3code), except the Gemini CLI icon,
+which comes from the Apache-2.0-licensed
+[Agent Client Protocol registry](https://github.com/agentclientprotocol/registry).
+Both licenses ship beside the icons, in
+[`OhmShared/Resources/AskProviderIcons-LICENSE.txt`](OhmShared/Resources/AskProviderIcons-LICENSE.txt).
+The icons are trademarks of their owners and identify the agents a person can
+choose.
 
 Beyond these, the apps link only Apple platform frameworks supplied by the macOS
-and iOS SDKs: AuthenticationServices, CloudKit, FoundationModels,
-LocalAuthentication, Security, SwiftUI, and WebKit.
+and iOS SDKs: AuthenticationServices, CloudKit, LocalAuthentication,
+Security, SwiftUI, and WebKit.
 
 ## Development and release tooling
 

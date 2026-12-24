@@ -113,4 +113,14 @@ public sealed class ShortcutCatalogTests {
         Assert.Null(bindings["mostRecentTabBackward"].Keys);
         Assert.NotNull(ShortcutCommand.MostRecentTabBackward.DefaultShortcut(DevicePlatform.Mobile));
     }
+
+    /// A window lists what it can't run without knowing its page, which the platform's own command then checks, so a
+    /// command on the page is never ruled out for want of one.
+    [Fact]
+    public void AWindowThatNamesNoPageLeavesAskingAboutItToThePlatform() {
+        var facts = new WindowCommandFacts(ShowsSpace: true, IsPrivate: false, ShownTab: null, HasArchivedTabs: false,
+            HasSplitCandidate: false, CardCount: 1, HasOpenFolder: false);
+        Assert.True(ShortcutCommand.AskAboutPage.IsAvailable(facts));
+        Assert.Equal(ShortcutCommand.CopyPageLink.IsAvailable(facts), ShortcutCommand.AskAboutPage.IsAvailable(facts));
+    }
 }

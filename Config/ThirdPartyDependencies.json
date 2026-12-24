@@ -40,6 +40,22 @@
       "license": "MIT",
       "notice": "OhmShared/Resources/SFSymbolCatalog-LICENSE.txt",
       "source": "https://raw.githubusercontent.com/SFSafeSymbols/SFSafeSymbols/cb2e670a213ff42ae08528ee2c401bfb1d799675/SymbolsGenerator/Sources/SymbolsGenerator/Resources/symbol_names.txt"
+    },
+    {
+      "identity": "dagre",
+      "name": "Dagre",
+      "version": "3.1.5",
+      "license": "MIT",
+      "notice": "ThirdParty/Dagre-LICENSE.txt",
+      "source": "https://github.com/dagrejs/dagre"
+    },
+    {
+      "identity": "world-atlas",
+      "name": "World Atlas TopoJSON",
+      "version": "2.0.2",
+      "license": "ISC, from public-domain Natural Earth data",
+      "notice": "ThirdParty/WorldAtlas-LICENSE.txt",
+      "source": "https://github.com/topojson/world-atlas"
     }
   ],
   "bundledComponents": [

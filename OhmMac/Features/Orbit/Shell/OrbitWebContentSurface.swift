@@ -1,25 +1,14 @@
 import AppKit
 import SwiftUI
 
-/// Orbit's self-contained Web Content Surface:
-/// - Hosts 1, 2, or 3 side-by-side Split Panes directly from `BrowserPagePool`
-///   and `BrowserPlatformWebView` (both WebKit & Chromium) inside concentric `9 pt`
-///   (`windowCornerRadius - bezel`) continuous rounded cards separated by `5 pt`
-///   frosted glass gaps.
-/// - ZERO legacy Ohm address bar / page card bar chrome stacked above pages.
-/// - Renders `OrbitEmptyWebView` for empty/Start Page states and `OrbitAskTabView`
-///   for native Ask tabs.
-/// - Hosts `OrbitSelectionDotOverlay` per pane card so coordinates match the pane.
-/// - Hosts Orbit's **Peek Overlay** (calm `72% × 78%` floating card at
-///   `floatCornerRadius`, no dimming scrim, with 3 floating circular glass buttons
-///   `×`, `⤢` (`⌘↩`), `▯` on the outside top-right).
+/// Hosts web pages, Start Page and Ask in the same window, including split panes and Peek.
 struct OrbitWebContentSurface: View {
     let model: BrowserRootModel
     let transientBrowsing: BrowserTransientBrowsingCoordinator
     var isOverlayActive: Bool = false
     var isCommandPalettePresented: Bool = false
-    let selectionDot: OrbitSelectionDotController
-    let onOpenAskInDrawer: (UUID) -> Void
+    /// Hands selected text to Ask, or nil where Ask can't open beside the page.
+    let onAskAboutSelection: ((BrowserAskPageContext) -> Void)?
     let onOpenCommandPalette: () -> Void
     let onOpenSettings: (BrowserSettingsDestination?) -> Void
     var onDockAskToSidebar: ((UUID) -> Void)? = nil
@@ -27,21 +16,13 @@ struct OrbitWebContentSurface: View {
     private struct SplitDragEvaluation {
         let visualFractions: [CGFloat]
         let committedFractions: [CGFloat]
-        let zone: OrbitResizePhysics.Zone
-        let isAtMinLimit: Bool
-        let isAtMaxLimit: Bool
+        let panel: OrbitResizePhysics.PanelEvaluation
     }
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Environment(OhmIntelligenceHost.self) private var ohm: OhmIntelligenceHost?
+    /// The panes' shares while a seam is dragged. The saved ones stay as the drag found them until it ends.
     @State private var liveSplitFractions: [CGFloat]?
-    @State private var activeDragStartFractions: [CGFloat]?
     @State private var activeSplitDropEdge: HorizontalEdge?
-    @State private var activeSplitDropContext: OrbitSplitDropTargetContext?
-
-    private var usesUnifiedNewTabHome: Bool {
-        !model.browser.isPrivateBrowsing && !model.selectedSpaceIsLocked && ohm != nil
-    }
 
     private var activeSpace: SpaceModel? {
         model.browser.shownSpace
@@ -87,16 +68,10 @@ struct OrbitWebContentSurface: View {
 
             if canAcceptSplitDrop {
                 OrbitSplitEdgeDropOverlay(
-                    isEnabled: canAcceptSplitDrop,
                     activeEdge: $activeSplitDropEdge,
                     captureContext: { currentSplitDropContext },
-                    activeContext: $activeSplitDropContext,
-                    canJoin: { item in
-                        canJoinDroppedTab(item)
-                    },
-                    onDropTab: { item, context, edge in
-                        joinDroppedTab(item, target: context, at: edge)
-                    }
+                    canJoin: canJoinDroppedTab,
+                    onDropTab: { joinDroppedTab($0, target: $1, at: $2) }
                 )
                 .zIndex(25)
             }
@@ -113,7 +88,6 @@ struct OrbitWebContentSurface: View {
                     coordinator: transientBrowsing,
                     allowsExpandShortcut: !isCommandPalettePresented
                         && !model.chrome.isCommandPalettePresented
-                        && !selectionDot.isExpanded
                 )
                 .id(peekRequest.id)
                 .transition(reduceMotion ? .opacity : .orbitFluidPop(anchor: .center))
@@ -127,17 +101,15 @@ struct OrbitWebContentSurface: View {
                 : (activePeekRequest != nil ? OrbitTokens.floatAppearSpring : OrbitTokens.floatDismissSpring),
             value: activePeekRequest?.id
         )
-        .animation(reduceMotion ? nil : OrbitTokens.sidebarOpenSpring, value: shownCards.map(\.id))
+        // Cards move as a split gains or loses one. A tab shown alone replaces the one before it at once, which
+        // would show through it otherwise.
+        .animation(
+            reduceMotion ? nil : OrbitTokens.sidebarOpenSpring, value: shownCards.count > 1 ? shownCards.map(\.id) : []
+        )
         .onChange(of: canAcceptSplitDrop) { _, allowed in
-            if !allowed {
-                activeSplitDropEdge = nil
-                activeSplitDropContext = nil
-            }
+            if !allowed { activeSplitDropEdge = nil }
         }
-        .onChange(of: shownCards.count) { _, _ in
-            activeDragStartFractions = nil
-            liveSplitFractions = nil
-        }
+        .onChange(of: shownCards.count) { liveSplitFractions = nil }
     }
 
     @ViewBuilder
@@ -150,18 +122,7 @@ struct OrbitWebContentSurface: View {
             ) {
                 model.synchronizeAfterLockChange()
             }
-            .orbitWebCardStyle()
-        } else if shownCards.isEmpty || (shownCards.count == 1 && shownCards[0].isStartPage) {
-            if usesUnifiedNewTabHome {
-                OrbitAskTabView(
-                    onOpenSettings: onOpenSettings,
-                    onDockToSidebar: onDockAskToSidebar
-                )
-                .orbitWebCardStyle()
-            } else {
-                OrbitEmptyWebView(onOpenCommandPalette: onOpenCommandPalette)
-            }
-        } else if let space = activeSpace {
+        } else if let space = activeSpace, !shownCards.isEmpty {
             if shownCards.count == 1 {
                 paneCard(tab: shownCards[0], space: space, isFocused: true, isSplit: false)
             } else {
@@ -181,8 +142,6 @@ struct OrbitWebContentSurface: View {
             let totalGap = gap * CGFloat(max(0, count - 1))
             let usableWidth = max(1, proxy.size.width - totalGap)
             let savedFractions = savedSplitFractions(for: count)
-            let dragBaseFractions =
-                (activeDragStartFractions?.count == count ? activeDragStartFractions : nil) ?? savedFractions
             let fractions = (liveSplitFractions?.count == count ? liveSplitFractions : nil) ?? savedFractions
             let widths = paneWidths(usableWidth: usableWidth, fractions: fractions)
 
@@ -199,81 +158,42 @@ struct OrbitWebContentSurface: View {
                 // Unified resize seams centered inside each 5 pt frosted gap.
                 ForEach(0..<max(0, count - 1), id: \.self) { dividerIndex in
                     let xOffset = leadingOffset(forDivider: dividerIndex, widths: widths, gap: gap)
-                    let resting = evaluateSplitDrag(
-                        from: savedFractions,
-                        dividerIndex: dividerIndex,
-                        deltaX: 0,
-                        usableWidth: usableWidth
-                    )
+                    let evaluate = { (deltaX: CGFloat) in
+                        evaluateSplitDrag(
+                            from: savedFractions, dividerIndex: dividerIndex, deltaX: deltaX, usableWidth: usableWidth)
+                    }
                     let label = count > 2 ? "Resize Split Divider \(dividerIndex + 1)" : "Resize Split Panes"
                     let toSeamEvaluation: (SplitDragEvaluation) -> OrbitResizeSeam.DragEvaluation = { eval in
-                        let value =
-                            count > 2
-                            ? "\(Int((eval.committedFractions[dividerIndex] * 100).rounded()))% and \(Int((eval.committedFractions[dividerIndex + 1] * 100).rounded()))%"
-                            : "\(Int((eval.committedFractions[dividerIndex] * 100).rounded()))%"
-                        return OrbitResizeSeam.DragEvaluation(
-                            zone: eval.zone,
-                            isAtMinLimit: eval.isAtMinLimit,
-                            isAtMaxLimit: eval.isAtMaxLimit,
-                            accessibilityValue: value
-                        )
+                        let shares = eval.committedFractions[
+                            dividerIndex...(count > 2 ? dividerIndex + 1 : dividerIndex)
+                        ]
+                        .map { "\(Int(($0 * 100).rounded()))%" }
+                        return .init(panel: eval.panel, accessibilityValue: shares.joined(separator: " and "))
                     }
 
                     OrbitResizeSeam(
-                        restingEvaluation: toSeamEvaluation(resting),
+                        restingEvaluation: toSeamEvaluation(evaluate(0)),
                         minimumDistance: 2,
                         adjustStep: 0.05,
                         accessibilityLabel: label,
                         accessibilityIdentifier: "orbit-split-seam-handle",
-                        anchor: { dragBaseFractions[dividerIndex] },
-                        evaluate: { _, translation in
-                            let eval = evaluateSplitDrag(
-                                from: dragBaseFractions,
-                                dividerIndex: dividerIndex,
-                                deltaX: translation,
-                                usableWidth: usableWidth
-                            )
-                            return toSeamEvaluation(eval)
-                        },
+                        anchor: { savedFractions[dividerIndex] },
+                        evaluate: { _, translation in toSeamEvaluation(evaluate(translation)) },
                         onDragChanged: { _, translation in
-                            let base: [CGFloat]
-                            if let existing = activeDragStartFractions, existing.count == count {
-                                base = existing
-                            } else {
-                                base = savedFractions
-                                activeDragStartFractions = base
-                            }
-                            let eval = evaluateSplitDrag(
-                                from: base,
-                                dividerIndex: dividerIndex,
-                                deltaX: translation,
-                                usableWidth: usableWidth
-                            )
-                            liveSplitFractions = eval.visualFractions
+                            liveSplitFractions = evaluate(translation).visualFractions
                         },
                         onDragEnded: { _, translation, evaluation, reduceMotion in
-                            let base =
-                                (activeDragStartFractions?.count == count ? activeDragStartFractions : nil)
-                                ?? savedFractions
-                            let eval = evaluateSplitDrag(
-                                from: base,
-                                dividerIndex: dividerIndex,
-                                deltaX: translation,
-                                usableWidth: usableWidth
-                            )
                             let commit = {
-                                activeDragStartFractions = nil
                                 liveSplitFractions = nil
-                                commitSplitFractions(eval.committedFractions)
+                                commitSplitFractions(evaluate(translation).committedFractions)
                             }
-                            if evaluation.zone == .minLimit || evaluation.zone == .maxLimit {
+                            if evaluation.panel.zone == .minLimit || evaluation.panel.zone == .maxLimit {
                                 withAnimation(reduceMotion ? nil : OrbitTokens.morphSpring, commit)
                             } else {
                                 commit()
                             }
                         },
                         onDragCancelled: { reduceMotion in
-                            activeDragStartFractions = nil
                             if liveSplitFractions != nil {
                                 withAnimation(reduceMotion ? nil : OrbitTokens.morphSpring) {
                                     liveSplitFractions = nil
@@ -281,15 +201,9 @@ struct OrbitWebContentSurface: View {
                             }
                         },
                         onAdjust: { deltaFraction in
-                            adjustSplitFraction(
-                                dividerIndex: dividerIndex,
-                                deltaFraction: deltaFraction,
-                                usableWidth: usableWidth,
-                                count: count
-                            )
+                            commitSplitFractions(evaluate(deltaFraction * usableWidth).committedFractions)
                         },
                         onDoubleClick: {
-                            activeDragStartFractions = nil
                             liveSplitFractions = nil
                             equalizeSplitFractions(count: count)
                         }
@@ -353,15 +267,6 @@ struct OrbitWebContentSurface: View {
         usableWidth: CGFloat
     ) -> SplitDragEvaluation {
         let count = base.count
-        guard dividerIndex >= 0, dividerIndex + 1 < count else {
-            return SplitDragEvaluation(
-                visualFractions: base,
-                committedFractions: base,
-                zone: .interior,
-                isAtMinLimit: false,
-                isAtMaxLimit: false
-            )
-        }
         let safeWidth = max(1, usableWidth)
         let pairSum = base[dividerIndex] + base[dividerIndex + 1]
         let effectiveMin = min(min(0.22, 220 / safeWidth), pairSum / 2)
@@ -393,25 +298,8 @@ struct OrbitWebContentSurface: View {
         return SplitDragEvaluation(
             visualFractions: visual,
             committedFractions: committed,
-            zone: panel.zone,
-            isAtMinLimit: panel.isAtMinLimit,
-            isAtMaxLimit: panel.isAtMaxLimit
+            panel: panel
         )
-    }
-
-    private func adjustSplitFraction(
-        dividerIndex: Int,
-        deltaFraction: CGFloat,
-        usableWidth: CGFloat,
-        count: Int
-    ) {
-        let evaluation = evaluateSplitDrag(
-            from: savedSplitFractions(for: count),
-            dividerIndex: dividerIndex,
-            deltaX: deltaFraction * max(1, usableWidth),
-            usableWidth: usableWidth
-        )
-        commitSplitFractions(evaluation.committedFractions)
     }
 
     private func commitSplitFractions(_ fractions: [CGFloat]) {
@@ -419,13 +307,8 @@ struct OrbitWebContentSurface: View {
             let space = activeSpace,
             let groupID = model.browser.shownSplitGroupID(in: space)
         else { return }
-        model.commitSplitColumnFractions(
-            BrowserSplitWidthTransaction.Resize(
-                groupID: groupID,
-                expectedMembers: shownCards.map(\.id),
-                fractions: fractions.map { Double($0) }
-            )
-        )
+        model.windowState?.captureSplitLayout(
+            fractions: fractions.map(Double.init), for: groupID, expectedMembers: shownCards.map(\.id))
     }
 
     private func equalizeSplitFractions(count: Int) {
@@ -455,16 +338,7 @@ struct OrbitWebContentSurface: View {
         target: OrbitSplitDropTargetContext?,
         at edge: HorizontalEdge
     ) {
-        guard let space = activeSpace,
-            !model.spaceAccess.isLocked(space),
-            item.spaceID == space.id,
-            item.profileID == space.profileID,
-            space.shownTab(item.tabID) != nil
-        else { return }
-        let cards = model.browser.cards(in: space)
-        guard cards.count >= 1, cards.count < SplitGroupState.maximumMembers,
-            !(cards.count == 1 && cards[0].isStartPage)
-        else { return }
+        guard canJoinDroppedTab(item), let space = activeSpace else { return }
         let currentGroupID = model.browser.shownSplitGroupID(in: space)
         let currentSelectedID = model.browser.selectedTabID(in: space.id)
         if let target {
@@ -472,17 +346,15 @@ struct OrbitWebContentSurface: View {
                 target.profileID == space.profileID,
                 target.selectedTabID == currentSelectedID,
                 target.groupID == currentGroupID,
-                target.memberTabIDs == cards.map(\.id)
+                target.memberTabIDs == shownCards.map(\.id)
             else { return }
         }
-        let spaceAssignment = BrowserSpaceRuntimeAssignment(space: space)
-        guard model.browser.canSplitTabWithSelectedTab(item.tabID, matching: spaceAssignment) else { return }
-
         let joined: Bool
         if edge == .leading, let selectedTabID = currentSelectedID {
             joined = model.browser.addTabToSplit(item, joining: selectedTabID, at: 0)
         } else {
-            joined = model.browser.splitTabWithSelectedTab(item.tabID, matching: spaceAssignment)
+            joined = model.browser.splitTabWithSelectedTab(
+                item.tabID, matching: BrowserSpaceRuntimeAssignment(space: space))
         }
 
         if joined {
@@ -499,10 +371,6 @@ struct OrbitWebContentSurface: View {
             tab.nativeView == .ask || tab.isStartPage || !tab.surface.showsPage
             ? nil
             : model.pages.surfacePage(for: tab.id, in: space, accessController: model.spaceAccess)
-        let showsSelectionDot =
-            !model.browser.isPrivateBrowsing
-            && !isSpaceLocked
-            && selectionDot.anchor?.tabID == tab.id
 
         OrbitSplitPaneCard(
             tab: tab,
@@ -515,7 +383,7 @@ struct OrbitWebContentSurface: View {
             isOverlayActive: isOverlayActive || activePeekRequest != nil
         ) {
             ZStack {
-                if tab.nativeView == .ask || (tab.isStartPage && usesUnifiedNewTabHome) {
+                if tab.nativeView == .ask {
                     OrbitAskTabView(
                         onOpenSettings: onOpenSettings,
                         onDockToSidebar: onDockAskToSidebar
@@ -530,25 +398,23 @@ struct OrbitWebContentSurface: View {
                         focusRestorationGate: BrowserWebFocusRestorationGate(
                             browserChromeOwnsFocus: model.chromeOwnsFocus,
                             pageChromeOwnsFocus: page.isFindPresented || page.showsFailure
-                        )
+                        ),
+                        report: model.chrome.showNotice
                     )
-                    .background {
-                        OrbitSelectionDotPaneAnchor(nativeView: page.nativeView)
-                            .allowsHitTesting(false)
-                            .accessibilityHidden(true)
+                    .overlay {
+                        OrbitSelectionActionsOverlay(
+                            page: page,
+                            // The system's translation may send the passage to Apple, so a
+                            // private window, which has no Ask either, offers nothing.
+                            isAvailable: !isOverlayActive && !isSpaceLocked && activePeekRequest == nil
+                                && !page.showsFailure && !model.browser.isPrivateBrowsing,
+                            onAsk: onAskAboutSelection
+                        )
+                        .id(ObjectIdentifier(page))
                     }
+                    .overlay { OhmAgentPointerView(mark: OhmPageMarks.shared.marks[tab.id]) }
                 } else {
                     OrbitEmptyWebView(onOpenCommandPalette: onOpenCommandPalette)
-                }
-
-                if showsSelectionDot {
-                    OrbitSelectionDotOverlay(
-                        controller: selectionDot,
-                        ohm: ohm,
-                        spaceID: space.id,
-                        onOpenInDrawer: onOpenAskInDrawer
-                    )
-                    .zIndex(20)
                 }
             }
         }
@@ -591,7 +457,11 @@ private struct OrbitSplitPaneCard<Content: View>: View {
                     .accessibilityHidden(true)
                 }
             }
-            .orbitWebCardStyle(showsFocusRim: isSplit && isFocused)
+            .overlay {
+                if isSplit && isFocused {
+                    Rectangle().strokeBorder(.tint).allowsHitTesting(false)
+                }
+            }
             .accessibilityActions {
                 if isSplit {
                     if canMoveLeft {
@@ -621,74 +491,31 @@ private struct OrbitPaneMouseDownFocusOverlay: NSViewRepresentable {
     let paneNativeView: NSView
     let onFocus: @MainActor () -> Void
 
-    func makeNSView(context: Context) -> MonitorView {
-        MonitorView(paneNativeView: paneNativeView, onFocus: onFocus)
+    func makeNSView(context: Context) -> MonitorView { MonitorView() }
+
+    func updateNSView(_ view: MonitorView, context: Context) {
+        view.paneNativeView = paneNativeView
+        view.onFocus = onFocus
     }
 
-    func updateNSView(_ nsView: MonitorView, context: Context) {
-        nsView.paneNativeView = paneNativeView
-        nsView.onFocus = onFocus
-    }
+    static func dismantleNSView(_ view: MonitorView, coordinator: ()) { view.stop() }
 
-    static func dismantleNSView(_ nsView: MonitorView, coordinator: ()) {
-        nsView.stop()
-    }
-
-    @MainActor
-    final class MonitorView: NSView {
+    final class MonitorView: OrbitEventMonitorView {
         weak var paneNativeView: NSView?
-        var onFocus: @MainActor () -> Void
-        private var monitor: Any?
+        var onFocus: @MainActor () -> Void = {}
 
-        init(paneNativeView: NSView, onFocus: @escaping @MainActor () -> Void) {
-            self.paneNativeView = paneNativeView
-            self.onFocus = onFocus
-            super.init(frame: .zero)
-        }
+        override var events: NSEvent.EventTypeMask { .leftMouseDown }
 
-        @available(*, unavailable)
-        required init?(coder: NSCoder) { fatalError() }
-
-        override func hitTest(_ point: NSPoint) -> NSView? { nil }
-
-        override func viewDidMoveToWindow() {
-            super.viewDidMoveToWindow()
-            stop()
-            guard window != nil else { return }
-            monitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown]) { [weak self] event in
-                let windowNumber = event.windowNumber
-                let location = event.locationInWindow
-                MainActor.assumeIsolated {
-                    guard let self,
-                        let win = self.window,
-                        win.windowNumber == windowNumber,
-                        win.isKeyWindow,
-                        let contentView = win.contentView,
-                        let nativeView = self.paneNativeView,
-                        nativeView.window === win
-                    else { return }
-                    let local = self.convert(location, from: nil)
-                    guard self.bounds.contains(local) else { return }
-                    let hitPoint = contentView.superview?.convert(location, from: nil) ?? location
-                    guard let hitView = contentView.hitTest(hitPoint),
-                        hitView.isDescendant(of: nativeView)
-                    else { return }
-                    self.onFocus()
-                }
-                return event
+        override func handle(_ event: NSEvent) -> Bool {
+            let location = event.locationInWindow
+            if let window, event.window === window, window.isKeyWindow, let contentView = window.contentView,
+                let paneNativeView, paneNativeView.window === window, bounds.contains(convert(location, from: nil)),
+                let hitView = contentView.hitTest(contentView.superview?.convert(location, from: nil) ?? location),
+                hitView.isDescendant(of: paneNativeView)
+            {
+                onFocus()
             }
-        }
-
-        override func viewWillMove(toWindow newWindow: NSWindow?) {
-            if newWindow == nil { stop() }
-            super.viewWillMove(toWindow: newWindow)
-        }
-
-        func stop() {
-            if let monitor {
-                NSEvent.removeMonitor(monitor)
-                self.monitor = nil
-            }
+            return false
         }
     }
 }

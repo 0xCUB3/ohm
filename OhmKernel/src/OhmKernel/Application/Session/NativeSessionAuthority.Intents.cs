@@ -122,7 +122,7 @@ public sealed partial class NativeSessionAuthority {
             if (emptied.Count > 0) staging = staging with { Urgency = SyncUrgency.WithSave };
             edit = edit with { Staging = staging };
         }
-        edit = edit with { Next = cleared };
+        edit = edit with { Next = cleared.KeptOnceUsed };
         if (intent.ValidatesWholeSession) Validate(edit.Next);
         else Validate(basis, edit.Next);
         ValidateBorrowedSession(edit.Next);

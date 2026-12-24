@@ -8,7 +8,7 @@ extension BrowserCommandActions {
     /// or the one the browser window shows.
     var canOpenNextExtension: Bool {
         guard let windows, let space = shownPageSpace, !spaceAccess.isLocked(space) else { return false }
-        return windows.engineHost.opensExtensions(in: space, page: commandPage)
+        return pages.browser.core.engines.macExtensions?.opensNextPopup(in: pages, space: space) == true
     }
 
     // MARK: - Actions - Extensions
@@ -17,7 +17,6 @@ extension BrowserCommandActions {
     /// window when it shows no page, or closes the popup after the last.
     func openNextExtension() {
         guard let windows, let space = shownPageSpace, !spaceAccess.isLocked(space) else { return }
-        windows.engineHost.openNextExtension(
-            in: space, page: commandPage, window: windows.window(for: targetWindowID))
+        pages.browser.core.engines.macExtensions?.openNextPopup(in: pages, space: space)
     }
 }

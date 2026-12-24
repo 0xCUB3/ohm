@@ -177,10 +177,10 @@ public sealed class OneTimeCodeTests {
         ];
         foreach (var setup in setups) Assert.Equal(setup, Read(setup.Link().Link));
         using var app = new OhmApp();
-        var link = app.Query(new WriteCodeSetup(setups[0]));
+        var link = setups[0].Link();
         Assert.Equal(new ParsedCodeSetup(setups[0], null), app.Query(new ParseCodeSetup(link.Link)));
         Assert.Equal(new InvalidCodeSetup(CodeSetupRefusal.InvalidDigits),
-            Refused(() => app.Query(new WriteCodeSetup(setups[0] with { Digits = 4 }))));
+            Refused(() => (setups[0] with { Digits = 4 }).Link()));
     }
 
     #endregion

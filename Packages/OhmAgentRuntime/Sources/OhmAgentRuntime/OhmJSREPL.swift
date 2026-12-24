@@ -7,10 +7,12 @@ import Synchronization
 public struct JSREPLResult: Sendable, Equatable, Codable {
     public let valueJSON: String
     public let logs: [String]
+    /// The tabs its calls were about, by title and address.
+    public var tabs: [String] = []
 
-    public init(valueJSON: String, logs: [String]) {
-        self.valueJSON = valueJSON
-        self.logs = logs
+    /// What the agent that ran it is told: where it ran, what it printed, and its value on the last line.
+    public var reply: String {
+        ((tabs.isEmpty ? [] : ["# tab: " + tabs.joined(separator: ", ")]) + logs + [valueJSON]).joined(separator: "\n")
     }
 }
 
@@ -89,6 +91,10 @@ private final class TerminateFlag: Sendable {
 
     func requestTermination() {
         state.withLock { $0.shouldTerminate = true }
+    }
+
+    func extend(to deadline: Date) {
+        state.withLock { $0.deadline = max($0.deadline, deadline) }
     }
 
     func shouldStop() -> Bool {
@@ -175,12 +181,23 @@ public final class REPLEvaluationToken: Sendable {
     }
 
     public let policyContext: AgentPolicyContext
+    fileprivate let terminateFlag: TerminateFlag
     private let control = Mutex(ControlState())
-    private let activity = Mutex<(logs: [String], pending: [(id: Int, label: String)], nextID: Int)>(([], [], 0))
+    private struct Activity {
+        var logs: [String] = []
+        var tabs: [String] = []
+        var pending: [(id: Int, label: String)] = []
+        var nextID = 0
+        var waitingForPerson = 0
+        var lastAnswerAt: Date?
+    }
+
+    private let activity = Mutex(Activity())
     private let ownership = Mutex<(tabs: Set<UUID>, ownsEveryTab: Bool, isSettled: Bool)>(([], false, false))
 
-    public init(policyContext: AgentPolicyContext) {
+    fileprivate init(policyContext: AgentPolicyContext, terminateFlag: TerminateFlag) {
         self.policyContext = policyContext
+        self.terminateFlag = terminateFlag
     }
 
     public var isRevoked: Bool {
@@ -255,6 +272,14 @@ public final class REPLEvaluationToken: Sendable {
         activity.withLock { $0.logs }
     }
 
+    func note(tab: String) {
+        activity.withLock { if !$0.tabs.contains(tab), $0.tabs.count < 8 { $0.tabs.append(tab) } }
+    }
+
+    var tabs: [String] {
+        activity.withLock { $0.tabs }
+    }
+
     /// Runs one tool call under a policy whose approval handler marks the call as waiting for consent.
     func track(_ tool: String, _ body: (AgentPolicyContext) async -> AgentToolResult) async -> AgentToolResult {
         let id = activity.withLock { state in
@@ -271,9 +296,16 @@ public final class REPLEvaluationToken: Sendable {
         let policy = policyContext
         var approvalHandler: (@Sendable (AgentApprovalRequest) async -> Bool)?
         if let handler = policy.approvalHandler {
-            approvalHandler = { request in
+            approvalHandler = { [self] request in
                 relabel("\(tool) (waiting for approval: \(request.actionSummary))")
-                defer { relabel(tool) }
+                activity.withLock { $0.waitingForPerson += 1 }
+                defer {
+                    activity.withLock { state in
+                        state.waitingForPerson -= 1
+                        state.lastAnswerAt = Date()
+                    }
+                    relabel(tool)
+                }
                 return await handler(request)
             }
         }
@@ -281,13 +313,23 @@ public final class REPLEvaluationToken: Sendable {
             AgentPolicyContext(
                 isPrivateSpace: policy.isPrivateSpace,
                 trustDialMode: policy.trustDialMode,
-                keepOnThisMac: policy.keepOnThisMac,
                 autoStartDriving: policy.autoStartDriving,
                 isHumanDirectAction: policy.isHumanDirectAction,
                 computerUseEnabled: policy.computerUseEnabled,
                 memoryAccess: policy.memoryAccess,
-                approvalHandler: approvalHandler
+                approvalHandler: approvalHandler,
+                permissions: { await policy.currentPermissions() },
+                onUnaskedPayment: policy.onUnaskedPayment,
+                onVaultUsed: policy.onVaultUsed
             ))
+    }
+
+    /// When the evaluation runs out of its `seconds`: the person's time to answer isn't counted against it.
+    func deadline(after seconds: TimeInterval) -> Date? {
+        activity.withLock { state in
+            if state.waitingForPerson > 0 { return Date().addingTimeInterval(seconds) }
+            return state.lastAnswerAt?.addingTimeInterval(seconds)
+        }
     }
 
     func timedOut(after seconds: TimeInterval) -> OhmJSREPLError {
@@ -296,7 +338,8 @@ public final class REPLEvaluationToken: Sendable {
     }
 
     func failed(_ message: String) -> OhmJSREPLError {
-        .jsException(message, logs: Self.tail(logs))
+        .jsException(
+            message + (message.contains("is not a function") ? "\n" + OhmJSREPL.names : ""), logs: Self.tail(logs))
     }
 
     /// The latest log lines that fit in about 2,000 characters (each capped at 500), led by an omission count.
@@ -317,7 +360,7 @@ public final class REPLEvaluationToken: Sendable {
 /// Persistent sandboxed JavaScriptCore REPL.
 /// Runs on a dedicated serial queue with NO Node, NO `import`/`require`, NO arbitrary filesystem/network escape,
 /// persistent top-level scope bindings across calls, Playwright-style `page`/`locator` APIs,
-/// strictly-jailed `./artifacts/` `fs`, FIFO evaluation serialization, cancellation propagation, and a 120s timeout.
+/// strictly-jailed `./artifacts/` `fs`, FIFO evaluation serialization, cancellation propagation, and an hour to finish.
 public final class OhmJSREPL: @unchecked Sendable {
     private let queue = DispatchQueue(label: "ohm.jsrepl.serial")
     private let evaluationGate = EvaluationGate()
@@ -326,12 +369,23 @@ public final class OhmJSREPL: @unchecked Sendable {
     private let timeoutSeconds: TimeInterval
     private let artifactJail: ArtifactJail
     private var activeEvaluationToken: REPLEvaluationToken?
-    private var activeTerminateFlag: TerminateFlag?
+    private let borrowed = Mutex<Set<UUID>>([])
+
+    /// Every tab a script here only borrowed, with `withTab` or after `closeTabsOnExit`, and so never leaves open for
+    /// anyone, however it ends.
+    public var borrowedTabs: Set<UUID> { borrowed.withLock { $0 } }
     private var executionLimitDepth = 0
+    /// What a script that called something there isn't is told.
+    fileprivate static let names = """
+        tabs: get(id), list(), open(url, background), active(). A page: locator(css or ref), snapshot(), read(), \
+        evaluate(js), click/fill/press/hover(css or ref), goto, reload, goBack, goForward, url(), title(), screenshot(), \
+        console(), network(), close(). A locator: click, dblclick, fill, type, press, selectOption, hover, focus, scroll, \
+        dragTo, setInputFiles, innerText, textContent. Pages and locators come back at once; await what they do.
+        """
 
     public init(
         dispatcher: AgentToolDispatcher,
-        timeoutSeconds: TimeInterval = 120.0,
+        timeoutSeconds: TimeInterval = 3_600,
         artifactsDirectory: URL? = nil
     ) {
         self.dispatcher = dispatcher
@@ -344,57 +398,48 @@ public final class OhmJSREPL: @unchecked Sendable {
     }
 
     private final class EvaluationController: Sendable {
-        private struct State: Sendable {
-            var finished = false
-            var pendingResult: Result<JSREPLResult, Error>?
-            var continuation: CheckedContinuation<JSREPLResult, Error>?
+        private enum State {
+            case running(CheckedContinuation<JSREPLResult, Error>?)
+            /// Over before anyone waited for it.
+            case ended(Result<JSREPLResult, Error>)
+            case answered
         }
 
         let token: REPLEvaluationToken
-        let terminateFlag: TerminateFlag
         let dispatcher: AgentToolDispatcher
         let hostTimer: DispatchSourceTimer
-        private let state = Mutex(State())
+        private let state = Mutex(State.running(nil))
 
         init(
             token: REPLEvaluationToken,
-            terminateFlag: TerminateFlag,
             dispatcher: AgentToolDispatcher,
             hostTimer: DispatchSourceTimer
         ) {
             self.token = token
-            self.terminateFlag = terminateFlag
             self.dispatcher = dispatcher
             self.hostTimer = hostTimer
         }
 
         func attach(_ continuation: CheckedContinuation<JSREPLResult, Error>) {
-            let immediate = state.withLock { s -> Result<JSREPLResult, Error>? in
-                if let pending = s.pendingResult {
-                    s.pendingResult = nil
-                    return pending
+            let result = state.withLock { state -> Result<JSREPLResult, Error>? in
+                guard case .ended(let result) = state else {
+                    state = .running(continuation)
+                    return nil
                 }
-                s.continuation = continuation
-                return nil
+                state = .answered
+                return result
             }
-            if let immediate {
-                resume(continuation, with: immediate)
-            }
+            if let result { resume(continuation, with: result) }
         }
 
         func complete(_ result: Result<JSREPLResult, Error>) {
             hostTimer.cancel()
-            terminateFlag.requestTermination()
+            token.terminateFlag.requestTermination()
             token.revoke()
-            let continuation = state.withLock { s -> CheckedContinuation<JSREPLResult, Error>? in
-                guard !s.finished else { return nil }
-                s.finished = true
-                if let existing = s.continuation {
-                    s.continuation = nil
-                    return existing
-                }
-                s.pendingResult = result
-                return nil
+            let continuation = state.withLock { state -> CheckedContinuation<JSREPLResult, Error>? in
+                guard case .running(let continuation) = state else { return nil }
+                state = continuation == nil ? .ended(result) : .answered
+                return continuation
             }
             guard let continuation else { return }
             resume(continuation, with: result)
@@ -431,15 +476,18 @@ public final class OhmJSREPL: @unchecked Sendable {
 
         let timeout = self.timeoutSeconds
         let box = self.box
-        let token = REPLEvaluationToken(policyContext: policyContext)
-        let dispatcher = self.dispatcher
         let terminateFlag = TerminateFlag(deadline: Date().addingTimeInterval(timeout), pollLimit: min(timeout, 0.05))
+        let token = REPLEvaluationToken(policyContext: policyContext, terminateFlag: terminateFlag)
         let hostTimer = DispatchSource.makeTimerSource(queue: DispatchQueue.global(qos: .userInitiated))
-        let controller = EvaluationController(
-            token: token, terminateFlag: terminateFlag, dispatcher: dispatcher, hostTimer: hostTimer)
+        let controller = EvaluationController(token: token, dispatcher: dispatcher, hostTimer: hostTimer)
 
         hostTimer.schedule(deadline: .now() + timeout)
         hostTimer.setEventHandler {
+            if let later = token.deadline(after: timeout), later > Date() {
+                terminateFlag.extend(to: later)
+                hostTimer.schedule(deadline: .now() + min(1, max(0.01, later.timeIntervalSinceNow)))
+                return
+            }
             controller.complete(.failure(token.timedOut(after: timeout)))
         }
         hostTimer.resume()
@@ -453,12 +501,39 @@ public final class OhmJSREPL: @unchecked Sendable {
                         return
                     }
                     self.activeEvaluationToken = token
-                    self.activeTerminateFlag = terminateFlag
                     let jsCtx = box.context
                     jsCtx.exception = nil
 
                     let preparedScript = Self.prepareScript(code, in: jsCtx)
                     let pollLimit = min(timeout, 0.05)
+                    /// The message of the exception the context holds, which it holds no more.
+                    func takeException() -> String? {
+                        guard let exception = jsCtx.exception else { return nil }
+                        jsCtx.exception = nil
+                        return self.describeException(
+                            exception, in: jsCtx, terminateFlag: terminateFlag, pollLimit: pollLimit)
+                    }
+                    func release() {
+                        if self.activeEvaluationToken === token { self.activeEvaluationToken = nil }
+                    }
+                    func fail(_ message: String) {
+                        // JSC's own termination, not a script error that merely mentions "terminated".
+                        controller.complete(
+                            .failure(
+                                message == Self.terminationMessage
+                                    ? token.timedOut(after: timeout) : token.failed(message)))
+                    }
+                    /// Ends the evaluation if the step before it threw.
+                    func endedByException() -> Bool {
+                        guard let message = takeException() else { return false }
+                        release()
+                        if token.isRevoked {
+                            controller.complete(.failure(CancellationError()))
+                        } else {
+                            fail(message)
+                        }
+                        return true
+                    }
                     let rawResult: JSValue? = self.runWithExecutionLimit(
                         in: jsCtx, terminateFlag: terminateFlag, pollLimit: pollLimit
                     ) {
@@ -467,34 +542,11 @@ public final class OhmJSREPL: @unchecked Sendable {
 
                     if token.isRevoked {
                         jsCtx.exception = nil
-                        if self.activeEvaluationToken === token {
-                            self.activeEvaluationToken = nil
-                            self.activeTerminateFlag = nil
-                        }
+                        release()
                         controller.complete(.failure(CancellationError()))
                         return
                     }
-
-                    if let exception = jsCtx.exception {
-                        jsCtx.exception = nil
-                        let message = self.describeException(
-                            exception, in: jsCtx, terminateFlag: terminateFlag, pollLimit: pollLimit)
-                        if self.activeEvaluationToken === token {
-                            self.activeEvaluationToken = nil
-                            self.activeTerminateFlag = nil
-                        }
-                        if token.isRevoked {
-                            controller.complete(.failure(CancellationError()))
-                            return
-                        }
-                        // JSC's own termination, not a script error that merely mentions "terminated".
-                        if message == Self.terminationMessage {
-                            controller.complete(.failure(token.timedOut(after: timeout)))
-                        } else {
-                            controller.complete(.failure(token.failed(message)))
-                        }
-                        return
-                    }
+                    if endedByException() { return }
 
                     let isThenable: Bool = self.runWithExecutionLimit(
                         in: jsCtx, terminateFlag: terminateFlag, pollLimit: pollLimit
@@ -510,88 +562,31 @@ public final class OhmJSREPL: @unchecked Sendable {
                         }
                         return true
                     }
-                    if let exception = jsCtx.exception {
-                        jsCtx.exception = nil
-                        let message = self.describeException(
-                            exception, in: jsCtx, terminateFlag: terminateFlag, pollLimit: pollLimit)
-                        if self.activeEvaluationToken === token {
-                            self.activeEvaluationToken = nil
-                            self.activeTerminateFlag = nil
-                        }
-                        if token.isRevoked {
-                            controller.complete(.failure(CancellationError()))
-                            return
-                        }
-                        if message == Self.terminationMessage {
-                            controller.complete(.failure(token.timedOut(after: timeout)))
-                        } else {
-                            controller.complete(.failure(token.failed(message)))
-                        }
-                        return
-                    }
+                    if endedByException() { return }
 
                     if let rawResult, isThenable {
-                        let onResolve: @convention(block) (JSValue) -> Void = { resolvedValue in
+                        /// Ends the evaluation with what `work` makes of the promise's value.
+                        func settle(_ work: () -> String, _ end: (String) -> Void) {
                             guard !token.isRevoked, self.activeEvaluationToken === token else {
                                 jsCtx.exception = nil
                                 return
                             }
-                            let rawJSON = self.runWithExecutionLimit(
-                                in: jsCtx, terminateFlag: terminateFlag, pollLimit: pollLimit
-                            ) {
-                                Self.serializeJSValue(resolvedValue, in: jsCtx)
-                            }
-                            let exception = jsCtx.exception
-                            jsCtx.exception = nil
-                            let exceptionMessage = exception.map {
-                                self.describeException(
-                                    $0, in: jsCtx, terminateFlag: terminateFlag, pollLimit: pollLimit)
-                            }
-                            if self.activeEvaluationToken === token {
-                                self.activeEvaluationToken = nil
-                                self.activeTerminateFlag = nil
-                            }
+                            let text = self.runWithExecutionLimit(
+                                in: jsCtx, terminateFlag: terminateFlag, pollLimit: pollLimit, work)
+                            let exceptionMessage = takeException()
+                            release()
                             guard !token.isRevoked else { return }
-                            if let message = exceptionMessage {
-                                if message == Self.terminationMessage {
-                                    controller.complete(.failure(token.timedOut(after: timeout)))
-                                } else {
-                                    controller.complete(.failure(token.failed(message)))
-                                }
-                                return
+                            if let exceptionMessage { fail(exceptionMessage) } else { end(text) }
+                        }
+                        let onResolve: @convention(block) (JSValue) -> Void = { resolvedValue in
+                            settle({ Self.serializeJSValue(resolvedValue, in: jsCtx) }) {
+                                controller.complete(.success(Self.redactedResult(valueJSON: $0, of: token)))
                             }
-                            controller.complete(.success(Self.redactedResult(valueJSON: rawJSON, logs: token.logs)))
                         }
                         let onReject: @convention(block) (JSValue) -> Void = { errValue in
-                            guard !token.isRevoked, self.activeEvaluationToken === token else {
-                                jsCtx.exception = nil
-                                return
+                            settle({ SecretRedactor.redact(errValue.toString() ?? "Promise rejected") }) {
+                                controller.complete(.failure(token.failed($0)))
                             }
-                            let errMsg = self.runWithExecutionLimit(
-                                in: jsCtx, terminateFlag: terminateFlag, pollLimit: pollLimit
-                            ) {
-                                SecretRedactor.redact(errValue.toString() ?? "Promise rejected")
-                            }
-                            let exception = jsCtx.exception
-                            jsCtx.exception = nil
-                            let exceptionMessage = exception.map {
-                                self.describeException(
-                                    $0, in: jsCtx, terminateFlag: terminateFlag, pollLimit: pollLimit)
-                            }
-                            if self.activeEvaluationToken === token {
-                                self.activeEvaluationToken = nil
-                                self.activeTerminateFlag = nil
-                            }
-                            guard !token.isRevoked else { return }
-                            if let message = exceptionMessage {
-                                if message == Self.terminationMessage {
-                                    controller.complete(.failure(token.timedOut(after: timeout)))
-                                } else {
-                                    controller.complete(.failure(token.failed(message)))
-                                }
-                                return
-                            }
-                            controller.complete(.failure(token.failed(errMsg)))
                         }
                         _ = self.runWithExecutionLimit(
                             in: jsCtx, terminateFlag: terminateFlag, pollLimit: pollLimit
@@ -603,52 +598,20 @@ public final class OhmJSREPL: @unchecked Sendable {
                                     unsafeBitCast(onReject, to: AnyObject.self),
                                 ])
                         }
-                        if let exception = jsCtx.exception {
-                            jsCtx.exception = nil
-                            let message = self.describeException(
-                                exception, in: jsCtx, terminateFlag: terminateFlag, pollLimit: pollLimit)
-                            if self.activeEvaluationToken === token {
-                                self.activeEvaluationToken = nil
-                                self.activeTerminateFlag = nil
-                            }
-                            if token.isRevoked {
-                                controller.complete(.failure(CancellationError()))
-                                return
-                            }
-                            if message == Self.terminationMessage {
-                                controller.complete(.failure(token.timedOut(after: timeout)))
-                            } else {
-                                controller.complete(.failure(token.failed(message)))
-                            }
-                        }
+                        _ = endedByException()
                     } else {
                         let rawJSON = self.runWithExecutionLimit(
                             in: jsCtx, terminateFlag: terminateFlag, pollLimit: pollLimit
                         ) {
                             Self.serializeJSValue(rawResult, in: jsCtx)
                         }
-                        let exception = jsCtx.exception
-                        jsCtx.exception = nil
-                        let exceptionMessage = exception.map {
-                            self.describeException($0, in: jsCtx, terminateFlag: terminateFlag, pollLimit: pollLimit)
-                        }
-                        if self.activeEvaluationToken === token {
-                            self.activeEvaluationToken = nil
-                            self.activeTerminateFlag = nil
-                        }
+                        if endedByException() { return }
+                        release()
                         if token.isRevoked {
                             controller.complete(.failure(CancellationError()))
                             return
                         }
-                        if let message = exceptionMessage {
-                            if message == Self.terminationMessage {
-                                controller.complete(.failure(token.timedOut(after: timeout)))
-                            } else {
-                                controller.complete(.failure(token.failed(message)))
-                            }
-                            return
-                        }
-                        controller.complete(.success(Self.redactedResult(valueJSON: rawJSON, logs: token.logs)))
+                        controller.complete(.success(Self.redactedResult(valueJSON: rawJSON, of: token)))
                     }
                 }
             }
@@ -708,11 +671,14 @@ public final class OhmJSREPL: @unchecked Sendable {
                     await self.dispatcher.dispatch(
                         AgentToolCall(name: toolName, argumentsJSON: argsJSON), context: policy)
                 }
+                if let source = result.source { token.note(tab: source) }
                 if result.isError {
                     throw OhmJSREPLError.bridgeFailed(result.contentJSON)
                 }
                 if toolName == "browser_open", token.ownsEveryTab {
-                    let unowned = Self.openedTabIDs(in: result.contentJSON).filter { !token.own($0) }
+                    let opened = Self.openedTabIDs(in: result.contentJSON)
+                    self.borrowed.withLock { $0.formUnion(opened) }
+                    let unowned = opened.filter { !token.own($0) }
                     await self.dispatcher.closeOwnedTabs(unowned)
                 }
                 return result.contentJSON
@@ -736,6 +702,7 @@ public final class OhmJSREPL: @unchecked Sendable {
                     guard !opened.isError, let id = Self.openedTabIDs(in: opened.contentJSON).first else {
                         return opened
                     }
+                    _ = self.borrowed.withLock { $0.insert(id) }
                     if token.own(id) {
                         await self.dispatcher.waitForTabReady(id)
                     } else {
@@ -779,10 +746,7 @@ public final class OhmJSREPL: @unchecked Sendable {
                     throw OhmJSREPLError.bridgeFailed("Invalid tab UUID: \(idString)")
                 }
                 if let bridge = self.dispatcher.bridge {
-                    let nonPrivate = await bridge.listTabs(includePrivate: false).filter { !$0.isPrivate }
-                    guard nonPrivate.contains(where: { $0.id == uuid }) else {
-                        throw AgentDispatchError.privateSpaceReadBlocked
-                    }
+                    _ = try await self.dispatcher.readableTab(uuid, bridge: bridge)
                 }
                 guard let token,
                     await self.dispatcher.setAttachedTabID(
@@ -805,10 +769,7 @@ public final class OhmJSREPL: @unchecked Sendable {
                 else {
                     throw OhmJSREPLError.bridgeFailed("No active browser tab")
                 }
-                let nonPrivate = await bridge.listTabs(includePrivate: false).filter { !$0.isPrivate }
-                guard nonPrivate.contains(where: { $0.id == active }) else {
-                    throw AgentDispatchError.privateSpaceReadBlocked
-                }
+                _ = try await self.dispatcher.readableTab(active, bridge: bridge)
                 guard let token,
                     await self.dispatcher.setAttachedTabID(
                         active, ifAuthorized: { !token.isRevoked && !Task.isCancelled })
@@ -953,8 +914,6 @@ public final class OhmJSREPL: @unchecked Sendable {
         ctx.evaluateScript(
             """
             (() => {
-              let currentPageTabID = null;
-
               const tabIDFrom = (pageOrID) => {
                 if (!pageOrID) return undefined;
                 if (typeof pageOrID === 'string') return pageOrID;
@@ -982,8 +941,8 @@ public final class OhmJSREPL: @unchecked Sendable {
               };
 
               // One `browser_act` route for locator, page, and global helpers (`press` text = key names).
-              const act = (tabID, ref, action, extra) => __ohmDispatch('browser_act', {
-                ...(tabID ? { tabID } : {}), ref: String(ref ?? ''), action, ...(extra || {})
+              const act = async (tabID, ref, action, extra) => __ohmDispatch('browser_act', {
+                ...(tabID ? { tabID } : {}), ref: await refAt(tabID, String(ref ?? '')), action, ...(extra || {})
               });
               const text = (value) => ({ text: String(value ?? '') });
               const uploadArgs = (content, opts) => ({
@@ -994,8 +953,9 @@ public final class OhmJSREPL: @unchecked Sendable {
                 ...(opts?.base64 ? { contentBase64: String(opts.base64) } : {})
               });
               // Playwright's setInputFiles: a local path, or { name, mimeType, buffer: base64 }.
-              const fileArgs = (file) => typeof file === 'string'
-                ? uploadArgs('', { path: file })
+              const fileArgs = (file) => Array.isArray(file) && file.every((f) => typeof f === 'string')
+                ? { paths: file }
+                : Array.isArray(file) ? fileArgs(file[0]) : typeof file === 'string' ? { paths: [file] }
                 : uploadArgs('', { fileName: file?.name, mimeType: file?.mimeType, base64: file?.buffer });
               const requireKey = (key) => {
                 if (key === undefined || key === null || key === '') {
@@ -1020,26 +980,48 @@ public final class OhmJSREPL: @unchecked Sendable {
               const treeText = (tree) => {
                 const entries = [''];
                 let quoted = false;
+                // An editor's numbered lines are its text just as it is, and stand for its entry.
+                const code = /\\n *(?:\\d+|\\?)\\| ([^\\n]*)/y;
+                const lines = new Set();
                 for (let i = 0; i < tree.length; i++) {
                   const c = tree[i];
+                  code.lastIndex = i;
+                  const line = quoted ? null : code.exec(tree);
+                  if (line) {
+                    if (!lines.has(entries.length - 1)) entries.pop();
+                    lines.add(entries.push(line[1]) - 1);
+                    i = code.lastIndex - 1;
+                    continue;
+                  }
                   if (c === '\\n' && !quoted) { entries.push(''); continue; }
                   if (c === '\\\\' && quoted) { entries[entries.length - 1] += c + (tree[++i] ?? ''); continue; }
                   if (c === '"') quoted = !quoted;
                   entries[entries.length - 1] += c;
                 }
-                return entries.map(entryText).filter(Boolean).join('\\n');
+                return entries.map((e, i) => lines.has(i) ? e : entryText(e)).filter((e, i) => e || lines.has(i)).join('\\n');
               };
 
               // A `ref`-scoped snapshot holds just that element's subtree, read inside the current generation so every
               // ref on the page keeps naming the same element; its text is the element's text.
+              const at = (ref) => /^(g\\d+-)?(f\\d+-?)?[ep]\\d+$/.test(ref) ? { ref } : { selector: ref };
               const refText = async (tabID, ref) => {
-                const snap = await __ohmDispatch('browser_snapshot', { ...(tabID ? { tabID } : {}), ref, interactiveOnly: false });
+                const snap = await __ohmDispatch('browser_snapshot', { ...(tabID ? { tabID } : {}), ...at(ref), interactiveOnly: false });
                 return treeText(String(snap?.tree ?? ''));
+              };
+              // A CSS selector names the first element it matches, whose ref a fresh outline of just that gives.
+              const refAt = async (tabID, ref) => {
+                if (at(ref).ref) return ref;
+                if (!ref.trim()) throw new Error("Name what to act on: a ref from page.snapshot(), such as 'e3', or a CSS selector.");
+                const snap = await __ohmDispatch('browser_snapshot', { ...(tabID ? { tabID } : {}), selector: ref, interactiveOnly: false });
+                if (!snap?.refs?.length) throw new Error(`"${ref}" matches nothing shown. page.snapshot() lists what is there with refs.`);
+                return snap.refs[0].raw;
               };
 
               const makeLocator = (tabID, ref) => ({
                 ref,
-                click: () => act(tabID, ref, 'click'),
+                click: (opts) => act(tabID, ref, opts?.button === 'right' ? 'rightclick' : 'click'),
+                dblclick: () => act(tabID, ref, 'doubleclick'),
+                dragTo: async (target) => act(tabID, await refAt(tabID, ref), 'drag', { toRef: String(target?.ref ?? target) }),
                 fill: (value) => act(tabID, ref, 'type', text(value)),
                 type: (value) => act(tabID, ref, 'type', text(value)),
                 press: (key) => act(tabID, ref, 'press', requireKey(key)),
@@ -1048,7 +1030,7 @@ public final class OhmJSREPL: @unchecked Sendable {
                 focus: () => act(tabID, ref, 'focus'),
                 scroll: (direction) => act(tabID, ref, 'scroll', text(direction ?? 'down')),
                 upload: (content, opts) => act(tabID, ref, 'upload', uploadArgs(content, opts)),
-                setInputFiles: (file) => act(tabID, ref, 'upload', fileArgs(Array.isArray(file) ? file[0] : file)),
+                setInputFiles: (file) => act(tabID, ref, 'upload', fileArgs(file)),
                 textContent: () => refText(tabID, ref),
                 innerText: () => refText(tabID, ref)
               });
@@ -1071,8 +1053,11 @@ public final class OhmJSREPL: @unchecked Sendable {
                   // Playwright-style: runs JS in the page (free on localhost; elsewhere the user approves) and returns its
                   // JSON-parsed result, or the raw text when it isn't JSON.
                   // `{ world: 'page' }` runs among the page's own scripts, e.g. to reach a CodeMirror view.
-                  evaluate: async (expression, opts) => {
-                    const source = typeof expression === 'function' ? `(${expression.toString()})()` : String(expression ?? '');
+                  // A function takes one value as its argument.
+                  evaluate: async (expression, arg, options) => {
+                    const opts = options ?? (arg?.world === 'page' ? arg : undefined);
+                    const passed = arg === undefined || arg === opts ? '' : JSON.stringify(arg);
+                    const source = typeof expression === 'function' ? `(${expression.toString()})(${passed})` : String(expression ?? '');
                     const res = await __ohmDispatch('browser_evaluate', {
                       ...(tabID ? { tabID } : {}), expression: source, ...(opts?.world === 'page' ? { world: 'page' } : {})
                     });
@@ -1080,6 +1065,7 @@ public final class OhmJSREPL: @unchecked Sendable {
                     if (typeof out !== 'string') return out;
                     try { return JSON.parse(out); } catch { return out; }
                   },
+                  waitForTimeout: (ms) => sleep(ms),
                   console: (opts) => __ohmDispatch('browser_console', { ...(tabID ? { tabID } : {}), ...(opts || {}) }),
                   network: (opts) => __ohmDispatch('browser_network', { ...(tabID ? { tabID } : {}), ...(opts || {}) }),
                   snapshot: (opts) => __ohmDispatch('browser_snapshot', buildSnapshotArgs(tabID, opts)),
@@ -1126,14 +1112,12 @@ public final class OhmJSREPL: @unchecked Sendable {
 
               globalThis.attachBrowserTab = async (targetId) => {
                 const res = await __ohmAttachTab(String(targetId ?? ''));
-                currentPageTabID = res?.id || String(targetId ?? '');
-                return makePage(currentPageTabID);
+                return makePage(res?.id || String(targetId ?? ''));
               };
 
               globalThis.attachActiveBrowserTab = async () => {
                 const res = await __ohmAttachActiveTab();
-                currentPageTabID = res?.id || null;
-                return makePage(currentPageTabID);
+                return makePage(res?.id);
               };
 
               globalThis.getTabByTargetId = async (targetId) => {
@@ -1145,28 +1129,20 @@ public final class OhmJSREPL: @unchecked Sendable {
               };
 
               globalThis.openTab = async (url, background) => {
-                const bg = Boolean(background);
-                const tab = await __ohmDispatch('browser_open', { url: String(url ?? ''), background: bg });
-                if (!bg || !currentPageTabID) {
-                  currentPageTabID = tab?.id || currentPageTabID;
-                }
+                const tab = await __ohmDispatch('browser_open', { url: String(url ?? ''), background: Boolean(background) });
                 return makePage(tab?.id, tab);
               };
 
               globalThis.openBackgroundTab = (url) => globalThis.openTab(url, true);
 
+              globalThis.signIn = (account, tabID) => __ohmDispatch('browser_sign_in', {
+                ...(account ? { account: String(account) } : {}),
+                ...(tabID ? { tabID: String(tabID) } : {})
+              });
+
               globalThis.vault = {
-                list: (origin) => __ohmDispatch('vault_list', origin ? { origin: String(origin) } : {}),
-                fill: (credentialID, tabID) => __ohmDispatch('vault_fill', {
-                  credentialID: String(credentialID ?? ''),
-                  ...(tabID ? { tabID: String(tabID) } : {})
-                }),
-                totp: (credentialID, tabID) => __ohmDispatch('vault_totp', {
-                  credentialID: String(credentialID ?? ''),
-                  ...(tabID ? { tabID: String(tabID) } : {})
-                }),
-                passkey: (credentialID, tabID) => __ohmDispatch('vault_passkey', {
-                  credentialID: String(credentialID ?? ''),
+                newPassword: (account, tabID) => __ohmDispatch('vault_new_password', {
+                  ...(account ? { account: String(account) } : {}),
                   ...(tabID ? { tabID: String(tabID) } : {})
                 })
               };
@@ -1191,6 +1167,9 @@ public final class OhmJSREPL: @unchecked Sendable {
               };
               globalThis.withTab = async (url, fn) => {
                 needsFunction('withTab', fn);
+                // A tab that is open already is only used, and stays open.
+                const open = tabIDFrom(url);
+                if (/^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(open ?? '')) return fn(ownedPage(open));
                 const { id } = await __ohmOpenOwnedTab(String(url ?? ''));
                 try {
                   return await fn(ownedPage(id));
@@ -1261,18 +1240,16 @@ public final class OhmJSREPL: @unchecked Sendable {
               globalThis.focus = (ref) => act(undefined, ref, 'focus');
               globalThis.scroll = (ref, direction) => act(undefined, ref, 'scroll', text(direction ?? 'down'));
               globalThis.upload = (ref, fileName, content) => act(undefined, ref, 'upload', uploadArgs(content ?? 'Sample content', { fileName: fileName ?? 'document.txt' }));
-              globalThis.setInputFiles = (ref, file) => act(undefined, ref, 'upload', fileArgs(Array.isArray(file) ? file[0] : file));
+              globalThis.setInputFiles = (ref, file) => act(undefined, ref, 'upload', fileArgs(file));
               globalThis.batch = (actions) => __ohmDispatch('browser_batch', { actions: Array.isArray(actions) ? actions : [] });
               globalThis.navigate = (url) => __ohmDispatch('browser_navigate', { action: 'goto', url: String(url ?? '') });
               globalThis.read = () => __ohmDispatch('browser_read', {});
               globalThis.screenshot = (annotated) => __ohmDispatch('browser_screenshot', { annotated: Boolean(annotated) });
 
               // Mac apps outside Ohm, when the person turned computer use on: `computer('tree', { app: 'Notes' })`.
-              globalThis.computer = (action, opts) => __ohmDispatch('computer', { ...(opts || {}), action: String(action ?? '') });
+              globalThis.computer = (action, opts) => __ohmDispatch('computer', { nodes: true, ...(opts || {}), action: String(action ?? '') });
 
               globalThis.memorySearch = (query, limit) => __ohmDispatch('memory_search', { query: String(query ?? ''), limit: limit === undefined ? 10 : Number(limit) });
-              globalThis.skillsList = () => __ohmDispatch('skills_list', {});
-              globalThis.skillsShow = (name) => __ohmDispatch('skills_show', { name: String(name ?? '') });
 
               // Live `page`/`tabs` getters; a top-level `const page = …` / `const tabs = …` (rewritten to a
               // globalThis assignment) replaces the getter with the user's value instead of silently dropping it.
@@ -1284,8 +1261,19 @@ public final class OhmJSREPL: @unchecked Sendable {
                   value, writable: true, configurable: true, enumerable: true
                 })
               });
-              liveGlobal('page', () => makePage(currentPageTabID));
-              liveGlobal('tabs', () => globalThis.listBrowserTabs());
+              // Which tab a page with no ID means is Ohm's to say each time: the person may have moved on since.
+              liveGlobal('page', () => makePage(null));
+              // `await tabs` lists them.
+              liveGlobal('tabs', () => {
+                const list = globalThis.listBrowserTabs;
+                const get = (id) => {
+                  if (!tabIDFrom(id)) throw new Error('tabs.get needs a tab ID. await tabs.list() has each tab with its id.');
+                  return makePage(tabIDFrom(id));
+                };
+                return Object.defineProperty({
+                  list, get, open: globalThis.openTab, active: globalThis.attachActiveBrowserTab
+                }, 'then', { value: (...then) => list().then(...then) });
+              });
             })();
             """)
     }
@@ -1332,8 +1320,6 @@ public final class OhmJSREPL: @unchecked Sendable {
         operation: @escaping @Sendable () async throws -> String
     ) -> JSValue {
         let ctx = box.context
-        let queue = self.queue
-        let pollLimit = min(self.timeoutSeconds, 0.05)
         return JSValue(newPromiseIn: ctx) { [weak self] resolve, reject in
             let resolveBox = UncheckedJSValueBox(resolve)
             let rejectBox = UncheckedJSValueBox(reject)
@@ -1351,57 +1337,36 @@ public final class OhmJSREPL: @unchecked Sendable {
                     guard !Task.isCancelled, !token.isRevoked else {
                         throw OhmJSREPLError.bridgeFailed("Evaluation expired")
                     }
-                    queue.async { [weak self] in
-                        guard let self,
-                            !token.isRevoked,
-                            self.activeEvaluationToken === token,
-                            let terminateFlag = self.activeTerminateFlag
-                        else { return }
-                        let parsed = Self.parseJSONIntoJSValue(jsonString, in: ctx)
-                        self.runWithExecutionLimit(
-                            in: ctx, terminateFlag: terminateFlag, pollLimit: pollLimit
-                        ) {
-                            _ = resolveBox.value?.call(withArguments: [parsed])
-                        }
-                        if ctx.exception != nil {
-                            ctx.exception = nil
-                            if token.isRevoked || terminateFlag.shouldStop(),
-                                self.activeEvaluationToken === token
-                            {
-                                self.activeEvaluationToken = nil
-                                self.activeTerminateFlag = nil
-                            }
-                        }
-                    }
+                    self?.answer(resolveBox, for: token) { Self.parseJSONIntoJSValue(jsonString, in: ctx) }
                 } catch {
                     let msg = (token.isRevoked || Task.isCancelled) ? "Evaluation expired" : "\(error)"
-                    queue.async { [weak self] in
-                        guard let self,
-                            !token.isRevoked,
-                            self.activeEvaluationToken === token,
-                            let terminateFlag = self.activeTerminateFlag
-                        else { return }
-                        let errVal = JSValue(newErrorFromMessage: msg, in: ctx)
-                        self.runWithExecutionLimit(
-                            in: ctx, terminateFlag: terminateFlag, pollLimit: pollLimit
-                        ) {
-                            _ = rejectBox.value?.call(withArguments: [errVal as Any])
-                        }
-                        if ctx.exception != nil {
-                            ctx.exception = nil
-                            if token.isRevoked || terminateFlag.shouldStop(),
-                                self.activeEvaluationToken === token
-                            {
-                                self.activeEvaluationToken = nil
-                                self.activeTerminateFlag = nil
-                            }
-                        }
-                    }
+                    self?.answer(rejectBox, for: token) { JSValue(newErrorFromMessage: msg, in: ctx) }
                 }
             }
             if !launched {
                 let errVal = JSValue(newErrorFromMessage: "Evaluation expired", in: ctx)
                 rejectBox.value?.call(withArguments: [errVal as Any])
+            }
+        }
+    }
+
+    /// Calls `function`, which settles a promise, with the value `make` gives, while its evaluation still runs.
+    private func answer(
+        _ function: UncheckedJSValueBox, for token: REPLEvaluationToken, _ make: @escaping @Sendable () -> JSValue?
+    ) {
+        queue.async { [weak self] in
+            guard let self, !token.isRevoked, self.activeEvaluationToken === token else { return }
+            let ctx = self.box.context
+            let value = make()
+            self.runWithExecutionLimit(
+                in: ctx, terminateFlag: token.terminateFlag, pollLimit: min(self.timeoutSeconds, 0.05)
+            ) {
+                _ = function.value?.call(withArguments: [value as Any])
+            }
+            guard ctx.exception != nil else { return }
+            ctx.exception = nil
+            if token.isRevoked || token.terminateFlag.shouldStop(), self.activeEvaluationToken === token {
+                self.activeEvaluationToken = nil
             }
         }
     }
@@ -1593,7 +1558,7 @@ public final class OhmJSREPL: @unchecked Sendable {
         return value.toString() ?? ""
     }
 
-    private static func redactedResult(valueJSON: String, logs: [String]) -> JSREPLResult {
+    private static func redactedResult(valueJSON: String, of token: REPLEvaluationToken) -> JSREPLResult {
         let safeJSON: String
         if let data = valueJSON.data(using: .utf8),
             let scrubbedData = SecretRedactor.redactStrings(inJSON: data),
@@ -1603,8 +1568,9 @@ public final class OhmJSREPL: @unchecked Sendable {
         } else {
             safeJSON = SecretRedactor.redact(valueJSON)
         }
-        let safeLogs = logs.map { SecretRedactor.redact($0) }
-        return JSREPLResult(valueJSON: safeJSON, logs: safeLogs)
+        let safeLogs = token.logs.map { SecretRedactor.redact($0) }
+        return JSREPLResult(
+            valueJSON: safeJSON, logs: safeLogs, tabs: token.tabs.map { SecretRedactor.redact($0) })
     }
 
     private static func encodeArgs(_ dict: [String: Any]) -> String {
