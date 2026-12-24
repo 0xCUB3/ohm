@@ -84,7 +84,8 @@ extension AskSessionStore {
             id: id, title: chat.title, workspacePath: folder, providerID: chat.providerID, modelID: chat.modelID,
             effortID: chat.effortID, turns: chat.turns.map { $0.copied() }, updatedAt: .now, spaceID: chat.spaceID,
             isPinned: chat.isPinned)
-        if provider(own.providerID, for: nil)?.isReady != true {
+        // Its agent may not have been looked for yet, just after Ohm opened.
+        if !providers(for: nil).isEmpty, provider(own.providerID, for: nil)?.isReady != true {
             (own.providerID, own.modelID, own.effortID) = defaultSelection(for: AskFolder(path: folder))
         }
         own.takenOut.pages = chat.takenOut.pages

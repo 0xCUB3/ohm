@@ -12,14 +12,19 @@ public struct MovedFolder: Codable, Sendable, Equatable {
         /// A commit on top of `tip` that holds what is staged, when something is.
         public var staged: String?
         public var remote: String?
+        /// The first commit of all, which tells the repository where no remote does.
+        public var root: String?
         /// Whether the bundle leaves out what the remote has.
         public var isPartial: Bool
 
-        public init(branch: String?, tip: String, staged: String?, remote: String?, isPartial: Bool) {
+        public init(
+            branch: String?, tip: String, staged: String?, remote: String?, root: String? = nil, isPartial: Bool
+        ) {
             self.branch = branch
             self.tip = tip
             self.staged = staged
             self.remote = remote
+            self.root = root
             self.isPartial = isPartial
         }
     }

@@ -93,7 +93,10 @@ public actor FolderMover {
             snapshot: taken.commit,
             checkout: .init(
                 branch: try? git("symbolic-ref", "--quiet", "--short", "HEAD"), tip: tip, staged: taken.staged,
-                remote: remote, isPartial: isPartial),
+                remote: remote,
+                root: remote == nil
+                    ? try git("rev-list", "--max-parents=0", "HEAD").split(separator: "\n").last.map(String.init) : nil,
+                isPartial: isPartial),
             leftBehind: secrets(git) + taken.inner)
     }
 
@@ -182,6 +185,7 @@ public actor FolderMover {
                     _ = try git("update-ref", "--no-deref", "HEAD", checkout.tip)
                 }
                 try fill(git, with: moved, checkout)
+                forget(id, in: git)
             } catch {
                 try? FileManager.default.removeItem(at: folder)
                 throw error
@@ -203,7 +207,7 @@ public actor FolderMover {
                     ? Failure.needsWholeHistory : Failure.refused("The folder didn’t arrive whole.")
             }
         }
-        defer { for name in ["snapshot", "staged"] { _ = try? repository("update-ref", "-d", Self.ref(id, name)) } }
+        defer { forget(id, in: repository) }
         try fetch(moved, id: id, bundle: bundle, into: repository)
         let worktrees = try worktrees(of: repository)
         let kept = Self.keptRef(checkout.branch)
@@ -278,6 +282,10 @@ public actor FolderMover {
         if try !git("ls-files", ":(attr:filter=lfs)").isEmpty { _ = try? git("lfs", "pull") }
     }
 
+    private func forget(_ id: UUID, in git: Git) {
+        for name in ["snapshot", "staged"] { _ = try? git("update-ref", "-d", Self.ref(id, name)) }
+    }
+
     private func start(_ folder: URL, id: UUID, bundle: URL, moved: MovedFolder) throws -> Git {
         let git = Git(folder.path)
         _ = try git("init", "--quiet")
@@ -339,9 +347,12 @@ public actor FolderMover {
     }
 
     private func repository(of checkout: MovedFolder.Checkout, among folders: [String]) -> Git? {
-        guard let remote = checkout.remote.flatMap(WorkspaceFolderFacts.hosted) else { return nil }
+        let remote = checkout.remote.flatMap(WorkspaceFolderFacts.hosted)
         return folders.lazy.filter(OhmWorkspaceService.isDirectory).map { Git($0) }.first { git in
-            (try? git("remote", "get-url", "origin")).flatMap(WorkspaceFolderFacts.hosted) == remote
+            if let remote {
+                return (try? git("remote", "get-url", "origin")).flatMap(WorkspaceFolderFacts.hosted) == remote
+            }
+            return checkout.root.map { git.succeeds("cat-file", "-e", $0 + "^{commit}") } ?? false
         }.flatMap { try? Git($0("rev-parse", "--show-toplevel")) }
     }
 

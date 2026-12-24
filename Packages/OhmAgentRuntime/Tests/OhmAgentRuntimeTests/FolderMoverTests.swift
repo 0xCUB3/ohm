@@ -173,6 +173,23 @@ struct FolderMoverTests {
         #expect(try await macs.sh("git remote get-url origin", in: moved.path) == "https://example.com/me/trip.git\n")
     }
 
+    @Test("A repository without a remote comes back into the folder it left, and leaves nothing of the move there")
+    func noRemote() async throws {
+        let macs = try TwoMacs()
+        defer { macs.remove() }
+        let own = try await macs.project()
+        try await macs.sh("git remote remove origin", in: own)
+        try await macs.work(in: own)
+        let there = try await macs.move(own, from: macs.first, to: macs.second)
+        #expect(there.path == macs.second.path + "/Code/trip")
+        #expect(try await macs.sh("git for-each-ref refs/ohm", in: there.path).isEmpty)
+        try await macs.write(["later.txt": "later\n"], in: there.path)
+        let after = try await macs.state(there.path)
+        let back = try await macs.move(there.path, from: macs.second, to: macs.first)
+        #expect(back.path == own)
+        #expect(try await macs.state(own) == after)
+    }
+
     @Test("A folder without Git arrives as files alone, never over another, and without what is made again or secret")
     func plainFolder() async throws {
         let macs = try TwoMacs()
