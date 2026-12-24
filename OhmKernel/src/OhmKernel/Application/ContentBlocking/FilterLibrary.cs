@@ -253,9 +253,10 @@ internal sealed partial class FilterLibrary {
     /// an unrelated download or a file left stale on disk.
     private long copyWrites;
     private readonly Dictionary<string, long> copyWriteAt = [];
-    /// Without a folder: each list's text, and each compiled list's source.
-    private readonly Dictionary<string, string> heldTexts = [];
-    private readonly Dictionary<string, string> heldSources = [];
+    /// Without a folder, keep the original UTF-8 bytes used for the digest
+    /// and the compressed JSON WebKit needs only on a rule store miss.
+    private readonly Dictionary<string, byte[]> heldTexts = [];
+    private readonly Dictionary<string, (byte[] Compressed, int Characters)> heldSources = [];
     private readonly Dictionary<string, DateTimeOffset> leases = [];
     /// The link-tracking list's filters, with the digest of the copy they
     /// were read from, so each copy is read once, and how many times memory
@@ -431,10 +432,12 @@ internal sealed partial class FilterLibrary {
     /// a list it holds no copy of.
     public string? Text(Guid id) {
         string name = FilterList.All.FirstOrDefault(list => IdOf(list) == id)?.Name ?? NameOf(id);
+        byte[]? held;
         lock (gate) {
             if (!copies.TryGetValue(name, out var copy) || copy.Digest is null) return null;
-            if (folder is null) return heldTexts.GetValueOrDefault(name);
+            held = heldTexts.GetValueOrDefault(name);
         }
+        if (folder is null) return held is null ? null : Encoding.UTF8.GetString(held);
         try {
             return File.ReadAllText(Path.Combine(folder, "lists", name + ".txt"));
         } catch (Exception error) when (error is IOException or UnauthorizedAccessException) {
@@ -543,7 +546,7 @@ internal sealed partial class FilterLibrary {
             changed = !copies.TryGetValue(source.Name, out var previous) || previous.Digest != digest
                 || previous.Native != fromNative;
             if (changed) {
-                WriteText(source.Name, bytes, text);
+                WriteText(source.Name, bytes);
                 RecordCopyWrite(source.Name);
             }
             // What the mirror says of its copy means nothing to the source.
@@ -577,7 +580,7 @@ internal sealed partial class FilterLibrary {
         string key = NameOf(id);
         var now = clock.Now;
         lock (gate) {
-            WriteText(key, bytes, text);
+            WriteText(key, bytes);
             RecordCopyWrite(key);
             copies[key] = new(Digest(bytes), null, null, now, DateTimeOffset.MaxValue, UsualRefresh, 0,
                 new FilterListText(text).Title() ?? (name.Length > 0 ? name : copies.GetValueOrDefault(key)?.Title));

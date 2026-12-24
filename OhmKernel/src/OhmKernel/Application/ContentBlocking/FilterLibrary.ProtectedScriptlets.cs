@@ -70,10 +70,11 @@ internal sealed partial class FilterLibrary {
         ContentFilter? built = null;
         bool stale = false, again;
         try {
-            if (VerifiedText(ResourcesName, resourcesDigest, writes) is { } resources && InputTexts(inputs, "", writes) is { } texts) {
+            if (VerifiedText(ResourcesName, resourcesDigest, writes) is { } resources
+                && InputTexts(inputs, "", writes, engineConditions) is { } texts) {
                 // An editable rule or a custom URL can be set by the
                 // interface. Neither may contribute code in a protected page.
-                var catalog = texts.Select(input => input.Text.Resolved(engineConditions)).ToList();
+                var catalog = texts.Select(input => input.Text).ToList();
                 if (catalog.Count > 0) built = ContentFilter.Compile(catalog, [], resources);
             } else {
                 stale = true;
@@ -105,21 +106,20 @@ internal sealed partial class FilterLibrary {
     /// device no longer holds that copy, which is then discarded unless a
     /// copy was written since `writes`.
     private string? VerifiedText(string name, string digest, long writes) {
+        // Keep a UTF-8 BOM, if present, for the digest. This also rejects
+        // a file left ahead of its saved state.
+        byte[]? bytes;
         if (folder is null) {
-            string? text;
-            lock (gate) text = heldTexts.GetValueOrDefault(name);
-            if (text is not null && Digest(text) == digest) return text.TrimStart('\uFEFF');
+            lock (gate) bytes = heldTexts.GetValueOrDefault(name);
         } else {
-            // Keep a UTF-8 BOM, if present, for the digest; the normal file
-            // reader removes it. This also rejects a file left ahead of its
-            // saved state.
             try {
-                var bytes = File.ReadAllBytes(Path.Combine(folder, "lists", name + ".txt"));
-                if (Digest(bytes) == digest) return Encoding.UTF8.GetString(bytes).TrimStart('\uFEFF');
+                bytes = File.ReadAllBytes(Path.Combine(folder, "lists", name + ".txt"));
             } catch (Exception error) when (error is IOException or UnauthorizedAccessException) {
                 // An unreadable copy is due again.
+                bytes = null;
             }
         }
+        if (bytes is not null && Digest(bytes) == digest) return Encoding.UTF8.GetString(bytes).TrimStart('\uFEFF');
         DiscardMismatchedCopy(name, digest, writes);
         return null;
     }

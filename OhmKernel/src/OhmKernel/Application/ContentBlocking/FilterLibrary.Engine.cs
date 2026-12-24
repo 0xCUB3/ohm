@@ -284,14 +284,14 @@ internal sealed partial class FilterLibrary {
             (key, inputs, resources) = WithResources(key, inputs, writes);
             built = SavedEngine(key, inputs, resources);
             if (built is null) {
-                if (InputTexts(inputs, customFilters, writes) is { } texts) {
+                if (InputTexts(inputs, customFilters, writes, engineConditions) is { } texts) {
                     // Ohm's own baseline and the catalog's lists may run the
                     // scriptlets uBlock keeps for trusted lists; the lists the
                     // person added and their own filters may not.
                     var chosen = new List<string> { BaselineRules };
                     var added = new List<string>();
                     foreach (var (name, text) in texts)
-                        (FilterList.Named(name) is not null ? chosen : added).Add(text.Resolved(engineConditions));
+                        (FilterList.Named(name) is not null ? chosen : added).Add(text);
                     built = ContentFilter.Compile(chosen, added, resources);
                     built.HoldsLists = HoldsLists(inputs);
                     if (folder is not null) compiled = built.Save();

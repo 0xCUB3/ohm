@@ -173,7 +173,8 @@ final class BrowserFilterListUpdater {
             guard response.expectedContentLength <= maximumBytes, size <= maximumBytes else {
                 return FilterDownloadTooLarge(id: fetch.id)
             }
-            guard let text = String(data: try Data(contentsOf: file), encoding: .utf8) else {
+            let data = try Data(contentsOf: file, options: .mappedIfSafe)
+            guard let text = String(data: data, encoding: .utf8) else {
                 return FilterDownloadFailed(id: fetch.id)
             }
             guard text.contains(include) else {

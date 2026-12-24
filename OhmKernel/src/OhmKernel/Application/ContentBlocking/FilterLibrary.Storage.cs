@@ -12,8 +12,8 @@ internal sealed partial class FilterLibrary {
 
     /// Keeps a download's text, unless the library closed. The caller holds
     /// the lock.
-    private void WriteText(string name, byte[] bytes, string text) {
-        if (folder is null) heldTexts[name] = text;
+    private void WriteText(string name, byte[] bytes) {
+        if (folder is null) heldTexts[name] = bytes;
         else if (!closed) WriteAtomically(Path.Combine(folder, "lists", name + ".txt"), bytes);
     }
 

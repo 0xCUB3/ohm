@@ -1,3 +1,4 @@
+using System.IO.Compression;
 using System.Text;
 using System.Text.Json;
 
@@ -23,10 +24,20 @@ internal sealed partial class FilterLibrary {
     /// recent set names. Throws `Rejected` for one the core no longer holds.
     public ContentRuleList Source(string identifier) {
         ArgumentNullException.ThrowIfNull(identifier);
-        lock (gate) {
-            if (folder is null)
-                return heldSources.TryGetValue(identifier, out var held)
-                    ? new(identifier, Path: null, held) : throw new Rejected(new ContentRuleListUnavailable(identifier));
+        if (folder is null) {
+            (byte[] Compressed, int Characters) held;
+            lock (gate) {
+                if (!heldSources.TryGetValue(identifier, out held)) throw new Rejected(new ContentRuleListUnavailable(identifier));
+            }
+            using var memory = new MemoryStream(held.Compressed, writable: false);
+            using var source = new BrotliStream(memory, CompressionMode.Decompress);
+            using var reader = new StreamReader(source, Encoding.UTF8, detectEncodingFromByteOrderMarks: false, bufferSize: 65536);
+            // Decode into the answer itself, without a second copy in a string builder.
+            string text = string.Create(held.Characters, reader, static (chars, input) => {
+                if (input.ReadBlock(chars) != chars.Length || input.Read() != -1)
+                    throw new InvalidDataException("The cached rule list changed length.");
+            });
+            return new(identifier, Path: null, text);
         }
         string path = RulesPath(identifier);
         return File.Exists(path) ? new(identifier, path, Source: null)
@@ -90,21 +101,21 @@ internal sealed partial class FilterLibrary {
         return inputs;
     }
 
-    /// The text of each of `inputs` but the resources, by name: a list's copy,
-    /// or the person's own filters, `customFilters`. Null once the device no
+    /// Resolve each list as it is read so a compile need not keep all the
+    /// original texts alongside the resolved ones. Null once the device no
     /// longer holds any of them as its digest names it, as when a download
     /// replaced a copy, even with the same one again, while it was read: a
     /// compile never keeps one copy's text under another's key. A copy the
     /// device lacks with no write since `writes` is discarded.
-    private List<(string Name, FilterListText Text)>? InputTexts(IReadOnlyList<Input> inputs,
-        string customFilters, long writes) {
-        var texts = new List<(string Name, FilterListText Text)>();
+    private List<(string Name, string Text)>? InputTexts(IReadOnlyList<Input> inputs,
+        string customFilters, long writes, IReadOnlySet<string> activeConditions) {
+        var texts = new List<(string Name, string Text)>();
         foreach (var (name, digest, scope) in inputs) {
             if (name == ResourcesName) continue;
             string? text = name != CustomFiltersName ? VerifiedText(name, digest, writes)
                 : Digest(customFilters) == digest ? customFilters : null;
             if (text is null) return null;
-            texts.Add((name, new(text, scope)));
+            texts.Add((name, new FilterListText(text, scope).Resolved(activeConditions)));
         }
         return texts;
     }
@@ -123,7 +134,7 @@ internal sealed partial class FilterLibrary {
         ContentRuleListSet? built = null;
         bool stale = false, again;
         try {
-            if (InputTexts(inputs, customFilters, writes) is { } texts) built = Converted(key, texts);
+            if (InputTexts(inputs, customFilters, writes, conditions) is { } texts) built = Converted(key, texts);
             else stale = true;
         } catch (Exception error) when (IsBuildFailure(error)) {
             // The lists keep their copies; the next change converts them again.
@@ -152,12 +163,12 @@ internal sealed partial class FilterLibrary {
 
     /// The content rule lists `texts` and Ohm's baseline convert to, kept
     /// under `key`.
-    private ContentRuleListSet Converted(string key, List<(string Name, FilterListText Text)> texts) {
+    private ContentRuleListSet Converted(string key, List<(string Name, string Text)> texts) {
         var resolved = new List<string> { BaselineRules };
         string? own = null;
         foreach (var (name, text) in texts) {
-            resolved.Add(text.Resolved(conditions));
-            if (name == CustomFiltersName) own = resolved[^1];
+            resolved.Add(text);
+            if (name == CustomFiltersName) own = text;
         }
         // The lists' hiding goes through the cosmetic bridge on every
         // engine: the generic rules as elements appear, and the sites' own
@@ -226,27 +237,35 @@ internal sealed partial class FilterLibrary {
             string identifier = Identifier(key, identifiers.Count);
             string? path = folder is null ? null : RulesPath(identifier);
             if (path is not null) Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-            // File-backed sessions never build a shard-sized string. A core
-            // without a directory must still answer Source from memory.
-            using (Stream output = path is null ? new MemoryStream()
+            // Stream the same bytes to disk or into the in-memory cache.
+            // Buffer the small writes so compression runs on whole blocks.
+            using var memory = path is null ? new MemoryStream() : null;
+            int end = Math.Min(start + room, count);
+            int characters = 0;
+            using (Stream output = memory is not null
+                ? new BufferedStream(new BrotliStream(memory, CompressionLevel.Fastest), 65536)
                 : new FileStream(path + ".pending", FileMode.Create, FileAccess.Write, FileShare.None, 65536)) {
-                output.WriteByte((byte)'[');
-                int end = Math.Min(start + room, count);
+                void Write(ReadOnlySpan<byte> bytes) {
+                    if (memory is not null) characters += Encoding.UTF8.GetCharCount(bytes);
+                    output.Write(bytes);
+                }
+                Write("["u8);
                 for (int index = start; index < end; index++) {
-                    if (index > start) output.WriteByte((byte)',');
-                    output.Write(index < rules.Rules.Count ? json[rules.Rules[index]] : hiding[index - rules.Rules.Count]);
+                    if (index > start) Write(","u8);
+                    Write(index < rules.Rules.Count ? json[rules.Rules[index]] : hiding[index - rules.Rules.Count]);
                 }
                 foreach (var exception in rules.Exceptions) {
-                    output.WriteByte((byte)',');
-                    output.Write(json[exception]);
+                    Write(","u8);
+                    Write(json[exception]);
                 }
-                output.WriteByte((byte)']');
-                if (output is MemoryStream memory) {
-                    string source = Encoding.UTF8.GetString(memory.GetBuffer(), 0, (int)memory.Length);
-                    lock (gate) heldSources[identifier] = source;
-                }
+                Write("]"u8);
             }
-            if (path is not null) File.Move(path + ".pending", path, overwrite: true);
+            if (memory is not null) {
+                var source = memory.ToArray();
+                lock (gate) heldSources[identifier] = (source, characters);
+            } else {
+                File.Move(path + ".pending", path!, overwrite: true);
+            }
             identifiers.Add(identifier);
         }
         return new(identifiers);
