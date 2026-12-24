@@ -3,11 +3,6 @@ import SwiftUI
 
 /// Searchable conversation history shared by Ask tabs and the inspector.
 struct OrbitAskThreadSidebar: View {
-    // MARK: - Static Variables
-
-    /// The height of a list of one chat.
-    private static let oneRow: CGFloat = 58
-
     // MARK: - Variables
 
     let ask: AskSessionStore
@@ -66,23 +61,16 @@ struct OrbitAskThreadSidebar: View {
                 }
             }
             .padding(.horizontal, 10)
-            .padding(.vertical, 8)
+            .frame(height: 36)
 
             if currentBuckets.isEmpty {
                 Text(searchText.isEmpty ? "No Chats" : "No Results")
                     .foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else if !searchText.isEmpty {
-                threadList {
-                    threadSection("Pinned", isExpanded: .constant(true), items: currentBuckets.pinned)
-                    threadSection("Active", isExpanded: .constant(true), items: currentBuckets.active)
-                    threadSection("Working", isExpanded: .constant(true), items: currentBuckets.working)
-                    threadSection("Settled", isExpanded: .constant(true), items: currentBuckets.settled)
-                }
             } else {
-                threadList {
+                List(selection: Binding(get: { selectedThreadID }, set: { if let id = $0 { onSelect(id) } })) {
                     threadSection("Pinned", isExpanded: $pinnedExpanded, items: currentBuckets.pinned)
-                    if groupsByFolder, !folders.isEmpty {
+                    if groupsByFolder, !folders.isEmpty, searchText.isEmpty {
                         ForEach(ask.folderGroups(of: currentBuckets.active + currentBuckets.working)) {
                             folderSection($0)
                         }
@@ -91,70 +79,21 @@ struct OrbitAskThreadSidebar: View {
                         threadSection("Working", isExpanded: $workingExpanded, items: currentBuckets.working)
                     }
                     threadSection("Other Spaces", isExpanded: $elsewhereExpanded, items: currentBuckets.elsewhere)
+                    settledSection(currentBuckets.settled)
                 }
+                .listStyle(.sidebar)
+                .scrollContentBackground(.hidden)
             }
-            if isUndoOffered || searchText.isEmpty { settledShelf(currentBuckets.settled) }
         }
         // What the person types filters at once. A chat that leaves a shelf goes as the others close the gap.
         .transaction(value: searchText) { $0.animation = nil }
         .animation(reduceMotion ? nil : .default, value: currentBuckets.ids)
-        .animation(reduceMotion ? nil : .default, value: settledExpanded)
-        .animation(reduceMotion ? nil : .default, value: currentBuckets.settled.contains { $0.id == selectedThreadID })
         .animation(reduceMotion ? nil : .default, value: isUndoOffered)
         .onChange(of: currentBuckets.ids) { rowsAreMoving = true }
         .task { await ask.readFolders() }
         .task(id: currentBuckets.ids) {
             try? await Task.sleep(for: .milliseconds(300))
             if !Task.isCancelled { rowsAreMoving = false }
-        }
-    }
-
-    // MARK: - Actions - Lists
-
-    private func threadList(@ViewBuilder content: () -> some View) -> some View {
-        List(selection: Binding(get: { selectedThreadID }, set: { if let id = $0 { onSelect(id) } }), content: content)
-            .listStyle(.sidebar)
-            .scrollContentBackground(.hidden)
-    }
-
-    /// The settled chats, behind a bar that rests at the bottom, says how many there are and opens upward.
-    @ViewBuilder
-    private func settledShelf(_ items: [BrowserAskThread]) -> some View {
-        if !items.isEmpty {
-            Divider()
-            Button {
-                settledExpanded.toggle()
-            } label: {
-                HStack(spacing: 6) {
-                    Text("Settled")
-                    Text(items.count, format: .number).monospacedDigit().foregroundStyle(.tertiary)
-                        .contentTransition(.numericText(value: Double(items.count)))
-                    Spacer()
-                    Image(systemName: "chevron.up")
-                        .font(.caption.weight(.semibold))
-                        .rotationEffect(.degrees(settledExpanded ? 180 : 0))
-                        .accessibilityHidden(true)
-                }
-                .font(.subheadline.weight(.medium))
-                .foregroundStyle(.secondary)
-                .padding(.horizontal, 16)
-                .frame(height: 32)
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .accessibilityValue(settledExpanded ? Text("Expanded") : Text("Collapsed"))
-            .overlay(alignment: .trailing) {
-                if isUndoOffered {
-                    Button("Undo", action: onUndoSettle).controlSize(.small).padding(.trailing, 36)
-                }
-            }
-            // Closed, it still shows the chat that is open, and rises by that one row.
-            let shown = settledExpanded ? items : items.filter { $0.id == selectedThreadID }
-            if !shown.isEmpty, searchText.isEmpty {
-                threadList { ForEach(shown) { threadRow($0).tag($0.id) } }
-                    .scrollDisabled(!settledExpanded)
-                    .frame(height: settledExpanded ? nil : Self.oneRow)
-            }
         }
     }
 
@@ -165,8 +104,37 @@ struct OrbitAskThreadSidebar: View {
         _ title: LocalizedStringKey, isExpanded: Binding<Bool>, items: [BrowserAskThread]
     ) -> some View {
         if !items.isEmpty {
-            Section(title, isExpanded: isExpanded) {
+            Section(title, isExpanded: shown(isExpanded)) {
                 ForEach(items) { threadRow($0).tag($0.id) }
+            }
+        }
+    }
+
+    /// A search opens every section, and leaves them as they were.
+    private func shown(_ isExpanded: Binding<Bool>) -> Binding<Bool> {
+        searchText.isEmpty ? isExpanded : .constant(true)
+    }
+
+    /// The settled chats, last in the list. Closed, the section still shows the chat that is open.
+    @ViewBuilder
+    private func settledSection(_ items: [BrowserAskThread]) -> some View {
+        if !items.isEmpty {
+            let isExpanded = shown($settledExpanded)
+            Section(isExpanded: isExpanded) {
+                ForEach(items) { threadRow($0).tag($0.id) }
+            } header: {
+                HStack(spacing: 6) {
+                    Text("Settled")
+                    Text(items.count, format: .number).monospacedDigit().foregroundStyle(.tertiary)
+                    Spacer(minLength: 4)
+                    // No taller than the words, so the rows stay where they are when it comes and goes.
+                    if isUndoOffered { Button("Undo", action: onUndoSettle).controlSize(.small).frame(height: 14) }
+                }
+                // The list shows its own arrow there under the pointer.
+                .padding(.trailing, 16)
+            }
+            if !isExpanded.wrappedValue, let open = items.first(where: { $0.id == selectedThreadID }) {
+                threadRow(open).tag(open.id)
             }
         }
     }

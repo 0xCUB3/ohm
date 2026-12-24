@@ -31,6 +31,10 @@ enum OrbitTokens {
     static let favoriteTileRadius: CGFloat = 10
     /// Horizontal spacer width reserved for the three native traffic light buttons.
     static let trafficLightsSpacerWidth: CGFloat = 70
+    /// The band the window's buttons are centered in beside a vertical sidebar.
+    static let titlebarHeight: CGFloat = 52
+    /// What the window's buttons and the sidebar's take from that band.
+    static let windowControlsWidth: CGFloat = trafficLightsSpacerWidth + 16 + controlHeight
 
     // MARK: - Motion
 

@@ -388,6 +388,7 @@ struct OrbitWebContentSurface: View {
                         onOpenSettings: onOpenSettings,
                         onDockToSidebar: onDockAskToSidebar
                     )
+                    .transformEnvironment(\.askHoldsWindowControls) { if tab.id != shownCards.first?.id { $0 = false } }
                 } else if tab.isStartPage || !tab.surface.showsPage {
                     OrbitEmptyWebView(onOpenCommandPalette: onOpenCommandPalette)
                 } else if let page = residentPage {

@@ -55,6 +55,11 @@ extension BrowserAskPageContext {
     }
 }
 
+extension EnvironmentValues {
+    /// Whether the window's buttons lie on the full Ask tab, which makes room for them.
+    @Entry var askHoldsWindowControls = false
+}
+
 /// Native Ask view used both inside the macOS AI inspector sidebar (`onCloseDrawer != nil`)
 /// and when an Ask thread is opened as a full browser tab or split pane.
 struct OrbitAskTabView: View {
@@ -96,6 +101,8 @@ struct OrbitAskTabView: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        // A tab lies on the window's own ground, as an empty page does, and the inspector on its own.
+        .background { if onCloseDrawer == nil { Color(nsColor: .windowBackgroundColor) } }
         .task {
             guard let ask = ohm?.activate().ask, ask.providers.isEmpty else { return }
             await ask.refreshProviders()
@@ -160,6 +167,7 @@ private struct OrbitAskTabContent: View {
 
     @Environment(BrowserRootModel.self) private var model: BrowserRootModel?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.askHoldsWindowControls) private var holdsWindowControls
     @State private var isComposerFocused = false
     @State private var focusRequest = 0
     @State private var editedFolder: AskFolder?
@@ -445,7 +453,7 @@ private struct OrbitAskTabContent: View {
     private func history(width: CGFloat) -> some View {
         HStack(spacing: 0) {
             threadList(inline: true)
-                .background(Color(nsColor: .windowBackgroundColor))
+                .padding(.top, holdsWindowControls ? OrbitTokens.titlebarHeight : 0)
                 .frame(width: width)
             Divider()
                 .overlay {
@@ -476,15 +484,16 @@ private struct OrbitAskTabContent: View {
             room.canToggleHistory, room.inlineHistory, room.hasRoom, room.showsPages, room.width
         )
         let working = hasRoom ? nil : workingItem(in: items)
+        let clearsControls = holdsWindowControls && !inlineHistory
         return VStack(spacing: 0) {
             if let onCloseDrawer, !usesWindowToolbar {
-                drawerHeader(close: onCloseDrawer)
+                drawerHeader(close: onCloseDrawer).zIndex(1)
             } else if !isDrawer {
                 HStack(spacing: 6) {
                     if canToggleHistory {
                         Button(
                             hidesHistory ? "Show Chat List" : "Hide Chat List",
-                            systemImage: "sidebar.left"
+                            systemImage: "bubble.left.and.bubble.right"
                         ) { hidesHistory.toggle() }
                         .help(hidesHistory ? "Show Chat List" : "Hide Chat List")
                         .accessibilityIdentifier("orbit-ask-toggle-history")
@@ -512,8 +521,10 @@ private struct OrbitAskTabContent: View {
                 }
                 .buttonStyle(.borderless)
                 .labelStyle(.iconOnly)
-                .padding(.horizontal, OrbitTokens.inset)
-                .frame(height: 36)
+                .padding(.trailing, OrbitTokens.inset)
+                .padding(.leading, clearsControls ? OrbitTokens.windowControlsWidth : OrbitTokens.inset)
+                .frame(height: holdsWindowControls ? OrbitTokens.titlebarHeight : 36)
+                .zIndex(1)
             }
             if !isDrawer && (thread?.turns.isEmpty ?? true) {
                 VStack(spacing: 12) {
@@ -529,6 +540,8 @@ private struct OrbitAskTabContent: View {
                     VStack(spacing: 0) {
                         transcriptArea(contentWidth: width)
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
+                            // Under a titlebar it reaches up behind the header, which lies over it to take its clicks.
+                            .clipped()
                         Group {
                             if let working, let model, let thread, thread.pendingApproval == nil {
                                 OrbitAskWorkingCard(model: model, thread: thread, item: working)
@@ -581,7 +594,7 @@ private struct OrbitAskTabContent: View {
         .buttonStyle(.borderless)
         .labelStyle(OrbitToolbarIconStyle())
         .padding(.horizontal, 8)
-        .frame(height: 52)
+        .frame(height: OrbitTokens.titlebarHeight)
     }
 
     /// The chat's waiting approval, above the message field, where scrolling the chat never takes it out of view.
