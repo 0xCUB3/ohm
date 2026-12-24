@@ -1,4 +1,5 @@
 import AppKit
+import OhmAgentRuntime
 import QuickLook
 import SwiftUI
 
@@ -504,6 +505,7 @@ struct OrbitMacShellView: View {
                 .environment(\.askHoldsWindowControls, askHoldsWindowControls)
                 .modifier(OrbitShellPane())
                 BrowserExtensionSidePanelColumn(host: model.extensionSidePanel)
+                OrbitDeviceDockHost(model: model, onSendScreenshotToAsk: attachDeviceScreenshotToAsk)
             }
             .modifier(SidebarPageCard(enabled: layout.showsSidebar && showsSidebar && !isReaderFocusMode))
             .frame(maxWidth: isReaderFocusMode ? 1120 : pageWidthOnArrival ?? .infinity)
@@ -789,6 +791,49 @@ struct OrbitMacShellView: View {
         let assignment = BrowserSpaceRuntimeAssignment(space: space)
         windows?.openSettings(destination ?? .general, for: assignment, in: model.windowID)
     }
+
+    private func attachDeviceScreenshotToAsk(_ shot: OhmDeviceScreenshotResult) -> Bool {
+        guard canUseAsk, let ask = ohm?.activate().ask else {
+            model.chrome.showNotice(
+                BrowserNotice(
+                    message: String(localized: "Ask isn’t available in this Space."),
+                    systemImage: "exclamationmark.triangle"
+                )
+            )
+            return false
+        }
+        let ext = shot.format == .png ? "png" : "jpg"
+        let folder = FileManager.default.temporaryDirectory
+            .appending(path: "Ohm Ask Attachments/\(UUID().uuidString)", directoryHint: .isDirectory)
+        let file = folder.appending(path: "Device Screenshot.\(ext)")
+        do {
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            try shot.data.write(to: file, options: .atomic)
+        } catch {
+            try? FileManager.default.removeItem(at: folder)
+            model.chrome.showNotice(
+                BrowserNotice(
+                    message: String(localized: "Couldn’t save simulator screenshot."),
+                    systemImage: "exclamationmark.triangle"
+                )
+            )
+            return false
+        }
+        if canShowAskDrawer, !isAskDrawerVisible { toggleAskDrawer() }
+        let chatID = currentChatID ?? model.browser.shownSpace?.id
+        ask.setAttachments(ask.attachments(for: chatID) + [BrowserAskAttachment(fileURL: file)], for: chatID)
+        askFocusRequest &+= 1
+        return true
+    }
+}
+
+// MARK: - Notifications
+
+extension Notification.Name {
+    /// Toggles the single-window Device Simulator dock. Optional `object`: target window `UUID`.
+    static let orbitDeviceDockToggle = Notification.Name("ohm.deviceDock.toggle")
+    /// Opens the Device Simulator dock for a device ID (`object: String`, optional `userInfo["windowID"]`).
+    static let orbitDeviceDockOpen = Notification.Name("ohm.deviceDock.open")
 }
 
 // MARK: - Isolated Shell Observers
@@ -1042,6 +1087,91 @@ private struct OrbitElementPickerBarHost: View {
         if !model.selectedSpaceIsLocked, let page = model.pages.activePage, page.elementPicker.isActive {
             let picker = page.elementPicker
             BrowserElementPickerBar(picker: picker).id(ObjectIdentifier(picker))
+        }
+    }
+}
+
+/// Hosts the trailing Device Simulator dock outside `OrbitMacShellView.body` so closing it keeps
+/// zero controllers, surface views, or timers allocated and never invalidates the shell.
+private struct OrbitDeviceDockHost: View {
+    // MARK: - Static Variables
+
+    private static let dockWidth: CGFloat = 340
+
+    // MARK: - Variables
+
+    let model: BrowserRootModel
+    let onSendScreenshotToAsk: (OhmDeviceScreenshotResult) -> Bool
+
+    @State private var isPresented = false
+    @State private var controller: OhmDeviceController?
+    @State private var activeDevice: OhmDeviceInfo?
+
+    var body: some View {
+        HStack(spacing: 0) {
+            if isPresented, let controller {
+                Divider()
+                OrbitDeviceDockView(
+                    controller: controller,
+                    activeDevice: $activeDevice,
+                    isVisible: isPresented && !model.selectedSpaceIsLocked,
+                    onSendScreenshotToAsk: onSendScreenshotToAsk,
+                    onClose: closeDock
+                )
+                .frame(width: Self.dockWidth)
+            }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .orbitDeviceDockToggle)) { note in
+            guard matchesWindow(note.object as? UUID), !model.selectedSpaceIsLocked else { return }
+            if isPresented { closeDock() } else { openDock(deviceID: nil) }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .orbitDeviceDockOpen)) { note in
+            guard matchesWindow(note.userInfo?["windowID"] as? UUID), !model.selectedSpaceIsLocked else { return }
+            let deviceID = (note.object as? String) ?? (note.userInfo?["deviceID"] as? String)
+            openDock(deviceID: deviceID)
+        }
+        .onChange(of: model.selectedSpaceIsLocked) { _, isLocked in
+            if isLocked, isPresented { closeDock() }
+        }
+        .onDisappear(perform: closeDock)
+    }
+
+    // MARK: - Actions
+
+    private func matchesWindow(_ targetWindowID: UUID?) -> Bool {
+        if let targetWindowID { return targetWindowID == model.windowID }
+        return model.isWindowFocused
+    }
+
+    private func openDock(deviceID: String?) {
+        let activeController = controller ?? OhmDeviceController()
+        controller = activeController
+        isPresented = true
+        guard let deviceID, !deviceID.isEmpty else { return }
+        Task {
+            guard
+                let result = try? await activeController.openDevice(
+                    id: deviceID, owner: OrbitDeviceDockView.leaseOwner
+                )
+            else { return }
+            if controller === activeController, isPresented {
+                activeDevice = result.device
+            } else {
+                await activeController.releaseLease(deviceID: result.device.id, owner: OrbitDeviceDockView.leaseOwner)
+            }
+        }
+    }
+
+    private func closeDock() {
+        let previousController = controller
+        let previousDeviceID = activeDevice?.id
+        isPresented = false
+        activeDevice = nil
+        controller = nil
+        if let previousController, let previousDeviceID {
+            Task {
+                await previousController.releaseLease(deviceID: previousDeviceID, owner: OrbitDeviceDockView.leaseOwner)
+            }
         }
     }
 }
