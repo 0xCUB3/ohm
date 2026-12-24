@@ -30,8 +30,15 @@ final class BrowserTopColorSampler {
 
     // MARK: - Actions - Navigation
 
+    /// A new navigation started, so any pending read for the previous page is stale.
+    func cancel() {
+        sampling?.cancel()
+        sampling = nil
+    }
+
     /// A new document arrived, which has drawn nothing yet.
     func committed() {
+        cancel()
         guard let site, let color = Self.colors[site] else { return }
         receive(color)
     }
@@ -50,10 +57,10 @@ final class BrowserTopColorSampler {
             if delay > .zero { try? await Task.sleep(for: delay) }
             guard !Task.isCancelled, let self, let page = self.page, page.nativeView.bounds.width > 1 else { return }
             let top = CGRect(x: 0, y: 0, width: page.nativeView.bounds.width, height: 1)
-            let picture = await withCheckedContinuation { done in
-                page.enginePage.capture(area: top) { done.resume(returning: $0) }
+            let image = await withCheckedContinuation { done in
+                page.takePicture(area: top) { done.resume(returning: $0) }
             }
-            guard !Task.isCancelled, let picture, let image = NSImage(data: picture) else { return }
+            guard !Task.isCancelled, let image else { return }
             let color = Self.color(of: image)
             if let site = self.site {
                 if Self.colors.count >= Self.maximumSites { Self.colors.removeAll() }

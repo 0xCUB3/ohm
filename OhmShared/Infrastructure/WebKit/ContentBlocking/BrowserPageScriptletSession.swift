@@ -14,6 +14,11 @@ final class BrowserPageScriptletSession {
 
     /// The world of the scriptlets the page's scripts cannot reach.
     static let isolatedWorld = WKContentWorld.world(name: "com.pauldavis.ohm.scriptlets")
+    #if os(macOS)
+        /// WebKit's private single-script removal selector avoids wiping and
+        /// re-adding every other bridge script on cross-site navigations.
+        private static let removeUserScriptSelector = NSSelectorFromString("_removeUserScript:")
+    #endif
 
     // MARK: - Variables
 
@@ -90,12 +95,19 @@ final class BrowserPageScriptletSession {
             }
     }
 
-    /// Removes `scripts` and nothing else. WebKit removes user scripts only
-    /// all at once, so the others go back, but for an extension's: the
-    /// controller lists them too, and keeps them, so putting them back would
-    /// list them once more with every site.
+    /// Removes `scripts` and nothing else. On macOS, uses WebKit's
+    /// `_removeUserScript:` when available so other bridges stay untouched;
+    /// otherwise falls back to clearing and re-adding non-extension scripts.
     private func remove(_ scripts: [WKUserScript], from controller: WKUserContentController) {
         guard !scripts.isEmpty else { return }
+        #if os(macOS)
+            if controller.responds(to: Self.removeUserScriptSelector) {
+                for script in scripts {
+                    controller.perform(Self.removeUserScriptSelector, with: script)
+                }
+                return
+            }
+        #endif
         let others = controller.userScripts.filter { script in !scripts.contains { $0 === script } }
         controller.removeAllUserScripts()
         let kept = controller.userScripts
