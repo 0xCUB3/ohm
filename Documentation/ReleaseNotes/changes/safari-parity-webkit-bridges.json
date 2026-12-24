@@ -1,0 +1,13 @@
+{
+  "entries": [
+    {
+      "id": "safari-parity-webkit-bridges",
+      "category": "improved",
+      "message": "WebKit content bridges now run in an isolated world with native prototypes, removing Ohm globals and message handlers from web pages.",
+      "platforms": [
+        "mac",
+        "ios"
+      ]
+    }
+  ]
+}

@@ -337,10 +337,10 @@ final class BrowserGeolocationCoordinator: BrowserSitePermissionObserver {
                 }
             }
             _ = try? await webView?.callAsyncJavaScript(
-                "globalThis.__ohmGeolocationBridge?.receive(message);",
+                "globalThis.__ohmGeolocationRelay?.receive(message);",
                 arguments: ["message": message],
                 in: frame,
-                contentWorld: .page
+                contentWorld: BrowserGeolocationContentBridge.contentWorld
             )
             if let request, request.isCompleting, isCurrentRequest(request) {
                 cancel(nativeIdentifier: request.nativeIdentifier)

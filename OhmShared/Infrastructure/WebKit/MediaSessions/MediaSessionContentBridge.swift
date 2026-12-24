@@ -4,12 +4,13 @@ import WebKit
 @MainActor
 enum BrowserMediaSessionContentBridge {
     static let messageHandlerName = "ohmMediaSession"
-    static let contentWorld = WKContentWorld.page
+    static let contentWorld = WKContentWorld.ohm
 
     static func install(
         in userContentController: WKUserContentController,
         receive: @escaping @MainActor (WKScriptMessage) -> Void
     ) -> BrowserScriptMessageProxy {
+        let handshakeNonce = UUID().uuidString.replacingOccurrences(of: "-", with: "")
         let proxy = BrowserScriptMessageProxy(receive: receive)
         userContentController.add(
             proxy,
@@ -18,25 +19,174 @@ enum BrowserMediaSessionContentBridge {
         )
         userContentController.addUserScript(
             WKUserScript(
-                source: source,
+                source: relaySource(handshakeNonce: handshakeNonce),
                 injectionTime: .atDocumentStart,
                 forMainFrameOnly: true,
                 in: contentWorld
             )
         )
+        userContentController.addUserScript(
+            WKUserScript(
+                source: pageSource(handshakeNonce: handshakeNonce),
+                injectionTime: .atDocumentStart,
+                forMainFrameOnly: true,
+                in: .page
+            )
+        )
         return proxy
+    }
+
+    static func relaySource(handshakeNonce: String) -> String {
+        let handshakeEvent = jsonStringLiteral("ohm-ms-hs-\(handshakeNonce)")
+        let readyEvent = jsonStringLiteral("ohm-ms-rdy-\(handshakeNonce)")
+        return """
+            (() => {
+              "use strict";
+              if (globalThis.__ohmMediaSessionRelayInstalled) return;
+              globalThis.__ohmMediaSessionRelayInstalled = true;
+              const HANDSHAKE_EVENT = \(handshakeEvent);
+              const READY_EVENT = \(readyEvent);
+              const handler = webkit.messageHandlers.ohmMediaSession;
+              if (!handler || typeof handler.postMessage !== "function") return;
+              const add = EventTarget.prototype.addEventListener;
+              const remove = EventTarget.prototype.removeEventListener;
+              const dispatch = EventTarget.prototype.dispatchEvent;
+              const stop = Event.prototype.stopImmediatePropagation;
+              const CE = CustomEvent;
+              const parse = JSON.parse;
+              const stringify = JSON.stringify;
+              const detailOf = Object.getOwnPropertyDescriptor(CE.prototype, "detail")?.get;
+              let resEvent = null;
+              let active = false;
+              const pendingToPage = [];
+
+              const dispatchToPage = (payload) => {
+                if (!resEvent) {
+                  if (pendingToPage.length < 16) pendingToPage.push(payload);
+                  return;
+                }
+                try {
+                  dispatch.call(document, new CE(resEvent, { detail: stringify(payload) }));
+                } catch (_) {}
+              };
+
+              const onHandshake = (ev) => {
+                stop.call(ev);
+                if (active) return;
+                let info;
+                try {
+                  const raw = detailOf ? detailOf.call(ev) : ev.detail;
+                  info = typeof raw === "string" ? parse(raw) : raw;
+                } catch (_) {
+                  return;
+                }
+                if (!info || typeof info.reqEvent !== "string" || !info.reqEvent) return;
+                if (typeof info.resEvent !== "string" || !info.resEvent) return;
+                resEvent = info.resEvent;
+                active = true;
+                remove.call(document, HANDSHAKE_EVENT, onHandshake, true);
+                add.call(document, info.reqEvent, (reqEv) => {
+                  stop.call(reqEv);
+                  try {
+                    const raw = detailOf ? detailOf.call(reqEv) : reqEv.detail;
+                    const payload = typeof raw === "string" ? parse(raw) : raw;
+                    if (payload && typeof payload === "object") handler.postMessage(payload);
+                  } catch (_) {}
+                }, { capture: true });
+                dispatchToPage({ __ohmAck: true });
+                while (pendingToPage.length) {
+                  dispatchToPage(pendingToPage.shift());
+                }
+              };
+              add.call(document, HANDSHAKE_EVENT, onHandshake, { capture: true });
+              dispatch.call(document, new CE(READY_EVENT));
+
+              Object.defineProperty(globalThis, "__ohmMediaSessionRelay", {
+                value: Object.freeze({
+                  activate(identifier) {
+                    dispatchToPage({ command: "activate", documentIdentifier: identifier });
+                  },
+                  emit() {
+                    dispatchToPage({ command: "emit" });
+                  },
+                  perform(action, expectedDocumentIdentifier) {
+                    dispatchToPage({
+                      command: "perform",
+                      action,
+                      documentIdentifier: expectedDocumentIdentifier
+                    });
+                  },
+                  setMuted(muted, expectedDocumentIdentifier) {
+                    dispatchToPage({
+                      command: "setMuted",
+                      muted: muted === true,
+                      documentIdentifier: expectedDocumentIdentifier
+                    });
+                  }
+                }),
+                configurable: false,
+                enumerable: false,
+                writable: false
+              });
+            })();
+            """
+    }
+
+    static func pageSource(handshakeNonce: String) -> String {
+        let handshakeEvent = jsonStringLiteral("ohm-ms-hs-\(handshakeNonce)")
+        let readyEvent = jsonStringLiteral("ohm-ms-rdy-\(handshakeNonce)")
+        return
+            source
+            .replacingOccurrences(of: "__OHM_MS_HANDSHAKE_EVENT__", with: handshakeEvent)
+            .replacingOccurrences(of: "__OHM_MS_READY_EVENT__", with: readyEvent)
+    }
+
+    private static func jsonStringLiteral(_ value: String) -> String {
+        guard let data = try? JSONSerialization.data(withJSONObject: [value]),
+            let array = String(data: data, encoding: .utf8),
+            array.count >= 2
+        else { return "\"\"" }
+        return String(array.dropFirst().dropLast())
     }
 
     static let source = #"""
         (() => {
           "use strict";
-          if (globalThis.__ohmMediaSessionBridge) return;
           const session = globalThis.navigator?.mediaSession;
-          const messageHandler = globalThis.webkit?.messageHandlers?.ohmMediaSession;
-          if (!session || !messageHandler) return;
+          if (!session) return;
 
-          let documentIdentifier = globalThis.crypto?.randomUUID?.()
-            || `${Date.now()}-${Math.random()}`;
+          const HANDSHAKE_EVENT = __OHM_MS_HANDSHAKE_EVENT__;
+          const READY_EVENT = __OHM_MS_READY_EVENT__;
+          const add = EventTarget.prototype.addEventListener;
+          const remove = EventTarget.prototype.removeEventListener;
+          const dispatch = EventTarget.prototype.dispatchEvent;
+          const stop = Event.prototype.stopImmediatePropagation;
+          const CE = CustomEvent;
+          const stringify = JSON.stringify;
+          const parse = JSON.parse;
+          const detailOf = Object.getOwnPropertyDescriptor(CE.prototype, "detail")?.get;
+          const randomName = () => {
+            if (typeof globalThis.crypto?.randomUUID === "function") {
+              return globalThis.crypto.randomUUID();
+            }
+            const bytes = new Uint8Array(16);
+            globalThis.crypto.getRandomValues(bytes);
+            return Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+          };
+          const reqEvent = randomName();
+          const resEvent = randomName();
+          let documentIdentifier = randomName();
+          let relayReady = false;
+          const pendingToRelay = [];
+          const flushToRelay = () => {
+            while (relayReady && pendingToRelay.length) {
+              try {
+                dispatch.call(document, new CE(reqEvent, {
+                  detail: stringify(pendingToRelay.shift())
+                }));
+              } catch (_) {}
+            }
+          };
           const actionHandlers = new Map();
           const knownElements = new Set();
           let sequence = 0;
@@ -317,42 +467,51 @@ enum BrowserMediaSessionContentBridge {
               && !shownArtworkDataURL && playbackState === "none" && actions.size === 0;
             if (isEmpty && lastPostedSignature === "empty") return;
             lastPostedSignature = isEmpty ? "empty" : "";
+            const payload = {
+              version: 1,
+              documentIdentifier,
+              sequence: ++sequence,
+              location: String(globalThis.location.href).slice(0, 4096),
+              invalidated: false,
+              active,
+              title: shown.title,
+              artist: shown.artist,
+              album: shown.album,
+              artworkDataURL: shownArtworkDataURL,
+              playbackState,
+              audible: isAudible(players),
+              muted: players.length > 0 && players.every(element => element.muted),
+              actions: Array.from(actions),
+              ...extra
+            };
+            if (!relayReady) {
+              if (pendingToRelay.length >= 16) pendingToRelay.shift();
+              pendingToRelay.push(payload);
+              return;
+            }
             try {
-              messageHandler.postMessage({
-                version: 1,
-                documentIdentifier,
-                sequence: ++sequence,
-                location: String(globalThis.location.href).slice(0, 4096),
-                invalidated: false,
-                active,
-                title: shown.title,
-                artist: shown.artist,
-                album: shown.album,
-                artworkDataURL: shownArtworkDataURL,
-                playbackState,
-                audible: isAudible(players),
-                muted: players.length > 0 && players.every(element => element.muted),
-                actions: Array.from(actions),
-                ...extra
-              });
+              dispatch.call(document, new CE(reqEvent, { detail: stringify(payload) }));
             } catch (_) {}
           };
 
+          const sessionProto = Object.getPrototypeOf(session);
           const wrapProperty = property => {
-            let owner = session;
+            let owner = sessionProto || session;
             let descriptor;
             while (owner && !descriptor) {
               descriptor = Object.getOwnPropertyDescriptor(owner, property);
+              if (descriptor) break;
               owner = Object.getPrototypeOf(owner);
             }
-            if (!descriptor?.get || !descriptor?.set) return;
+            if (!owner || !descriptor?.get || !descriptor?.set) return;
             try {
-              Object.defineProperty(session, property, {
-                configurable: true,
+              Object.defineProperty(owner, property, {
+                configurable: descriptor.configurable,
                 enumerable: descriptor.enumerable,
-                get() { return descriptor.get.call(session); },
+                get() { return descriptor.get.call(this); },
                 set(value) {
-                  descriptor.set.call(session, value);
+                  descriptor.set.call(this, value);
+                  if (this !== session) return;
                   queueMicrotask(() => {
                     if (property === "metadata") {
                       refreshArtwork();
@@ -365,23 +524,35 @@ enum BrowserMediaSessionContentBridge {
             } catch (_) {}
           };
 
-          const nativeSetActionHandler = session.setActionHandler;
-          if (typeof nativeSetActionHandler === "function") {
-            const observedSetActionHandler = new Proxy(nativeSetActionHandler, {
-              apply(target, receiver, argumentsList) {
-                const [action, handler] = argumentsList;
-                const result = Reflect.apply(target, session, argumentsList);
-                if (typeof action === "string") {
-                  if (typeof handler === "function") actionHandlers.set(action, handler);
-                  else actionHandlers.delete(action);
-                  queueMicrotask(() => post({}));
-                }
-                return result;
+          let setActionOwner = sessionProto || session;
+          let setActionDescriptor;
+          while (setActionOwner && !setActionDescriptor) {
+            setActionDescriptor = Object.getOwnPropertyDescriptor(setActionOwner, "setActionHandler");
+            if (setActionDescriptor) break;
+            setActionOwner = Object.getPrototypeOf(setActionOwner);
+          }
+          if (setActionOwner && typeof setActionDescriptor?.value === "function") {
+            const nativeSetActionHandler = setActionDescriptor.value;
+            const observedSetActionHandler = function setActionHandler(action, handler) {
+              const result = Reflect.apply(nativeSetActionHandler, this, arguments);
+              if (this === session && typeof action === "string") {
+                if (typeof handler === "function") actionHandlers.set(action, handler);
+                else actionHandlers.delete(action);
+                queueMicrotask(() => post({}));
               }
-            });
+              return result;
+            };
             try {
-              Object.defineProperty(session, "setActionHandler", {
+              Object.defineProperty(observedSetActionHandler, "length", {
+                value: nativeSetActionHandler.length,
                 configurable: true,
+                enumerable: false,
+                writable: false
+              });
+              Object.defineProperty(setActionOwner, "setActionHandler", {
+                configurable: setActionDescriptor.configurable,
+                enumerable: setActionDescriptor.enumerable,
+                writable: setActionDescriptor.writable,
                 value: observedSetActionHandler
               });
             } catch (_) {}
@@ -523,35 +694,31 @@ enum BrowserMediaSessionContentBridge {
             if (previewed) hold();
             if (knownElements.size || explicitPlaybackQualified || hasExplicitAudioSession()) schedule();
           };
-          for (const name of ['pushState', 'replaceState']) {
-            const original = history[name];
-            history[name] = function(...args) {
-              const result = Reflect.apply(original, this, args);
-              if (previewed || knownElements.size || explicitPlaybackQualified || hasExplicitAudioSession()) {
-                addressChanged();
-              }
-              return result;
-            };
-          }
           addEventListener('popstate', addressChanged, { passive: true });
           addEventListener('hashchange', addressChanged, { passive: true });
           addEventListener('resize', schedule, { passive: true });
           document.addEventListener('visibilitychange', schedule, { passive: true });
 
-          const bridge = Object.freeze({
-            activate(identifier) {
-              if (documentIdentifier !== identifier) {
-                documentIdentifier = identifier;
+          const receiveFromNative = message => {
+            if (!message || typeof message !== "object") return;
+            if (message.command === "activate") {
+              if (documentIdentifier !== message.documentIdentifier) {
+                documentIdentifier = message.documentIdentifier;
                 sequence = 0;
               }
               pageActive = true;
               post({});
-            },
-            emit() { post({}); },
-            perform(action, expectedDocumentIdentifier) {
-              if (expectedDocumentIdentifier !== documentIdentifier) return false;
+              return;
+            }
+            if (message.command === "emit") {
+              post({});
+              return;
+            }
+            if (message.command === "perform") {
+              if (message.documentIdentifier !== documentIdentifier) return;
               const players = currentPlayers();
-              if (!pageActive || (!players.length && !hasExplicitNonElementPlayback())) return false;
+              if (!pageActive || (!players.length && !hasExplicitNonElementPlayback())) return;
+              const action = message.action;
               const handler = actionHandlers.get(action);
               if (typeof handler === "function") handler({ action });
               else if (action === "play" || action === "pause") {
@@ -559,31 +726,50 @@ enum BrowserMediaSessionContentBridge {
                   if (action === "play") element.play()?.catch(() => {});
                   else element.pause();
                 }
-              } else return false;
+              } else return;
               queueMicrotask(() => post({}));
-              return true;
-            },
-            setMuted(muted, expectedDocumentIdentifier) {
-              if (expectedDocumentIdentifier !== documentIdentifier) return false;
-              const next = muted === true;
-              let touched = false;
-              if (!pageActive) return false;
+              return;
+            }
+            if (message.command === "setMuted") {
+              if (message.documentIdentifier !== documentIdentifier) return;
+              if (!pageActive) return;
+              const next = message.muted === true;
               for (const element of currentPlayers()) {
-                try {
-                  element.muted = next;
-                  touched = true;
-                } catch (_) {}
+                try { element.muted = next; } catch (_) {}
               }
               queueMicrotask(() => post({}));
-              return touched;
             }
-          });
-          Object.defineProperty(globalThis, "__ohmMediaSessionBridge", {
-            value: bridge,
-            configurable: false,
-            enumerable: false,
-            writable: false
-          });
+          };
+
+          const sendHandshake = () => {
+            dispatch.call(document, new CE(HANDSHAKE_EVENT, {
+              detail: stringify({ reqEvent, resEvent })
+            }));
+          };
+
+          const onRelayReady = (ev) => {
+            stop.call(ev);
+            remove.call(document, READY_EVENT, onRelayReady, true);
+            if (!relayReady) sendHandshake();
+          };
+
+          add.call(document, READY_EVENT, onRelayReady, { capture: true });
+          add.call(document, resEvent, (ev) => {
+            stop.call(ev);
+            try {
+              const raw = detailOf ? detailOf.call(ev) : ev.detail;
+              const message = typeof raw === "string" ? parse(raw) : raw;
+              if (message && message.__ohmAck === true) {
+                relayReady = true;
+                remove.call(document, READY_EVENT, onRelayReady, true);
+                flushToRelay();
+                return;
+              }
+              receiveFromNative(message);
+            } catch (_) {}
+          }, { capture: true });
+
+          sendHandshake();
           addEventListener("pagehide", () => {
             pageActive = false;
             artworkGeneration += 1;

@@ -265,10 +265,10 @@ extension BrowserPage {
                 )
             else { return }
             _ = try? await webView?.callAsyncJavaScript(
-                "globalThis.__ohmHostedNotificationBridge?.receive(message);",
+                "globalThis.__ohmHostedNotificationRelay?.receive(message);",
                 arguments: ["message": message],
                 in: frame,
-                contentWorld: .page
+                contentWorld: BrowserHostedWebNotificationContentBridge.contentWorld
             )
         }
     }
