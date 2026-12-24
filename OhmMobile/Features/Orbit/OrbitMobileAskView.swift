@@ -64,7 +64,7 @@ struct OrbitMobileAskView: View {
                 OrbitAskQueuedFollowUpsStrip(ask: ask, threadID: id) { model.shownChat?.id == id }
             }
             OrbitMobileAskTabs(model: model)
-            if isIPad, scratchpadStore.isComposerOpen(for: model.shownChat?.id) {
+            if showsPad {
                 OrbitAskScratchpadView(
                     key: composerScratchpadKey,
                     canSend: model.askIsReadyForScratchpad,
@@ -72,8 +72,7 @@ struct OrbitMobileAskView: View {
                 ) { url in
                     model.sendScratchpad(url, key: composerScratchpadKey)
                 }
-            }
-            if horizontalSizeClass == .regular {
+            } else if horizontalSizeClass == .regular {
                 card
             } else {
                 OrbitMobilePromptOptions(model: model)
@@ -94,19 +93,25 @@ struct OrbitMobileAskView: View {
         .frame(maxWidth: OrbitMobileAskConversation.readingWidth)
         .padding(.horizontal, 16)
         .padding(.top, 8)
-        // An iPad's home indicator lies under it.
-        .padding(.bottom, bottomOverlayInset + (horizontalSizeClass == .regular ? 20 : 8))
+        // An iPad's home indicator lies under it, and the drawing tools under the pad.
+        .padding(
+            .bottom,
+            bottomOverlayInset
+                + (showsPad ? OrbitAskScratchpadView.toolsHeight : horizontalSizeClass == .regular ? 20 : 8)
+        )
         .frame(maxWidth: .infinity)
     }
 
+    /// Whether the person writes by hand, where the field was.
+    private var showsPad: Bool { isIPad && scratchpadStore.isComposerOpen(for: model.shownChat?.id) }
+
     private var padButton: some View {
-        let isOpen = scratchpadStore.isComposerOpen(for: model.shownChat?.id)
-        return Button("Scratch Pad", systemImage: "pencil.and.scribble") {
-            scratchpadStore.toggleComposer(for: model.shownChat?.id)
+        Button("Scratch Pad", systemImage: "pencil.and.scribble") {
+            scratchpadStore.setComposerOpen(true, for: model.shownChat?.id)
         }
         .labelStyle(.iconOnly)
         .font(.body)
-        .foregroundStyle(isOpen ? .primary : .secondary)
+        .foregroundStyle(.secondary)
         .frame(width: 30, height: 30)
         .contentShape(.circle.inset(by: -7))
         .buttonStyle(.plain)

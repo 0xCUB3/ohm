@@ -73,10 +73,6 @@ final class OrbitAskScratchpadStore {
         }
     }
 
-    func toggleComposer(for chatID: UUID?) {
-        setComposerOpen(!isComposerOpen(for: chatID), for: chatID)
-    }
-
     // MARK: - Actions - Exporting
 
     /// Renders the drawing to a white-background, black-ink image trimmed with a margin, at most 1,600 px on the
@@ -136,6 +132,11 @@ final class OrbitAskScratchpadStore {
 
 /// Native PencilKit scratch pad card for iPad Ask chats. Always light paper with dark ink regardless of dark mode.
 struct OrbitAskScratchpadView: View {
+    // MARK: - Static Variables
+
+    /// The room the system's drawing tools take at the bottom of the screen.
+    static let toolsHeight: CGFloat = 140
+
     // MARK: - Variables
 
     let key: OrbitAskScratchpadStore.Key
@@ -166,16 +167,8 @@ struct OrbitAskScratchpadView: View {
             Divider()
 
             HStack(spacing: 8) {
-                Button("Undo", systemImage: "arrow.uturn.backward") {
-                    canvasReference.canvas?.undoManager?.undo()
-                }
-                .labelStyle(.iconOnly)
-                .frame(width: 34, height: 34)
-                .contentShape(Circle())
-                .disabled(!canvasReference.canUndo)
-
                 Button("Clear", systemImage: "trash") {
-                    canvasReference.clear()
+                    canvasReference.canvas?.drawing = PKDrawing()
                     store.clear(key)
                 }
                 .labelStyle(.iconOnly)
@@ -220,21 +213,9 @@ struct OrbitAskScratchpadView: View {
     }
 }
 
-@Observable
 @MainActor
 private final class CanvasBox {
-    @ObservationIgnored weak var canvas: PKCanvasView?
-    var canUndo = false
-
-    func refreshUndo() {
-        canUndo = canvas?.undoManager?.canUndo == true
-    }
-
-    func clear() {
-        guard let canvas else { return }
-        canvas.drawing = PKDrawing()
-        refreshUndo()
-    }
+    weak var canvas: PKCanvasView?
 }
 
 private struct OrbitAskScratchpadCanvas: UIViewRepresentable {
@@ -273,7 +254,6 @@ private struct OrbitAskScratchpadCanvas: UIViewRepresentable {
         context.coordinator.toolPicker = picker
         context.coordinator.lastDrawingData = drawing.dataRepresentation()
         box.canvas = canvas
-        box.refreshUndo()
         DispatchQueue.main.async {
             canvas.becomeFirstResponder()
         }
@@ -289,7 +269,6 @@ private struct OrbitAskScratchpadCanvas: UIViewRepresentable {
             canvas.drawing = drawing
             context.coordinator.lastDrawingData = incoming
             context.coordinator.isUpdatingFromBinding = false
-            box.refreshUndo()
         }
     }
 
@@ -325,7 +304,6 @@ private struct OrbitAskScratchpadCanvas: UIViewRepresentable {
             guard !isUpdatingFromBinding else { return }
             lastDrawingData = canvasView.drawing.dataRepresentation()
             parent.drawing = canvasView.drawing
-            parent.box.refreshUndo()
         }
 
         func canvasViewDidBeginUsingTool(_ canvasView: PKCanvasView) {

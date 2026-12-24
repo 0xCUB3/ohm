@@ -547,11 +547,12 @@ struct OrbitAskComposerView: View {
     private var folderChoices: some View {
         OrbitAskFolderChoices(
             ask: ask, selected: askFolder, isRunning: thread?.isRunning == true, onSelect: choose,
-            onChooseOther: chooseOtherFolder)
+            onChooseOther: { chooseOtherFolder(on: $0) })
     }
 
-    private func chooseOtherFolder(on mac: BrowserAskHost) {
-        guard mac.isLocal else {
+    /// Looks on this Mac unless `mac` is another.
+    private func chooseOtherFolder(on mac: BrowserAskHost? = nil) {
+        if let mac, !mac.isLocal {
             browsedMac = mac
             return
         }
@@ -977,7 +978,7 @@ struct OrbitAskComposerView: View {
             let written = mention.replaced(with: words, in: draftText)
             caret = written.caret
             ask.setDraft(written.text, for: composerID())
-        case .chooseFolder: chooseOtherFolder(on: nil)
+        case .chooseFolder: chooseOtherFolder()
         }
     }
 
