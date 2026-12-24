@@ -17,8 +17,13 @@ extension BrowserPage {
         takePicture(area: nil, completion)
     }
 
-    /// Pictures `area` of what the page shows, or the whole view when nil.
-    func takePicture(area: CGRect?, _ completion: @escaping @MainActor (NSImage?) -> Void) {
+    /// Pictures `area` of what the page shows, or the whole view when nil,
+    /// optionally scaled to `width` points.
+    func takePicture(
+        area: CGRect?,
+        width: CGFloat? = nil,
+        _ completion: @escaping @MainActor (NSImage?) -> Void
+    ) {
         guard let webKitView else {
             let size = area?.size ?? nativeView.bounds.size
             let capture: (@escaping @MainActor (Data?) -> Void) -> Void = { done in
@@ -38,6 +43,7 @@ extension BrowserPage {
         let configuration = WKSnapshotConfiguration()
         configuration.afterScreenUpdates = false
         if let area { configuration.rect = area }
+        if let width, width > 0 { configuration.snapshotWidth = NSNumber(value: Double(width)) }
         webKitView.takeSnapshot(with: configuration) { image, _ in MainActor.assumeIsolated { completion(image) } }
     }
 
@@ -168,6 +174,8 @@ extension BrowserPage {
 
     private static let noteWorld = WKContentWorld.ohm
     private static let noteInstalled = NSHashTable<WKUserContentController>.weakObjects()
+    private static let noteUserScript = WKUserScript(
+        source: noteScript.source, injectionTime: .atDocumentStart, forMainFrameOnly: true, in: noteWorld)
 
     /// Installs the note bridge in every main document `controller` serves. A popup shares its opener's controller, so
     /// each message goes to the page that owns the web view it came from.
@@ -185,9 +193,7 @@ extension BrowserPage {
                 }
             },
             contentWorld: noteWorld, name: noteScript.handlerName)
-        controller.addUserScript(
-            WKUserScript(
-                source: noteScript.source, injectionTime: .atDocumentStart, forMainFrameOnly: true, in: noteWorld))
+        controller.addUserScript(noteUserScript)
     }
 
     /// Records the link the person just right-clicked, moments before WebKit

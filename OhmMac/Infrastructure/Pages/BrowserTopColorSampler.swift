@@ -5,6 +5,14 @@ import AppKit
 /// soon as its page arrives, and the first paint corrects it.
 @MainActor
 final class BrowserTopColorSampler {
+    // MARK: - Types
+
+    /// Cached top color entry; stores `nil` for sites with no uniform color.
+    private final class Entry {
+        let color: NSColor?
+        init(_ color: NSColor?) { self.color = color }
+    }
+
     // MARK: - Static Variables
 
     /// How many places across the page are compared.
@@ -13,9 +21,13 @@ final class BrowserTopColorSampler {
     private static let tolerance = 10
     /// A page settles this long after it finishes loading or moves within itself.
     private static let settling: Duration = .milliseconds(250)
-    private static let maximumSites = 200
-    /// The last color of each site a page of this launch showed. Never saved.
-    private static var colors: [String: NSColor] = [:]
+    /// The last color of each site a page of this launch showed. Never saved,
+    /// and automatically purged by the OS under memory pressure.
+    private static let colors: NSCache<NSString, Entry> = {
+        let cache = NSCache<NSString, Entry>()
+        cache.countLimit = 200
+        return cache
+    }()
 
     // MARK: - Variables
 
@@ -39,8 +51,8 @@ final class BrowserTopColorSampler {
     /// A new document arrived, which has drawn nothing yet.
     func committed() {
         cancel()
-        guard let site, let color = Self.colors[site] else { return }
-        receive(color)
+        guard let site, let entry = Self.colors.object(forKey: site as NSString) else { return }
+        receive(entry.color)
     }
 
     /// The document drew for the first time.
@@ -55,16 +67,18 @@ final class BrowserTopColorSampler {
         sampling?.cancel()
         sampling = Task { [weak self] in
             if delay > .zero { try? await Task.sleep(for: delay) }
-            guard !Task.isCancelled, let self, let page = self.page, page.nativeView.bounds.width > 1 else { return }
+            guard !Task.isCancelled, let self, let page = self.page,
+                page.nativeView.window != nil, !page.nativeView.isHiddenOrHasHiddenAncestor,
+                page.nativeView.bounds.width > 1
+            else { return }
             let top = CGRect(x: 0, y: 0, width: page.nativeView.bounds.width, height: 1)
             let image = await withCheckedContinuation { done in
-                page.takePicture(area: top) { done.resume(returning: $0) }
+                page.takePicture(area: top, width: CGFloat(Self.samples)) { done.resume(returning: $0) }
             }
             guard !Task.isCancelled, let image else { return }
             let color = Self.color(of: image)
             if let site = self.site {
-                if Self.colors.count >= Self.maximumSites { Self.colors.removeAll() }
-                Self.colors[site] = color
+                Self.colors.setObject(Entry(color), forKey: site as NSString)
             }
             self.receive(color)
         }

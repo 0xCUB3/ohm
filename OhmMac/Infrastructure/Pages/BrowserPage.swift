@@ -636,6 +636,20 @@ final class BrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
     }
 
     private func tearDown() {
+        showingLoading?.cancel()
+        showingLoading = nil
+        noteFollowing?.cancel()
+        noteFollowing = nil
+        enginePlacement?.cancel()
+        enginePlacement = nil
+        topColor.cancel()
+        failureCapture = nil
+        engineCover = nil
+        engineDeparture = nil
+        faviconData = nil
+        sharingPicker = nil
+        printOperation = nil
+        cosmeticFilters = nil
         sitePermissionRequests.endPresentation()
         translation.reset()
         fileUploadAccess.invalidate()
@@ -987,28 +1001,14 @@ final class BrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
     }
 
     func exportPDF() {
-        guard let window = nativeView.window, live.url != nil else { return }
-        let suggestedFilename = live.suggestedFilename(pathExtension: "pdf")
-        Task { [weak self, weak window] in
-            guard let self, let window else { return }
-            do {
-                let data = try await pdfData()
-                let panel = NSSavePanel()
-                panel.allowedContentTypes = [.pdf]
-                panel.canCreateDirectories = true
-                panel.nameFieldStringValue = suggestedFilename
-                panel.title = String(localized: "Export Page as PDF")
-                panel.prompt = String(localized: "Export")
-                guard await panel.beginSheetModal(for: window) == .OK,
-                    let destinationURL = panel.url
-                else { return }
-                try await Task.detached(priority: .userInitiated) {
-                    try data.write(to: destinationURL, options: .atomic)
-                }.value
-            } catch {
-                presentPDFExportError(error, in: window)
-            }
-        }
+        exportDocument(
+            allowedContentTypes: [.pdf],
+            suggestedFilename: live.suggestedFilename(pathExtension: "pdf"),
+            title: String(localized: "Export Page as PDF"),
+            prompt: String(localized: "Export"),
+            errorSummary: "The page couldn’t be exported.",
+            load: { try await $0.pdfData() }
+        )
     }
 
     /// The page's document and resources, in the archive its engine keeps.
@@ -1018,19 +1018,36 @@ final class BrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
     }
 
     func exportWebArchive() {
-        guard let window = nativeView.window, live.url != nil else { return }
         let format = pageEngine.registration.archiveFormat
-        let suggestedFilename = live.suggestedFilename(pathExtension: format.pathExtension)
+        exportDocument(
+            allowedContentTypes: [format.contentType],
+            suggestedFilename: live.suggestedFilename(pathExtension: format.pathExtension),
+            title: String(localized: "Save Page as Web Archive"),
+            prompt: String(localized: "Save"),
+            errorSummary: "The page couldn’t be saved as a web archive.",
+            load: { try await $0.webArchiveData() }
+        )
+    }
+
+    private func exportDocument(
+        allowedContentTypes: [UTType],
+        suggestedFilename: String,
+        title: String,
+        prompt: String,
+        errorSummary: String,
+        load: @escaping @MainActor (BrowserPage) async throws -> Data
+    ) {
+        guard let window = nativeView.window, live.url != nil else { return }
         Task { [weak self, weak window] in
             guard let self, let window else { return }
             do {
-                let data = try await webArchiveData()
+                let data = try await load(self)
                 let panel = NSSavePanel()
-                panel.allowedContentTypes = [format.contentType]
+                panel.allowedContentTypes = allowedContentTypes
                 panel.canCreateDirectories = true
                 panel.nameFieldStringValue = suggestedFilename
-                panel.title = String(localized: "Save Page as Web Archive")
-                panel.prompt = String(localized: "Save")
+                panel.title = title
+                panel.prompt = prompt
                 guard await panel.beginSheetModal(for: window) == .OK,
                     let destinationURL = panel.url
                 else { return }
@@ -1038,7 +1055,7 @@ final class BrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
                     try data.write(to: destinationURL, options: .atomic)
                 }.value
             } catch {
-                presentWebArchiveExportError(error, in: window)
+                Self.postFailureNotice(errorSummary, error: error)
             }
         }
     }
@@ -1143,14 +1160,6 @@ final class BrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
     var navigationReporter: EnginePageReporter? { engineAdapter.reporter }
 
     // MARK: - Actions - Failure notices
-
-    private func presentPDFExportError(_ error: Error, in window: NSWindow) {
-        Self.postFailureNotice("The page couldn’t be exported.", error: error)
-    }
-
-    private func presentWebArchiveExportError(_ error: Error, in window: NSWindow) {
-        Self.postFailureNotice("The page couldn’t be saved as a web archive.", error: error)
-    }
 
     /// A failed export or print needs nothing from the person, so it is a
     /// notice rather than an alert.

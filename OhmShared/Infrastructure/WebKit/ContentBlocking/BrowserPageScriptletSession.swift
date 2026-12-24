@@ -58,8 +58,10 @@ final class BrowserPageScriptletSession {
         let wanted = scripts(scriptlets(url, url))
         // Scripts the controller no longer holds, as after something removed
         // its user scripts, are no longer installed.
-        let held = controller.userScripts
-        installed.removeAll { script in !held.contains { $0 === script } }
+        if !installed.isEmpty {
+            let held = controller.userScripts
+            installed.removeAll { script in !held.contains { $0 === script } }
+        }
         // Compared byte for byte, as JavaScript compares source: Swift's own
         // equality holds a composed and a decomposed accent the same.
         let keeps = installed.elementsEqual(wanted) { $0.source.utf8.elementsEqual($1.source.utf8) }
