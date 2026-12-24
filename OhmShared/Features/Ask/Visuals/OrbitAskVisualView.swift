@@ -18,6 +18,7 @@ struct OrbitAskVisualView: View {
     @ScaledMetric(relativeTo: .body) private var textScale: CGFloat = 1
     @State private var model = OrbitAskVisualModel()
     @State private var width: CGFloat = 0
+    @State private var isVisible = false
     @State private var sheet: OrbitAskVisualSheet.Page?
 
     private var theme: OrbitAskVisualTheme {
@@ -78,18 +79,20 @@ struct OrbitAskVisualView: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        // A streaming preview becoming interactive keeps the same viewport.
-        .onDisappear { model.moved(isNear: false, width: 0) }
-        .onGeometryChange(for: Placement.self) { proxy in
-            let bounds = CGRect(origin: .zero, size: proxy.size)
-            // Close enough to the screen that it is ready by the time it gets there.
-            let window = proxy.bounds(of: .scrollView)
-            return Placement(
-                isNear: window?.insetBy(dx: 0, dy: -240).intersects(bounds) ?? true, isCut: (window?.minY ?? 0) > 0,
-                width: proxy.size.width)
-        } action: { placement in
-            width = placement.width
-            model.moved(isNear: placement.isNear, isCut: placement.isCut, width: placement.width)
+        // Track visibility via appear/disappear instead of reading scroll-view bounds every scroll frame.
+        .onAppear {
+            isVisible = true
+            model.moved(isNear: true, width: width)
+        }
+        .onDisappear {
+            isVisible = false
+            model.moved(isNear: false, width: 0)
+        }
+        .onGeometryChange(for: CGFloat.self) { proxy in
+            proxy.size.width
+        } action: { nextWidth in
+            width = nextWidth
+            if isVisible { model.moved(isNear: true, width: nextWidth) }
         }
         .animation(reduceMotion ? nil : .smooth(duration: 0.35), value: block.isComplete)
         .sheet(item: $sheet) { page in
@@ -198,13 +201,6 @@ struct OrbitAskVisualView: View {
 }
 
 // MARK: - Types
-
-private struct Placement: Equatable {
-    let isNear: Bool
-    /// Whether it starts above the window.
-    let isCut: Bool
-    let width: CGFloat
-}
 
 private struct DrawingKey: Equatable {
     let block: OrbitAskVisualBlock

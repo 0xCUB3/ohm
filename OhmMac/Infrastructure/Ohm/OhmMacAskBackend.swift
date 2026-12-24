@@ -4,24 +4,13 @@ import OhmAgentRuntime
 import OhmCore
 import OhmMemory
 
-/// Runs Ask on this Mac with the coding agents the person installed, such as
-/// Claude Code, Codex or an ACP agent. Each agent reaches the browser through
-/// Ohm's MCP tools on a Unix socket only Ohm's own `ohm` helper may use.
-/// Every thread owns its own socket, in its own private folder, with its own
-/// dispatcher bound to that thread's tab: follow-up turns on the same thread
-/// reuse the same socket path and nonce so warm Codex and ACP sessions keep
-/// their continuity, while concurrent threads stay completely isolated from
-/// each other's hand, grants, and approvals. Each turn resets its thread's
-/// dispatcher taint scope, checks turn ownership across every
-/// suspension point so a canceled turn can never displace its replacement, and
-/// receives the memory notes its snapshotted Space, page, and project match.
-/// It also owns the routines this Mac runs: each one's prompt becomes a turn
-/// of its thread on schedule, and a routine that fails or pauses says so.
+/// Runs Ask on this Mac with installed coding agents over a per-thread private
+/// Unix MCP socket, keeping warm sessions isolated across concurrent threads.
 @MainActor
 final class OhmMacAskBackend: BrowserAskBackend {
-    /// One thread's persistent hand host: its dispatcher, the stable socket its
-    /// warm agent session connects to across follow-up turns, its lazy REPL,
-    /// and the currently active turn's policy (if a turn is running).
+    // MARK: - Types
+
+    /// One thread's persistent hand host: dispatcher, stable MCP socket, lazy REPL, and active turn policy.
     @MainActor
     private final class ThreadHost {
         let hand: OhmOhmBrowserBridge
@@ -49,15 +38,48 @@ final class OhmMacAskBackend: BrowserAskBackend {
             return made
         }
 
-        func releaseREPL() {
-            repl = nil
-        }
+        func releaseREPL() { repl = nil }
+    }
+
+    private struct ThreadTransport {
+        let providerID: String
+        /// Fresh per harness incarnation so resuming never collides with an existing `--session-id` file.
+        let sessionID: UUID
+        let fingerprint: HarnessRuntimeFingerprint
+        let spawnDirectoryPath: String
+        let transport: any HarnessTransport
+        var handoffDelivered: Bool
+        var lastPrefetchedPage: (tabID: UUID, page: PrefetchedPageExcerpt)?
+        var folder: (told: FolderInstructions, known: FolderInstructions, sent: FolderInstructions)?
+    }
+
+    private struct SavedSession: Codable, Equatable, Sendable {
+        let providerID: String
+        let sessionID: String
+        let spawnDirectoryPath: String
+    }
+
+    private struct PreparedSession {
+        let providerID: String
+        let harness: DiscoveredHarness
+        let host: ThreadHost
+        let folder: URL?
+        let mode: HarnessPermissionMode
+        let spawnDirectoryPath: String
+        let active: (transport: any HarnessTransport, sessionID: UUID, needsHandoff: Bool)
+        let mcpSocketPath: String
+        let mcpNonce: String
+        let savedID: String?
     }
 
     // MARK: - Static Variables
 
     private static let logger = Logger(subsystem: "app.ohm.browser", category: "MacAskBackend")
     static let maxWarmIdleTransports = 2
+
+    private static var missingAgentMessage: String {
+        String(localized: "Install Claude Code or Codex to use Ask on this Mac.")
+    }
 
     // MARK: - Variables
 
@@ -68,68 +90,26 @@ final class OhmMacAskBackend: BrowserAskBackend {
     private var harnesses: [String: DiscoveredHarness] = [:]
     private var inFlightProvidersScan: Task<[BrowserAskProvider], Never>?
     private var catalog = HarnessModelCatalog()
-    private struct ThreadTransport {
-        let providerID: String
-        /// Fresh per harness incarnation so switching back to Claude Code (or resuming after restart)
-        /// never collides with an existing `--session-id` file on disk.
-        let sessionID: UUID
-        let fingerprint: HarnessRuntimeFingerprint
-        let spawnDirectoryPath: String
-        let transport: any HarnessTransport
-        var handoffDelivered: Bool
-        /// The excerpt its last turns went with, which one like it need not repeat.
-        var lastPrefetchedPage: (tabID: UUID, page: PrefetchedPageExcerpt)?
-        /// What its session was told of the folder when it began, what it has heard of since, and what the prompt on its
-        /// way to it says.
-        var folder: (told: FolderInstructions, known: FolderInstructions, sent: FolderInstructions)?
-    }
-
-    private struct SavedSession: Codable, Equatable, Sendable {
-        let providerID: String
-        let sessionID: String
-        let spawnDirectoryPath: String
-    }
-
     private var offerListener: (@MainActor (UUID, HarnessOffer) -> Void)?
-    /// Builds an `AgentOrchestrationHost` for a thread/turn so Ask agents can delegate across providers and Macs.
     var makeOrchestrationHost: (@MainActor (_ threadID: UUID, _ turnID: UUID) -> (any AgentOrchestrationHost)?)?
-    /// Each thread's active agent, kept so its session stays warm between turns.
     private var transports: [UUID: ThreadTransport] = [:]
-    /// Maximum number of idle warm agent transports kept resident across threads.
     private let maxWarmIdleTransports: Int
-    /// Monotonic usage counter for LRU hibernation of idle warm transports.
     private var transportUseSequence: UInt64 = 0
-    /// Last-used sequence number per thread whose transport may hold a warm subprocess.
     private var transportLastUsed: [UUID: UInt64] = [:]
-    /// In-flight LRU hibernation stop tasks so a reactivated thread waits cleanly.
     private var hibernatingTasks: [UUID: (token: UUID, task: Task<Void, Never>)] = [:]
-    /// Each thread's session with its provider, which the thread goes on with after Ohm restarts.
     private let sessionArchive = OhmLocalArchive<[UUID: SavedSession]>("Ask", "acp-sessions.json")
     private var savedSessions: [UUID: SavedSession] = [:]
-    /// Threads whose cached transport must be evicted once their active turn finishes.
     private var pendingEvictions: Set<UUID> = []
-    /// Set when credentials change so the next `providers()` call performs a fresh scan.
     private var needsProviderRefresh = false
-    /// NotificationCenter observer for `ProviderAuthController.credentialsDidChangeNotification`.
     private nonisolated(unsafe) var credentialsObserver: NSObjectProtocol?
-    /// Each thread's persistent dispatcher and MCP socket host.
     private var threadHosts: [UUID: ThreadHost] = [:]
-    /// In-flight host startup tasks per thread, so rapid follow-ups reuse one
-    /// socket instead of racing to open two.
     private var openingHosts: [UUID: Task<ThreadHost, Error>] = [:]
-    /// The in-flight turn task per thread, awaited by any follow-up or
-    /// replacement turn. Normal follow-ups after a terminal event let the
-    /// prior turn finish parking its warm session naturally; mid-turn redirects
-    /// cancel and stop the interrupted transport worker first.
     private var turnTasks: [UUID: (turnID: UUID, task: Task<Void, Never>, sawTerminal: Bool)] = [:]
-    /// Tracks which turn currently owns each thread so canceled turns and
-    /// delayed stops can never displace or halt a newer replacement turn.
     private let turns = OhmThreadTurnRegistry()
     private lazy var approvals = OhmAskApprovalRouter(trust: browser.trust) { [weak self] threadID, turnID in
         self?.turns.isActive(threadID: threadID, turnID: turnID) == true
     }
 
-    /// The `ohm` helper this app ships, which agents run as their MCP server.
     private var ohmPath: String {
         Bundle.main.bundleURL.appending(path: "Contents/Helpers/ohm").path
     }
@@ -146,29 +126,21 @@ final class OhmMacAskBackend: BrowserAskBackend {
         self.maxWarmIdleTransports = max(0, maxWarmIdleTransports)
         self.savedSessions = sessionArchive.read() ?? [:]
         credentialsObserver = NotificationCenter.default.addObserver(
-            forName: ProviderAuthController.credentialsDidChangeNotification,
-            object: nil,
-            queue: nil
+            forName: ProviderAuthController.credentialsDidChangeNotification, object: nil, queue: nil
         ) { [weak self] notification in
             guard let providerID = notification.userInfo?["providerID"] as? String else { return }
-            Task { @MainActor [weak self] in
-                await self?.invalidateCachedTransports(for: providerID)
-            }
+            Task { @MainActor [weak self] in await self?.invalidateCachedTransports(for: providerID) }
         }
     }
 
     deinit {
-        if let credentialsObserver {
-            NotificationCenter.default.removeObserver(credentialsObserver)
-        }
+        if let credentialsObserver { NotificationCenter.default.removeObserver(credentialsObserver) }
     }
 
     // MARK: - Actions - Providers
 
     func providers() async -> [BrowserAskProvider] {
-        if let inFlightProvidersScan {
-            return await inFlightProvidersScan.value
-        }
+        if let inFlightProvidersScan { return await inFlightProvidersScan.value }
         let settingsService = providerSettings
         let shouldForceRefresh = needsProviderRefresh
         needsProviderRefresh = false
@@ -178,55 +150,48 @@ final class OhmMacAskBackend: BrowserAskBackend {
             }.value
             let config = settingsService.loadConfig()
             let previousHarnesses = harnesses
-            let nextHarnesses = Dictionary(
-                enabled.map { ($0.providerID, $0) }, uniquingKeysWith: { first, _ in first })
+            let nextHarnesses = Dictionary(enabled.map { ($0.providerID, $0) }, uniquingKeysWith: { first, _ in first })
             harnesses = nextHarnesses
-            // Evict cached transports when a provider's auth status, binary, arguments,
-            // profile/home directory, credential epoch, or environment inputs changed.
-            // Ignore states that are no answer so a transient probe timeout never kills warm sessions.
-            let invalidatedIDs = Set(previousHarnesses.keys).filter { id in
-                guard let old = previousHarnesses[id], let current = nextHarnesses[id] else { return true }
-                let epoch = ProviderAuthController.credentialEpoch(for: id)
+            // Ignore non-answer probe states so a transient timeout never kills warm sessions.
+            for providerID in previousHarnesses.keys {
+                guard let old = previousHarnesses[providerID] else { continue }
+                guard let current = nextHarnesses[providerID] else {
+                    await evictTransports(for: providerID)
+                    continue
+                }
+                let epoch = ProviderAuthController.credentialEpoch(for: providerID)
                 let authChanged =
                     old.authStatus != current.authStatus && old.authStatus.isAnswer && current.authStatus.isAnswer
-                return authChanged
+                if authChanged
                     || old.runtimeFingerprint(credentialEpoch: epoch)
                         != current.runtimeFingerprint(credentialEpoch: epoch)
-            }
-            for providerID in invalidatedIDs {
-                await evictTransports(for: providerID)
+                {
+                    await evictTransports(for: providerID)
+                }
             }
             return enabled.compactMap { harness in
                 let userConfig = config.providers[harness.providerID]
                 let baseKindID = userConfig?.baseKindID ?? harness.providerID
-                let descriptor = HarnessProviderDescriptor.builtIn.first(where: { $0.id == baseKindID })
-                if let descriptor, !HarnessKind.agents.contains(descriptor.harnessKind) {
-                    return nil
-                }
-                let models: [BrowserAskModel]
-                if let descriptor {
-                    models = catalog.models(
-                        for: descriptor.harnessKind, agentName: descriptor.id, listed: harness.listedModels
-                    ).map { model in
-                        let isDefault =
-                            userConfig?.defaultModelID != nil
-                            ? (model.id == userConfig?.defaultModelID)
-                            : model.isDefault
-                        let effortID =
-                            (isDefault ? userConfig?.defaultEffortID : nil) ?? model.defaultEffort.rawValue
-                        return BrowserAskModel(
-                            id: model.id, title: model.name,
-                            efforts: model.efforts.map { BrowserAskEffort(id: $0.rawValue, title: $0.title) },
-                            defaultEffortID: effortID,
-                            isDefault: isDefault)
-                    }
-                } else {
-                    models = []
-                }
+                let descriptor = HarnessProviderDescriptor.builtIn.first { $0.id == baseKindID }
+                if let descriptor, !HarnessKind.agents.contains(descriptor.harnessKind) { return nil }
+                let models: [BrowserAskModel] =
+                    descriptor.map { descriptor in
+                        catalog.models(
+                            for: descriptor.harnessKind, agentName: descriptor.id, listed: harness.listedModels
+                        ).map { model in
+                            let isDefault = userConfig?.defaultModelID.map { model.id == $0 } ?? model.isDefault
+                            let effortID =
+                                (isDefault ? userConfig?.defaultEffortID : nil) ?? model.defaultEffort.rawValue
+                            return BrowserAskModel(
+                                id: model.id, title: model.name,
+                                efforts: model.efforts.map { BrowserAskEffort(id: $0.rawValue, title: $0.title) },
+                                defaultEffortID: effortID, isDefault: isDefault)
+                        }
+                    } ?? []
                 let title = harness.displayNameOverride ?? descriptor?.displayName ?? harness.name
                 return BrowserAskProvider(
-                    id: harness.providerID, title: title,
-                    symbol: descriptor?.symbolName ?? "terminal", models: models, isReady: harness.authStatus.isReady)
+                    id: harness.providerID, title: title, symbol: descriptor?.symbolName ?? "terminal",
+                    models: models, isReady: harness.authStatus.isReady)
             }
         }
         inFlightProvidersScan = scan
@@ -254,7 +219,6 @@ final class OhmMacAskBackend: BrowserAskBackend {
                 "Failed to persist provider settings patch: \(error.localizedDescription, privacy: .public)")
             return nil
         }
-        // Bump credential epoch and drop cached transports if any runtime, credential, or enablement field changed.
         if let providerID = patch.providerID, patch.affectsRuntime {
             ProviderAuthController.recordCredentialChange(for: providerID)
             await invalidateCachedTransports(for: providerID)
@@ -275,22 +239,13 @@ final class OhmMacAskBackend: BrowserAskBackend {
     }
 
     private func hasActiveTurn(for threadID: UUID) -> Bool {
-        if let turn = turnTasks[threadID], !turn.sawTerminal {
-            return true
-        }
-        if let host = threadHosts[threadID], let active = host.activeTurn,
-            turns.isActive(threadID: threadID, turnID: active.turnID)
-        {
-            return true
-        }
-        return false
+        if let turn = turnTasks[threadID], !turn.sawTerminal { return true }
+        guard let active = threadHosts[threadID]?.activeTurn else { return false }
+        return turns.isActive(threadID: threadID, turnID: active.turnID)
     }
 
     private func evictTransports(for providerID: String) async {
-        let matching = transports.filter { $0.value.providerID == providerID }
-        for (threadID, entry) in matching {
-            // Re-check identity and turn liveness on every iteration because `await entry.transport.stop()`
-            // yields the actor and another turn may have already replaced this thread's transport.
+        for (threadID, entry) in transports where entry.providerID == providerID {
             guard transports[threadID]?.transport === entry.transport else { continue }
             if hasActiveTurn(for: threadID) {
                 pendingEvictions.insert(threadID)
@@ -305,24 +260,16 @@ final class OhmMacAskBackend: BrowserAskBackend {
     // MARK: - Actions - Turns
 
     func run(_ request: BrowserAskTurnRequest) -> AsyncStream<BrowserAskEvent> {
-        // Claim ownership synchronously before any await so a previous turn
-        // waking up late can never overwrite or clear this replacement turn.
+        // Claim ownership synchronously before any await so a late turn cannot overwrite its replacement.
         turns.claim(threadID: request.threadID, turnID: request.turnID)
         let prior = turnTasks[request.threadID]
-        if let prior, !prior.sawTerminal {
-            prior.task.cancel()
-        }
+        if let prior, !prior.sawTerminal { prior.task.cancel() }
         return AsyncStream { continuation in
             let task = Task { @MainActor in
                 if let prior {
                     if prior.sawTerminal {
-                        // Previous turn already completed: wait for its stream
-                        // to finish parking its warm session without stopping it.
                         await prior.task.value
                     } else {
-                        // Mid-turn steer: cut the step it is in, such as a slow page, then attempt a
-                        // graceful protocol interrupt so warm processes stay alive across steers;
-                        // fall back to stopping on timeout.
                         await self.threadHosts[request.threadID]?.server.cancelAllInFlightRequests()
                         if let oldTransport = self.transports[request.threadID]?.transport {
                             let interrupted = await oldTransport.interrupt()
@@ -339,13 +286,12 @@ final class OhmMacAskBackend: BrowserAskBackend {
                     }
                 }
                 await self.run(request, continuation)
-                if self.turnTasks[request.threadID]?.turnID == request.turnID,
-                    self.pendingEvictions.remove(request.threadID) != nil,
-                    let evicted = self.removeTransport(for: request.threadID)
-                {
-                    await evicted.transport.stop()
-                }
                 if self.turnTasks[request.threadID]?.turnID == request.turnID {
+                    if self.pendingEvictions.remove(request.threadID) != nil,
+                        let evicted = self.removeTransport(for: request.threadID)
+                    {
+                        await evicted.transport.stop()
+                    }
                     if self.transportLastUsed[request.threadID] != nil {
                         self.markTransportUsed(request.threadID)
                     }
@@ -371,129 +317,127 @@ final class OhmMacAskBackend: BrowserAskBackend {
     ) async {
         guard !Task.isCancelled, !hasActiveTurn(for: threadID) else { return }
         let probeRequest = BrowserAskTurnRequest(
-            threadID: threadID, turnID: UUID(), prompt: "", steer: false,
-            providerID: providerID, modelID: modelID, effortID: effortID,
-            workspacePath: workspacePath, clearWorkspace: false,
-            hostDeviceID: nil, remoteSessionID: nil, page: page, boundTabID: boundTabID, spaceID: spaceID)
+            threadID: threadID, turnID: UUID(), prompt: "", steer: false, providerID: providerID, modelID: modelID,
+            effortID: effortID, workspacePath: workspacePath, clearWorkspace: false, hostDeviceID: nil,
+            remoteSessionID: nil, page: page, boundTabID: boundTabID, spaceID: spaceID)
         let initialOrigin = browser.memoryOrigin(for: probeRequest)
         guard let initialSpaceID = initialOrigin.spaceID, !initialOrigin.access.isPrivateSpace else { return }
-        func recheckOrigin() -> (spaceID: UUID?, access: MemoryAccessContext)? {
-            guard !Task.isCancelled, !hasActiveTurn(for: threadID) else { return nil }
+        func isValid() -> Bool {
+            guard !Task.isCancelled, !hasActiveTurn(for: threadID) else { return false }
             let current = browser.memoryOrigin(for: probeRequest)
-            guard current.spaceID == initialSpaceID, !current.access.isPrivateSpace else { return nil }
-            return current
+            return current.spaceID == initialSpaceID && !current.access.isPrivateSpace
         }
-        if harnesses.isEmpty {
-            _ = await providers()
-        }
-        guard recheckOrigin() != nil,
-            let resolvedProviderID = providerID ?? preferredProviderID(),
-            let harness = harnesses[resolvedProviderID],
-            harness.authStatus == .authenticated || harness.authStatus == .configured
-        else { return }
-        let host: ThreadHost
-        do {
-            host = try await openHost(for: threadID)
-        } catch {
-            return
-        }
-        guard recheckOrigin() != nil else { return }
-        let chosenFolder = await host.dispatcher.workspaceService.setPreboundWorkspace(workspacePath)
-        guard workspacePath == nil || chosenFolder != nil else { return }
-        let mcpSocketPath = await host.server.socketURL.path
-        let mcpNonce = await host.server.sessionNonce
-        guard let refreshedOrigin = recheckOrigin() else { return }
-        let folder = Self.folder(
-            chosen: chosenFolder, permissions: browser.trust(of: threadID).permissions,
-            isPrivateSpace: refreshedOrigin.access.isPrivateSpace)
-        let mode = mode(of: threadID, in: folder, for: refreshedOrigin.access)
-        let spawnDirectoryPath = HarnessRequest.spawnDirectory(for: folder, in: mode).path
         guard
-            let active = transport(
-                for: threadID, providerID: resolvedProviderID, spawnDirectoryPath: spawnDirectoryPath)
+            let session = await prepareSession(
+                threadID: threadID, requestedProviderID: providerID, workspacePath: workspacePath,
+                access: initialOrigin.access, requireConfiguredHarness: true, isValid: isValid)
         else { return }
-        await waitForHibernation(of: threadID)
-        guard recheckOrigin() != nil else { return }
-        markTransportUsed(threadID)
-        hibernateIdleTransports(excluding: [threadID])
-        guard recheckOrigin() != nil else { return }
         let trustDialMode: TrustDialMode = browser.trust(of: threadID).dial == .look ? .look : .ask
         // Keep `approvalHandler` presence identical to `run(...)` so Codex's WarmKey.approvalPolicy matches.
         let prewarmHandler: (@Sendable (AgentApprovalRequest) async -> Bool)? =
             trustDialMode == .look ? nil : { @Sendable _ in false }
         let prewarmPolicy = AgentPolicyContext(
-            isPrivateSpace: refreshedOrigin.access.isPrivateSpace,
-            trustDialMode: trustDialMode,
-            computerUseEnabled: OhmMacComputer.isEnabled,
-            memoryAccess: refreshedOrigin.access,
+            isPrivateSpace: initialOrigin.access.isPrivateSpace, trustDialMode: trustDialMode,
+            computerUseEnabled: OhmMacComputer.isEnabled, memoryAccess: initialOrigin.access,
             approvalHandler: prewarmHandler)
-        let savedID = savedSessionID(
-            for: threadID, providerID: resolvedProviderID, spawnDirectoryPath: spawnDirectoryPath)
-        guard recheckOrigin() != nil else { return }
         let harnessRequest = makeHarnessRequest(
-            threadID: threadID,
-            sessionID: active.sessionID,
-            prompt: "",
-            dynamicContextPrompt: nil,
-            modelID: modelID,
-            effortID: effortID,
-            workingDirectory: folder,
-            policy: prewarmPolicy,
-            mode: mode,
-            mcpSocketPath: mcpSocketPath,
-            mcpNonce: mcpNonce,
-            resumeSessionID: savedID,
-            personWait: host.dispatcher.personWait,
-            pack: host.dispatcher.pack,
-            server: host.server)
-        await active.transport.prewarm(request: harnessRequest)
-        if !hasActiveTurn(for: threadID) {
-            hibernateIdleTransports(excluding: [])
+            threadID: threadID, session: session, prompt: "", dynamicContextPrompt: nil, modelID: modelID,
+            effortID: effortID, policy: prewarmPolicy)
+        await session.active.transport.prewarm(request: harnessRequest)
+        if !hasActiveTurn(for: threadID) { hibernateIdleTransports(excluding: []) }
+    }
+
+    private func prepareSession(
+        threadID: UUID,
+        requestedProviderID: String?,
+        workspacePath: String?,
+        access: MemoryAccessContext,
+        requireConfiguredHarness: Bool = false,
+        isValid: () -> Bool,
+        onHostReady: ((ThreadHost) async -> Bool)? = nil,
+        onFailure: ((String) -> Void)? = nil
+    ) async -> PreparedSession? {
+        if harnesses.isEmpty { _ = await providers() }
+        guard isValid() else { return nil }
+        if pendingEvictions.remove(threadID) != nil, let evicted = removeTransport(for: threadID) {
+            await evicted.transport.stop()
         }
+        guard isValid() else { return nil }
+        guard let providerID = requestedProviderID ?? preferredProviderID(), let harness = harnesses[providerID] else {
+            onFailure?(Self.missingAgentMessage)
+            return nil
+        }
+        if requireConfiguredHarness, harness.authStatus != .authenticated, harness.authStatus != .configured {
+            return nil
+        }
+        let host: ThreadHost
+        do {
+            host = try await openHost(for: threadID)
+        } catch {
+            if isValid() { onFailure?(error.localizedDescription) }
+            return nil
+        }
+        guard isValid() else { return nil }
+        if let onHostReady, !(await onHostReady(host)) { return nil }
+        guard isValid() else { return nil }
+        async let chosenFolderTask = host.dispatcher.workspaceService.setPreboundWorkspace(workspacePath)
+        async let mcpSocketPathTask = host.server.socketURL.path
+        async let mcpNonceTask = host.server.sessionNonce
+        let chosenFolder = await chosenFolderTask
+        let mcpSocketPath = await mcpSocketPathTask
+        let mcpNonce = await mcpNonceTask
+        guard isValid() else { return nil }
+        // Never substitute another folder for the one the person chose.
+        if let path = workspacePath, chosenFolder == nil {
+            let name = URL(filePath: path).lastPathComponent
+            onFailure?(String(localized: "Agents can’t work in “\(name)”. Choose the chat’s folder again on this Mac."))
+            return nil
+        }
+        let folder = Self.folder(
+            chosen: chosenFolder, permissions: browser.trust(of: threadID).permissions,
+            isPrivateSpace: access.isPrivateSpace)
+        let mode = mode(of: threadID, in: folder, for: access)
+        let spawnDirectoryPath = HarnessRequest.spawnDirectory(for: folder, in: mode).path
+        guard let active = transport(for: threadID, providerID: providerID, spawnDirectoryPath: spawnDirectoryPath)
+        else {
+            onFailure?(Self.missingAgentMessage)
+            return nil
+        }
+        await waitForHibernation(of: threadID)
+        guard isValid() else { return nil }
+        markTransportUsed(threadID)
+        hibernateIdleTransports(excluding: [threadID])
+        let savedID = savedSessionID(for: threadID, providerID: providerID, spawnDirectoryPath: spawnDirectoryPath)
+        return PreparedSession(
+            providerID: providerID, harness: harness, host: host, folder: folder, mode: mode,
+            spawnDirectoryPath: spawnDirectoryPath, active: active, mcpSocketPath: mcpSocketPath,
+            mcpNonce: mcpNonce, savedID: savedID)
     }
 
     private func preferredProviderID() -> String? {
-        HarnessProviderDescriptor.builtIn.first(where: {
-            guard let h = harnesses[$0.id] else { return false }
-            return HarnessKind.agents.contains($0.harnessKind) && h.authStatus.isReady
-        })?.id
-            ?? HarnessProviderDescriptor.builtIn.first(where: { harnesses[$0.id] != nil })?.id
+        HarnessProviderDescriptor.builtIn.first {
+            guard let harness = harnesses[$0.id] else { return false }
+            return HarnessKind.agents.contains($0.harnessKind) && harness.authStatus.isReady
+        }?.id
+            ?? HarnessProviderDescriptor.builtIn.first { harnesses[$0.id] != nil }?.id
             ?? harnesses.keys.sorted().first
+    }
+
+    private func canContinue(threadID: UUID, turnID: UUID, active: Bool = true) -> Bool {
+        !Task.isCancelled
+            && (active
+                ? turns.isActive(threadID: threadID, turnID: turnID)
+                : turns.isLatest(threadID: threadID, turnID: turnID))
     }
 
     private func run(_ request: BrowserAskTurnRequest, _ continuation: AsyncStream<BrowserAskEvent>.Continuation) async
     {
         var sawTerminal = false
         defer {
-            if !sawTerminal && !Task.isCancelled {
-                continuation.yield(.stopped)
-            }
-            finish(threadID: request.threadID, turnID: request.turnID)
+            if !sawTerminal && !Task.isCancelled { continuation.yield(.stopped) }
+            finish(threadID: request.threadID, turnID: request.turnID, cleanupSecrets: Task.isCancelled)
         }
-        guard !Task.isCancelled, turns.isLatest(threadID: request.threadID, turnID: request.turnID) else {
-            return
-        }
-        if harnesses.isEmpty {
-            _ = await providers()
-        }
-        guard !Task.isCancelled, turns.isLatest(threadID: request.threadID, turnID: request.turnID) else {
-            return
-        }
-        if pendingEvictions.remove(request.threadID) != nil,
-            let evicted = removeTransport(for: request.threadID)
-        {
-            await evicted.transport.stop()
-        }
-        guard !Task.isCancelled, turns.isLatest(threadID: request.threadID, turnID: request.turnID) else {
-            return
-        }
-        guard let providerID = request.providerID ?? preferredProviderID(),
-            let visualHarness = harnesses[providerID]
-        else {
-            sawTerminal = true
-            continuation.yield(.failed(String(localized: "Install Claude Code or Codex to use Ask on this Mac.")))
-            return
-        }
+        guard canContinue(threadID: request.threadID, turnID: request.turnID, active: false) else { return }
         let origin = browser.memoryOrigin(for: request)
         let pageSpaceAllowed =
             request.page?.spaceID.map {
@@ -503,197 +447,114 @@ final class OhmMacAskBackend: BrowserAskBackend {
         let policy = approvals.policy(
             threadID: request.threadID, turnID: request.turnID, access: origin.access, events: continuation)
         let targetTabID = pageSpaceAllowed ? Self.targetTabID(for: request) : nil
-        // Only tabs of the Space the turn runs in, and only while it is open.
         let attachedTabIDs =
             contextIsPrivate
             ? []
             : (request.page?.tabs ?? []).map(\.id).filter {
                 $0 != targetTabID && browser.tabMetadata(for: $0, in: origin.spaceID).address != nil
             }
-        async let hostTask = openHost(for: request.threadID)
         async let bundleTask = memory.assembleContext(for: origin.access, query: request.prompt)
         async let promptTask = Self.prompt(for: request)
-        let host: ThreadHost
-        do {
-            host = try await hostTask
-        } catch {
-            guard !Task.isCancelled, turns.isLatest(threadID: request.threadID, turnID: request.turnID) else {
-                return
-            }
-            sawTerminal = true
-            continuation.yield(.failed(error.localizedDescription))
-            return
-        }
-        guard !Task.isCancelled, turns.isLatest(threadID: request.threadID, turnID: request.turnID),
-            turns.activate(threadID: request.threadID, turnID: request.turnID)
-        else {
-            return
-        }
-        host.activeTurn = (request.turnID, policy)
-        host.hand.begin()
-        host.hand.homeSpaceID = origin.spaceID
         var working: UUID?
-        if !origin.access.isPrivateSpace {
-            host.hand.onWork = { tabID in
-                guard tabID != working else { return }
-                working = tabID
-                continuation.yield(.previewTabs([tabID]))
-            }
-        }
-        await prepareDispatcher(
-            host.dispatcher, for: [targetTabID].compactMap { $0 } + attachedTabIDs, request: request)
-        async let chosenFolderTask = host.dispatcher.workspaceService.setPreboundWorkspace(request.workspacePath)
-        async let mcpSocketPathTask = host.server.socketURL.path
-        async let mcpNonceTask = host.server.sessionNonce
-        let chosenFolder = await chosenFolderTask
-        let mcpSocketPath = await mcpSocketPathTask
-        let mcpNonce = await mcpNonceTask
-        guard !Task.isCancelled, turns.isActive(threadID: request.threadID, turnID: request.turnID) else {
-            return
-        }
-        // An agent never works anywhere else in place of the folder the person chose.
-        if let path = request.workspacePath, chosenFolder == nil {
-            let name = URL(filePath: path).lastPathComponent
-            sawTerminal = true
-            continuation.yield(
-                .failed(
-                    String(localized: "Agents can’t work in “\(name)”. Choose the chat’s folder again on this Mac.")))
-            return
-        }
-        let folder = Self.folder(
-            chosen: chosenFolder, permissions: browser.trust(of: request.threadID).permissions,
-            isPrivateSpace: origin.access.isPrivateSpace)
-        let mode = mode(of: request.threadID, in: folder, for: origin.access)
-        let spawnDirectoryPath = HarnessRequest.spawnDirectory(for: folder, in: mode).path
+        var activated = false
         guard
-            let active = transport(
-                for: request.threadID, providerID: providerID, spawnDirectoryPath: spawnDirectoryPath)
-        else {
-            sawTerminal = true
-            continuation.yield(.failed(String(localized: "Install Claude Code or Codex to use Ask on this Mac.")))
-            return
-        }
-        await waitForHibernation(of: request.threadID)
-        guard !Task.isCancelled, turns.isLatest(threadID: request.threadID, turnID: request.turnID),
-            turns.isActive(threadID: request.threadID, turnID: request.turnID)
-        else {
-            return
-        }
-        markTransportUsed(request.threadID)
-        hibernateIdleTransports(excluding: [request.threadID])
-        host.excludedTools =
-            (active.transport.kind == .codex && mode == .fullAccess) ? ["workspace_run"] : []
+            let session = await prepareSession(
+                threadID: request.threadID, requestedProviderID: request.providerID,
+                workspacePath: request.workspacePath, access: origin.access,
+                isValid: { self.canContinue(threadID: request.threadID, turnID: request.turnID, active: activated) },
+                onHostReady: { host in
+                    guard self.canContinue(threadID: request.threadID, turnID: request.turnID, active: false),
+                        self.turns.activate(threadID: request.threadID, turnID: request.turnID)
+                    else { return false }
+                    activated = true
+                    host.activeTurn = (request.turnID, policy)
+                    host.hand.begin()
+                    host.hand.homeSpaceID = origin.spaceID
+                    if !origin.access.isPrivateSpace {
+                        host.hand.onWork = { tabID in
+                            guard tabID != working else { return }
+                            working = tabID
+                            continuation.yield(.previewTabs([tabID]))
+                        }
+                    }
+                    await self.prepareDispatcher(
+                        host.dispatcher, for: [targetTabID].compactMap { $0 } + attachedTabIDs, request: request)
+                    return true
+                },
+                onFailure: {
+                    sawTerminal = true
+                    continuation.yield(.failed($0))
+                })
+        else { return }
+        let (providerID, active, host, savedID) = (session.providerID, session.active, session.host, session.savedID)
+        host.excludedTools = (active.transport.kind == .codex && session.mode == .fullAccess) ? ["workspace_run"] : []
         await host.dispatcher.setOrchestrationHost(makeOrchestrationHost?(request.threadID, request.turnID))
-        guard !Task.isCancelled, turns.isLatest(threadID: request.threadID, turnID: request.turnID),
-            turns.isActive(threadID: request.threadID, turnID: request.turnID)
-        else {
-            return
-        }
-        let savedID = savedSessionID(
-            for: request.threadID, providerID: providerID, spawnDirectoryPath: spawnDirectoryPath)
+        guard canContinue(threadID: request.threadID, turnID: request.turnID) else { return }
         let needsHandoff: Bool
         if active.needsHandoff {
             needsHandoff = savedID == nil
-        } else if Self.resumesNatively(active.transport.kind) {
-            needsHandoff = false
-        } else if savedID != nil {
+        } else if Self.resumesNatively(active.transport.kind) || savedID != nil {
             needsHandoff = false
         } else if await active.transport.canResumeSession(sessionID: active.sessionID) {
             needsHandoff = false
         } else {
             needsHandoff = !(await active.transport.hasWarmSession)
-            guard !Task.isCancelled, turns.isLatest(threadID: request.threadID, turnID: request.turnID),
-                turns.isActive(threadID: request.threadID, turnID: request.turnID)
-            else {
-                return
-            }
+            guard canContinue(threadID: request.threadID, turnID: request.turnID) else { return }
         }
         if needsHandoff, transports[request.threadID]?.sessionID == active.sessionID {
             transports[request.threadID]?.lastPrefetchedPage = nil
             transports[request.threadID]?.folder = nil
         }
-        let prefetchTabID: UUID? = {
-            guard !origin.access.isPrivateSpace,
-                let pageTabID = request.page?.tabID,
-                targetTabID == pageTabID
-            else {
-                return nil
-            }
-            return pageTabID
-        }()
-        guard !Task.isCancelled, turns.isActive(threadID: request.threadID, turnID: request.turnID),
-            browser.allowsMemory(origin.access)
-        else {
-            return
-        }
-        let pageExcerpt: PrefetchedPageExcerpt? =
+        let prefetchTabID =
+            (!origin.access.isPrivateSpace && request.page?.tabID == targetTabID) ? request.page?.tabID : nil
+        guard canContinue(threadID: request.threadID, turnID: request.turnID), browser.allowsMemory(origin.access)
+        else { return }
+        let pageExcerpt =
             if let prefetchTabID {
                 await host.dispatcher.prefetchPageContext(tabID: prefetchTabID, context: policy)
-            } else {
-                nil
-            }
-        guard !Task.isCancelled, turns.isActive(threadID: request.threadID, turnID: request.turnID) else {
-            return
-        }
+            } else { nil as PrefetchedPageExcerpt? }
+        guard canContinue(threadID: request.threadID, turnID: request.turnID) else { return }
         let bundle = await bundleTask
-        guard !Task.isCancelled, turns.isActive(threadID: request.threadID, turnID: request.turnID),
-            browser.allowsMemory(origin.access)
-        else {
-            return
-        }
+        guard canContinue(threadID: request.threadID, turnID: request.turnID), browser.allowsMemory(origin.access)
+        else { return }
         continuation.yield(.memoryUsed(spaceID: origin.spaceID, receipts: bundle.receipts.map(Self.receipt)))
         var prompt = await promptTask
         var besideCommand = request.command.map { String(prompt.dropFirst($0.count)) }
-        guard !Task.isCancelled, turns.isLatest(threadID: request.threadID, turnID: request.turnID),
-            turns.isActive(threadID: request.threadID, turnID: request.turnID),
-            browser.allowsMemory(origin.access)
-        else {
-            return
-        }
-        // The page may read differently at the same address, so only one that reads the same goes without saying.
+        guard canContinue(threadID: request.threadID, turnID: request.turnID), browser.allowsMemory(origin.access)
+        else { return }
         let kept = transports[request.threadID].flatMap {
             $0.sessionID == active.sessionID ? $0.lastPrefetchedPage : nil
         }
         if let prefetched = pageExcerpt, kept?.tabID != prefetchTabID || kept?.page != prefetched,
             let block = OhmContextLayer.userPageExcerptBlock(
-                url: prefetched.url,
-                title: prefetched.title,
-                excerpt: prefetched.excerpt,
+                url: prefetched.url, title: prefetched.title, excerpt: prefetched.excerpt,
                 isPrivateSpace: origin.access.isPrivateSpace)
         {
             prompt = "\(block)\n\n\(prompt)"
             besideCommand = besideCommand.map { "\(block)\n\n\($0)" }
         }
-        let resumeFallbackPrompt: String?
+        var resumeFallbackPrompt: String?
         if !request.priorTurns.isEmpty {
             let targetName = harnesses[providerID]?.displayName ?? providerID
-            let activeURLs = [request.page?.address].compactMap { $0 }
             let handoff = await Self.handoff(
-                from: request.priorTurns, to: targetName, activeURLs: activeURLs,
+                from: request.priorTurns, to: targetName, activeURLs: [request.page?.address].compactMap { $0 },
                 isPrivateSpace: origin.access.isPrivateSpace)
             let wrapped = handoff?.wrapping(prompt)
             if needsHandoff {
                 if let handoff { besideCommand = besideCommand.map(handoff.wrapping) }
                 if let wrapped { prompt = wrapped }
-                resumeFallbackPrompt = nil
             } else {
                 resumeFallbackPrompt = wrapped
             }
-        } else {
-            resumeFallbackPrompt = nil
         }
         let tabMetadata: (title: String?, address: String?) =
-            if request.page == nil, !contextIsPrivate, browser.allowsMemory(origin.access),
-                let targetTabID
-            {
+            if request.page == nil, !contextIsPrivate, browser.allowsMemory(origin.access), let targetTabID {
                 browser.pageToName(ofTab: targetTabID, in: origin.spaceID)
             } else {
                 (nil, nil)
             }
         let harnessRequest = makeHarnessRequest(
-            threadID: request.threadID,
-            sessionID: active.sessionID,
-            prompt: prompt,
+            threadID: request.threadID, session: session, prompt: prompt,
             command: request.command.flatMap { words in besideCommand.map { (words, $0) } },
             resumeFallbackPrompt: resumeFallbackPrompt,
             dynamicContextPrompt: OhmContextLayer.turnContext(
@@ -701,18 +562,8 @@ final class OhmMacAskBackend: BrowserAskBackend {
                 pageAddress: contextIsPrivate ? nil : (request.page?.address ?? tabMetadata.address),
                 tabID: contextIsPrivate ? nil : targetTabID, space: browser.spaceContext(for: request), memory: bundle,
                 isPrivateSpace: contextIsPrivate, supportsHandwriting: request.supportsHandwriting),
-            modelID: request.modelID,
-            effortID: request.effortID,
-            workingDirectory: folder,
-            policy: policy,
-            mode: mode,
-            mcpSocketPath: mcpSocketPath,
-            mcpNonce: mcpNonce,
-            resumeSessionID: savedID,
-            personWait: host.dispatcher.personWait,
-            pack: host.dispatcher.pack,
-            server: host.server)
-        let readPage: BrowserAskReadPage? =
+            modelID: request.modelID, effortID: request.effortID, policy: policy)
+        let readPage =
             contextIsPrivate
             ? nil
             : browser.readPage(
@@ -720,17 +571,15 @@ final class OhmMacAskBackend: BrowserAskBackend {
         if let readPage { continuation.yield(.pageRead(await browser.measuringMedia(of: readPage))) }
         var sawOutput = false
         var savedSession = false
-        /// The tab each running browser step named, or nil for the one it is at work in.
         var pageSteps: [String: UUID?] = [:]
         for await event in await active.transport.start(request: harnessRequest) {
-            guard !Task.isCancelled, turns.isActive(threadID: request.threadID, turnID: request.turnID) else { break }
+            guard canContinue(threadID: request.threadID, turnID: request.turnID) else { break }
             if !savedSession {
                 if let sent = transports[request.threadID]?.folder?.sent {
                     transports[request.threadID]?.folder?.known = sent
                 }
-                // Kept from the first word on, so a turn cut short by a crash can go on too.
                 savedSession = await saveSession(
-                    for: request.threadID, providerID: providerID, spawnDirectoryPath: spawnDirectoryPath,
+                    for: request.threadID, providerID: providerID, spawnDirectoryPath: session.spawnDirectoryPath,
                     transport: active.transport, sessionID: active.sessionID,
                     isPrivateSpace: origin.access.isPrivateSpace)
             }
@@ -776,24 +625,18 @@ final class OhmMacAskBackend: BrowserAskBackend {
                     }
                 }
                 let isSaved = await saveSession(
-                    for: request.threadID, providerID: providerID, spawnDirectoryPath: spawnDirectoryPath,
+                    for: request.threadID, providerID: providerID, spawnDirectoryPath: session.spawnDirectoryPath,
                     transport: active.transport, sessionID: active.sessionID,
                     isPrivateSpace: origin.access.isPrivateSpace)
                 if !isSaved { removeSavedSession(for: request.threadID) }
-                // A video can load, or its length become known, while the agent works.
                 if let readPage { continuation.yield(.pageRead(await browser.measuringMedia(of: readPage))) }
-                let checked = await checkingVisuals(in: text, harness: visualHarness, model: request.modelID)
-                guard !Task.isCancelled, turns.isActive(threadID: request.threadID, turnID: request.turnID) else {
-                    return
-                }
-                // Many commands end without a word.
+                let checked = await checkingVisuals(in: text, harness: session.harness, model: request.modelID)
+                guard canContinue(threadID: request.threadID, turnID: request.turnID) else { return }
                 let isSilent = checked.isEmpty && request.command != nil
                 continuation.yield(.completed(isSilent ? String(localized: "Done.") : checked))
             case .failed(let message):
                 sawTerminal = true
-                if active.transport.kind == .acp, !sawOutput {
-                    removeSavedSession(for: request.threadID)
-                }
+                if active.transport.kind == .acp, !sawOutput { removeSavedSession(for: request.threadID) }
                 continuation.yield(.failed(message))
             }
         }
@@ -801,42 +644,36 @@ final class OhmMacAskBackend: BrowserAskBackend {
 
     private func makeHarnessRequest(
         threadID: UUID,
-        sessionID: UUID,
+        session: PreparedSession,
         prompt: String,
         command: (words: String, rest: String)? = nil,
         resumeFallbackPrompt: String? = nil,
         dynamicContextPrompt: String?,
         modelID: String?,
         effortID: String?,
-        workingDirectory: URL?,
-        policy: AgentPolicyContext,
-        mode: HarnessPermissionMode,
-        mcpSocketPath: String,
-        mcpNonce: String,
-        resumeSessionID: String?,
-        personWait: AgentToolDispatcher.PersonWait,
-        pack: AskPack,
-        server: OhmUnixMCPServer
+        policy: AgentPolicyContext
     ) -> HarnessRequest {
+        let server = session.host.server
+        let personWait = session.host.dispatcher.personWait
         let request = HarnessRequest(
-            sessionID: sessionID,
+            sessionID: session.active.sessionID,
             prompt: prompt,
             resumeFallbackPrompt: resumeFallbackPrompt,
             dynamicContextPrompt: dynamicContextPrompt,
             model: modelID,
             reasoningEffort: effortID.flatMap(HarnessReasoningEffort.init(rawValue:)) ?? .low,
-            // Codex answers sooner for more of the plan. Claude would charge for it.
+            // Codex answers sooner for more of the plan; Claude would charge for it.
             fastMode: transports[threadID]?.transport.kind == .codex,
-            workingDirectory: workingDirectory,
+            workingDirectory: session.folder,
             policyContext: policy,
-            permissionMode: mode,
-            mcpSocketPath: mcpSocketPath,
-            mcpNonce: mcpNonce,
-            resumeSessionID: resumeSessionID,
+            permissionMode: session.mode,
+            mcpSocketPath: session.mcpSocketPath,
+            mcpNonce: session.mcpNonce,
+            resumeSessionID: session.savedID,
             persistSession: true,
             command: command,
             showsSuggestions: true,
-            pack: pack,
+            pack: session.host.dispatcher.pack,
             isToolCallBusy: { [weak server] in server?.hasActiveRequests ?? false },
             isWaitingForPerson: { [personWait] in personWait.isWaiting })
         guard let now = request.folderInstructions else { return request }
@@ -844,26 +681,20 @@ final class OhmMacAskBackend: BrowserAskBackend {
             transports[threadID]?.folder = (now, now, now)
             return request
         }
-        // Only a prompt can carry the news.
         guard !prompt.isEmpty else { return request.keeping(folder.told, known: now) }
         transports[threadID]?.folder?.sent = now
         return request.keeping(folder.told, known: folder.known)
     }
 
-    /// Where a chat's agent works: in the folder the person chose, or in Full Access without one, from their home folder,
-    /// as in Terminal.
     static func folder(chosen: URL?, permissions: AgentPermissions, isPrivateSpace: Bool) -> URL? {
         chosen ?? (permissions.hasFullAccess && !isPrivateSpace ? .homeDirectory : nil)
     }
 
-    /// How chat `id`'s agent runs in `folder`, the chat's.
     private func mode(of id: UUID, in folder: URL?, for access: MemoryAccessContext) -> HarnessPermissionMode {
         HarnessPermissionMode(
             browser.trust(of: id).permissions.folder(folder != nil, isPrivateSpace: access.isPrivateSpace))
     }
 
-    /// The turn's prompt, followed by the files attached to it: each one's
-    /// path, so the agent reads it from disk, and a PDF's hidden-text alert.
     private static func prompt(for request: BrowserAskTurnRequest) async -> String {
         guard !request.attachments.isEmpty else { return request.prompt }
         let files = await Task.detached(priority: .userInitiated) {
@@ -880,23 +711,23 @@ final class OhmMacAskBackend: BrowserAskBackend {
 
     func stop(threadID: UUID, turnID: UUID, remoteSessionID: UUID?, hostDeviceID: UUID?) async {
         approvals.deny(turnID: turnID)
-        // A delayed stop for an earlier turn never stops its replacement;
-        // even if the canceled stream's defer already cleared `latest`, still
-        // stop the transport as long as no newer turn has claimed the thread.
         guard turns.isMostRecentClaim(threadID: threadID, turnID: turnID) else { return }
         if turnTasks[threadID]?.turnID == turnID { turnTasks[threadID]?.task.cancel() }
-        finish(threadID: threadID, turnID: turnID)
+        finish(threadID: threadID, turnID: turnID, cleanupSecrets: true)
         let stoppingTransport = transports[threadID]?.transport
         await threadHosts[threadID]?.dispatcher.stopComputerUse()
         await threadHosts[threadID]?.server.cancelAllInFlightRequests()
         guard turns.isMostRecentClaim(threadID: threadID, turnID: turnID) else { return }
+        await threadHosts[threadID]?.dispatcher.cleanupSecrets()
         guard let stoppingTransport, transports[threadID]?.transport === stoppingTransport else { return }
         await stopCachedTransport(for: threadID, matching: stoppingTransport)
     }
 
     func revokeLease(threadID: UUID, tabID: UUID?) async {
-        // Revokes this thread's grants before its hand's next browser action can run.
-        await threadHosts[threadID]?.dispatcher.humanTakeover()
+        if let host = threadHosts[threadID] {
+            await host.dispatcher.humanTakeover()
+            await host.dispatcher.cleanupSecrets()
+        }
         turns.revoke(threadID: threadID)
         if let host = threadHosts[threadID] {
             host.activeTurn = nil
@@ -906,16 +737,11 @@ final class OhmMacAskBackend: BrowserAskBackend {
         await stopCachedTransport(for: threadID)
     }
 
-    /// Hands the page back. A hand bound to no tab works the active one, as
-    /// the dispatcher's own start counts it, so it hands back one tab too:
-    /// zero would leave the session unable to act.
+    /// Hands back one tab even without a bound tab so the session stays able to act.
     func restoreLease(threadID: UUID, tabID _: UUID?) async {
         await threadHosts[threadID]?.dispatcher.handBack(attachedTabs: 1)
     }
 
-    /// Marks non-natively-resuming cached transports as needing a fresh handoff
-    /// packet before stopping them, so the next cold-started turn keeps full
-    /// context without duplicating prior turns on Claude Code, Codex or Pi.
     private func stopCachedTransport(for threadID: UUID, matching expected: (any HarnessTransport)? = nil) async {
         guard let entry = transports[threadID], expected == nil || entry.transport === expected else { return }
         transportLastUsed.removeValue(forKey: threadID)
@@ -987,15 +813,11 @@ final class OhmMacAskBackend: BrowserAskBackend {
     }
 
     private func removeSavedSession(for threadID: UUID) {
-        if savedSessions.removeValue(forKey: threadID) != nil {
-            sessionArchive.write(savedSessions)
-        }
+        if savedSessions.removeValue(forKey: threadID) != nil { sessionArchive.write(savedSessions) }
     }
 
     private func waitForHibernation(of threadID: UUID) async {
-        while let pendingStop = hibernatingTasks[threadID] {
-            await pendingStop.task.value
-        }
+        while let pendingStop = hibernatingTasks[threadID] { await pendingStop.task.value }
     }
 
     private func markTransportUsed(_ threadID: UUID) {
@@ -1003,47 +825,38 @@ final class OhmMacAskBackend: BrowserAskBackend {
         transportLastUsed[threadID] = transportUseSequence
     }
 
-    /// Relieves memory pressure by hibernating all idle warm transports and releasing idle JS VMs.
     func relieveMemoryPressure() async {
         hibernateIdleTransports(excluding: [], maxIdle: 0, releaseIdleREPLs: true)
     }
 
-    /// Stops the oldest idle warm agent subprocesses beyond `maxIdle`
-    /// while preserving persisted session state so hibernated threads resume transparently.
     private func hibernateIdleTransports(
         excluding protectedIDs: Set<UUID>, maxIdle: Int? = nil, releaseIdleREPLs: Bool = false
     ) {
-        let limit = maxIdle ?? maxWarmIdleTransports
         let activeIDs = Set(transports.keys.filter { hasActiveTurn(for: $0) })
-        let tracked = transportLastUsed.filter { transports[$0.key] != nil }
         let toHibernate = SubprocessLifecycle.idleIDsToHibernate(
-            lastUsed: tracked,
-            activeIDs: activeIDs,
-            protectedIDs: protectedIDs,
-            maxIdle: limit
-        )
+            lastUsed: transportLastUsed.filter { transports[$0.key] != nil },
+            activeIDs: activeIDs, protectedIDs: protectedIDs, maxIdle: maxIdle ?? maxWarmIdleTransports)
         for threadID in toHibernate {
-            guard !hasActiveTurn(for: threadID),
-                !protectedIDs.contains(threadID),
-                let entry = transports[threadID]
+            guard !hasActiveTurn(for: threadID), !protectedIDs.contains(threadID), let entry = transports[threadID]
             else { continue }
             transportLastUsed.removeValue(forKey: threadID)
             if !Self.resumesNatively(entry.transport.kind), savedSessions[threadID] == nil {
                 transports[threadID]?.handoffDelivered = false
                 transports[threadID]?.lastPrefetchedPage = nil
             }
-            if let host = threadHosts[threadID], host.activeTurn == nil {
-                host.releaseREPL()
-            }
+            if let host = threadHosts[threadID], host.activeTurn == nil { host.releaseREPL() }
             let token = UUID()
             let priorStop = hibernatingTasks[threadID]?.task
-            let stopTask = Task { @MainActor [weak self] in
-                await priorStop?.value
-                await entry.transport.stop()
-                guard let self, self.hibernatingTasks[threadID]?.token == token else { return }
-                self.hibernatingTasks.removeValue(forKey: threadID)
-            }
-            hibernatingTasks[threadID] = (token, stopTask)
+            hibernatingTasks[threadID] = (
+                token,
+                Task { @MainActor [weak self] in
+                    await priorStop?.value
+                    await entry.transport.stop()
+                    if self?.hibernatingTasks[threadID]?.token == token {
+                        self?.hibernatingTasks.removeValue(forKey: threadID)
+                    }
+                }
+            )
         }
         if releaseIdleREPLs {
             for (threadID, host) in threadHosts
@@ -1058,11 +871,8 @@ final class OhmMacAskBackend: BrowserAskBackend {
     ) -> (transport: any HarnessTransport, sessionID: UUID, needsHandoff: Bool)? {
         guard let harness = harnesses[providerID] else { return nil }
         let fingerprint = harness.runtimeFingerprint(
-            credentialEpoch: ProviderAuthController.credentialEpoch(for: providerID)
-        )
-        if let kept = transports[threadID],
-            kept.providerID == providerID,
-            kept.fingerprint == fingerprint,
+            credentialEpoch: ProviderAuthController.credentialEpoch(for: providerID))
+        if let kept = transports[threadID], kept.providerID == providerID, kept.fingerprint == fingerprint,
             kept.spawnDirectoryPath == spawnDirectoryPath
         {
             return (kept.transport, kept.sessionID, !kept.handoffDelivered)
@@ -1070,20 +880,16 @@ final class OhmMacAskBackend: BrowserAskBackend {
         let transport = harness.makeTransport(ohmBinaryPath: ohmPath)
         if let replaced = transports[threadID]?.transport {
             transportLastUsed.removeValue(forKey: threadID)
-            // Another account or setup starts these agents over. Only a restart of Ohm resumes them.
             if Self.resumesNatively(replaced.kind) { removeSavedSession(for: threadID) }
             Task { await replaced.stop() }
         }
-        // Claude Code and Pi name their sessions as Ohm does, so a resumed one keeps its name.
+        // Claude Code and Pi reuse Ohm's session ID when resuming.
         let savedID =
             transport.kind == .claudeCode || transport.kind == .pi
-            ? savedSessionID(
-                for: threadID, providerID: providerID, spawnDirectoryPath: spawnDirectoryPath)
-            : nil
+            ? savedSessionID(for: threadID, providerID: providerID, spawnDirectoryPath: spawnDirectoryPath) : nil
         let entry = ThreadTransport(
             providerID: providerID, sessionID: savedID.flatMap(UUID.init(uuidString:)) ?? UUID(),
-            fingerprint: fingerprint,
-            spawnDirectoryPath: spawnDirectoryPath, transport: transport,
+            fingerprint: fingerprint, spawnDirectoryPath: spawnDirectoryPath, transport: transport,
             handoffDelivered: false)
         transports[threadID] = entry
         offerListener?(threadID, .suggestion(nil))
@@ -1108,7 +914,6 @@ final class OhmMacAskBackend: BrowserAskBackend {
         return saved.sessionID
     }
 
-    /// Saves the session `transport` can go on with after a restart. False when it has none.
     private func saveSession(
         for threadID: UUID,
         providerID: String,
@@ -1128,19 +933,15 @@ final class OhmMacAskBackend: BrowserAskBackend {
         return true
     }
 
-    /// What a finished step worked on, as a fresh session hears it. Which account signed in stays on this Mac.
     nonisolated private static func handoffDetail(of step: BrowserAskStep) -> String? {
         let detail = OrbitAskWorkSummary.scrubbedDetail(for: step)
         return switch OrbitAskWorkSummary.category(for: step.toolName, kind: step.kind) {
         case .login: nil
-        // A command may hold a secret, and its program says enough.
         case .command: detail.flatMap(HarnessToolKind.firstProgramToken)
         default: detail
         }
     }
 
-    /// What another agent, or a fresh session, needs of the chat so far. Every message of a chat gathers it, and
-    /// a long chat takes a while to read and clear of secrets, which the message on its way to the screen can't wait for.
     @concurrent nonisolated private static func handoff(
         from priorTurns: [BrowserAskTurn], to harness: String, activeURLs: [String], isPrivateSpace: Bool
     ) async -> HarnessHandoffPacket? {
@@ -1152,36 +953,26 @@ final class OhmMacAskBackend: BrowserAskBackend {
     nonisolated static func handoffTurns(from priorTurns: [BrowserAskTurn]) -> [HarnessHandoffTurn] {
         var out: [HarnessHandoffTurn] = []
         for turn in priorTurns {
-            let cleanPrompt = turn.promptMarkdown
-            if !cleanPrompt.isEmpty {
-                out.append(HarnessHandoffTurn(id: turn.id, role: .user, text: cleanPrompt))
+            if !turn.promptMarkdown.isEmpty {
+                out.append(HarnessHandoffTurn(id: turn.id, role: .user, text: turn.promptMarkdown))
             }
             let reply = turn.reply.trimmingCharacters(in: .whitespacesAndNewlines)
-            // A turn cut short says what it had finished, which a fresh session goes on from.
             let finished = turn.endedByQuit ? turn.steps.filter { $0.isFinished && $0.wasInterrupted != true } : []
-            if !reply.isEmpty || turn.state.failureMessage != nil || !finished.isEmpty {
-                out.append(
-                    HarnessHandoffTurn(
-                        id: UUID(),
-                        role: .assistant,
-                        text: reply.isEmpty
-                            ? turn.state.failureMessage ?? "Interrupted after the steps below." : reply,
-                        provider: turn.modelTitle,
-                        failed: turn.state.failureMessage != nil,
-                        steps: turn.endedByQuit
-                            ? finished.map { step in
-                                [step.toolName, Self.handoffDetail(of: step)].compactMap { $0 }
-                                    .joined(separator: " ") + (step.isError ? " (failed)" : "")
-                            } : turn.steps.map(\.toolName)
-                    ))
-            }
+            guard !reply.isEmpty || turn.state.failureMessage != nil || !finished.isEmpty else { continue }
+            out.append(
+                HarnessHandoffTurn(
+                    id: UUID(), role: .assistant,
+                    text: reply.isEmpty ? turn.state.failureMessage ?? "Interrupted after the steps below." : reply,
+                    provider: turn.modelTitle, failed: turn.state.failureMessage != nil,
+                    steps: turn.endedByQuit
+                        ? finished.map { step in
+                            [step.toolName, Self.handoffDetail(of: step)].compactMap { $0 }.joined(separator: " ")
+                                + (step.isError ? " (failed)" : "")
+                        } : turn.steps.map(\.toolName)))
         }
         return out
     }
 
-    /// Returns this thread's persistent dispatcher and MCP socket, opening it
-    /// once per thread so warm Codex and ACP sessions keep a stable socket path
-    /// and nonce across follow-up turns.
     private func openHost(for threadID: UUID) async throws -> ThreadHost {
         if let kept = threadHosts[threadID] {
             if await kept.server.isListening { return kept }
@@ -1249,16 +1040,13 @@ final class OhmMacAskBackend: BrowserAskBackend {
         kind == .claudeCode || kind == .codex || kind == .pi
     }
 
-    /// Resets the per-turn taint scope on the thread's dispatcher
-    /// and binds it to the turn's tabs, the first the one it works in, dropping any previous turn's tab grants.
     private func prepareDispatcher(
         _ dispatcher: AgentToolDispatcher, for tabIDs: [UUID], request: BrowserAskTurnRequest
     ) async {
         await dispatcher.replaceAttachedTab(
             tabIDs.first, with: Array(tabIDs.dropFirst()), isShown: request.page?.tabID != nil)
         await dispatcher.resetScopeForNewRun(
-            personWords: request.personWords, personRequest: request.personRequest,
-            attachedTabs: Set(tabIDs))
+            personWords: request.personWords, personRequest: request.personRequest, attachedTabs: Set(tabIDs))
         if tabIDs.isEmpty {
             await dispatcher.handBack(attachedTabs: 1)
         } else {
@@ -1266,62 +1054,59 @@ final class OhmMacAskBackend: BrowserAskBackend {
         }
     }
 
-    /// Ends `turnID` on `threadID`: keeps the thread's socket host warm for
-    /// follow-up turns, clears only this turn's active policy and approvals,
-    /// and never touches a newer replacement turn.
-    private func finish(threadID: UUID, turnID: UUID) {
+    private func finish(threadID: UUID, turnID: UUID, cleanupSecrets: Bool = false) {
         turns.finish(threadID: threadID, turnID: turnID)
-        if let host = threadHosts[threadID], host.activeTurn?.turnID == turnID {
+        approvals.deny(turnID: turnID)
+        guard let host = threadHosts[threadID] else { return }
+        let ownsTurn = host.activeTurn?.turnID == turnID
+        if ownsTurn {
             host.activeTurn = nil
             host.excludedTools = []
-            Task {
+        }
+        if host.activeTurn == nil { host.hand.release() }
+        Task {
+            if ownsTurn {
                 await host.dispatcher.setOrchestrationHost(nil)
                 await host.server.cancelAllInFlightRequests()
+                if cleanupSecrets { await host.dispatcher.cleanupSecrets() }
             }
+            await host.dispatcher.closeHiddenCopies()
+            await host.dispatcher.endComputerUse()
         }
-        approvals.deny(turnID: turnID)
-        if let dispatcher = threadHosts[threadID]?.dispatcher {
-            Task {
-                await dispatcher.closeHiddenCopies()
-                await dispatcher.endComputerUse()
-            }
-        }
-        threadHosts[threadID].map { if $0.activeTurn == nil { $0.hand.release() } }
     }
 
     private static func close(_ host: ThreadHost) async {
         host.activeTurn = nil
+        host.releaseREPL()
         host.hand.release()
+        await host.dispatcher.cleanupSecrets()
         await host.server.stop()
         SubprocessLifecycle.untrackSocketDirectory(host.socketDirectory)
         try? FileManager.default.removeItem(at: host.socketDirectory)
     }
 
     private static func receipt(_ receipt: MemoryDeliveryReceipt) -> BrowserAskMemoryReceipt {
-        BrowserAskMemoryReceipt(
+        let reason =
+            switch receipt.matchReason {
+            case .exactOrigin: String(localized: "This site")
+            case .hostAlias: String(localized: "Related site")
+            case .projectBinding: String(localized: "This project")
+            case .routineBinding: String(localized: "This routine")
+            case .spaceRule: String(localized: "This Space")
+            case .pinned: String(localized: "Pinned")
+            case .lexicalBM25: String(localized: "Matches your question")
+            }
+        return BrowserAskMemoryReceipt(
             id: receipt.blockID, title: receipt.title, filePath: receipt.filePath, scopeLabel: receipt.scopeLabel,
-            matchReason: matchTitle(receipt.matchReason), score: receipt.score, excerpt: receipt.excerpt,
-            tokenCost: receipt.tokenCost)
-    }
-
-    private static func matchTitle(_ reason: MemoryDeliveryReceipt.MatchReason) -> String {
-        switch reason {
-        case .exactOrigin: String(localized: "This site")
-        case .hostAlias: String(localized: "Related site")
-        case .projectBinding: String(localized: "This project")
-        case .routineBinding: String(localized: "This routine")
-        case .spaceRule: String(localized: "This Space")
-        case .pinned: String(localized: "Pinned")
-        case .lexicalBM25: String(localized: "Matches your question")
-        }
+            matchReason: reason, score: receipt.score, excerpt: receipt.excerpt, tokenCost: receipt.tokenCost)
     }
 }
 
-/// Routes each turn's approval questions to that turn's own card, and only
-/// while the turn runs: a question asked after it ends, or for a turn a newer
-/// one replaced, is denied, never shown in another thread.
+/// Routes each turn's approval questions to that turn's own card while it runs.
 @MainActor
 final class OhmAskApprovalRouter {
+    // MARK: - Types
+
     private struct Pending {
         let threadID: UUID
         let turnID: UUID
@@ -1330,7 +1115,6 @@ final class OhmAskApprovalRouter {
         let folder: String?
     }
 
-    /// A folder the person lets one chat's agent work in, for as long as Ohm runs.
     private struct ChatFolder: Hashable {
         let chatID: UUID
         let path: String
@@ -1362,12 +1146,6 @@ final class OhmAskApprovalRouter {
 
     // MARK: - Actions
 
-    /// Ask's policy for one turn: Read only refuses every action, and
-    /// otherwise each question the dispatcher asks reaches `ask`, where the
-    /// person's Trust Dial and trusted sites answer what they allow and the
-    /// turn's approval card asks the rest. Workspace writes to an
-    /// unestablished folder pause on one inline folder card, and memory tools
-    /// reach only what the turn's Space may.
     func policy(
         threadID: UUID, turnID: UUID, access: MemoryAccessContext, events: AsyncStream<BrowserAskEvent>.Continuation
     ) -> AgentPolicyContext {
@@ -1411,7 +1189,6 @@ final class OhmAskApprovalRouter {
         entry.answer.resume(returning: allowed)
     }
 
-    /// Keeps the person's answer about the app the approval `approvalID` asks for, for every chat.
     func keepAnswer(_ approvalID: UUID, always: Bool) {
         guard let app = pending[approvalID]?.computer?.app else { return }
         ComputerAppGrants.saved.set(always ? .always : .never, for: app)
@@ -1423,22 +1200,14 @@ final class OhmAskApprovalRouter {
             returning: WorkspaceApprovalDecision(allowed: allowed, chosenWorkspacePath: chosenWorkspacePath))
     }
 
-    /// Denies the pending approvals of thread `threadID` or turn `turnID`,
-    /// or every one when both are nil.
     func deny(threadID: UUID? = nil, turnID: UUID? = nil) {
-        let pendingIDs = pending.compactMap { id, entry in
-            (threadID ?? entry.threadID) == entry.threadID && (turnID ?? entry.turnID) == entry.turnID ? id : nil
+        let matches: (UUID, UUID) -> Bool = { (threadID ?? $0) == $0 && (turnID ?? $1) == $1 }
+        for id in pending.compactMap({ matches($1.threadID, $1.turnID) ? $0 : nil }) {
+            pending.removeValue(forKey: id)?.answer.resume(returning: false)
         }
-        for approvalID in pendingIDs {
-            guard let entry = pending.removeValue(forKey: approvalID) else { continue }
-            entry.answer.resume(returning: false)
-        }
-        let workspaceIDs = pendingWorkspace.compactMap { id, entry in
-            (threadID ?? entry.threadID) == entry.threadID && (turnID ?? entry.turnID) == entry.turnID ? id : nil
-        }
-        for approvalID in workspaceIDs {
-            guard let entry = pendingWorkspace.removeValue(forKey: approvalID) else { continue }
-            entry.answer.resume(returning: WorkspaceApprovalDecision(allowed: false))
+        for id in pendingWorkspace.compactMap({ matches($1.threadID, $1.turnID) ? $0 : nil }) {
+            pendingWorkspace.removeValue(forKey: id)?.answer.resume(
+                returning: WorkspaceApprovalDecision(allowed: false))
         }
     }
 
@@ -1459,26 +1228,14 @@ final class OhmAskApprovalRouter {
             case .ask: break
             }
         }
-        let requestID = request.requestID
-        return await withTaskCancellationHandler {
-            await withCheckedContinuation { answer in
-                guard !Task.isCancelled, isRunning(threadID, turnID) else {
-                    answer.resume(returning: false)
-                    return
-                }
-                pending[requestID] = Pending(
-                    threadID: threadID, turnID: turnID, answer: answer, computer: request.computer,
-                    folder: request.folder)
-                events.yield(.approval(Self.approval(request)))
-            }
-        } onCancel: {
-            Task { @MainActor [weak self] in
-                if let entry = self?.pending.removeValue(forKey: requestID) {
-                    events.yield(.approvalResolved(requestID))
-                    entry.answer.resume(returning: false)
-                }
-            }
-        }
+        return await awaitApproval(
+            requestID: request.requestID, threadID: threadID, turnID: turnID, events: events,
+            approval: Self.approval(request), cancelled: false,
+            store: {
+                pending[request.requestID] = Pending(
+                    threadID: threadID, turnID: turnID, answer: $0, computer: request.computer, folder: request.folder)
+            },
+            take: { $0.pending.removeValue(forKey: $1)?.answer })
     }
 
     private func askWorkspace(
@@ -1491,23 +1248,39 @@ final class OhmAskApprovalRouter {
         if request.kind == .confirmCandidate, trust(threadID).permissions.hasFullAccess {
             return WorkspaceApprovalDecision(allowed: true)
         }
-        let requestID = request.requestID
-        return await withTaskCancellationHandler {
-            await withCheckedContinuation { answer in
+        return await awaitApproval(
+            requestID: request.requestID, threadID: threadID, turnID: turnID, events: events,
+            approval: Self.workspaceApproval(request), cancelled: WorkspaceApprovalDecision(allowed: false),
+            store: {
+                pendingWorkspace[request.requestID] = PendingWorkspace(threadID: threadID, turnID: turnID, answer: $0)
+            },
+            take: { $0.pendingWorkspace.removeValue(forKey: $1)?.answer })
+    }
+
+    private func awaitApproval<Decision: Sendable>(
+        requestID: UUID,
+        threadID: UUID,
+        turnID: UUID,
+        events: AsyncStream<BrowserAskEvent>.Continuation,
+        approval: BrowserAskApproval,
+        cancelled: Decision,
+        store: (CheckedContinuation<Decision, Never>) -> Void,
+        take: @escaping @MainActor (OhmAskApprovalRouter, UUID) -> CheckedContinuation<Decision, Never>?
+    ) async -> Decision {
+        await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
                 guard !Task.isCancelled, isRunning(threadID, turnID) else {
-                    answer.resume(returning: WorkspaceApprovalDecision(allowed: false))
+                    continuation.resume(returning: cancelled)
                     return
                 }
-                pendingWorkspace[requestID] = PendingWorkspace(
-                    threadID: threadID, turnID: turnID, answer: answer)
-                events.yield(.approval(Self.workspaceApproval(request)))
+                store(continuation)
+                events.yield(.approval(approval))
             }
         } onCancel: {
             Task { @MainActor [weak self] in
-                if let entry = self?.pendingWorkspace.removeValue(forKey: requestID) {
-                    events.yield(.approvalResolved(requestID))
-                    entry.answer.resume(returning: WorkspaceApprovalDecision(allowed: false))
-                }
+                guard let self, let continuation = take(self, requestID) else { return }
+                events.yield(.approvalResolved(requestID))
+                continuation.resume(returning: cancelled)
             }
         }
     }
@@ -1529,8 +1302,7 @@ final class OhmAskApprovalRouter {
             id: request.requestID, summary: request.actionSummary, site: request.domain,
             toolName: request.appName ?? request.folder.map(AskSessionStore.abbreviateHome) ?? request.toolName,
             detail: request.detail,
-            actionVerb: signsIn
-                ? String(localized: "Done") : request.kind == .pay ? String(localized: "Pay") : nil,
+            actionVerb: signsIn ? String(localized: "Done") : request.kind == .pay ? String(localized: "Pay") : nil,
             isUndoable: !signsIn && request.proposedAction.tier < .tier2Irreversible
                 && request.signedInTextSource == nil,
             reason: request.reason, tabID: request.tabID, signInNeed: request.signInNeed, canTakeover: canTakeover)
@@ -1544,20 +1316,13 @@ final class OhmAskApprovalRouter {
 
     static func workspaceApproval(_ request: WorkspaceApprovalRequest) -> BrowserAskApproval {
         BrowserAskApproval(
-            id: request.requestID,
-            summary: request.actionSummary,
-            site: "",
-            toolName: request.toolName,
+            id: request.requestID, summary: request.actionSummary, site: "", toolName: request.toolName,
             kind: request.kind == .confirmCandidate ? .workspaceWrite : .workspaceMissing,
-            candidatePath: request.candidatePath
-        )
+            candidatePath: request.candidatePath)
     }
 }
 
-/// Tracks turn ownership per thread so a canceled turn waking up after a
-/// replacement registered can never overwrite or clear it, a delayed `stop`
-/// for an earlier turn never stops its replacement, and follow-up turns on the
-/// same thread share one stable per-thread socket directory.
+/// Tracks turn ownership per thread so late stops or cancellations cannot disturb a replacement turn.
 @MainActor
 final class OhmThreadTurnRegistry {
     private var latestTurnByThread: [UUID: UUID] = [:]
@@ -1604,9 +1369,7 @@ final class OhmThreadTurnRegistry {
         lastClaimedTurnByThread.removeAll()
     }
 
-    /// Uses all 128 bits of `threadID` (32 hex chars) so distinct UUIDs with a
-    /// matching prefix never collide, while staying well under macOS's 104-byte
-    /// Unix socket `sun_path` limit (`/tmp/o-<pid>-<32hex>/ohm.sock` <= 55 B).
+    /// Uses all 128 bits of `threadID` while staying under macOS's 104-byte Unix `sun_path` limit.
     static func socketDirectory(for threadID: UUID, pid: Int32 = getpid()) -> URL {
         let hex = threadID.uuidString.replacingOccurrences(of: "-", with: "").lowercased()
         return URL(fileURLWithPath: "/tmp/o-\(pid)-\(hex)")
