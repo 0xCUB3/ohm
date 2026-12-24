@@ -10,9 +10,12 @@ final class OhmAgentRunSender {
 
     private static let logger = Logger(subsystem: "app.ohm.browser", category: "AgentRuns")
     private static let retryDelay: Duration = .seconds(30)
-    /// How often to look for an answer: at first, when one is likely, and after `eagerLooks`.
-    private static let lookDelays: (eager: Duration, patient: Duration) = (.seconds(5), .seconds(30))
+    /// How often to look for an answer: at first, when one is likely, then backing off to protect battery.
+    private static let lookDelays: (eager: Duration, patient: Duration, idle: Duration) = (
+        .seconds(5), .seconds(30), .seconds(60)
+    )
     private static let eagerLooks = 24
+    private static let patientLooks = 44
 
     // MARK: - Variables
 
@@ -35,6 +38,11 @@ final class OhmAgentRunSender {
         self.cloud = cloud
         self.bridge = bridge
         self.answer = answer
+    }
+
+    isolated deinit {
+        sending?.cancel()
+        looking?.cancel()
     }
 
     // MARK: - Actions
@@ -67,7 +75,7 @@ final class OhmAgentRunSender {
                     Self.logger.error("Couldn't write runs: \(error.localizedDescription, privacy: .public)")
                     let delay = Self.retryDelay * (1 << min(failures, 5))
                     failures += 1
-                    try? await Task.sleep(for: delay)
+                    do { try await Task.sleep(for: delay) } catch { break }
                     waiting = waiting.map { ($0.runs, $0.rings || next.rings) } ?? next
                 }
             }
@@ -80,10 +88,15 @@ final class OhmAgentRunSender {
         guard questions != asked else { return }
         asked = questions
         looking?.cancel()
+        looking = nil
         guard !questions.isEmpty else { return }
         looking = Task {
             for look in 0... {
-                try? await Task.sleep(for: look < Self.eagerLooks ? Self.lookDelays.eager : Self.lookDelays.patient)
+                let delay: Duration =
+                    look < Self.eagerLooks
+                    ? Self.lookDelays.eager
+                    : look < Self.patientLooks ? Self.lookDelays.patient : Self.lookDelays.idle
+                do { try await Task.sleep(for: delay) } catch { return }
                 guard !Task.isCancelled else { return }
                 for given in (try? await cloud.takeAnswers(to: Array(questions))) ?? []
                 where questions.contains(given.questionID) && bridge.hasSigned(given) {

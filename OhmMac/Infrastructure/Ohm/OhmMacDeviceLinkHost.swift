@@ -30,6 +30,7 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
     private var streamSequenceByThread: [UUID: (turnID: UUID, sequence: Int)] = [:]
     private var eventContinuation: AsyncStream<(threadID: UUID, event: LinkStreamEvent)>.Continuation?
     private var eventBroadcastTask: Task<Void, Never>?
+    private var chatsContinuation: AsyncStream<Void>.Continuation?
     private var chatsTask: Task<Void, Never>?
     private(set) var isHosting = false
     private(set) var listeningPort: UInt16?
@@ -87,7 +88,10 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
         pendingAccessRequests.removeAll()
         await takeover.stopAll(reason: .hostStopped)
         stopEventBroadcaster()
+        chatsContinuation?.finish()
+        chatsContinuation = nil
         chatsTask?.cancel()
+        chatsTask = nil
         await server?.stopHosting()
     }
 
@@ -139,21 +143,33 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
         }
     }
 
-    /// Tells connected devices whenever what they would list changed. Several changes at once are told once.
+    /// Tells connected devices whenever what they would list changed. Several changes at once are told once,
+    /// and nothing is observed or computed while no peer is connected.
     private func announceChats(on server: DeviceLinkHostServer) {
+        chatsContinuation?.finish()
         chatsTask?.cancel()
         let (changes, continuation) = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
-        continuation.yield()
+        chatsContinuation = continuation
+        if !connected.isEmpty { continuation.yield() }
         chatsTask = Task { [weak self] in
             var told: RemoteChatList?
             for await _ in changes {
-                try? await Task.sleep(for: .milliseconds(250))
+                do {
+                    try await Task.sleep(for: .milliseconds(250))
+                } catch {
+                    break
+                }
+                guard !Task.isCancelled, let self, self.isHosting else { break }
+                guard !self.connected.isEmpty else {
+                    told = nil
+                    continue
+                }
                 let chats = withObservationTracking {
-                    self?.chats()
+                    self.chats()
                 } onChange: {
                     continuation.yield()
                 }
-                guard let chats, chats != told else { continue }
+                guard chats != told else { continue }
                 told = chats
                 await server.broadcastChatsChanged()
             }
@@ -189,8 +205,6 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
                 onReceiveSharedTab: { [weak self] request, _ in await self?.open(request.urlString) ?? false }))
         let providerSettings = LocalProviderSettingsService()
         let titles = ChatTitleWriter(settings: providerSettings)
-        // Looks for this Mac's agents now, so the first device to ask gets a full answer at once.
-        Task.detached(priority: .utility) { _ = providerSettings.latestSnapshot() }
         await server.register(
             AgentRelayCapability(
                 onListChatSessions: { [weak self] in
@@ -283,7 +297,11 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
 
     private func follow(_ connected: Set<UUID>) {
         let arrived = connected.subtracting(self.connected)
+        let wasEmpty = self.connected.isEmpty
         self.connected = connected
+        if wasEmpty && !connected.isEmpty {
+            chatsContinuation?.yield()
+        }
         bridge.onChange?()
         for id in arrived { Task { await bridge.reach(id) } }
     }
@@ -556,7 +574,7 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
     private static func shared(_ work: AgentStepWork) -> AgentStepWork? {
         var shared = work
         shared.page?.tabID = nil
-        guard let size = try? JSONEncoder().encode(shared).count, size <= 1_500_000 else { return nil }
+        guard let size = try? DeviceLinkCodec.encode(shared).count, size <= 1_500_000 else { return nil }
         return shared
     }
 
@@ -774,7 +792,7 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
         turn.memoryReceipts = []
         for file in turn.attachments.indices { turn.attachments[file].path = "" }
         for step in turn.steps.indices { turn.steps[step].page?.tabID = nil }
-        return try? JSONEncoder().encode(turn)
+        return try? DeviceLinkCodec.encode(turn)
     }
 
     /// The thread as the paired device reads it: each turn's prompt, then its

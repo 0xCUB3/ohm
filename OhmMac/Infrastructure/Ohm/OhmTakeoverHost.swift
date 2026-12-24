@@ -591,7 +591,7 @@ final class OhmTakeoverHost {
         session.watchdogTask?.cancel()
         session.watchdogTask = Task { [weak self, weak session] in
             while !Task.isCancelled {
-                try? await Task.sleep(for: .seconds(2))
+                do { try await Task.sleep(for: .seconds(2)) } catch { return }
                 guard let self, let session, self.active === session else { return }
                 if ContinuousClock.now - session.lastHeartbeat >= TakeoverWire.leaseTimeout {
                     session.gate.disconnect()

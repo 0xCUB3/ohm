@@ -525,7 +525,7 @@ final class OhmRemoteAskBackend: BrowserAskBackend {
     static func turns(in detail: RemoteChatSessionDetail, on mac: UUID) -> [BrowserAskTurn] {
         zip(detail.messages, detail.messages.dropFirst()).compactMap { prompt, reply in
             guard prompt.role == "user", reply.role == "assistant" else { return nil }
-            let kept = reply.record.flatMap { try? JSONDecoder().decode(BrowserAskTurn.self, from: $0) }
+            let kept = reply.record.flatMap { try? DeviceLinkCodec.decode(BrowserAskTurn.self, from: $0) }
             var turn =
                 kept
                 ?? BrowserAskTurn(

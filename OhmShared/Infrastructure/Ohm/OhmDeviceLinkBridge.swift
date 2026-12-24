@@ -62,21 +62,11 @@ final class OhmDeviceLinkBridge {
 
     // MARK: - Static Variables
 
-    private static let archiveDecoder: JSONDecoder = {
-        let decoder = JSONDecoder()
-        decoder.dateDecodingStrategy = .iso8601
-        return decoder
-    }()
-    private static let archiveEncoder: JSONEncoder = {
-        let encoder = JSONEncoder()
-        encoder.dateEncodingStrategy = .iso8601
-        return encoder
-    }()
     private static var archive: OhmLocalArchive<[LinkedDevice]> { .init("DeviceLink", "paired.json") }
     /// Whether this device is linked with any, read without making anything.
     static var hasDevices: Bool {
         guard let data = try? Data(contentsOf: archive.url) else { return false }
-        return (try? archiveDecoder.decode([LinkedDevice].self, from: data))?.isEmpty == false
+        return (try? DeviceLinkCodec.iso8601Decoder.decode([LinkedDevice].self, from: data))?.isEmpty == false
     }
     private static let connectTimeout: Duration = .seconds(6)
     /// A device that took the connection answers at once, unless its Ohm is held up.
@@ -84,6 +74,9 @@ final class OhmDeviceLinkBridge {
     /// How long a link that may have died in its sleep gets to answer. Dialing again takes no longer.
     private static let wakeTimeout: Duration = .seconds(1)
     private static let presenceInterval: Duration = .seconds(60)
+    /// How long before a peer's `lastSeenAt` timestamp is rewritten to disk (`paired.json`),
+    /// avoiding 60-second `flock` + fsync + `ohmd` fs-event cascades while idle.
+    private static let lastSeenPersistInterval: TimeInterval = 15 * 60
     /// A Mac at full load takes a while to answer, and is there all the same.
     private static let presenceTimeout: Duration = .seconds(10)
     nonisolated private static let logger = Logger(subsystem: "app.ohm.browser", category: "DeviceLink")
@@ -98,7 +91,14 @@ final class OhmDeviceLinkBridge {
     var ownRoutes: (() async -> [OhmCore.LinkRoute])?
 
     private let archive = OhmDeviceLinkBridge.archive
-    private lazy var devices: [LinkedDevice] = (try? loadDevicesUnlocked()) ?? []
+    private var devicesStamp: PairedArchiveStamp?
+    private lazy var devices: [LinkedDevice] = {
+        devicesStamp = PairedArchiveStamp.read(path: archive.url.path)
+        return (try? loadDevicesUnlocked()) ?? []
+    }()
+    private var isScreenAsleep = false
+    private var sleepObserverTeardown: (@MainActor () -> Void)?
+    private var hasInstalledSleepObservers = false
     private(set) var lastError: Error?
     private var reachable: Set<UUID> = []
     private var unreachable: Set<UUID> = []
@@ -630,11 +630,17 @@ final class OhmDeviceLinkBridge {
         let changes = await DeviceLinkClient(session: link.session).subscribeChatsChanged()
         return AsyncStream(bufferingPolicy: .bufferingNewest(1)) { continuation in
             let watch = Task { @MainActor [weak self] in
-                while await link.session.answersPing(within: Self.presenceTimeout) {
-                    self?.seen(id)
+                while !Task.isCancelled {
+                    guard let self else { return }
+                    if !self.isScreenAsleep {
+                        guard await link.session.answersPing(within: Self.presenceTimeout) else {
+                            await self.drop(id, link)
+                            return
+                        }
+                        self.seen(id)
+                    }
                     do { try await Task.sleep(for: Self.presenceInterval) } catch { return }
                 }
-                await self?.drop(id, link)
             }
             let relay = Task {
                 for await _ in changes { continuation.yield() }
@@ -646,6 +652,21 @@ final class OhmDeviceLinkBridge {
                 relay.cancel()
             }
         }
+    }
+
+    isolated deinit {
+        sleepObserverTeardown?()
+    }
+
+    func setScreenAsleep(_ asleep: Bool) {
+        isScreenAsleep = asleep
+        if !asleep { doubtLinks() }
+    }
+
+    func installSleepObservers(_ installer: @MainActor (OhmDeviceLinkBridge) -> (@MainActor () -> Void)) {
+        guard !hasInstalledSleepObservers else { return }
+        hasInstalledSleepObservers = true
+        sleepObserverTeardown = installer(self)
     }
 
     /// Has each open link show that it is still there before it is used again, as the app may be suspended now.
@@ -845,7 +866,7 @@ final class OhmDeviceLinkBridge {
         var updated = false
         _ = mutatePairedDevices(action: "update last-seen time for", requireFile: true) { current in
             guard let index = current.firstIndex(where: { $0.id == id }),
-                Date().timeIntervalSince(current[index].lastSeenAt) > 60
+                Date().timeIntervalSince(current[index].lastSeenAt) > Self.lastSeenPersistInterval
             else { return false }
             current[index].lastSeenAt = Date()
             updated = true
@@ -882,6 +903,7 @@ final class OhmDeviceLinkBridge {
                 var current = try loadDevicesUnlocked()
                 if mutate(&current) { try writeDevicesUnlocked(current) }
                 devices = current
+                devicesStamp = PairedArchiveStamp.read(path: archive.url.path)
             }
             lastError = nil
             return true
@@ -901,12 +923,19 @@ final class OhmDeviceLinkBridge {
 
     @discardableResult
     private func reloadDevices() -> Bool {
-        guard FileManager.default.fileExists(atPath: archive.url.path) else {
+        let currentStamp = PairedArchiveStamp.read(path: archive.url.path)
+        guard let currentStamp else {
             devices = []
+            devicesStamp = nil
+            return true
+        }
+        if currentStamp == devicesStamp && lastError == nil {
             return true
         }
         do {
             devices = try loadDevicesUnlocked()
+            devicesStamp = currentStamp
+            lastError = nil
             return true
         } catch {
             recordPersistenceError(error, action: "reload")
@@ -919,11 +948,11 @@ final class OhmDeviceLinkBridge {
             return []
         }
         let data = try Data(contentsOf: archive.url)
-        return try Self.archiveDecoder.decode([LinkedDevice].self, from: data)
+        return try DeviceLinkCodec.iso8601Decoder.decode([LinkedDevice].self, from: data)
     }
 
     private func writeDevicesUnlocked(_ updated: [LinkedDevice]) throws {
-        let encoded = try Self.archiveEncoder.encode(updated)
+        let encoded = try DeviceLinkCodec.iso8601Encoder.encode(updated)
         guard let data = SecretRedactor.redactStrings(inJSON: encoded) else {
             throw CocoaError(
                 .fileWriteUnknown,

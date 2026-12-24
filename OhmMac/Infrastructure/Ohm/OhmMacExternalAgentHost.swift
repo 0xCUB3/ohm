@@ -103,6 +103,7 @@ final class OhmMacExternalAgentHost {
     private var ownedArtifacts: (url: URL, dev: dev_t, ino: ino_t)?
     /// The opening or closing in progress, which the next one waits for.
     private var transition: Task<Void, Never>?
+    private var lastObservedEnabled: Bool?
     private var preferences: (any NSObjectProtocol)?
     private lazy var memory = OhmLocalMemoryBackend()
 
@@ -117,10 +118,17 @@ final class OhmMacExternalAgentHost {
     /// Follows the person's choice in Settings from now on.
     func start() {
         guard preferences == nil else { return }
+        lastObservedEnabled = UserDefaults.standard.object(forKey: Self.enabledKey) as? Bool
         preferences = NotificationCenter.default.addObserver(
             forName: UserDefaults.didChangeNotification, object: nil, queue: .main
         ) { [weak self] _ in
-            MainActor.assumeIsolated { self?.follow(Self.wantedSocket) }
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                let enabled = UserDefaults.standard.object(forKey: Self.enabledKey) as? Bool
+                guard enabled != self.lastObservedEnabled else { return }
+                self.lastObservedEnabled = enabled
+                self.follow(Self.wantedSocket)
+            }
         }
         follow(Self.wantedSocket)
     }
@@ -508,8 +516,10 @@ final class OhmMacExternalAgentHost {
         }
     }
 
+    private nonisolated(unsafe) static let isoFormatter = ISO8601DateFormatter()
+
     private func dispatchDeviceControl(action: String, params: [String: Any]) async -> [String: Any] {
-        let iso = ISO8601DateFormatter()
+        let iso = Self.isoFormatter
 
         // `status` never wakes Device Link if it has not been activated yet.
         if action == "status" {

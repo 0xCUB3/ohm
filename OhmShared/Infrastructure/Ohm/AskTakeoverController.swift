@@ -542,7 +542,7 @@ final class AskTakeoverController {
         heartbeatTask?.cancel()
         heartbeatTask = Task { [weak self] in
             while !Task.isCancelled {
-                try? await Task.sleep(for: TakeoverWire.heartbeatInterval)
+                do { try await Task.sleep(for: TakeoverWire.heartbeatInterval) } catch { return }
                 guard let self, let takeoverID = self.activeTakeoverID, let hostID = self.activeHostDeviceID,
                     !self.isEnded
                 else { return }

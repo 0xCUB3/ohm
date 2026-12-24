@@ -56,32 +56,27 @@ public final class TakeoverLinkCapability: LinkCapability, @unchecked Sendable {
         }
         switch call.method {
         case "surfaces":
-            let request = try JSONDecoder().decode(RemoteAgentSurfacesRequest.self, from: call.payload)
-            let response = await onListSurfaces(request, peer)
-            return LinkReply(callID: call.callID, payload: try JSONEncoder().encode(response))
+            let request = try DeviceLinkCodec.decode(RemoteAgentSurfacesRequest.self, from: call)
+            return try DeviceLinkCodec.reply(call, await onListSurfaces(request, peer))
         case "closeSurface":
-            let request = try JSONDecoder().decode(RemoteCloseSurfaceRequest.self, from: call.payload)
-            let closed = await onCloseSurface(request, peer)
-            return LinkReply(callID: call.callID, payload: try JSONEncoder().encode(closed))
+            let request = try DeviceLinkCodec.decode(RemoteCloseSurfaceRequest.self, from: call)
+            return try DeviceLinkCodec.reply(call, await onCloseSurface(request, peer))
         case "open":
-            let request = try JSONDecoder().decode(TakeoverOpenRequest.self, from: call.payload)
-            let response = try await onOpen(request, peer)
-            return LinkReply(callID: call.callID, payload: try JSONEncoder().encode(response))
+            let request = try DeviceLinkCodec.decode(TakeoverOpenRequest.self, from: call)
+            return try DeviceLinkCodec.reply(call, try await onOpen(request, peer))
         case "update":
-            let request = try JSONDecoder().decode(TakeoverUpdateRequest.self, from: call.payload)
-            let response = await onUpdate(request, peer)
-            return LinkReply(callID: call.callID, payload: try JSONEncoder().encode(response))
+            let request = try DeviceLinkCodec.decode(TakeoverUpdateRequest.self, from: call)
+            return try DeviceLinkCodec.reply(call, await onUpdate(request, peer))
         case "submitCode":
-            let request = try JSONDecoder().decode(TakeoverSubmitCodeRequest.self, from: call.payload)
+            let request = try DeviceLinkCodec.decode(TakeoverSubmitCodeRequest.self, from: call)
             let response = await onSubmitCode(request, peer)
             return LinkReply(
                 callID: call.callID, ok: response.accepted,
-                payload: try JSONEncoder().encode(response),
+                payload: try DeviceLinkCodec.encode(response),
                 errorMessage: response.accepted ? nil : response.errorMessage)
         case "stop":
-            let request = try JSONDecoder().decode(TakeoverStopRequest.self, from: call.payload)
-            let stopped = await onStop(request, peer)
-            return LinkReply(callID: call.callID, ok: stopped)
+            let request = try DeviceLinkCodec.decode(TakeoverStopRequest.self, from: call)
+            return LinkReply(callID: call.callID, ok: await onStop(request, peer))
         default:
             return .failure(callID: call.callID, message: "Unknown takeover method '\(call.method)'")
         }

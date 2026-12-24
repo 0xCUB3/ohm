@@ -221,7 +221,7 @@ struct OhmDaemonMain {
     private static func fetchLiveAppTabs() -> [ShareableTab] {
         let client = OhmSocketClient(timeoutSeconds: 3)
         guard let json = try? client.callTool("browser_tabs"),
-            let tabs = try? JSONDecoder().decode([DaemonLiveTabSummary].self, from: Data(json.utf8))
+            let tabs = try? DeviceLinkCodec.decode([DaemonLiveTabSummary].self, from: Data(json.utf8))
         else { return [] }
         return
             tabs
@@ -265,11 +265,13 @@ private actor OhmDaemonState {
     let deviceLinkDir: URL
     let pairedURL: URL
     private var devices: [LinkedDevice] = []
+    private var lastStamp: PairedArchiveStamp?
 
     init(hostNameOverride: String?) {
         self.hostNameOverride = hostNameOverride
         self.deviceLinkDir = DeviceLinkSharedStorage.directoryURL()
         self.pairedURL = DeviceLinkSharedStorage.pairedDevicesURL()
+        self.lastStamp = PairedArchiveStamp.read(path: pairedURL.path)
         self.devices = Self.readPaired(from: pairedURL)
     }
 
@@ -288,13 +290,20 @@ private actor OhmDaemonState {
     }
 
     func pairedDevices() -> [LinkedDevice] {
-        devices = Self.readPaired(from: pairedURL)
+        reloadIfChanged()
         return devices
     }
 
     func device(fingerprint: String) -> LinkedDevice? {
-        devices = Self.readPaired(from: pairedURL)
+        reloadIfChanged()
         return devices.first { $0.publicKeyFingerprint == fingerprint }
+    }
+
+    private func reloadIfChanged() {
+        let stamp = PairedArchiveStamp.read(path: pairedURL.path)
+        if stamp == lastStamp { return }
+        lastStamp = stamp
+        devices = stamp == nil ? [] : Self.readPaired(from: pairedURL)
     }
 
     func remember(_ device: LinkedDevice) {
@@ -303,24 +312,17 @@ private actor OhmDaemonState {
                 var current = try Self.readPairedOrThrowIfCorrupt(from: pairedURL)
                 current.removeAll { $0.id == device.id || $0.publicKeyFingerprint == device.publicKeyFingerprint }
                 current.insert(device, at: 0)
-                let encoder = JSONEncoder()
-                encoder.dateEncodingStrategy = .iso8601
-                let data = try encoder.encode(current)
+                let data = try DeviceLinkCodec.iso8601Encoder.encode(current)
                 try FileManager.default.createDirectory(at: deviceLinkDir, withIntermediateDirectories: true)
                 chmod(deviceLinkDir.path, 0o700)
                 try data.write(to: pairedURL, options: .atomic)
                 chmod(pairedURL.path, 0o600)
                 devices = current
+                lastStamp = PairedArchiveStamp.read(path: pairedURL.path)
             }
         } catch {
             fputs("ohmd: failed to persist paired devices: \(error.localizedDescription)\n", stderr)
         }
-    }
-
-    private static func makeDecoder() -> JSONDecoder {
-        let decoder = JSONDecoder()
-        decoder.dateDecodingStrategy = .iso8601
-        return decoder
     }
 
     private static func readPaired(from url: URL) -> [LinkedDevice] {
@@ -329,7 +331,7 @@ private actor OhmDaemonState {
 
     private static func readPairedOrThrowIfCorrupt(from url: URL) throws -> [LinkedDevice] {
         guard FileManager.default.fileExists(atPath: url.path) else { return [] }
-        return try makeDecoder().decode([LinkedDevice].self, from: try Data(contentsOf: url))
+        return try DeviceLinkCodec.iso8601Decoder.decode([LinkedDevice].self, from: try Data(contentsOf: url))
     }
 }
 
@@ -338,12 +340,7 @@ private actor OhmDaemonState {
 /// Observes `DeviceLink/paired.json` via its parent directory (so atomic renames keep firing)
 /// with a lightweight timer fallback when the directory doesn't exist yet.
 private final class PairedDevicesWatcher: @unchecked Sendable {
-    private struct FileStamp: Equatable {
-        let inode: ino_t
-        let size: off_t
-        let mtimeSec: Int
-        let mtimeNsec: Int
-    }
+    private static let fallbackBackoffSeconds: [Int] = [2, 5, 15, 30, 60]
 
     private let directoryURL: URL
     private let fileURL: URL
@@ -351,14 +348,15 @@ private final class PairedDevicesWatcher: @unchecked Sendable {
     private let queue = DispatchQueue(label: "app.ohm.ohmd.paired-watch")
     private var dirSource: DispatchSourceFileSystemObject?
     private var fallbackTimer: DispatchSourceTimer?
-    private var lastStamp: FileStamp?
+    private var fallbackStep = 0
+    private var lastStamp: PairedArchiveStamp?
     private var stopped = false
 
     init(directoryURL: URL, fileURL: URL, onChange: @escaping @Sendable () -> Void) {
         self.directoryURL = directoryURL
         self.fileURL = fileURL
         self.onChange = onChange
-        self.lastStamp = Self.readStamp(path: fileURL.path)
+        self.lastStamp = PairedArchiveStamp.read(path: fileURL.path)
     }
 
     func start() {
@@ -380,17 +378,27 @@ private final class PairedDevicesWatcher: @unchecked Sendable {
 
     private func updateFallbackTimer() {
         if dirSource != nil {
+            fallbackStep = 0
             cancelFallbackTimer()
             return
         }
-        guard fallbackTimer == nil, !stopped else { return }
-        let timer = DispatchSource.makeTimerSource(queue: queue)
-        timer.schedule(deadline: .now() + .seconds(2), repeating: .seconds(2), leeway: .milliseconds(500))
-        timer.setEventHandler { [weak self] in
-            self?.checkForChange()
+        guard !stopped else { return }
+        // Exponentially back off while the DeviceLink directory does not exist yet so idle `ohmd`
+        // stays near zero wakeups/min.
+        let delay = Self.fallbackBackoffSeconds[min(fallbackStep, Self.fallbackBackoffSeconds.count - 1)]
+        if fallbackStep < Self.fallbackBackoffSeconds.count - 1 {
+            fallbackStep += 1
         }
-        fallbackTimer = timer
-        timer.resume()
+        let timer = fallbackTimer ?? {
+            let made = DispatchSource.makeTimerSource(queue: queue)
+            made.setEventHandler { [weak self] in
+                self?.checkForChange()
+            }
+            fallbackTimer = made
+            made.resume()
+            return made
+        }()
+        timer.schedule(deadline: .now() + .seconds(delay), leeway: .seconds(max(1, delay / 4)))
     }
 
     private func cancelFallbackTimer() {
@@ -426,21 +434,10 @@ private final class PairedDevicesWatcher: @unchecked Sendable {
         guard !stopped else { return }
         installDirSourceIfNeeded()
         updateFallbackTimer()
-        let current = Self.readStamp(path: fileURL.path)
+        let current = PairedArchiveStamp.read(path: fileURL.path)
         guard current != lastStamp else { return }
         lastStamp = current
         onChange()
-    }
-
-    private static func readStamp(path: String) -> FileStamp? {
-        var st = stat()
-        guard stat(path, &st) == 0 else { return nil }
-        return FileStamp(
-            inode: st.st_ino,
-            size: st.st_size,
-            mtimeSec: st.st_mtimespec.tv_sec,
-            mtimeNsec: st.st_mtimespec.tv_nsec
-        )
     }
 }
 
