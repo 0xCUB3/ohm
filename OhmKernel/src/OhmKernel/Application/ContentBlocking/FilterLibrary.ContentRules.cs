@@ -1,4 +1,3 @@
-using System.Buffers;
 using System.Text;
 using System.Text.Json;
 
@@ -160,7 +159,6 @@ internal sealed partial class FilterLibrary {
             resolved.Add(text.Resolved(conditions));
             if (name == CustomFiltersName) own = resolved[^1];
         }
-        var rules = ContentFilter.ContentRulesFor(resolved);
         // The lists' hiding goes through the cosmetic bridge on every
         // engine: the generic rules as elements appear, and the sites' own
         // from its first answer. In the lists, a site's hiding rule matches
@@ -169,42 +167,39 @@ internal sealed partial class FilterLibrary {
         // rules, which WebKit applies before a page first renders and in a
         // sheet the page can neither reach nor outrank.
         // Own filters that only block hide nothing, and are not converted twice.
-        var ownHiding = own is null || !ContainsCosmeticRule(own) ? [] : ContentFilter.ContentRulesFor([own]).Rules.Where(Hides);
-        rules = rules with { Rules = [.. rules.Rules.Where(rule => !Hides(rule)).Concat(ownHiding)] };
-        return new([.. Split(rules).Select((source, index) => Keep(Identifier(key, index), source))]);
+        List<byte[]> hiding = [];
+        if (own is not null && ContainsCosmeticRule(own)) {
+            hiding = ContentFilter.WithContentRules([own], (json, selected) => {
+                var kept = new List<byte[]>(selected.Rules.Count);
+                foreach (var range in selected.Rules) kept.Add(json[range].ToArray());
+                return kept;
+            }, Hides);
+        }
+        return ContentFilter.WithContentRules(resolved, (json, rules) => Split(key, json, rules, hiding), rule => !Hides(rule));
     }
 
-    /// Whether a converted rule hides elements rather than blocking a load:
-    /// its action's type, never a trigger that merely spells the same word.
-    private static bool Hides(string rule) {
-        if (!rule.Contains("css-display-none", StringComparison.Ordinal)) return false;
-        int maxBytes = Encoding.UTF8.GetMaxByteCount(rule.Length);
-        byte[]? rented = maxBytes > 512 ? ArrayPool<byte>.Shared.Rent(maxBytes) : null;
-        Span<byte> buffer = rented is null ? stackalloc byte[512] : rented;
-        try {
-            int length = Encoding.UTF8.GetBytes(rule, buffer);
-            var reader = new Utf8JsonReader(buffer[..length]);
-            if (!reader.Read() || reader.TokenType != JsonTokenType.StartObject) return false;
+    /// Whether the action hides elements, not merely a trigger spelling the same word.
+    private static bool Hides(ReadOnlySpan<byte> rule) {
+        if (rule.IndexOf("css-display-none"u8) < 0) return false;
+        var reader = new Utf8JsonReader(rule);
+        if (!reader.Read() || reader.TokenType != JsonTokenType.StartObject) return false;
+        while (reader.Read() && reader.TokenType == JsonTokenType.PropertyName) {
+            bool action = reader.ValueTextEquals("action"u8);
+            reader.Read();
+            if (!action) {
+                reader.Skip();
+                continue;
+            }
+            if (reader.TokenType != JsonTokenType.StartObject) return false;
             while (reader.Read() && reader.TokenType == JsonTokenType.PropertyName) {
-                bool action = reader.ValueTextEquals("action"u8);
+                bool type = reader.ValueTextEquals("type"u8);
                 reader.Read();
-                if (!action) {
-                    reader.Skip();
-                    continue;
-                }
-                if (reader.TokenType != JsonTokenType.StartObject) return false;
-                while (reader.Read() && reader.TokenType == JsonTokenType.PropertyName) {
-                    bool type = reader.ValueTextEquals("type"u8);
-                    reader.Read();
-                    if (type) return reader.TokenType == JsonTokenType.String && reader.ValueTextEquals("css-display-none"u8);
-                    reader.Skip();
-                }
-                return false;
+                if (type) return reader.TokenType == JsonTokenType.String && reader.ValueTextEquals("css-display-none"u8);
+                reader.Skip();
             }
             return false;
-        } finally {
-            if (rented is not null) ArrayPool<byte>.Shared.Return(rented);
         }
+        return false;
     }
 
     /// Whether `text` holds a hiding rule, or an exception to one, by the
@@ -221,20 +216,40 @@ internal sealed partial class FilterLibrary {
     /// The compiled lists for `rules`: as many rules as fit beside every
     /// exception, the exceptions after them in each list, since an exception
     /// reaches only the rules before it in its own list.
-    private static IEnumerable<string> Split(ContentFilter.ContentRules rules) {
+    private ContentRuleListSet Split(string key, ReadOnlySpan<byte> json, ContentFilter.ContentRules rules,
+        List<byte[]> hiding) {
         int room = RulesPerList - rules.Exceptions.Count;
         if (room <= 0) throw new InvalidOperationException("The lists hold more exceptions than one compiled list can.");
-        string exceptions = string.Join(',', rules.Exceptions);
-        for (int start = 0; start < rules.Rules.Count; start += room) {
-            int end = Math.Min(start + room, rules.Rules.Count);
-            var source = new StringBuilder((end - start) * 96 + exceptions.Length + 2).Append('[');
-            for (int index = start; index < end; index++) {
-                if (index > start) source.Append(',');
-                source.Append(rules.Rules[index]);
+        var identifiers = new List<string>();
+        int count = rules.Rules.Count + hiding.Count;
+        for (int start = 0; start < count; start += room) {
+            string identifier = Identifier(key, identifiers.Count);
+            string? path = folder is null ? null : RulesPath(identifier);
+            if (path is not null) Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+            // File-backed sessions never build a shard-sized string. A core
+            // without a directory must still answer Source from memory.
+            using (Stream output = path is null ? new MemoryStream()
+                : new FileStream(path + ".pending", FileMode.Create, FileAccess.Write, FileShare.None, 65536)) {
+                output.WriteByte((byte)'[');
+                int end = Math.Min(start + room, count);
+                for (int index = start; index < end; index++) {
+                    if (index > start) output.WriteByte((byte)',');
+                    output.Write(index < rules.Rules.Count ? json[rules.Rules[index]] : hiding[index - rules.Rules.Count]);
+                }
+                foreach (var exception in rules.Exceptions) {
+                    output.WriteByte((byte)',');
+                    output.Write(json[exception]);
+                }
+                output.WriteByte((byte)']');
+                if (output is MemoryStream memory) {
+                    string source = Encoding.UTF8.GetString(memory.GetBuffer(), 0, (int)memory.Length);
+                    lock (gate) heldSources[identifier] = source;
+                }
             }
-            if (exceptions.Length > 0) source.Append(',').Append(exceptions);
-            yield return source.Append(']').ToString();
+            if (path is not null) File.Move(path + ".pending", path, overwrite: true);
+            identifiers.Add(identifier);
         }
+        return new(identifiers);
     }
 
     /// The key of the rules `inputs` convert to on this platform: it changes
@@ -292,16 +307,6 @@ internal sealed partial class FilterLibrary {
         } catch (Exception error) when (error is IOException or UnauthorizedAccessException) {
             return null;
         }
-    }
-
-    /// Keeps a compiled list's source and answers its identifier.
-    private string Keep(string identifier, string source) {
-        if (folder is null) {
-            lock (gate) heldSources[identifier] = source;
-            return identifier;
-        }
-        WriteAtomically(RulesPath(identifier), Encoding.UTF8.GetBytes(source));
-        return identifier;
     }
 
     private string RulesPath(string identifier) => Path.Combine(folder!, "rules", identifier + ".json");

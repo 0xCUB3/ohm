@@ -1,6 +1,6 @@
-import OhmKernelABI
 import Foundation
 import OSLog
+import OhmKernelABI
 
 extension OhmKernel {
     // MARK: - Static Variables
@@ -137,13 +137,14 @@ private func receiveEngineAnswer(_ context: UnsafeMutableRawPointer?, _ bytes: U
 private func relayEngineCommand(_ context: UnsafeMutableRawPointer?, _ bytes: UnsafePointer<UInt8>?, _ length: Int) {
     guard let context else { return }
     let relay = Unmanaged<Engines.Relay>.fromOpaque(context).takeUnretainedValue()
-    var reader = WireReader(bytes.map { Array(UnsafeBufferPointer(start: $0, count: length)) } ?? [])
-    let command: EngineCommand
-    do {
-        command = try EngineCommand(from: &reader)
-        try reader.finish()
-    } catch {
-        preconditionFailure("The core's engine command does not decode (\(error)). Rebuild the core.")
+    let command = WireReader.withBorrowedBytes(bytes, count: length) { reader in
+        do {
+            let command = try EngineCommand(from: &reader)
+            try reader.finish()
+            return command
+        } catch {
+            preconditionFailure("The core's engine command does not decode (\(error)). Rebuild the core.")
+        }
     }
     MainActor.assumeIsolated { relay.engines?.run(command, on: relay.kind) }
 }

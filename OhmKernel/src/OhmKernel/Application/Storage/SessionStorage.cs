@@ -80,8 +80,10 @@ internal sealed class SessionStorage : IDisposable {
     private readonly object queue = new();
     /// One writer at a time, and the only owner of the connection.
     private readonly Lock writing = new();
-    /// The bytes of every part the file holds, as last committed.
-    private readonly Dictionary<string, byte[]> written;
+    /// Keep only lengths. Different sizes need no comparison and equal
+    /// sizes can be compared against SQLite without retaining a second copy
+    /// of every Space's encoded history between saves.
+    private readonly Dictionary<string, int> written;
     private SessionState? writtenSession;
     private NativeSyncJournal? writtenJournal;
     /// The newest accepted session revision not yet written.
@@ -139,7 +141,7 @@ internal sealed class SessionStorage : IDisposable {
         NativeSyncJournal? journal, DeviceRecords? device, CloudTransportRecord? cloudTransport, Action<Change> announce) {
         Directory = directory;
         this.connection = connection;
-        written = parts;
+        written = parts.ToDictionary(part => part.Key, part => part.Value.Length, StringComparer.Ordinal);
         Device = device ?? DeviceRecords.Empty;
         CloudTransport = cloudTransport;
         writtenDevice = device;
@@ -493,7 +495,7 @@ internal sealed class SessionStorage : IDisposable {
                 foreach (var part in removals) connection.Remove(part);
                 if (writesDevice) connection.WriteDevice(device!, writtenDevice);
             });
-            foreach (var (part, data) in puts) written[part] = data;
+            foreach (var (part, data) in puts) written[part] = data.Length;
             foreach (var part in removals) written.Remove(part);
             if (writesDevice) writtenDevice = device;
         }
@@ -509,7 +511,8 @@ internal sealed class SessionStorage : IDisposable {
     }
 
     private void AddIfChanged(List<(string Part, byte[] Data)> puts, StoragePart part, byte[] data) {
-        if (!written.TryGetValue(part.Name, out var current) || !current.AsSpan().SequenceEqual(data)) puts.Add((part.Name, data));
+        if (!written.TryGetValue(part.Name, out var length) || length != data.Length || !connection.Holds(part.Name, data))
+            puts.Add((part.Name, data));
     }
 
     private void RequireOpen() {

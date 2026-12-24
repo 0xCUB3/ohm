@@ -51,11 +51,9 @@ internal sealed class ContentFilter : IDisposable {
     /// One network request a page makes, from the document at `SourceUrl`.
     public sealed record Request(string Url, string SourceUrl, RequestKind Kind, RequestMethod Method = RequestMethod.Get);
 
-    /// Filter lists as WebKit content rules, each rule its JSON text: the rules
-    /// that block or hide, and the `ignore-previous-rules` exceptions that must
-    /// follow them in every compiled list they are split into, since an
-    /// exception in one list never reaches another.
-    public sealed record ContentRules(IReadOnlyList<string> Rules, IReadOnlyList<string> Exceptions);
+    /// Offsets in the native converter's UTF-8 answer. Exceptions follow
+    /// the blocking rules in every shard, even when the rules are split.
+    public sealed record ContentRules(List<Range> Rules, List<Range> Exceptions);
 
     /// What a page hides by the filter's site rules: selectors to hide, the
     /// generic selectors those rules exempt, whether the site turns generic
@@ -186,25 +184,23 @@ internal sealed class ContentFilter : IDisposable {
         return Take(ref buffer);
     }
 
-    /// `lists` converted to WebKit content rules.
-    public static unsafe ContentRules ContentRulesFor(IReadOnlyList<string> lists) {
+    /// Lends the converted JSON to `use` until it has consumed the selected
+    /// rules. Neither the answer nor individual rules need managed copies.
+    public static unsafe T WithContentRules<T>(IReadOnlyList<string> lists,
+        Func<ReadOnlySpan<byte>, ContentRules, T> use, Func<ReadOnlySpan<byte>, bool>? include = null) {
         ArgumentNullException.ThrowIfNull(lists);
         RequireCompatibleLibrary();
-        byte[] json = [];
+        Allocation answer = default;
         Lend(lists, (texts, count) => {
             Allocation buffer = default;
             Require(ohm_content_filter_content_rules(texts, count, &buffer), "convert its lists to content rules");
-            json = Take(ref buffer);
+            answer = buffer;
         });
-        return ContentRulesIn(json);
+        return Read(ref answer, json => use(json, ContentRulesIn(json, include)));
     }
 
-    /// The rules and exceptions of the converted `json`, each as its own JSON.
-    /// A reader takes them, never a document: a document of this size rents
-    /// tens of megabytes from the shared array pool, which keeps them once it
-    /// is done, long after the conversion.
-    private static ContentRules ContentRulesIn(byte[] json) {
-        List<string>? rules = null, exceptions = null;
+    private static ContentRules ContentRulesIn(ReadOnlySpan<byte> json, Func<ReadOnlySpan<byte>, bool>? include) {
+        List<Range>? rules = null, exceptions = null;
         var reader = new Utf8JsonReader(json);
         if (!reader.Read() || reader.TokenType != JsonTokenType.StartObject)
             throw new InvalidOperationException("The converted rules are not an object.");
@@ -221,7 +217,8 @@ internal sealed class ContentFilter : IDisposable {
             while (reader.Read() && reader.TokenType != JsonTokenType.EndArray) {
                 int start = (int)reader.TokenStartIndex;
                 reader.Skip();
-                texts.Add(Encoding.UTF8.GetString(json, start, (int)reader.BytesConsumed - start));
+                var range = start..(int)reader.BytesConsumed;
+                if (texts == exceptions || include is null || include(json[range])) texts.Add(range);
             }
         }
         RequireEnd(ref reader);
@@ -314,12 +311,11 @@ internal sealed class ContentFilter : IDisposable {
 
     /// What the library answers for a page at `url`.
     private unsafe PageResources DescribedPage(string url) {
-        var json = LendText(url, text => {
+        return LendText(url, text => {
             Allocation buffer = default;
             Require(ohm_content_filter_page_resources(Handle, text, &buffer), "describe a page");
-            return Take(ref buffer);
+            return Read(ref buffer, PageResourcesIn);
         });
-        return PageResourcesIn(json);
     }
 
     /// The page resources the library's `json` describes, read without a

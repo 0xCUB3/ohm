@@ -175,14 +175,16 @@ final class BrowserStore {
     @discardableResult
     func selectAdjacentTab(_ direction: AdjacentDirection) -> UUID? {
         let shown = shownTab?.id
+        var selected: UUID?
         guard
             sendWindowIntent(
                 ShowAdjacentTab(windowID: windowID, direction: direction),
                 requiresChange: {
-                    shownTab?.id != nil && shownTab?.id != shown
+                    selected = shownTab?.id
+                    return selected != nil && selected != shown
                 })
         else { return nil }
-        return shownTab?.id
+        return selected
     }
 
     /// Shows the tab of this window's Space used most recently other than the

@@ -212,10 +212,7 @@ final class OhmKernel {
     /// `state`. An intent that does not apply to the current state returns none.
     @discardableResult
     func send(_ intent: some Intent) throws(Rejection) -> [Change] {
-        var writer = WireWriter()
-        intent.encodeIntent(into: &writer)
-        var reader = try call(ohm_app_dispatch, writer, "send \(type(of: intent))")
-        let changes = Self.decodeChanges(from: &reader, "\(type(of: intent))")
+        let changes = try dispatch(intent)
         apply(changes)
         return changes
     }
@@ -293,10 +290,7 @@ final class OhmKernel {
     /// nothing.
     @discardableResult
     nonisolated func deliver(_ intent: some CloudSyncIntent) throws(Rejection) -> [Change] {
-        var writer = WireWriter()
-        intent.encodeIntent(into: &writer)
-        var reader = try call(ohm_app_dispatch, writer, "send \(type(of: intent))")
-        let receipts = Self.decodeChanges(from: &reader, "\(type(of: intent))")
+        let receipts = try dispatch(intent)
         // The wake queued the drain that brings what the intent changed before
         // the core answered, so this runs after it.
         DispatchQueue.main.async { [self] in
@@ -312,10 +306,7 @@ final class OhmKernel {
     /// that refused it or the save that failed; either changed nothing.
     @discardableResult
     nonisolated func transport(_ intent: some CloudTransportIntent) throws(Rejection) -> [Change] {
-        var writer = WireWriter()
-        intent.encodeIntent(into: &writer)
-        var reader = try call(ohm_app_dispatch, writer, "send \(type(of: intent))")
-        return Self.decodeChanges(from: &reader, "\(type(of: intent))")
+        try dispatch(intent)
     }
 
     /// Returns once every sync stage the core queued before the call has
@@ -344,13 +335,8 @@ final class OhmKernel {
     nonisolated func query<Question: Query>(_ query: Question) throws(Rejection) -> Question.Answer {
         var writer = WireWriter()
         query.encodeQuery(into: &writer)
-        var reader = try call(ohm_app_query, writer, "answer \(Question.self)")
-        do {
-            let answer = try Question.decodeAnswer(from: &reader)
-            try reader.finish()
-            return answer
-        } catch {
-            preconditionFailure("The core's answer to \(Question.self) does not decode (\(error)). Rebuild the core.")
+        return try call(ohm_app_query, writer, "answer \(Question.self)") {
+            Self.decodeAnswer(Question.self, from: &$0)
         }
     }
 
@@ -372,7 +358,14 @@ final class OhmKernel {
         case OHM_REJECTED: throw rejection(in: buffer)
         default: buildBug(status, "answer \(Question.self) without a core")
         }
-        var reader = WireReader(buffer.bytes.map { Array(UnsafeBufferPointer(start: $0, count: buffer.length)) } ?? [])
+        return WireReader.withBorrowedBytes(buffer.bytes, count: buffer.length) {
+            decodeAnswer(Question.self, from: &$0)
+        }
+    }
+
+    nonisolated private static func decodeAnswer<Question: Query>(
+        _ question: Question.Type, from reader: inout WireReader
+    ) -> Question.Answer {
         do {
             let answer = try Question.decodeAnswer(from: &reader)
             try reader.finish()
@@ -401,9 +394,9 @@ final class OhmKernel {
         let status = ohm_app_drain(handle, &buffer)
         defer { ohm_buffer_free(&buffer) }
         guard status == OHM_OK else { Self.buildBug(status, "drain its changes") }
-        let length = buffer.length
-        var reader = WireReader(buffer.bytes.map { Array(UnsafeBufferPointer(start: $0, count: length)) } ?? [])
-        let changes = Self.decodeChanges(from: &reader, "its own work")
+        let changes = WireReader.withBorrowedBytes(buffer.bytes, count: buffer.length) {
+            Self.decodeChanges(from: &$0, "its own work")
+        }
         apply(changes)
         resumeSaveWaiters()
         return changes
@@ -579,17 +572,24 @@ final class OhmKernel {
     private typealias Entry = (UInt64, UnsafePointer<UInt8>?, Int, UnsafeMutablePointer<ohm_buffer_t>?) ->
         ohm_status_t
 
-    /// Calls one entry point and returns a reader over its answer, or throws
-    /// the rejection it answered instead.
-    nonisolated private func call(
-        _ entry: Entry, _ writer: WireWriter, _ action: @autoclosure () -> String
-    ) throws(Rejection) -> WireReader {
+    nonisolated private func dispatch(_ intent: some Intent) throws(Rejection) -> [Change] {
+        var writer = WireWriter()
+        intent.encodeIntent(into: &writer)
+        return try call(ohm_app_dispatch, writer, "send \(type(of: intent))") {
+            Self.decodeChanges(from: &$0, "\(type(of: intent))")
+        }
+    }
+
+    /// Decodes the answer before releasing the core's buffer.
+    nonisolated private func call<Result>(
+        _ entry: Entry, _ writer: WireWriter, _ action: @autoclosure () -> String, decode: (inout WireReader) -> Result
+    ) throws(Rejection) -> Result {
         var buffer = ohm_buffer_t()
         let status = writer.bytes.withUnsafeBufferPointer { entry(handle, $0.baseAddress, $0.count, &buffer) }
         defer { ohm_buffer_free(&buffer) }
         switch status {
         case OHM_OK:
-            return WireReader(buffer.bytes.map { Array(UnsafeBufferPointer(start: $0, count: buffer.length)) } ?? [])
+            return WireReader.withBorrowedBytes(buffer.bytes, count: buffer.length, decode: decode)
         case OHM_REJECTED:
             throw Self.rejection(in: buffer)
         default:
@@ -599,14 +599,14 @@ final class OhmKernel {
 
     /// The one rejection a refused call left in `buffer`.
     nonisolated static func rejection(in buffer: ohm_buffer_t) -> Rejection {
-        let length = buffer.length
-        var reader = WireReader(buffer.bytes.map { Array(UnsafeBufferPointer(start: $0, count: length)) } ?? [])
-        do {
-            let rejection = try Rejection(from: &reader)
-            try reader.finish()
-            return rejection
-        } catch {
-            preconditionFailure("The core's rejection does not decode (\(error)). Rebuild the core.")
+        WireReader.withBorrowedBytes(buffer.bytes, count: buffer.length) { reader in
+            do {
+                let rejection = try Rejection(from: &reader)
+                try reader.finish()
+                return rejection
+            } catch {
+                preconditionFailure("The core's rejection does not decode (\(error)). Rebuild the core.")
+            }
         }
     }
 
@@ -698,8 +698,9 @@ private final class CoreWakeRelay: Sendable {
         let status = ohm_app_drain(handle, &buffer)
         defer { ohm_buffer_free(&buffer) }
         guard status == OHM_OK else { return }
-        var reader = WireReader(buffer.bytes.map { Array(UnsafeBufferPointer(start: $0, count: buffer.length)) } ?? [])
-        let changes = OhmKernel.decodeChanges(from: &reader, "final teardown")
+        let changes = WireReader.withBorrowedBytes(buffer.bytes, count: buffer.length) {
+            OhmKernel.decodeChanges(from: &$0, "final teardown")
+        }
         let failures = changes.compactMap(\.storageFailed?.reason)
         guard !failures.isEmpty else { return }
         stateLock.withLock {

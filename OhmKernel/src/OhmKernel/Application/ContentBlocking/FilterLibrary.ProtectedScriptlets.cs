@@ -105,20 +105,21 @@ internal sealed partial class FilterLibrary {
     /// device no longer holds that copy, which is then discarded unless a
     /// copy was written since `writes`.
     private string? VerifiedText(string name, string digest, long writes) {
-        string? text;
         if (folder is null) {
+            string? text;
             lock (gate) text = heldTexts.GetValueOrDefault(name);
+            if (text is not null && Digest(text) == digest) return text.TrimStart('\uFEFF');
         } else {
             // Keep a UTF-8 BOM, if present, for the digest; the normal file
             // reader removes it. This also rejects a file left ahead of its
             // saved state.
             try {
-                text = Encoding.UTF8.GetString(File.ReadAllBytes(Path.Combine(folder, "lists", name + ".txt")));
+                var bytes = File.ReadAllBytes(Path.Combine(folder, "lists", name + ".txt"));
+                if (Digest(bytes) == digest) return Encoding.UTF8.GetString(bytes).TrimStart('\uFEFF');
             } catch (Exception error) when (error is IOException or UnauthorizedAccessException) {
-                text = null;
+                // An unreadable copy is due again.
             }
         }
-        if (text is not null && Digest(text) == digest) return text.TrimStart('\uFEFF');
         DiscardMismatchedCopy(name, digest, writes);
         return null;
     }
