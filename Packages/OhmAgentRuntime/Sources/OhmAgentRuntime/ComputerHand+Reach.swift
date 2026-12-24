@@ -266,6 +266,6 @@ extension ComputerHand {
     }
 
     private var nothingShown: String {
-        "\(name) took it but shows no change\(stance == .front ? ", in front too" : ""). Look with `screenshot` before you repeat it."
+        "\(name) took it but shows no change\(stance == .front ? ", in front too" : ""). See what changed, or `read` it, before you repeat it."
     }
 }

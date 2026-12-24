@@ -30,6 +30,7 @@ struct OhmMacComputerScreen: ComputerScreen {
     private static let describing = Mutex<Set<pid_t>>([])
 
     private static let secureField = "AXSecureTextField"
+    private static let webArea = "AXWebArea"
     /// How long the person does nothing before an app comes forward over theirs. macOS says when they last typed twice a
     /// second, and half a second late, so this leaves them at least 0.6 seconds.
     private static let personPause = 1.6
@@ -202,7 +203,23 @@ struct OhmMacComputerScreen: ComputerScreen {
     /// A value as a person reads it: text, or a number such as a checkbox's.
     func value(of element: Element) -> String? {
         let value = Self.attribute(element.native, kAXValueAttribute)
-        return value as? String ?? (value as? NSNumber)?.stringValue
+        let text = value as? String ?? (value as? NSNumber)?.stringValue
+        guard text?.isEmpty != false, let whole = editorRange(of: element) else { return text }
+        var held: CFTypeRef?
+        AXUIElementCopyParameterizedAttributeValue(
+            element.native, "AXStringForTextMarkerRange" as CFString, whole, &held)
+        return held as? String ?? text
+    }
+
+    /// All of a page that is itself an editor, such as the message in Mail, which has its text in no value.
+    private func editorRange(of element: Element) -> CFTypeRef? {
+        guard Self.string(element.native, kAXRoleAttribute) == Self.webArea,
+            Self.isSettable(element.native, kAXValueAttribute)
+        else { return nil }
+        var range: CFTypeRef?
+        AXUIElementCopyParameterizedAttributeValue(
+            element.native, "AXTextMarkerRangeForUIElement" as CFString, element.native, &range)
+        return range
     }
 
     func describeFully() -> Bool {
@@ -337,6 +354,9 @@ struct OhmMacComputerScreen: ComputerScreen {
     }
 
     func selectText(_ text: String?, in element: Element) -> Bool {
+        if text == nil, let whole = editorRange(of: element) {
+            return Self.set(element.native, "AXSelectedTextMarkerRange", whole)
+        }
         guard let held = value(of: element) as NSString?,
             Self.isSettable(element.native, kAXSelectedTextRangeAttribute)
         else { return false }
@@ -377,7 +397,7 @@ struct OhmMacComputerScreen: ComputerScreen {
         }
         // A web page says it took text at the caret when it didn't, and takes a whole value. An editor in it, which
         // looks the same as any field of several lines, would show the text without its page knowing, so it gets keys.
-        return Self.string(element.native, kAXRoleAttribute) != kAXTextAreaRole
+        return ![kAXTextAreaRole, Self.webArea].contains(Self.string(element.native, kAXRoleAttribute))
             && (replaceValue(of: element, with: text) || insertAtCaret(text, in: element))
     }
 

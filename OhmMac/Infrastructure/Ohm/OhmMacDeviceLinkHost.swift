@@ -484,7 +484,8 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
         else { return .refused(String(localized: "The chat can’t move now.")) }
         var request = request
         request.destination = request.destination ?? device
-        ask.moves[thread.id] = .underway("")
+        let mac = ask.hosts.first { $0.id == request.destination }?.name
+        ask.moves[thread.id] = .underway(mac ?? String(localized: "another Mac"))
         let answer = await mover.send(request)
         ask.moves[thread.id] = nil
         if case .moved = answer { ask.deleteThread(thread.id) }

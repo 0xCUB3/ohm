@@ -182,6 +182,7 @@ final class OhmBrowserBridgeBoundaryTests: XCTestCase {
         turn.attachments = [BrowserAskAttachment(fileURL: picture)]
         let chat = BrowserAskThread(id: UUID(), title: "Trip", workspacePath: folder.path, turns: [turn])
         ask.threads = [chat]
+        defer { ask.threads.map(\.id).forEach(ask.deleteThread) }
         var isReachable = false
         var taking: OhmChatMover?
         let mover = OhmChatMover(
@@ -202,7 +203,6 @@ final class OhmBrowserBridgeBoundaryTests: XCTestCase {
         let answer = await mover.send(request)
         guard case .moved(let id, _) = answer else { return XCTFail("\(answer)") }
         let moved = try XCTUnwrap(ask.thread(id))
-        defer { ask.deleteThread(id) }
         XCTAssertEqual(moved.turns.map(\.reply), ["Done"])
         XCTAssertNotEqual(moved.turns.first?.id, turn.id)
         XCTAssertEqual(moved.workspacePath.map { URL(filePath: $0).lastPathComponent }, place)

@@ -77,6 +77,12 @@
       "category": "fixed",
       "message": "Agents no longer give up on an app that isn’t open, or on a page they need to sign in to.",
       "platforms": ["mac"]
+    },
+    {
+      "id": "computer-use-writes-in-mail",
+      "category": "fixed",
+      "message": "Agents write whole messages in Mail and other rich text editors, not only the first line.",
+      "platforms": ["mac"]
     }
   ]
 }
