@@ -1,75 +1,61 @@
 import SwiftUI
-import UIKit
 
-/// Every tab of the Space at once: open tabs as pictures of their pages, saved
-/// tabs and folders under them, and the Spaces along the bottom.
+/// The tab overview on iPhone and iPad, as Safari's on iOS and iPadOS 27: a
+/// Space's tabs, with bars over them to search, start or leave them and to go
+/// to another Space or Private Browsing.
 ///
-/// It lies under the page, which shrinks into its card here, so its own bar is
-/// `OrbitMobileOverviewBar`, over the page. It is there before anyone asks for
-/// it, scrolled to the shown tab.
-struct OrbitMobileTabOverview: View, Equatable {
+/// Only the bars read how far the overview is up, so a finger bringing it up
+/// redraws nothing else.
+struct OrbitMobileTabOverview: View {
     // MARK: - Static Variables
 
-    private static let controlSize: CGFloat = 44
-    /// Where the bar begins: clear of the window's own buttons, which a narrow
-    /// iPad window has in that corner.
-    private static let leadingInset: CGFloat = UIDevice.current.userInterfaceIdiom == .pad ? 104 : 16
+    private static let gap: CGFloat = 10
 
     // MARK: - Variables
 
     let model: MobileBrowserRootModel
     let hasDownloads: Bool
-    let frames: OrbitMobileCardFrames
-    let togglePrivateBrowsing: () -> Void
 
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(BrowserSync.self) private var sync: BrowserSync?
     @Environment(\.verticalSizeClass) private var verticalSizeClass
-    @State private var slide = OrbitMobileSpaceSlide.Direction()
     @State private var isSearching = false
     @State private var query = ""
     @FocusState private var isFieldFocused: Bool
 
-    private var browser: BrowserStore { model.browser }
-    /// A phone on its side has the overview's two bars in one row.
-    private var barIsOnTop: Bool { verticalSizeClass == .compact }
+    private var overview: OrbitMobileOverviewTransition { model.overview }
+    /// Whether one bar along the top holds everything.
+    private var hasOneBar: Bool { model.isWide || verticalSizeClass == .compact }
+    private var controlSize: CGFloat { model.isWide ? 42 : 44 }
 
     // MARK: - Body
 
     var body: some View {
         ZStack {
-            if let space = browser.shownSpace, !model.selectedSpaceIsLocked {
-                OrbitUnboxedTabListView(model: model, space: space, cardFrames: frames, query: query) { id in
-                    if id != browser.shownTab?.id { model.tabPictures.landingTabID = id }
-                    model.selectTab(id)
-                    model.send(.close)
-                }
-                .id(space.id)
-                .transition(
-                    OrbitMobileSpaceSlide(
-                        direction: slide.follow(space.id, in: browser.spaceModels.map(\.id)),
-                        reduceMotion: reduceMotion)
-                )
+            Color(uiColor: OrbitMobileTokens.canvas).ignoresSafeArea()
+            GeometryReader { proxy in
+                OrbitMobileOverviewGrid(model: model, sync: sync, query: query, insets: proxy.safeAreaInsets)
+                    .ignoresSafeArea()
+            }
+            OrbitMobileOverviewEmptyState(model: model, sync: sync, query: query)
+            OrbitMobileOverviewFocusLayer(overview: overview).ignoresSafeArea()
+        }
+        .safeAreaInset(edge: .top, spacing: 0) {
+            topBar.modifier(OrbitMobileOverviewBarStyle(overview: overview, edge: .top))
+        }
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            if !hasOneBar, !isSearching {
+                bottomBar.modifier(OrbitMobileOverviewBarStyle(overview: overview, edge: .bottom))
             }
         }
-        .animation(
-            reduceMotion ? OrbitMobileTokens.contentMotion : OrbitMobileTokens.pageMotion,
-            value: browser.selectedSpaceID
-        )
-        .safeAreaBar(edge: .top, spacing: 0) { topBar }
-        .safeAreaBar(edge: .bottom, spacing: 0) {
-            if !barIsOnTop { Color.clear.frame(height: OrbitMobileOverviewBar.height) }
-        }
+        .opacity(overview.phase == .closed ? 0 : 1)
+        .allowsHitTesting(overview.phase.isOpenOrOpening)
         .accessibilityElement(children: .contain)
-        .accessibilityAction(.escape) { if isSearching { endSearch() } else { model.send(.close) } }
-        .modifier(OrbitMobileOverviewLanding(model: model, frames: frames, left: endSearch))
-        .onDisappear { frames.forgetAll() }
-    }
-
-    // MARK: - Actions - Comparing
-
-    /// Everything else it shows it reads from the model, so nothing around it makes its cards again.
-    nonisolated static func == (one: Self, other: Self) -> Bool {
-        one.frames === other.frames && one.hasDownloads == other.hasDownloads
+        .accessibilityAddTraits(overview.phase.isOpenOrOpening ? .isModal : [])
+        .accessibilityAction(.escape) { if isSearching { endSearch() } else { overview.close() } }
+        .onChange(of: overview.phase) { _, phase in
+            if phase == .closing { isFieldFocused = false }
+            if phase == .closed { endSearch() }
+        }
     }
 
     // MARK: - Actions - Bars
@@ -77,38 +63,50 @@ struct OrbitMobileTabOverview: View, Equatable {
     private var topBar: some View {
         GlassEffectContainer {
             if isSearching {
-                searchBar
+                searchBar.frame(maxWidth: 560)
             } else {
-                HStack {
-                    if barIsOnTop { moreMenu.glassEffect(.regular.interactive(), in: .circle) }
-                    Button("Search Tabs", systemImage: "magnifyingglass") {
-                        isSearching = true
-                        isFieldFocused = true
+                HStack(spacing: Self.gap) {
+                    HStack(spacing: Self.gap) {
+                        if model.isWide, !model.showsSidebar {
+                            control("Sidebar", "sidebar.left", action: model.toggleSidebar)
+                        }
+                        if hasOneBar { moreMenu } else { searchButton }
+                        if hasDownloads {
+                            control("Downloads", "arrow.down.circle", action: model.presentDownloads)
+                        }
                     }
-                    .frame(width: Self.controlSize, height: Self.controlSize)
-                    .contentShape(.circle)
-                    .glassEffect(.regular.interactive(), in: .circle)
-                    if hasDownloads {
-                        Button("Downloads", systemImage: "arrow.down.circle", action: model.presentDownloads)
-                            .frame(width: Self.controlSize, height: Self.controlSize)
-                            .contentShape(.circle)
-                            .glassEffect(.regular.interactive(), in: .circle)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    if hasOneBar { OrbitMobileOverviewSwitcher(model: model).layoutPriority(1) }
+                    HStack(spacing: Self.gap) {
+                        if hasOneBar {
+                            searchButton
+                            newTabButton
+                            doneButton
+                        } else {
+                            moreMenu
+                        }
                     }
-                    Spacer()
-                    if !barIsOnTop { moreMenu.glassEffect(.regular.interactive(), in: .circle) }
+                    .frame(maxWidth: .infinity, alignment: .trailing)
                 }
             }
         }
-        .frame(height: barIsOnTop ? OrbitMobileOverviewBar.height - 8 : nil)
-        .labelStyle(.iconOnly)
-        .buttonStyle(.plain)
-        .font(.title3)
-        .dynamicTypeSize(OrbitMobileTokens.barTextLimit)
-        .padding(.leading, Self.leadingInset)
-        // On its side a phone has New Tab and Done in this row.
-        .padding(.trailing, barIsOnTop && isSearching ? 136 : 16)
-        .padding(.top, barIsOnTop ? 8 : 0)
+        .frame(maxWidth: .infinity)
+        .padding(.top, model.isWide ? 8 : 4)
         .padding(.bottom, 8)
+    }
+
+    /// New Tab, the Spaces and Done along the bottom of an upright phone.
+    private var bottomBar: some View {
+        HStack(spacing: 12) {
+            newTabButton
+            Spacer(minLength: 0)
+            OrbitMobileOverviewSwitcher(model: model)
+            Spacer(minLength: 0)
+            doneButton
+        }
+        .frame(maxWidth: OrbitMobileTokens.iphoneBarWidth + 24)
+        .padding(.top, 6)
+        .padding(.bottom, 4)
     }
 
     private var searchBar: some View {
@@ -123,258 +121,191 @@ struct OrbitMobileTabOverview: View, Equatable {
                 if !query.isEmpty {
                     Button("Clear", systemImage: "xmark.circle.fill") { query = "" }
                         .foregroundStyle(.secondary)
-                        .frame(width: 32, height: Self.controlSize)
+                        .frame(width: 32, height: controlSize)
                         .contentShape(.rect)
                 }
             }
             .font(.body)
             .padding(.leading, 14)
             .padding(.trailing, 6)
-            .frame(height: Self.controlSize)
+            .frame(height: controlSize)
             .glassEffect(.regular.interactive(), in: .capsule)
-            Button("Cancel", systemImage: "xmark", action: endSearch)
-                .frame(width: Self.controlSize, height: Self.controlSize)
-                .contentShape(.circle)
-                .glassEffect(.regular.interactive(), in: .circle)
+            control("Cancel", "xmark", action: endSearch)
         }
     }
 
     private func endSearch() {
-        guard isSearching else { return }
         isFieldFocused = false
         isSearching = false
         query = ""
     }
 
+    // MARK: - Actions - Controls
+
+    private func control(
+        _ title: LocalizedStringKey, _ symbol: String, glass: Glass = .regular, action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            Label(title, systemImage: symbol)
+                .frame(width: controlSize, height: controlSize)
+                .contentShape(.circle)
+        }
+        .glassEffect(glass.interactive(), in: .circle)
+    }
+
+    private var searchButton: some View {
+        control("Search Tabs", "magnifyingglass") {
+            isSearching = true
+            isFieldFocused = true
+        }
+    }
+
+    private var newTabButton: some View { control("New Tab", "plus", action: model.openNewTabAndSearch) }
+
+    private var doneButton: some View {
+        control("Done", "checkmark", glass: .regular.tint(.accentColor)) { overview.close() }
+            .foregroundStyle(.white)
+            .contextMenu {
+                if !model.selectedSpaceIsLocked {
+                    Button("Close All Tabs", systemImage: "xmark", role: .destructive, action: model.closeAllTabs)
+                        .labelStyle(.titleAndIcon)
+                }
+            }
+    }
+
     private var moreMenu: some View {
         Menu {
-            Button("History", systemImage: "clock") { model.send(.present(.history)) }
-            Button("Archive", systemImage: "archivebox") { model.send(.present(.archive)) }
-            Button("Downloads", systemImage: "arrow.down.circle", action: model.presentDownloads)
-            Divider()
-            OrbitMobilePrivateBrowsingButton(isPrivate: browser.isPrivateBrowsing) {
-                model.send(.close)
-                togglePrivateBrowsing()
+            Group {
+                Button("History", systemImage: "clock") { model.send(.present(.history)) }
+                Button("Archive", systemImage: "archivebox") { model.send(.present(.archive)) }
+                Button("Downloads", systemImage: "arrow.down.circle", action: model.presentDownloads)
+                Divider()
+                OrbitMobilePrivateBrowsingButton(
+                    isPrivate: model.browser.isPrivateBrowsing, toggle: model.togglePrivateTabs)
+                Button("Settings", systemImage: "gearshape") { model.openSettings() }
             }
-            Button("Settings", systemImage: "gearshape") { model.openSettings() }
+            .labelStyle(.titleAndIcon)
         } label: {
             Label("More", systemImage: "ellipsis")
-                .frame(width: Self.controlSize, height: Self.controlSize)
+                .frame(width: controlSize, height: controlSize)
                 .contentShape(.circle)
+        }
+        .glassEffect(.regular.interactive(), in: .circle)
+    }
+}
+
+/// What the overview's bars share: their controls' look, the ground the cards
+/// fade into under them, and that they come and go with the overview.
+private struct OrbitMobileOverviewBarStyle: ViewModifier {
+    let overview: OrbitMobileOverviewTransition
+    let edge: VerticalEdge
+
+    func body(content: Content) -> some View {
+        let bar =
+            content
+            .labelStyle(.iconOnly)
+            .buttonStyle(.plain)
+            .font(.title3)
+            .dynamicTypeSize(OrbitMobileTokens.barTextLimit)
+            .padding(.horizontal, 16)
+            .frame(maxWidth: .infinity)
+            .background {
+                let ground = Color(uiColor: OrbitMobileTokens.canvas)
+                LinearGradient(
+                    colors: [ground, ground.opacity(0.8), ground.opacity(0)],
+                    startPoint: edge == .top ? .top : .bottom, endPoint: edge == .top ? .bottom : .top
+                )
+                .ignoresSafeArea()
+                .allowsHitTesting(false)
+            }
+        // Out of sight it keeps its room, which the cards are laid out around.
+        if overview.phase == .closed {
+            bar.hidden()
+        } else {
+            bar.modifier(OrbitMobileOverviewFade(overview: overview, opacity: \.overviewBarOpacity))
         }
     }
 }
 
-/// Pictures the shown page whenever it has come to rest, in its card or over it, and clears the search once the
-/// overview is gone. Picturing takes the main thread, so it never happens while anything moves.
-private struct OrbitMobileOverviewLanding: ViewModifier {
-    // MARK: - Types
+/// A bar that comes and goes with the overview, which alone is drawn again as it does.
+struct OrbitMobileOverviewFade: ViewModifier {
+    let overview: OrbitMobileOverviewTransition
+    let opacity: KeyPath<OrbitMobileOverviewTransition, Double>
 
-    private struct Rest: Equatable {
-        let isShown: Bool
-        let tabID: UUID?
-        let isLoading: Bool
-        let isAway: Bool
-    }
-
-    // MARK: - Variables
-
-    let model: MobileBrowserRootModel
-    let frames: OrbitMobileCardFrames
-    let left: () -> Void
-
-    // MARK: - Body
-
-    func body(content: Content) -> some View {
-        let page = model.selectedPage
-        let rest = Rest(
-            isShown: model.presentation.surface == .overview, tabID: page?.tabID,
-            isLoading: page?.live.isLoading == true, isAway: frames.isShownAway)
-        content
-            .onChange(of: rest.isShown, initial: true) { _, isShown in if isShown { model.tabPictures.expect(page) } }
-            .task(id: rest) {
-                guard !rest.isAway, (try? await Task.sleep(for: OrbitMobileTokens.landing)) != nil else { return }
-                model.tabPictures.landingTabID = nil
-                if !rest.isShown { left() }
-                guard let page, !model.selectedSpaceIsLocked, rest.isShown || !rest.isLoading else { return }
-                model.tabPictures.capture(page)
-            }
-    }
+    func body(content: Content) -> some View { content.opacity(overview[keyPath: opacity]) }
 }
 
-/// New Tab, the Spaces and Done, along the bottom of the tab overview.
-struct OrbitMobileOverviewBar: View {
-    // MARK: - Static Variables
-
-    static let height: CGFloat = controlSize + 8
-    private static let controlSize: CGFloat = 48
-
-    // MARK: - Variables
-
+/// What stands for the cards where there are none.
+private struct OrbitMobileOverviewEmptyState: View {
     let model: MobileBrowserRootModel
+    let sync: BrowserSync?
+    let query: String
 
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Environment(\.verticalSizeClass) private var verticalSizeClass
-    @Namespace private var selection
-    @State private var editedSpace: SpaceSheet.Subject?
-
-    private var browser: BrowserStore { model.browser }
-
-    // MARK: - Body
+    private var hasTabs: Bool {
+        guard let space = model.browser.shownSpace else { return false }
+        return space.shownPins.contains(where: OrbitMobileTokens.isVisibleMobileTab)
+            || !OrbitUnboxedTabListView.savedEntries(in: space).isEmpty
+            || !OrbitUnboxedTabListView.openTabs(in: space).isEmpty
+            || !model.browser.isPrivateBrowsing && sync?.devices(in: space.id).contains { !$0.tabs.isEmpty } == true
+    }
 
     var body: some View {
         Group {
-            if verticalSizeClass == .compact {
-                // The menu of the overview itself is at the leading edge.
-                ZStack {
-                    spaceSwitcher.padding(.horizontal, 2 * Self.controlSize + 24)
-                    HStack(spacing: 12) {
-                        Spacer(minLength: 0)
-                        newTabButton
-                        doneButton
-                    }
+            if model.overview.phase == .closed || model.selectedSpaceIsLocked {
+                EmptyView()
+            } else if !query.trimmingCharacters(in: .whitespaces).isEmpty {
+                if model.tabs(matching: query).isEmpty { ContentUnavailableView.search(text: query) }
+            } else if !hasTabs {
+                if model.browser.isPrivateBrowsing {
+                    ContentUnavailableView("Private Browsing", systemImage: "hand.raised.fill")
+                } else {
+                    ContentUnavailableView("No Open Tabs", systemImage: "square.on.square")
                 }
-                .padding(.horizontal, 16)
-            } else {
-                HStack(spacing: 12) {
-                    newTabButton
-                    Spacer(minLength: 0)
-                    spaceSwitcher
-                    Spacer(minLength: 0)
-                    doneButton
-                }
-                .frame(maxWidth: OrbitMobileTokens.iphoneBarWidth - 8)
             }
         }
-        .labelStyle(.iconOnly)
-        .frame(maxWidth: .infinity)
-        .padding(.top, 8)
-        .dynamicTypeSize(OrbitMobileTokens.barTextLimit)
-    }
-
-    // MARK: - Actions - Buttons
-
-    private var newTabButton: some View {
-        Button("New Tab", systemImage: "plus", action: model.openNewTabAndSearch)
-            .font(.title3)
-            .frame(width: Self.controlSize, height: Self.controlSize)
-            .contentShape(.circle)
-            .buttonStyle(.plain)
-            .glassEffect(.regular.interactive(), in: .circle)
-    }
-
-    private var doneButton: some View {
-        Button("Done", systemImage: "checkmark") { model.send(.close) }
-            .font(.title3.weight(.medium))
-            .foregroundStyle(.white)
-            .frame(width: Self.controlSize, height: Self.controlSize)
-            .contentShape(.circle)
-            .buttonStyle(.plain)
-            .glassEffect(.regular.tint(.accentColor).interactive(), in: .circle)
-    }
-
-    // MARK: - Actions - Spaces
-
-    private var spaceSwitcher: some View {
-        ViewThatFits(in: .horizontal) {
-            spaceNames
-            ScrollViewReader { scroll in
-                ScrollView(.horizontal, showsIndicators: false) { spaceNames }
-                    .onAppear { scroll.scrollTo(browser.selectedSpaceID, anchor: .center) }
-                    .onChange(of: browser.selectedSpaceID) { _, id in
-                        withAnimation(reduceMotion ? nil : OrbitMobileTokens.tabMotion) {
-                            scroll.scrollTo(id, anchor: .center)
-                        }
-                    }
-            }
-        }
-        .frame(height: Self.controlSize)
-        .clipShape(.capsule)
-        .glassEffect(.regular, in: .capsule)
-        .sheet(item: $editedSpace) { SpaceSheet($0, browser: browser, access: model.spaceAccess) }
-    }
-
-    private var spaceNames: some View {
-        HStack(spacing: 0) {
-            ForEach(browser.spaceModels) { space in
-                let isShown = space.id == browser.selectedSpaceID
-                Button {
-                    withAnimation(reduceMotion ? nil : OrbitMobileTokens.tabMotion) { model.selectSpace(space.id) }
-                } label: {
-                    HStack(spacing: 6) {
-                        if model.spaceAccess.isLocked(space) { Image(systemName: "lock.fill").font(.caption) }
-                        Text(verbatim: isShown ? tabCount(in: space) : space.settings.name)
-                    }
-                    .font(.body.weight(isShown ? .medium : .regular))
-                    .foregroundStyle(isShown ? .primary : .secondary)
-                    .lineLimit(1)
-                    .padding(.horizontal, 14)
-                    .frame(height: Self.controlSize - 8)
-                    .background {
-                        if isShown {
-                            Capsule().fill(.fill.secondary).matchedGeometryEffect(id: "space", in: selection)
-                        }
-                    }
-                    .contentShape(.capsule)
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel(Text(verbatim: space.settings.name))
-                .accessibilityAddTraits(isShown ? .isSelected : [])
-                .contextMenu {
-                    Group {
-                        if !browser.isPrivateBrowsing, !model.spaceAccess.isLocked(space) {
-                            Button("Edit Space…", systemImage: "pencil") { editedSpace = .edit(space.id) }
-                        }
-                        Button("New Space…", systemImage: "plus") { editedSpace = .new }
-                    }
-                    .labelStyle(.titleAndIcon)
-                }
-                .id(space.id)
-            }
-        }
-        .padding(.horizontal, 4)
-        .sensoryFeedback(.selection, trigger: browser.selectedSpaceID)
-    }
-
-    private func tabCount(in space: SpaceModel) -> String {
-        let count = model.selectedSpaceIsLocked ? 0 : OrbitUnboxedTabListView.openTabs(in: space).count
-        return count == 0 ? space.settings.name : String(localized: "\(space.settings.name), \(count)")
+        .allowsHitTesting(false)
     }
 }
 
-/// One Space's tabs sliding out as the next one's slide in, from the side its
-/// name is on in the bar.
-struct OrbitMobileSpaceSlide: Transition {
-    // MARK: - Types
+private struct OrbitMobileOverviewGrid: UIViewControllerRepresentable {
+    let model: MobileBrowserRootModel
+    let sync: BrowserSync?
+    let query: String
+    let insets: EdgeInsets
 
-    /// Read as the slide draws, so the tabs leaving go the same way as the
-    /// ones arriving.
-    @MainActor
-    final class Direction {
-        private(set) var isForward = true
-        private var shownID: UUID?
-
-        /// Takes the side `spaceID` is on, seen from the Space before it.
-        func follow(_ spaceID: UUID, in order: [UUID]) -> Direction {
-            if let shownID, shownID != spaceID {
-                isForward = (order.firstIndex(of: spaceID) ?? 0) >= (order.firstIndex(of: shownID) ?? 0)
-            }
-            shownID = spaceID
-            return self
-        }
+    func makeUIViewController(context: Context) -> OrbitMobileOverviewGridController {
+        OrbitMobileOverviewGridController(model: model)
     }
 
-    // MARK: - Variables
-
-    let direction: Direction
-    let reduceMotion: Bool
-
-    // MARK: - Body
-
-    func body(content: Content, phase: TransitionPhase) -> some View {
-        let side = -phase.value * (direction.isForward ? 1 : -1)
-        content
-            .visualEffect { effect, proxy in effect.offset(x: reduceMotion ? 0 : side * proxy.size.width) }
-            .opacity(reduceMotion && !phase.isIdentity ? 0 : 1)
+    func updateUIViewController(_ controller: OrbitMobileOverviewGridController, context: Context) {
+        controller.sync = sync
+        controller.query = query
+        controller.insets = insets
+        model.overview.grid = controller
     }
+}
+
+private struct OrbitMobileOverviewFocusLayer: UIViewRepresentable {
+    let overview: OrbitMobileOverviewTransition
+
+    func makeUIView(context: Context) -> OrbitMobileOverviewFocus {
+        let view = OrbitMobileOverviewFocus(effect: nil)
+        view.isUserInteractionEnabled = false
+        return view
+    }
+
+    func updateUIView(_ view: OrbitMobileOverviewFocus, context: Context) { overview.focus = view }
+}
+
+/// Marks a place in the window for the page to fly over, or from.
+struct OrbitMobileOverviewAnchor: UIViewRepresentable {
+    let attach: (UIView) -> Void
+
+    func makeUIView(context: Context) -> UIView {
+        let view = UIView()
+        view.isUserInteractionEnabled = false
+        return view
+    }
+
+    func updateUIView(_ view: UIView, context: Context) { attach(view) }
 }

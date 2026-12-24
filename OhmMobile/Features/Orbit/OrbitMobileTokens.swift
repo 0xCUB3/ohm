@@ -41,12 +41,23 @@ enum OrbitMobileTokens {
     /// The largest text a bar of a fixed height has room for.
     static let barTextLimit = ...DynamicTypeSize.xxxLarge
 
+    // MARK: - Colors
+
+    /// The ground the tabs lie on, and a card on it: the system's in light, and
+    /// in dark the core's warm cinder and charcoal rather than black.
+    static let canvas = UIColor {
+        $0.userInterfaceStyle == .dark
+            ? UIColor(red: 24 / 255, green: 22 / 255, blue: 18 / 255, alpha: 1) : .systemGroupedBackground
+    }
+    static let cardSurface = UIColor {
+        $0.userInterfaceStyle == .dark
+            ? UIColor(red: 40 / 255, green: 37 / 255, blue: 31 / 255, alpha: 1) : .secondarySystemGroupedBackground
+    }
+
     // MARK: - Motion
 
     /// A whole page moving: into its card and back, or aside for the next.
-    static let pageMotion = Animation.smooth(duration: 0.35)
-    /// How long `pageMotion` takes to come to rest, for what would hold it up.
-    static let landing: Duration = .milliseconds(400)
+    static let pageMotion = Animation.spring(response: 0.34, dampingFraction: 0.88)
     /// Tabs, bars and panes, at the pace the Mac's tabs move.
     static let tabMotion = Animation.smooth(duration: 0.28)
     /// A small part of a control changing in place.
@@ -57,11 +68,16 @@ enum OrbitMobileTokens {
 
     /// The corners a page takes on as soon as it leaves the screen's edges.
     static let pageCornerRadius: CGFloat = 52
-    static let cardCornerRadius: CGFloat = 18
+    static let wideCornerRadius: CGFloat = 18
+    static let cardCornerRadius: CGFloat = 21
+    /// Safari iOS 27 card face aspect ratios (width / height).
+    static let cardUprightAspect: CGFloat = 0.71
+    static let cardLandscapeAspect: CGFloat = 1.55
+    static let cardWideAspect: CGFloat = 0.77
     /// The space between two pages sliding past each other.
     static let pageGap: CGFloat = 42
     /// How soft the tabs are behind a page the finger still has.
-    static let revealBlur: CGFloat = 12
+    static let revealBlur: CGFloat = 14
 
     // MARK: - Tab Filtering & Titles
 

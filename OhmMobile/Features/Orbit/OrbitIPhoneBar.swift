@@ -23,7 +23,6 @@ struct OrbitIPhoneBar: View {
 
     let model: MobileBrowserRootModel
     let tabs: [TabStateModel]
-    let drag: OrbitMobilePageDrag
     let canAddTab: Bool
     let scroll: OrbitWebViewScrollObserver
     let bars: BrowserPresentation.Bars
@@ -37,6 +36,7 @@ struct OrbitIPhoneBar: View {
     @GestureState private var isDragging = false
 
     private var browser: BrowserStore { model.browser }
+    private var drag: OrbitMobilePageDrag { model.overview.drag }
     private var isSpaceLocked: Bool { model.selectedSpaceIsLocked }
     private var canAsk: Bool { model.presentation.conversation != nil }
     private var activePage: MobileBrowserPage? { isSpaceLocked ? nil : model.selectedPage }
@@ -169,8 +169,7 @@ struct OrbitIPhoneBar: View {
     private var tabsButton: some View {
         let count = tabs.count
         return Button {
-            guard !isSpaceLocked else { return }
-            model.send(.showOverview)
+            model.overview.open()
         } label: {
             Image(systemName: "square.on.square")
                 .font(.title2)
@@ -408,16 +407,12 @@ struct OrbitIPhoneBar: View {
 
     private func endDrag(velocity: CGSize = .zero) {
         let left = model.selectedPage
-        drag.end(
-            velocity: velocity, shown: browser.shownTab, isAdding: canAddTab,
-            animation: reduceMotion ? OrbitMobileTokens.contentMotion : OrbitMobileTokens.pageMotion,
-            show: showNeighbor, showTabs: { model.send(.showOverview) },
+        drag.end(velocity: velocity, shown: browser.shownTab, isAdding: canAddTab, show: showNeighbor) {
             // Picturing the page takes the main thread, so it waits for the end,
             // by when its Space may have locked.
-            rested: {
-                guard let left, left !== model.selectedPage, !model.selectedSpaceIsLocked else { return }
-                model.tabPictures.capture(left)
-            })
+            guard let left, left !== model.selectedPage, !model.selectedSpaceIsLocked else { return }
+            model.tabPictures.capture(left)
+        }
     }
 
     private func neighbor(_ direction: Int) -> TabStateModel? {
@@ -460,7 +455,7 @@ struct OrbitIPhoneBar: View {
             Button("Next Tab") {
                 if showNeighbor(1) { hapticCount += 1 }
             }
-            Button("Tab Overview") { model.send(.showOverview) }
+            Button("Tab Overview") { model.overview.open() }
         }
     }
 

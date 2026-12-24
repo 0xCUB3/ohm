@@ -2,6 +2,26 @@ import Foundation
 import Observation
 import SwiftUI
 
+// MARK: - Types
+
+/// Where the tab overview's switcher goes: Private Browsing, or one of the
+/// window's Spaces.
+enum MobileTabsPlace: Hashable {
+    case privateBrowsing
+    case space(UUID)
+}
+
+/// The window around a browser, which has another one for Private Browsing.
+struct MobileBrowserWindowContext {
+    /// The browser whose Spaces the window has, in Private Browsing too.
+    let spaces: BrowserStore
+    let tabPictures: MobileTabPictures
+    /// Whether the browser comes up with its tabs, from the other one's.
+    var startsInOverview = false
+    /// Goes to a place the other browser has, with its tabs up.
+    var showTabs: (MobileTabsPlace) -> Void = { _ in }
+}
+
 @Observable
 @MainActor
 final class MobileBrowserRootModel {
@@ -24,13 +44,16 @@ final class MobileBrowserRootModel {
     var isBrowserPrepared: Bool { hasPreparedBrowser && hasPreparedContentBlocking }
     /// What the window shows over its page, which only `send` changes.
     private(set) var presentation = BrowserPresentation()
+    @ObservationIgnored private let window: MobileBrowserWindowContext
+    @ObservationIgnored private(set) lazy var overview = OrbitMobileOverviewTransition(model: self)
     /// The pages the tab overview pictures.
-    let tabPictures = MobileTabPictures()
+    var tabPictures: MobileTabPictures { window.tabPictures }
+    var startsInOverview: Bool { window.startsInOverview }
     let askFinder = OrbitAskFinder()
     let askQuoting = OrbitAskQuoting()
     /// Whether the window has room for chats beside the one that is open, so Ask opens there and not in the address
     /// field.
-    @ObservationIgnored var isWide = false
+    var isWide = false
     /// What lies under the address in a wide window's toolbar, which the field opens out of. UIKit moves a toolbar
     /// without a word, so whoever needs the place asks for it then.
     @ObservationIgnored weak var barField: UIView?
@@ -52,14 +75,17 @@ final class MobileBrowserRootModel {
         pages: MobileBrowserPageStore,
         spaceAccess: BrowserSpaceAccessController,
         windowState: BrowserWindowStateStore?,
-        startupBehavior: StartupBehavior
+        startupBehavior: StartupBehavior,
+        window: MobileBrowserWindowContext? = nil
     ) {
         self.browser = browser
         self.pages = pages
         self.spaceAccess = spaceAccess
         self.windowState = windowState
         self.startupBehavior = startupBehavior
+        self.window = window ?? MobileBrowserWindowContext(spaces: browser, tabPictures: MobileTabPictures())
         showsSidebar = windowState?.sidebarIsPresented == true
+        if startsInOverview { _ = presentation.apply(.showOverview) }
     }
 }
 
@@ -115,7 +141,9 @@ extension MobileBrowserRootModel {
         if browser.shownTab?.surface.showsPage == true {
             Task { await prepareContentBlockingIfNeeded() }
         }
-        if startupBehavior.opensNewTab {
+        if startsInOverview {
+            synchronizeSelection()
+        } else if startupBehavior.opensNewTab {
             if showDefaultSpaceForNewTab() { openNewTabAndSearch() }
         } else if startupBehavior.activatesRestoredTab {
             synchronizeSelection()
@@ -199,7 +227,7 @@ extension MobileBrowserRootModel {
     /// Keeps a picture of the page about to leave the screen, unless the tab
     /// overview has taken it.
     private func picturePage() {
-        guard let page = selectedPage, presentation.surface != .overview || tabPictures.pendingTabID == page.tabID
+        guard let page = selectedPage, presentation.surface != .overview || tabPictures[page.tabID] == nil
         else { return }
         tabPictures.capture(page)
     }
@@ -216,6 +244,7 @@ extension MobileBrowserRootModel {
 
     func closeTab(_ id: UUID) {
         guard browser.closeTab(id) else { return }
+        tabPictures.forget(tab: id)
         synchronizeSelection()
     }
 
@@ -284,6 +313,41 @@ extension MobileBrowserRootModel {
         synchronizeSelection()
     }
 
+}
+
+// MARK: - Places
+
+extension MobileBrowserRootModel {
+    /// Everywhere the tab overview goes, in the order its switcher has them.
+    var places: [MobileTabsPlace] { [.privateBrowsing] + window.spaces.spaceModels.map { .space($0.id) } }
+
+    var place: MobileTabsPlace {
+        browser.isPrivateBrowsing ? .privateBrowsing : .space(browser.shownSpace?.id ?? browser.selectedSpaceID)
+    }
+
+    /// The Space the switcher has under `id`, in Private Browsing too.
+    func space(_ id: UUID) -> SpaceModel? { window.spaces.spaceModel(id) }
+
+    /// Shows the tabs at `place`, with the tab overview still up.
+    func go(to place: MobileTabsPlace) {
+        guard place != self.place else { return }
+        if case .space(let id) = place, !browser.isPrivateBrowsing {
+            selectSpace(id)
+        } else {
+            window.showTabs(place)
+        }
+    }
+
+    /// Goes to the place so many after this one.
+    func step(by count: Int) {
+        guard let index = places.firstIndex(of: place), places.indices.contains(index + count) else { return }
+        go(to: places[index + count])
+    }
+
+    /// Into Private Browsing, or back to the Space the window was in.
+    func togglePrivateTabs() {
+        go(to: browser.isPrivateBrowsing ? .space(window.spaces.selectedSpaceID) : .privateBrowsing)
+    }
 }
 
 // MARK: - Selection

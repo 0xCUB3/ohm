@@ -10,17 +10,14 @@ struct OrbitMobilePageStage: View {
 
     let model: MobileBrowserRootModel
     let tabs: [TabStateModel]
-    let drag: OrbitMobilePageDrag
-    let isInCard: Bool
     let canAddTab: Bool
     let topBarInset: CGFloat
     let safeArea: EdgeInsets
     let coversBottomSafeArea: Bool
     let bottomInset: CGFloat
 
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
     private var browser: BrowserStore { model.browser }
+    private var drag: OrbitMobilePageDrag { model.overview.drag }
 
     // MARK: - Body
 
@@ -29,12 +26,10 @@ struct OrbitMobilePageStage: View {
             ForEach(drag.slots(shown: browser.shownTab, neighbor: neighbor, canAdd: canAddTab)) { slot in
                 page(in: slot)
                     .modifier(
-                        OrbitMobileDraggedPage(
-                            drag: drag, side: slot.side, isNew: slot.isNew,
-                            isClosable: slot.tab?.placement.isDurable == false)
+                        OrbitMobileDraggedPage(drag: drag, side: slot.side, isNew: slot.isNew)
                     )
                     .animation(OrbitMobileTokens.contentMotion) {
-                        $0.opacity(slot.side != 0 && (isInCard || drag.showsTabs) ? 0 : 1)
+                        $0.opacity(slot.side != 0 && drag.showsTabs ? 0 : 1)
                     }
                     .zIndex(slot.isNew ? -1 : 0)
                     .transition(.identity)
@@ -45,16 +40,11 @@ struct OrbitMobilePageStage: View {
         } action: {
             drag.window = $0
         }
-        .onChange(of: isInCard) { _, isInCard in if !isInCard { drag.rest() } }
-        .gesture(OrbitMobilePagePinch(page: model.selectedPage, moved: drag.pinch, ended: endPinch))
-    }
-
-    private func endPinch(speed: CGFloat) {
-        drag.end(
-            velocity: CGSize(width: 0, height: drag.pinchLift(of: speed)),
-            shown: browser.shownTab, isAdding: false,
-            animation: reduceMotion ? OrbitMobileTokens.contentMotion : OrbitMobileTokens.pageMotion,
-            show: { _ in false }, showTabs: { model.send(.showOverview) }, rested: {})
+        // A picture a while old takes a moment to decode, so the pages beside have theirs before a finger needs them.
+        .onChange(of: drag.isMoving, initial: true) {
+            model.tabPictures.prefetch([-1, 1].compactMap { neighbor($0)?.id })
+        }
+        .gesture(OrbitMobilePagePinch(page: model.selectedPage, drag: drag))
     }
 
     // MARK: - Actions - Pages
@@ -74,9 +64,7 @@ struct OrbitMobilePageStage: View {
         let isBlank = (page?.committedNavigationCount ?? 0) == 0 && page?.live.failure == nil
         let isWeb = slot.tab?.surface == .webPage && !isLocked && slot.id != drag.outgoingID
         // A page waits behind its picture until nothing moves, since bringing it in takes more than a frame.
-        let isPictured =
-            isWeb
-            && (model.tabPictures.landingTabID == slot.id || hasPicture && (!isShown || drag.outgoingID != nil))
+        let isPictured = isWeb && hasPicture && (!isShown || drag.outgoingID != nil)
         let awaitsPage = isPictured || isWeb && isBlank && (hasPicture || !isShown)
 
         return ZStack {
@@ -146,40 +134,19 @@ struct OrbitMobilePageStage: View {
 
 /// Moves one page with the drag. It alone reads where the finger is, so the
 /// page inside isn't made again for every point of it.
-private struct OrbitMobileDraggedPage: ViewModifier {
+struct OrbitMobileDraggedPage: ViewModifier {
     let drag: OrbitMobilePageDrag
-    let side: CGFloat
-    let isNew: Bool
-    let isClosable: Bool
-
-    @Environment(\.pageLanded) private var landed
-    @Environment(\.pageCardWidth) private var cardWidth
+    var side: CGFloat = 0
+    var isNew = false
 
     func body(content: Content) -> some View {
         let position = side + drag.place.travel
         content
-            // The page is over its card, so it brings the card's cross along.
-            .overlay {
-                if side == 0, isClosable, landed > 0, let cardWidth {
-                    GeometryReader { proxy in
-                        OrbitMobileCloseMark()
-                            .scaleEffect(
-                                1 / (1 + (cardWidth / max(1, proxy.size.width) - 1) * landed), anchor: .topTrailing
-                            )
-                            .frame(maxWidth: .infinity, alignment: .trailing)
-                    }
-                    .ignoresSafeArea()
-                    .opacity(Double(landed))
-                }
-            }
             .clipShape(.rect(cornerRadius: drag.isMoving ? OrbitMobileTokens.pageCornerRadius : 0, style: .continuous))
-            // Its own animation, since the page's way into its card, which is
-            // around this, would leave it with none.
             .animation(drag.settling) {
                 $0.modifier(
                     OrbitMobilePagePlacement(
-                        position: position, lift: drag.place.lift, isNew: isNew, landed: landed,
-                        drawn: side == 0 ? drag.drawn : nil
+                        position: position, lift: drag.place.lift, isNew: isNew, drawn: side == 0 ? drag.drawn : nil
                     )
                     .ignoredByLayout()
                 )
@@ -191,12 +158,11 @@ private struct OrbitMobileDraggedPage: ViewModifier {
 
 /// Two fingers closing on a page that is as small as it goes, which brings up
 /// the tab overview. Any other pinch is the page's own, to zoom with.
-private struct OrbitMobilePagePinch: UIGestureRecognizerRepresentable {
+struct OrbitMobilePagePinch: UIGestureRecognizerRepresentable {
     // MARK: - Variables
 
     let page: MobileBrowserPage?
-    let moved: (_ scale: CGFloat) -> Void
-    let ended: (_ speed: CGFloat) -> Void
+    let drag: OrbitMobilePageDrag
 
     // MARK: - Actions
 
@@ -214,9 +180,9 @@ private struct OrbitMobilePagePinch: UIGestureRecognizerRepresentable {
 
     func handleUIGestureRecognizerAction(_ recognizer: UIPinchGestureRecognizer, context: Context) {
         switch recognizer.state {
-        case .began, .changed: moved(recognizer.scale)
-        case .ended: ended(recognizer.velocity)
-        case .cancelled, .failed: ended(0)
+        case .began, .changed: drag.pinch(to: recognizer.scale)
+        case .ended: drag.endPinch(speed: recognizer.velocity)
+        case .cancelled, .failed: drag.endPinch(speed: 0)
         default: break
         }
     }
