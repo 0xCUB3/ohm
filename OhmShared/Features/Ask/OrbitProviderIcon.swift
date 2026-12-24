@@ -35,10 +35,18 @@ struct OrbitProviderIcon: View {
 
     // MARK: - Actions - Menus
 
-    /// An `Image` for a menu row, which ignores a view's frame and draws the artwork at its own 16 points.
+    /// An `Image` for a menu row, which ignores a view's frame and draws the artwork at 16 points.
     static func menuImage(providerID: String?, fallbackSymbol: String = "cpu") -> Image {
-        OrbitProviderArtwork.matching(providerID: providerID)?.image
-            ?? Image(systemName: symbol(for: fallbackSymbol))
+        guard let artwork = OrbitProviderArtwork.matching(providerID: providerID) else {
+            return Image(systemName: symbol(for: fallbackSymbol))
+        }
+        #if os(macOS)
+            if let image = NSImage(named: artwork.assetName)?.copy() as? NSImage {
+                image.size = NSSize(width: 16, height: 16)
+                return Image(nsImage: image)
+            }
+        #endif
+        return artwork.image
     }
 
     private static func symbol(for fallbackSymbol: String) -> String {
