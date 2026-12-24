@@ -480,11 +480,15 @@ final class BrowserPageAutofill: PageAutofilling {
 extension CGRect {
     /// A box a page script answered with, when its numbers can be drawn.
     fileprivate init?(_ values: [String: Any]) {
-        let numbers = ["x", "y", "width", "height"].compactMap { (values[$0] as? NSNumber)?.doubleValue }
-        guard numbers.count == 4, numbers.allSatisfy({ $0.isFinite && abs($0) < 1_000_000 }), numbers[2] > 0,
-            numbers[3] > 0
+        guard let x = (values["x"] as? NSNumber)?.doubleValue,
+            let y = (values["y"] as? NSNumber)?.doubleValue,
+            let width = (values["width"] as? NSNumber)?.doubleValue,
+            let height = (values["height"] as? NSNumber)?.doubleValue,
+            x.isFinite, y.isFinite, width.isFinite, height.isFinite,
+            abs(x) < 1_000_000, abs(y) < 1_000_000, abs(width) < 1_000_000, abs(height) < 1_000_000,
+            width > 0, height > 0
         else { return nil }
-        self.init(x: numbers[0], y: numbers[1], width: numbers[2], height: numbers[3])
+        self.init(x: x, y: y, width: width, height: height)
     }
 
     /// The rect, measured from the top of `view`, in the view's coordinates.

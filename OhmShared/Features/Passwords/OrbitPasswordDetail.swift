@@ -59,6 +59,8 @@ private struct OrbitPasswordDetail: View {
     // MARK: - Static Variables
 
     private static let shownFor: Duration = .seconds(60)
+    private static let dateFormat = Date.FormatStyle(date: .abbreviated, time: .omitted)
+    private static let maskedPassword = String(repeating: "•", count: 12)
 
     // MARK: - Variables
 
@@ -122,7 +124,7 @@ private struct OrbitPasswordDetail: View {
                         OrbitPasswordRowValue(
                             "From \(was.changedAt, format: Self.dateFormat)", copy: "Copy Password", isSecret: true,
                             read: { was.password }
-                        ) { Text(verbatim: String(repeating: "•", count: 12)) }
+                        ) { Text(verbatim: Self.maskedPassword) }
                     }
                 }
             }
@@ -169,8 +171,6 @@ private struct OrbitPasswordDetail: View {
 
     // MARK: - Actions - Rows
 
-    private static let dateFormat = Date.FormatStyle(date: .abbreviated, time: .omitted)
-
     private var header: some View {
         HStack(spacing: 14) {
             OrbitSiteIcon(name: item.title, sites: item.sites, size: 56)
@@ -189,7 +189,7 @@ private struct OrbitPasswordDetail: View {
         OrbitPasswordRowValue(
             "Password", copy: "Copy Password", isSecret: true, read: readPassword
         ) {
-            Text(verbatim: password ?? String(repeating: "•", count: 12))
+            Text(verbatim: password ?? Self.maskedPassword)
                 .font(password == nil ? .body : .body.monospaced())
                 .lineLimit(password == nil ? 1 : 3)
                 .privacySensitive()

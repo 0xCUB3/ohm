@@ -85,7 +85,7 @@ struct BrowserTranslationDocument {
 
     /// The next passages without a translation, or nil once `token` ended.
     func next(_ limit: Int, token: String) async throws -> Batch? {
-        try await (perform("next", token: token, ["limit": limit]) as? [String: Any]).map(Batch.init)
+        try await (perform("next", token: token, limit: limit) as? [String: Any]).map(Batch.init)
     }
 
     /// Waits until the page gains something, and answers false once there is
@@ -107,16 +107,19 @@ struct BrowserTranslationDocument {
                 "index": update.index, "pieces": update.runs.map { $0.piece ?? -1 }, "texts": update.runs.map(\.text),
             ] as [String: Any]
         }
-        return try await perform("apply", token: token, ["updates": values]) as? Int ?? 0
+        return try await perform("apply", token: token, updates: values) as? Int ?? 0
     }
 
     func restore(token: String) async throws {
         _ = try await perform("restore", token: token)
     }
 
-    private func perform(_ action: String, token: String = "", _ values: [String: Any] = [:]) async throws -> Any? {
-        let arguments: [String: Any] = ["action": action, "token": token, "limit": 0, "updates": [Any]()]
-        return try await evaluate(BrowserTranslationJavaScript.source, arguments.merging(values) { $1 })
+    private func perform(
+        _ action: String, token: String = "", limit: Int = 0, updates: [Any] = []
+    ) async throws -> Any? {
+        try await evaluate(
+            BrowserTranslationJavaScript.source,
+            ["action": action, "token": token, "limit": limit, "updates": updates])
     }
 }
 

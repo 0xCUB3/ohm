@@ -74,14 +74,7 @@ final class CorePage {
     /// Has the core keep `factor` as the zoom of `url`'s site in the page's
     /// profile, or none when nil. False when it refused.
     func setSiteZoom(_ factor: Double?, for url: URL) -> Bool {
-        guard !isReleased, let core else { return false }
-        do {
-            _ = try core.send(SetSiteZoom(pageID: id, url: url.absoluteString, factor: factor))
-            return true
-        } catch {
-            Self.logger.debug("The core refused the site zoom: \(String(describing: error))")
-            return false
-        }
+        send(SetSiteZoom(pageID: id, url: url.absoluteString, factor: factor), refusal: "the site zoom")
     }
 
     /// Calls `handler` with each site zoom a profile keeps that changed, for
@@ -151,18 +144,9 @@ final class CorePage {
     /// refuses it, such as a window that already hosts a page for the tab or a
     /// Space with another profile.
     func move(to workspaceID: UUID, spaceID: UUID, tabID: UUID?, windowID: UUID) -> Bool {
-        guard !isReleased, let core else { return false }
-        do {
-            try core.send(
-                MovePage(
-                    pageID: id, workspaceID: workspaceID, spaceID: spaceID, tabID: tabID,
-                    windowID: windowID))
-            return true
-        } catch {
-            Self.logger.debug(
-                "The core kept page \(self.id, privacy: .public) where it was: \(String(describing: error))")
-            return false
-        }
+        send(
+            MovePage(pageID: id, workspaceID: workspaceID, spaceID: spaceID, tabID: tabID, windowID: windowID),
+            refusal: "moving page \(id)")
     }
 
     /// Tells the core the page is gone. `keepingState` says its owner kept what
@@ -195,15 +179,7 @@ final class CorePage {
     /// Space or input that names nothing a page can load.
     @discardableResult
     func navigate(to input: String) -> Bool {
-        guard !isReleased, let core else { return false }
-        do {
-            try core.send(Navigate(pageID: id, input: input))
-            return true
-        } catch {
-            Self.logger.debug(
-                "The core loaded nothing in page \(self.id, privacy: .public): \(String(describing: error))")
-            return false
-        }
+        send(Navigate(pageID: id, input: input), refusal: "navigating page \(id)")
     }
 
     /// Asks the core to load `url`, an address Ohm already holds such as
@@ -211,15 +187,7 @@ final class CorePage {
     /// when a rule refuses it.
     @discardableResult
     func load(_ url: URL) -> Bool {
-        guard !isReleased, let core else { return false }
-        do {
-            try core.send(LoadAddress(pageID: id, url: url.absoluteString))
-            return true
-        } catch {
-            Self.logger.debug(
-                "The core loaded nothing in page \(self.id, privacy: .public): \(String(describing: error))")
-            return false
-        }
+        send(LoadAddress(pageID: id, url: url.absoluteString), refusal: "loading address in page \(id)")
     }
 
     /// This device's link preferences, as the core last published them.
@@ -297,16 +265,10 @@ final class CorePage {
 
     /// Runs `choice`, one of the page's `engineRows`.
     func choose(_ choice: MenuChoice) {
-        guard !isReleased, let core else { return }
         let context = CommandContext(
             windowID: state?.windowID, pageID: id, layoutDirection: .leftToRight, pageFacts: nil,
             selectionRevision: nil)
-        do {
-            try core.send(ChooseMenuEntry(choice: choice, context: context))
-        } catch {
-            Self.logger.debug(
-                "The core kept page \(self.id, privacy: .public) on its engine: \(String(describing: error))")
-        }
+        send(ChooseMenuEntry(choice: choice, context: context), refusal: "choosing engine menu entry for page \(id)")
     }
 
     /// Moves this page alone to `engine`, which loads what it showed; the
@@ -315,13 +277,20 @@ final class CorePage {
     /// register.
     @discardableResult
     func move(to engine: EngineKind) -> Bool {
+        send(
+            RehostPage(pageID: id, engine: engine, remembersSite: false),
+            refusal: "rehosting page \(id)")
+    }
+
+    @discardableResult
+    private func send(_ intent: some Intent, refusal: @autoclosure () -> String) -> Bool {
         guard !isReleased, let core else { return false }
         do {
-            try core.send(RehostPage(pageID: id, engine: engine, remembersSite: false))
+            _ = try core.send(intent)
             return true
         } catch {
-            Self.logger.debug(
-                "The core kept page \(self.id, privacy: .public) on its engine: \(String(describing: error))")
+            let reason = refusal()
+            Self.logger.debug("The core refused \(reason, privacy: .public): \(String(describing: error))")
             return false
         }
     }

@@ -103,9 +103,11 @@ struct BrowserSystemTranslator: BrowserPageTranslator {
                 continue
             }
             let source = texts[index]
-            texts[index] =
-                source.prefix(while: \.isWhitespace) + response.targetText.trimmingCharacters(in: .whitespaces)
-                + String(source.reversed().prefix(while: \.isWhitespace))
+            let leading = source.prefix(while: \.isWhitespace)
+            let trailing =
+                source.lastIndex(where: { !$0.isWhitespace })
+                .map { source[source.index(after: $0)...] } ?? ""
+            texts[index] = leading + response.targetText.trimmingCharacters(in: .whitespaces) + trailing
         }
         return texts.enumerated().map { .init(piece: $0.offset, text: $0.element) }
     }

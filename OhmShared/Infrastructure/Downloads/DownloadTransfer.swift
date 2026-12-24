@@ -44,6 +44,14 @@ enum BrowserDownloadTransfer {
     /// as it likes to grant the write, so the move waits on a queue of its
     /// own, never on the main actor.
     private struct CoordinatedMove: @unchecked Sendable {
+        // MARK: - Static Variables
+
+        private static let queue: OperationQueue = {
+            let queue = OperationQueue()
+            queue.qualityOfService = .userInitiated
+            return queue
+        }()
+
         // MARK: - Variables
 
         /// The coordinator, kept until it hands the write over.
@@ -62,10 +70,8 @@ enum BrowserDownloadTransfer {
         /// Moves the file at `stagingURL` in once the coordinator allows it,
         /// at the place the coordinator gives, and returns that place.
         func run(from stagingURL: URL) async throws -> URL {
-            let queue = OperationQueue()
-            queue.qualityOfService = .userInitiated
-            return try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<URL, any Error>) in
-                coordinator.coordinate(with: [intent], queue: queue) { error in
+            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<URL, any Error>) in
+                coordinator.coordinate(with: [intent], queue: Self.queue) { error in
                     if let error { return continuation.resume(throwing: error) }
                     let placedURL = intent.url
                     do {

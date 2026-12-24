@@ -27,7 +27,7 @@ struct BrowserCloudSnapshotLoader: Sendable {
         do {
             return BrowserCloudSnapshot(
                 records: spaces.records + (try await load(codec.settingsZoneID)).records, unreadable: spaces.unreadable)
-        } catch let error as CKError where [.zoneNotFound, .userDeletedZone].contains(error.code) {
+        } catch let error as CKError where error.code == .zoneNotFound || error.code == .userDeletedZone {
             return spaces
         }
     }

@@ -1,5 +1,5 @@
-import OhmKernelABI
 import Foundation
+import OhmKernelABI
 
 /// The platform's direct path to an engine binding written outside Swift, as
 /// `EnginePage` uses it: requests for view work on a page, which the binding
@@ -94,7 +94,10 @@ final class NativeEnginePages: EnginePages {
         guard status == OHM_OK else {
             preconditionFailure("The engine binding refused \(type(of: request)) (\(status)). Rebuild the engine.")
         }
-        var reader = WireReader(answer.bytes.map { Array(UnsafeBufferPointer(start: $0, count: answer.length)) } ?? [])
+        let answerBytes =
+            answer.length > 0
+            ? answer.bytes.map { Array(UnsafeBufferPointer(start: $0, count: answer.length)) } ?? [] : []
+        var reader = WireReader(answerBytes)
         do {
             let value = try Request.decodeAnswer(from: &reader)
             try reader.finish()
@@ -130,6 +133,7 @@ final class NativeEnginePages: EnginePages {
 private func receiveEnginePresentation(_ ui: UnsafeMutableRawPointer?, _ bytes: UnsafePointer<UInt8>?, _ length: Int) {
     guard let ui else { return }
     let pages = Unmanaged<NativeEnginePages>.fromOpaque(ui).takeUnretainedValue()
-    let message = bytes.map { Array(UnsafeBufferPointer(start: $0, count: length)) } ?? []
+    let message =
+        length > 0 ? bytes.map { Array(UnsafeBufferPointer(start: $0, count: length)) } ?? [] : []
     MainActor.assumeIsolated { pages.receive(message) }
 }

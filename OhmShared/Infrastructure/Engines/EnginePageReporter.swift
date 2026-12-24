@@ -119,7 +119,7 @@ final class EnginePageReporter {
 
     private static func reportChangedPages() {
         let changed = changedThisTurn
-        changedThisTurn = []
+        changedThisTurn.removeAll(keepingCapacity: true)
         for reporter in changed { reporter.reportState() }
     }
 
