@@ -39,13 +39,29 @@ extension OhmWorkspaceService {
         let roots = [homePath] + disks
         guard let path = listed(raw ?? homePath, under: roots),
             let children = try? FileManager.default.contentsOfDirectory(
-                at: URL(filePath: path, directoryHint: .isDirectory), includingPropertiesForKeys: [.isPackageKey],
+                at: URL(filePath: path, directoryHint: .isDirectory),
+                includingPropertiesForKeys: [.isDirectoryKey, .isPackageKey, .isSymbolicLinkKey],
                 options: [.skipsHiddenFiles])
         else { return nil }
-        let folders = children.filter {
-            listed($0.path, under: roots) != nil
-                && (try? $0.resourceValues(forKeys: [.isPackageKey]))?.isPackage != true
-        }.map { FolderListing.Folder(path: $0.path) }
+        let libraryRoot = homePath + "/Library"
+        var folders: [FolderListing.Folder] = []
+        folders.reserveCapacity(children.count)
+        for child in children {
+            let keys: Set<URLResourceKey> = [.isDirectoryKey, .isPackageKey, .isSymbolicLinkKey]
+            guard let values = try? child.resourceValues(forKeys: keys),
+                values.isPackage != true
+            else { continue }
+            let childPath = child.path(percentEncoded: false)
+            if values.isSymbolicLink == true {
+                guard listed(childPath, under: roots) != nil else { continue }
+            } else {
+                guard values.isDirectory == true,
+                    !Self.isInside(childPath, root: libraryRoot),
+                    !Self.holdsSecrets(childPath)
+                else { continue }
+            }
+            folders.append(FolderListing.Folder(path: childPath))
+        }
         return FolderListing(
             path: path, folders: folders.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending },
             disks: raw == nil ? disks.map { FolderListing.Folder(path: $0) } : [],

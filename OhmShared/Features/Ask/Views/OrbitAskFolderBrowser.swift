@@ -10,6 +10,7 @@ struct OrbitAskFolderBrowser: View {
     let onChoose: (AskFolder) -> Void
 
     @Environment(\.dismiss) private var dismiss
+    @State private var cache = OrbitAskFolderCache()
 
     // MARK: - Body
 
@@ -23,8 +24,15 @@ struct OrbitAskFolderBrowser: View {
     }
 
     private func level(_ folder: FolderListing.Folder?) -> some View {
-        OrbitAskFolderLevel(ask: ask, mac: mac, folder: folder, onChoose: onChoose, onClose: { dismiss() })
+        OrbitAskFolderLevel(
+            ask: ask, mac: mac, folder: folder, cache: cache, onChoose: onChoose, onClose: { dismiss() })
     }
+}
+
+/// Caches folder listings for the lifetime of one browser sheet so revisiting a folder is instant.
+@MainActor
+private final class OrbitAskFolderCache {
+    var listings: [String: FolderListing] = [:]
 }
 
 /// What is in one folder, or where to start.
@@ -42,6 +50,7 @@ private struct OrbitAskFolderLevel: View {
     let ask: AskSessionStore
     let mac: BrowserAskHost
     let folder: FolderListing.Folder?
+    let cache: OrbitAskFolderCache
     let onChoose: (AskFolder) -> Void
     /// Closes the sheet, where a level's own dismissal only goes back.
     let onClose: () -> Void
@@ -90,7 +99,8 @@ private struct OrbitAskFolderLevel: View {
             }
             .alert(failure ?? "", isPresented: isFailing) { Button("OK") {} }
             .navigationDestination(item: $made) {
-                OrbitAskFolderLevel(ask: ask, mac: mac, folder: $0, onChoose: onChoose, onClose: onClose)
+                OrbitAskFolderLevel(
+                    ask: ask, mac: mac, folder: $0, cache: cache, onChoose: onChoose, onClose: onClose)
             }
             // Coming back to a folder shows what was made in it since.
             .task { await load() }
@@ -145,10 +155,15 @@ private struct OrbitAskFolderLevel: View {
     }
 
     private func load() async {
+        let key = folder?.path ?? ""
+        if let cached = cache.listings[key] {
+            phase = .shown(cached)
+        }
         do {
             if let listing = try await run(.open(path: folder?.path)) {
+                cache.listings[key] = listing
                 phase = .shown(listing)
-            } else {
+            } else if listing == nil {
                 phase = .failed(
                     folder.map { String(localized: "“\($0.name)” can’t be opened.") }
                         ?? String(localized: "Update Ohm on \(mac.name) to choose its folders here."))
