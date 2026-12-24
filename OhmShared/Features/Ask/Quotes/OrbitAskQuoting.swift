@@ -83,10 +83,10 @@ final class OrbitAskQuoting {
     @ObservationIgnored private weak var origin: OrbitAskTextView?
     /// What the chat's content lies in.
     @ObservationIgnored weak var space: OrbitAskSpaceView?
-    /// Puts the cursor in the message field.
-    @ObservationIgnored var write: () -> Void = {}
-    /// Says that a quote's words aren't there any more.
-    @ObservationIgnored var lose: () -> Void = {}
+    /// Counts the times the cursor belongs in the message field.
+    private(set) var writes = 0
+    /// Counts the quotes whose words weren't there any more.
+    private(set) var losses = 0
 
     // MARK: - Actions - Chat
 
@@ -223,7 +223,10 @@ final class OrbitAskQuoting {
         let offer = picked
         clear()
         ask.setQuotes(ask.quotes(for: chatID) + [quote], for: chatID)
-        guard let offer else { return write() }
+        guard let offer else {
+            writes += 1
+            return
+        }
         picked = offer
         comment = Comment(quoteID: quote.id, kept: "", words: "", isNew: true)
         mark(quote, 1)
@@ -256,7 +259,7 @@ final class OrbitAskQuoting {
                 return quote
             }, for: chatID)
         close()
-        if sends { self.sends += 1 } else { write() }
+        if sends { self.sends += 1 } else { writes += 1 }
     }
 
     /// Closes the comment as it was, which takes a quote just made out again.
@@ -266,7 +269,7 @@ final class OrbitAskQuoting {
             ask.setQuotes(ask.quotes(for: chatID).filter { $0.id != comment.quoteID }, for: chatID)
         }
         close()
-        write()
+        writes += 1
     }
 
     private func close() {
@@ -308,7 +311,7 @@ final class OrbitAskQuoting {
             try? await Task.sleep(for: .milliseconds(30))
             guard !Task.isCancelled, self.goal == goal else { return }
         }
-        if goal.quote != nil { lose() }
+        if goal.quote != nil { losses += 1 }
     }
 
     private func place(of goal: Goal) -> (view: OrbitAskTextView, line: CGRect)? {

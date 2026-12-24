@@ -16,6 +16,14 @@
         "mac",
         "ios"
       ]
+    },
+    {
+      "id": "closed-windows-leave-nothing",
+      "category": "fixed",
+      "message": "Closed windows are really gone, so Ohm stays quick however many you open in a day.",
+      "platforms": [
+        "mac"
+      ]
     }
   ]
 }

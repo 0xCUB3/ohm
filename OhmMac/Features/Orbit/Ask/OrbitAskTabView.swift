@@ -222,17 +222,19 @@ private struct OrbitAskTabContent: View {
         }
         .environment(\.orbitAskVisualTabs, visualTabs)
         .onAppear {
-            quoting.write = requestComposerFocus
-            quoting.lose = {
-                model?.chrome.showNotice(
-                    BrowserNotice(
-                        message: String(localized: "The quoted words have changed"), systemImage: "text.quote"))
-            }
             header.content = OrbitAskHeader.Content(
                 history: { BrowserToolbarHost(rootView: part { historyButton }) },
                 threads: { NSHostingController(rootView: part { threadPopover }) },
                 newThread: { newThread() },
                 actions: { NSHostingMenu(rootView: part { threadActions }) })
+        }
+        // The header holds this view, which holds the header.
+        .onDisappear { header.content = nil }
+        .onChange(of: quoting.writes) { requestComposerFocus() }
+        .onChange(of: quoting.losses) {
+            model?.chrome.showNotice(
+                BrowserNotice(
+                    message: String(localized: "The quoted words have changed"), systemImage: "text.quote"))
         }
         .onChange(of: [spaceID, thread?.id], initial: true) { ask.settleOnCurrent(in: spaceID) }
         .onChange(of: thread?.id, initial: true) { _, id in quoting.open(id, in: ask) }

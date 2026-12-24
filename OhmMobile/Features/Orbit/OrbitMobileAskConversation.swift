@@ -113,13 +113,11 @@ struct OrbitMobileAskConversation: View {
             .environment(\.orbitAskQuoting, model.askQuoting)
             .environment(\.orbitAskPace, pace)
         }
-        .onChange(of: chat.id, initial: true) {
-            model.askQuoting.open(chat.id, in: ask)
-            model.askQuoting.lose = {
-                model.pages.notices.show(
-                    BrowserNotice(
-                        message: String(localized: "The quoted words have changed"), systemImage: "text.quote"))
-            }
+        .onChange(of: chat.id, initial: true) { model.askQuoting.open(chat.id, in: ask) }
+        .onChange(of: model.askQuoting.losses) {
+            model.pages.notices.show(
+                BrowserNotice(
+                    message: String(localized: "The quoted words have changed"), systemImage: "text.quote"))
         }
         .onChange(of: model.askQuoting.sends) { model.sendPrompt() }
         .scrollDismissesKeyboard(.interactively)
