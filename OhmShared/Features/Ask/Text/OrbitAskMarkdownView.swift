@@ -1,3 +1,4 @@
+import OhmCore
 import SwiftUI
 import UniformTypeIdentifiers
 
@@ -90,24 +91,67 @@ private struct OrbitAskBlocksView: View {
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.orbitAskFound) private var found
     @Environment(\.orbitAskLinks) private var links
+    @Environment(\.orbitAskFileOpener) private var fileOpener
+    @Environment(\.orbitAskHostFiles) private var hostFiles
 
     private var prose: OrbitAskProse {
         OrbitAskProse(
             metrics: metrics, colorScheme: colorScheme, isMuted: isMuted, links: isMuted ? nil : links)
     }
 
+    private enum DisplayItem {
+        case section(OrbitAskProse.Section)
+        case fileLink(title: String, link: ChatFileLink)
+    }
+
+    private func displayItems(for blocks: [BrowserAskMathParser.Block]) -> [DisplayItem] {
+        guard fileOpener != nil, hostFiles != nil else {
+            return prose.sections(of: blocks).map(DisplayItem.section)
+        }
+        var items: [DisplayItem] = []
+        var pending: [BrowserAskMathParser.Block] = []
+        func flush() {
+            guard !pending.isEmpty else { return }
+            items.append(contentsOf: prose.sections(of: pending).map(DisplayItem.section))
+            pending.removeAll()
+        }
+        for block in blocks {
+            if case .paragraph(let body) = block,
+                let file = OrbitAskMarkdown.standaloneFileLink(in: body)
+            {
+                flush()
+                items.append(.fileLink(title: file.title, link: file.link))
+            } else {
+                pending.append(block)
+            }
+        }
+        flush()
+        return items
+    }
+
     // MARK: - Body
 
     var body: some View {
-        let sections = prose.sections(of: blocks)
+        let items = displayItems(for: blocks)
+        let sections = items.compactMap { item -> OrbitAskProse.Section? in
+            if case .section(let section) = item { section } else { nil }
+        }
         VStack(alignment: .leading, spacing: metrics.blockSpacing) {
-            ForEach(Array(sections.enumerated()), id: \.offset) { index, section in
-                let found = found.current == nil ? found : found.after(places(before: index, in: sections))
-                switch section {
-                case .text(let parts):
-                    OrbitAskText(parts: parts, found: found, icons: links?.sites.icons ?? [:])
-                case .block(let block):
-                    view(of: block).environment(\.orbitAskFound, found).modifier(OrbitAskEaseIn())
+            ForEach(Array(items.enumerated()), id: \.offset) { index, item in
+                switch item {
+                case .fileLink(let title, let link):
+                    OrbitAskFileRow(title: title, link: link).modifier(OrbitAskEaseIn())
+                case .section(let section):
+                    let seen = items[..<index].count {
+                        if case .section = $0 { true } else { false }
+                    }
+                    let found = found.current == nil ? found : found.after(places(before: seen, in: sections))
+                    switch section {
+                    case .text(let parts):
+                        OrbitAskText(parts: parts, found: found, icons: links?.sites.icons ?? [:])
+                    case .block(let block):
+                        view(of: block).environment(\.orbitAskFound, found).modifier(OrbitAskEaseIn())
+                    }
                 }
             }
         }

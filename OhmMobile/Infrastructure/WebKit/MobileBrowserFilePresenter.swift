@@ -25,6 +25,17 @@ struct MobileBrowserFilePresenter: BrowserFileDestinationOpener {
         MobileBrowserDialogPresenter.present(MobileBrowserFilePreviewController(fileURL: fileURL))
     }
 
+    /// Opens a PDF directly at 1-based `page` in PDFKit, or uses Quick Look for other files and when no page is given.
+    func previewFile(_ fileURL: URL, page: Int?) {
+        guard let page, page >= 1, fileURL.pathExtension.lowercased() == "pdf",
+            let controller = MobileBrowserPDFPreviewController.wrapped(fileURL: fileURL, page: page)
+        else {
+            previewFile(fileURL)
+            return
+        }
+        MobileBrowserDialogPresenter.present(controller)
+    }
+
     func shareFile(_ fileURL: URL) {
         MobileBrowserDialogPresenter.present(
             UIActivityViewController(activityItems: [fileURL], applicationActivities: nil))

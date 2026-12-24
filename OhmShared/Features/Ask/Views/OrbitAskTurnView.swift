@@ -1,3 +1,4 @@
+import OhmCore
 import SwiftUI
 
 /// One turn of a chat, on the Mac and on iPhone and iPad. What only one of them offers comes in as an optional closure.
@@ -29,6 +30,7 @@ struct OrbitAskTurnView: View {
     @Environment(\.orbitAskHoldPlace) private var holdPlace
     @Environment(\.orbitAskQuoting) private var quoting
     @Environment(\.orbitAskPace) private var pace
+    @Environment(\.orbitAskFileOpener) private var fileOpener
     @State private var isHoveringUser = false
     @State private var isHoveringReply = false
     @State private var isUserActionCopied = false
@@ -147,10 +149,16 @@ struct OrbitAskTurnView: View {
         .environment(
             \.openURL,
             OpenURLAction { url in
-                // A file the reply names is shown where it is, and never run.
-                if url.scheme == nil || url.isFileURL, url.path.hasPrefix("/") {
-                    onRevealPath?(url.path.replacing(/:\d+(?:[:-]\d+)?$/, with: ""))
-                    return .handled
+                // A file the reply names is fetched on a paired device, or revealed where it is on the Mac.
+                if let fileLink = ChatFileLink(url: url) {
+                    if let fileOpener, let hostFiles {
+                        fileOpener.open(fileLink, from: hostFiles, fromRow: false)
+                        return .handled
+                    }
+                    if let resolved = ChatFileLink.resolve(fileLink.path, in: thread.workspacePath) {
+                        onRevealPath?(resolved)
+                        return .handled
+                    }
                 }
                 return (onOpenLink ?? ask.openLink)?(url, turn.citedPage) == true ? .handled : .systemAction
             }

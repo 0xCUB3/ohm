@@ -173,8 +173,11 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
                 onFetchChatSession: { [weak self] id in await self?.detail(id) },
                 onFetchStepWork: { [weak self] request in await self?.work(request) },
                 onFetchFile: { [weak self] request in
-                    let shown = await self?.shownFiles(in: request.sessionID)
-                    return await Task.detached { LinkedFileReader.piece(for: request, shown: shown) }.value
+                    let allowed = await self?.shownFiles(in: request.sessionID)
+                    return await Task.detached {
+                        LinkedFileReader.piece(
+                            for: request, shown: allowed?.files, workspacePath: allowed?.workspacePath)
+                    }.value
                 },
                 onSendChatMessage: { [weak self] request, _ in await self?.send(request) },
                 onStopChatSession: { [weak self] id, turnID, _ in await self?.stop(id, turnID: turnID) ?? false },
@@ -473,17 +476,18 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
         return await store.work(of: step, in: thread.id).flatMap(Self.shared)
     }
 
-    /// The files the replies of chat `id` show, or nil when a device may not read it.
-    private func shownFiles(in id: UUID) -> [String]? {
-        ask()?.thread(id).flatMap {
-            Self.shownFiles(in: $0, core: application.browser.core, spaceAccess: application.spaceAccess)
+    /// The files the replies of chat `id` show or link, and the chat's folder, or nil when a device may not read it.
+    private func shownFiles(in id: UUID) -> (files: [String], workspacePath: String?)? {
+        ask()?.thread(id).flatMap { thread in
+            Self.shownFiles(in: thread, core: application.browser.core, spaceAccess: application.spaceAccess)
+                .map { ($0, thread.workspacePath) }
         }
     }
 
     static func shownFiles(
         in thread: BrowserAskThread, core: OhmKernel, spaceAccess: BrowserSpaceAccessController
     ) -> [String]? {
-        isShareableThread(thread, in: core, spaceAccess: spaceAccess) ? thread.shownFiles : nil
+        isShareableThread(thread, in: core, spaceAccess: spaceAccess) ? thread.shareableFiles : nil
     }
 
     /// `work` for the other device: without the tab, whose ID means nothing there, and only what one frame may carry.
