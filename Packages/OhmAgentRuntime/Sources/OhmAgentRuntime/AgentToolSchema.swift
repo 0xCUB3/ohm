@@ -3329,12 +3329,22 @@ public actor AgentToolDispatcher {
         }
         var matchedRef = findRef(in: latestRefsByTabID[tabID])
         // What was found at its place has a ref of its own, which another outline would end.
-        if matchedRef == nil, place.found == nil,
-            let fresh = try? await bridge.snapshot(
-                tabID: tabID, interactiveOnly: false, showHidden: false, selector: nil, rootRef: nil)
-        {
-            await recordSnapshot(fresh, tabID: tabID, rootRef: nil, context: context)
-            matchedRef = findRef(in: latestRefsByTabID[tabID])
+        // Match the default `interactiveOnly: true` snapshot first so CLI calls (`ohm snapshot` -> `ohm act`)
+        // resolve the exact same refs; fall back to `interactiveOnly: false` only when not found there.
+        if matchedRef == nil, place.found == nil {
+            if let fresh = try? await bridge.snapshot(
+                tabID: tabID, interactiveOnly: true, showHidden: false, selector: nil, rootRef: nil)
+            {
+                await recordSnapshot(fresh, tabID: tabID, rootRef: nil, context: context)
+                matchedRef = findRef(in: latestRefsByTabID[tabID])
+            }
+            if matchedRef == nil,
+                let full = try? await bridge.snapshot(
+                    tabID: tabID, interactiveOnly: false, showHidden: false, selector: nil, rootRef: nil)
+            {
+                await recordSnapshot(full, tabID: tabID, rootRef: nil, context: context)
+                matchedRef = findRef(in: latestRefsByTabID[tabID])
+            }
         }
         // A ref just made for what is there owes nothing to an earlier outline.
         let expectedGeneration = place.found != nil ? nil : latestGenerationByTabID[tabID]
@@ -3442,10 +3452,23 @@ public actor AgentToolDispatcher {
     ) async throws -> UUID {
         let candidateID: UUID
         if let raw = Self.rawTabID(args) {
-            guard let parsed = UUID(uuidString: raw) else {
+            if let parsed = UUID(uuidString: raw) {
+                candidateID = parsed
+            } else if raw.count >= 6 {
+                let prefix = raw.lowercased()
+                let matches = await bridge.listTabs(includePrivate: false).filter {
+                    $0.id.uuidString.lowercased().hasPrefix(prefix)
+                }
+                guard matches.count == 1 else {
+                    throw AgentDispatchError.invalidArguments(
+                        matches.isEmpty
+                            ? "Invalid 'tabID': no open tab starts with '\(raw)'"
+                            : "Ambiguous 'tabID': multiple open tabs start with '\(raw)'")
+                }
+                candidateID = matches[0].id
+            } else {
                 throw AgentDispatchError.invalidArguments("Invalid 'tabID'")
             }
-            candidateID = parsed
         } else if let meant = await tabMeant(by: args, bridge: bridge, acts: context != nil) {
             candidateID = meant
         } else if let attachedTabID {

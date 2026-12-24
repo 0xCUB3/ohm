@@ -98,6 +98,10 @@ public struct OhmSocketClient: Sendable {
         _ = try call(method: "ping", params: [:])
     }
 
+    public func statusInfo() throws -> [String: Any] {
+        try call(method: "ping", params: [:])
+    }
+
     /// The socket an agent may reach the person's tabs through in chat `chatID`, once Ohm knows which pages they took
     /// out of it: nil when it doesn't answer and there are any, so the agent works without tabs rather than against them.
     public func socket(forChat chatID: UUID, takenOutPages pages: [String]) -> String? {

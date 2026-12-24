@@ -1229,7 +1229,12 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
         {
             desk.note(OhmPageDesk.fileHint)
         }
-        let note = kind == .upload ? Self.uploadNote : trusted ? "" : Self.untrustedNote
+        let note: String
+        switch kind {
+        case .upload: note = Self.uploadNote
+        case .select: note = ""
+        default: note = trusted ? "" : Self.untrustedNote
+        }
         let detail = [result.error ?? note, desk.report].filter { !$0.isEmpty }
         return AgentActResult(ok: result.succeeded, ref: ref, action: action, detail: detail.joined(separator: " "))
     }
@@ -1973,7 +1978,7 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
             }
         return AgentTabSummary(
             id: tab.id, title: tab.displayTitle, urlString: tab.url ?? "", isPrivate: isPrivate,
-            isActive: tab.id == activeID,
+            isActive: tab.id == activeID, isBackground: tab.placement == .agent && tab.id != activeID,
             engine: engine.map { $0 == defaultEngine ? .webkit : .compatibility } ?? .webkit,
             spaceID: space.id, spaceName: space.settings.name, isPinned: tab.placement == .pinned,
             customTitle: tab.customTitle, isAgentTab: tab.agentID == agentID, copiedURLString: copiedURLString)

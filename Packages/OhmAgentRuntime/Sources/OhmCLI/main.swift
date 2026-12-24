@@ -68,8 +68,8 @@ struct OhmCLI {
         ohm — Ohm Browser Universal CLI
 
         USAGE:
-          ohm tabs [--json]
-          ohm open <url> [--show|--foreground] [--background]
+          ohm tabs [--agent] [--json]
+          ohm open <url> [--background|--show|--foreground] [--json]   (default: background; prints tab ID)
           ohm space [<name|id> [--name <new>] [--symbol <sf-symbol>] [--color indigo|orange|teal|rose]
                     [--pin <url|file>]... [--folder <name>] [--save <url|file>]... [--open <url|file>]...
                     [--chat] [--cwd <folder>] [--message <text>] [--note <text>]
@@ -189,16 +189,28 @@ struct OhmCLI {
     /// With a session key, opens through the live socket (which supports background tabs); otherwise asks
     /// Launch Services to hand the URL to Ohm, which also launches Ohm when it is closed. An explicit socket
     /// names one running Ohm, so when it is down the command fails instead of opening the URL somewhere else.
-    private static func handleOpen(url: URL, background: Bool, target: OhmLiveTarget) {
+    private static func handleOpen(url: URL, background: Bool, asJSON: Bool = false, target: OhmLiveTarget) {
         let client = OhmSocketClient(target: target)
         if client.isTargeted {
             do {
-                _ = try client.callTool(
+                let reply = try client.callTool(
                     "browser_open",
                     arguments: [
                         "url": url.absoluteString, "background": background, "returnSnapshot": false,
                     ])
-                print("Opened \(url.absoluteString) in Ohm\(background ? " (background tab)" : "").")
+                if asJSON {
+                    print(reply)
+                    return
+                }
+                let obj = OhmJSON.parseObject(reply)
+                let tabID = (obj?["id"] as? String) ?? (obj?["tabID"] as? String)
+                if let tabID, !tabID.isEmpty {
+                    print(
+                        "Opened \(url.absoluteString) in Ohm\(background ? " (background tab \(tabID))" : " (tab \(tabID))")."
+                    )
+                } else {
+                    print("Opened \(url.absoluteString) in Ohm\(background ? " (background tab)" : "").")
+                }
                 return
             } catch OhmSocketClientError.notRunning where !client.socketIsExplicit {
                 // Fall through: Launch Services starts Ohm and opens the URL.
@@ -223,51 +235,69 @@ struct OhmCLI {
     }
 
     private static func handleOpenCommand(_ args: [String], target: OhmLiveTarget) {
-        let flags: Set<String> = ["--background", "--show", "--foreground"]
+        let flags: Set<String> = ["--background", "--show", "--foreground", "--json"]
         let positional = args.filter { !flags.contains($0) }
         let wantsShow = args.contains("--show") || args.contains("--foreground")
         let wantsBackground = args.contains("--background")
+        let asJSON = args.contains("--json")
         guard positional.count == 1, !(wantsShow && wantsBackground),
             let url = OhmCLIArgParser.normalizedOpenURL(positional[0])
         else {
-            fail("Usage: ohm open <url> [--show|--foreground] [--background]", code: 2)
+            fail("Usage: ohm open <url> [--background|--show|--foreground] [--json]", code: 2)
         }
-        handleOpen(url: url, background: !wantsShow, target: target)
+        handleOpen(url: url, background: !wantsShow, asJSON: asJSON, target: target)
     }
 
     private static func handleStatus(_ args: [String], target: OhmLiveTarget) {
         guard args.allSatisfy({ $0 == "--json" }) else { fail("Usage: ohm status [--json]", code: 2) }
         let client = OhmSocketClient(target: target, timeoutSeconds: 5)
+        let info: [String: Any]
         do {
-            try client.ping()
+            info = try client.statusInfo()
         } catch {
             fail("ohm status: \(error)")
         }
+        let permissionMode = info["permissionMode"] as? String
+        let permissionTitle = info["permissionTitle"] as? String
         if args.contains("--json") {
             struct Status: Encodable {
                 var connected = true
                 var socketPath: String
+                var permissionMode: String?
+                var permissionTitle: String?
             }
-            printJSON(Status(socketPath: client.socketPath))
+            printJSON(
+                Status(
+                    socketPath: client.socketPath, permissionMode: permissionMode,
+                    permissionTitle: permissionTitle))
         } else {
-            print("Ohm is running. Terminal tools are connected (\(client.socketPath)).")
+            let modePart = permissionTitle.map { " Mode: \($0)." } ?? ""
+            print("Ohm is running. Terminal tools are connected (\(client.socketPath)).\(modePart)")
         }
     }
 
     private static func handleTabs(_ args: [String], target: OhmLiveTarget) {
-        guard args.allSatisfy({ $0 == "--json" }) else { fail("Usage: ohm tabs [--json]", code: 2) }
+        let validFlags: Set<String> = ["--json", "--agent"]
+        guard args.allSatisfy({ validFlags.contains($0) }) else { fail("Usage: ohm tabs [--agent] [--json]", code: 2) }
+        let onlyAgent = args.contains("--agent")
+        let asJSON = args.contains("--json")
         let json: String
         do {
             json = try OhmSocketClient(target: target).callTool("browser_tabs")
         } catch {
             fail("ohm tabs: \(error)")
         }
-        if args.contains("--json") {
-            print(json)
+        let decoded = (try? JSONDecoder().decode([AgentTabSummary].self, from: Data(json.utf8))) ?? []
+        let tabs = onlyAgent ? decoded.filter(\.isAgentTab) : decoded
+        if asJSON {
+            if onlyAgent {
+                printJSON(tabs)
+            } else {
+                print(json)
+            }
             return
         }
-        let tabs = (try? JSONDecoder().decode([AgentTabSummary].self, from: Data(json.utf8))) ?? []
-        if tabs.isEmpty { print("No open tabs.") }
+        if tabs.isEmpty { print(onlyAgent ? "No open agent tabs." : "No open tabs.") }
         for tab in tabs {
             let marker = tab.isActive ? "*" : " "
             print("\(marker) \(tab.id.uuidString)  \(tab.title.isEmpty ? "(untitled)" : tab.title)  \(tab.urlString)")
@@ -340,9 +370,13 @@ struct OhmCLI {
                 print(json)
                 return
             }
-            if let snap = try? JSONDecoder().decode(AgentSnapshotResult.self, from: Data(json.utf8)) {
-                print("# \(snap.title) (\(snap.url)) [refs: \(snap.refsCount)]")
-                print(snap.tree)
+            if let obj = OhmJSON.parseObject(json), let tree = obj["tree"] as? String {
+                let title = (obj["title"] as? String) ?? ""
+                let url = (obj["url"] as? String) ?? ""
+                let refsCount = (obj["refsCount"] as? NSNumber)?.intValue
+                let refsTag = refsCount.map { " [refs: \($0)]" } ?? ""
+                print("# \(title) (\(url))\(refsTag)")
+                print(tree)
             } else {
                 print(json)
             }
@@ -410,7 +444,8 @@ struct OhmCLI {
                 return
             }
             if !ok {
-                let reason = (obj?["error"] as? String) ?? (obj?["message"] as? String) ?? reply
+                let reason =
+                    (obj?["detail"] as? String) ?? (obj?["error"] as? String) ?? (obj?["message"] as? String) ?? reply
                 fail("ohm act: \(reason)")
             }
             if let obj {

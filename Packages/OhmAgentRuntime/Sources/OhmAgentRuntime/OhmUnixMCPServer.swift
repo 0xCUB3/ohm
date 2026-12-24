@@ -776,8 +776,12 @@ public actor OhmUnixMCPServer {
         case "initialize":
             return OhmMCPProtocol.result(id: id, OhmMCPProtocol.initializeResult(params: params, pack: context.pack))
 
-        case "notifications/initialized", "initialized", "ping":
+        case "notifications/initialized", "initialized":
             return OhmMCPProtocol.result(id: id, [String: Any]())
+
+        case "ping":
+            let mode = await context.policyContextProvider().currentPermissions().mode
+            return OhmMCPProtocol.result(id: id, ["permissionMode": mode.rawValue, "permissionTitle": mode.title])
 
         case OhmMCPProtocol.chatPagesMethod where context.onChatPages != nil:
             guard let chatID = (params?["chatID"] as? String).flatMap(UUID.init(uuidString:)),

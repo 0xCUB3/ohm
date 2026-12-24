@@ -471,7 +471,7 @@ public struct OhmCLIComputerCommand: Sendable, Equatable {
 
 public enum OhmCLIArgParser {
     public static let knownSubcommands: Set<String> = [
-        "guide", "skills", "memory", "doctor", "session", "repl", "mcp", "connect", "exec",
+        "guide", "skills", "memory", "activity", "doctor", "session", "repl", "mcp", "connect", "exec",
         "status", "tabs", "open", "browse", "snapshot", "act", "screenshot", "devices", "sync",
         "adblock",
         "service", "computer", "sign-in", "space",

@@ -1710,6 +1710,8 @@ public enum ProbeScript {
         } else if (['slider', 'spinbutton'].includes(role) && el.hasAttribute('aria-valuenow')) {
         const err = stepAriaRange(el, text, elWin);
         if (err) return { succeeded: false, error: role + ' ' + err, rect: rectObj };
+        } else if (tag === 'select') {
+        return { succeeded: false, error: 'Element is a <select>; use action "select"', rect: rectObj };
         } else {
         return { succeeded: false, error: 'Element is not editable', rect: rectObj };
         }
