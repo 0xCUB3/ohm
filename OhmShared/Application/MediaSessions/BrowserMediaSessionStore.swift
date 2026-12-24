@@ -150,6 +150,10 @@ final class BrowserMediaSessionStore {
     @ObservationIgnored private var ordinalByID: [BrowserMediaSessionID: UInt64] = [:]
     @ObservationIgnored private var nextOrdinal: UInt64 = 1
     @ObservationIgnored private var dismissedIDs: Set<BrowserMediaSessionID> = []
+    /// Per-tab observation slots so media updates on one tab only redraw that tab's row.
+    @ObservationIgnored private var ownerSlots: [BrowserTabRuntimeAssignment: ObservedSlot] = [:]
+    /// Last published owner assignments for diffing slot announcements.
+    @ObservationIgnored private var publishedOwners: Set<BrowserTabRuntimeAssignment> = []
     /// Whether a tab plays without sound until the person hears it, as one an agent opened does.
     @ObservationIgnored var silences: ((UUID) -> Bool)?
     /// The tabs the person opened or kept, which play with sound from then on.
@@ -234,11 +238,25 @@ final class BrowserMediaSessionStore {
         publishIfChanged()
     }
 
+    /// Whether the tab's page currently has a published media session, without
+    /// registering observation.
+    func hasSession(for owner: BrowserTabRuntimeAssignment) -> Bool {
+        snapshotsByID.values.contains { $0.owner == owner }
+    }
+
     /// The session the tab's page publishes, or nil while it publishes none.
     /// The core keeps one session per tab, and hiding its card does not hide
-    /// it. Reading it observes the published sessions.
+    /// it. Reading it observes only that tab's slot.
     func session(of owner: BrowserTabRuntimeAssignment) -> BrowserMediaSessionSnapshot? {
-        sessions.first { $0.owner == owner }
+        slot(for: owner).read()
+        return snapshotsByID.values.first { $0.owner == owner }
+    }
+
+    private func slot(for owner: BrowserTabRuntimeAssignment) -> ObservedSlot {
+        if let existing = ownerSlots[owner] { return existing }
+        let created = ObservedSlot()
+        ownerSlots[owner] = created
+        return created
     }
 
     /// Mutes or unmutes the tab's session, where Ohm has observed its
@@ -316,7 +334,14 @@ final class BrowserMediaSessionStore {
                 return placed + arrivals
             }()
         if next != sessions {
+            let oldByOwner = Dictionary(sessions.map { ($0.owner, $0) }, uniquingKeysWith: { first, _ in first })
+            let newByOwner = Dictionary(next.map { ($0.owner, $0) }, uniquingKeysWith: { first, _ in first })
+            let allOwners = publishedOwners.union(newByOwner.keys)
             sessions = next
+            publishedOwners = Set(newByOwner.keys)
+            for owner in allOwners where oldByOwner[owner] != newByOwner[owner] {
+                ownerSlots[owner]?.announce()
+            }
         }
         for session in next where session.playbackState != .none && !session.isMuted {
             let tabID = session.owner.tabID

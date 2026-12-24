@@ -1,11 +1,11 @@
 import Foundation
 
 /// What a tab's page icon follows: the tab's address and icon choices, and
-/// the icon this platform keeps for it.
+/// the fingerprint of the icon this platform keeps for it.
 struct BrowserTabIconSessionItem: Equatable, Sendable {
     let id: UUID
     let url: String?
-    let faviconData: Data?
+    let faviconIdentity: BrowserFaviconPayloadIdentity?
     let faviconURL: String?
     let iconAccent: TabIconAccent?
     let iconMode: TabIconMode
@@ -31,8 +31,9 @@ struct BrowserTabIconSessionState: Equatable, Sendable {
             items: (workspace?.spaces.models ?? []).flatMap { space in
                 space.tabs.models.map { tab in
                     Item(
-                        id: tab.id, url: tab.url, faviconData: images.image(of: tab.id), faviconURL: tab.faviconURL,
-                        iconAccent: tab.iconAccent, iconMode: tab.iconMode, symbol: tab.symbol)
+                        id: tab.id, url: tab.url, faviconIdentity: images.icon(of: tab.id)?.identity,
+                        faviconURL: tab.faviconURL, iconAccent: tab.iconAccent, iconMode: tab.iconMode,
+                        symbol: tab.symbol)
                 }
             })
     }

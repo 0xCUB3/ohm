@@ -59,7 +59,7 @@ final class BrowserToolbarState {
     /// nothing out as tabs come and go.
     var locationWidths: ClosedRange<CGFloat> {
         let field = Self.fieldWidth(besidePageOf: pageWidth, besideSidebar: showsSidebar)
-        let isInline = layout.inline && OrbitTopbarView(model: model, compact: true).supportsInlineEditing
+        let isInline = layout.inline && OrbitTopbarView.supportsInlineEditing(in: model)
         return field...(isInline ? max(field, pageWidth) : field)
     }
 
@@ -249,7 +249,7 @@ struct BrowserToolbarLocation: View {
 
     var body: some View {
         let editor = state.isEditing ? state.actions?.editor() : nil
-        if state.layout.inline, OrbitTopbarView(model: state.model, compact: true).supportsInlineEditing {
+        if state.layout.inline, OrbitTopbarView.supportsInlineEditing(in: state.model) {
             OrbitTopbarView(model: state.model, compact: true, editor: editor, page: state.page)
         } else {
             ZStack {

@@ -29,9 +29,18 @@ struct OrbitTopbarView: View {
 
     private var motion: Animation? { reduceMotion ? nil : OrbitTokens.tabMotion }
 
+    static func supportsInlineEditing(in model: BrowserRootModel) -> Bool {
+        guard let space = model.browser.shownSpace, !model.spaceAccess.isLocked(space),
+            let tab = model.browser.shownTab
+        else { return false }
+        if tab.placement == .pinned { return space.shownPins.contains { $0.id == tab.id } }
+        if tab.placement == .agent { return model.browser.shownCards.count == 1 }
+        guard let groupID = tab.splitGroupID else { return true }
+        return model.browser.shownCards.filter { $0.splitGroupID == groupID }.count <= 1
+    }
+
     var supportsInlineEditing: Bool {
-        selectedPin != nil || isAgentTabSelected
-            || horizontalEntries.contains { $0.tabs.count == 1 && $0.id == selectedTabID }
+        Self.supportsInlineEditing(in: model)
     }
 
     private var selectedPin: TabStateModel? {
@@ -371,16 +380,16 @@ struct OrbitTopbarView: View {
         return BrowserLocationButton(
             model: model, compact: true, showsCloseButton: showsClose, followsPin: tab.placement == .pinned
         )
+        .draggable(
+            OrbitTabDragTracker.shared.beginDrag(
+                BrowserTabDragItem(tabID: tab.id, spaceID: space.id, profileID: space.profileID))
+        )
         .overlay(alignment: .leading) {
             BrowserTabCloseButton(tab: tab, space: space, model: model, isShown: showsClose)
         }
         .onHover { hovering in
             withAnimation(OrbitTokens.hoverFade) { hoveredTabID = hovering ? tab.id : nil }
         }
-        .draggable(
-            OrbitTabDragTracker.shared.beginDrag(
-                BrowserTabDragItem(tabID: tab.id, spaceID: space.id, profileID: space.profileID))
-        )
         .contextMenu {
             OrbitTabContextMenuContent(tab: tab, space: space, model: model, isInStrip: true)
             Divider()
@@ -658,14 +667,21 @@ private struct OrbitDownloadsPopoverView: View {
     private func probeFile(at url: URL) {
         guard canAccessFiles(), url.isFileURL else { return }
         let path = url.path
-        if FileManager.default.fileExists(atPath: path) {
-            existingFilePaths.insert(path)
-            if cachedIcons[path] == nil {
-                cachedIcons[path] = NSWorkspace.shared.icon(forFile: path)
+        let needsIcon = cachedIcons[path] == nil
+        Task {
+            let result: (exists: Bool, icon: NSImage?) = await Task.detached(priority: .utility) {
+                let exists = FileManager.default.fileExists(atPath: path)
+                let icon = exists && needsIcon ? NSWorkspace.shared.icon(forFile: path) : nil
+                return (exists, icon)
+            }.value
+            guard canAccessFiles() else { return }
+            if result.exists {
+                existingFilePaths.insert(path)
+                if let icon = result.icon { cachedIcons[path] = icon }
+            } else {
+                existingFilePaths.remove(path)
+                cachedIcons.removeValue(forKey: path)
             }
-        } else {
-            existingFilePaths.remove(path)
-            cachedIcons.removeValue(forKey: path)
         }
     }
 
@@ -715,9 +731,15 @@ private struct OrbitDownloadRow: View {
         Button(title, systemImage: symbol, role: role) { if canAccessFiles() { action() } }
     }
 
+    @MainActor private static var typeIconCache: [String: NSImage] = [:]
+
     private var typeIcon: NSImage {
-        let ending = (item.filename as NSString).pathExtension
-        return NSWorkspace.shared.icon(for: UTType(filenameExtension: ending) ?? .data)
+        let ending = (item.filename as NSString).pathExtension.lowercased()
+        if let cached = Self.typeIconCache[ending] { return cached }
+        let icon = NSWorkspace.shared.icon(for: UTType(filenameExtension: ending) ?? .data)
+        if Self.typeIconCache.count > 128 { Self.typeIconCache.removeAll(keepingCapacity: true) }
+        Self.typeIconCache[ending] = icon
+        return icon
     }
 
     var body: some View {

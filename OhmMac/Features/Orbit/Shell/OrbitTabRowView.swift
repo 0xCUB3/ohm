@@ -228,6 +228,11 @@ private struct OrbitTabCellView: View {
                 OrbitTabActions.close(tab: tab, in: space, model: model)
             }
         }
+        .draggable(
+            OrbitTabDragTracker.shared.beginDrag(
+                BrowserTabDragItem(tabID: tab.id, spaceID: space.id, profileID: space.profileID)
+            )
+        )
         .overlay(alignment: .trailing) {
             if let audioSession {
                 OrbitTabAudioButton(isMuted: audioSession.isMuted) {
@@ -239,11 +244,6 @@ private struct OrbitTabCellView: View {
         .overlay(alignment: centered ? .leading : .trailing) {
             BrowserTabCloseButton(tab: tab, space: space, model: model, isShown: isHovered)
         }
-        .draggable(
-            OrbitTabDragTracker.shared.beginDrag(
-                BrowserTabDragItem(tabID: tab.id, spaceID: space.id, profileID: space.profileID)
-            )
-        )
         .contextMenu {
             OrbitTabContextMenuContent(tab: tab, space: space, model: model, isInStrip: centered)
             if centered {
@@ -1081,9 +1081,12 @@ enum OrbitTabActions {
                 model.pages.select()
             }
         } else {
-            _ = model.browser.closeTab(tab.id, in: space.id)
-            model.pages.reconcile()
-            model.pages.select()
+            let hadResidentPage = model.pages.residentPage(matching: assignment) != nil
+            let closed = model.browser.closeTab(tab.id, in: space.id)
+            if closed && !hadResidentPage {
+                model.pages.reconcile()
+                model.pages.select()
+            }
         }
     }
 }
