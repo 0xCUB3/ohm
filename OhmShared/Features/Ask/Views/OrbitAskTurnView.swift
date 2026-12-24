@@ -191,7 +191,8 @@ struct OrbitAskTurnView: View {
                 _ = openLink?(url, BrowserAskReadPage(address: address, tabID: page.tabID, spaceID: spaceID))
             },
             openLink: { _ = openLink?($0, nil) },
-            revealPath: isRemoteTurn ? nil : onRevealPath)
+            revealPath: isRemoteTurn ? nil : onRevealPath,
+            openThread: { [weak ask] in ask?.show($0) })
     }
 
     private var hostFiles: OrbitAskHostFiles? {

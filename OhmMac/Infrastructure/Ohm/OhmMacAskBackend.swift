@@ -29,6 +29,7 @@ final class OhmMacAskBackend: BrowserAskBackend {
         let server: OhmUnixMCPServer
         let socketDirectory: URL
         var activeTurn: (turnID: UUID, policy: AgentPolicyContext)?
+        var excludedTools: Set<String> = []
         private var repl: OhmJSREPL?
 
         init(hand: OhmOhmBrowserBridge, dispatcher: AgentToolDispatcher, server: OhmUnixMCPServer, socketDirectory: URL)
@@ -86,6 +87,8 @@ final class OhmMacAskBackend: BrowserAskBackend {
     }
 
     private var offerListener: (@MainActor (UUID, HarnessOffer) -> Void)?
+    /// Builds an `AgentOrchestrationHost` for a thread/turn so Ask agents can delegate across providers and Macs.
+    var makeOrchestrationHost: (@MainActor (_ threadID: UUID, _ turnID: UUID) -> (any AgentOrchestrationHost)?)?
     /// Each thread's active agent, kept so its session stays warm between turns.
     private var transports: [UUID: ThreadTransport] = [:]
     /// Maximum number of idle warm agent transports kept resident across threads.
@@ -584,6 +587,9 @@ final class OhmMacAskBackend: BrowserAskBackend {
         }
         markTransportUsed(request.threadID)
         hibernateIdleTransports(excluding: [request.threadID])
+        host.excludedTools =
+            (active.transport.kind == .codex && mode == .fullAccess) ? ["workspace_run"] : []
+        await host.dispatcher.setOrchestrationHost(makeOrchestrationHost?(request.threadID, request.turnID))
         guard !Task.isCancelled, turns.isLatest(threadID: request.threadID, turnID: request.turnID),
             turns.isActive(threadID: request.threadID, turnID: request.turnID)
         else {
@@ -1187,7 +1193,10 @@ final class OhmMacAskBackend: BrowserAskBackend {
                         return policy
                     }
                 },
-                allowWorkspaceTools: true)
+                allowWorkspaceTools: true,
+                excludedToolNamesProvider: { [weak self] in
+                    await MainActor.run { self?.threadHosts[threadID]?.excludedTools ?? [] }
+                })
             let host = ThreadHost(hand: hand, dispatcher: dispatcher, server: server, socketDirectory: directory)
             await dispatcher.setOnComputerStopped { [weak hand] in await hand?.stopChat(threadID) }
             await dispatcher.setREPLEvaluator { [weak host] code, policy in
@@ -1246,7 +1255,11 @@ final class OhmMacAskBackend: BrowserAskBackend {
         turns.finish(threadID: threadID, turnID: turnID)
         if let host = threadHosts[threadID], host.activeTurn?.turnID == turnID {
             host.activeTurn = nil
-            Task { await host.server.cancelAllInFlightRequests() }
+            host.excludedTools = []
+            Task {
+                await host.dispatcher.setOrchestrationHost(nil)
+                await host.server.cancelAllInFlightRequests()
+            }
         }
         approvals.deny(turnID: turnID)
         if let dispatcher = threadHosts[threadID]?.dispatcher {

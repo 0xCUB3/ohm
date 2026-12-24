@@ -1,0 +1,29 @@
+{
+  "entries": [
+    {
+      "id": "ask-cross-provider-subagents-and-threads",
+      "category": "new",
+      "message": "Ask agents can delegate tasks and manage chats across providers, models, and linked Macs, with optional git worktree isolation.",
+      "platforms": [
+        "mac"
+      ]
+    },
+    {
+      "id": "ask-inline-local-media",
+      "category": "improved",
+      "message": "Ask replies support local screenshots and media paths using home-relative, file, or absolute paths.",
+      "platforms": [
+        "mac",
+        "ios"
+      ]
+    },
+    {
+      "id": "ask-codex-app-server-fixes",
+      "category": "fixed",
+      "message": "Codex chats now stream reasoning summaries, honor fast service tier, skip the sandboxed workspace runner in Full Access, and show cleaner command titles.",
+      "platforms": [
+        "mac"
+      ]
+    }
+  ]
+}

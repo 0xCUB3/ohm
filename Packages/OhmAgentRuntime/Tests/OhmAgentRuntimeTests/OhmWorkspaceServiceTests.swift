@@ -626,8 +626,11 @@ struct OhmWorkspaceServiceTests {
     @Test("External MCP sockets never list or run workspace tools; Ohm's Ask socket and its bridge do")
     func externalExclusionAskInclusion() async throws {
         #expect(AgentToolCatalog.mcpToolNames.isDisjoint(with: AgentToolCatalog.workspaceToolNames))
+        #expect(AgentToolCatalog.mcpToolNames.isDisjoint(with: AgentToolCatalog.orchestrationToolNames))
         #expect(
-            AgentToolCatalog.askMCPToolNames == AgentToolCatalog.mcpToolNames.union(AgentToolCatalog.workspaceToolNames)
+            AgentToolCatalog.askMCPToolNames
+                == AgentToolCatalog.mcpToolNames.union(AgentToolCatalog.workspaceToolNames).union(
+                    AgentToolCatalog.orchestrationToolNames)
         )
         #expect(Set(AgentToolCatalog.workspaceTools.map(\.name)) == AgentToolCatalog.workspaceToolNames)
 

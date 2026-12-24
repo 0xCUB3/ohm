@@ -534,6 +534,51 @@ public enum AgentToolCatalog {
                 #"{"type":"object","properties":{"command":{"type":"string"},"candidatePath":{"type":"string"},"timeoutSeconds":{"type":"number"}},"required":["command"]}"#,
             isDestructive: true
         ),
+        // Ask-only cross-provider subagent & thread orchestration tools
+        AgentToolDefinition(
+            name: "orchestrator_capabilities",
+            inputSchemaJSON: #"{"type":"object","properties":{"search":{"type":"string"}}}"#,
+            isReadOnly: true, isIdempotent: true
+        ),
+        AgentToolDefinition(
+            name: "delegate_task",
+            inputSchemaJSON:
+                #"{"type":"object","properties":{"task":{"type":"string"},"target":{"type":"object","properties":{"provider":{"type":"string"},"model":{"type":"string"},"effort":{"type":"string"},"mac":{"type":"string"}}},"title":{"type":"string"},"role":{"type":"string"},"isolation":{"type":"string","enum":["shared","worktree"],"default":"shared"},"mode":{"type":"string","enum":["async","wait"],"default":"async"},"timeoutMs":{"type":"integer","minimum":1000,"maximum":45000}},"required":["task"]}"#
+        ),
+        AgentToolDefinition(
+            name: "task_status",
+            inputSchemaJSON:
+                #"{"type":"object","properties":{"taskId":{"type":"string"}},"required":["taskId"]}"#,
+            isReadOnly: true, isIdempotent: true
+        ),
+        AgentToolDefinition(
+            name: "task_cancel",
+            inputSchemaJSON:
+                #"{"type":"object","properties":{"taskId":{"type":"string"}},"required":["taskId"]}"#,
+            isDestructive: true
+        ),
+        AgentToolDefinition(
+            name: "thread_list",
+            inputSchemaJSON:
+                #"{"type":"object","properties":{"mac":{"type":"string"},"query":{"type":"string"},"includeSubagents":{"type":"boolean","default":false},"limit":{"type":"integer","minimum":1,"maximum":100}}}"#,
+            isReadOnly: true, isIdempotent: true
+        ),
+        AgentToolDefinition(
+            name: "thread_read",
+            inputSchemaJSON:
+                #"{"type":"object","properties":{"threadId":{"type":"string"},"maxTurns":{"type":"integer","minimum":1,"maximum":50}},"required":["threadId"]}"#,
+            isReadOnly: true, isIdempotent: true
+        ),
+        AgentToolDefinition(
+            name: "thread_launch",
+            inputSchemaJSON:
+                #"{"type":"object","properties":{"message":{"type":"string"},"title":{"type":"string"},"folder":{"type":"string"},"mac":{"type":"string"},"provider":{"type":"string"},"model":{"type":"string"},"effort":{"type":"string"},"isolation":{"type":"string","enum":["shared","worktree"],"default":"shared"}},"required":["message"]}"#
+        ),
+        AgentToolDefinition(
+            name: "thread_send",
+            inputSchemaJSON:
+                #"{"type":"object","properties":{"threadId":{"type":"string"},"message":{"type":"string"},"mode":{"type":"string","enum":["auto","queue","steer"],"default":"auto"}},"required":["threadId","message"]}"#
+        ),
     ]
 
     public static let allTools: [AgentToolDefinition] = definitions.map(\.namingItsIntent)
@@ -558,7 +603,17 @@ public enum AgentToolCatalog {
 
     public static let workspaceTools: [AgentToolDefinition] = allTools.filter { workspaceToolNames.contains($0.name) }
 
-    public static let askMCPToolNames: Set<String> = mcpToolNames.union(workspaceToolNames)
+    public static let orchestrationToolNames: Set<String> = [
+        "orchestrator_capabilities", "delegate_task", "task_status", "task_cancel",
+        "thread_list", "thread_read", "thread_launch", "thread_send",
+    ]
+
+    public static let orchestrationTools: [AgentToolDefinition] = allTools.filter {
+        orchestrationToolNames.contains($0.name)
+    }
+
+    public static let askMCPToolNames: Set<String> = mcpToolNames.union(workspaceToolNames).union(
+        orchestrationToolNames)
 
     public static let askMCPTools: [AgentToolDefinition] = allTools.filter { askMCPToolNames.contains($0.name) }
 }
@@ -622,6 +677,7 @@ public actor AgentToolDispatcher {
     private var copyGeneration = 0
     public private(set) var drivingSessionGeneration: UInt64 = 0
     public var replEvaluator: (@Sendable (String, AgentPolicyContext) async throws -> String)?
+    public var orchestrationHost: (any AgentOrchestrationHost)?
     public private(set) var drivingSession = DrivingSession()
     public private(set) var scopeTaintGate = ScopeTaintGate()
     public private(set) var dispatchGrantGate = DispatchGrantGate()
@@ -781,6 +837,10 @@ public actor AgentToolDispatcher {
 
     public func setREPLEvaluator(_ evaluator: (@Sendable (String, AgentPolicyContext) async throws -> String)?) {
         replEvaluator = evaluator
+    }
+
+    public func setOrchestrationHost(_ host: (any AgentOrchestrationHost)?) {
+        orchestrationHost = host
     }
 
     // MARK: - Actions - Dispatch
@@ -1242,6 +1302,94 @@ public actor AgentToolDispatcher {
                 try await workspaceService.run(
                     command: command, candidatePath: args["candidatePath"] as? String,
                     timeoutSeconds: Self.doubleArg(args["timeoutSeconds"]), context: context))
+
+        case "orchestrator_capabilities":
+            guard !context.isPrivateSpace else { throw AgentDelegationError.privateOrLocked }
+            guard let orchestrationHost else { throw AgentDelegationError.unavailable }
+            return try encodeCodable(await orchestrationHost.capabilities(search: args["search"] as? String))
+
+        case "delegate_task":
+            guard !context.isPrivateSpace else { throw AgentDelegationError.privateOrLocked }
+            guard let orchestrationHost else { throw AgentDelegationError.unavailable }
+            let task = try Self.string("task", in: args)
+            let targetDict = args["target"] as? [String: Any]
+            let target = targetDict.map {
+                AgentOrchestrationTarget(
+                    provider: $0["provider"] as? String,
+                    model: $0["model"] as? String,
+                    effort: $0["effort"] as? String,
+                    mac: $0["mac"] as? String)
+            }
+            let isolation = (args["isolation"] as? String).flatMap(AgentDelegationIsolation.init(rawValue:)) ?? .shared
+            let mode = (args["mode"] as? String).flatMap(AgentDelegationMode.init(rawValue:)) ?? .async
+            let callerDial = await context.currentPermissions().mode
+            let request = AgentDelegateTaskRequest(
+                task: task, target: target, title: args["title"] as? String, role: args["role"] as? String,
+                isolation: isolation, mode: mode, timeoutMs: Self.intArg(args["timeoutMs"]),
+                callerTrustDial: callerDial)
+            return try encodeCodable(try await orchestrationHost.delegateTask(request))
+
+        case "task_status":
+            guard !context.isPrivateSpace else { throw AgentDelegationError.privateOrLocked }
+            guard let orchestrationHost else { throw AgentDelegationError.unavailable }
+            guard let taskID = UUID(uuidString: try Self.string("taskId", in: args)) else {
+                throw AgentDispatchError.invalidArguments("taskId must be a valid UUID")
+            }
+            return try encodeCodable(try await orchestrationHost.taskStatus(taskID: taskID))
+
+        case "task_cancel":
+            guard !context.isPrivateSpace else { throw AgentDelegationError.privateOrLocked }
+            guard let orchestrationHost else { throw AgentDelegationError.unavailable }
+            guard let taskID = UUID(uuidString: try Self.string("taskId", in: args)) else {
+                throw AgentDispatchError.invalidArguments("taskId must be a valid UUID")
+            }
+            return try encodeCodable(try await orchestrationHost.taskCancel(taskID: taskID))
+
+        case "thread_list":
+            guard !context.isPrivateSpace else { throw AgentDelegationError.privateOrLocked }
+            guard let orchestrationHost else { throw AgentDelegationError.unavailable }
+            let request = AgentThreadListRequest(
+                mac: args["mac"] as? String, query: args["query"] as? String,
+                includeSubagents: args["includeSubagents"] as? Bool ?? false,
+                limit: Self.intArg(args["limit"]) ?? 25)
+            return try encodeCodable(try await orchestrationHost.threadList(request))
+
+        case "thread_read":
+            guard !context.isPrivateSpace else { throw AgentDelegationError.privateOrLocked }
+            guard let orchestrationHost else { throw AgentDelegationError.unavailable }
+            guard let threadID = UUID(uuidString: try Self.string("threadId", in: args)) else {
+                throw AgentDispatchError.invalidArguments("threadId must be a valid UUID")
+            }
+            return try encodeCodable(
+                try await orchestrationHost.threadRead(threadID: threadID, maxTurns: Self.intArg(args["maxTurns"])))
+
+        case "thread_launch":
+            guard !context.isPrivateSpace else { throw AgentDelegationError.privateOrLocked }
+            guard let orchestrationHost else { throw AgentDelegationError.unavailable }
+            let message = try Self.string("message", in: args)
+            let target = AgentOrchestrationTarget(
+                provider: args["provider"] as? String,
+                model: args["model"] as? String,
+                effort: args["effort"] as? String,
+                mac: args["mac"] as? String)
+            let isolation = (args["isolation"] as? String).flatMap(AgentDelegationIsolation.init(rawValue:)) ?? .shared
+            let callerDial = await context.currentPermissions().mode
+            let request = AgentThreadLaunchRequest(
+                message: message, title: args["title"] as? String, folder: args["folder"] as? String,
+                target: target, isolation: isolation, callerTrustDial: callerDial)
+            return try encodeCodable(try await orchestrationHost.threadLaunch(request))
+
+        case "thread_send":
+            guard !context.isPrivateSpace else { throw AgentDelegationError.privateOrLocked }
+            guard let orchestrationHost else { throw AgentDelegationError.unavailable }
+            guard let threadID = UUID(uuidString: try Self.string("threadId", in: args)) else {
+                throw AgentDispatchError.invalidArguments("threadId must be a valid UUID")
+            }
+            let message = try Self.string("message", in: args)
+            let mode = (args["mode"] as? String).flatMap(AgentThreadSendMode.init(rawValue:)) ?? .auto
+            return try encodeCodable(
+                try await orchestrationHost.threadSend(
+                    AgentThreadSendRequest(threadId: threadID, message: message, mode: mode)))
 
         case "vault_new_password":
             guard !context.isPrivateSpace else { throw OhmVaultError.privateSpaceBlocked }
@@ -2460,6 +2608,7 @@ public actor AgentToolDispatcher {
             "browser_network",
             "memory_recall", "memory_search", "memory_read",
             "workspace_locate", "workspace_list", "workspace_read",
+            "orchestrator_capabilities", "delegate_task", "task_status", "thread_list", "thread_read",
         ]
         if !readOnlyTools.contains(toolName) {
             throw AgentDispatchError.deniedByTrustDial(mode: mode, tool: toolName)

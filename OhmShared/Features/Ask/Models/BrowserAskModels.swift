@@ -136,7 +136,7 @@ enum BrowserAskTurnState: Hashable, Sendable, Codable {
 
 /// Canonical tool category attached to an Ask timeline step.
 enum BrowserAskStepKind: String, Codable, Hashable, Sendable {
-    case browser, webSearch, codeSearch, fetch, memory, read, edit, command, mcp, other
+    case browser, webSearch, codeSearch, fetch, memory, read, edit, command, agent, mcp, other
 }
 
 /// One tool call an agent made in a turn.
@@ -174,11 +174,24 @@ struct BrowserAskStep: Identifiable, Hashable, Sendable, Codable {
     var workID: UUID? = nil
     /// The same while Ohm has it at hand. The chats are saved without it.
     var work: AgentStepWork? = nil
+    /// Summary of a delegated child agent task rendered as a compact row linking to the child thread.
+    var delegated: DelegatedSummary? = nil
+
+    /// Lightweight metadata for a delegated subagent row in the parent turn timeline.
+    struct DelegatedSummary: Hashable, Sendable, Codable {
+        var taskID: UUID
+        var childThreadID: UUID
+        var providerID: String?
+        var title: String
+        var summary: String
+        var status: String
+        var macName: String?
+    }
 
     private enum CodingKeys: String, CodingKey {
         case id, toolName, detail, kind, isFinished, isError, wasInterrupted, intent, failure, reasoningOffset,
             narrationStart, startedAt, finishedAt, addedLines, removedLines, exitCode, page,
-            workID
+            workID, delegated
     }
 
     /// Whether the agent is still at it.
@@ -230,6 +243,7 @@ extension BrowserAskStep {
         exitCode = try values.decodeIfPresent(Int.self, forKey: .exitCode)
         page = try values.decodeIfPresent(AgentStepWork.Page.self, forKey: .page)
         workID = try values.decodeIfPresent(UUID.self, forKey: .workID)
+        delegated = try values.decodeIfPresent(DelegatedSummary.self, forKey: .delegated)
     }
 }
 
@@ -751,6 +765,20 @@ struct BrowserAskThread: Identifiable, Hashable, Sendable, Codable {
     var queue: [QueuedAskFollowUp] = []
     /// Whether the queue waits for the person. A chat that isn't running never has one that doesn't.
     var isQueuePaused = false
+    /// Parent chat that spawned this delegated child thread, keeping it tucked under its parent in the sidebar.
+    var parentThreadID: UUID? = nil
+    /// Delegated task ID correlating `task_status` / `task_cancel` / parent wakeup.
+    var delegatedTaskID: UUID? = nil
+    /// Optional role label for a delegated child thread.
+    var delegatedRole: String? = nil
+    /// Nesting depth (0 for top-level threads, capped at `AgentDelegationLimits.maxDepth`).
+    var delegatedDepth: Int = 0
+    /// Isolated git worktree checkout path when launched with `isolation: "worktree"`.
+    var delegatedWorktreePath: String? = nil
+    /// Strict trust ceiling inherited from parent thread so a child never escalates privileges.
+    var delegatedTrustCeiling: TrustDialMode? = nil
+
+    var isDelegatedChild: Bool { parentThreadID != nil }
 
     var isRunning: Bool { turns.last?.state.isRunning == true }
     var runningTurn: BrowserAskTurn? { turns.last.flatMap { $0.state.isRunning ? $0 : nil } }
@@ -927,6 +955,12 @@ extension BrowserAskThread {
         takenOut = try values.decodeIfPresent(BrowserAskTakenOut.self, forKey: .takenOut) ?? .init()
         queue = try values.decodeIfPresent([QueuedAskFollowUp].self, forKey: .queue) ?? []
         isQueuePaused = try values.decodeIfPresent(Bool.self, forKey: .isQueuePaused) ?? false
+        parentThreadID = try values.decodeIfPresent(UUID.self, forKey: .parentThreadID)
+        delegatedTaskID = try values.decodeIfPresent(UUID.self, forKey: .delegatedTaskID)
+        delegatedRole = try values.decodeIfPresent(String.self, forKey: .delegatedRole)
+        delegatedDepth = try values.decodeIfPresent(Int.self, forKey: .delegatedDepth) ?? 0
+        delegatedWorktreePath = try values.decodeIfPresent(String.self, forKey: .delegatedWorktreePath)
+        delegatedTrustCeiling = try values.decodeIfPresent(TrustDialMode.self, forKey: .delegatedTrustCeiling)
     }
 }
 
@@ -1128,6 +1162,8 @@ enum BrowserAskEvent: Sendable {
     case stepFinished(id: String, isError: Bool, failure: String? = nil)
     /// What a step ran, changed or found, as far as its agent has said.
     case stepWork(id: String, AgentStepWork)
+    /// Records or updates a delegated subagent task summary row on the parent turn.
+    case delegatedTaskUpdated(BrowserAskStep.DelegatedSummary)
     /// What a running command printed since the last of these.
     case stepOutput(id: String, String)
     /// A payment went ahead because the person turned on payments without asking.

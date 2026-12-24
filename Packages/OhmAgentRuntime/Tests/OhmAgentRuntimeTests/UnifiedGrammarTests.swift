@@ -100,8 +100,8 @@ struct UnifiedGrammarTests {
         let cmdEvents = codexEvents(cmdLine, &finalText)
         #expect(
             cmdEvents == [
-                .toolCallStarted(name: "FOO=1 /opt/homebrew/bin/git status", callID: "c1"),
-                .toolCallDetail(callID: "c1", kind: .command, target: "git", count: nil),
+                .toolCallStarted(name: "shell", callID: "c1"),
+                .toolCallDetail(callID: "c1", kind: .command, target: "/opt/homebrew/bin/git status", count: nil),
             ])
 
         let fileLine =
@@ -169,7 +169,7 @@ struct UnifiedGrammarTests {
             #expect(CodexHarness.leanDisabledFeatures.contains(feature))
         }
         #expect(CodexHarness.optionalAppServerConfigOverrides.contains("thread_unload_delay_secs=0"))
-        #expect(CodexHarness.leanConfigOverrides.contains("model_reasoning_summary=\"auto\""))
+        #expect(CodexHarness.reasoningSummaryOverride == "model_reasoning_summary=\"auto\"")
         #expect(!CodexHarness.leanConfigOverrides.contains("thread_unload_delay_secs=0"))
         #expect(CodexHarness.appServerFailureTTL == 30.0)
 
@@ -196,12 +196,12 @@ struct UnifiedGrammarTests {
 
         let normalTurn = CodexHarness.appServerTurnStartParams(threadID: "t1", request: normalReq)
         #expect(normalTurn["summary"] as? String == "auto")
-        #expect(normalTurn["serviceTierForTurn"] == nil)
+        #expect(normalTurn["serviceTier"] == nil)
 
         let fastReq = HarnessRequest(prompt: "hi", reasoningEffort: .medium, fastMode: true, fastTierID: "priority")
         let fastTurn = CodexHarness.appServerTurnStartParams(threadID: "t1", request: fastReq)
         #expect(fastTurn["summary"] as? String == "auto")
-        #expect(fastTurn["serviceTierForTurn"] as? String == "priority")
+        #expect(fastTurn["serviceTier"] as? String == "priority")
 
         for fast in [false, true] {
             let req = HarnessRequest(prompt: "hi", fastMode: fast)
@@ -325,8 +325,8 @@ struct UnifiedGrammarTests {
             #"{"type":"item.started","item":{"id":"cmd_w","type":"command_execution","command":"/bin/zsh -lc 'FOO=1 ls -la .'"}}"#
         #expect(
             codexEvents(execWrapped, &finalText) == [
-                .toolCallStarted(name: "/bin/zsh -lc 'FOO=1 ls -la .'", callID: "cmd_w"),
-                .toolCallDetail(callID: "cmd_w", kind: .command, target: "ls", count: nil),
+                .toolCallStarted(name: "shell", callID: "cmd_w"),
+                .toolCallDetail(callID: "cmd_w", kind: .command, target: "ls -la .", count: nil),
             ])
 
         var state = CodexHarness.AppServerTurnState()
@@ -342,7 +342,7 @@ struct UnifiedGrammarTests {
             ])
         #expect(
             listFilesEvents == [
-                .toolCallStarted(name: "Listed files", callID: "ca_1"),
+                .toolCallStarted(name: "locate", callID: "ca_1"),
                 .toolCallDetail(callID: "ca_1", kind: .read, target: nil, count: nil),
             ])
 
@@ -358,7 +358,7 @@ struct UnifiedGrammarTests {
             ])
         #expect(
             readActionEvents == [
-                .toolCallStarted(name: "/bin/zsh -lc 'cat Sources/App.swift'", callID: "ca_2"),
+                .toolCallStarted(name: "read", callID: "ca_2"),
                 .toolCallDetail(callID: "ca_2", kind: .read, target: "Sources/App.swift", count: nil),
             ])
 
@@ -374,7 +374,7 @@ struct UnifiedGrammarTests {
             ])
         #expect(
             searchActionEvents == [
-                .toolCallStarted(name: "/bin/zsh -lc 'rg BrowserStore'", callID: "ca_3"),
+                .toolCallStarted(name: "grep", callID: "ca_3"),
                 .toolCallDetail(callID: "ca_3", kind: .codeSearch, target: "BrowserStore", count: nil),
             ])
 
@@ -390,8 +390,8 @@ struct UnifiedGrammarTests {
             ])
         #expect(
             unknownActionEvents == [
-                .toolCallStarted(name: "/bin/zsh -lc 'swift test'", callID: "ca_4"),
-                .toolCallDetail(callID: "ca_4", kind: .command, target: "swift", count: nil),
+                .toolCallStarted(name: "shell", callID: "ca_4"),
+                .toolCallDetail(callID: "ca_4", kind: .command, target: "swift test", count: nil),
             ])
     }
 

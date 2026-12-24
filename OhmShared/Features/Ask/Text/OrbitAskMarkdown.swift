@@ -130,9 +130,17 @@ enum OrbitAskMarkdown {
         return (String(match.1), link)
     }
 
-    /// Where the file `source` names is, or nil when it is an address on the web.
-    static func path(of source: String) -> String? {
-        if source.hasPrefix("/") { return source.removingPercentEncoding ?? source }
+    /// Where the file `source` names is (`/abs/path`, `~/path`, or `file://`), or nil when it is an address on the web.
+    nonisolated static func path(of source: String) -> String? {
+        if source.hasPrefix("/") {
+            return (source.removingPercentEncoding ?? source)
+        }
+        if source.hasPrefix("~/") {
+            let relative = String(source.dropFirst(2))
+            let decoded = relative.removingPercentEncoding ?? relative
+            return URL(fileURLWithPath: NSHomeDirectory(), isDirectory: true)
+                .appendingPathComponent(decoded).standardizedFileURL.path
+        }
         return URL(string: source).flatMap { $0.isFileURL ? $0.path(percentEncoded: false) : nil }
     }
 

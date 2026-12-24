@@ -1,0 +1,1 @@
+Send a follow-up message to an existing visible Ask thread (auto, queue, or steer).

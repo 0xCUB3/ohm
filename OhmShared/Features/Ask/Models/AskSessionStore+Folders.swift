@@ -117,12 +117,18 @@ extension AskSessionStore {
     }
 
     /// How far agents go on their own in chat `id`: what the person chose for its folder, or else for this Mac. A folder
-    /// an agent chose never lets it go further than it could.
+    /// an agent chose, or a delegated child thread, never lets it go further than its parent or ceiling could.
     func dial(of id: UUID) -> TrustDialMode {
-        guard let chat = thread(id), chat.hostDeviceID == nil, let path = chat.workspacePath,
+        guard let chat = thread(id) else { return trust.dial }
+        let base: TrustDialMode
+        if chat.hostDeviceID == nil, let path = chat.workspacePath,
             let own = entry(of: AskFolder(path: path)).settings.dial
-        else { return trust.dial }
-        return chat.isFolderAgents ? .strictest(own, trust.dial) : own
+        {
+            base = chat.isFolderAgents ? .strictest(own, trust.dial) : own
+        } else {
+            base = trust.dial
+        }
+        return chat.delegatedTrustCeiling.map { .strictest(base, $0) } ?? base
     }
 
     /// Whether this Mac, or one of its folders, gives agents Full Access.

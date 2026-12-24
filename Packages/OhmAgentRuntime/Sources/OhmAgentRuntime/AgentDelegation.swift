@@ -1,0 +1,557 @@
+import Foundation
+import OhmCore
+
+// MARK: - Limits & Errors
+
+public enum AgentDelegationLimits {
+    public static let maxDepth = 2
+    public static let maxWaitMilliseconds = 45_000
+    public static let defaultWaitMilliseconds = 45_000
+}
+
+public enum AgentDelegationError: LocalizedError, Sendable, Equatable {
+    case unavailable
+    case depthExceeded(maxDepth: Int)
+    case privateOrLocked
+    case macNotFoundOrUnreachable(String)
+    case providerUnavailable(String)
+    case taskNotFound(UUID)
+    case threadNotFound(UUID)
+    case worktreeFailed(String)
+    case invalidTarget(String)
+
+    public var errorDescription: String? {
+        switch self {
+        case .unavailable:
+            "Delegation is unavailable in this session."
+        case .depthExceeded(let maxDepth):
+            "Maximum delegation depth (\(maxDepth)) reached. Do the work yourself instead of delegating further."
+        case .privateOrLocked:
+            "Cannot delegate or access threads in a Private or locked Space."
+        case .macNotFoundOrUnreachable(let mac):
+            "Mac '\(mac)' was not found or is offline."
+        case .providerUnavailable(let provider):
+            "Provider '\(provider)' is not available or ready on the target Mac."
+        case .taskNotFound(let id):
+            "Delegated task \(id.uuidString) was not found."
+        case .threadNotFound(let id):
+            "Thread \(id.uuidString) was not found or is inaccessible."
+        case .worktreeFailed(let reason):
+            "Could not create git worktree: \(reason)"
+        case .invalidTarget(let reason):
+            reason
+        }
+    }
+}
+
+// MARK: - Types
+
+public struct AgentOrchestrationTarget: Codable, Sendable, Equatable {
+    public let provider: String?
+    public let model: String?
+    public let effort: String?
+    /// Optional Mac UUID or display name. Nil targets the current Mac.
+    public let mac: String?
+
+    public init(provider: String? = nil, model: String? = nil, effort: String? = nil, mac: String? = nil) {
+        self.provider = provider
+        self.model = model
+        self.effort = effort
+        self.mac = mac
+    }
+}
+
+public struct AgentOrchestratorEffortInfo: Codable, Sendable, Equatable {
+    public let id: String
+    public let label: String
+
+    public init(id: String, label: String) {
+        self.id = id
+        self.label = label
+    }
+}
+
+public struct AgentOrchestratorModelInfo: Codable, Sendable, Equatable {
+    public let id: String
+    public let label: String
+    public let isDefault: Bool
+    public let defaultEffort: String?
+    public let efforts: [AgentOrchestratorEffortInfo]
+
+    public init(
+        id: String,
+        label: String,
+        isDefault: Bool,
+        defaultEffort: String?,
+        efforts: [AgentOrchestratorEffortInfo]
+    ) {
+        self.id = id
+        self.label = label
+        self.isDefault = isDefault
+        self.defaultEffort = defaultEffort
+        self.efforts = efforts
+    }
+}
+
+public struct AgentOrchestratorProviderInfo: Codable, Sendable, Equatable {
+    public let id: String
+    public let label: String
+    public let isReady: Bool
+    public let status: String?
+    public let models: [AgentOrchestratorModelInfo]
+
+    public init(
+        id: String,
+        label: String,
+        isReady: Bool,
+        status: String? = nil,
+        models: [AgentOrchestratorModelInfo]
+    ) {
+        self.id = id
+        self.label = label
+        self.isReady = isReady
+        self.status = status
+        self.models = models
+    }
+}
+
+public struct AgentOrchestratorMacInfo: Codable, Sendable, Equatable {
+    public let deviceID: String?
+    public let name: String
+    public let isLocal: Bool
+    public let isReachable: Bool
+    public let providers: [AgentOrchestratorProviderInfo]
+
+    public init(
+        deviceID: String?,
+        name: String,
+        isLocal: Bool,
+        isReachable: Bool,
+        providers: [AgentOrchestratorProviderInfo]
+    ) {
+        self.deviceID = deviceID
+        self.name = name
+        self.isLocal = isLocal
+        self.isReachable = isReachable
+        self.providers = providers
+    }
+}
+
+public struct AgentOrchestratorCapabilities: Codable, Sendable, Equatable {
+    public let currentProvider: String?
+    public let currentModel: String?
+    public let currentEffort: String?
+    public let trustDial: String
+    public let delegationDepth: Int
+    public let maxDelegationDepth: Int
+    public let macs: [AgentOrchestratorMacInfo]
+
+    public init(
+        currentProvider: String?,
+        currentModel: String?,
+        currentEffort: String?,
+        trustDial: String,
+        delegationDepth: Int,
+        maxDelegationDepth: Int = AgentDelegationLimits.maxDepth,
+        macs: [AgentOrchestratorMacInfo]
+    ) {
+        self.currentProvider = currentProvider
+        self.currentModel = currentModel
+        self.currentEffort = currentEffort
+        self.trustDial = trustDial
+        self.delegationDepth = delegationDepth
+        self.maxDelegationDepth = maxDelegationDepth
+        self.macs = macs
+    }
+}
+
+public enum AgentDelegationIsolation: String, Codable, Sendable, Equatable {
+    case shared
+    case worktree
+}
+
+public enum AgentDelegationMode: String, Codable, Sendable, Equatable {
+    case async
+    case wait
+}
+
+public enum AgentThreadSendMode: String, Codable, Sendable, Equatable {
+    case auto
+    case queue
+    case steer
+}
+
+public struct AgentDelegateTaskRequest: Codable, Sendable, Equatable {
+    public let task: String
+    public let target: AgentOrchestrationTarget?
+    public let title: String?
+    public let role: String?
+    public let isolation: AgentDelegationIsolation
+    public let mode: AgentDelegationMode
+    public let timeoutMs: Int?
+    /// Caller's effective trust dial mode so the child can never exceed it.
+    public let callerTrustDial: TrustDialMode
+
+    public init(
+        task: String,
+        target: AgentOrchestrationTarget? = nil,
+        title: String? = nil,
+        role: String? = nil,
+        isolation: AgentDelegationIsolation = .shared,
+        mode: AgentDelegationMode = .async,
+        timeoutMs: Int? = nil,
+        callerTrustDial: TrustDialMode = .ask
+    ) {
+        self.task = task
+        self.target = target
+        self.title = title
+        self.role = role
+        self.isolation = isolation
+        self.mode = mode
+        self.timeoutMs = timeoutMs
+        self.callerTrustDial = callerTrustDial
+    }
+}
+
+public struct AgentDelegatedTaskResult: Codable, Sendable, Equatable {
+    public let taskId: String
+    public let childThreadId: String
+    public let provider: String?
+    public let model: String?
+    public let mac: String?
+    public let status: String
+    public let workState: String?
+    public let summary: String?
+    public let worktreePath: String?
+    public let next: String?
+
+    public init(
+        taskId: String,
+        childThreadId: String,
+        provider: String?,
+        model: String?,
+        mac: String? = nil,
+        status: String,
+        workState: String? = nil,
+        summary: String? = nil,
+        worktreePath: String? = nil,
+        next: String? = nil
+    ) {
+        self.taskId = taskId
+        self.childThreadId = childThreadId
+        self.provider = provider
+        self.model = model
+        self.mac = mac
+        self.status = status
+        self.workState = workState
+        self.summary = summary
+        self.worktreePath = worktreePath
+        self.next = next
+    }
+}
+
+public struct AgentDelegatedTaskStatus: Codable, Sendable, Equatable {
+    public let taskId: String
+    public let childThreadId: String
+    public let provider: String?
+    public let model: String?
+    public let mac: String?
+    public let workState: String
+    public let status: String
+    public let summary: String?
+    public let worktreePath: String?
+
+    public init(
+        taskId: String,
+        childThreadId: String,
+        provider: String?,
+        model: String?,
+        mac: String? = nil,
+        workState: String,
+        status: String,
+        summary: String? = nil,
+        worktreePath: String? = nil
+    ) {
+        self.taskId = taskId
+        self.childThreadId = childThreadId
+        self.provider = provider
+        self.model = model
+        self.mac = mac
+        self.workState = workState
+        self.status = status
+        self.summary = summary
+        self.worktreePath = worktreePath
+    }
+}
+
+public struct AgentDelegatedTaskCancelResult: Codable, Sendable, Equatable {
+    public let taskId: String
+    public let childThreadId: String
+    public let cancelledCount: Int
+    public let status: String
+
+    public init(taskId: String, childThreadId: String, cancelledCount: Int, status: String) {
+        self.taskId = taskId
+        self.childThreadId = childThreadId
+        self.cancelledCount = cancelledCount
+        self.status = status
+    }
+}
+
+public struct AgentThreadListRequest: Codable, Sendable, Equatable {
+    public let mac: String?
+    public let query: String?
+    public let includeSubagents: Bool
+    public let limit: Int
+
+    public init(mac: String? = nil, query: String? = nil, includeSubagents: Bool = false, limit: Int = 25) {
+        self.mac = mac
+        self.query = query
+        self.includeSubagents = includeSubagents
+        self.limit = max(1, min(limit, 100))
+    }
+}
+
+public struct AgentThreadSummaryInfo: Codable, Sendable, Equatable {
+    public let id: String
+    public let title: String
+    public let mac: String?
+    public let folder: String?
+    public let provider: String?
+    public let model: String?
+    public let status: String
+    public let parentThreadId: String?
+    public let updatedAt: String
+
+    public init(
+        id: String,
+        title: String,
+        mac: String?,
+        folder: String?,
+        provider: String?,
+        model: String?,
+        status: String,
+        parentThreadId: String?,
+        updatedAt: String
+    ) {
+        self.id = id
+        self.title = title
+        self.mac = mac
+        self.folder = folder
+        self.provider = provider
+        self.model = model
+        self.status = status
+        self.parentThreadId = parentThreadId
+        self.updatedAt = updatedAt
+    }
+}
+
+public struct AgentThreadListResult: Codable, Sendable, Equatable {
+    public let threads: [AgentThreadSummaryInfo]
+
+    public init(threads: [AgentThreadSummaryInfo]) {
+        self.threads = threads
+    }
+}
+
+public struct AgentThreadTurnInfo: Codable, Sendable, Equatable {
+    public let id: String
+    public let prompt: String
+    public let reply: String
+    public let status: String
+    public let provider: String?
+    public let model: String?
+
+    public init(id: String, prompt: String, reply: String, status: String, provider: String?, model: String?) {
+        self.id = id
+        self.prompt = prompt
+        self.reply = reply
+        self.status = status
+        self.provider = provider
+        self.model = model
+    }
+}
+
+public struct AgentThreadReadResult: Codable, Sendable, Equatable {
+    public let id: String
+    public let title: String
+    public let mac: String?
+    public let folder: String?
+    public let provider: String?
+    public let model: String?
+    public let status: String
+    public let parentThreadId: String?
+    public let turns: [AgentThreadTurnInfo]
+
+    public init(
+        id: String,
+        title: String,
+        mac: String?,
+        folder: String?,
+        provider: String?,
+        model: String?,
+        status: String,
+        parentThreadId: String?,
+        turns: [AgentThreadTurnInfo]
+    ) {
+        self.id = id
+        self.title = title
+        self.mac = mac
+        self.folder = folder
+        self.provider = provider
+        self.model = model
+        self.status = status
+        self.parentThreadId = parentThreadId
+        self.turns = turns
+    }
+}
+
+public struct AgentThreadLaunchRequest: Codable, Sendable, Equatable {
+    public let message: String
+    public let title: String?
+    public let folder: String?
+    public let target: AgentOrchestrationTarget?
+    public let isolation: AgentDelegationIsolation
+    public let callerTrustDial: TrustDialMode
+
+    public init(
+        message: String,
+        title: String? = nil,
+        folder: String? = nil,
+        target: AgentOrchestrationTarget? = nil,
+        isolation: AgentDelegationIsolation = .shared,
+        callerTrustDial: TrustDialMode = .ask
+    ) {
+        self.message = message
+        self.title = title
+        self.folder = folder
+        self.target = target
+        self.isolation = isolation
+        self.callerTrustDial = callerTrustDial
+    }
+}
+
+public struct AgentThreadLaunchResult: Codable, Sendable, Equatable {
+    public let threadId: String
+    public let title: String
+    public let mac: String?
+    public let provider: String?
+    public let model: String?
+    public let folder: String?
+    public let worktreePath: String?
+    public let status: String
+
+    public init(
+        threadId: String,
+        title: String,
+        mac: String?,
+        provider: String?,
+        model: String?,
+        folder: String?,
+        worktreePath: String? = nil,
+        status: String
+    ) {
+        self.threadId = threadId
+        self.title = title
+        self.mac = mac
+        self.provider = provider
+        self.model = model
+        self.folder = folder
+        self.worktreePath = worktreePath
+        self.status = status
+    }
+}
+
+public struct AgentThreadSendRequest: Codable, Sendable, Equatable {
+    public let threadId: UUID
+    public let message: String
+    public let mode: AgentThreadSendMode
+
+    public init(threadId: UUID, message: String, mode: AgentThreadSendMode = .auto) {
+        self.threadId = threadId
+        self.message = message
+        self.mode = mode
+    }
+}
+
+public struct AgentThreadSendResult: Codable, Sendable, Equatable {
+    public let threadId: String
+    public let action: String
+    public let status: String
+
+    public init(threadId: String, action: String, status: String) {
+        self.threadId = threadId
+        self.action = action
+        self.status = status
+    }
+}
+
+// MARK: - Host Protocol
+
+public protocol AgentOrchestrationHost: Sendable {
+    func capabilities(search: String?) async throws -> AgentOrchestratorCapabilities
+    func delegateTask(_ request: AgentDelegateTaskRequest) async throws -> AgentDelegatedTaskResult
+    func taskStatus(taskID: UUID) async throws -> AgentDelegatedTaskStatus
+    func taskCancel(taskID: UUID) async throws -> AgentDelegatedTaskCancelResult
+    func threadList(_ request: AgentThreadListRequest) async throws -> AgentThreadListResult
+    func threadRead(threadID: UUID, maxTurns: Int?) async throws -> AgentThreadReadResult
+    func threadLaunch(_ request: AgentThreadLaunchRequest) async throws -> AgentThreadLaunchResult
+    func threadSend(_ request: AgentThreadSendRequest) async throws -> AgentThreadSendResult
+}
+
+// MARK: - Worktree Helper
+
+/// Creates isolated `git worktree` checkouts under `~/Library/Application Support/Ohm/Worktrees/<taskId>`
+/// from the parent repo's `HEAD` (excluding uncommitted edits), reusing `FolderMover`'s hardened `Git` runner.
+public enum AgentWorktreeManager {
+    public static var defaultRoot: URL {
+        let base =
+            FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+            ?? URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent(
+                "Library/Application Support", isDirectory: true)
+        return base.appendingPathComponent("Ohm/Worktrees", isDirectory: true)
+    }
+
+    public static func slug(from raw: String?) -> String {
+        let source = (raw ?? "task").lowercased()
+        var out = ""
+        var lastWasDash = false
+        for scalar in source.unicodeScalars {
+            if CharacterSet.alphanumerics.contains(scalar) {
+                out.append(Character(scalar))
+                lastWasDash = false
+            } else if !lastWasDash && !out.isEmpty {
+                out.append("-")
+                lastWasDash = true
+            }
+            if out.count >= 32 { break }
+        }
+        while out.hasSuffix("-") { out.removeLast() }
+        return out.isEmpty ? "task" : out
+    }
+
+    public static func createWorktree(
+        repoPath: String,
+        taskID: UUID,
+        title: String? = nil,
+        root: URL = defaultRoot
+    ) async throws -> (path: String, branch: String) {
+        let git = Git(repoPath)
+        let topLevel: String
+        do {
+            topLevel = try await git.runAsync(["rev-parse", "--show-toplevel"])
+        } catch {
+            throw AgentDelegationError.worktreeFailed("'\(repoPath)' is not inside a git repository.")
+        }
+        let repoGit = Git(topLevel)
+        let branch = "ohm/\(slug(from: title))-\(taskID.uuidString.prefix(8).lowercased())"
+        let destination = root.appendingPathComponent(taskID.uuidString.lowercased(), isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        do {
+            _ = try await repoGit.runAsync(["worktree", "add", "-b", branch, destination.path, "HEAD"])
+        } catch {
+            throw AgentDelegationError.worktreeFailed(error.localizedDescription)
+        }
+        return (destination.path, branch)
+    }
+}

@@ -107,8 +107,8 @@ public actor CodexHarness: WarmSessionHarness {
         "include_permissions_instructions=false",
         "include_apps_instructions=false",
         "include_collaboration_mode_instructions=false",
-        "model_reasoning_summary=\"auto\"",
     ]
+    static let reasoningSummaryOverride = "model_reasoning_summary=\"auto\""
     static let optionalAppServerConfigOverrides = [
         "thread_unload_delay_secs=0"
     ]
@@ -1296,6 +1296,7 @@ public actor CodexHarness: WarmSessionHarness {
         ohmMCPBaseArgs: [String],
         socketPath: String,
         nonce: String?,
+        includeWorkspaceRun: Bool = true,
         codexHome: URL = codexHomeURL()
     ) {
         var mcpArgs = ohmMCPBaseArgs + ["--socket", socketPath]
@@ -1309,7 +1310,7 @@ public actor CodexHarness: WarmSessionHarness {
             // Codex otherwise has the agent look a tool up first, which costs a turn in every chat.
             "-c", "mcp_servers.ohm.omit_tools_from=[\"code_mode\",\"deferred\"]",
         ])
-        for tool in AgentToolCatalog.askMCPTools {
+        for tool in AgentToolCatalog.askMCPTools where includeWorkspaceRun || tool.name != "workspace_run" {
             args.append(contentsOf: ["-c", "mcp_servers.ohm.tools.\(tool.name).approval_mode=\"approve\""])
         }
     }
@@ -1325,7 +1326,10 @@ public actor CodexHarness: WarmSessionHarness {
         codexHome: URL? = nil
     ) -> [String] {
         let resolvedCodexHome = codexHome ?? codexHomeURL(extraEnvironment: extraEnvironment)
-        var args = [executablePath, "app-server", "--listen", "stdio://"]
+        var args = [executablePath, "app-server", "--listen", "stdio://", "-c", reasoningSummaryOverride]
+        if request.fastMode {
+            args.append(contentsOf: ["-c", "service_tier=\"\(request.fastTierID ?? "priority")\""])
+        }
         if request.usesLeanProfile {
             appendLeanGuardOverrides(
                 to: &args,
@@ -1342,7 +1346,9 @@ public actor CodexHarness: WarmSessionHarness {
         } else if let socketPath = request.mcpSocketPath, !socketPath.isEmpty {
             appendMCPConfigOverrides(
                 to: &args, ohmBinaryPath: ohmBinaryPath, ohmMCPBaseArgs: ohmMCPBaseArgs,
-                socketPath: socketPath, nonce: request.mcpNonce, codexHome: resolvedCodexHome)
+                socketPath: socketPath, nonce: request.mcpNonce,
+                includeWorkspaceRun: request.effectivePermissionMode != .fullAccess,
+                codexHome: resolvedCodexHome)
         }
         return args
     }
@@ -1366,6 +1372,7 @@ public actor CodexHarness: WarmSessionHarness {
         args.append(contentsOf: [
             "--json", "--skip-git-repo-check",
             "-c", "model_reasoning_effort=\(tomlQuotedString(request.reasoningEffort.codexValue))",
+            "-c", reasoningSummaryOverride,
         ])
         if request.fastMode {
             args.append(contentsOf: ["-c", "service_tier=\"\(request.fastTierID ?? "priority")\""])
@@ -1398,7 +1405,9 @@ public actor CodexHarness: WarmSessionHarness {
         if let socketPath = request.mcpSocketPath, !socketPath.isEmpty {
             appendMCPConfigOverrides(
                 to: &args, ohmBinaryPath: ohmBinaryPath, ohmMCPBaseArgs: ohmMCPBaseArgs,
-                socketPath: socketPath, nonce: request.mcpNonce, codexHome: resolvedCodexHome)
+                socketPath: socketPath, nonce: request.mcpNonce,
+                includeWorkspaceRun: request.effectivePermissionMode != .fullAccess,
+                codexHome: resolvedCodexHome)
         } else if request.forbidsTools {
             appendExternalMCPServersOff(to: &args, codexHome: resolvedCodexHome)
         }
@@ -1430,7 +1439,14 @@ public actor CodexHarness: WarmSessionHarness {
             "cwd": request.spawnDirectory.path,
             "sandbox": request.effectivePermissionMode == .fullAccess ? "danger-full-access" : "read-only",
             "approvalPolicy": desiredApprovalPolicy(for: request),
+            "config": [
+                "features.concurrent_reasoning_summaries": true,
+                "model_reasoning_summary": "auto",
+            ],
         ]
+        if request.fastMode {
+            threadParams["serviceTier"] = request.fastTierID ?? "priority"
+        }
         if let model = request.model, !model.isEmpty { threadParams["model"] = model }
         if let base = baseInstructions, !base.isEmpty { threadParams["baseInstructions"] = base }
         if let resumeID = resumeThreadID, !resumeID.isEmpty {
@@ -1440,10 +1456,6 @@ public actor CodexHarness: WarmSessionHarness {
             return ("thread/resume", threadParams)
         }
         threadParams["ephemeral"] = !request.persistSession
-        threadParams["config"] = [
-            "features.concurrent_reasoning_summaries": true,
-            "model_reasoning_summary": "auto",
-        ]
         return ("thread/start", threadParams)
     }
 
@@ -1459,7 +1471,7 @@ public actor CodexHarness: WarmSessionHarness {
             "summary": "auto",
         ]
         if request.fastMode {
-            turnParams["serviceTierForTurn"] = request.fastTierID ?? "priority"
+            turnParams["serviceTier"] = request.fastTierID ?? "priority"
         }
         if let model = request.model, !model.isEmpty {
             turnParams["model"] = model
@@ -1749,30 +1761,32 @@ public actor CodexHarness: WarmSessionHarness {
         switch itemType {
         case "command_execution", "commandExecution":
             let cmd = ((item["command"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-            let name = !cmd.isEmpty ? cmd : ((item["name"] as? String) ?? itemType)
             if let action = (item["commandActions"] as? [[String: Any]])?.first {
                 let actionType = (action["type"] as? String) ?? ""
                 switch actionType {
                 case "read":
-                    return (name, .read, HarnessToolKind.extractTarget(from: action, keys: ["path"]).target, nil)
+                    return ("read", .read, HarnessToolKind.extractTarget(from: action, keys: ["path"]).target, nil)
                 case "search":
                     return (
-                        name, .codeSearch,
+                        "grep", .codeSearch,
                         HarnessToolKind.extractTarget(from: action, keys: ["query", "pattern", "path"]).target, nil
                     )
                 case "listFiles":
                     return (
-                        "Listed files", .read, HarnessToolKind.extractTarget(from: action, keys: ["path"]).target, nil
+                        "locate", .read, HarnessToolKind.extractTarget(from: action, keys: ["path"]).target, nil
                     )
                 default:
                     let actionCmd = HarnessToolKind.extractTarget(from: action, keys: ["command"]).target ?? cmd
                     return (
-                        name, .command, actionCmd.isEmpty ? nil : HarnessToolKind.firstProgramToken(from: actionCmd),
+                        "shell", .command,
+                        actionCmd.isEmpty ? nil : HarnessToolKind.readableCommandTitle(actionCmd),
                         nil
                     )
                 }
             }
-            return (name, .command, cmd.isEmpty ? nil : HarnessToolKind.firstProgramToken(from: cmd), nil)
+            return (
+                "shell", .command, cmd.isEmpty ? nil : HarnessToolKind.readableCommandTitle(cmd), nil
+            )
 
         case "file_change", "fileChange":
             let changes = item["changes"] as? [[String: Any]]

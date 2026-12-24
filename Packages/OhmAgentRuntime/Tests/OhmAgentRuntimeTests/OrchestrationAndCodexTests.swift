@@ -1,0 +1,120 @@
+import Foundation
+import OhmCore
+import Testing
+
+@testable import OhmAgentRuntime
+
+@Suite("CodexHarness fixes and orchestration contracts")
+struct OrchestrationAndCodexTests {
+    @Test("Codex app-server passes reasoning summary and priority service tier in Full Access and omits workspace_run")
+    func codexAppServerArgsAndParams() {
+        let request = HarnessRequest(
+            prompt: "Run checks",
+            model: "gpt-6.2-sol",
+            reasoningEffort: .high,
+            fastMode: true,
+            workingDirectory: URL(fileURLWithPath: "/tmp"),
+            policyContext: AgentPolicyContext(trustDialMode: .handsFree),
+            permissionMode: .fullAccess,
+            mcpSocketPath: "/tmp/test.sock",
+            mcpNonce: "abc123",
+            persistSession: true)
+
+        let args = CodexHarness.appServerArguments(
+            executablePath: "/usr/local/bin/codex", request: request,
+            codexHome: URL(fileURLWithPath: "/tmp/missing-codex-home"))
+
+        #expect(args.contains("model_reasoning_summary=\"auto\""))
+        #expect(args.contains("service_tier=\"priority\""))
+        #expect(!args.contains("mcp_servers.ohm.tools.workspace_run.approval_mode=\"approve\""))
+        #expect(args.contains("mcp_servers.ohm.tools.delegate_task.approval_mode=\"approve\""))
+
+        let askRequest = HarnessRequest(
+            prompt: "Read repo",
+            workingDirectory: URL(fileURLWithPath: "/tmp"),
+            policyContext: AgentPolicyContext(trustDialMode: .ask, approvalHandler: { _ in true }),
+            permissionMode: .askInFolder,
+            mcpSocketPath: "/tmp/test.sock",
+            mcpNonce: "abc123",
+            persistSession: true)
+        let askArgs = CodexHarness.appServerArguments(
+            executablePath: "/usr/local/bin/codex", request: askRequest,
+            codexHome: URL(fileURLWithPath: "/tmp/missing-codex-home"))
+        #expect(askArgs.contains("mcp_servers.ohm.tools.workspace_run.approval_mode=\"approve\""))
+
+        let (_, startParams) = CodexHarness.appServerThreadParams(
+            request: request, baseInstructions: nil, resumeThreadID: nil)
+        #expect(startParams["serviceTier"] as? String == "priority")
+        #expect((startParams["config"] as? [String: Any])?["model_reasoning_summary"] as? String == "auto")
+
+        let (resumeMethod, resumeParams) = CodexHarness.appServerThreadParams(
+            request: request, baseInstructions: nil, resumeThreadID: "thread-123")
+        #expect(resumeMethod == "thread/resume")
+        #expect(resumeParams["serviceTier"] as? String == "priority")
+        #expect((resumeParams["config"] as? [String: Any])?["model_reasoning_summary"] as? String == "auto")
+
+        let turnParams = CodexHarness.appServerTurnStartParams(threadID: "thread-123", request: request)
+        #expect(turnParams["serviceTier"] as? String == "priority")
+        #expect(turnParams["summary"] as? String == "auto")
+    }
+
+    @Test("Codex command tool detail strips zsh wrapper into concise readable titles")
+    func codexCommandFormatting() {
+        let wrapped = "/bin/zsh -lc 'cd /tmp/repo && swift test --filter Foo'"
+        #expect(HarnessToolKind.innerCommand(wrapped) == "cd /tmp/repo && swift test --filter Foo")
+        #expect(HarnessToolKind.readableCommandTitle(wrapped) == "swift test --filter Foo")
+
+        let splitFlags = "/bin/zsh -l -c 'echo hello   world'"
+        #expect(HarnessToolKind.innerCommand(splitFlags) == "echo hello   world")
+        #expect(HarnessToolKind.readableCommandTitle(splitFlags) == "echo hello world")
+
+        let detail = CodexHarness.codexToolDetail(
+            itemType: "commandExecution",
+            item: ["command": wrapped])
+        #expect(detail?.name == "shell")
+        #expect(detail?.kind == .command)
+        #expect(detail?.target == "swift test --filter Foo")
+    }
+
+    @Test("MCP tools/list includes orchestration only for Ask sockets and honors excluded tools")
+    func mcpToolsFiltering() {
+        let askTools =
+            ((OhmMCPProtocol.toolsListResult(includeWorkspaceTools: true, excludedTools: ["workspace_run"])["tools"]
+            as? [[String: Any]]) ?? []).compactMap { $0["name"] as? String }
+        #expect(askTools.contains("delegate_task"))
+        #expect(askTools.contains("orchestrator_capabilities"))
+        #expect(askTools.contains("thread_launch"))
+        #expect(!askTools.contains("workspace_run"))
+
+        let externalTools =
+            ((OhmMCPProtocol.toolsListResult(includeWorkspaceTools: false)["tools"] as? [[String: Any]]) ?? [])
+            .compactMap { $0["name"] as? String }
+        #expect(!externalTools.contains("delegate_task"))
+        #expect(!externalTools.contains("thread_launch"))
+    }
+
+    @Test("AgentWorktreeManager creates isolated checkout from HEAD without uncommitted edits")
+    func createsCleanWorktree() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("ohm-wt-test-\(UUID().uuidString)")
+        let repo = root.appendingPathComponent("repo", isDirectory: true)
+        let wtRoot = root.appendingPathComponent("worktrees", isDirectory: true)
+        try FileManager.default.createDirectory(at: repo, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let git = Git(repo.path)
+        _ = try await git.runAsync(["init"])
+        try Data("committed\n".utf8).write(to: repo.appendingPathComponent("file.txt"))
+        _ = try await git.runAsync(["add", "file.txt"])
+        _ = try await git.runAsync(["commit", "-m", "initial"])
+        // Uncommitted edit must NOT appear in the isolated worktree.
+        try Data("dirty\n".utf8).write(to: repo.appendingPathComponent("file.txt"))
+
+        let taskID = UUID()
+        let created = try await AgentWorktreeManager.createWorktree(
+            repoPath: repo.path, taskID: taskID, title: "Fix bug!", root: wtRoot)
+        #expect(created.branch.hasPrefix("ohm/fix-bug-"))
+        let worktreeFile = try String(
+            contentsOf: URL(fileURLWithPath: created.path).appendingPathComponent("file.txt"), encoding: .utf8)
+        #expect(worktreeFile == "committed\n")
+    }
+}
