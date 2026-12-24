@@ -11,6 +11,7 @@ struct OrbitPasswordsSidebar: View {
         private static let spacing: CGFloat = 12
         private static let rowInset: CGFloat = 14
     #endif
+    private static let columns = Array(repeating: GridItem(spacing: spacing), count: 2)
 
     // MARK: - Variables
 
@@ -21,7 +22,7 @@ struct OrbitPasswordsSidebar: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 20) {
-                LazyVGrid(columns: Array(repeating: GridItem(spacing: Self.spacing), count: 2), spacing: Self.spacing) {
+                LazyVGrid(columns: Self.columns, spacing: Self.spacing) {
                     ForEach(OrbitPasswordCategory.offered) { category in
                         Button {
                             model.category = category

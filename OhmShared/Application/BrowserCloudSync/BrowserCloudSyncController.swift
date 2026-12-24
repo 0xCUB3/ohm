@@ -118,17 +118,18 @@ final class BrowserCloudSyncController {
     }
 
     func resolveUsingThisDevice(matching token: UUID? = nil) async {
-        if let token {
-            guard token == reconciliationToken, conflict != nil, status.isEnabled else { return }
-        }
-        await run(ChooseCloudCopy(usesCloud: false))
+        await resolve(usesCloud: false, matching: token)
     }
 
     func resolveUsingICloud(matching token: UUID? = nil) async {
+        await resolve(usesCloud: true, matching: token)
+    }
+
+    private func resolve(usesCloud: Bool, matching token: UUID?) async {
         if let token {
             guard token == reconciliationToken, conflict != nil, status.isEnabled else { return }
         }
-        await run(ChooseCloudCopy(usesCloud: true))
+        await run(ChooseCloudCopy(usesCloud: usesCloud))
     }
 
     /// Watches for iCloud sign-in, sign-out, and account switches.
@@ -229,9 +230,7 @@ final class BrowserCloudSyncController {
         let previousConflict = status.conflict
         let previousEnabled = status.isEnabled
         status = advanced.status
-        if let maxAttempt = advanced.steps.map(\.attempt).max() {
-            latestAttempt = max(latestAttempt, maxAttempt)
-        }
+        latestAttempt = advanced.steps.reduce(latestAttempt) { max($0, $1.attempt) }
         if status.conflict != previousConflict || status.isEnabled != previousEnabled {
             reconciliationToken = UUID()
         }
@@ -293,23 +292,14 @@ extension BrowserCloudSyncController: CloudSyncStepPerformer {
     }
 
     func replaceSeed(_ step: CloudSyncStep) async -> [CloudSyncStep] {
-        let capturedGeneration = accountGeneration
-        var observed: Int?
-        do {
-            let records = try await remote().loadSnapshot()
-            observed = records.count
-            guard isCurrent(step, generation: capturedGeneration) else {
-                return staleStep(
-                    step, observed: observed,
-                    message: String(localized: "iCloud account changed before replacing local seed."))
-            }
-            try await deliver(ReplaceSeedWithCloudRecords(records: records))
+        await withCurrentSnapshot(
+            step, staleMessage: String(localized: "iCloud account changed before replacing local seed.")
+        ) { records in
+            try await self.deliver(ReplaceSeedWithCloudRecords(records: records))
             // The device's first search catalog waited for the seed to give way
             // and now takes the default the cloud's Spaces follow.
-            BrowserSearchCatalog.restore(into: core)
-            return advance(CloudSeedReplaced(attempt: step.attempt, cloudRecords: records.count))
-        } catch {
-            return failed(step, error, observed: observed)
+            BrowserSearchCatalog.restore(into: self.core)
+            return CloudSeedReplaced(attempt: step.attempt, cloudRecords: records.count)
         }
     }
 
@@ -341,23 +331,31 @@ extension BrowserCloudSyncController: CloudSyncStepPerformer {
     }
 
     func applyChosenCopy(_ step: CloudSyncStep) async -> [CloudSyncStep] {
+        await withCurrentSnapshot(
+            step, staleMessage: String(localized: "iCloud account changed before applying your choice.")
+        ) { records in
+            if step.usesCloud {
+                try await self.deliver(ReplaceWithCloudRecords(records: records))
+            } else {
+                try await self.deliver(OverwriteCloud(records: records))
+            }
+            return CloudCopyApplied(attempt: step.attempt, usesCloud: step.usesCloud, cloudRecords: records.count)
+        }
+    }
+
+    private func withCurrentSnapshot<Report: CloudSyncControlIntent>(
+        _ step: CloudSyncStep, staleMessage: String,
+        apply: ([SyncRecord]) async throws -> Report
+    ) async -> [CloudSyncStep] {
         let capturedGeneration = accountGeneration
         var observed: Int?
         do {
             let records = try await remote().loadSnapshot()
             observed = records.count
             guard isCurrent(step, generation: capturedGeneration) else {
-                return staleStep(
-                    step, observed: observed,
-                    message: String(localized: "iCloud account changed before applying your choice."))
+                return staleStep(step, observed: observed, message: staleMessage)
             }
-            if step.usesCloud {
-                try await deliver(ReplaceWithCloudRecords(records: records))
-            } else {
-                try await deliver(OverwriteCloud(records: records))
-            }
-            return advance(
-                CloudCopyApplied(attempt: step.attempt, usesCloud: step.usesCloud, cloudRecords: records.count))
+            return advance(try await apply(records))
         } catch {
             return failed(step, error, observed: observed)
         }

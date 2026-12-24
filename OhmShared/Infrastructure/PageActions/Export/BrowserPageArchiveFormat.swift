@@ -10,6 +10,7 @@ struct BrowserPageArchiveFormat: Hashable, Sendable {
 
     static let webArchive = Self(pathExtension: "webarchive", exportFormat: .webArchive)
     static let mhtml = Self(pathExtension: "mhtml", exportFormat: .mhtml)
+    private static let xhtmlType = UTType("public.xhtml")
 
     /// The format of the engine this process registered, for the moments before a
     /// page exists to ask. The command route still prefers the active page's own
@@ -37,9 +38,8 @@ struct BrowserPageArchiveFormat: Hashable, Sendable {
     /// panel never advertises a document the running engine has no reader for.
     var openableContentTypes: [UTType] {
         var types: [UTType] = [.html]
-        if let xhtml = UTType("public.xhtml") { types.append(xhtml) }
-        types.append(contentsOf: [.pdf, .plainText, .image])
-        types.append(contentType)
+        if let xhtml = Self.xhtmlType { types.append(xhtml) }
+        types.append(contentsOf: [.pdf, .plainText, .image, contentType])
         return types
     }
 }

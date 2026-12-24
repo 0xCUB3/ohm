@@ -53,7 +53,7 @@ actor CloudKitBrowserCloudSyncRemoteService: BrowserCloudSyncRemoteService {
             case .remoteChangeNotApplied:
                 return String(localized: "Ohm couldn’t apply the latest changes from iCloud.")
             case .accountCheckUnanswered:
-                return String(localized: "iCloud didn’t respond in time. Ohm will retry automatically.")
+                return syncError.errorDescription ?? error.localizedDescription
             }
         }
         if let rejection = error as? Rejection {

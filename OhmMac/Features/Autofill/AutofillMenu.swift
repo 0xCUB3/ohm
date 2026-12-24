@@ -33,28 +33,19 @@ final class AutofillMenu {
     var isShown: Bool { isBuilt && panel.isVisible }
 
     /// The accounts that show, best first.
-    fileprivate var accounts: ArraySlice<AutofillChoice> {
-        let accounts = choices.filter(\.isAccount)
-        return showsAll || accounts.count <= Self.accountLimits.all
-            ? accounts[...] : accounts.prefix(Self.accountLimits.collapsed)
-    }
-
+    fileprivate private(set) var accounts: ArraySlice<AutofillChoice> = []
     /// Shows the accounts left out, or nil when none are.
-    fileprivate var more: AutofillChoice? {
-        accounts.count < choices.count(where: \.isAccount)
-            ? AutofillChoice(id: "more", title: String(localized: "Show More")) { _ in } : nil
-    }
-
-    fileprivate var commands: [AutofillChoice] { choices.filter { !$0.isAccount } }
-
+    fileprivate private(set) var more: AutofillChoice?
+    fileprivate private(set) var commands: [AutofillChoice] = []
     /// The rows as they show, which the arrow keys walk.
-    private var rows: [AutofillChoice] { Array(accounts) + [more].compactMap { $0 } + commands }
+    @ObservationIgnored private var rows: [AutofillChoice] = []
 
     // MARK: - Actions - Showing
 
     func show(_ choices: [AutofillChoice], selectsFirst: Bool) {
         self.choices = choices
         showsAll = false
+        rebuildRows()
         selectedID = selectsFirst ? choices.first?.id : nil
         movedAt = .now
     }
@@ -62,9 +53,23 @@ final class AutofillMenu {
     /// Shows what the field offers now, keeping the selected row.
     func update(_ choices: [AutofillChoice]) {
         self.choices = choices
+        rebuildRows()
         if let selectedID, !rows.contains(where: { $0.id == selectedID }) { self.selectedID = nil }
         movedAt = .now
         resized?()
+    }
+
+    private func rebuildRows() {
+        let allAccounts = choices.filter(\.isAccount)
+        let shownAccounts =
+            showsAll || allAccounts.count <= Self.accountLimits.all
+            ? allAccounts[...] : allAccounts.prefix(Self.accountLimits.collapsed)
+        accounts = shownAccounts
+        more =
+            shownAccounts.count < allAccounts.count
+            ? AutofillChoice(id: "more", title: String(localized: "Show More")) { _ in } : nil
+        commands = choices.filter { !$0.isAccount }
+        rows = Array(shownAccounts) + (more.map { [$0] } ?? []) + commands
     }
 
     /// Hangs the list from `anchor`, a rect of the screen, over `window`; it
@@ -97,6 +102,10 @@ final class AutofillMenu {
         panel.parent?.removeChildWindow(panel)
         panel.orderOut(nil)
         choices = []
+        accounts = []
+        more = nil
+        commands = []
+        rows = []
         selectedID = nil
     }
 
@@ -150,6 +159,7 @@ final class AutofillMenu {
     private func showMore() {
         let shown = accounts.count
         showsAll = true
+        rebuildRows()
         selectedID = accounts[shown].id
         resized?()
     }

@@ -55,7 +55,9 @@ struct AttachedEnginePages {
     // MARK: - Actions - Pages
 
     mutating func attach(_ page: EnginePage) {
-        pages = pages.filter { $0.value.page != nil }
+        if pages.values.contains(where: { $0.page == nil }) {
+            pages = pages.filter { $0.value.page != nil }
+        }
         pages[page.id] = WeakPage(page: page)
     }
 

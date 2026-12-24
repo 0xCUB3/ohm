@@ -35,12 +35,19 @@ final class AutofillKeyButton: NSButton {
     /// Puts the button at the trailing end of `field`, at `rect` of `host`.
     func place(at rect: CGRect, of host: NSView, for field: AutofillField) {
         let side = min(Self.side * field.zoom, rect.height)
-        appearance = NSAppearance(named: field.isDark ? .darkAqua : .aqua)
+        let appearanceName: NSAppearance.Name = field.isDark ? .darkAqua : .aqua
+        if appearance?.name != appearanceName {
+            appearance = NSAppearance(named: appearanceName)
+            needsDisplay = true
+        }
         if superview !== host { host.addSubview(self) }
-        frame = CGRect(
+        let targetFrame = CGRect(
             x: rect.maxX - field.trailingInset - Self.margin * field.zoom - side, y: rect.midY - side / 2, width: side,
             height: side)
-        needsDisplay = true
+        if frame != targetFrame {
+            frame = targetFrame
+            needsDisplay = true
+        }
     }
 
     // MARK: - Actions - Drawing

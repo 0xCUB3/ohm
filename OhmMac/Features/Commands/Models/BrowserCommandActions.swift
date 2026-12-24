@@ -63,7 +63,8 @@ struct BrowserCommandActions: BrowserNumberedSelectionPerformer {
     /// Runs `command` when the window and its page allow it, putting an open
     /// palette away first unless the command opens or closes it itself.
     func perform(_ command: ShortcutCommand) {
-        guard windowAllows(command), let action = BrowserMacCommand.of(command), action.isAvailable(self, command)
+        guard let action = BrowserMacCommand.of(command), windowAllows(action, command),
+            action.isAvailable(self, command)
         else { return }
         if !action.managesPalette { chrome.dismissCommandPalette() }
         action.run(self, command)
@@ -73,9 +74,11 @@ struct BrowserCommandActions: BrowserNumberedSelectionPerformer {
     /// first, so the command acts on the window behind it, as Close Tab
     /// closes the tab rather than only the palette.
     func performFromPalette(_ command: ShortcutCommand) -> Bool {
-        guard canPerform(command) else { return false }
+        guard let action = BrowserMacCommand.of(command), windowAllows(action, command),
+            action.isAvailable(self, command)
+        else { return false }
         chrome.dismissCommandPalette()
-        perform(command)
+        action.run(self, command)
         return true
     }
 
@@ -84,15 +87,15 @@ struct BrowserCommandActions: BrowserNumberedSelectionPerformer {
     /// page and its engine can do. In particular, a disabled split shortcut
     /// must leave text selection alone.
     func canPerform(_ command: ShortcutCommand) -> Bool {
-        windowAllows(command) && BrowserMacCommand.of(command)?.isAvailable(self, command) == true
+        guard let action = BrowserMacCommand.of(command) else { return false }
+        return windowAllows(action, command) && action.isAvailable(self, command)
     }
 
     /// Whether what the window shows allows `command`. The core judges a
     /// browser window's contents; a Quick Window shows only its page, so only
     /// the commands on the page run there.
-    private func windowAllows(_ command: ShortcutCommand) -> Bool {
-        guard quickWindowPage != nil else { return browser.allows(command) }
-        return BrowserMacCommand.of(command)?.actsOnPage == true
+    private func windowAllows(_ action: BrowserMacCommand, _ command: ShortcutCommand) -> Bool {
+        quickWindowPage == nil ? browser.allows(command) : action.actsOnPage
     }
 
     /// What the menu bar calls `command` now, when that follows what the

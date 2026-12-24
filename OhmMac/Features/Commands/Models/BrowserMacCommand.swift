@@ -235,6 +235,8 @@ struct BrowserMacCommand {
         toggleTranslationToolbar, openNextExtension, toggleAskPanel, openAsk, askAboutPage,
         selectNumbered,
     ]
+    private static let byKind: [ShortcutCommand.Kinds: BrowserMacCommand] = Dictionary(
+        uniqueKeysWithValues: all.map { ($0.kind, $0) })
 
     // MARK: - Variables
 
@@ -318,7 +320,7 @@ struct BrowserMacCommand {
     /// What `command` does in the Mac shell, or nil for a kind of command the
     /// shell does not run, which it then never offers.
     static func of(_ command: ShortcutCommand) -> BrowserMacCommand? {
-        all.first { $0.kind == command.kind }
+        byKind[command.kind]
     }
 }
 

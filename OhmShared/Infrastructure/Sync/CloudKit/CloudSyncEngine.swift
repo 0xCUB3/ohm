@@ -17,6 +17,8 @@ actor BrowserCloudSyncEngine {
     private let automaticallySync: Bool
     private let statusHandler: (@Sendable (BrowserCloudSyncStatus) async -> Void)?
     private let activityHandler: (@Sendable (BrowserCloudSyncActivity) async -> Void)?
+    private let encoder = JSONEncoder()
+    private let decoder = JSONDecoder()
     private var transport: CloudTransportState
     private var engine: CKSyncEngine?
     private var eventFailureDescription: String?
@@ -31,16 +33,9 @@ actor BrowserCloudSyncEngine {
         statusHandler: (@Sendable (BrowserCloudSyncStatus) async -> Void)? = nil,
         activityHandler: (@Sendable (BrowserCloudSyncActivity) async -> Void)? = nil
     ) throws {
-        self.codec = BrowserCloudRecordCodec()
-        self.database = database
-        self.core = core
-        self.automaticallySync = automaticallySync
-        self.statusHandler = statusHandler
-        self.activityHandler = activityHandler
-        transport = try core.query(CloudTransport())
-        if transport.awaitsAccountDecision {
-            status = .pausedForAccountConfirmation
-        }
+        try self.init(
+            database: database, codec: BrowserCloudRecordCodec(), core: core,
+            automaticallySync: automaticallySync, statusHandler: statusHandler, activityHandler: activityHandler)
     }
 
     init(
@@ -50,10 +45,23 @@ actor BrowserCloudSyncEngine {
         statusHandler: (@Sendable (BrowserCloudSyncStatus) async -> Void)? = nil,
         activityHandler: (@Sendable (BrowserCloudSyncActivity) async -> Void)? = nil
     ) throws {
-        self.codec = BrowserCloudRecordCodec(zoneName: configuration.zoneName)
-        self.database = {
-            CKContainer(identifier: configuration.containerIdentifier).privateCloudDatabase
-        }
+        try self.init(
+            database: { CKContainer(identifier: configuration.containerIdentifier).privateCloudDatabase },
+            codec: BrowserCloudRecordCodec(zoneName: configuration.zoneName),
+            core: core, automaticallySync: automaticallySync,
+            statusHandler: statusHandler, activityHandler: activityHandler)
+    }
+
+    private init(
+        database: @escaping @Sendable () -> CKDatabase,
+        codec: BrowserCloudRecordCodec,
+        core: OhmKernel,
+        automaticallySync: Bool,
+        statusHandler: (@Sendable (BrowserCloudSyncStatus) async -> Void)?,
+        activityHandler: (@Sendable (BrowserCloudSyncActivity) async -> Void)?
+    ) throws {
+        self.codec = codec
+        self.database = database
         self.core = core
         self.automaticallySync = automaticallySync
         self.statusHandler = statusHandler
@@ -244,7 +252,7 @@ actor BrowserCloudSyncEngine {
         do {
             switch event {
             case .stateUpdate(let event):
-                try await send(SaveCloudEngineState(serialization: JSONEncoder().encode(event.stateSerialization)))
+                try await send(SaveCloudEngineState(serialization: encoder.encode(event.stateSerialization)))
             case .accountChange(let event):
                 if try await handleAccountChange(event) {
                     await activityHandler?(.accountChanged)
@@ -291,7 +299,7 @@ actor BrowserCloudSyncEngine {
         let changes = syncEngine.state.pendingRecordZoneChanges.filter {
             switch $0 {
             case .saveRecord(let id), .deleteRecord(let id):
-                return codec.zoneIDs.contains(id.zoneID) && context.options.scope.contains($0)
+                return codec.contains(id.zoneID) && context.options.scope.contains($0)
             @unknown default:
                 return false
             }
@@ -299,22 +307,17 @@ actor BrowserCloudSyncEngine {
         // Every stage the core queued settles first, so the batch carries the
         // newest records. A core that refuses to answer uploads nothing.
         await core.settleSync()
-        let source = BrowserCloudUploadSource(
-            core: core, codec: codec,
-            saves: changes.compactMap {
-                guard case .saveRecord(let id) = $0 else { return nil }
-                return id
-            })
+        let saves = changes.compactMap { change -> CKRecord.ID? in
+            guard case .saveRecord(let id) = change else { return nil }
+            return id
+        }
+        let source = BrowserCloudUploadSource(core: core, codec: codec, saves: saves)
         do { try await source.prepare() } catch { return nil }
         guard !isStopped, !transport.awaitsAccountDecision,
             !transport.requiresFullPull, !isPullingSnapshot
         else { return nil }
         // The server fields each save uploads over, as the core keeps them. A
         // core that refuses to answer uploads nothing.
-        let saves = changes.compactMap { change -> CKRecord.ID? in
-            guard case .saveRecord(let id) = change else { return nil }
-            return id
-        }
         guard let kept = try? core.query(CloudFieldsOf(recordNames: saves.map(\.recordName))) else { return nil }
         let systemFields = Dictionary(kept.records.map { ($0.recordName, $0) }, uniquingKeysWith: { _, last in last })
         // The sendable closure takes a copy of the codec in the batch, never a
@@ -333,7 +336,7 @@ actor BrowserCloudSyncEngine {
             database: database(),
             // A saved state this build cannot read fetches everything again.
             stateSerialization: transport.engineState.flatMap {
-                try? JSONDecoder().decode(CKSyncEngine.State.Serialization.self, from: $0)
+                try? decoder.decode(CKSyncEngine.State.Serialization.self, from: $0)
             },
             delegate: self
         )
@@ -416,8 +419,7 @@ actor BrowserCloudSyncEngine {
         var unreadable = 0
         var fromNewerBuild = 0
         var fields = CloudFieldChanges()
-        for modification in event.modifications {
-            guard codec.zoneIDs.contains(modification.record.recordID.zoneID) else { continue }
+        for modification in event.modifications where codec.contains(modification.record.recordID.zoneID) {
             fields.update(with: modification.record)
             if let record = codec.syncRecord(from: modification.record) {
                 records.append(record)
@@ -453,7 +455,7 @@ actor BrowserCloudSyncEngine {
 
         // A record somebody deleted from iCloud is saved again; a later batch
         // drops the save of one the journal no longer holds.
-        for deletion in event.deletions where codec.zoneIDs.contains(deletion.recordID.zoneID) {
+        for deletion in event.deletions where codec.contains(deletion.recordID.zoneID) {
             fields.remove(recordName: deletion.recordID.recordName)
             if codec.reference(for: deletion.recordID) != nil {
                 syncEngine.state.add(pendingRecordZoneChanges: [.saveRecord(deletion.recordID)])
@@ -504,26 +506,25 @@ actor BrowserCloudSyncEngine {
     ) async throws {
         var uploaded: [UploadedRecord] = []
         var fields = CloudFieldChanges()
-        for record in event.savedRecords where codec.zoneIDs.contains(record.recordID.zoneID) {
+        for record in event.savedRecords where codec.contains(record.recordID.zoneID) {
             fields.update(with: record)
             if let saved = codec.uploadedRecord(record) { uploaded.append(saved) }
         }
         // A record that is gone already is as good as removed.
-        let removed =
-            (event.deletedRecordIDs + event.failedRecordDeletes.filter { $0.value.code == .unknownItem }.map(\.key))
-            .compactMap(codec.reference(for:))
+        var removed = event.deletedRecordIDs.compactMap(codec.reference(for:))
+        for (id, error) in event.failedRecordDeletes where error.code == .unknownItem {
+            if let reference = codec.reference(for: id) { removed.append(reference) }
+        }
         if !uploaded.isEmpty || !removed.isEmpty {
             try await deliver(AcknowledgeUploads(records: uploaded, removed: removed))
         }
-        if !uploaded.isEmpty {
-            if !transport.requiresFullPull {
-                await activityHandler?(.uploaded(recordCount: uploaded.count))
-            }
+        if !uploaded.isEmpty, !transport.requiresFullPull {
+            await activityHandler?(.uploaded(recordCount: uploaded.count))
         }
 
         for failure in event.failedRecordSaves {
             let recordID = failure.record.recordID
-            guard codec.zoneIDs.contains(recordID.zoneID) else { continue }
+            guard codec.contains(recordID.zoneID) else { continue }
             switch failure.error.code {
             case .serverRecordChanged:
                 if let serverRecord = failure.error.serverRecord {

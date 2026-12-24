@@ -97,13 +97,13 @@ final class BrowserDownloadCenter: NSObject {
     /// Begins a new record and returns its identity.
     func begin(profileID: UUID, filename: String, createdAt: Date = .now, isAcknowledged: Bool = false) -> UUID {
         let itemID = UUID()
-        let isOrdinary = isKnownOrdinaryProfile(profileID) && !isPrivateProfile(profileID)
+        let privacy = workspacePrivacy(of: profileID)
         send(
             BeginDownload(
                 downloadID: itemID, profileID: profileID, filename: filename, createdAt: createdAt,
                 isAcknowledged: isAcknowledged))
         if item(itemID) != nil {
-            isOrdinaryProfileByItemID[itemID] = isOrdinary
+            isOrdinaryProfileByItemID[itemID] = privacy.foundOrdinary && !privacy.foundPrivate
         }
         return itemID
     }
@@ -162,23 +162,29 @@ final class BrowserDownloadCenter: NSObject {
     /// removes the downloads still running in each profile it erases; a
     /// profile a Space that stays browses with keeps its list.
     func deleteRecords(of deletion: SpaceDeletionState) {
-        dataSaveAssignments = dataSaveAssignments.filter { $0.value.spaceID != deletion.spaceID }
-        let erasingProfiles = Set(deletion.erasing)
-        for item in items where erasingProfiles.contains(item.profileID) {
-            isOrdinaryProfileByItemID.removeValue(forKey: item.id)
+        if !dataSaveAssignments.isEmpty {
+            dataSaveAssignments = dataSaveAssignments.filter { $0.value.spaceID != deletion.spaceID }
         }
-        for profileID in deletion.erasing { send(RemoveProfileDownloads(profileID: profileID)) }
+        removeRecords(for: Set(deletion.erasing))
     }
 
     /// Deletes a Space's records. The core cancels and removes the downloads
     /// its profile's engines still run.
     func deleteRecords(profileID: UUID, spaceID: UUID) {
-        let assignment = BrowserSpaceRuntimeAssignment(spaceID: spaceID, profileID: profileID)
-        dataSaveAssignments = dataSaveAssignments.filter { $0.value != assignment }
-        for item in items where item.profileID == profileID {
-            isOrdinaryProfileByItemID.removeValue(forKey: item.id)
+        if !dataSaveAssignments.isEmpty {
+            let assignment = BrowserSpaceRuntimeAssignment(spaceID: spaceID, profileID: profileID)
+            dataSaveAssignments = dataSaveAssignments.filter { $0.value != assignment }
         }
-        send(RemoveProfileDownloads(profileID: profileID))
+        removeRecords(for: [profileID])
+    }
+
+    private func removeRecords(for erasingProfiles: Set<UUID>) {
+        if !isOrdinaryProfileByItemID.isEmpty {
+            for item in items where erasingProfiles.contains(item.profileID) {
+                isOrdinaryProfileByItemID.removeValue(forKey: item.id)
+            }
+        }
+        for profileID in erasingProfiles { send(RemoveProfileDownloads(profileID: profileID)) }
     }
 
     // MARK: - Actions - Native data saves
@@ -268,24 +274,20 @@ final class BrowserDownloadCenter: NSObject {
     func quarantine(for itemID: UUID, originatingURL: URL) -> BrowserDownloadQuarantine {
         guard isOrdinaryProfileByItemID[itemID] == true,
             let profileID = item(itemID)?.profileID,
-            !isPrivateProfile(profileID)
+            !workspacePrivacy(of: profileID).foundPrivate
         else {
             return BrowserDownloadQuarantine(sourceLink: nil)
         }
         return BrowserDownloadQuarantine(sourceLink: core.linkToCopy(originatingURL))
     }
 
-    private func isKnownOrdinaryProfile(_ profileID: UUID) -> Bool {
-        core.state.workspaces.values.contains { workspace in
-            !workspace.kind.isPrivate
-                && workspace.spaces.models.contains { $0.profileID == profileID }
+    private func workspacePrivacy(of profileID: UUID) -> (foundOrdinary: Bool, foundPrivate: Bool) {
+        var foundOrdinary = false
+        for workspace in core.state.workspaces.values
+        where workspace.spaces.models.contains(where: { $0.profileID == profileID }) {
+            if workspace.kind.isPrivate { return (foundOrdinary, true) }
+            foundOrdinary = true
         }
-    }
-
-    private func isPrivateProfile(_ profileID: UUID) -> Bool {
-        core.state.workspaces.values.contains { workspace in
-            workspace.kind.isPrivate
-                && workspace.spaces.models.contains { $0.profileID == profileID }
-        }
+        return (foundOrdinary, false)
     }
 }

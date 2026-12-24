@@ -47,7 +47,7 @@ struct BrowserCloudRecordCodec: Sendable {
     /// reads this zone, and gives up on one that holds a record it can't name.
     let settingsZoneID: CKRecordZone.ID
     var zoneIDs: [CKRecordZone.ID] { [recordZoneID, settingsZoneID] }
-    var zones: [CKRecordZone] { zoneIDs.map(CKRecordZone.init(zoneID:)) }
+    var zones: [CKRecordZone] { [CKRecordZone(zoneID: recordZoneID), CKRecordZone(zoneID: settingsZoneID)] }
 
     // MARK: - Initializers
 
@@ -125,15 +125,22 @@ struct BrowserCloudRecordCodec: Sendable {
         CKRecord.ID(recordName: recordName(of: reference), zoneID: zoneID(of: reference.kind))
     }
 
+    func contains(_ zoneID: CKRecordZone.ID) -> Bool {
+        zoneID == recordZoneID || zoneID == settingsZoneID
+    }
+
     private func zoneID(of kind: SyncRecordKind) -> CKRecordZone.ID { kind.isSetting ? settingsZoneID : recordZoneID }
 
     /// The record a CloudKit identity in one of this codec's zones names, or
     /// nil for an identity no record of Ohm's has.
     func reference(for recordID: CKRecord.ID) -> SyncRecordReference? {
-        let parts = recordID.recordName.split(separator: ":", omittingEmptySubsequences: false)
-        guard parts.count == 2, let kind = SyncRecordKind.named(String(parts[0])),
+        let recordName = recordID.recordName
+        guard let separator = recordName.firstIndex(of: ":") else { return nil }
+        let idStart = recordName.index(after: separator)
+        guard !recordName[idStart...].contains(":"),
+            let kind = SyncRecordKind.named(String(recordName[..<separator])),
             recordID.zoneID == zoneID(of: kind),
-            let id = UUID(uuidString: String(parts[1]))
+            let id = UUID(uuidString: String(recordName[idStart...]))
         else { return nil }
         return SyncRecordReference(kind: kind, id: id)
     }
