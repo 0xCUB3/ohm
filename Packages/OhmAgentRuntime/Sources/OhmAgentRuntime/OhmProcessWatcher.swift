@@ -1,0 +1,372 @@
+import Darwin
+import Dispatch
+import Foundation
+import Synchronization
+
+// MARK: - Types
+
+/// Background process tracked by `OhmProcessWatcher` via kernel `EVFILT_PROC` events.
+public struct OhmWatchedJob: Sendable, Codable, Identifiable, Equatable {
+    public let id: UUID
+    public let threadID: UUID
+    public let pid: pid_t
+    public let label: String
+    public let logFilePath: String?
+    public let awaited: Bool
+    public let timeoutSeconds: TimeInterval?
+    public let startedAt: Date
+
+    /// Whether this job holds turn completion until it exits or times out.
+    public var holdsCompletion: Bool { awaited }
+
+    public init(
+        id: UUID = UUID(),
+        threadID: UUID,
+        pid: pid_t,
+        label: String,
+        logFilePath: String? = nil,
+        awaited: Bool = true,
+        timeoutSeconds: TimeInterval? = nil,
+        startedAt: Date = Date()
+    ) {
+        self.id = id
+        self.threadID = threadID
+        self.pid = pid
+        self.label = label
+        self.logFilePath = logFilePath
+        self.awaited = awaited
+        self.timeoutSeconds = timeoutSeconds
+        self.startedAt = startedAt
+    }
+}
+
+/// Reactive event emitted when a watched background process exits or hits its timeout.
+public enum OhmWatchedJobEvent: Sendable, Equatable {
+    case completed(job: OhmWatchedJob, exitCode: Int32?, logTail: String?, note: String?)
+    case timedOut(job: OhmWatchedJob, logTail: String?)
+
+    public var job: OhmWatchedJob {
+        switch self {
+        case .completed(let job, _, _, _), .timedOut(let job, _): job
+        }
+    }
+
+    public var threadID: UUID { job.threadID }
+}
+
+// MARK: - Watcher
+
+/// Zero-idle-CPU background process watcher powered by a single macOS `kqueue` (`EVFILT_PROC`).
+///
+/// Observes `NOTE_EXIT | NOTE_EXITSTATUS` without calling `waitpid`, so parents retain reaping
+/// ownership. Arms one coalesced `DispatchSourceTimer` only while timed watches exist.
+public final class OhmProcessWatcher: Sendable {
+    // MARK: - Types
+
+    private struct Entry {
+        let job: OhmWatchedJob
+        let deadline: Date?
+    }
+
+    private struct State {
+        var kqueueFD: Int32 = -1
+        var readSource: DispatchSourceRead?
+        var timeoutTimer: DispatchSourceTimer?
+        var armedDeadline: Date?
+        var entries: [UUID: Entry] = [:]
+        var jobIDsByPID: [pid_t: Set<UUID>] = [:]
+    }
+
+    // MARK: - Static Variables
+
+    public static let maxLogTailChars = 2_000
+    private static let logReadWindowBytes = 16_384
+    private static let maxBatchEvents = 32
+    private static let alreadyExitedNote = "already exited"
+
+    // MARK: - Variables
+
+    private let now: @Sendable () -> Date
+    private let queue = DispatchQueue(label: "app.ohm.agent.process-watcher", qos: .utility)
+    private let state = Mutex<State>(State())
+    private let onEvent: @Sendable (OhmWatchedJobEvent) -> Void
+
+    public var hasArmedTimer: Bool { state.withLock { $0.timeoutTimer != nil } }
+    public var activeJobCount: Int { state.withLock { $0.entries.count } }
+
+    // MARK: - Initializers
+
+    public init(
+        now: @escaping @Sendable () -> Date = Date.init,
+        onEvent: @escaping @Sendable (OhmWatchedJobEvent) -> Void
+    ) {
+        self.now = now
+        self.onEvent = onEvent
+    }
+
+    deinit { stop() }
+
+    // MARK: - Actions - Watching
+
+    /// Begins watching `job`; immediately emits `.completed` if its PID is invalid or already exited.
+    public func watch(_ job: OhmWatchedJob) {
+        guard job.pid > 0 else {
+            onEvent(
+                .completed(
+                    job: job, exitCode: nil, logTail: Self.readLogTail(at: job.logFilePath),
+                    note: Self.alreadyExitedNote))
+            return
+        }
+        let deadline = job.timeoutSeconds.flatMap { $0.isFinite ? job.startedAt.addingTimeInterval(max(0, $0)) : nil }
+        let failureNote: String? = state.withLock { current in
+            _ = removeLocked(id: job.id, state: &current)
+            guard ensureKqueueLocked(&current) else { return "kqueue unavailable (errno \(errno))" }
+            current.entries[job.id] = Entry(job: job, deadline: deadline)
+            var ids = current.jobIDsByPID[job.pid] ?? []
+            let needsRegistration = ids.isEmpty
+            ids.insert(job.id)
+            current.jobIDsByPID[job.pid] = ids
+            if needsRegistration, let error = registerPIDLocked(job.pid, kqueueFD: current.kqueueFD) {
+                current.entries.removeValue(forKey: job.id)
+                current.jobIDsByPID.removeValue(forKey: job.pid)
+                reconcileTimerLocked(&current)
+                return error == ESRCH ? Self.alreadyExitedNote : "kevent failed (errno \(error))"
+            }
+            reconcileTimerLocked(&current)
+            return nil
+        }
+        if let failureNote {
+            let tail = Self.readLogTail(at: job.logFilePath)
+            onEvent(.completed(job: job, exitCode: nil, logTail: tail, note: failureNote))
+        }
+    }
+
+    @discardableResult
+    public func unwatch(id: UUID) -> Bool {
+        state.withLock { current in
+            guard removeLocked(id: id, state: &current) else { return false }
+            reconcileTimerLocked(&current)
+            return true
+        }
+    }
+
+    @discardableResult
+    public func unwatchAll(forThread threadID: UUID) -> Int {
+        state.withLock { current in
+            let ids = current.entries.values.compactMap { $0.job.threadID == threadID ? $0.job.id : nil }
+            guard !ids.isEmpty else { return 0 }
+            for id in ids { _ = removeLocked(id: id, state: &current) }
+            reconcileTimerLocked(&current)
+            return ids.count
+        }
+    }
+
+    public func pendingJobs(forThread threadID: UUID) -> [OhmWatchedJob] {
+        state.withLock { current in
+            current.entries.values.map(\.job).filter { $0.threadID == threadID }.sorted {
+                $0.startedAt != $1.startedAt ? $0.startedAt < $1.startedAt : $0.id.uuidString < $1.id.uuidString
+            }
+        }
+    }
+
+    public func holdsCompletion(forThread threadID: UUID) -> Bool {
+        state.withLock { current in
+            current.entries.values.contains { $0.job.threadID == threadID && $0.job.holdsCompletion }
+        }
+    }
+
+    public func stop() {
+        let (timer, readSource, fallbackFD) = state.withLock {
+            current -> (DispatchSourceTimer?, DispatchSourceRead?, Int32) in
+            let result = (current.timeoutTimer, current.readSource, current.readSource == nil ? current.kqueueFD : -1)
+            current.timeoutTimer = nil
+            current.armedDeadline = nil
+            current.readSource = nil
+            current.kqueueFD = -1
+            current.entries.removeAll()
+            current.jobIDsByPID.removeAll()
+            return result
+        }
+        timer?.cancel()
+        readSource?.cancel()
+        if fallbackFD >= 0 { _ = Darwin.close(fallbackFD) }
+    }
+
+    // MARK: - Actions - Kernel Events
+
+    private func ensureKqueueLocked(_ current: inout State) -> Bool {
+        if current.kqueueFD >= 0, current.readSource != nil { return true }
+        let fd = Darwin.kqueue()
+        guard fd >= 0 else { return false }
+        _ = Darwin.fcntl(fd, F_SETFD, FD_CLOEXEC)
+        let source = DispatchSource.makeReadSource(fileDescriptor: fd, queue: queue)
+        source.setEventHandler { [weak self] in self?.drainKqueueEvents() }
+        source.setCancelHandler { _ = Darwin.close(fd) }
+        current.kqueueFD = fd
+        current.readSource = source
+        source.resume()
+        return true
+    }
+
+    private func registerPIDLocked(_ pid: pid_t, kqueueFD: Int32) -> Int32? {
+        var change = kevent(
+            ident: UInt(pid),
+            filter: Int16(EVFILT_PROC),
+            flags: UInt16(EV_ADD | EV_ONESHOT),
+            fflags: UInt32(NOTE_EXIT) | UInt32(NOTE_EXITSTATUS),
+            data: 0,
+            udata: nil
+        )
+        while true {
+            if kevent(kqueueFD, &change, 1, nil, 0, nil) == 0 { return nil }
+            if errno == EINTR { continue }
+            return errno
+        }
+    }
+
+    private func unregisterPIDLocked(_ pid: pid_t, kqueueFD: Int32) {
+        guard kqueueFD >= 0 else { return }
+        var change = kevent(
+            ident: UInt(pid), filter: Int16(EVFILT_PROC), flags: UInt16(EV_DELETE), fflags: 0, data: 0, udata: nil)
+        _ = kevent(kqueueFD, &change, 1, nil, 0, nil)
+    }
+
+    private func removeLocked(id: UUID, state current: inout State) -> Bool {
+        guard let entry = current.entries.removeValue(forKey: id) else { return false }
+        if var ids = current.jobIDsByPID[entry.job.pid] {
+            ids.remove(id)
+            if ids.isEmpty {
+                current.jobIDsByPID.removeValue(forKey: entry.job.pid)
+                unregisterPIDLocked(entry.job.pid, kqueueFD: current.kqueueFD)
+            } else {
+                current.jobIDsByPID[entry.job.pid] = ids
+            }
+        }
+        return true
+    }
+
+    private func drainKqueueEvents() {
+        var events = Array(repeating: kevent(), count: Self.maxBatchEvents)
+        var zeroTimeout = timespec(tv_sec: 0, tv_nsec: 0)
+        var delivered: [(OhmWatchedJob, Int32?, String?)] = []
+
+        while true {
+            let kqueueFD = state.withLock { $0.kqueueFD }
+            guard kqueueFD >= 0 else { break }
+            let count = events.withUnsafeMutableBufferPointer {
+                kevent(kqueueFD, nil, 0, $0.baseAddress, Int32($0.count), &zeroTimeout)
+            }
+            if count < 0 {
+                if errno == EINTR { continue }
+                break
+            }
+            if count == 0 { break }
+            state.withLock { current in
+                for index in 0..<Int(count) {
+                    let event = events[index]
+                    guard let ids = current.jobIDsByPID.removeValue(forKey: pid_t(event.ident)) else { continue }
+                    let (exitCode, note) = Self.decodeExit(event)
+                    for id in ids {
+                        if let entry = current.entries.removeValue(forKey: id) {
+                            delivered.append((entry.job, exitCode, note))
+                        }
+                    }
+                }
+                reconcileTimerLocked(&current)
+            }
+        }
+        for (job, exitCode, note) in delivered {
+            onEvent(
+                .completed(job: job, exitCode: exitCode, logTail: Self.readLogTail(at: job.logFilePath), note: note))
+        }
+    }
+
+    private static func decodeExit(_ event: kevent) -> (exitCode: Int32?, note: String?) {
+        if (event.flags & UInt16(EV_ERROR)) != 0 {
+            let err = Int32(event.data)
+            return (nil, err == ESRCH ? alreadyExitedNote : "kevent error (errno \(err))")
+        }
+        guard (event.fflags & UInt32(NOTE_EXITSTATUS)) != 0 else { return (nil, nil) }
+        let status = Int32(truncatingIfNeeded: event.data)
+        let termSignal = status & 0x7F
+        if termSignal == 0 { return ((status >> 8) & 0xFF, nil) }
+        return termSignal != 0x7F ? (nil, "terminated by signal \(termSignal)") : (nil, nil)
+    }
+
+    // MARK: - Actions - Timeout & Log Tail
+
+    private func reconcileTimerLocked(_ current: inout State) {
+        guard let earliest = current.entries.values.compactMap(\.deadline).min() else {
+            current.timeoutTimer?.cancel()
+            current.timeoutTimer = nil
+            current.armedDeadline = nil
+            return
+        }
+        if current.timeoutTimer != nil, current.armedDeadline == earliest { return }
+        current.timeoutTimer?.cancel()
+        let timer = DispatchSource.makeTimerSource(queue: queue)
+        timer.schedule(
+            deadline: .now() + max(0, earliest.timeIntervalSince(now())), repeating: .never, leeway: .milliseconds(25))
+        timer.setEventHandler { [weak self] in self?.handleTimeoutFired() }
+        current.timeoutTimer = timer
+        current.armedDeadline = earliest
+        timer.resume()
+    }
+
+    private func handleTimeoutFired() {
+        let reference = now()
+        let timedOutJobs: [OhmWatchedJob] = state.withLock { current in
+            let expired = current.entries.values.compactMap { entry -> OhmWatchedJob? in
+                guard let deadline = entry.deadline, deadline <= reference else { return nil }
+                return entry.job
+            }
+            for job in expired { _ = removeLocked(id: job.id, state: &current) }
+            current.timeoutTimer?.cancel()
+            current.timeoutTimer = nil
+            current.armedDeadline = nil
+            reconcileTimerLocked(&current)
+            return expired
+        }
+        for job in timedOutJobs {
+            onEvent(.timedOut(job: job, logTail: Self.readLogTail(at: job.logFilePath)))
+        }
+    }
+
+    private static func readLogTail(at path: String?) -> String? {
+        guard let path, !path.isEmpty else { return nil }
+        let fd = Darwin.open(path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC)
+        guard fd >= 0 else { return nil }
+        defer { _ = Darwin.close(fd) }
+        var info = stat()
+        guard Darwin.fstat(fd, &info) == 0, (info.st_mode & S_IFMT) == S_IFREG, info.st_size > 0 else { return nil }
+        let size = Int64(info.st_size)
+        let offset = max(0, size - Int64(logReadWindowBytes))
+        if offset > 0, Darwin.lseek(fd, off_t(offset), SEEK_SET) < 0 { return nil }
+        let toRead = Int(size - offset)
+        var buffer = [UInt8](repeating: 0, count: toRead)
+        var total = 0
+        while total < toRead {
+            let count = buffer.withUnsafeMutableBytes { raw in
+                guard let base = raw.baseAddress else { return 0 }
+                return Darwin.read(fd, base.advanced(by: total), toRead - total)
+            }
+            if count < 0 {
+                if errno == EINTR { continue }
+                return nil
+            }
+            if count == 0 { break }
+            total += count
+        }
+        guard total > 0 else { return nil }
+        var slice = buffer[..<total]
+        if offset > 0 {
+            var skipped = 0
+            while skipped < 3, let first = slice.first, (first & 0xC0) == 0x80 {
+                slice = slice.dropFirst()
+                skipped += 1
+            }
+        }
+        let decoded = String(decoding: slice, as: UTF8.self)
+        return decoded.isEmpty ? nil : HarnessEvent.truncateTail(decoded, maxChars: maxLogTailChars)
+    }
+}
