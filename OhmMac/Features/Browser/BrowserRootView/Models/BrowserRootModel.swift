@@ -80,19 +80,14 @@ extension BrowserRootModel {
             browser.presentStartPageForLaunch()
             address = ""
         }
-        if !selectedSpaceIsLocked, pages.showsOnlyNativeContent {
-            defersContentBlocking = true
-            isPrepared = true
-            synchronizeSelection()
-            // As in Safari, a window without a page is ready to type in.
-            if browser.shownTab?.surface == .startPage { chrome.openLocation() }
-            return
-        }
         // A page waits for its content rules itself, a moment at most, so the
-        // window never waits for them.
+        // window never waits for them, nor compiles them before it shows one.
+        defersContentBlocking = !selectedSpaceIsLocked && pages.showsOnlyNativeContent
         isPrepared = true
         synchronizeSelection()
-        await pages.reconcileContentBlocking()
+        // As in Safari, a window on the Start Page is ready to type in. One with no tab shows it too.
+        if !selectedSpaceIsLocked, (browser.shownTab?.surface ?? .startPage) == .startPage { chrome.openLocation() }
+        if !defersContentBlocking { await pages.reconcileContentBlocking() }
     }
 
     /// Compiles content blocking's rules once the window first shows a web
