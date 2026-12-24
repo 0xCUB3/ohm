@@ -977,7 +977,7 @@ struct OrbitAskComposerView: View {
             let written = mention.replaced(with: words, in: draftText)
             caret = written.caret
             ask.setDraft(written.text, for: composerID())
-        case .chooseFolder: chooseOtherFolder()
+        case .chooseFolder: chooseOtherFolder(on: nil)
         }
     }
 
