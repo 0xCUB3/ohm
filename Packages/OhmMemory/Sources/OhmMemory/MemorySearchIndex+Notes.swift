@@ -77,10 +77,11 @@ struct MemoryRouteCandidate: Sendable {
     let stamp: MemoryFileStamp
     var reason: MemoryDeliveryReceipt.MatchReason
     var lexicalRank: Double
+    var isExternal: Bool = false
 
     /// Whether the file on disk still matches the stamp this candidate was indexed from.
     func isCurrentOnDisk(rootPrefix: String) -> Bool {
-        MemoryFileStamp.of(path: rootPrefix + file) == stamp
+        MemoryFileStamp.of(path: isExternal ? file : rootPrefix + file) == stamp
     }
 }
 

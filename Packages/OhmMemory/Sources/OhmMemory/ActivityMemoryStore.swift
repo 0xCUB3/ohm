@@ -146,6 +146,7 @@ public actor ActivityMemoryStore {
         """
     private static let updateSeenSQL = "UPDATE activity SET last_seen_at = ?1, seen_count = ?2 WHERE id = ?3"
     private static let deleteOlderSQL = "DELETE FROM activity WHERE last_seen_at < ?1"
+    private static let deleteSinceSQL = "DELETE FROM activity WHERE last_seen_at >= ?1"
     private static let countSQL = "SELECT COUNT(*) FROM activity"
     private static let statsSQL = "SELECT COUNT(*), MIN(timestamp), MAX(last_seen_at) FROM activity"
     private static let pruneExcessSQL = """
@@ -446,13 +447,24 @@ public actor ActivityMemoryStore {
     /// Returns the number of deleted rows.
     @discardableResult
     public func clear(olderThan cutoff: Date? = nil) throws -> Int {
+        try deleteMatching(Self.deleteOlderSQL, cutoff: cutoff, checkpoint: cutoff == nil)
+    }
+
+    /// Removes activity rows seen at or after `cutoff` with one parameterized statement and WAL checkpoint.
+    /// Returns the number of deleted rows.
+    @discardableResult
+    public func clear(since cutoff: Date) throws -> Int {
+        try deleteMatching(Self.deleteSinceSQL, cutoff: cutoff, checkpoint: true)
+    }
+
+    private func deleteMatching(_ sql: String, cutoff: Date?, checkpoint: Bool) throws -> Int {
         guard databaseFileExists() else { return 0 }
         let handle = try openIfNeeded()
         spy?.recordIndexOperation("activity:clear")
         var deleted = 0
         try inImmediateTransaction(handle) {
             if let cutoff {
-                try write(handle, Self.deleteOlderSQL) { stmt in
+                try write(handle, sql) { stmt in
                     sqlite3_bind_double(stmt, 1, cutoff.timeIntervalSince1970)
                 }
             } else {
@@ -460,7 +472,7 @@ public actor ActivityMemoryStore {
             }
             deleted = Int(sqlite3_changes(handle))
         }
-        if cutoff == nil {
+        if checkpoint {
             try? exec(handle, "PRAGMA wal_checkpoint(TRUNCATE);")
         }
         return deleted

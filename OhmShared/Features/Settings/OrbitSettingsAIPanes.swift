@@ -1,5 +1,10 @@
 import OhmCore
+import OhmMemory
 import SwiftUI
+#if os(macOS)
+    import AudioToolbox
+    import UniformTypeIdentifiers
+#endif
 
 // MARK: - AI & Memory
 
@@ -26,6 +31,9 @@ struct OrbitAIMemorySettingsPane: View {
         @State private var showsTrustedSites = false
         @AppStorage("ohm.ask.notifies") private var notifies = true
         @AppStorage("ohm.ask.notifiesOnlyWhenNeeded") private var notifiesOnlyWhenNeeded = false
+        @AppStorage("ohm.ask.completionSound") private var completionSound = false
+        @State private var externalFolders = ExternalMemoryPreferences.load()
+        @State private var choosesNotesFolder = false
         @State private var chosenScope = ProviderSettingsScope.thisMac
     #else
         let onOpenDevices: () -> Void
@@ -207,6 +215,11 @@ struct OrbitAIMemorySettingsPane: View {
                     Text("Never").tag(ChatNews.none)
                 }
                 .orbitSettingsGroup()
+                Toggle("Play sound when a chat finishes", isOn: $completionSound)
+                    .padding(.leading, OrbitSettingsMetrics.checkboxIndent)
+                    .onChange(of: completionSound) { _, on in
+                        if on { AudioServicesPlaySystemSound(kSystemSoundID_UserPreferredAlert) }
+                    }
             }
             if let snapshot = macs.snapshot, let choice = snapshot.titleChoice {
                 OrbitSettingsPopUp(
@@ -276,12 +289,41 @@ struct OrbitAIMemorySettingsPane: View {
                 }
                 .orbitSettingsList(
                     empty: proposals.isEmpty && memoryNotes.isEmpty && forgotten == nil ? "No Memory Notes" : nil)
+                externalFoldersRows
             } actions: {
                 if let vaultURL = memory.summary?.vaultURL {
                     Button("Show in Finder") { OrbitSettingsPlatform.revealInFinder(vaultURL) }
                 }
+                Button("Add Notes Folder…") { choosesNotesFolder = true }
                 if let summary = memory.summary {
                     OrbitSettingsCaption(Text("\(summary.sharedNotes) shared · \(summary.spaceNotes) in space"))
+                }
+            }
+            .fileImporter(isPresented: $choosesNotesFolder, allowedContentTypes: [.folder]) { result in
+                guard case .success(let url) = result else { return }
+                externalFolders.append(url.path)
+                ExternalMemoryPreferences.save(externalFolders)
+                externalFolders = ExternalMemoryPreferences.load()
+            }
+        }
+
+        @ViewBuilder
+        private var externalFoldersRows: some View {
+            if !externalFolders.isEmpty {
+                VStack(alignment: .leading, spacing: 4) {
+                    ForEach(externalFolders, id: \.self) { folder in
+                        HStack {
+                            Label(URL(fileURLWithPath: folder).lastPathComponent, systemImage: "folder")
+                                .font(.subheadline)
+                                .help(folder)
+                            Spacer()
+                            Button("Remove") {
+                                externalFolders.removeAll { $0 == folder }
+                                ExternalMemoryPreferences.save(externalFolders)
+                            }
+                            .buttonStyle(.link)
+                        }
+                    }
                 }
             }
         }

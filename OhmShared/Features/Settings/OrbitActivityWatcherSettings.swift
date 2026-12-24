@@ -78,17 +78,13 @@
                 isPresented: $showsClearConfirmation,
                 titleVisibility: .visible
             ) {
-                Button("Clear History", role: .destructive) {
-                    Task {
-                        _ = try? await ActivityMemoryStore.shared.clear()
-                        NotificationCenter.default.post(
-                            name: ActivityWatcherPreferences.historyDidChangeNotification, object: nil)
-                        await refreshStats()
-                    }
-                }
+                Button("Last 10 Minutes") { clearHistory(since: Date().addingTimeInterval(-10 * 60)) }
+                Button("Last Hour") { clearHistory(since: Date().addingTimeInterval(-60 * 60)) }
+                Button("Today") { clearHistory(since: Calendar.current.startOfDay(for: Date())) }
+                Button("All History", role: .destructive) { clearHistory(since: nil) }
                 Button("Cancel", role: .cancel) {}
             } message: {
-                Text("This permanently deletes all locally recorded activity observations from this Mac.")
+                Text("This permanently deletes locally recorded activity observations from this Mac.")
             }
         }
 
@@ -115,6 +111,19 @@
         }
 
         // MARK: - Actions - Data
+
+        private func clearHistory(since cutoff: Date?) {
+            Task {
+                if let cutoff {
+                    _ = try? await ActivityMemoryStore.shared.clear(since: cutoff)
+                } else {
+                    _ = try? await ActivityMemoryStore.shared.clear()
+                }
+                NotificationCenter.default.post(
+                    name: ActivityWatcherPreferences.historyDidChangeNotification, object: nil)
+                await refreshStats()
+            }
+        }
 
         private func refreshStats() async {
             stats = (try? await ActivityMemoryStore.shared.stats()) ?? .empty

@@ -242,9 +242,7 @@ final class OhmMenuBarWatcher: NSObject {
             ? String(localized: "Recent Activity: 1 observation")
             : String(localized: "Recent Activity: \(cachedObservationCount) observations")
         addMenuItem(menu, title: countTitle, symbol: "clock.arrow.circlepath", enabled: false)
-        addMenuItem(
-            menu, title: String(localized: "Clear Recent Activity"), symbol: "trash",
-            action: #selector(clearRecentActivity), enabled: cachedObservationCount > 0)
+        addClearHistorySubmenu(menu, enabled: cachedObservationCount > 0)
         menu.addItem(.separator())
         addMenuItem(menu, title: String(localized: "Settings…"), symbol: "gearshape", action: #selector(openSettings))
 
@@ -253,16 +251,40 @@ final class OhmMenuBarWatcher: NSObject {
         }
     }
 
+    private func addClearHistorySubmenu(_ menu: NSMenu, enabled: Bool) {
+        let submenu = NSMenu()
+        addMenuItem(
+            submenu, title: String(localized: "Last 10 Minutes"), symbol: "clock",
+            action: #selector(clearLastTenMinutes))
+        addMenuItem(
+            submenu, title: String(localized: "Last Hour"), symbol: "hourglass",
+            action: #selector(clearLastHour))
+        addMenuItem(submenu, title: String(localized: "Today"), symbol: "calendar", action: #selector(clearToday))
+        submenu.addItem(.separator())
+        addMenuItem(
+            submenu, title: String(localized: "All History"), symbol: "trash.fill",
+            action: #selector(clearAllHistory))
+        let parent = makeMenuItem(title: String(localized: "Clear History"), symbol: "trash", enabled: enabled)
+        parent.submenu = enabled ? submenu : nil
+        menu.addItem(parent)
+    }
+
     private func addMenuItem(
         _ menu: NSMenu, title: String, symbol: String, action: Selector? = nil, enabled: Bool = true
     ) {
+        menu.addItem(makeMenuItem(title: title, symbol: symbol, action: action, enabled: enabled))
+    }
+
+    private func makeMenuItem(
+        title: String, symbol: String, action: Selector? = nil, enabled: Bool = true
+    ) -> NSMenuItem {
         let item = NSMenuItem(title: title, action: action, keyEquivalent: "")
         item.target = action == nil ? nil : self
         let image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
         image?.isTemplate = true
         item.image = image
         item.isEnabled = enabled
-        menu.addItem(item)
+        return item
     }
 
     // MARK: - Actions - Menu Handlers
@@ -296,12 +318,18 @@ final class OhmMenuBarWatcher: NSObject {
         captureFrontmost()
     }
 
-    @objc private func clearRecentActivity() {
+    @objc private func clearLastTenMinutes() { clearHistory(since: Date().addingTimeInterval(-10 * 60)) }
+    @objc private func clearLastHour() { clearHistory(since: Date().addingTimeInterval(-60 * 60)) }
+    @objc private func clearToday() { clearHistory(since: Calendar.current.startOfDay(for: Date())) }
+    @objc private func clearAllHistory() { clearHistory(since: nil) }
+
+    private func clearHistory(since cutoff: Date?) {
         let store = store
         Task {
-            _ = try? await store.clear()
+            if let cutoff { _ = try? await store.clear(since: cutoff) } else { _ = try? await store.clear() }
+            let remaining = cutoff == nil ? 0 : ((try? await store.stats().rowCount) ?? 0)
             await MainActor.run {
-                self.cachedObservationCount = 0
+                self.cachedObservationCount = remaining
                 NotificationCenter.default.post(
                     name: ActivityWatcherPreferences.historyDidChangeNotification, object: nil)
             }

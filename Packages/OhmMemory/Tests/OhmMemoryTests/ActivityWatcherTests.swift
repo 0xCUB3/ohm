@@ -305,11 +305,13 @@ struct ActivityMemoryStoreTests {
         #expect(try await store.search(query: "item1", context: ctx).isEmpty)
         #expect(try await store.search(query: "item5", context: ctx).count == 1)
 
-        // Clear olderThan removes selectively, clear() empties completely.
+        // Clear olderThan removes selectively, clear(since:) purges a recent window, clear() empties completely.
         let removedOld = try await store.clear(olderThan: now.addingTimeInterval(-150))
         #expect(removedOld == 1)
+        let removedRecent = try await store.clear(since: now.addingTimeInterval(-90))
+        #expect(removedRecent == 1)
         let removedAll = try await store.clear()
-        #expect(removedAll == 2)
+        #expect(removedAll == 1)
         #expect(try await store.stats().rowCount == 0)
     }
 }
@@ -386,5 +388,38 @@ struct MemoryRouterUpgradeTests {
         let bundle = try await router.assembleContext(for: ctx, query: "codemir pref")
         #expect(bundle.receipts.map(\.blockID) == ["router-guide"])
         #expect(MemoryRouter.fixedCost <= 22)
+    }
+
+    @Test("External notes folders are recalled read-only, secret-scrubbed, symlink-safe, and skipped in Private Space")
+    func externalNotesFolderRecall() async throws {
+        let vaultDir = try makeTempDirectory("ohm-ext-vault")
+        let notesDir = try makeTempDirectory("ohm-ext-notes")
+        let outsideDir = try makeTempDirectory("ohm-ext-outside")
+        defer {
+            for url in [vaultDir, notesDir, outsideDir] { try? FileManager.default.removeItem(at: url) }
+        }
+        let secret = "ghp_abcdefghijklmnopqrstuvwxyz0123456789"
+        let noteURL = notesDir.appendingPathComponent("architecture.md")
+        try "# Project Architecture\nUse obsidian notes token \(secret) for recall."
+            .write(to: noteURL, atomically: true, encoding: .utf8)
+        let outsideFile = outsideDir.appendingPathComponent("secret.md")
+        try "obsidian leak".write(to: outsideFile, atomically: true, encoding: .utf8)
+        try FileManager.default.createSymbolicLink(
+            at: notesDir.appendingPathComponent("linked.md"), withDestinationURL: outsideFile)
+
+        let index = MemorySearchIndex(databaseURL: vaultDir.appendingPathComponent(".index/memory.sqlite"))
+        let vault = MemoryVault(rootDirectory: vaultDir, searchIndex: index)
+        let router = MemoryRouter(vault: vault, externalFoldersProvider: { [notesDir.path] })
+        let ordinary = MemoryAccessContext(spaceID: "space-a", isPrivateSpace: false)
+        let privateCtx = MemoryAccessContext(spaceID: "space-a", isPrivateSpace: true)
+
+        let bundle = try await router.assembleContext(for: ordinary, query: "obsidian")
+        #expect(bundle.receipts.count == 1)
+        #expect(bundle.receipts[0].scopeLabel.hasPrefix("Notes · "))
+        #expect(!bundle.renderedPrompt.contains(secret))
+        #expect(bundle.renderedPrompt.contains("[REDACTED:github_token]"))
+        #expect(!bundle.renderedPrompt.contains("obsidian leak"))
+        #expect(try await router.assembleContext(for: privateCtx, query: "obsidian").isEmpty)
+        #expect(try String(contentsOf: noteURL, encoding: .utf8).contains(secret))
     }
 }
