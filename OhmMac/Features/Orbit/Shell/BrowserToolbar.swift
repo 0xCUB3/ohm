@@ -172,7 +172,9 @@ struct BrowserToolbarBridge: NSViewRepresentable {
     func updateNSView(_ anchor: Anchor, context: Context) {
         update(context.coordinator.state, anchor.actions)
         // The shell updates again as its panes are laid out, which is after the window first has it.
-        Task { [toolbar = context.coordinator] in toolbar.findSplits() }
+        if context.coordinator.needsSplits {
+            Task { [toolbar = context.coordinator] in toolbar.findSplits() }
+        }
     }
 }
 

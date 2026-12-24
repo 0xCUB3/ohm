@@ -141,6 +141,68 @@ private struct OrbitTabAudioButton: View {
 
 // MARK: - Shared Tab Cell Core
 
+private struct OrbitTabCellContent: View, Equatable {
+    nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.tabID == rhs.tabID
+            && lhs.title == rhs.title
+            && lhs.faviconIdentity == rhs.faviconIdentity
+            && lhs.symbol == rhs.symbol
+            && lhs.emojiIcon == rhs.emojiIcon
+            && lhs.nativeView == rhs.nativeView
+            && lhs.isStartPage == rhs.isStartPage
+            && lhs.address == rhs.address
+            && lhs.centered == rhs.centered
+            && lhs.isLoading == rhs.isLoading
+            && lhs.hasAudio == rhs.hasAudio
+            && lhs.isHovered == rhs.isHovered
+            && lhs.knownTitleWidth == rhs.knownTitleWidth
+    }
+
+    let tabID: UUID
+    let tab: TabStateModel
+    let favicons: FaviconAssets
+    let title: String
+    let faviconIdentity: BrowserFaviconPayloadIdentity?
+    let symbol: String
+    let emojiIcon: String?
+    let nativeView: NativeView?
+    let isStartPage: Bool
+    let address: URL?
+    let centered: Bool
+    let isLoading: Bool
+    let hasAudio: Bool
+    let isHovered: Bool
+    let knownTitleWidth: CGFloat?
+
+    var body: some View {
+        let iconSize = centered ? 16 : OrbitSidebarMetrics.iconSize
+        HStack(spacing: centered ? 6 : OrbitSidebarMetrics.iconSpacing) {
+            if nativeView == .ask {
+                Image(systemName: "sparkles").frame(width: iconSize)
+            } else {
+                OrbitTabFaviconView(
+                    tab: tab,
+                    favicons: favicons,
+                    size: iconSize,
+                    cornerRadius: 4,
+                    isLoading: isLoading
+                )
+            }
+            OrbitFadingTitle(
+                text: title,
+                fadesForCloseButton: !centered && isHovered && !hasAudio,
+                knownWidth: knownTitleWidth
+            )
+            .foregroundStyle(.primary)
+        }
+        // The icon and title keep together as the tab changes width, which each would follow on its own.
+        .geometryGroup()
+        // The close button shows in the first 23 points of a tab in the strip.
+        .padding(.leading, centered ? 28 : OrbitSidebarMetrics.rowInset)
+        .padding(.trailing, hasAudio ? 42 : (centered ? 28 : OrbitSidebarMetrics.rowInset))
+    }
+}
+
 private struct OrbitTabCellView: View {
     // MARK: - Variables
 
@@ -150,6 +212,7 @@ private struct OrbitTabCellView: View {
     var centered = false
     let isActive: Bool
     let isHovered: Bool
+    var rowWidth: CGFloat? = nil
     var minWidth: CGFloat? = nil
     var maxWidth: CGFloat? = .infinity
     var maxHeight: CGFloat? = nil
@@ -181,31 +244,41 @@ private struct OrbitTabCellView: View {
     // MARK: - Body
 
     var body: some View {
+        let state = model.browser.core.state
+        let favicons = state.favicons
+        let audio = audioSession
+        let title = displayTitle
+        let badge = engineBadge
+        let hasAudio = audio != nil
+        let knownTitleWidth: CGFloat? = rowWidth.map {
+            max(
+                0,
+                $0 - (centered ? 28 : OrbitSidebarMetrics.rowInset)
+                    - (hasAudio ? 42 : (centered ? 28 : OrbitSidebarMetrics.rowInset))
+                    - (centered ? 22 : OrbitSidebarMetrics.iconSize + OrbitSidebarMetrics.iconSpacing))
+        }
         Button {
             model.browser.selectTab(tab.id)
             model.pages.select()
         } label: {
-            HStack(spacing: centered ? 6 : OrbitSidebarMetrics.iconSpacing) {
-                if tab.nativeView == .ask {
-                    Image(systemName: "sparkles").frame(width: centered ? 16 : OrbitSidebarMetrics.iconSize)
-                } else {
-                    OrbitTabFaviconView(
-                        tab: tab,
-                        favicons: model.browser.core.state.favicons,
-                        size: centered ? 16 : OrbitSidebarMetrics.iconSize,
-                        cornerRadius: 4,
-                        isLoading: isLoading
-                    )
-                }
-                OrbitFadingTitle(text: displayTitle)
-                    .foregroundStyle(.primary)
-                    .modifier(FadesBeforeCloseButton(isUsed: !centered, isFaded: isHovered && audioSession == nil))
-            }
-            // The icon and title keep together as the tab changes width, which each would follow on its own.
-            .geometryGroup()
-            // The close button shows in the first 23 points of a tab in the strip.
-            .padding(.leading, centered ? 28 : OrbitSidebarMetrics.rowInset)
-            .padding(.trailing, audioSession != nil ? 42 : (centered ? 28 : OrbitSidebarMetrics.rowInset))
+            OrbitTabCellContent(
+                tabID: tab.id,
+                tab: tab,
+                favicons: favicons,
+                title: title,
+                faviconIdentity: favicons.icon(of: tab.id)?.identity,
+                symbol: tab.symbol,
+                emojiIcon: tab.emojiIcon,
+                nativeView: tab.nativeView,
+                isStartPage: tab.isStartPage,
+                address: tab.address,
+                centered: centered,
+                isLoading: isLoading,
+                hasAudio: hasAudio,
+                isHovered: isHovered,
+                knownTitleWidth: knownTitleWidth
+            )
+            .equatable()
             .frame(
                 height: maxHeight == nil ? (centered ? OrbitTokens.controlHeight : OrbitSidebarMetrics.rowHeight) : nil
             )
@@ -215,13 +288,13 @@ private struct OrbitTabCellView: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .accessibilityLabel(OrbitTabActions.accessibilityLabel(title: displayTitle, engineBadge: engineBadge))
-        .orbitOptionalHelp(OrbitTabActions.engineHelp(title: displayTitle, engineBadge: engineBadge))
+        .accessibilityLabel(OrbitTabActions.accessibilityLabel(title: title, engineBadge: badge))
+        .orbitOptionalHelp(OrbitTabActions.engineHelp(title: title, engineBadge: badge))
         .accessibilityAddTraits(isActive ? .isSelected : [])
         .accessibilityActions {
-            if let audioSession {
-                Button(OrbitTabAudioButton.label(isMuted: audioSession.isMuted)) {
-                    model.pages.setMuted(!audioSession.isMuted, matching: assignment)
+            if let audio {
+                Button(OrbitTabAudioButton.label(isMuted: audio.isMuted)) {
+                    model.pages.setMuted(!audio.isMuted, matching: assignment)
                 }
             }
             Button("Close Tab") {
@@ -234,15 +307,18 @@ private struct OrbitTabCellView: View {
             )
         )
         .overlay(alignment: .trailing) {
-            if let audioSession {
-                OrbitTabAudioButton(isMuted: audioSession.isMuted) {
-                    model.pages.setMuted(!audioSession.isMuted, matching: assignment)
+            if let audio {
+                OrbitTabAudioButton(isMuted: audio.isMuted) {
+                    model.pages.setMuted(!audio.isMuted, matching: assignment)
                 }
                 .padding(.trailing, !centered && isHovered ? 25 : 5)
             }
         }
         .overlay(alignment: centered ? .leading : .trailing) {
-            BrowserTabCloseButton(tab: tab, space: space, model: model, isShown: isHovered)
+            if isHovered {
+                BrowserTabCloseButton(tab: tab, space: space, model: model, isShown: true)
+                    .transition(.opacity)
+            }
         }
         .contextMenu {
             OrbitTabContextMenuContent(tab: tab, space: space, model: model, isInStrip: centered)
@@ -293,30 +369,6 @@ struct BrowserTabCloseButton: View {
     }
 }
 
-/// Fades the end of a title out where the close button shows, instead of cutting it off again.
-private struct FadesBeforeCloseButton: ViewModifier {
-    /// Not where the button is at the other end.
-    let isUsed: Bool
-    let isFaded: Bool
-
-    func body(content: Content) -> some View {
-        if isUsed {
-            content
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .mask {
-                    HStack(spacing: 0) {
-                        Rectangle()
-                        LinearGradient(colors: [.black, .clear], startPoint: .leading, endPoint: .trailing)
-                            .frame(width: isFaded ? 16 : 0)
-                        Color.clear.frame(width: isFaded ? 14 : 0)
-                    }
-                }
-        } else {
-            content
-        }
-    }
-}
-
 // MARK: - Unified Orbit Tab Row (Topbar & Sidebar)
 
 /// Unified `30 pt` tab pill shared by Topbar and Sidebar.
@@ -347,14 +399,22 @@ struct OrbitTabRowView: View {
     let layoutMode: LayoutMode
     let isActive: Bool
     var isPartOfActiveSplit: Bool = false
+    /// Known width from the horizontal strip, eliminating per-row GeometryReader / onGeometryChange callbacks.
+    var rowWidth: CGFloat? = nil
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var isHovered = false
     @State private var dropEdge: OrbitTabDropEdge?
-    @State private var rowSize: CGSize = .zero
 
     private var spaceAssignment: BrowserSpaceRuntimeAssignment {
         BrowserSpaceRuntimeAssignment(space: space)
+    }
+
+    private var dropSize: CGSize {
+        if layoutMode == .topbar {
+            return CGSize(width: rowWidth ?? 120, height: OrbitTokens.controlHeight)
+        }
+        return CGSize(width: 240, height: OrbitSidebarMetrics.rowHeight)
     }
 
     // MARK: - Body
@@ -367,6 +427,7 @@ struct OrbitTabRowView: View {
             centered: layoutMode == .topbar,
             isActive: isActive,
             isHovered: isHovered,
+            rowWidth: rowWidth,
             maxWidth: .infinity
         )
         .background {
@@ -380,18 +441,13 @@ struct OrbitTabRowView: View {
             }
         }
         .modifier(OrbitTabInsertionLine(axis: layoutMode.axis, edge: dropEdge))
-        .onGeometryChange(for: CGSize.self) {
-            $0.size
-        } action: {
-            rowSize = $0
-        }
         .onHover { hovering in
             withAnimation(OrbitTokens.hoverFade) { isHovered = hovering }
         }
         .onDrop(
             of: [.json],
             delegate: OrbitTabReorderDropDelegate(
-                resolveEdge: { layoutMode.dropEdge(for: $0, in: rowSize) },
+                resolveEdge: { layoutMode.dropEdge(for: $0, in: dropSize) },
                 canAccept: { $0.tabID != tab.id },
                 activeEdge: $dropEdge,
                 onDropItem: { item, edge in

@@ -52,6 +52,12 @@ final class BrowserWindowToolbar: NSObject {
     private var flips = 0
     /// Last Ask divider threshold state, so pane resizes only re-arrange when a threshold flips.
     private var lastAskArrangementState: (besideAsk: Bool, showsAskItems: Bool)?
+    /// Last appearance/Ask width applied to toolbar items, avoiding recursive titlebar walks when unchanged.
+    private var lastDressedAskState: (width: CGFloat, appearance: NSAppearance.Name?)?
+    /// Whether the window's split views still need to be located.
+    var needsSplits: Bool {
+        state.style == .items && (askSplit?.window == nil || sidebarSplit?.window == nil)
+    }
 
     /// How narrow and how wide the address field may be. AppKit takes the last button before a divider out for want
     /// of a point or two, finds that it fits, and puts it back, in every layout from then on. A field that gives up a
@@ -143,13 +149,27 @@ final class BrowserWindowToolbar: NSObject {
             }
         if window?.toolbar !== shown { window?.toolbar = shown }
         if state.style == .items {
-            findSplits()
+            if needsSplits { findSplits() }
             arrange(arrangement.items(showing: shownExtensions))
         }
-        for item in toolbar.items { refresh(item) }
-        Task { toolbar.items.forEach(fillOverflow) }
+        let items = toolbar.items
+        for item in items { refresh(item) }
+        if window?.isVisible == true, items.contains(where: { !$0.isVisible && !$0.isHidden }) {
+            Task { items.forEach(fillOverflow) }
+        }
         limitPage()
-        dressAskItems()
+        let currentAskWidth = askWidth
+        let appearanceName = window?.effectiveAppearance.name
+        let hadAsk = (lastDressedAskState?.width ?? 0) > 0
+        if (currentAskWidth > 0
+            && (lastDressedAskState?.width != currentAskWidth || lastDressedAskState?.appearance != appearanceName))
+            || (currentAskWidth == 0 && hadAsk)
+        {
+            lastDressedAskState = (currentAskWidth, appearanceName)
+            dressAskItems()
+        } else if lastDressedAskState == nil {
+            lastDressedAskState = (currentAskWidth, appearanceName)
+        }
         // What it shows is gone, or its Space has locked.
         if let popover {
             let kind = BrowserToolbarItem.named(popover.name, in: state)
@@ -176,10 +196,17 @@ final class BrowserWindowToolbar: NSObject {
     private func dressAskItems() {
         guard let page, let window, let bar = window.standardWindowButton(.closeButton)?.superview?.superview
         else { return }
+        let width = askWidth
+        let shouldReset = width == 0
         func dress(_ view: NSView) {
             for part in view.subviews {
+                if shouldReset {
+                    if part.appearance != nil { part.appearance = nil }
+                    if !part.subviews.isEmpty { dress(part) }
+                    continue
+                }
                 let place = part.convert(part.bounds, to: nil)
-                let isOverAsk = askWidth > 0 && place.minX >= page.upperBound
+                let isOverAsk = place.minX >= page.upperBound
                 let own = isOverAsk ? window.effectiveAppearance : nil
                 if part.appearance != own { part.appearance = own }
                 if !isOverAsk, place.maxX > page.upperBound { dress(part) }
@@ -304,7 +331,7 @@ final class BrowserWindowToolbar: NSObject {
             if lastAskArrangementState.map({ $0 != nextState }) ?? true {
                 lastAskArrangementState = nextState
                 // The split is in the middle of its own layout here.
-                Task { if state.style == .items { arrange(arrangement.items(showing: shownExtensions)) } }
+                Task { if state.style == .items { arrange(items) } }
             }
         }
         // A pane has its whole width for a moment before it starts to slide in.

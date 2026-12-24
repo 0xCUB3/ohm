@@ -86,7 +86,6 @@ struct OrbitCommandPaletteOverlay: View {
     var fieldOnly = false
     var usesToolbar = true
     var verticalPage: OrbitShellDetail?
-    @State private var hoveredRowID: String?
 
     private var floating: Bool { verticalPage != nil }
     private var showingHistory: Bool { model.chrome.commandPaletteMode == .history && activeMode == .search }
@@ -158,22 +157,9 @@ struct OrbitCommandPaletteOverlay: View {
         let key = OrbitPaletteCompletionHelper.historyDedupKey(for: c.accepted)
         let host = OrbitPaletteCompletionHelper.normalizedHost(for: c.accepted) ?? display
         let space = model.browser.shownSpace.flatMap { model.spaceAccess.isLocked($0) ? nil : $0 }
-        let title = space?.groupHistory.first {
-            OrbitPaletteCompletionHelper.historyDedupKey(for: $0.url) == key
-        }?.title
-        let resolvedTitle = (title?.isEmpty == false) ? title! : display
-        let favicons = model.browser.core.state.favicons
-        var faviconData: Data?
-        for candidate in model.browser.spaceModels where !model.spaceAccess.isLocked(candidate) {
-            for tab in candidate.tabs.models {
-                guard tab.url.flatMap(OrbitPaletteCompletionHelper.normalizedHost(for:)) == host,
-                    let data = favicons.icon(of: tab.id)?.data
-                else { continue }
-                faviconData = data
-                break
-            }
-            if faviconData != nil { break }
-        }
+        let meta = space.map { controller.historyMetadata(for: $0.groupHistory, spaceID: $0.id) } ?? [:]
+        let resolvedTitle = meta[key]?.title ?? display
+        let faviconData = controller.hostFavicons(in: model)[host]
         return [
             DropdownRow(
                 id: "top-\(c.accepted)",
@@ -418,8 +404,7 @@ struct OrbitCommandPaletteOverlay: View {
                 if let hit, let completion, hit.title != completion.typed + completion.suffix, hit.title != hit.subtitle
                 {
                     let address = completion.typed + completion.suffix
-                    let width = (address as NSString).size(withAttributes: [.font: NSFont.systemFont(ofSize: 13)])
-                        .width
+                    let width = OrbitFadingTitle.measuredWidth(of: address, font: .systemFont(ofSize: 13))
                     GeometryReader { proxy in
                         let leading = ceil(width) + 3
                         if proxy.size.width >= leading + 48 {
@@ -609,33 +594,13 @@ struct OrbitCommandPaletteOverlay: View {
     }
 
     private func dropdownRow(_ row: DropdownRow, isSelected: Bool, isTop: Bool) -> some View {
-        let isHovered = !isSelected && hoveredRowID == row.id
-        let rowShape = RoundedRectangle(cornerRadius: 11, style: .continuous)
-        return Button {
-            selectDisplayedRow(row.id)
-        } label: {
+        OrbitPaletteDropdownRow(
+            isSelected: isSelected,
+            colorScheme: colorScheme,
+            onSelect: { selectDisplayedRow(row.id) }
+        ) {
             dropdownRowLabel(row, isSelected: isSelected, isTop: isTop)
-                .padding(.horizontal, Self.rowHorizontalPadding)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .frame(height: Self.rowHeight)
-                .contentShape(rowShape)
         }
-        .buttonStyle(.plain)
-        .background {
-            if isSelected {
-                rowShape.fill(Color.accentColor)
-            } else if isHovered {
-                rowShape.fill(Color.primary.opacity(colorScheme == .dark ? 0.08 : 0.05))
-            }
-        }
-        .onHover { hovering in
-            if hovering {
-                hoveredRowID = row.id
-            } else if hoveredRowID == row.id {
-                hoveredRowID = nil
-            }
-        }
-        .accessibilityAddTraits(isSelected ? .isSelected : [])
         .id(row.id)
     }
 
@@ -713,22 +678,24 @@ struct OrbitCommandPaletteOverlay: View {
         if activeMode == .ask { ohm?.activate().ask.refreshHosts() }
         controller.revealsMatches =
             activeMode == .ask || showingHistory || (!controller.selectAllOnFocus && !trimmedQuery.isEmpty)
-        hoveredRowID = nil
         controller.selectedID = nil
         controller.allowsInlineCompletion = false
-        if flatReset { controller.heldModifiers = [] }
+        if flatReset {
+            controller.heldModifiers = []
+            controller.invalidateResultCaches()
+        }
         controller.lastObservedQuery = controller.query
         scheduleSearchRefresh(for: controller.query)
     }
 
     private func resetTransientState() {
         controller.revealsMatches = false
-        hoveredRowID = nil
         controller.selectedID = nil
         controller.allowsInlineCompletion = false
         controller.heldModifiers = []
         controller.lastObservedQuery = ""
         controller.searchEngine.clear()
+        controller.invalidateResultCaches()
     }
 
     private func clearAndDismissForLock() {
@@ -880,21 +847,6 @@ struct OrbitCommandPaletteOverlay: View {
         )
     }
 
-    private func hostFavicons() -> [String: Data] {
-        var map: [String: Data] = [:]
-        let favicons = model.browser.core.state.favicons
-        for space in model.browser.spaceModels where !model.spaceAccess.isLocked(space) {
-            let tabs = space.tabs.models.map { ($0.id, $0.url) } + space.archive.entries.map { ($0.tab.id, $0.tab.url) }
-            for (id, url) in tabs {
-                guard let host = url.flatMap(OrbitPaletteCompletionHelper.normalizedHost(for:)),
-                    map[host] == nil, let data = favicons.icon(of: id)?.data
-                else { continue }
-                map[host] = data
-            }
-        }
-        return map
-    }
-
     static func isNavigationItemAllowed(_ item: OrbitPaletteNavigationItem, in model: BrowserRootModel) -> Bool {
         item.isAllowed(
             spaces: model.browser.spaceModels, shownSpace: model.browser.shownSpace,
@@ -912,9 +864,9 @@ struct OrbitCommandPaletteOverlay: View {
 
         let space = model.browser.shownSpace.flatMap { model.spaceAccess.isLocked($0) ? nil : $0 }
         let favicons = model.browser.core.state.favicons
-        let favByHost = hostFavicons()
+        let favByHost = controller.hostFavicons(in: model)
         let historyEntries = space?.groupHistory ?? []
-        let historyMeta = OrbitPaletteCompletionHelper.historyMetadata(for: historyEntries)
+        let historyMeta = controller.historyMetadata(for: historyEntries, spaceID: space?.id)
 
         let ranked: [PaletteRankedRow]
         if showingHistory {
@@ -1006,7 +958,7 @@ struct OrbitCommandPaletteOverlay: View {
                 id: entry.id,
                 title: title,
                 subtitle: entry.host,
-                trailingText: historyDateLabel(entry.lastVisitedAt),
+                trailingText: showingHistory ? historyDateLabel(entry.lastVisitedAt) : nil,
                 symbol: "clock",
                 faviconData: entry.faviconData,
                 action: .navigation(entry.action)
@@ -1033,7 +985,8 @@ struct OrbitCommandPaletteOverlay: View {
                         id: "hist-url-\(key)",
                         title: title,
                         subtitle: host,
-                        trailingText: historyDateLabel(meta?.lastVisitedAt ?? entry.lastVisitedAt),
+                        trailingText: showingHistory
+                            ? historyDateLabel(meta?.lastVisitedAt ?? entry.lastVisitedAt) : nil,
                         symbol: "clock",
                         faviconData: host.flatMap { favByHost[$0] },
                         action: .navigation(.openAddress(entry.url))
@@ -1266,7 +1219,11 @@ private struct ToolbarFieldAnchor: NSViewRepresentable {
                 self, selector: #selector(measure), name: NSWindow.didResizeNotification, object: window)
             center.addObserver(
                 self, selector: #selector(measure), name: NSView.frameDidChangeNotification, object: self)
-            DispatchQueue.main.async { [weak self] in self?.measure() }
+            if bounds.width > 0 {
+                measure()
+            } else {
+                DispatchQueue.main.async { [weak self] in self?.measure() }
+            }
         }
 
         override func layout() {
@@ -1279,6 +1236,37 @@ private struct ToolbarFieldAnchor: NSViewRepresentable {
             let frame = convert(bounds, to: nil)
             if frame != controller.toolbarField { controller.toolbarField = frame }
         }
+    }
+}
+
+/// Isolates row hover state so moving the pointer across suggestions only re-renders the affected row.
+private struct OrbitPaletteDropdownRow<Label: View>: View {
+    let isSelected: Bool
+    let colorScheme: ColorScheme
+    let onSelect: () -> Void
+    @ViewBuilder let label: () -> Label
+
+    @State private var isHovered = false
+
+    var body: some View {
+        let rowShape = RoundedRectangle(cornerRadius: 11, style: .continuous)
+        Button(action: onSelect) {
+            label()
+                .padding(.horizontal, 6)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .frame(height: 40)
+                .contentShape(rowShape)
+        }
+        .buttonStyle(.plain)
+        .background {
+            if isSelected {
+                rowShape.fill(Color.accentColor)
+            } else if isHovered {
+                rowShape.fill(Color.primary.opacity(colorScheme == .dark ? 0.08 : 0.05))
+            }
+        }
+        .onHover { isHovered = $0 }
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
     }
 }
 
