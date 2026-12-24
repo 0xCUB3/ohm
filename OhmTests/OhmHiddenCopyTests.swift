@@ -1,6 +1,7 @@
 import Network
 import OhmAgentRuntime
 import OhmPageProbe
+import WebKit
 import XCTest
 
 @testable import Ohm
@@ -90,6 +91,7 @@ final class OhmHiddenCopyTests: XCTestCase {
         for opensCopy in [false, true] {
             weak var view: NSView?
             weak var stage: NSWindow?
+            weak var scripts: WKUserContentController?
             let known = Set(fixture.application.pages.livePages.map { ObjectIdentifier($0) })
             let tab =
                 opensCopy
@@ -99,12 +101,15 @@ final class OhmHiddenCopyTests: XCTestCase {
             autoreleasepool {
                 view = fixture.application.pages.livePages.first { !known.contains(ObjectIdentifier($0)) }?.nativeView
                 stage = view?.window
+                scripts = (view as? WKWebView)?.configuration.userContentController
             }
+            XCTAssertNotNil(scripts)
             XCTAssertNotNil(stage, "The agent's page lives on a stage")
             let closed = await bridge.closeTab(id: tab.id)
             XCTAssertTrue(closed)
             XCTAssertNil(view?.window)
             try await waitUntil("the closed page's view and window to go") { view == nil && stage == nil }
+            try await waitUntil("the closed page's scripts to go") { scripts == nil }
         }
     }
 

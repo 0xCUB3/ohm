@@ -4,7 +4,18 @@
       "id": "mac-window-first",
       "category": "improved",
       "message": "Ohm’s window appears sooner when you open the app.",
-      "platforms": ["mac"]
+      "platforms": [
+        "mac"
+      ]
+    },
+    {
+      "id": "closed-tabs-leave-nothing",
+      "category": "fixed",
+      "message": "Closed tabs no longer leave a little memory behind each time.",
+      "platforms": [
+        "mac",
+        "ios"
+      ]
     }
   ]
 }
