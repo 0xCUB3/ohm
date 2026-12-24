@@ -37,6 +37,8 @@ final class BrowserMacWindowCoordinator {
 
     /// The same, with the window in front first.
     var orderedWindowPages: [BrowserPagePool] {
+        // The window server knows the order, and answers in milliseconds.
+        guard windows.count > 1 else { return openWindowPages }
         let order = NSApp.orderedWindows
         let place = { (pool: BrowserPagePool) in
             pool.presentationWindow.flatMap { order.firstIndex(of: $0) } ?? order.endIndex

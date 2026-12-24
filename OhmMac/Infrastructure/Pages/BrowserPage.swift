@@ -77,7 +77,7 @@ final class BrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
     /// What the page shows as the core holds it: its address, title,
     /// loading, history, security, failure and media. Presentation that
     /// changes constantly, such as progress, find and zoom, stays here.
-    var live: PageLiveState { corePage.live }
+    var live: PageLiveStateModel { corePage.live }
 
     /// Whether Back has a destination outside the engine's history. Both
     /// engines offer this only after their own history gesture declines.

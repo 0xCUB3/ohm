@@ -2230,6 +2230,18 @@
       "platforms": ["mac", "ios"]
     },
     {
+      "id": "mac-ask-tab-slides-with-the-sidebar",
+      "category": "improved",
+      "platforms": ["mac"],
+      "message": "Ask's tab moves smoothly as the sidebar opens and closes beside it, however long the chat."
+    },
+    {
+      "id": "mac-many-tabs-stay-quick",
+      "category": "fixed",
+      "platforms": ["mac"],
+      "message": "Switching tabs no longer takes more work with every tab opened since Ohm started."
+    },
+    {
       "id": "ask-page-pictures-in-replies",
       "category": "new",
       "message": "Ask can show you a page, all of it or just a part, as a picture in its reply. Click it to look closer, or its caption to open the page.",

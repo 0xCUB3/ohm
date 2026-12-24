@@ -41,7 +41,7 @@ final class MobileBrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
     /// What the page shows as the core holds it: its address, title,
     /// loading, history, security, failure and media. Presentation that
     /// changes constantly, such as progress, find and zoom, stays here.
-    var live: PageLiveState { corePage.live }
+    var live: PageLiveStateModel { corePage.live }
     private(set) var estimatedProgress = 0.0
     private(set) var faviconData: Data?
     private(set) var themeColor: UIColor?
