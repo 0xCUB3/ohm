@@ -100,13 +100,20 @@ struct OrbitAskProse {
     private final class Key: NSObject {
         let block: BrowserAskMathParser.Block
         let look: Look
+        private let cachedHash: Int
 
-        init(_ block: BrowserAskMathParser.Block, _ look: Look) { (self.block, self.look) = (block, look) }
+        init(_ block: BrowserAskMathParser.Block, _ look: Look) {
+            self.block = block
+            self.look = look
+            var hasher = Hasher()
+            hasher.combine(block)
+            cachedHash = hasher.finalize()
+        }
 
-        override var hash: Int { block.hashValue }
+        override var hash: Int { cachedHash }
         override func isEqual(_ object: Any?) -> Bool {
             guard let other = object as? Key else { return false }
-            return look == other.look && block == other.block
+            return cachedHash == other.cachedHash && look == other.look && block == other.block
         }
     }
 
@@ -135,21 +142,27 @@ struct OrbitAskProse {
 
     func sections(of blocks: [BrowserAskMathParser.Block], filesApart: Bool = false) -> [Section] {
         var sections: [Section] = []
+        var pending: [NSAttributedString] = []
+        func flush() {
+            if !pending.isEmpty {
+                sections.append(.text(pending))
+                pending.removeAll(keepingCapacity: true)
+            }
+        }
         for block in blocks {
             if filesApart, case .paragraph(let body) = block, let file = OrbitAskMarkdown.standaloneFileLink(in: body) {
+                flush()
                 sections.append(.file(title: file.title, link: file.link))
                 continue
             }
             guard block.isText else {
+                flush()
                 sections.append(.block(block))
                 continue
             }
-            if case .text(let parts)? = sections.last {
-                sections[sections.count - 1] = .text(parts + [text(of: block, isFirst: false)])
-            } else {
-                sections.append(.text([text(of: block, isFirst: true)]))
-            }
+            pending.append(text(of: block, isFirst: pending.isEmpty))
         }
+        flush()
         return sections
     }
 

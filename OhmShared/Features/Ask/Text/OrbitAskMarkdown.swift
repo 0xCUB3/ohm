@@ -18,6 +18,12 @@ enum OrbitAskMarkdown {
         init(_ pieces: [Piece]) { self.pieces = pieces }
     }
 
+    private struct FrozenPrefix {
+        var look = ""
+        var text = ""
+        var pieces: [Piece] = []
+    }
+
     // MARK: - Static Variables
 
     private static let cache: NSCache<NSString, Pieces> = {
@@ -25,6 +31,7 @@ enum OrbitAskMarkdown {
         cache.countLimit = 2_000
         return cache
     }()
+    private static var frozen = FrozenPrefix()
 
     // MARK: - Actions
 
@@ -32,17 +39,51 @@ enum OrbitAskMarkdown {
     static func pieces(of text: String, about page: BrowserAskReadPage? = nil) -> [Piece] {
         let address = page.flatMap { URL(string: $0.address) }
         let look = address.map { "\($0.absoluteString) \(page?.mediaSeconds ?? 0)\n" } ?? "\n"
+        let hasFrozen = frozen.look == look
+        let tail = hasFrozen ? tailAfterFrozen(in: text[...]) : nil
+        let base = tail == nil ? [] : frozen.pieces
+        let active = parts(of: tail ?? text[...])
+        if active.count >= 2, let last = active.last, last.contains("\n") {
+            let stable = merge(base, readParts(active.dropLast(), look, address, page?.mediaSeconds))
+            frozen = .init(look: look, text: String(text[..<last.startIndex]), pieces: stable)
+            return merge(stable, readParts([last], look, address, page?.mediaSeconds))
+        }
+        return merge(base, readParts(active, look, address, page?.mediaSeconds))
+    }
+
+    private static func readParts<S: Sequence>(
+        _ parts: S, _ look: String, _ address: URL?, _ seconds: Double?
+    ) -> [Piece] where S.Element == Substring {
         var pieces: [Piece] = []
-        for part in parts(of: text) {
-            for piece in read(String(part), look, address, page?.mediaSeconds) {
-                if case .blocks(let more) = piece, case .blocks(let blocks)? = pieces.last {
-                    pieces[pieces.count - 1] = .blocks(blocks + more)
-                } else {
+        var pending: [BrowserAskMathParser.Block] = []
+        for part in parts {
+            for piece in read(String(part), look, address, seconds) {
+                guard case .blocks(let more) = piece else {
+                    if !pending.isEmpty {
+                        pieces.append(.blocks(pending))
+                        pending.removeAll(keepingCapacity: true)
+                    }
                     pieces.append(piece)
+                    continue
                 }
+                pending.append(contentsOf: more)
             }
         }
+        if !pending.isEmpty { pieces.append(.blocks(pending)) }
         return pieces
+    }
+
+    private static func merge(_ first: [Piece], _ second: [Piece]) -> [Piece] {
+        guard !first.isEmpty else { return second }
+        guard !second.isEmpty else { return first }
+        var result = first
+        if case .blocks(let a) = first[first.count - 1], case .blocks(let b) = second[0] {
+            result[result.count - 1] = .blocks(a + b)
+            result.append(contentsOf: second.dropFirst())
+        } else {
+            result.append(contentsOf: second)
+        }
+        return result
     }
 
     /// `text` without a link at its end that is still being written, which would change its words as it closes.
@@ -183,24 +224,58 @@ enum OrbitAskMarkdown {
 
     /// `text` cut at each blank line that ends whatever came before it: never inside code, an equation, a list or
     /// something folded away.
-    nonisolated static func parts(of text: String) -> [Substring] {
-        let bytes = Array(text.utf8)
-        var cuts: [Int] = []
+    nonisolated static func parts(of text: String) -> [Substring] { parts(of: text[...]) }
+
+    /// The same split over a `Substring` without copying its UTF-8 bytes into an array.
+    nonisolated static func parts(of text: Substring) -> [Substring] {
+        var parts: [Substring] = []
+        var from = text.startIndex
+        forEachCut(in: text) { cut in
+            if cut > from {
+                parts.append(text[from..<cut])
+                from = cut
+            }
+        }
+        parts.append(text[from...])
+        return parts
+    }
+
+    /// Only the trailing paragraph of `text`, scanning `UTF8View` in place with zero heap allocations.
+    @MainActor
+    static func lastPart(of text: Substring) -> Substring? {
+        guard !text.isEmpty else { return nil }
+        let start = tailAfterFrozen(in: text)?.startIndex ?? text.startIndex
+        var lastCut = start
+        forEachCut(in: text[start...]) { lastCut = $0 }
+        return text[lastCut...]
+    }
+
+    private static func tailAfterFrozen(in text: Substring) -> Substring? {
+        guard !frozen.text.isEmpty, text.hasPrefix(frozen.text) else { return nil }
+        let tail = text[text.utf8.index(text.startIndex, offsetBy: frozen.text.utf8.count)...]
+        guard let first = tail.utf8.first, first != 0x20, first != 0x09, first != 0x0D, first != 0x0A,
+            !startsItem(tail.utf8)
+        else { return nil }
+        return tail
+    }
+
+    private nonisolated static func forEachCut(in text: Substring, _ body: (String.Index) -> Void) {
+        let utf8 = text.utf8
         var fence: (mark: UInt8, length: Int)?
-        /// What ends the equation or folded part the line is in.
         var closing: [UInt8]?
         var isAfterBlank = false
-        var start = 0
-        while start < bytes.count {
-            let end = bytes[start...].firstIndex(of: UInt8(ascii: "\n")) ?? bytes.count
-            let line = bytes[start..<end]
-            let words = line.drop { $0 == UInt8(ascii: " ") || $0 == UInt8(ascii: "\t") || $0 == UInt8(ascii: "\r") }
+        var start = utf8.startIndex
+        while start < utf8.endIndex {
+            let end = utf8[start...].firstIndex(of: UInt8(ascii: "\n")) ?? utf8.endIndex
+            let line = utf8[start..<end]
+            let wordsStart =
+                line.firstIndex { $0 != 0x20 && $0 != 0x09 && $0 != 0x0D } ?? line.endIndex
+            let words = line[wordsStart...]
             if words.isEmpty {
                 isAfterBlank = true
             } else {
-                let isInside = fence != nil || closing != nil
-                if isAfterBlank, !isInside, words.startIndex == line.startIndex, !startsItem(words) {
-                    cuts.append(start)
+                if isAfterBlank, fence == nil, closing == nil, wordsStart == line.startIndex, !startsItem(words) {
+                    body(start)
                 }
                 isAfterBlank = false
                 if let open = fence {
@@ -208,49 +283,46 @@ enum OrbitAskMarkdown {
                     if run >= open.length, words.dropFirst(run).allSatisfy({ $0 <= 0x20 }) { fence = nil }
                 } else if let mark = closing {
                     if contains(mark, in: words) { closing = nil }
-                } else if let first = words.first, first == UInt8(ascii: "`") || first == UInt8(ascii: "~"),
+                } else if let first = words.first, first == 0x60 || first == 0x7E,
                     case let run = words.prefix(while: { $0 == first }).count, run >= 3
                 {
                     fence = (first, run)
-                } else {
-                    for (opening, mark) in enclosures where words.starts(with: opening) {
-                        if !contains(mark, in: words.dropFirst(opening.count)) { closing = mark }
-                        break
-                    }
+                } else if let entry = enclosures.first(where: { words.starts(with: $0.opening) }) {
+                    if !contains(entry.closing, in: words.dropFirst(entry.opening.count)) { closing = entry.closing }
                 }
             }
-            start = end + 1
+            start = end < utf8.endIndex ? utf8.index(after: end) : end
         }
-        var parts: [Substring] = []
-        var from = text.startIndex
-        for cut in cuts where cut > 0 {
-            let to = text.utf8.index(text.startIndex, offsetBy: cut)
-            parts.append(text[from..<to])
-            from = to
-        }
-        parts.append(text[from...])
-        return parts
     }
 
     private nonisolated static let enclosures: [(opening: [UInt8], closing: [UInt8])] = [
         ("$$", "$$"), ("\\[", "\\]"), ("\\begin{", "\\end{"), ("<details", "</details>"),
     ].map { (Array($0.0.utf8), Array($0.1.utf8)) }
 
-    /// Whether a line begins a list's item, which may go on with the list above it.
-    private nonisolated static func startsItem(_ words: ArraySlice<UInt8>) -> Bool {
+    private nonisolated static func startsItem(_ words: Substring.UTF8View) -> Bool {
         guard let first = words.first else { return false }
         let digits = words.prefix { $0 >= 0x30 && $0 <= 0x39 }.count
         if digits > 0 {
-            let rest = words.dropFirst(digits)
-            return digits <= 3 && (rest.first == UInt8(ascii: ".") || rest.first == UInt8(ascii: ")"))
+            let next = words.dropFirst(digits).first
+            return digits <= 3 && (next == 0x2E || next == 0x29)
         }
-        // The first byte of a bullet that isn't ASCII, or a mark with a space after it.
-        return first == 0xE2 || ("-*+".utf8.contains(first) && words.dropFirst().first == UInt8(ascii: " "))
+        return first == 0xE2 || (matchesBullet(first) && words.dropFirst().first == 0x20)
     }
 
-    private nonisolated static func contains(_ mark: [UInt8], in line: ArraySlice<UInt8>) -> Bool {
-        guard line.count >= mark.count else { return false }
-        return (line.startIndex...(line.endIndex - mark.count)).contains { line[$0...].starts(with: mark) }
+    private nonisolated static func matchesBullet(_ byte: UInt8) -> Bool {
+        byte == 0x2D || byte == 0x2A || byte == 0x2B
+    }
+
+    private nonisolated static func contains(_ mark: [UInt8], in line: Substring.UTF8View) -> Bool {
+        guard let first = mark.first, line.count >= mark.count else { return false }
+        var index = line.startIndex
+        let limit = line.index(line.endIndex, offsetBy: -mark.count)
+        while index <= limit {
+            if line[index] == first, line[index...].starts(with: mark) { return true }
+            if index == limit { break }
+            index = line.index(after: index)
+        }
+        return false
     }
 }
 

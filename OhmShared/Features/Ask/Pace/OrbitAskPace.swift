@@ -99,6 +99,8 @@ final class OrbitAskPace: NSObject {
         let now = CACurrentMediaTime()
         if isGliding { isGliding = glides?(min(frame == 0 ? 1.0 / 60 : now - frame, 0.05)) == true }
         frame = now
+        let rate: CAFrameRateRange = isGliding ? .default : CAFrameRateRange(minimum: 15, maximum: 30, preferred: 15)
+        if clock.preferredFrameRateRange != rate { clock.preferredFrameRateRange = rate }
         for text in fading.allObjects where !text.layout.fadeOn(to: now) { fading.remove(text) }
         let passed = last == 0 ? Self.step : now - last
         let isBehind = isWriting && !pacer.isCaughtUp(with: reply.utf8)
@@ -122,22 +124,24 @@ final class OrbitAskPace: NSObject {
     /// `text` without what makes no sense until more of it is there, and with open emphasis closed, so nothing shows as
     /// Markdown first and as itself after.
     static func closing(_ text: Substring) -> String {
-        guard let part = OrbitAskMarkdown.parts(of: String(text)).last, !part.hasPrefix("```"), !part.hasPrefix("~~~"),
+        guard let part = OrbitAskMarkdown.lastPart(of: text), !part.hasPrefix("```"), !part.hasPrefix("~~~"),
             part.contains(where: { "*`[$|".contains($0) })
         else { return String(text) }
-        let before = String(text.dropLast(part.count))
+        let before = text[..<part.startIndex]
         // An equation comes whole.
-        let equations = part.components(separatedBy: "$$")
-        if equations.count % 2 == 0 { return before + equations.dropLast().joined(separator: "$$") }
+        let equations = part.ranges(of: "$$")
+        if !equations.count.isMultiple(of: 2), let last = equations.last {
+            return String(before) + part[..<last.lowerBound]
+        }
         var lines = part.split(separator: "\n", omittingEmptySubsequences: false)
         var line = lines.removeLast()
         let rows = lines.reversed().prefix { $0.hasPrefix("|") }.count
         // A table comes with its first row, and each row whole.
         if rows > 0 || line.hasPrefix("|") {
             if rows < 3 { lines.removeLast(rows) }
-            return before + lines.map { $0 + "\n" }.joined()
+            return lines.isEmpty ? String(before) : String(before) + lines.joined(separator: "\n") + "\n"
         }
-        let isInCode = line.components(separatedBy: "`").count % 2 == 0
+        let isInCode = !line.count(where: { $0 == "`" }).isMultiple(of: 2)
         if !isInCode {
             // So do a link and a formula, unless they turn out to be neither.
             if let open = line.range(of: "[", options: .backwards)?.lowerBound, line[open...].count < 400,
@@ -145,17 +149,18 @@ final class OrbitAskPace: NSObject {
             {
                 line = line[..<open]
             }
-            if line.components(separatedBy: "$").count % 2 == 0,
+            if !line.count(where: { $0 == "$" }).isMultiple(of: 2),
                 let open = line.range(of: "$", options: .backwards)?.lowerBound, line[open...].count < 60,
                 line[open...].dropFirst().first?.isNumber != true
             {
                 line = line[..<open]
             }
         }
-        let isBold = line.components(separatedBy: "**").count % 2 == 0
+        let isBold = !line.ranges(of: "**").count.isMultiple(of: 2)
         while line.last?.isWhitespace == true || (isBold && line.hasSuffix("*")) { line = line.dropLast() }
-        let isStillBold = line.components(separatedBy: "**").count % 2 == 0
-        return before + lines.map { $0 + "\n" }.joined() + line + (isInCode ? "`" : isStillBold ? "**" : "")
+        let isStillBold = !line.ranges(of: "**").count.isMultiple(of: 2)
+        let prefix = lines.isEmpty ? String(before) : String(before) + lines.joined(separator: "\n") + "\n"
+        return prefix + line + (isInCode ? "`" : isStillBold ? "**" : "")
     }
 }
 

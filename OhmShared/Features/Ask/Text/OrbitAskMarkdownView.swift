@@ -4,7 +4,7 @@ import UniformTypeIdentifiers
 
 /// A reply, or part of one, as it is meant to be read: prose set as one text, and code, tables, equations, pictures and
 /// visuals between.
-struct OrbitAskMarkdownView: View {
+struct OrbitAskMarkdownView: View, Equatable {
     // MARK: - Variables
 
     let text: String
@@ -17,6 +17,10 @@ struct OrbitAskMarkdownView: View {
     @Environment(\.orbitAskLinks) private var links
 
     private var metrics: OrbitAskTextMetrics { OrbitAskTextMetrics(size: fontSize) }
+
+    nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.text == rhs.text && lhs.fontSize == rhs.fontSize && lhs.isMuted == rhs.isMuted && lhs.page == rhs.page
+    }
 
     // MARK: - Body
 
@@ -81,7 +85,7 @@ struct OrbitAskMarkdownView: View {
     }
 }
 
-private struct OrbitAskBlocksView: View {
+private struct OrbitAskBlocksView: View, Equatable {
     // MARK: - Variables
 
     let blocks: [BrowserAskMathParser.Block]
@@ -93,6 +97,10 @@ private struct OrbitAskBlocksView: View {
     @Environment(\.orbitAskLinks) private var links
     @Environment(\.orbitAskFileOpener) private var fileOpener
     @Environment(\.orbitAskHostFiles) private var hostFiles
+
+    nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.blocks == rhs.blocks && lhs.metrics == rhs.metrics && lhs.isMuted == rhs.isMuted
+    }
 
     private var prose: OrbitAskProse {
         OrbitAskProse(
