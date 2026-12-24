@@ -99,7 +99,7 @@ public final class ComputerHand<Screen: ComputerScreen> {
     /// The app's controls, or those of `window`. A control keeps its ref from one read to the next. The fuller
     /// description, which costs the app work, is asked for only when the first says almost nothing.
     public func read(
-        window: Element?, maxDepth: Int = 40, maxNodes: Int = 800, refsExpireInSeconds: Int
+        window: Element? = nil, maxDepth: Int = 40, maxNodes: Int = 800, refsExpireInSeconds: Int
     ) throws -> ComputerTree {
         refresh()
         var walk = try walk(window, maxDepth: maxDepth, maxNodes: maxNodes, named: refs)
@@ -399,6 +399,8 @@ public final class ComputerHand<Screen: ComputerScreen> {
 
     /// Types `text` into `element`, or where the app has the keyboard, in place of what is there when it `replaces`.
     public func type(_ text: String, into element: Element?, replaces: Bool = false) throws -> ComputerOutcome {
+        // What the last action opened may be about to take the keyboard, and would miss the first letters.
+        if element == nil { settle() }
         try refuseSecure(element)
         show(.type, on: element ?? screen.focused)
         return try inOneGo {

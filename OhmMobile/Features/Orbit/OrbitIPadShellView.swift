@@ -269,6 +269,16 @@ struct OrbitIPadShellView: View {
         }
         .clipShape(.capsule)
         .glassEffect(.regular.interactive(), in: .capsule)
+        .modifier(OrbitMobileFieldHandover(progress: !inSidebar && model.presentation.isComposing ? 1 : 0))
+        .animation(
+            reduceMotion ? OrbitMobileTokens.contentMotion : OrbitMobileTokens.tabMotion,
+            value: model.presentation.isComposing
+        )
+        .onGeometryChange(for: CGRect.self) {
+            $0.frame(in: .global)
+        } action: {
+            if !inSidebar { model.barFieldFrame = $0 }
+        }
     }
 
     private func fieldIcon(_ symbol: String) -> some View {

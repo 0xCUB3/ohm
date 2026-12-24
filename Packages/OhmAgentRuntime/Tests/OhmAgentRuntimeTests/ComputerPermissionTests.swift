@@ -190,7 +190,7 @@ struct ComputerPermissionTests {
         never.grants.set(.never, for: await mac.target.app)
         #expect(await AgentToolDispatcher(bridge: mac).dispatch(call("click"), context: never.context).isError)
         #expect(never.questions.isEmpty)
-        #expect(await mac.calls == ["click"])
+        #expect(await mac.calls.filter { $0 != "tree" } == ["click"])
     }
 
     @Test("Full Access asks only for payments, one by one")
@@ -345,7 +345,7 @@ struct ComputerPermissionTests {
         let reply = await AgentToolDispatcher(bridge: mac).dispatch(
             call("steps", ["steps": steps]), context: Person().context)
         #expect(reply.contentJSON.contains("Step 1 of 2") && reply.contentJSON.contains("Notes shows no change."))
-        #expect(await mac.calls == ["click"])
+        #expect(await mac.calls.filter { $0 != "tree" } == ["click"])
     }
 
     @Test("A wait ends with what it waits for, and a stop ends it first")

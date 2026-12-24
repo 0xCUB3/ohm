@@ -2077,16 +2077,15 @@ public actor AgentToolDispatcher {
         return await addingWhatChanged(to: payload, in: allowed, after: action, arguments, bridge: bridge)
     }
 
-    /// `payload` with what its action left on screen, so an agent that has the app's outline needn't ask again. It
-    /// waits for the app to come to rest, as a person does before they look.
+    /// `payload` with what its action left on screen, so an agent needn't ask again: what changed, or all of it when it
+    /// hasn't seen the app. It waits for the app to come to rest, as a person does before they look.
     private func addingWhatChanged(
         to payload: String, in app: ComputerApp, after action: BrowserComputerAction, _ arguments: [String: JSONValue],
         bridge: any OhmBrowserBridge
     ) async -> String {
         let opens = action == .open || BrowserComputerAction.steps(in: arguments).contains { $0.action == .open }
         let windowID = arguments["windowId"]?.intValue
-        guard opens || computerTrees.knows(app, windowID: windowID), arguments["nodes"]?.boolValue != true,
-            var reply = OhmJSON.parseObject(payload), reply["items"] == nil
+        guard arguments["nodes"]?.boolValue != true, var reply = OhmJSON.parseObject(payload), reply["items"] == nil
         else { return payload }
         let target = arguments.filter { ["app", "bundleId", "windowId"].contains($0.key) }
         let began = ContinuousClock.now
@@ -2139,9 +2138,14 @@ public actor AgentToolDispatcher {
             found = try await bridge.computerTarget(action: action, arguments: arguments) ?? ComputerTarget(arguments)
             try computerUse.propose(found)
             if action == .screenshot, arguments["picture"]?.boolValue != true,
-                let reason = computerTrees.reasonAgainstPicture(of: found.app)
+                computerTrees.reasonAgainstPicture(of: found.app) != nil
             {
-                throw AgentDispatchError.invalidArguments("computer screenshot: \(reason)")
+                // The outline answers instead, unless it turns out to say little.
+                let outline = try await useComputer(
+                    .tree, arguments.filter { ["app", "bundleId", "windowId"].contains($0.key) }, of: call,
+                    allowed: &allowed, bridge: bridge, context: context)
+                guard let reason = computerTrees.reasonAgainstPicture(of: found.app) else { continue }
+                return encodeJSON((OhmJSON.parseObject(outline) ?? [:]).merging(["note": reason]) { $1 })
             }
             if found.missing != nil || allowed != found.app {
                 try await askAbout(found, for: call, bridge: bridge, context: context)

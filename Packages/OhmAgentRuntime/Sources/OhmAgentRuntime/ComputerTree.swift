@@ -46,6 +46,8 @@ public struct ComputerTree: Codable, Sendable, Equatable {
     public var nodes: [ComputerNode]
     public var truncated: Bool
     public var refsExpireInSeconds: Int
+
+    public var hasWindow: Bool { nodes.contains { $0.role == "AXWindow" } }
 }
 
 /// What an action did, and how.

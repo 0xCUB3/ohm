@@ -69,6 +69,9 @@ struct OrbitMobileAddressView: View {
     /// The card's share of the window, as Safari's own takes.
     private static let cardWidthShare: CGFloat = 0.75
     private static let cardMaximumWidth: CGFloat = 750
+    /// As wide as the toolbar's field opens, and the room its buttons keep at either side.
+    private static let fieldMaximumWidth: CGFloat = 640
+    private static let barButtonsWidth: CGFloat = 200
 
     // MARK: - Variables
 
@@ -287,15 +290,66 @@ struct OrbitMobileAddressView: View {
 
     // MARK: - Actions - iPad
 
+    @ViewBuilder
     private var regularBody: some View {
+        if floatsOverPage { floatingBody } else { barBody }
+    }
+
+    /// The toolbar's own field, open where it is, with what it offers in a panel under it.
+    private var barBody: some View {
         GeometryReader { proxy in
             let sections = suggestions.sections
-            let openWidth = min(Self.cardMaximumWidth, max(320, proxy.size.width * Self.cardWidthShare))
-            // From the toolbar's field the card opens out to its width. Over
-            // the page there is no field to open out of, so it comes up whole.
-            let width = isExpanded || floatsOverPage ? openWidth : OrbitMobileTokens.ipadFieldWidth
+            let origin = proxy.frame(in: .global).origin
+            let bar = model.barFieldFrame.offsetBy(dx: -origin.x, dy: -origin.y)
+            let openWidth = max(bar.width, min(Self.fieldMaximumWidth, proxy.size.width - 2 * Self.barButtonsWidth))
             ZStack(alignment: .top) {
-                (floatsOverPage ? Color.black.opacity(isOpen ? 0.24 : 0) : Color.clear)
+                Color.clear
+                    .contentShape(.rect)
+                    .ignoresSafeArea()
+                    .onTapGesture { model.send(.close) }
+                    .accessibilityHidden(true)
+                VStack(spacing: 8) {
+                    // Laid out at its full width throughout, so its text stays put while the glass opens around it.
+                    field
+                        .frame(width: openWidth)
+                        .frame(minHeight: bar.height)
+                        .opacity(isOpen ? 1 : 0)
+                        .overlay {
+                            Text(verbatim: model.addressTitle)
+                                .lineLimit(1)
+                                .padding(.horizontal, bar.height)
+                                .modifier(OrbitMobileFieldHandover(progress: isOpen ? 1 : 0))
+                                .accessibilityHidden(true)
+                        }
+                        .frame(width: isExpanded ? openWidth : bar.width)
+                        .clipShape(.rect(cornerRadius: bar.height / 2))
+                        .glassEffect(.regular.interactive(), in: .rect(cornerRadius: bar.height / 2))
+                    Group {
+                        if isAsking {
+                            regularConversation(height: min(520, proxy.size.height * 0.56)).padding(.top, 12)
+                        } else if !sections.isEmpty {
+                            suggestionList(sections)
+                                .padding(.top, 8)
+                                .frame(height: min(height(of: sections) + 8, proxy.size.height * 0.7))
+                        }
+                    }
+                    .frame(width: openWidth)
+                    .clipShape(.rect(cornerRadius: Self.cardRadius))
+                    .glassEffect(.regular, in: .rect(cornerRadius: Self.cardRadius))
+                    .opacity(isOpen ? 1 : 0)
+                }
+                .modifier(OrbitMobileFieldArrival(progress: isOpen ? 1 : 0))
+                .offset(x: bar.midX - proxy.size.width / 2, y: bar.minY)
+            }
+        }
+    }
+
+    /// The field over the page, in one card with what it offers, when the bar it belongs to is the sidebar.
+    private var floatingBody: some View {
+        GeometryReader { proxy in
+            let sections = suggestions.sections
+            ZStack(alignment: .top) {
+                Color.black.opacity(isOpen ? 0.24 : 0)
                     .contentShape(.rect)
                     .ignoresSafeArea()
                     .onTapGesture { model.send(.close) }
@@ -312,19 +366,12 @@ struct OrbitMobileAddressView: View {
                             .frame(height: min(height(of: sections), proxy.size.height * 0.7))
                     }
                 }
-                .frame(width: openWidth)
-                .frame(width: width)
-                .frame(
-                    maxHeight: isExpanded || floatsOverPage ? nil : OrbitMobileTokens.ipadFieldHeight, alignment: .top
-                )
+                .frame(width: min(Self.cardMaximumWidth, max(320, proxy.size.width * Self.cardWidthShare)))
                 .clipShape(.rect(cornerRadius: Self.cardRadius))
                 .glassEffect(.regular, in: .rect(cornerRadius: Self.cardRadius))
-                .scaleEffect(isExpanded || !floatsOverPage ? 1 : OrbitMobileTokens.entranceScale, anchor: .top)
+                .scaleEffect(isExpanded ? 1 : OrbitMobileTokens.entranceScale, anchor: .top)
                 .opacity(isOpen ? 1 : 0)
-                // A phone on its side has no status bar to stay clear of.
-                .padding(
-                    .top,
-                    floatsOverPage ? min(proxy.size.height * 0.22, 220) : proxy.safeAreaInsets.top < 8 ? 8 : 0)
+                .padding(.top, min(proxy.size.height * 0.22, 220))
             }
         }
     }

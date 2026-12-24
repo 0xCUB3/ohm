@@ -173,6 +173,7 @@ actor OhmMacComputer {
         guard let action = BrowserComputerAction(rawValue: name) else {
             throw BrowserBridgeError.unsupportedAction("computer(\(name))")
         }
+        try await openIfNeeded(for: action, arguments)
         switch action {
         case .apps:
             return try Self.json(NSWorkspace.shared.runningApplications.filter(Self.isForPeople).map(App.init))
@@ -255,6 +256,8 @@ actor OhmMacComputer {
     /// there. Throws for an app agents never use.
     func target(of action: BrowserComputerAction, arguments: [String: JSONValue]) throws -> ComputerTarget {
         if action == .open { return try installed(arguments).target }
+        // Any action opens an app that isn't.
+        if action != .windows, running(arguments).isEmpty, let target = try? installed(arguments).target { return target }
         let app = try resolve(arguments)
         let target = Self.target(bundleID: app.bundleIdentifier, names: Self.names(of: app))
         guard action != .windows else { return target }
@@ -316,19 +319,24 @@ actor OhmMacComputer {
                         && app.bundleURL?.path.contains(".app/") == false)
     }
 
-    /// The running app the arguments name, by every name they give.
-    private func resolve(_ arguments: Arguments, changes: Bool = false) throws -> NSRunningApplication {
+    /// The running apps with every name the arguments give.
+    private func running(_ arguments: Arguments) -> [NSRunningApplication] {
         let bundleID = arguments["bundleId"]?.stringValue
         let name = arguments["app"]?.stringValue
-        let pid = arguments["pid"]?.intValue
-        let named = NSWorkspace.shared.runningApplications.filter { app in
+        return NSWorkspace.shared.runningApplications.filter { app in
             app.activationPolicy != .prohibited && !app.isTerminated
                 && bundleID.map { app.bundleIdentifier?.caseInsensitiveCompare($0) == .orderedSame } ?? true
                 && name.map { Self.matches($0, bundleID: app.bundleIdentifier, names: Self.names(of: app)) } ?? true
         }
-        let shown = name ?? bundleID ?? "The app"
+    }
+
+    /// The running app the arguments name, by every name they give.
+    private func resolve(_ arguments: Arguments, changes: Bool = false) throws -> NSRunningApplication {
+        let named = running(arguments)
+        let pid = arguments["pid"]?.intValue
+        let shown = arguments["app"]?.stringValue ?? arguments["bundleId"]?.stringValue ?? "The app"
         guard !named.isEmpty else {
-            throw BrowserBridgeError.scriptError("\(shown) is not running. Use computer open first.")
+            throw BrowserBridgeError.scriptError("\(shown) is not running.")
         }
         let found = named.filter { app in pid.map { Int(app.processIdentifier) == $0 } ?? true }
         guard let app = found.first(where: { $0.activationPolicy == .regular }) ?? found.first else {
@@ -385,6 +393,20 @@ actor OhmMacComputer {
                 App(await NSWorkspace.shared.openApplication(at: url, configuration: configuration)))
         } catch {
             throw BrowserBridgeError.scriptError("\(target.app.name) did not open: \(error.localizedDescription)")
+        }
+    }
+
+    /// Opens the app for an action on one that isn't open, and waits a moment for its window.
+    private func openIfNeeded(for action: BrowserComputerAction, _ arguments: Arguments) async throws {
+        guard ![.apps, .open, .windows].contains(action), arguments["app"] != nil || arguments["bundleId"] != nil,
+            running(arguments).isEmpty, (try? installed(arguments)) != nil
+        else { return }
+        _ = try await open(arguments)
+        for _ in 0..<50 {
+            if let app = running(arguments).first, (try? hand(for: app).read(refsExpireInSeconds: 0))?.hasWindow == true {
+                return
+            }
+            try await Task.sleep(for: .milliseconds(80))
         }
     }
 

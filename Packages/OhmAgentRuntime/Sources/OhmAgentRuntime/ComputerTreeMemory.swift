@@ -43,9 +43,6 @@ struct ComputerTreeMemory {
 
     // MARK: - Actions
 
-    /// Whether the agent has the outline of `app`, and so can be told what changed.
-    func knows(_ app: ComputerApp, windowID: Int?) -> Bool { last(app, windowID)?.isKnown == true }
-
     /// Whether `payload` is the tree the agent already has.
     func isShown(_ payload: String, of app: ComputerApp, windowID: Int?) -> Bool {
         guard let last = last(app, windowID), let tree = Self.tree(payload) else { return false }
@@ -120,11 +117,11 @@ struct ComputerTreeMemory {
     /// Why a picture of `app` isn't taken yet, or nil when one is needed: its controls say almost nothing.
     func reasonAgainstPicture(of app: ComputerApp) -> String? {
         guard let last = seen.first(where: { $0.bundleID == app.bundleID }) else {
-            return "Read the `tree` of \(app.name) first; it usually says what a picture would."
+            return "The outline of \(app.name) usually says what a picture would."
         }
         return Self.saysLittle(last.tree)
             ? nil
-            : "The `tree` of \(app.name) says what is there. When what matters is only in the picture, such as a photo or a chart, repeat with `picture` true."
+            : "The outline of \(app.name) says what is there. When what matters is only in the picture, such as a photo or a chart, repeat with `picture` true."
     }
 
     /// The next task's agent may have none of it.

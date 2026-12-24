@@ -1327,6 +1327,8 @@ public actor CodexHarness: WarmSessionHarness {
             "-c", "mcp_servers.ohm.args=\(jsonStringArray(mcpArgs))",
             // A tool call can wait a day for the person's answer.
             "-c", "mcp_servers.ohm.tool_timeout_sec=86400",
+            // Codex otherwise has the agent look a tool up first, which costs a turn in every chat.
+            "-c", "mcp_servers.ohm.omit_tools_from=[\"code_mode\",\"deferred\"]",
         ])
         for tool in AgentToolCatalog.askMCPTools {
             args.append(contentsOf: ["-c", "mcp_servers.ohm.tools.\(tool.name).approval_mode=\"approve\""])

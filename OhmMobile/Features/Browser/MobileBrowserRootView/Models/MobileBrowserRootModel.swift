@@ -28,6 +28,8 @@ final class MobileBrowserRootModel {
     let tabPictures = MobileTabPictures()
     let askFinder = OrbitAskFinder()
     let askQuoting = OrbitAskQuoting()
+    /// Where a wide window's toolbar has the address, which the field opens out of.
+    var barFieldFrame = CGRect.zero
     /// Where the app keeps Ohm's intelligence, which nothing here makes until
     /// the person asks something.
     @ObservationIgnored weak var ohm: OhmIntelligenceHost?
