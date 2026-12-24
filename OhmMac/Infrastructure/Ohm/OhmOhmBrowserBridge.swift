@@ -1252,23 +1252,28 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
         try await evaluateScript(tabID: tabID, expression: expression, inPageWorld: inPageWorld, expectedOrigin: nil)
     }
 
-    func evaluateScript(tabID: UUID, expression: String, inPageWorld: Bool, expectedOrigin: String?) async throws
-        -> String
-    {
-        let blocked = BrowserBridgeError.scriptError(
-            "Custom JavaScript evaluation is blocked on tabs with Vault-filled credentials.")
-        let originMismatch = BrowserBridgeError.scriptError(
-            "The page navigated to a different origin during approval. Request approval again.")
+    private func validateCustomScriptTarget(
+        tabID: UUID,
+        expectedOrigin: String?,
+        expectedDocumentToken: Int? = nil,
+        blocked: BrowserBridgeError,
+        originMismatch: BrowserBridgeError
+    ) throws -> BrowserPage {
         guard !browser.isPrivateBrowsing else {
             throw BrowserBridgeError.scriptError("Custom JavaScript evaluation is blocked in Private browsing.")
         }
         guard let space = self.space(of: tabID), !application.spaceAccess.isLocked(space) else {
-            throw BrowserBridgeError.tabNotFound(tabID)
+            throw expectedDocumentToken == nil
+                ? BrowserBridgeError.tabNotFound(tabID)
+                : BrowserBridgeError.scriptError("Custom JavaScript evaluation is blocked in locked Spaces.")
         }
         if application.vault.hasTrackedSecrets(forTab: tabID) { throw blocked }
         let targetPage = try page(tabID)
         guard !targetPage.isPrivateBrowsing else {
             throw BrowserBridgeError.scriptError("Custom JavaScript evaluation is blocked in Private browsing.")
+        }
+        if let expectedDocumentToken, targetPage.committedNavigationCount != expectedDocumentToken {
+            throw originMismatch
         }
         if let expectedOrigin {
             guard let documentURL = targetPage.live.documentURL,
@@ -1279,10 +1284,22 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
                 throw originMismatch
             }
         }
-        let documentToken = targetPage.committedNavigationCount
-        if application.vault.isVaultFilledDocument(forTab: tabID, documentToken: documentToken) {
+        if application.vault.isVaultFilledDocument(forTab: tabID, documentToken: targetPage.committedNavigationCount) {
             throw blocked
         }
+        return targetPage
+    }
+
+    func evaluateScript(tabID: UUID, expression: String, inPageWorld: Bool, expectedOrigin: String?) async throws
+        -> String
+    {
+        let blocked = BrowserBridgeError.scriptError(
+            "Custom JavaScript evaluation is blocked on tabs with Vault-filled credentials.")
+        let originMismatch = BrowserBridgeError.scriptError(
+            "The page navigated to a different origin during approval. Request approval again.")
+        let targetPage = try validateCustomScriptTarget(
+            tabID: tabID, expectedOrigin: expectedOrigin, blocked: blocked, originMismatch: originMismatch)
+        let documentToken = targetPage.committedNavigationCount
         application.vault.beginCustomEvaluation(forTab: tabID, documentToken: documentToken)
         defer { application.vault.endCustomEvaluation(forTab: tabID) }
 
@@ -1309,31 +1326,9 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
                 throw blocked
             }
             // Re-validate privacy, Space lock, Vault state, document identity, and canonical origin after preflight.
-            if application.vault.hasTrackedSecrets(forTab: tabID) { throw blocked }
-            let recheckedPage = try page(tabID)
-            guard !recheckedPage.isPrivateBrowsing else {
-                throw BrowserBridgeError.scriptError("Custom JavaScript evaluation is blocked in Private browsing.")
-            }
-            guard let space = self.space(of: tabID), !application.spaceAccess.isLocked(space) else {
-                throw BrowserBridgeError.scriptError("Custom JavaScript evaluation is blocked in locked Spaces.")
-            }
-            guard recheckedPage.committedNavigationCount == documentToken else {
-                throw originMismatch
-            }
-            if let expectedOrigin {
-                guard let documentURL = recheckedPage.live.documentURL,
-                    let liveOrigin = ProbeScript.originString(for: documentURL),
-                    liveOrigin != "null",
-                    liveOrigin.lowercased() == expectedOrigin.lowercased()
-                else {
-                    throw originMismatch
-                }
-            }
-            if application.vault.isVaultFilledDocument(
-                forTab: tabID, documentToken: recheckedPage.committedNavigationCount)
-            {
-                throw blocked
-            }
+            _ = try validateCustomScriptTarget(
+                tabID: tabID, expectedOrigin: expectedOrigin, expectedDocumentToken: documentToken,
+                blocked: blocked, originMismatch: originMismatch)
         }
 
         let wrapped =
@@ -1944,6 +1939,16 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
         return String(array.dropFirst().dropLast())
     }
 
+    private static let stampCustomScriptRanJS = """
+        try {
+          if (window.__ohmCustomScriptRan !== true) {
+            Object.defineProperty(window, '__ohmCustomScriptRan', {
+              value: true, writable: false, configurable: false
+            });
+          }
+        } catch (_) {}
+        """
+
     /// What every script of an agent's runs behind: the page still at `expectedOrigin`, nothing the vault filled in
     /// it, and the mark that keeps the vault from filling it afterwards.
     private static func agentScriptGuard(expectedOrigin: String?) -> String {
@@ -1974,13 +1979,7 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
         if (__ohmHasFilled(document)) {
           return { ok: false, error: 'vault_filled' };
         }
-        try {
-          if (window.__ohmCustomScriptRan !== true) {
-            Object.defineProperty(window, '__ohmCustomScriptRan', {
-              value: true, writable: false, configurable: false
-            });
-          }
-        } catch (_) {}
+        \(stampCustomScriptRanJS)
         if (window.__ohmCustomScriptRan !== true) {
           return { ok: false, error: 'vault_filled' };
         }
@@ -2022,16 +2021,7 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
 
     /// `.agent`-world post-eval stamp run before releasing `endCustomEvaluation`, ensuring any same-origin
     /// document replacement that raced between preflight and `.page` execution is also stamped in `.agent`.
-    static let agentWorldPostStampBody = """
-        try {
-          if (window.__ohmCustomScriptRan !== true) {
-            Object.defineProperty(window, '__ohmCustomScriptRan', {
-              value: true, writable: false, configurable: false
-            });
-          }
-        } catch (_) {}
-        return window.__ohmCustomScriptRan === true;
-        """
+    static let agentWorldPostStampBody = "\(stampCustomScriptRanJS)\nreturn window.__ohmCustomScriptRan === true;"
 
     private static let customScriptMarkerCheckScript = """
         (() => window.__ohmCustomScriptRan === true)()

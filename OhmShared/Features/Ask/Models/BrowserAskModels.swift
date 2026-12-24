@@ -5,6 +5,19 @@ import OhmPageProbe
 import SwiftUI
 import UniformTypeIdentifiers
 
+private enum AskHex {
+    private static let digits = Array("0123456789abcdef".utf8)
+
+    static func encode(_ bytes: some Sequence<UInt8>) -> String {
+        var out: [UInt8] = []
+        for byte in bytes {
+            out.append(digits[Int(byte >> 4)])
+            out.append(digits[Int(byte & 0x0F)])
+        }
+        return String(decoding: out, as: UTF8.self)
+    }
+}
+
 enum OhmStatusTone: Hashable, Sendable {
     case info
     case success
@@ -374,9 +387,7 @@ struct BrowserAskMemoryReceipt: Identifiable, Hashable, Sendable, Codable {
             && id.count == 26
             && id.dropFirst(10).allSatisfy { ("0"..."9").contains($0) || ("a"..."f").contains($0) }
         if !isConcealedID {
-            let hash = SHA256.hash(data: Data(id.utf8)).prefix(8)
-                .map { String(format: "%02x", $0) }.joined()
-            id = "concealed-" + hash
+            id = "concealed-" + AskHex.encode(SHA256.hash(data: Data(id.utf8)).prefix(8))
         }
         title = remotePlaceholder ? String(localized: "Memory note") : String(localized: "Forgotten memory")
         filePath = ""
@@ -974,7 +985,7 @@ struct BrowserAskPageContext: Hashable, Sendable, Codable {
 
     /// Names the page at `address` to a paired Mac that has it open too, and tells one that hasn't nothing.
     static func fingerprint(of address: String) -> String {
-        SHA256.hash(data: Data(address.utf8)).map { String(format: "%02x", $0) }.joined()
+        AskHex.encode(SHA256.hash(data: Data(address.utf8)))
     }
 
     /// Every Space the page and the tabs with it are in. Nil stands for one that has neither a Space of its own nor a
