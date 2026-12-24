@@ -84,7 +84,8 @@ public enum OhmContextLayer {
         tabID: UUID? = nil,
         space: String? = nil,
         memory: MemoryBundle,
-        isPrivateSpace: Bool
+        isPrivateSpace: Bool,
+        supportsHandwriting: Bool = false
     ) -> String? {
         guard !isPrivateSpace else { return nil }
         let cleanTitle = pageTitle?.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -104,7 +105,8 @@ public enum OhmContextLayer {
         let fresh = page.map {
             "\($0) It may have changed since an earlier message, so read it again before you say what it holds."
         }
-        let parts = [space, fresh, memory.isEmpty ? nil : memory.renderedPrompt].compactMap { $0 }
+        let handwriting = supportsHandwriting ? AskPack.current[.ipadHandwriting] : nil
+        let parts = [space, fresh, handwriting, memory.isEmpty ? nil : memory.renderedPrompt].compactMap { $0 }
         return parts.isEmpty ? nil : parts.joined(separator: "\n\n")
     }
 

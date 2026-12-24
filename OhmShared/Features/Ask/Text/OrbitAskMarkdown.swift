@@ -1,4 +1,5 @@
 import Foundation
+import OhmCore
 import OhmPageProbe
 
 /// Reads a reply as it grows. It is taken apart where one paragraph can't reach into the next, and each part is read
@@ -62,6 +63,35 @@ enum OrbitAskMarkdown {
         return String(text[..<link.lowerBound])
     }
 
+    /// Strips a trailing standalone `[scratchpad]` line (never inside a code fence), and while streaming also hides
+    /// any incomplete trailing prefix such as `[scratch` so the raw marker never flashes on screen.
+    static func strippingScratchpad(from text: String, isStreaming: Bool) -> (text: String, showsScratchpad: Bool) {
+        guard text.contains("[") else { return (text, false) }
+        let fenceLines = text.split(separator: "\n", omittingEmptySubsequences: false).filter { line in
+            let trimmed = line.drop { $0 == " " || $0 == "\t" }
+            return trimmed.hasPrefix("```") || trimmed.hasPrefix("~~~")
+        }
+        guard fenceLines.count.isMultiple(of: 2) else { return (text, false) }
+
+        let marker = "[scratchpad]"
+        var end = text.endIndex
+        while end > text.startIndex, text[text.index(before: end)].isWhitespace {
+            end = text.index(before: end)
+        }
+        let lastLineStart = text[..<end].lastIndex(of: "\n").map(text.index(after:)) ?? text.startIndex
+        let lastLine = text[lastLineStart..<end].trimmingCharacters(in: .whitespaces).lowercased()
+
+        if lastLine == marker {
+            let before = text[..<lastLineStart].trimmingCharacters(in: .whitespacesAndNewlines)
+            return (before, true)
+        }
+        if isStreaming, !lastLine.isEmpty, lastLine.hasPrefix("["), marker.hasPrefix(lastLine) {
+            let before = text[..<lastLineStart].trimmingCharacters(in: .whitespacesAndNewlines)
+            return (before, false)
+        }
+        return (text, false)
+    }
+
     /// The files of the device the chat runs on that `text` shows as pictures, videos and sounds.
     static func files(in text: String) -> [String] {
         guard text.contains("![") else { return [] }
@@ -80,10 +110,53 @@ enum OrbitAskMarkdown {
         }
     }
 
+    /// The files of the device the chat runs on that `text` links to, such as `[textbook](pdfs/book.pdf#page=3)`.
+    static func linkedFiles(in text: String) -> [String] {
+        guard text.contains("](") else { return [] }
+        return pieces(of: text, about: nil).flatMap { piece -> [String] in
+            guard case .blocks(let blocks) = piece else { return [] }
+            return blocks.flatMap(linkedFiles(in:))
+        }
+    }
+
+    /// Returns `(title, link)` when `line` is nothing but one standalone Markdown file link.
+    static func standaloneFileLink(in line: String) -> (title: String, link: ChatFileLink)? {
+        let trimmed = line.trimmingCharacters(in: .whitespaces)
+        guard trimmed.hasPrefix("["), !trimmed.hasPrefix("![") else { return nil }
+        guard let match = trimmed.wholeMatch(of: /\[([^\]]+)\]\(\s*<?([^)>\s]+)>?(?:\s+"[^"]*")?\s*\)/) else {
+            return nil
+        }
+        guard let link = ChatFileLink(target: String(match.2)) else { return nil }
+        return (String(match.1), link)
+    }
+
     /// Where the file `source` names is, or nil when it is an address on the web.
     static func path(of source: String) -> String? {
         if source.hasPrefix("/") { return source.removingPercentEncoding ?? source }
         return URL(string: source).flatMap { $0.isFileURL ? $0.path(percentEncoded: false) : nil }
+    }
+
+    private static func linkedFiles(in block: BrowserAskMathParser.Block) -> [String] {
+        switch block {
+        case .paragraph(let body), .heading(_, let body):
+            fileLinks(in: body)
+        case .list(let items):
+            items.flatMap { fileLinks(in: $0.text) }
+        case .table(let headers, _, let rows):
+            (headers + rows.flatMap(\.self)).flatMap(fileLinks(in:))
+        case .pictures(let pictures):
+            pictures.compactMap { $0.page.flatMap(ChatFileLink.init(target:))?.path }
+        case .details(_, let body):
+            linkedFiles(in: body)
+        case .code, .displayMath, .divider:
+            []
+        }
+    }
+
+    private static func fileLinks(in markdown: String) -> [String] {
+        BrowserAskRichParagraph.inlineMarkdown(markdown).runs.compactMap { run in
+            run.link.flatMap(ChatFileLink.init(url:))?.path
+        }
     }
 
     private static func read(_ part: String, _ look: String, _ address: URL?, _ seconds: Double?) -> [Piece] {
@@ -178,5 +251,14 @@ extension BrowserAskThread {
     @MainActor
     var shownFiles: [String] {
         turns.flatMap { OrbitAskMarkdown.files(in: $0.reply) + OrbitAskMarkdown.files(in: $0.reasoning) }
+    }
+
+    /// Every file its replies embed or link to, which a paired device may fetch piece by piece.
+    @MainActor
+    var shareableFiles: [String] {
+        turns.flatMap {
+            OrbitAskMarkdown.files(in: $0.reply) + OrbitAskMarkdown.files(in: $0.reasoning)
+                + OrbitAskMarkdown.linkedFiles(in: $0.reply)
+        }
     }
 }

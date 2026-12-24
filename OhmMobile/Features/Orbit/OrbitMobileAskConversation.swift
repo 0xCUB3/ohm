@@ -18,6 +18,7 @@ struct OrbitMobileAskConversation: View {
     @State private var surfaceID = UUID()
     @State private var pace = OrbitAskPace()
     @State private var places = OrbitAskTurnPlaces()
+    @State private var fileOpener = OrbitAskFileOpener()
     /// The size of what is read, which follows the person's text size.
     @ScaledMetric(relativeTo: .body) private var bodySize: CGFloat = 16
 
@@ -102,6 +103,16 @@ struct OrbitMobileAskConversation: View {
                         onOpenSettings: { model.openSettings(section: .devices) },
                         onOpenLink: { model.openLink($0, from: $1) }
                     )
+                    if UIDevice.current.userInterfaceIdiom == .pad,
+                        index == chat.turns.count - 1,
+                        !turn.state.isRunning,
+                        OrbitAskMarkdown.strippingScratchpad(from: turn.reply, isStreaming: false).showsScratchpad
+                    {
+                        let key = OrbitAskScratchpadStore.Key(chatID: chat.id, turnID: turn.id)
+                        OrbitAskScratchpadView(key: key, canSend: model.askIsReadyForScratchpad) { url in
+                            model.sendScratchpad(url, key: key)
+                        }
+                    }
                 }
             } footer: {
                 OrbitAskHandoffRow.pendingTransition(for: chat, ask: ask)
@@ -112,6 +123,19 @@ struct OrbitMobileAskConversation: View {
             .frame(maxWidth: .infinity)
             .environment(\.orbitAskQuoting, model.askQuoting)
             .environment(\.orbitAskPace, pace)
+            .environment(\.orbitAskFileOpener, fileOpener)
+        }
+        .overlay(alignment: .bottom) {
+            OrbitAskFileProgressBar(opener: fileOpener)
+                .animation(OrbitMobileTokens.pageMotion, value: fileOpener.state.isInlineLoading)
+        }
+        .onAppear {
+            fileOpener.present = { url, link in
+                MobileBrowserFilePresenter().previewFile(url, page: link.page)
+            }
+            fileOpener.onFailure = { message in
+                model.pages.notices.show(.failure(message))
+            }
         }
         .onChange(of: chat.id, initial: true) { model.askQuoting.open(chat.id, in: ask) }
         .onChange(of: model.askQuoting.losses) {

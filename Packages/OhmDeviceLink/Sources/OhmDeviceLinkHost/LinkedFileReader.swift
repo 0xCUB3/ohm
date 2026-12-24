@@ -3,30 +3,51 @@ import ImageIO
 import OhmCore
 import UniformTypeIdentifiers
 
-/// Reads the pictures, videos and sounds that a chat's replies show, piece by piece, for a device that may read the
-/// chat, as `LinkedFileGate` allows.
+/// Reads the pictures, videos, sounds and previewable documents that a chat's replies show, piece by piece, for a
+/// device that may read the chat, as `LinkedFileGate` allows.
 public enum LinkedFileReader {
     // MARK: - Static Variables
 
     /// Small enough for one frame of the link once it is written out as text, and for a slow connection to carry in time.
     private static let pieceSize = 512 * 1024
+    /// Document types a linked device may preview besides pictures, video and audio.
+    private static let previewableDocumentTypes: [UTType] =
+        [
+            .epub, .rtf, .rtfd, .spreadsheet, .presentation, .commaSeparatedText,
+        ]
+        + [
+            "org.openxmlformats.wordprocessingml.document",
+            "com.microsoft.word.doc",
+            "com.apple.iwork.pages.sffpages",
+            "com.apple.iwork.pages.pages",
+            "com.apple.iwork.numbers.sffnumbers",
+            "com.apple.iwork.numbers.numbers",
+            "com.apple.iwork.keynote.sffkey",
+            "com.apple.iwork.keynote.key",
+        ].compactMap(UTType.init)
+    private static let pdfHeader = Data("%PDF-".utf8)
     /// The pictures made smaller last, which take more than one piece to send.
     nonisolated(unsafe) private static let sized = NSCache<NSString, NSData>()
 
     // MARK: - Actions
 
     /// The piece `request` asks for, or nil when the device may not have it or it isn't there. `shown` are the files the
-    /// chat's replies show, and nil when the device may not read the chat.
-    public static func piece(for request: ChatFileRequest, shown: [String]?) -> ChatFilePiece? {
-        let path = resolved(request.path)
-        let isShown = path != nil && shown?.contains { $0 == request.path || resolved($0) == path } == true
+    /// chat's replies show or link, and nil when the device may not read the chat. Relative and `~/` paths resolve
+    /// against `workspacePath`.
+    public static func piece(
+        for request: ChatFileRequest, shown: [String]?, workspacePath: String? = nil
+    ) -> ChatFilePiece? {
+        let path = resolved(request.path, in: workspacePath)
+        let isShown =
+            path != nil
+            && shown?.contains { $0 == request.path || resolved($0, in: workspacePath) == path } == true
         // Nothing is opened before it is known to be one of them.
         let file = isShown ? path.flatMap(open) : nil
         defer { try? file?.handle.close() }
         var gate = LinkedFileGate()
         guard
             gate.propose(
-                isChatReadable: shown != nil, isShown: isShown, isMedia: file?.isMedia == true,
+                isChatReadable: shown != nil, isShown: isShown, isMedia: file?.isSendable == true,
                 isSameVersion: file != nil && request.modified == file?.modified, offset: request.offset),
             let path, let file
         else { return nil }
@@ -47,13 +68,16 @@ public enum LinkedFileReader {
         let handle: FileHandle
         let size: Int
         let modified: Int
-        let isMedia: Bool
+        let isSendable: Bool
         let isPicture: Bool
     }
 
-    /// `path` with every symlink followed, or nil when nothing is there.
-    private static func resolved(_ path: String) -> String? {
-        guard path.hasPrefix("/"), let real = realpath(path, nil) else { return nil }
+    /// `path` resolved against `workspacePath` with every symlink followed, or nil when nothing is there.
+    private static func resolved(_ path: String, in workspacePath: String?) -> String? {
+        guard let candidate = ChatFileLink.resolve(path, in: workspacePath),
+            candidate.hasPrefix("/"),
+            let real = realpath(candidate, nil)
+        else { return nil }
         defer { free(real) }
         return String(cString: real)
     }
@@ -71,10 +95,24 @@ public enum LinkedFileReader {
             type?.conforms(to: .image)
             ?? CGImageSourceCreateWithURL(URL(fileURLWithPath: path) as CFURL, nil).flatMap(CGImageSourceGetType)
             .flatMap { UTType($0 as String)?.conforms(to: .image) } ?? false
+        let isPDF = type?.conforms(to: .pdf) == true && hasPDFHeader(descriptor: descriptor)
+        let isDocument =
+            isPDF || type.map { fileType in previewableDocumentTypes.contains { fileType.conforms(to: $0) } } == true
         return File(
             handle: handle, size: Int(about.st_size),
             modified: about.st_mtimespec.tv_sec * 1_000_000_000 + about.st_mtimespec.tv_nsec,
-            isMedia: isPicture || type?.conforms(to: .audiovisualContent) == true, isPicture: isPicture)
+            isSendable: isPicture || type?.conforms(to: .audiovisualContent) == true || isDocument,
+            isPicture: isPicture)
+    }
+
+    /// Checks for `%PDF-` within the first 1024 bytes without moving the descriptor's read offset.
+    private static func hasPDFHeader(descriptor: Int32) -> Bool {
+        var buffer = [UInt8](repeating: 0, count: 1024)
+        let count = buffer.withUnsafeMutableBytes { pointer in
+            pread(descriptor, pointer.baseAddress, pointer.count, 0)
+        }
+        guard count >= pdfHeader.count else { return false }
+        return Data(buffer.prefix(count)).range(of: pdfHeader) != nil
     }
 
     /// The picture in `file` no larger than `pixels`, or nil when the file itself is as good.

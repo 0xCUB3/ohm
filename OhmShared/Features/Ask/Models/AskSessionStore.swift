@@ -1344,7 +1344,8 @@ final class AskSessionStore {
     /// prompt only.
     func send(
         _ prompt: String, in id: UUID, page: BrowserAskPageContext? = nil, attachments: [BrowserAskAttachment] = [],
-        turnID: UUID? = nil, clearsPendingAttachments: Bool = true, continues: Bool = false
+        turnID: UUID? = nil, clearsPendingAttachments: Bool = true, continues: Bool = false,
+        supportsHandwriting: Bool = false
     ) {
         let prompt = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
         guard Self.saysSomething(prompt, page), let thread = thread(id) else { return }
@@ -1413,7 +1414,7 @@ final class AskSessionStore {
                 // Going on with a task is still about what the person asked before.
                 personRequest: ((continues ? priorTurns.suffix(1) : []) + [turn]).map(\.personWords)
                     .joined(separator: "\n"),
-                takenOutPages: thread.takenOut.pages))
+                takenOutPages: thread.takenOut.pages, supportsHandwriting: supportsHandwriting))
     }
 
     /// Whether there is anything to send: words, or a quote, which may say all there is to say.
@@ -1557,7 +1558,8 @@ final class AskSessionStore {
         in threadID: UUID,
         page: BrowserAskPageContext? = nil,
         attachments: [BrowserAskAttachment] = [],
-        boundTabID: UUID? = nil
+        boundTabID: UUID? = nil,
+        supportsHandwriting: Bool = false
     ) -> Bool {
         let trimmed = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
         guard Self.saysSomething(trimmed, page),
@@ -1571,7 +1573,7 @@ final class AskSessionStore {
         if existing.isRunning && !steer {
             return enqueue(trimmed, in: threadID, page: page, attachments: attachments)
         }
-        send(trimmed, in: threadID, page: page, attachments: attachments)
+        send(trimmed, in: threadID, page: page, attachments: attachments, supportsHandwriting: supportsHandwriting)
         return true
     }
 
@@ -2027,7 +2029,8 @@ final class AskSessionStore {
         sessionID: UUID?, prompt: String, steer: Bool, workspacePath: String?, clearWorkspace: Bool,
         page: BrowserAskPageContext?, turnID: UUID? = nil,
         providerID: String? = nil, modelID: String? = nil, effortID: String? = nil,
-        spaceID: UUID? = nil, takenOutTabs: Set<UUID> = [], putBackTabs: Set<UUID> = []
+        spaceID: UUID? = nil, takenOutTabs: Set<UUID> = [], putBackTabs: Set<UUID> = [],
+        attachments: [BrowserAskAttachment] = [], supportsHandwriting: Bool = false
     ) -> BrowserAskThread? {
         guard runsLocally else { return nil }
         // A chat's own folder may have gone since: its agent is told, and the chat goes on.
@@ -2065,7 +2068,9 @@ final class AskSessionStore {
         }
         changeTakenOut(of: id) { $0.tabIDs = $0.tabIDs.subtracting(putBackTabs).union(takenOutTabs) }
         if !steer, let turn = thread(id)?.runningTurn { stop(id, turn: turn.id) }
-        send(prompt, in: id, page: page, turnID: turnID)
+        send(
+            prompt, in: id, page: page, attachments: attachments, turnID: turnID,
+            supportsHandwriting: supportsHandwriting)
         askedElsewhere.insert(id)
         return thread(id)
     }

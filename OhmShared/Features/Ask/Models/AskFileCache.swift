@@ -53,7 +53,10 @@ actor AskFileCache {
 
     /// The file as its Mac has it now, or the copy kept of it while the Mac is away. It goes on from where the last try
     /// stopped, and starts over when the file has changed since.
-    func file(_ path: String, of chat: Chat, pixels: Int?, from fetch: Fetch) async -> Answer {
+    func file(
+        _ path: String, of chat: Chat, pixels: Int?, from fetch: Fetch,
+        onProgress: (@Sendable (_ received: Int, _ total: Int) -> Void)? = nil
+    ) async -> Answer {
         let place = place(path, of: chat, pixels: pixels)
         while busy.contains(place) {
             guard (try? await Task.sleep(for: .milliseconds(100))) != nil else { return .away }
@@ -74,7 +77,10 @@ actor AskFileCache {
                 }
                 let version = place.appending(path: "\(piece.modified)")
                 let whole = version.appending(path: (path as NSString).lastPathComponent)
-                if whole.size == piece.size { return .file(whole) }
+                if whole.size == piece.size {
+                    onProgress?(piece.size, piece.size)
+                    return .file(whole)
+                }
                 let part = version.appendingPathExtension("part")
                 request.modified = piece.modified
                 guard piece.offset == 0 || piece.offset == part.size else {
@@ -84,6 +90,7 @@ actor AskFileCache {
                 }
                 try part.write(piece.data, at: piece.offset)
                 request.offset = piece.offset + piece.data.count
+                onProgress?(min(request.offset, piece.size), piece.size)
                 guard request.offset >= piece.size else {
                     if piece.data.isEmpty { throw CocoaError(.fileReadCorruptFile) }
                     continue

@@ -1,3 +1,4 @@
+import OhmCore
 import SwiftUI
 import UIKit
 
@@ -114,6 +115,21 @@ extension OrbitAskTextView: UITextViewDelegate {
     func textView(_ textView: UITextView, primaryActionFor item: UITextItem, defaultAction: UIAction) -> UIAction? {
         guard case .link(let url) = item.content else { return defaultAction }
         return UIAction { [weak self] _ in self?.openURL?(url) }
+    }
+
+    func textView(_ textView: UITextView, menuConfigurationFor item: UITextItem, defaultMenu: UIMenu)
+        -> UITextItem.MenuConfiguration?
+    {
+        guard case .link(let url) = item.content, ChatFileLink(url: url) != nil else {
+            return UITextItem.MenuConfiguration(menu: defaultMenu)
+        }
+        let open = UIAction(title: String(localized: "Open"), image: UIImage(systemName: "doc")) { [weak self] _ in
+            self?.openURL?(url)
+        }
+        let copy = UIAction(title: String(localized: "Copy Link"), image: UIImage(systemName: "doc.on.doc")) { _ in
+            UIPasteboard.general.string = url.absoluteString
+        }
+        return UITextItem.MenuConfiguration(menu: UIMenu(children: [open, copy]))
     }
 
     func scrollViewDidScroll(_ scrollView: UIScrollView) { tellCut() }

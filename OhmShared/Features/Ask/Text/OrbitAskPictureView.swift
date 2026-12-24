@@ -26,11 +26,16 @@ struct OrbitAskHostFiles: Equatable {
     }
 
     @MainActor
-    func file(_ path: String, pixels: Int?) async -> AskFileCache.Answer {
+    func file(
+        _ path: String, pixels: Int?, onProgress: (@Sendable (_ received: Int, _ total: Int) -> Void)? = nil
+    ) async -> AskFileCache.Answer {
         guard let chat else { return macName == nil ? .refused : .away }
-        return await ask.files.file(path, of: chat, pixels: pixels) { [ask] in
-            try await ask.remote.file($0, on: $1)
-        }
+        return await ask.files.file(
+            path, of: chat, pixels: pixels,
+            from: { [ask] in
+                try await ask.remote.file($0, on: $1)
+            },
+            onProgress: onProgress)
     }
 }
 

@@ -1,5 +1,6 @@
 import Foundation
 import OhmCore
+import UIKit
 
 // MARK: - Actions - Ask
 
@@ -51,6 +52,8 @@ extension MobileBrowserRootModel {
         else { return false }
         return askIsReady
     }
+
+    var askIsReadyForScratchpad: Bool { askIsReady }
 
     private var askIsReady: Bool {
         guard let askStore, askMac?.isReachable == true else { return false }
@@ -255,13 +258,60 @@ extension MobileBrowserRootModel {
         let isSubmitted = askStore.submit(
             prompt: prompt.text, steer: prompt.steers, in: thread.id,
             page: context,
-            boundTabID: isAskTab ? nil : prompt.tabID)
+            boundTabID: isAskTab ? nil : prompt.tabID,
+            supportsHandwriting: UIDevice.current.userInterfaceIdiom == .pad)
         guard isSubmitted else {
             send(.refused(prompt.id))
             return
         }
         askStore.setQuotes([], for: thread.id)
         send(.accepted(prompt.id, threadID: thread.id))
+        askStore.show(thread.id)
+    }
+
+    /// Sends a rendered iPad scratch pad drawing as the next prompt of the chat, keeping any typed draft as its text.
+    func sendScratchpad(_ imageURL: URL, key: OrbitAskScratchpadStore.Key) {
+        guard UIDevice.current.userInterfaceIdiom == .pad,
+            ohm?.activate() != nil,
+            let askStore,
+            let mac = askMac,
+            askIsReady
+        else { return }
+        let draft = presentation.draft.trimmingCharacters(in: .whitespacesAndNewlines)
+        let promptText = draft.isEmpty ? String(localized: "Here is my work.") : draft
+        let thread = shownChat ?? startChat(in: askStore, on: mac.id)
+        let isAskTab = browser.shownTab?.nativeView == .ask
+        let attachesPage = presentation.conversation?.attachesPage == true
+        let page = attachesPage ? askPageContext : nil
+        var context = page
+        let tabs = tabSources(askStore.attachedTabs(for: thread.id)).filter { $0.id != context?.tabID }
+        if !tabs.isEmpty {
+            context = context ?? BrowserAskPageContext(link: nil, title: "")
+            context?.sources = tabs
+        }
+        let quotes = askStore.quotes(for: thread.id)
+        if !quotes.isEmpty {
+            context = context ?? BrowserAskPageContext(link: nil, title: "")
+            context?.quotes = quotes
+        }
+        let attachment = BrowserAskAttachment(fileURL: imageURL)
+        let isSubmitted = askStore.submit(
+            prompt: promptText,
+            in: thread.id,
+            page: context,
+            attachments: [attachment],
+            boundTabID: isAskTab ? nil : selectedPage?.tabID,
+            supportsHandwriting: true)
+        guard isSubmitted else { return }
+        if !draft.isEmpty { send(.typedPrompt("")) }
+        askStore.setQuotes([], for: thread.id)
+        OrbitAskScratchpadStore.shared.clear(key)
+        if key.turnID == nil {
+            OrbitAskScratchpadStore.shared.setComposerOpen(false, for: key.chatID)
+        }
+        if presentation.threadID != thread.id {
+            send(.started(threadID: thread.id))
+        }
         askStore.show(thread.id)
     }
 

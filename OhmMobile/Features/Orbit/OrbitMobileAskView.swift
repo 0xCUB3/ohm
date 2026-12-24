@@ -15,7 +15,12 @@ struct OrbitMobileAskView: View {
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @State private var isSearching = false
     @State private var composerHeight: CGFloat = 0
+    @State private var scratchpadStore = OrbitAskScratchpadStore.shared
 
+    private var isIPad: Bool { UIDevice.current.userInterfaceIdiom == .pad }
+    private var composerScratchpadKey: OrbitAskScratchpadStore.Key {
+        .init(chatID: model.shownChat?.id, turnID: nil)
+    }
     private var showsComposer: Bool { model.canChat && !(isSearching && model.openedChatID == nil) }
 
     // MARK: - Body
@@ -59,6 +64,15 @@ struct OrbitMobileAskView: View {
                 OrbitAskQueuedFollowUpsStrip(ask: ask, threadID: id) { model.shownChat?.id == id }
             }
             OrbitMobileAskTabs(model: model)
+            if isIPad, scratchpadStore.isComposerOpen(for: model.shownChat?.id) {
+                OrbitAskScratchpadView(
+                    key: composerScratchpadKey,
+                    canSend: model.askIsReadyForScratchpad,
+                    onClose: { scratchpadStore.setComposerOpen(false, for: model.shownChat?.id) }
+                ) { url in
+                    model.sendScratchpad(url, key: composerScratchpadKey)
+                }
+            }
             if horizontalSizeClass == .regular {
                 card
             } else {
@@ -66,6 +80,7 @@ struct OrbitMobileAskView: View {
                 HStack(alignment: .bottom, spacing: 8) {
                     OrbitMobilePromptField(model: model, followsPresentation: false)
                         .padding(.vertical, 13)
+                    if isIPad { padButton.padding(.bottom, 9) }
                     OrbitMobilePromptButton(model: model)
                         .padding(.bottom, 9)
                 }
@@ -84,6 +99,19 @@ struct OrbitMobileAskView: View {
         .frame(maxWidth: .infinity)
     }
 
+    private var padButton: some View {
+        let isOpen = scratchpadStore.isComposerOpen(for: model.shownChat?.id)
+        return Button("Scratch Pad", systemImage: "pencil.and.scribble") {
+            scratchpadStore.toggleComposer(for: model.shownChat?.id)
+        }
+        .labelStyle(.iconOnly)
+        .font(.body)
+        .foregroundStyle(isOpen ? .primary : .secondary)
+        .frame(width: 30, height: 30)
+        .contentShape(.circle.inset(by: -7))
+        .buttonStyle(.plain)
+    }
+
     /// The words over what they go with, in one card, as on the Mac.
     private var card: some View {
         VStack(spacing: 8) {
@@ -92,6 +120,7 @@ struct OrbitMobileAskView: View {
                 .padding(.top, 16)
             HStack(spacing: 8) {
                 OrbitMobilePromptOptions(model: model, isInCard: true)
+                if isIPad { padButton }
                 OrbitMobilePromptButton(model: model)
             }
             .padding(.leading, 6)
