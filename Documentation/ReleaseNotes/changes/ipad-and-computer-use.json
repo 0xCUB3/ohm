@@ -31,6 +31,12 @@
       "platforms": ["mac", "ios"]
     },
     {
+      "id": "linked-macs-list-each-others-chats",
+      "category": "new",
+      "message": "Linked Macs list each other’s chats, so you can read and continue them from either one.",
+      "platforms": ["mac"]
+    },
+    {
       "id": "settled-chat-stays-in-sight",
       "category": "improved",
       "message": "A settled chat you open shows in the chat list while the Settled section is closed.",

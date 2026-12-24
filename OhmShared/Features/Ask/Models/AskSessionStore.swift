@@ -79,6 +79,8 @@ final class AskSessionStore {
     @ObservationIgnored var spaceIDForTab: ((UUID) -> UUID?)?
     /// The Space given while it is there, or else the default one.
     @ObservationIgnored var homeSpaceID: ((UUID?) -> UUID?)?
+    /// The linked Macs whose chats are kept up to date, on a Mac.
+    @ObservationIgnored var followed: (macs: [UUID], task: Task<Void, Never>)?
     /// Opens a link in a reply about the page given, where every window shares
     /// one way to; false for one only the system opens.
     @ObservationIgnored var openLink: ((URL, BrowserAskReadPage?) -> Bool)?
@@ -1113,7 +1115,6 @@ final class AskSessionStore {
             viewedThreadBySurface[surfaceID] = threadID
             if isPersonHere { markRead(threadID) }
         }
-        guard !runsLocally else { return }
         let shown = threadID.flatMap(thread)
         for mac in Set([left?.hostDeviceID, shown?.hostDeviceID].compactMap(\.self)) {
             let sessionID = shown?.hostDeviceID == mac ? shown?.remoteSessionID : nil

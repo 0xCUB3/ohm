@@ -54,6 +54,8 @@ final class BrowserMacApplication {
             }
             if let self {
                 made.deviceLink.attachSync(core: self.browser.core)
+                // An isolated launch keeps to itself.
+                if !BrowserLaunchEnvironment.current.requiresIsolation { made.ask.followLinkedMacs() }
             }
             return made
         }

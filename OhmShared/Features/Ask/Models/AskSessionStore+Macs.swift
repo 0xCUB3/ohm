@@ -1,11 +1,23 @@
 import Foundation
 import OhmCore
 
-/// Every paired Mac's chats in one list, on a device that runs none itself. A chat belongs to the Mac that runs it:
+/// Every paired Mac's chats in one list, beside this Mac's own on a Mac. A chat belongs to the Mac that runs it:
 /// this device keeps what that Mac last said, so it can be read while the Mac is offline, and passes on what the
 /// person does to it.
 extension AskSessionStore {
     // MARK: - Actions - Following
+
+    /// Follows whichever Macs are linked from now on, as a Mac does while Ask is in use.
+    func followLinkedMacs() {
+        let macs = withObservationTracking {
+            deviceLink.pairedMacs.map(\.id)
+        } onChange: { [weak self] in
+            Task { @MainActor in self?.followLinkedMacs() }
+        }
+        guard macs != followed?.macs else { return }
+        followed?.task.cancel()
+        followed = (macs, Task { [weak self] in await self?.followMacs(macs) })
+    }
 
     /// Keeps the chats of `macs` up to date until the caller is cancelled. No Mac waits for another.
     func followMacs(_ macs: [UUID]) async {
@@ -85,7 +97,7 @@ extension AskSessionStore {
 
     /// Notes what the person did to chat `id` for its Mac, and tells it now or once it is reached.
     func tellMac(of id: UUID, _ change: (inout ChatChange) -> Void) {
-        guard !runsLocally, let thread = thread(id), let mac = thread.hostDeviceID, let session = thread.remoteSessionID
+        guard let thread = thread(id), let mac = thread.hostDeviceID, let session = thread.remoteSessionID
         else { return }
         var changes = macModels[mac]?.changes ?? [:]
         change(&changes[session, default: ChatChange()])
@@ -152,7 +164,6 @@ extension AskSessionStore {
 
     /// Lets go of Mac `mac`'s chats, once it is no longer linked. The Mac keeps them.
     func forgetChats(of mac: UUID) {
-        guard !runsLocally else { return }
         for thread in threads where thread.hostDeviceID == mac {
             for turn in thread.turns { running.removeValue(forKey: turn.id)?.cancel() }
         }
