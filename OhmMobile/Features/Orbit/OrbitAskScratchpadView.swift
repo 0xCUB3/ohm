@@ -31,6 +31,7 @@ final class OrbitAskScratchpadStore {
     private var drawings: [Key: PKDrawing] = [:]
     private var heights: [Key: CGFloat] = [:]
     private var openComposerChats: Set<UUID?> = []
+    private var dismissedTurns: Set<UUID> = []
 
     // MARK: - Actions - State
 
@@ -71,6 +72,29 @@ final class OrbitAskScratchpadStore {
         } else {
             openComposerChats.remove(chatID)
         }
+    }
+
+    func isTurnDismissed(_ turnID: UUID) -> Bool {
+        dismissedTurns.contains(turnID)
+    }
+
+    func dismissTurn(_ turnID: UUID) {
+        dismissedTurns.insert(turnID)
+    }
+
+    /// Moves any unsent strokes from an inline turn pad into the manual composer pad so only one pad shows.
+    func adoptDrawing(from source: Key, to destination: Key) {
+        guard source != destination, let sourceDrawing = drawings[source], !sourceDrawing.strokes.isEmpty else {
+            return
+        }
+        if drawings[destination]?.strokes.isEmpty ?? true {
+            drawings[destination] = sourceDrawing
+            if let sourceHeight = heights[source] {
+                heights[destination] = sourceHeight
+            }
+        }
+        drawings.removeValue(forKey: source)
+        heights.removeValue(forKey: source)
     }
 
     // MARK: - Actions - Exporting

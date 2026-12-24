@@ -234,6 +234,7 @@ final class AskSessionStore {
     @ObservationIgnored let remote: any BrowserAskBackend
     @ObservationIgnored let deviceLink: DeviceLinkSessionStore
     @ObservationIgnored private let archive: OhmLocalArchive<[BrowserAskThread]>
+    @ObservationIgnored private let draftsArchive: OhmLocalArchive<[String: String]>
     @ObservationIgnored private let works: AskStepWorkArchive
     /// What chats that run on paired Macs show.
     @ObservationIgnored let files: AskFileCache
@@ -310,12 +311,13 @@ final class AskSessionStore {
         self.takeover = AskTakeoverController(bridge: deviceLink.bridge)
         self.archive = archive
         self.lastFolders = lastFolders
-        macArchive = OhmLocalArchive(
-            url: archive.url.deletingLastPathComponent().appending(path: "mac-models.json"))
         let folder = archive.url.deletingLastPathComponent()
+        draftsArchive = OhmLocalArchive(url: folder.appending(path: "drafts.json"))
+        macArchive = OhmLocalArchive(
+            url: folder.appending(path: "mac-models.json"))
         works = AskStepWorkArchive(folder: folder.appending(path: "Work"))
         files = AskFileCache(folder: OhmLocalArchive<Data>(url: folder.appending(path: "Files")).cachesURL)
-        folderArchive = OhmLocalArchive(url: archive.url.deletingLastPathComponent().appending(path: "folders.json"))
+        folderArchive = OhmLocalArchive(url: folder.appending(path: "folders.json"))
         self.reconnectDelays = reconnectDelays
         _ = OrbitGeneralSettingsPane.migrateWorkingShelfPreference()
         // A turn that was running when Ohm last quit didn't finish. Also scrub
@@ -366,6 +368,12 @@ final class AskSessionStore {
         macModels = macArchive.read() ?? [:]
         folders = (folderArchive.read() ?? [:]).reduce(into: [:]) {
             $0[$1.key] = ChatFolder(path: $1.key, settings: $1.value)
+        }
+        for (rawKey, text) in draftsArchive.read() ?? [:]
+        where !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            let key: UUID? = rawKey == Self.newDraftKey ? nil : UUID(uuidString: rawKey)
+            guard rawKey == Self.newDraftKey || key != nil else { continue }
+            composers[key] = AskComposer(draft: text)
         }
         if scrubbedLegacyExcerpts { save() }
         for thread in threads where thread.lifecycleState == .unreachable { rejoin(thread.id) }
@@ -815,6 +823,7 @@ final class AskSessionStore {
             thread.omitsPage = composer.omitsPage
             thread.takenOut = composer.takenOut
             composers[threadID] = composer
+            saveDrafts()
         }
         threads.insert(thread, at: 0)
         if let resolvedHostID, macModels[resolvedHostID]?.snapshot == nil {
@@ -898,7 +907,9 @@ final class AskSessionStore {
     }
 
     func setDraft(_ draft: String, for id: UUID?) {
+        guard composers[id]?.draft ?? "" != draft else { return }
         composers[id, default: .init()].draft = draft
+        saveDrafts()
     }
 
     /// What chat `id`'s agent offers, or before there is a chat, the one started ahead for it.
@@ -1243,6 +1254,7 @@ final class AskSessionStore {
         forgetPictures(of: id)
         forgetWorks(of: turns)
         composers[id] = nil
+        saveDrafts()
         offers[id] = nil
         clearedWorkspaces.remove(id)
         leaseGates.removeValue(forKey: id)
@@ -1374,6 +1386,7 @@ final class AskSessionStore {
         if let replaced {
             if clearsPendingAttachments, draft(for: id).trimmingCharacters(in: .whitespacesAndNewlines) == prompt {
                 composers[id] = nil
+                saveDrafts()
             }
             cancelStreamingTurn(replaced.id, in: id, flush: true)
             endTurn(replaced.id, in: id, as: .redirected, steps: .interrupted)
@@ -1886,6 +1899,8 @@ final class AskSessionStore {
         await local?.shutdown()
         await remote.shutdown()
         archive.flush()
+        saveDrafts()
+        draftsArchive.flush()
     }
 
     // MARK: - Actions - Memory
@@ -2656,6 +2671,21 @@ final class AskSessionStore {
     func saveNow() {
         save()
         archive.flush()
+        saveDrafts()
+        draftsArchive.flush()
+    }
+
+    private static let newDraftKey = "new"
+
+    /// Writes unsent composer drafts to disk so typed prompts survive restarts.
+    func saveDrafts() {
+        var persisted: [String: String] = [:]
+        for (id, composer) in composers {
+            guard !composer.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { continue }
+            let key = id?.uuidString ?? Self.newDraftKey
+            persisted[key] = composer.draft
+        }
+        draftsArchive.writeSoon(persisted)
     }
 
     private func initialModelTitle(providerID: String?, modelID: String?, hostDeviceID: UUID? = nil) -> String? {

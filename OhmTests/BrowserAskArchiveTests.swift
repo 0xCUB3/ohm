@@ -359,6 +359,27 @@ final class BrowserAskArchiveTests: XCTestCase {
             thread.shareableFiles, ["/tmp/still_vertigo.jpg", "/work/project/frames/shot.png", "/tmp/my chart.webp"])
     }
 
+    func testAskComposerDraftsSurviveRestartAndClearOnDelete() {
+        let store = makeStore()
+        let spaceID = UUID()
+        let thread = store.startThread(in: spaceID)
+        store.setDraft("half-written follow up", for: thread.id)
+        store.setDraft("new chat draft", for: spaceID)
+        store.setDraft("   ", for: nil)
+        store.saveNow()
+
+        let reopened = makeStore()
+        XCTAssertEqual(reopened.draft(for: thread.id), "half-written follow up")
+        XCTAssertEqual(reopened.draft(for: spaceID), "new chat draft")
+        XCTAssertEqual(reopened.draft(for: nil), "")
+
+        reopened.deleteThread(thread.id)
+        reopened.saveNow()
+        let afterDelete = makeStore()
+        XCTAssertEqual(afterDelete.draft(for: thread.id), "")
+        XCTAssertEqual(afterDelete.draft(for: spaceID), "new chat draft")
+    }
+
     func testAShortOutageTriesAgainThreeTimesWithoutRepeatingFinishedSteps() async throws {
         let backend = Self.makeReadyEventStreamBackend()
         let store = makeStore(local: backend, reconnectDelays: [.zero, .zero, .zero])

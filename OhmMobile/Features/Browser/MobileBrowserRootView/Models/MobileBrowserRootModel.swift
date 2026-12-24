@@ -110,10 +110,43 @@ extension MobileBrowserRootModel {
                     canAsk: !browser.isPrivateBrowsing)))
     }
 
+    private var askDraftKey: UUID? {
+        guard !browser.isPrivateBrowsing else { return nil }
+        return presentation.threadID ?? browser.shownSpace?.id
+    }
+
     private func apply(_ event: BrowserPresentation.Event) {
+        let previousKey = askDraftKey
         var next = presentation
         let effects = next.apply(event)
         if next != presentation { presentation = next }
+        if !browser.isPrivateBrowsing {
+            switch event {
+            case .typedPrompt(let text):
+                askStore?.setDraft(text, for: askDraftKey)
+            case .accepted(_, let threadID):
+                askStore?.setDraft("", for: threadID)
+                if let spaceID = browser.shownSpace?.id {
+                    askStore?.setDraft("", for: spaceID)
+                }
+            default:
+                let shouldRestore: Bool =
+                    switch event {
+                    case .ask, .openThread: true
+                    default: askDraftKey != previousKey
+                    }
+                if shouldRestore,
+                    presentation.draft.isEmpty,
+                    let key = askDraftKey,
+                    let saved = askStore?.draft(for: key),
+                    !saved.isEmpty
+                {
+                    var restored = presentation
+                    _ = restored.apply(.typedPrompt(saved))
+                    presentation = restored
+                }
+            }
+        }
         for effect in effects { perform(effect) }
     }
 }
@@ -179,6 +212,9 @@ extension MobileBrowserRootModel {
     /// that became active last stands in while several are.
     func sceneDidChange(to phase: ScenePhase) {
         isSceneActive = phase == .active
+        if phase == .background {
+            askStore?.saveNow()
+        }
         guard isSceneActive else { return }
         BrowserNoticeCenter.shared.register(pages.notices) { [weak self] in self?.isSceneActive == true }
     }

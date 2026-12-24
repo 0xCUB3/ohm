@@ -19,6 +19,7 @@ struct OrbitMobileAskConversation: View {
     @State private var pace = OrbitAskPace()
     @State private var places = OrbitAskTurnPlaces()
     @State private var fileOpener = OrbitAskFileOpener()
+    @State private var scratchpadStore = OrbitAskScratchpadStore.shared
     /// The size of what is read, which follows the person's text size.
     @ScaledMetric(relativeTo: .body) private var bodySize: CGFloat = 16
 
@@ -188,6 +189,8 @@ struct OrbitMobileAskConversation: View {
                     if UIDevice.current.userInterfaceIdiom == .pad,
                         index == chat.turns.count - 1,
                         !turn.state.isRunning,
+                        !scratchpadStore.isComposerOpen(for: chat.id),
+                        !scratchpadStore.isTurnDismissed(turn.id),
                         OrbitAskMarkdown.strippingScratchpad(from: turn.reply, isStreaming: false).showsScratchpad
                     {
                         let key = OrbitAskScratchpadStore.Key(chatID: chat.id, turnID: turn.id)

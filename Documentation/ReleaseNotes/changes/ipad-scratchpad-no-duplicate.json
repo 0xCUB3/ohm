@@ -1,0 +1,16 @@
+{
+  "entries": [
+    {
+      "id": "ipad-scratchpad-reuses-open-pad",
+      "category": "fixed",
+      "platforms": ["ios"],
+      "message": "Reuse the open iPad scratch pad when an Ask reply requests one instead of showing a duplicate."
+    },
+    {
+      "id": "persist-ask-composer-drafts",
+      "category": "improved",
+      "platforms": ["mac", "ios"],
+      "message": "Preserve unsent Ask chat drafts across restarts on Mac, iPhone, and iPad."
+    }
+  ]
+}

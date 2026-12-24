@@ -69,7 +69,12 @@ struct OrbitMobileAskView: View {
                 OrbitAskScratchpadView(
                     key: composerScratchpadKey,
                     canSend: model.askIsReadyForScratchpad,
-                    onClose: { scratchpadStore.setComposerOpen(false, for: model.shownChat?.id) }
+                    onClose: {
+                        if let turnID = activeInlineScratchpadTurnID {
+                            scratchpadStore.dismissTurn(turnID)
+                        }
+                        scratchpadStore.setComposerOpen(false, for: model.shownChat?.id)
+                    }
                 ) { url in
                     model.sendScratchpad(url, key: composerScratchpadKey)
                 }
@@ -103,11 +108,24 @@ struct OrbitMobileAskView: View {
         .frame(maxWidth: .infinity)
     }
 
+    /// The last finished turn requesting an inline scratch pad, if any.
+    private var activeInlineScratchpadTurnID: UUID? {
+        guard let turn = model.shownChat?.turns.last, !turn.state.isRunning,
+            OrbitAskMarkdown.strippingScratchpad(from: turn.reply, isStreaming: false).showsScratchpad
+        else { return nil }
+        return turn.id
+    }
+
     /// Whether the person writes by hand, where the field was.
     private var showsPad: Bool { isIPad && scratchpadStore.isComposerOpen(for: model.shownChat?.id) }
 
     private var padButton: some View {
         Button("Scratch Pad", systemImage: "pencil.and.scribble") {
+            if let chatID = model.shownChat?.id, let turnID = activeInlineScratchpadTurnID {
+                scratchpadStore.adoptDrawing(
+                    from: .init(chatID: chatID, turnID: turnID),
+                    to: composerScratchpadKey)
+            }
             scratchpadStore.setComposerOpen(true, for: model.shownChat?.id)
         }
         .labelStyle(.iconOnly)

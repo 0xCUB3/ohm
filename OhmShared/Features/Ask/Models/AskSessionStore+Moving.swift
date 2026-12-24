@@ -55,6 +55,7 @@ extension AskSessionStore {
         let arrived = threads.first { $0.hostDeviceID == mac.id && ($0.remoteSessionID ?? $0.id) == session }
         if let arrived {
             composers[arrived.id] = composers.removeValue(forKey: id)
+            saveDrafts()
             for (place, item) in shown where item == .chat(id) { shown[place] = .chat(arrived.id) }
             for (tab, beside) in chatsBesideTabs where beside == id { chatsBesideTabs[tab] = arrived.id }
             moves[id] = .done(arrived.id)

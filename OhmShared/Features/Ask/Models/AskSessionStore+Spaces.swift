@@ -104,6 +104,7 @@ extension AskSessionStore {
         }
         shown[spaceID] = nil
         composers[spaceID] = nil
+        saveDrafts()
         lastFolders[spaceID] = nil
     }
 }
