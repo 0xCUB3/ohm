@@ -214,6 +214,7 @@ final class MobileBrowserWindowSceneModel {
             await BrowserPersistenceFlush().run {
                 await browser.flushPendingSyncPersistenceUntilSettled()
                 await pages.flushPendingTabStateWrites()
+                await browser.core.engines.flushPersistentData()
             }
             backgroundTask.end()
         }

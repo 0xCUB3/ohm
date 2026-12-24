@@ -6,6 +6,8 @@ extension EraseProfileData {
     /// uses again.
     @MainActor func perform(on binding: WebKitEngineBinding) {
         binding.memoryStores[profileID] = nil
+        binding.persistentStores[profileID] = nil
+        if !ephemeral { binding.sessionCookies.remove(for: profileID) }
         binding.extensions?.erase(profileID)
         guard !ephemeral else {
             binding.report(DataErased(erasureID: erasureID, erased: true))

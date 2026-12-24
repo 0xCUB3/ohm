@@ -6,6 +6,7 @@ extension EraseSiteData {
     /// pages use, or from its store on disk, without creating one the profile
     /// does not have. A profile with no store has nothing to clear.
     @MainActor func perform(on binding: WebKitEngineBinding) {
+        if !ephemeral, categories.contains(.siteData) { binding.sessionCookies.removeSites(hosts, for: profileID) }
         let store = binding.existingStore(for: profileID, ephemeral: ephemeral)
         let pages = binding.pages.values.compactMap(\.value).filter { $0.profileID == profileID }
         Task { [weak binding] in

@@ -16,4 +16,12 @@ protocol EngineBinding: AnyObject {
 
     /// Runs one command the core issued, never on the stack of another.
     func run(_ command: EngineCommand)
+
+    /// Flushes persistent website state (such as cookies) to disk before quit
+    /// or background suspension.
+    func flushPersistentData() async
+}
+
+extension EngineBinding {
+    func flushPersistentData() async {}
 }

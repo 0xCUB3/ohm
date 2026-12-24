@@ -29,10 +29,6 @@ final class WebKitEngineBinding: EngineBinding {
         weak var value: WebKitEnginePage?
     }
 
-    struct WeakStore {
-        weak var value: WKWebsiteDataStore?
-    }
-
     /// A popup WebKit made for one of this binding's pages, which the page
     /// offered the core while WebKit waits: the configuration WebKit derived
     /// from the opener's, and the Space the opener browses in.
@@ -85,9 +81,13 @@ final class WebKitEngineBinding: EngineBinding {
     /// core erases the profile: every private profile's, and every profile's
     /// when the launch keeps nothing on disk.
     var memoryStores: [UUID: WKWebsiteDataStore] = [:]
-    /// The store on disk each other profile's pages use, while one holds it,
-    /// which its next page shares and a site's data is cleared from.
-    private(set) var liveStores: [UUID: WeakStore] = [:]
+    /// Persistent on-disk stores held strongly for the lifetime of each Space
+    /// so closing its last web tab does not tear down WebKit's networking
+    /// process and drop in-memory session cookies mid-session.
+    var persistentStores: [UUID: WKWebsiteDataStore] = [:]
+    /// Persists WebKit session-only cookies across restarts for persistent
+    /// non-private profiles, and clears them alongside site/profile erasure.
+    let sessionCookies: WebKitSessionCookieArchive
     /// The content rules every page this binding builds applies, compiled once.
     let contentRules: WebKitContentRules
     /// The files this binding's pages download, which the core records.
@@ -129,6 +129,7 @@ final class WebKitEngineBinding: EngineBinding {
             runsExtensions ? BrowserEngineRegistration.webKitWithExtensions : BrowserEngineRegistration.webKit
         self.profileStores = profileStores
         self.keepsProfilesInMemory = keepsProfilesInMemory
+        sessionCookies = WebKitSessionCookieArchive(keepsProfilesInMemory: keepsProfilesInMemory)
         contentRules = WebKitContentRules(provider: contentRuleLists)
     }
 
@@ -349,8 +350,9 @@ final class WebKitEngineBinding: EngineBinding {
     /// The website data store a page of `profileID` browses in: its
     /// profile's store in memory when the page is private or the launch keeps
     /// nothing on disk, made the first time a page of the profile asks for
-    /// it; otherwise the profile's store on disk, which its pages share while
-    /// one holds it.
+    /// it; otherwise the profile's store on disk, retained strongly until the
+    /// profile is erased so closing the last web tab does not drop session
+    /// cookies mid-session.
     func store(for profileID: UUID, isPrivate: Bool = false) -> WKWebsiteDataStore {
         if isPrivate || keepsProfilesInMemory {
             if let store = memoryStores[profileID] { return store }
@@ -358,11 +360,25 @@ final class WebKitEngineBinding: EngineBinding {
             memoryStores[profileID] = store
             return store
         }
-        liveStores = liveStores.filter { $0.value.value != nil }
-        if let store = liveStores[profileID]?.value { return store }
+        if let store = persistentStores[profileID] { return store }
         let store = BrowserWebsiteDataStore.persistent(forProfile: profileID)
-        liveStores[profileID] = WeakStore(value: store)
+        persistentStores[profileID] = store
+        let saved = sessionCookies.load(for: profileID)
+        if !saved.isEmpty {
+            Task { await BrowserWebsiteDataStore.restoreSessionCookies(saved, into: store) }
+        }
         return store
+    }
+
+    /// Saves live session-only cookies and flushes persistent cookie stores
+    /// atomically to disk before quit or background suspension.
+    func flushPersistentData() async {
+        guard !keepsProfilesInMemory else { return }
+        for (profileID, store) in persistentStores {
+            let cookies = await BrowserWebsiteDataStore.sessionCookies(in: store)
+            sessionCookies.save(cookies, for: profileID)
+            await BrowserWebsiteDataStore.flushCookies(in: store)
+        }
     }
 
     // MARK: - Actions - Data
@@ -371,7 +387,7 @@ final class WebKitEngineBinding: EngineBinding {
     /// in memory only, its store on disk once looked up, when it has one.
     /// Never creates a store the profile does not have.
     func existingStore(for profileID: UUID, ephemeral: Bool) -> () async -> WKWebsiteDataStore? {
-        let live = memoryStores[profileID] ?? liveStores[profileID]?.value
+        let live = memoryStores[profileID] ?? persistentStores[profileID]
         let looksOnDisk = live == nil && !ephemeral && !keepsProfilesInMemory
         return {
             if let live { return live }

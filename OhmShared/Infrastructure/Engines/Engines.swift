@@ -303,6 +303,14 @@ final class Engines {
         command.note(runningOn: kind, in: &hosts)
         bindings[kind]?.run(command)
     }
+
+    /// Flushes persistent website data across every registered engine binding
+    /// before quit or background suspension.
+    func flushPersistentData() async {
+        for binding in bindings.values {
+            await binding.flushPersistentData()
+        }
+    }
 }
 
 /// A registration's owner, held weakly so the registration goes with it.

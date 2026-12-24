@@ -5,6 +5,7 @@ extension EraseBrowsingData {
     /// or in its store on disk, without creating one the profile does not
     /// have. A profile with no store has nothing to clear.
     @MainActor func perform(on binding: WebKitEngineBinding) {
+        if !ephemeral, categories.contains(.siteData) { binding.sessionCookies.remove(for: profileID) }
         let store = binding.existingStore(for: profileID, ephemeral: ephemeral)
         Task { [weak binding] in
             if let store = await store() {

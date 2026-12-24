@@ -115,6 +115,7 @@ struct BrowserMacWindowScene: View {
         Task {
             await browser.flushPendingSyncPersistence()
             await pages.flushPendingTabStateWrites()
+            await browser.core.engines.flushPersistentData()
         }
     }
 }

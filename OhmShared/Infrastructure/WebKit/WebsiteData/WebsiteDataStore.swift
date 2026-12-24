@@ -31,6 +31,9 @@ enum BrowserWebsiteDataStore {
     /// that site. WebKit has no public constant for it; a cookie without it is
     /// partitioned under no site.
     private static let storagePartitionKey = HTTPCookiePropertyKey("StoragePartition")
+    /// WebKit's private cookie-store flush selector, used to commit
+    /// `Cookies.binarycookies` atomically before quit or backgrounding.
+    private static let flushCookiesSelector = NSSelectorFromString("_flushCookiesToDiskWithCompletionHandler:")
 
     /// The data types each category of browsing data covers in WebKit, which
     /// keeps no record of visits.
@@ -189,6 +192,60 @@ enum BrowserWebsiteDataStore {
         group.notify(queue: .main) { MainActor.assumeIsolated(done) }
     }
 
+    /// Flushes `dataStore`'s persistent cookies atomically to disk before quit
+    /// or backgrounding so WebKit's networking process does not leave a partial
+    /// write or drop recent logins and token rotations.
+    static func flushCookies(in dataStore: WKWebsiteDataStore) async {
+        let cookieStore = dataStore.httpCookieStore
+        if cookieStore.responds(to: flushCookiesSelector),
+            let imp = class_getMethodImplementation(type(of: cookieStore), flushCookiesSelector)
+        {
+            typealias FlushFn = @convention(c) (AnyObject, Selector, @escaping @convention(block) () -> Void) -> Void
+            let flush = unsafeBitCast(imp, to: FlushFn.self)
+            await withCheckedContinuation { continuation in
+                flush(cookieStore, flushCookiesSelector) {
+                    continuation.resume()
+                }
+            }
+            return
+        }
+        _ = await allCookies(in: cookieStore)
+    }
+
+    /// The session-only cookies currently in `dataStore`, which WebKit keeps
+    /// only in memory and omits from `Cookies.binarycookies`.
+    static func sessionCookies(in dataStore: WKWebsiteDataStore) async -> [SiteCookie] {
+        await allCookies(in: dataStore.httpCookieStore).compactMap { cookie in
+            guard cookie.isSessionOnly, cookie.expiresDate == nil else { return nil }
+            return SiteCookie(cookie, partition: cookie.properties?[storagePartitionKey] as? String)
+        }
+    }
+
+    /// Restores saved session cookies into `dataStore`, skipping any cookie
+    /// whose identity already exists in `dataStore` so fresher values win.
+    static func restoreSessionCookies(_ cookies: [SiteCookie], into dataStore: WKWebsiteDataStore) async {
+        guard !cookies.isEmpty else { return }
+        let cookieStore = dataStore.httpCookieStore
+        let existing = Set(await allCookies(in: cookieStore).map(SessionCookieKey.init))
+        let missing = cookies.filter { !existing.contains(SessionCookieKey($0)) }
+        guard !missing.isEmpty else { return }
+        await withCheckedContinuation { continuation in
+            keep(missing, in: dataStore) { continuation.resume() }
+        }
+    }
+
+    /// Whether `cookie` belongs to any host in `hosts` for site-data removal.
+    nonisolated static func matchesCookieForRemoval(_ cookie: SiteCookie, hosts: [String]) -> Bool {
+        let sites = hosts.map(normalizedHost).filter { !$0.isEmpty }
+        guard !sites.isEmpty else { return false }
+        let domain = cookie.hostOnly ? cookie.domain : ".\(cookie.domain)"
+        let partition = cookie.partition.flatMap { URL(string: $0)?.host() }.map(normalizedHost)
+        return sites.contains { site in
+            includesCookieDomainForRemoval(domain, host: site) || isSubdomain(domain, of: site)
+                || partition.map { $0 == site || isSubdomain($0, of: site) } == true
+        }
+    }
+
     // MARK: - Actions - Matching
 
     /// Whether a website data record named `displayName` belongs to `host`:
@@ -289,6 +346,29 @@ private struct CookieIdentity: Hashable {
         domain = cookie.domain.lowercased()
         path = cookie.path
         value = cookie.value
+    }
+}
+
+/// Identifies a cookie slot regardless of value so restored session cookies
+/// never overwrite a cookie already present in WebKit's store.
+private struct SessionCookieKey: Hashable {
+    let name: String
+    let domain: String
+    let path: String
+    let partition: String
+
+    init(_ cookie: HTTPCookie) {
+        name = cookie.name
+        domain = cookie.domain.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: "."))
+        path = cookie.path
+        partition = (cookie.properties?[HTTPCookiePropertyKey("StoragePartition")] as? String)?.lowercased() ?? ""
+    }
+
+    init(_ cookie: SiteCookie) {
+        name = cookie.name
+        domain = cookie.domain.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: "."))
+        path = cookie.path
+        partition = cookie.partition?.lowercased() ?? ""
     }
 }
 
