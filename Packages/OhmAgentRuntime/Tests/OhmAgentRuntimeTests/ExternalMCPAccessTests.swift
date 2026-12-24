@@ -701,6 +701,11 @@ struct NewMCPToolTests {
         #expect(
             privateTab.isError
                 && privateTab.contentJSON.contains(AgentDispatchError.privateSpaceReadBlocked.description))
+        // One that is gone isn't called private, so the agent opens its page again.
+        let closedTab = await call(
+            AgentToolDispatcher(bridge: browser), "browser_read", ["tabID": UUID().uuidString],
+            AgentPolicyContext(trustDialMode: .handsFree))
+        #expect(closedTab.isError && closedTab.contentJSON.contains("isn't open any more"))
         let readOnly = await call(
             AgentToolDispatcher(bridge: browser), "browser_evaluate", ["tabID": local, "expression": "1"],
             AgentPolicyContext(trustDialMode: .look))

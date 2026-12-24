@@ -276,6 +276,8 @@ public enum AgentDispatchError: Error, Sendable, Equatable, CustomStringConverti
     case deniedByTrustDial(mode: TrustDialMode, tool: String)
     case privateSpaceMemoryBlocked
     case privateSpaceReadBlocked
+    /// The tab was closed, or its Space locked, since the agent learned of it, with the page it last read there.
+    case tabClosed(address: String?)
     case tabOutOfScope(tabID: UUID)
     case tabTakenOut
     case blockedByPolicy(String)
@@ -301,6 +303,10 @@ public enum AgentDispatchError: Error, Sendable, Equatable, CustomStringConverti
             return "Sovereign Memory is disabled inside Private Spaces."
         case .privateSpaceReadBlocked:
             return "Private Space tabs and data cannot be read or modified by agents."
+        case .tabClosed(let address):
+            let page = address.map { " It showed \($0)." } ?? ""
+            return
+                "That tab isn't open any more, or its Space is locked.\(page) Open the page again with browser_open, which shares the user's sign-ins."
         case .tabOutOfScope(let tabID):
             return
                 "Tab \(tabID.uuidString) is outside this turn's attached tab scope. Attach it or call browser_tabs to pick an attached tab."
@@ -648,6 +654,8 @@ public actor AgentToolDispatcher {
     /// Whether the turn wrote files or ran commands, after which a file's links may be the agent's own.
     private var hasWrittenFiles = false
     private var lastReadOrigin: String?
+    /// The page each tab showed when the agent last came to it, for one that is closed by its next look.
+    private var readAddresses: [UUID: String] = [:]
     private var latestRefsByTabID: [UUID: [PageRef]] = [:]
     private var latestGenerationByTabID: [UUID: Int] = [:]
     private var latestTreeByTabID: [UUID: String] = [:]
@@ -3283,8 +3291,10 @@ public actor AgentToolDispatcher {
     /// The open tab `id`, unless it is private or the person took it out of the chat.
     func readableTab(_ id: UUID, bridge: any OhmBrowserBridge) async throws -> AgentTabSummary {
         try await refuseTakenOut(id)
-        guard let tab = await bridge.listTabs(includePrivate: false).first(where: { $0.id == id && !$0.isPrivate })
-        else { throw AgentDispatchError.privateSpaceReadBlocked }
+        guard let tab = await bridge.listTabs(includePrivate: true).first(where: { $0.id == id })
+        else { throw AgentDispatchError.tabClosed(address: readAddresses[id]) }
+        guard !tab.isPrivate else { throw AgentDispatchError.privateSpaceReadBlocked }
+        readAddresses[id] = tab.urlString
         Self.reachedTabs?.ids.withLock { _ = $0.insert(id) }
         // A hidden copy is only ever used by its ID, or a ref of its outline.
         if !hiddenCopyIDs.contains(id) { usedTab = (id, true) }
