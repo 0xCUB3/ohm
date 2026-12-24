@@ -21,7 +21,10 @@ extension MobileBrowserRootModel {
 
     /// The chat on screen in this Space, or nil before one starts.
     var shownChat: BrowserAskThread? {
-        presentation.threadID.flatMap { askStore?.thread($0) }.flatMap { offers($0) ? $0 : nil }
+        guard !browser.isPrivateBrowsing, let askStore, let id = presentation.threadID,
+            let thread = askStore.thread(id), offers(thread, in: askStore)
+        else { return nil }
+        return thread
     }
 
     /// Whether the Space on screen can ask a Mac.
@@ -31,6 +34,10 @@ extension MobileBrowserRootModel {
     /// it so far. One whose turns are still on their way from its Mac counts.
     var openedChatID: UUID? {
         shownChat.flatMap { $0.turns.isEmpty && $0.remoteSessionID == nil ? nil : $0.id }
+    }
+
+    private var hasLockedSpace: Bool {
+        browser.core.state.workspaces.values.contains { $0.spaces.models.contains(where: spaceAccess.isLocked) }
     }
 
     /// The Mac the next prompt goes to: the chat's own, the one the person chose for a new chat, or the one that suits
@@ -92,8 +99,16 @@ extension MobileBrowserRootModel {
 
     /// Whether the Space on screen may show `thread`, which lives in it.
     func offers(_ thread: BrowserAskThread) -> Bool {
-        guard let askStore, let spaceID = browser.shownSpace?.id, !browser.isPrivateBrowsing else { return false }
-        return !thread.isArchived && askStore.isVisible(thread) && askStore.spaceID(of: thread) == spaceID
+        guard let askStore else { return false }
+        return offers(thread, in: askStore)
+    }
+
+    private func offers(_ thread: BrowserAskThread, in askStore: AskSessionStore) -> Bool {
+        guard !thread.isArchived, !browser.isPrivateBrowsing, let spaceID = browser.shownSpace?.id,
+            askStore.spaceID(of: thread) == spaceID
+        else { return false }
+        if askStore.isSpaceLocked != nil, !hasLockedSpace { return true }
+        return askStore.isVisible(thread)
     }
 
     /// What the list calls itself: the Mac it is narrowed to, or plainly Chats.

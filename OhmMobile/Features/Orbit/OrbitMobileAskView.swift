@@ -111,7 +111,7 @@ struct OrbitMobileAskView: View {
     /// The last finished turn requesting an inline scratch pad, if any.
     private var activeInlineScratchpadTurnID: UUID? {
         guard let turn = model.shownChat?.turns.last, !turn.state.isRunning,
-            OrbitAskMarkdown.strippingScratchpad(from: turn.reply, isStreaming: false).showsScratchpad
+            OrbitMobileAskConversation.showsScratchpad(in: turn.reply)
         else { return nil }
         return turn.id
     }
@@ -172,12 +172,14 @@ struct OrbitMobileAskPane: View {
     // MARK: - Body
 
     var body: some View {
+        let shownChat = model.shownChat
+        let openedChatID = shownChat.flatMap { $0.turns.isEmpty && $0.remoteSessionID == nil ? nil : $0.id }
         ZStack {
-            if model.canChat, !showsBeside, model.openedChatID == nil {
+            if model.canChat, !showsBeside, openedChatID == nil {
                 OrbitMobileAskChatList(model: model).transition(.move(edge: .leading))
             } else {
-                OrbitMobileAskConversation(model: model, chatID: model.shownChat?.id)
-                    .safeAreaBar(edge: .top, spacing: 0) { if model.canChat { header } }
+                OrbitMobileAskConversation(model: model, chatID: shownChat?.id)
+                    .safeAreaBar(edge: .top, spacing: 0) { if model.canChat { header(for: shownChat) } }
                     .gesture(
                         DragGesture(minimumDistance: 20).onEnded {
                             if $0.startLocation.x < 30, $0.predictedEndTranslation.width > 120 { model.startNewChat() }
@@ -187,13 +189,13 @@ struct OrbitMobileAskPane: View {
             }
         }
         .clipped()
-        .animation(reduceMotion ? nil : OrbitMobileTokens.pageMotion, value: showsBeside ? nil : model.openedChatID)
+        .animation(reduceMotion ? nil : OrbitMobileTokens.pageMotion, value: showsBeside ? nil : openedChatID)
     }
 
     // MARK: - Actions - Subviews
 
     /// The name of the chat, the way back to the list where it isn't beside, and what can be done with the chat.
-    private var header: some View {
+    private func header(for shownChat: BrowserAskThread?) -> some View {
         HStack(spacing: 12) {
             if !showsBeside {
                 Button("Chats", systemImage: "chevron.left") { model.startNewChat() }
@@ -201,11 +203,11 @@ struct OrbitMobileAskPane: View {
                     .contentShape(.circle)
                     .glassEffect(.regular.interactive(), in: .circle)
             }
-            Text(verbatim: model.shownChat?.title ?? String(localized: "Ask"))
+            Text(verbatim: shownChat?.title ?? String(localized: "Ask"))
                 .font(.headline)
                 .lineLimit(1)
                 .frame(maxWidth: .infinity, alignment: .leading)
-            if let chat = model.shownChat {
+            if let chat = shownChat {
                 Menu {
                     OrbitMobileAskChatMenu(model: model, chat: chat, isOpen: true, opensNext: showsBeside)
                 } label: {

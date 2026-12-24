@@ -20,6 +20,14 @@ struct OrbitMobileAskChatList: View {
         }
     }
 
+    private struct RowKey: Equatable {
+        let snapshot: OrbitAskSidebarRowSnapshot
+        let showHost: Bool
+        let isShown: Bool
+        let isDeleting: Bool
+        let isBeside: Bool
+    }
+
     // MARK: - Variables
 
     let model: MobileBrowserRootModel
@@ -43,27 +51,36 @@ struct OrbitMobileAskChatList: View {
     // MARK: - Body
 
     var body: some View {
+        let ask = model.askStore
         let shelves = model.chats(matching: query, shelvesWorking: shelvesWorking)
+        let shownChatID = model.shownChat?.id
+        let showHost = model.pairedMacs.count > 1 && ask?.shownMac == nil
+        let now = Date()
         List {
-            section("Pinned", shelves.pinned)
-            if let ask = model.askStore, groupsByFolder, query.isEmpty, !folders.isEmpty {
-                ForEach(ask.folderGroups(of: shelves.active + shelves.working)) { folderSection($0, ask: ask) }
+            section("Pinned", shelves.pinned, ask: ask, shownChatID: shownChatID, showHost: showHost, now: now)
+            if let ask, groupsByFolder, query.isEmpty, !folders.isEmpty {
+                ForEach(ask.folderGroups(of: shelves.active + shelves.working)) {
+                    folderSection($0, ask: ask, shownChatID: shownChatID, showHost: showHost, now: now)
+                }
             } else {
-                section("Active", shelves.active)
-                section("Working", shelves.working)
+                section("Active", shelves.active, ask: ask, shownChatID: shownChatID, showHost: showHost, now: now)
+                section("Working", shelves.working, ask: ask, shownChatID: shownChatID, showHost: showHost, now: now)
             }
-            section("Other Spaces", shelves.elsewhere)
+            section(
+                "Other Spaces", shelves.elsewhere, ask: ask, shownChatID: shownChatID, showHost: showHost, now: now)
             if !shelves.settled.isEmpty {
                 Section(isExpanded: query.isEmpty ? $showsSettled : .constant(true)) {
-                    ForEach(shelves.settled) { row($0) }
+                    ForEach(shelves.settled) {
+                        row($0, ask: ask, shownChatID: shownChatID, showHost: showHost, now: now)
+                    }
                 } header: {
                     Text("Settled")
                 }
                 // Closed, it still shows the chat that is open.
                 if !showsSettled, query.isEmpty,
-                    let open = shelves.settled.first(where: { $0.id == model.shownChat?.id })
+                    let open = shelves.settled.first(where: { $0.id == shownChatID })
                 {
-                    row(open)
+                    row(open, ask: ask, shownChatID: shownChatID, showHost: showHost, now: now)
                 }
             }
         }
@@ -105,16 +122,25 @@ struct OrbitMobileAskChatList: View {
     // MARK: - Actions - Rows
 
     @ViewBuilder
-    private func section(_ title: LocalizedStringKey, _ chats: [BrowserAskThread]) -> some View {
+    private func section(
+        _ title: LocalizedStringKey, _ chats: [BrowserAskThread], ask: AskSessionStore?, shownChatID: UUID?,
+        showHost: Bool, now: Date
+    ) -> some View {
         if !chats.isEmpty {
-            Section(title) { ForEach(chats) { row($0) } }
+            Section(title) {
+                ForEach(chats) { row($0, ask: ask, shownChatID: shownChatID, showHost: showHost, now: now) }
+            }
         }
     }
 
-    private func folderSection(_ group: AskFolderGroup, ask: AskSessionStore) -> some View {
+    private func folderSection(
+        _ group: AskFolderGroup, ask: AskSessionStore, shownChatID: UUID?, showHost: Bool, now: Date
+    ) -> some View {
         let isExpanded = closedFolders.isExpanded(group.id)
         return Section(isExpanded: isExpanded) {
-            ForEach(group.chats) { row($0, group: group) }
+            ForEach(group.chats) {
+                row($0, ask: ask, shownChatID: shownChatID, showHost: showHost, now: now, group: group)
+            }
         } header: {
             OrbitAskFolderHeader(
                 ask: ask, group: group, isExpanded: isExpanded.wrappedValue, onNewChat: { model.startNewChat(in: $0) },
@@ -123,45 +149,54 @@ struct OrbitMobileAskChatList: View {
     }
 
     @ViewBuilder
-    private func row(_ chat: BrowserAskThread, group: AskFolderGroup? = nil) -> some View {
-        if let ask = model.askStore {
+    private func row(
+        _ chat: BrowserAskThread, ask: AskSessionStore?, shownChatID: UUID?, showHost: Bool, now: Date,
+        group: AskFolderGroup? = nil
+    ) -> some View {
+        if let ask {
+            let chatID = chat.id
             let snapshot = OrbitAskSidebarRowSnapshot.from(
-                thread: chat, ask: ask, space: model.browser.otherSpace(of: chat, in: ask), group: group)
-            let isShown = chat.id == model.shownChat?.id
-            Button {
-                model.openChat(chat)
-                // The person came to read.
-                model.send(.focusChanged(false))
-            } label: {
-                OrbitAskSidebarRowContent(
-                    snapshot: snapshot, showHost: model.pairedMacs.count > 1 && ask.shownMac == nil, isSelected: isShown
-                )
-                .contentShape(.rect)
-            }
-            .tint(.primary)
-            .listRowBackground(
-                RoundedRectangle(cornerRadius: 12).fill(.fill.secondary.opacity(isShown ? 1 : 0))
-            )
-            .accessibilityAddTraits(isShown ? .isSelected : [])
-            .askChatSwipes(for: chat, perform: perform)
-            .confirmationDialog(
-                "Delete Chat?",
-                isPresented: Binding(get: { dialog?.deleting?.id == chat.id }, set: { if !$0 { dialog = nil } }),
-                titleVisibility: .visible
-            ) {
-                Button("Delete", role: .destructive) { model.perform(.delete, on: chat) }
-            } message: {
-                Text("“\(chat.title)” will be permanently deleted.")
-            }
-            .contextMenu {
-                OrbitMobileAskChatMenu(model: model, chat: chat, opensNext: isBeside)
-                Divider()
-                Button("Rename", systemImage: "pencil") {
-                    newTitle = chat.title
-                    dialog = .rename(chat)
+                thread: chat, ask: ask, space: model.browser.otherSpace(of: chat, in: ask), group: group, now: now)
+            let isShown = chatID == shownChatID
+            let isDeleting = dialog?.deleting?.id == chatID
+            let key = RowKey(
+                snapshot: snapshot, showHost: showHost, isShown: isShown, isDeleting: isDeleting, isBeside: isBeside)
+            OrbitMobileAskKeptRow(key: key) {
+                Button {
+                    model.openChat(ask.thread(chatID) ?? chat)
+                    // The person came to read.
+                    model.send(.focusChanged(false))
+                } label: {
+                    OrbitAskSidebarRowContent(snapshot: snapshot, showHost: showHost, isSelected: isShown)
+                        .contentShape(.rect)
                 }
-                AskChatActionButton(action: .delete, chat: chat, perform: perform)
+                .tint(.primary)
+                .listRowBackground(
+                    RoundedRectangle(cornerRadius: 12).fill(.fill.secondary.opacity(isShown ? 1 : 0))
+                )
+                .accessibilityAddTraits(isShown ? .isSelected : [])
+                .askChatSwipes(for: chat) { action, _ in perform(action, ask.thread(chatID) ?? chat) }
+                .confirmationDialog(
+                    "Delete Chat?",
+                    isPresented: Binding(get: { dialog?.deleting?.id == chatID }, set: { if !$0 { dialog = nil } }),
+                    titleVisibility: .visible
+                ) {
+                    Button("Delete", role: .destructive) { model.perform(.delete, on: ask.thread(chatID) ?? chat) }
+                } message: {
+                    Text("“\(snapshot.title)” will be permanently deleted.")
+                }
+                .contextMenu {
+                    let current = ask.thread(chatID) ?? chat
+                    OrbitMobileAskChatMenu(model: model, chat: current, opensNext: isBeside)
+                    Divider()
+                    Button("Rename", systemImage: "pencil") {
+                        newTitle = current.title
+                        dialog = .rename(current)
+                    }
+                    AskChatActionButton(action: .delete, chat: current) { action, _ in perform(action, current) }
+                }
             }
+            .equatable()
         }
     }
 
@@ -172,6 +207,16 @@ struct OrbitMobileAskChatList: View {
         }
         model.perform(action, on: chat, opensNext: isBeside)
     }
+}
+
+/// Leaves a chat row unchanged while its display snapshot and selection state match, like Mac's `OrbitAskKept`.
+private struct OrbitMobileAskKeptRow<Key: Equatable, Content: View>: View, Equatable {
+    let key: Key
+    @ViewBuilder let content: () -> Content
+
+    nonisolated static func == (left: Self, right: Self) -> Bool { left.key == right.key }
+
+    var body: some View { content() }
 }
 
 /// The list's name, its folders and its search: in the title bar when it has
