@@ -253,14 +253,13 @@ final class MobilePageAutofill: PageAutofilling {
         bar = view
     }
 
-    /// The best account, and a menu of all where there are more.
+    /// The best account by its name, and a menu of all where there are more.
     private func items(for offer: Offer) -> [UIBarButtonItem] {
         guard case .accounts(let accounts) = offer, let best = accounts.first else {
             return [
-                UIBarButtonItem(
-                    title: String(localized: "Suggest New Password"), image: UIImage(systemName: "key.fill"),
-                    primaryAction: UIAction(title: String(localized: "Suggest New Password")) { [weak self] _ in
-                        Task { await self?.takeStrongPassword() }
+                item(
+                    UIAction(title: String(localized: "Suggest New Password"), image: UIImage(systemName: "key.fill")) {
+                        [weak self] _ in Task { await self?.takeStrongPassword() }
                     })
             ]
         }
@@ -271,12 +270,26 @@ final class MobilePageAutofill: PageAutofilling {
                 Task { await self?.take(account) }
             }
         }
-        let first = UIBarButtonItem(primaryAction: action(best))
-        guard accounts.count > 1 else { return [first] }
+        guard accounts.count > 1 else { return [item(action(best))] }
         let more = UIBarButtonItem(
             title: String(localized: "More Accounts"), image: UIImage(systemName: "chevron.up.chevron.down"),
             menu: UIMenu(children: accounts.map(action)))
-        return [first, more]
+        return [item(action(best)), more]
+    }
+
+    /// An item with its words beside its symbol, where the bar shows one or the other.
+    private func item(_ action: UIAction) -> UIBarButtonItem {
+        var look = UIButton.Configuration.plain()
+        look.image = action.image
+        look.title = action.title
+        look.imagePadding = 6
+        look.titleLineBreakMode = .byTruncatingMiddle
+        look.baseForegroundColor = .label
+        look.preferredSymbolConfigurationForImage = .init(textStyle: .footnote)
+        let button = UIButton(configuration: look, primaryAction: action)
+        button.accessibilityHint = String(localized: "Fills this page")
+        button.widthAnchor.constraint(lessThanOrEqualToConstant: 280).isActive = true
+        return UIBarButtonItem(customView: button)
     }
 
     /// Takes the bar away.
