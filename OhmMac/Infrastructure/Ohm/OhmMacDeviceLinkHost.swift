@@ -25,6 +25,7 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
     private var pendingAccessRequests: Set<String> = []
     private let linkRequestPanel = DeviceLinkRequestPanel()
     private let mover: OhmChatMover
+    private let takeover: OhmTakeoverHost
     private var server: DeviceLinkHostServer?
     private var streamSequenceByThread: [UUID: (turnID: UUID, sequence: Int)] = [:]
     private var eventContinuation: AsyncStream<(threadID: UUID, event: LinkStreamEvent)>.Continuation?
@@ -51,6 +52,7 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
                 },
                 takeChat: { arrival, mac in try await bridge.call(mac) { try await $0.takeChat(arrival) } }),
             ask: ask)
+        takeover = OhmTakeoverHost(application: application, bridge: bridge, ask: ask)
     }
 
     // MARK: - Actions - Hosting
@@ -83,6 +85,7 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
         listeningPort = nil
         accessApprovals.dismissAll()
         pendingAccessRequests.removeAll()
+        await takeover.stopAll(reason: .hostStopped)
         stopEventBroadcaster()
         chatsTask?.cancel()
         await server?.stopHosting()
@@ -112,6 +115,10 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
 
     func setAccess(_ access: BrowserDeviceLinkAccess, for id: UUID) async {
         await server?.updatePeerScope(id: id, scope: OhmDeviceLinkBridge.scope(for: access))
+    }
+
+    func setRemoteTakeover(_ allowed: Bool, for id: UUID) async {
+        await server?.updatePeerTakeoverPermission(id: id, allowed: allowed)
     }
 
     private func startEventBroadcaster(for server: DeviceLinkHostServer) {
@@ -170,6 +177,10 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
                 await self?.didLink()
             },
             onPeerLeft: { [weak self] id in await self?.view(nil, on: id) },
+            onSessionEnded: { [weak self] fingerprint, sessionID, peerID in
+                await self?.takeover.handleSessionEnded(
+                    fingerprint: fingerprint, sessionID: sessionID, peerID: peerID)
+            },
             onLinkRequest: { [weak self] id, request in await self?.ask(about: request, id: id) },
             onConnectionsChange: { [weak self] connected in await self?.follow(connected) })
         await server.register(
@@ -196,6 +207,8 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
                 },
                 onSendChatMessage: { [weak self] request, _ in await self?.send(request) },
                 onStopChatSession: { [weak self] id, turnID, _ in await self?.stop(id, turnID: turnID) ?? false },
+                onRevokeLease: { [weak self] id, _ in await self?.revokeLease(id) ?? false },
+                onRestoreLease: { [weak self] id, _ in await self?.restoreLease(id) ?? false },
                 onChangeChat: { [weak self] id, change in await self?.change(id, change) ?? false },
                 onChangeFolder: { [weak self] path, settings in await self?.changeFolder(path, settings) ?? false },
                 onBrowseFolders: { await OhmWorkspaceService().browse($0) },
@@ -261,6 +274,7 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
             ApprovalsLinkCapability { [weak self] decision, _ in
                 await self?.answer(decision) ?? false
             })
+        await server.register(takeover.attach(server: server))
         if let engine = bridge.syncEngine { await server.register(SyncLinkCapability(engine: engine)) }
         return server
     }
@@ -667,6 +681,16 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
         return true
     }
 
+    private func revokeLease(_ id: UUID) async -> Bool {
+        guard let ask = ask(), let thread = ask.thread(id), isShareableThread(thread) else { return false }
+        return await ask.revokeLeaseFromRemote(id)
+    }
+
+    private func restoreLease(_ id: UUID) async -> Bool {
+        guard let ask = ask(), let thread = ask.thread(id), isShareableThread(thread) else { return false }
+        return await ask.restoreLeaseFromRemote(id)
+    }
+
     private func run(_ request: RemoteAskRequest) -> RemoteAskResponse? {
         guard
             let thread = ask()?.hostTurn(
@@ -782,7 +806,9 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
             kind: approval.kind.rawValue, candidatePath: approval.candidatePath, detail: approval.detail,
             fieldDiffs: approval.fieldDiffs.isEmpty ? nil : approval.fieldDiffs,
             actionVerb: approval.actionVerb,
-            isUndoable: approval.isUndoable ? true : nil, reason: approval.reason, alwaysTitle: approval.alwaysTitle)
+            isUndoable: approval.isUndoable ? true : nil, reason: approval.reason, alwaysTitle: approval.alwaysTitle,
+            signInNeed: approval.signInNeed,
+            canTakeover: approval.canTakeover ? true : nil)
     }
 
     private static func actionReceipt(_ receipt: BrowserAskActionReceipt) -> RemoteChatActionReceipt {

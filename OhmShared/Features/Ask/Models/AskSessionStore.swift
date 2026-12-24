@@ -290,6 +290,10 @@ final class AskSessionStore {
     @ObservationIgnored private var prewarmTask: Task<Void, Never>?
     /// The answers still on their way to the paired Mac that asked, by approval ID.
     private(set) var answerDeliveries: [UUID: AskAnswerDelivery] = [:]
+    /// Active remote Live Page takeover presentation shown over Ask (never a new window on Mac).
+    var activeTakeover: AskTakeoverRequest?
+    /// Client coordinator for remote Live Page sessions, 2FA code handoff, and remote agent surfaces.
+    @ObservationIgnored let takeover: AskTakeoverController
 
     // MARK: - Initializers
 
@@ -302,6 +306,7 @@ final class AskSessionStore {
         self.local = local
         self.remote = remote
         self.deviceLink = deviceLink
+        self.takeover = AskTakeoverController(bridge: deviceLink.bridge)
         self.archive = archive
         self.lastFolders = lastFolders
         macArchive = OhmLocalArchive(
@@ -1977,9 +1982,70 @@ final class AskSessionStore {
         guard let thread = thread(id) else { return }
         leaseGates[id]?.userTakeOver()
         let backend = backend(for: thread.hostDeviceID)
-        Task { await backend.revokeLease(threadID: id, tabID: thread.boundTabID) }
+        Task {
+            await backend.revokeLease(
+                threadID: id, tabID: thread.boundTabID,
+                remoteSessionID: thread.remoteSessionID, hostDeviceID: thread.hostDeviceID)
+        }
         stop(id)
         update(id) { $0.leaseHeldByUser = true }
+        if thread.hostDeviceID != nil {
+            openRemoteTakeover(forChat: thread, isManualTakeover: true)
+        }
+    }
+
+    /// Opens interactive Live Page for a waiting remote approval without stopping the turn.
+    func openRemoteTakeover(for approval: BrowserAskApproval, in thread: BrowserAskThread) {
+        guard let hostID = thread.hostDeviceID, let sessionID = thread.remoteSessionID else { return }
+        activeTakeover = AskTakeoverRequest(
+            hostDeviceID: hostID,
+            hostName: hostName(for: hostID),
+            chatID: thread.id,
+            remoteSessionID: sessionID,
+            target: .approval(approvalID: approval.id),
+            title: approval.summary,
+            siteHost: approval.site,
+            isManualTakeover: false
+        )
+    }
+
+    /// Opens interactive Live Page for a specific remote agent tab or app card.
+    func openRemoteTakeover(for surface: AskRemoteSurface, in thread: BrowserAskThread) {
+        guard let hostID = thread.hostDeviceID, let sessionID = thread.remoteSessionID else { return }
+        activeTakeover = AskTakeoverRequest(
+            hostDeviceID: hostID,
+            hostName: hostName(for: hostID),
+            chatID: thread.id,
+            remoteSessionID: sessionID,
+            target: .surface(surfaceID: surface.id),
+            title: surface.title,
+            siteHost: surface.siteHost ?? surface.title,
+            isManualTakeover: thread.leaseHeldByUser
+        )
+    }
+
+    /// Opens interactive Live Page for a remote chat's active target (e.g., manual Take Over).
+    func openRemoteTakeover(forChat thread: BrowserAskThread, isManualTakeover: Bool) {
+        guard let hostID = thread.hostDeviceID, let sessionID = thread.remoteSessionID else { return }
+        activeTakeover = AskTakeoverRequest(
+            hostDeviceID: hostID,
+            hostName: hostName(for: hostID),
+            chatID: thread.id,
+            remoteSessionID: sessionID,
+            target: .chat,
+            title: thread.title,
+            siteHost: thread.title,
+            isManualTakeover: isManualTakeover
+        )
+    }
+
+    func dismissRemoteTakeover() {
+        activeTakeover = nil
+    }
+
+    func hostName(for hostDeviceID: UUID?) -> String {
+        guard let hostDeviceID else { return String(localized: "This Mac") }
+        return deviceLink.pairedMacs.first { $0.id == hostDeviceID }?.name ?? String(localized: "Mac")
     }
 
     /// The person hands the page back to thread `id`'s hand, which goes on with the task it was stopped in, from the
@@ -1991,7 +2057,9 @@ final class AskSessionStore {
         let backend = backend(for: thread.hostDeviceID)
         let wasStopped = thread.turns.last?.state == .stopped
         Task { [weak self] in
-            await backend.restoreLease(threadID: id, tabID: thread.boundTabID)
+            await backend.restoreLease(
+                threadID: id, tabID: thread.boundTabID,
+                remoteSessionID: thread.remoteSessionID, hostDeviceID: thread.hostDeviceID)
             guard wasStopped, let self, let current = self.thread(id), !current.isRunning, !current.leaseHeldByUser
             else {
                 return
@@ -2000,6 +2068,37 @@ final class AskSessionStore {
                 String(localized: "I’m done with the page. Go on with the task from how it is now."), in: id,
                 clearsPendingAttachments: false, continues: true)
         }
+    }
+
+    /// Applies a remote peer's Take Over lease revocation on this host Mac.
+    func revokeLeaseFromRemote(_ id: UUID) async -> Bool {
+        guard let thread = thread(id), thread.hostDeviceID == nil else { return false }
+        leaseGates[id]?.userTakeOver()
+        await backend(for: nil).revokeLease(threadID: id, tabID: thread.boundTabID)
+        stop(id)
+        update(id) { $0.leaseHeldByUser = true }
+        return true
+    }
+
+    /// Applies a remote peer's Hand Back lease restoration on this host Mac.
+    func restoreLeaseFromRemote(_ id: UUID) async -> Bool {
+        guard let thread = thread(id), thread.hostDeviceID == nil else { return false }
+        beginLease(id)
+        update(id) { $0.leaseHeldByUser = false }
+        await backend(for: nil).restoreLease(threadID: id, tabID: thread.boundTabID)
+        return true
+    }
+
+    /// Appends a secret-free receipt to the latest turn of `threadID` after a remote Live Page handoff.
+    func recordTakeoverReceipt(in threadID: UUID, summary: String, detail: String? = nil) {
+        guard let turnID = thread(threadID)?.turns.last?.id else { return }
+        let receipt = BrowserAskActionReceipt(
+            outcome: .allowed,
+            summary: ApprovalTextSanitizer.sanitize(summary),
+            detail: detail.map(ApprovalTextSanitizer.sanitize)
+        )
+        setTurn(turnID, in: threadID) { $0.actionReceipts.append(receipt) }
+        save()
     }
 
     func togglePin(_ id: UUID) {

@@ -29,14 +29,40 @@ struct OrbitApprovalCard: View {
     /// Whether the person may still answer, asked again as they do.
     var canAnswer: () -> Bool = { true }
     var willPickFolder: () -> Void = {}
+    /// Opens a local tab in place without stopping a waiting sign-in turn.
+    var onOpenLocalTab: ((UUID) -> Void)? = nil
 
     @State private var showsDetail = false
     @State private var showsPathEntry = false
     @State private var typedPath = ""
+    @State private var oneTimeCode = ""
+    @State private var isSubmittingCode = false
+    @State private var codeError: String?
 
     private var isRemoteHost: Bool { thread.hostDeviceID != nil }
-    private var isResolving: Bool { ask.answerDeliveries[approval.id] == .sending }
+    private var isResolving: Bool { ask.answerDeliveries[approval.id] == .sending || isSubmittingCode }
     private var opensSettings: Bool { approval.app?.opensSettings == true }
+    private var isRemoteCodePrompt: Bool {
+        isRemoteHost && approval.asksToSignIn && approval.signInNeed == .code
+    }
+    private var canOpenRemotePage: Bool {
+        isRemoteHost && (approval.canTakeover || approval.asksToSignIn) && approval.kind == .action
+    }
+    private var showsRemotePreview: Bool {
+        canOpenRemotePage && !isRemoteCodePrompt && !approval.isPayment
+    }
+    private var remotePreviewData: Data? {
+        ask.takeover.surfaces(for: thread.id).first(where: { $0.previewJPEG != nil })?.previewJPEG
+    }
+    private var displayedReason: String? {
+        guard let raw = approval.reason?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else {
+            return nil
+        }
+        if isRemoteHost, raw.contains("Click the page to open it") {
+            return String(localized: "Ask carries on automatically once you’re done.")
+        }
+        return raw
+    }
 
     private var folder: String? {
         let path = (approval.candidatePath ?? thread.workspacePath)?.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -88,7 +114,7 @@ struct OrbitApprovalCard: View {
     }
 
     private var canTakeOver: Bool {
-        approval.kind == .action && approval.app == nil && thread.boundTabID != nil
+        !approval.asksToSignIn && approval.kind == .action && approval.app == nil && thread.boundTabID != nil
     }
 
     private var needsPath: Bool { showsPathEntry || (isRemoteHost && approval.kind == .workspaceMissing) }
@@ -118,12 +144,20 @@ struct OrbitApprovalCard: View {
                         .lineLimit(1)
                         .truncationMode(.middle)
                 }
-                if let reason = approval.reason, !reason.isEmpty {
+                if let reason = displayedReason {
                     Text(verbatim: reason)
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
+            }
+
+            if showsRemotePreview {
+                remotePreviewThumbnail
+            }
+
+            if isRemoteCodePrompt {
+                remoteCodeEntry
             }
 
             if !fields.isEmpty {
@@ -173,6 +207,10 @@ struct OrbitApprovalCard: View {
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
                 }
+            } else if let codeError {
+                Label(codeError, systemImage: "exclamationmark.triangle")
+                    .font(.subheadline)
+                    .foregroundStyle(OhmStatusTone.danger.color)
             } else if ask.answerDeliveries[approval.id] == .failed {
                 Label("Could not deliver decision. Try again.", systemImage: "exclamationmark.triangle")
                     .font(.subheadline)
@@ -187,6 +225,15 @@ struct OrbitApprovalCard: View {
             if hasSurface {
                 RoundedRectangle(cornerRadius: 12, style: .continuous).fill(.fill.quaternary)
             }
+        }
+        .task(id: showsRemotePreview ? approval.id : nil) {
+            guard showsRemotePreview,
+                let hostID = thread.hostDeviceID,
+                let sessionID = thread.remoteSessionID,
+                remotePreviewData == nil
+            else { return }
+            await ask.takeover.refreshSurfaces(
+                for: thread.id, remoteSessionID: sessionID, hostDeviceID: hostID, includePreviews: true)
         }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier(accessibilityPrefix)
@@ -225,6 +272,14 @@ struct OrbitApprovalCard: View {
             Button(approval.asksToSignIn ? "Not Now" : "Don’t Allow") { answer(false) }
                 .accessibilityIdentifier("\(accessibilityPrefix)-skip")
 
+            if canOpenRemotePage {
+                Button("Open Page", systemImage: "macwindow", action: openRemotePage)
+                    .accessibilityIdentifier("\(accessibilityPrefix)-open-page")
+            } else if !isRemoteHost, approval.asksToSignIn, let tabID = approval.tabID, let onOpenLocalTab {
+                Button("Open Page", systemImage: "macwindow") { onOpenLocalTab(tabID) }
+                    .accessibilityIdentifier("\(accessibilityPrefix)-open-page")
+            }
+
             #if os(iOS)
                 if canTakeOver {
                     Button("Take Over", action: takeOver)
@@ -232,14 +287,57 @@ struct OrbitApprovalCard: View {
                 }
             #endif
 
-            primaryButton
-                .buttonStyle(.borderedProminent)
-                .disabled(needsPath && !path.hasPrefix("/"))
-                .accessibilityIdentifier("\(accessibilityPrefix)-allow")
+            if !isRemoteCodePrompt {
+                primaryButton
+                    .buttonStyle(.borderedProminent)
+                    .disabled(needsPath && !path.hasPrefix("/"))
+                    .accessibilityIdentifier("\(accessibilityPrefix)-allow")
+            }
         }
         .buttonStyle(.bordered)
         .controlSize(Self.controlSize)
         .disabled(isResolving)
+    }
+
+    @ViewBuilder
+    private var remotePreviewThumbnail: some View {
+        if let data = remotePreviewData, let cgImage = AskTakeoverDecoder.decodeJPEG(data) {
+            Button(action: openRemotePage) {
+                Image(decorative: cgImage, scale: 1)
+                    .resizable()
+                    .aspectRatio(contentMode: .fill)
+                    .frame(maxWidth: .infinity, maxHeight: 150)
+                    .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    .overlay {
+                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                            .strokeBorder(.separator, lineWidth: 0.5)
+                    }
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Open Live Page preview")
+        }
+    }
+
+    private var remoteCodeEntry: some View {
+        HStack(spacing: 8) {
+            TextField("Verification code", text: $oneTimeCode)
+                .textFieldStyle(.roundedBorder)
+                .textContentType(.oneTimeCode)
+                #if os(iOS)
+                    .keyboardType(.asciiCapable)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                #endif
+                .onSubmit { submitCode() }
+                .disabled(isResolving)
+                .accessibilityIdentifier("\(accessibilityPrefix)-otp-field")
+
+            Button("Continue", action: submitCode)
+                .buttonStyle(.borderedProminent)
+                .controlSize(Self.controlSize)
+                .disabled(isResolving || oneTimeCode.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                .accessibilityIdentifier("\(accessibilityPrefix)-otp-submit")
+        }
     }
 
     @ViewBuilder
@@ -317,6 +415,32 @@ struct OrbitApprovalCard: View {
 
     private func takeOver() {
         if canAnswer() { ask.takeOver(thread.id) }
+    }
+
+    private func openRemotePage() {
+        guard canAnswer() else { return }
+        ask.openRemoteTakeover(for: approval, in: thread)
+    }
+
+    private func submitCode() {
+        guard canAnswer(),
+            let hostID = thread.hostDeviceID,
+            let sessionID = thread.remoteSessionID
+        else { return }
+        let code = oneTimeCode.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !code.isEmpty else { return }
+        isSubmittingCode = true
+        codeError = nil
+        Task {
+            let result = await ask.takeover.submitOneTimeCode(
+                code, chatID: sessionID, approvalID: approval.id, hostDeviceID: hostID)
+            isSubmittingCode = false
+            if result.accepted {
+                oneTimeCode = ""
+            } else {
+                codeError = result.errorMessage ?? String(localized: "Could not send code. Try Open Page.")
+            }
+        }
     }
 
     private func chooseOtherFolder() {

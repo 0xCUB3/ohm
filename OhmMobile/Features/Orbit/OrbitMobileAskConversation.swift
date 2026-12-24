@@ -26,8 +26,23 @@ struct OrbitMobileAskConversation: View {
     private var margin: CGFloat { horizontalSizeClass == .regular ? 24 : 16 }
 
     /// The chat being read, which clears its unread mark.
+    /// Keeps `viewedID` active while a Live Page takeover sheet/cover is open so the host Mac does not re-notify.
     private var viewedID: UUID? {
-        scenePhase == .active && model.presentation.sheet == nil ? chatID : nil
+        scenePhase == .active && (model.presentation.sheet == nil || ask?.activeTakeover != nil) ? chatID : nil
+    }
+
+    private var iPadTakeoverBinding: Binding<AskTakeoverRequest?> {
+        Binding(
+            get: { horizontalSizeClass == .regular ? ask?.activeTakeover : nil },
+            set: { if $0 == nil { ask?.dismissRemoteTakeover() } }
+        )
+    }
+
+    private var iPhoneTakeoverBinding: Binding<AskTakeoverRequest?> {
+        Binding(
+            get: { horizontalSizeClass != .regular ? ask?.activeTakeover : nil },
+            set: { if $0 == nil { ask?.dismissRemoteTakeover() } }
+        )
     }
 
     // MARK: - Body
@@ -55,6 +70,22 @@ struct OrbitMobileAskConversation: View {
         }
         .onChange(of: viewedID, initial: true) { _, id in ask?.setViewedThread(id, forSurface: surfaceID) }
         .onDisappear { ask?.setViewedThread(nil, forSurface: surfaceID) }
+        .sheet(item: iPadTakeoverBinding) { request in
+            if let ask {
+                OrbitAskTakeoverView(
+                    request: request, controller: ask.takeover, ask: ask,
+                    onDismiss: { ask.dismissRemoteTakeover() }
+                )
+            }
+        }
+        .fullScreenCover(item: iPhoneTakeoverBinding) { request in
+            if let ask {
+                OrbitAskTakeoverView(
+                    request: request, controller: ask.takeover, ask: ask,
+                    onDismiss: { ask.dismissRemoteTakeover() }
+                )
+            }
+        }
     }
 
     // MARK: - Actions - Subviews
@@ -71,7 +102,8 @@ struct OrbitMobileAskConversation: View {
     }
 
     private func transcript(of chat: BrowserAskThread, in ask: AskSessionStore) -> some View {
-        OrbitAskTranscriptScrollView(
+        let remoteSurfaces = chat.hostDeviceID != nil ? ask.takeover.surfaces(for: chat.id) : []
+        return OrbitAskTranscriptScrollView(
             scrollIdentity: chat.id,
             isRunning: chat.isRunning,
             bottomInset: 12,
@@ -81,6 +113,55 @@ struct OrbitMobileAskConversation: View {
             pace: pace,
             places: places
         ) {
+            if !remoteSurfaces.isEmpty {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 10) {
+                        ForEach(remoteSurfaces) { surface in
+                            Button {
+                                ask.openRemoteTakeover(for: surface, in: chat)
+                            } label: {
+                                VStack(alignment: .leading, spacing: 5) {
+                                    ZStack {
+                                        if let data = surface.previewJPEG,
+                                            let cgImage = AskTakeoverDecoder.decodeJPEG(data)
+                                        {
+                                            Image(decorative: cgImage, scale: 1)
+                                                .resizable()
+                                                .aspectRatio(contentMode: .fill)
+                                        } else {
+                                            Image(systemName: surface.kind == .app ? "macwindow" : "globe")
+                                                .foregroundStyle(.secondary)
+                                        }
+                                    }
+                                    .frame(width: 148, height: 84)
+                                    .background(.fill.tertiary)
+                                    .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                                    .overlay {
+                                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                            .strokeBorder(.separator, lineWidth: 0.5)
+                                    }
+                                    HStack(spacing: 4) {
+                                        if surface.isWorking {
+                                            OrbitQuietProgressRing(size: 10)
+                                        } else {
+                                            Image(systemName: surface.kind == .app ? "macwindow" : "globe")
+                                                .font(.caption2)
+                                        }
+                                        Text(verbatim: surface.title)
+                                            .font(.caption)
+                                            .lineLimit(1)
+                                    }
+                                    .foregroundStyle(.secondary)
+                                    .frame(width: 148, alignment: .leading)
+                                }
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                    .padding(.horizontal, margin)
+                    .padding(.top, 8)
+                }
+            }
             OrbitAskTurns(turns: chat.turns, places: places, spacing: 20) { index, turn in
                 VStack(alignment: .leading, spacing: 14) {
                     if index > 0,
@@ -136,6 +217,18 @@ struct OrbitMobileAskConversation: View {
             fileOpener.onFailure = { message in
                 model.pages.notices.show(.failure(message))
             }
+        }
+        .task(id: "\(chat.id)-\(chat.isRunning)-\(chat.turns.last?.steps.count ?? 0)") {
+            guard viewedID == chat.id,
+                let hostID = chat.hostDeviceID,
+                let sessionID = chat.remoteSessionID
+            else { return }
+            repeat {
+                await ask.takeover.refreshSurfaces(
+                    for: chat.id, remoteSessionID: sessionID, hostDeviceID: hostID, includePreviews: true)
+                guard chat.isRunning, !Task.isCancelled else { return }
+                try? await Task.sleep(for: .seconds(3))
+            } while chat.isRunning && !Task.isCancelled
         }
         .onChange(of: chat.id, initial: true) { model.askQuoting.open(chat.id, in: ask) }
         .onChange(of: model.askQuoting.losses) {

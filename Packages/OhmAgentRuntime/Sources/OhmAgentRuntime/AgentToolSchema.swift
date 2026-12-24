@@ -123,6 +123,8 @@ public struct AgentApprovalRequest: Sendable, Equatable, Codable {
     public var folder: String?
     /// The Mac app the action works in, for `computer`.
     public var appName: String?
+    /// What only the person can complete on the page when `toolName == AgentToolDispatcher.signInTool`.
+    public var signInNeed: SignInNeed?
 
     public init(
         requestID: UUID = UUID(),
@@ -140,7 +142,8 @@ public struct AgentApprovalRequest: Sendable, Equatable, Codable {
         opensNewSite: Bool = false,
         signedInTextSource: String? = nil,
         needsOwnYes: Bool = false,
-        reason: String? = nil
+        reason: String? = nil,
+        signInNeed: SignInNeed? = nil
     ) {
         self.requestID = requestID
         self.toolName = toolName
@@ -158,6 +161,7 @@ public struct AgentApprovalRequest: Sendable, Equatable, Codable {
         self.signedInTextSource = signedInTextSource
         self.needsOwnYes = needsOwnYes
         self.reason = reason
+        self.signInNeed = signInNeed
     }
 
     /// What the person is asked when an agent wants to use `tool`, one of its own: the command it runs, or the file it
@@ -2930,13 +2934,17 @@ public actor AgentToolDispatcher {
         return encodeJSON(output)
     }
 
-    /// Signs the tab in, and asks the person only for their yes to a saved sign-in and for what they alone can do,
-    /// each once.
+    /// Signs the tab in, asking the person for saved sign-in permission and for human-only steps
+    /// (2FA codes, CAPTCHAs, consent, manual sign-in). If the person taps Done while the page still
+    /// waits for the same step, re-asks cleanly up to a bounded retry count instead of bailing out.
     private func signIn(tabID: UUID, account: String?, bridge: any OhmBrowserBridge, context: AgentPolicyContext)
         async throws -> String
     {
         var turn = SignInTurn.begin(account: account)
-        var asked: Set<SignInNeed> = []
+        var attemptsByNeed: [SignInNeed: Int] = [:]
+        var totalPersonWaits = 0
+        let maxAttemptsPerNeed = 4
+        let maxTotalPersonWaits = 8
         while true {
             let outcome = try await bridge.signIn(tabID: tabID, turn)
             invalidatePendingGrantsOnMutation()
@@ -2964,7 +2972,10 @@ public actor AgentToolDispatcher {
                     asksAlways: true, context: context)
                 guard isAllowed else { throw OhmVaultError.deniedByPolicy(.never) }
                 turn = .allowed(id)
-            case .needsPerson(let need) where asked.insert(need).inserted:
+            case .needsPerson(let need)
+            where (attemptsByNeed[need, default: 0] < maxAttemptsPerNeed) && (totalPersonWaits < maxTotalPersonWaits):
+                attemptsByNeed[need, default: 0] += 1
+                totalPersonWaits += 1
                 try await wait(for: need, tabID: tabID, site: url, bridge: bridge, context: context)
                 turn = .personDone
             case .needsPerson(let need):
@@ -2983,7 +2994,8 @@ public actor AgentToolDispatcher {
         let request = AgentApprovalRequest(
             toolName: Self.signInTool, domain: URL(string: site)?.host ?? "", actionSummary: need.request,
             reversibility: .ohmCanUndo, tabID: tabID, targetOrigin: Self.strictCanonicalOrigin(forURLString: site),
-            reason: "Click the page to open it. Ask carries on by itself once you’re done.")
+            reason: "Ask carries on automatically once you’re done.",
+            signInNeed: need)
         guard let handler = context.approvalHandler else { throw AgentDispatchError.approvalRequired(request) }
         personWait.begin()
         defer { personWait.end() }
