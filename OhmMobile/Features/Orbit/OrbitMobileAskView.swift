@@ -53,6 +53,7 @@ struct OrbitMobileAskView: View {
                 }
             }
         }
+        .onChange(of: model.movedChat?.id) { if let chat = model.movedChat { model.openChat(chat) } }
     }
 
     // MARK: - Actions - Subviews

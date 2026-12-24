@@ -73,6 +73,10 @@ final class AskSessionStore {
     // MARK: - Variables
 
     /// Optional observer invoked for live local-thread turn events (used by `OhmMacDeviceLinkHost` for direct streaming).
+    /// Sends one of this Mac's own chats to another, where it can.
+    @ObservationIgnored var sendChat: ((ChatMoveRequest) async -> ChatMoveAnswer)?
+    /// The chats on their way to another Mac, and those that went.
+    var moves: [UUID: Move] = [:]
     @ObservationIgnored var onTurnEvent: ((UUID, UUID, BrowserAskEvent) -> Void)?
     /// Whether a Space is locked, which keeps every chat of it out of sight. Without it, every Space is.
     @ObservationIgnored var isSpaceLocked: ((UUID) -> Bool)?
@@ -725,6 +729,7 @@ final class AskSessionStore {
     /// Why `thread` can't take a prompt now, or nil when it can. Send and
     /// Retry both wait on it.
     func sendBlocker(in thread: BrowserAskThread?) -> String? {
+        if let id = thread?.id, case .underway(let mac) = moves[id] { return String(localized: "Moving to \(mac)…") }
         if let blocker = blocker(in: thread) { return blocker.guidance ?? blocker.title }
         if hasLockedAttachedPage(for: thread?.id) || thread.map(isVisible) == false {
             return String(localized: "Unlock the Space this chat uses to go on.")
@@ -2033,7 +2038,7 @@ final class AskSessionStore {
         spaceID: UUID? = nil, takenOutTabs: Set<UUID> = [], putBackTabs: Set<UUID> = [],
         attachments: [BrowserAskAttachment] = [], supportsHandwriting: Bool = false
     ) -> BrowserAskThread? {
-        guard runsLocally else { return nil }
+        guard runsLocally, sessionID.flatMap({ moves[$0] }) == nil else { return nil }
         // A chat's own folder may have gone since: its agent is told, and the chat goes on.
         if let workspacePath, workspacePath != sessionID.flatMap(thread)?.workspacePath, !Self.isFolder(workspacePath) {
             return nil
@@ -2495,6 +2500,12 @@ final class AskSessionStore {
 
     func save() {
         archive.writeSoon(threads.map(\.archived))
+    }
+
+    /// Writes the chats down before anything else happens.
+    func saveNow() {
+        save()
+        archive.flush()
     }
 
     private func initialModelTitle(providerID: String?, modelID: String?, hostDeviceID: UUID? = nil) -> String? {

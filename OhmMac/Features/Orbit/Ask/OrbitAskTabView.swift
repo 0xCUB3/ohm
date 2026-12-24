@@ -654,6 +654,7 @@ private struct OrbitAskTabContent: View {
                 }
                 AskChatActionButton(action: .copy, chat: thread, perform: perform)
                 if let model { AskChatSpaceMenu(chat: thread, ask: ask, browser: model.browser) }
+                AskChatMacMenu(chat: thread, ask: ask)
                 Divider()
                 if thread.workspacePath != nil {
                     Button("Folder Settings…", systemImage: "gearshape") {

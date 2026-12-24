@@ -191,6 +191,7 @@ struct OrbitMobilePromptOptions: View {
             OrbitAskFolderChoices(
                 ask: ask, selected: folder,
                 isRunning: isRunning && model.shownChat?.lifecycleState != .unreachable, onSelect: model.chooseFolder,
+                chatID: model.shownChat?.id,
                 onChooseOther: { browsedMac = $0 })
             if folder.path != nil {
                 Divider()

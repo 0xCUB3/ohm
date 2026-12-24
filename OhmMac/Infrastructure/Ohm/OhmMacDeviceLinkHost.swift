@@ -24,6 +24,7 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
     private let accessApprovals = BrowserAgentApprovals()
     private var pendingAccessRequests: Set<String> = []
     private let linkRequestPanel = DeviceLinkRequestPanel()
+    private let mover: OhmChatMover
     private var server: DeviceLinkHostServer?
     private var streamSequenceByThread: [UUID: (turnID: UUID, sequence: Int)] = [:]
     private var eventContinuation: AsyncStream<(threadID: UUID, event: LinkStreamEvent)>.Continuation?
@@ -42,6 +43,14 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
         self.application = application
         self.bridge = bridge
         self.ask = ask
+        mover = OhmChatMover(
+            application: application,
+            link: .init(
+                sendPiece: { piece, mac in
+                    try await bridge.call(mac, retryOnTransportError: true) { try await $0.sendPiece(piece) }
+                },
+                takeChat: { arrival, mac in try await bridge.call(mac) { try await $0.takeChat(arrival) } }),
+            ask: ask)
     }
 
     // MARK: - Actions - Hosting
@@ -184,6 +193,9 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
                 onChangeChat: { [weak self] id, change in await self?.change(id, change) ?? false },
                 onChangeFolder: { [weak self] path, settings in await self?.changeFolder(path, settings) ?? false },
                 onBrowseFolders: { await OhmWorkspaceService().browse($0) },
+                onMoveChat: { [weak self] request, peer in await self?.moveChat(request, for: peer.peerID) },
+                onTakePiece: { OhmChatMover.take($0) },
+                onTakeChat: { [weak self] arrival in await self?.mover.take(arrival) },
                 onViewChat: { [weak self] id, peer in await self?.view(id, on: peer.peerID) },
                 onFetchProviderSettings: { [weak self] forceRefresh in
                     let snapshot = await Task.detached(priority: .userInitiated) {
@@ -464,6 +476,23 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
         ask.keep(settings, for: path)
         return true
     }
+
+    /// Moves a chat for a linked device, to that device when it names no other, and lets go of it once it is there.
+    private func moveChat(_ request: ChatMoveRequest, for device: UUID) async -> ChatMoveAnswer {
+        guard let ask = ask(), let thread = ask.thread(request.sessionID), isShareableThread(thread),
+            ask.moves[thread.id] == nil
+        else { return .refused(String(localized: "The chat can’t move now.")) }
+        var request = request
+        request.destination = request.destination ?? device
+        ask.moves[thread.id] = .underway("")
+        let answer = await mover.send(request)
+        ask.moves[thread.id] = nil
+        if case .moved = answer { ask.deleteThread(thread.id) }
+        return answer
+    }
+
+    /// Sends one of this Mac's own chats, which the person moves here.
+    func send(_ request: ChatMoveRequest) async -> ChatMoveAnswer { await mover.send(request) }
 
     private func change(_ id: UUID, _ change: ChatChange) -> Bool {
         guard let ask = ask(), let thread = ask.thread(id), isShareableThread(thread) else { return false }

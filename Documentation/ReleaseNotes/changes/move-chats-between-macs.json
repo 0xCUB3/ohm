@@ -1,0 +1,10 @@
+{
+  "entries": [
+    {
+      "id": "move-chats-between-macs",
+      "category": "new",
+      "message": "Move a chat to another Mac with its whole conversation and the work in its folder. Git changes you haven’t committed or pushed come along, on the same branch.",
+      "platforms": ["mac", "ios"]
+    }
+  ]
+}

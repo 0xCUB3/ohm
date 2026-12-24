@@ -9,9 +9,16 @@ extension OhmIntelligenceHost {
     static func mac(_ application: BrowserMacApplication) -> OhmIntelligenceHost {
         OhmIntelligenceHost { [unowned application] in
             let browser = OhmOhmBrowserBridge(application: application)
+            var host: OhmMacDeviceLinkHost?
             let intelligence = OhmIntelligence(
                 local: { _, memory in OhmMacAskBackend(browser: browser, memory: memory) },
-                hosting: { bridge, ask in OhmMacDeviceLinkHost(application: application, bridge: bridge, ask: ask) })
+                hosting: { bridge, ask in
+                    host = OhmMacDeviceLinkHost(application: application, bridge: bridge, ask: ask)
+                    return host
+                })
+            intelligence.ask.sendChat = { [weak host] in
+                await host?.send($0) ?? .refused(String(localized: "Ask is closing."))
+            }
             intelligence.ask.openLink = {
                 browser.openLink($0, from: $1, inBackground: NSEvent.modifierFlags.contains(.command))
             }

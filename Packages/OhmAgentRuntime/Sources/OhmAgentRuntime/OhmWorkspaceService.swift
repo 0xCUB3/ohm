@@ -451,6 +451,13 @@ public actor OhmWorkspaceService {
         return locateResult([])
     }
 
+    /// The folders here that are checkouts of what `remote` is.
+    public func checkouts(of remote: String?) -> [String] {
+        guard let remote, let place = WorkspaceFolderFacts.hosted(remote) else { return [] }
+        return search(CandidateMatcher(query: nil, gitRemote: remote, branch: nil, filename: nil))
+            .filter { $0.remote.flatMap(WorkspaceFolderFacts.hosted) == place }.map(\.path)
+    }
+
     private func locateResult(_ candidates: [WorkspaceCandidate]) -> WorkspaceLocateResult {
         for candidate in candidates { locatedCandidatePaths.insert(candidate.path) }
         return WorkspaceLocateResult(

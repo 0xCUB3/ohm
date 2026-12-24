@@ -320,15 +320,17 @@ extension MobileBrowserRootModel {
         askStore?.stop(chat.id, turn: turn.id)
     }
 
+    /// The chat the shown one became on another Mac.
+    var movedChat: BrowserAskThread? {
+        guard let id = presentation.threadID, case .done(let moved) = askStore?.moves[id] else { return nil }
+        return askStore?.thread(moved)
+    }
+
     private func chooseMac(_ id: UUID) {
         guard pairedMacs.contains(where: { $0.id == id && $0.isReachable }) else { return }
         if let chat = shownChat {
-            guard id != chat.hostDeviceID, !chat.isRunning || chat.lifecycleState == .unreachable else { return }
-            if chat.remoteSessionID == nil {
-                askStore?.setHost(id, for: chat.id)
-            } else if let copy = askStore?.continueChat(chat.id, on: id) {
-                openChat(copy)
-            }
+            guard id != chat.hostDeviceID, !chat.isRunning, chat.turns.isEmpty else { return }
+            askStore?.setHost(id, for: chat.id)
         } else {
             send(.chooseMac(id))
         }
@@ -340,6 +342,7 @@ extension MobileBrowserRootModel {
     /// Has the chat work in `folder`, on that folder's Mac, starting the chat when there is none.
     func chooseFolder(_ folder: AskFolder) {
         guard let askStore, let mac = folder.hostID else { return }
+        if let chat = shownChat, !chat.turns.isEmpty { return askStore.setFolder(folder, for: chat.id) }
         chooseMac(mac)
         guard askMac?.id == mac else { return }
         let chat = shownChat

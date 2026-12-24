@@ -63,10 +63,16 @@ extension AskSessionStore {
         try await remote.browseFolders(request, on: mac)
     }
 
-    /// Has chat `id` work in `folder`, on that folder's Mac. A running chat stays on its Mac. One nobody wrote in yet
-    /// takes the agent the folder's chats start with.
+    /// Has chat `id` work in `folder`, on that folder's Mac, where the chat moves with what was said. A running chat
+    /// stays on its Mac. One nobody wrote in yet takes the agent the folder's chats start with.
     func setFolder(_ folder: AskFolder, for id: UUID) {
-        if thread(id)?.hostDeviceID != folder.hostID { setHost(folder.hostID, for: id) }
+        if let chat = thread(id), chat.hostDeviceID != folder.hostID {
+            guard chat.turns.isEmpty else {
+                guard let mac = macs(toMove: id).first(where: { $0.id == folder.hostID }) else { return }
+                return move(id, to: mac, bringsFolder: false, path: folder.path)
+            }
+            setHost(folder.hostID, for: id)
+        }
         guard let chat = thread(id), chat.hostDeviceID == folder.hostID else { return }
         setWorkspace(folder.path, for: id)
         let settings = entry(of: folder).settings

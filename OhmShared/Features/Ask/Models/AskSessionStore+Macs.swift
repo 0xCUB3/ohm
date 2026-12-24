@@ -148,20 +148,6 @@ extension AskSessionStore {
         return true
     }
 
-    /// Goes on with chat `id` on another Mac, in a chat of its own there. The first stays where it is.
-    func continueChat(_ id: UUID, on mac: UUID) -> BrowserAskThread? {
-        guard let thread = thread(id) else { return nil }
-        let defaults = defaultSelection(for: mac)
-        let copy = BrowserAskThread(
-            id: UUID(), title: thread.title, hostDeviceID: mac, providerID: defaults.providerID,
-            modelID: defaults.modelID, effortID: defaults.effortID, turns: thread.turns.map { $0.copied() },
-            spaceID: thread.spaceID)
-        threads.insert(copy, at: 0)
-        composers[copy.id] = composers.removeValue(forKey: id)
-        save()
-        return copy
-    }
-
     /// Lets go of Mac `mac`'s chats, once it is no longer linked. The Mac keeps them.
     func forgetChats(of mac: UUID) {
         for thread in threads where thread.hostDeviceID == mac {

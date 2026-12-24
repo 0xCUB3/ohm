@@ -56,6 +56,9 @@ public final class AgentRelayCapability: LinkCapability, @unchecked Sendable {
     private let onChangeChat: @Sendable (UUID, ChatChange) async -> Bool
     private let onChangeFolder: @Sendable (String, ChatFolderSettings) async -> Bool
     private let onBrowseFolders: @Sendable (FolderBrowseRequest) async -> FolderListing?
+    private let onMoveChat: @Sendable (ChatMoveRequest, PeerContext) async -> ChatMoveAnswer?
+    private let onTakePiece: @Sendable (ChatMovePiece) async -> Bool
+    private let onTakeChat: @Sendable (ChatMoveArrival) async -> ChatMoveAnswer?
     private let onViewChat: @Sendable (UUID?, PeerContext) async -> Void
     private let onFetchProviderSettings: @Sendable (Bool) async -> RemoteProviderSettingsSnapshot?
     private let onUpdateProviderSettings:
@@ -74,6 +77,9 @@ public final class AgentRelayCapability: LinkCapability, @unchecked Sendable {
         onChangeChat: @escaping @Sendable (UUID, ChatChange) async -> Bool = { _, _ in false },
         onChangeFolder: @escaping @Sendable (String, ChatFolderSettings) async -> Bool = { _, _ in false },
         onBrowseFolders: @escaping @Sendable (FolderBrowseRequest) async -> FolderListing? = { _ in nil },
+        onMoveChat: @escaping @Sendable (ChatMoveRequest, PeerContext) async -> ChatMoveAnswer? = { _, _ in nil },
+        onTakePiece: @escaping @Sendable (ChatMovePiece) async -> Bool = { _ in false },
+        onTakeChat: @escaping @Sendable (ChatMoveArrival) async -> ChatMoveAnswer? = { _ in nil },
         onViewChat: @escaping @Sendable (UUID?, PeerContext) async -> Void = { _, _ in },
         onFetchProviderSettings: @escaping @Sendable (Bool) async -> RemoteProviderSettingsSnapshot? = { _ in nil },
         onUpdateProviderSettings:
@@ -101,6 +107,9 @@ public final class AgentRelayCapability: LinkCapability, @unchecked Sendable {
         self.onChangeChat = onChangeChat
         self.onChangeFolder = onChangeFolder
         self.onBrowseFolders = onBrowseFolders
+        self.onMoveChat = onMoveChat
+        self.onTakePiece = onTakePiece
+        self.onTakeChat = onTakeChat
         self.onViewChat = onViewChat
         self.onFetchProviderSettings = onFetchProviderSettings
         self.onUpdateProviderSettings = onUpdateProviderSettings
@@ -111,7 +120,9 @@ public final class AgentRelayCapability: LinkCapability, @unchecked Sendable {
     public func minimumScope(for method: String) -> DeviceLinkScope {
         switch method {
         case "list", "sessions", "session", "work", "file", "settings", "requestAccess", "view": return .tabsOnly
-        case "send", "stop", "change", "changeFolder", "browseFolders", "updateSettings", "title": return .approve
+        case "send", "stop", "change", "changeFolder", "browseFolders", "moveChat", "movePiece", "takeChat",
+            "updateSettings", "title":
+            return .approve
         default: return .fullControl
         }
     }
@@ -167,6 +178,17 @@ public final class AgentRelayCapability: LinkCapability, @unchecked Sendable {
                 return .failure(callID: call.callID, message: Self.unavailable)
             }
             return LinkReply(callID: call.callID, payload: try JSONEncoder().encode(listing))
+        case "moveChat":
+            let request = try JSONDecoder().decode(ChatMoveRequest.self, from: call.payload)
+            return try Self.moveReply(call, await onMoveChat(request, peer))
+        case "movePiece":
+            guard await onTakePiece(try JSONDecoder().decode(ChatMovePiece.self, from: call.payload)) else {
+                return .failure(callID: call.callID, message: Self.unavailable)
+            }
+            return LinkReply(callID: call.callID)
+        case "takeChat":
+            let arrival = try JSONDecoder().decode(ChatMoveArrival.self, from: call.payload)
+            return try Self.moveReply(call, await onTakeChat(arrival))
         case "view":
             await onViewChat(try JSONDecoder().decode(UUID?.self, from: call.payload), peer)
             return LinkReply(callID: call.callID)
@@ -208,6 +230,11 @@ public final class AgentRelayCapability: LinkCapability, @unchecked Sendable {
     }
 
     private static let unavailable = "Chat unavailable on this Mac"
+
+    private static func moveReply(_ call: LinkCall, _ answer: ChatMoveAnswer?) throws -> LinkReply {
+        guard let answer else { return .failure(callID: call.callID, message: unavailable) }
+        return LinkReply(callID: call.callID, payload: try JSONEncoder().encode(answer))
+    }
 
     private static func detailReply(_ call: LinkCall, _ detail: RemoteChatSessionDetail?) throws -> LinkReply {
         guard let detail else { return .failure(callID: call.callID, message: unavailable) }

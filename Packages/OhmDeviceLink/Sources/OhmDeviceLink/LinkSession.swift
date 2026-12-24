@@ -1198,6 +1198,29 @@ public struct DeviceLinkClient: Sendable {
         return try JSONDecoder().decode(FolderListing.self, from: reply.payload)
     }
 
+    /// Has the host move a chat of its own to another Mac, which takes as long as the chat's folder does.
+    public func moveChat(_ request: ChatMoveRequest) async throws -> ChatMoveAnswer {
+        try await answer(to: "moveChat", request)
+    }
+
+    /// Has the host take a chat whose files were sent before.
+    public func takeChat(_ arrival: ChatMoveArrival) async throws -> ChatMoveAnswer {
+        try await answer(to: "takeChat", arrival)
+    }
+
+    private func answer(to method: String, _ request: some Encodable) async throws -> ChatMoveAnswer {
+        let reply = try await session.invoke(
+            capability: "agents", method: method, payload: try JSONEncoder().encode(request), timeoutSeconds: 3_600)
+        guard reply.ok else { throw DeviceLinkError.handshakeFailed(reply.errorMessage ?? "agents.\(method) failed") }
+        return try JSONDecoder().decode(ChatMoveAnswer.self, from: reply.payload)
+    }
+
+    public func sendPiece(_ piece: ChatMovePiece) async throws {
+        let reply = try await session.invoke(
+            capability: "agents", method: "movePiece", payload: try JSONEncoder().encode(piece), timeoutSeconds: 60)
+        guard reply.ok else { throw DeviceLinkError.handshakeFailed(reply.errorMessage ?? "agents.movePiece failed") }
+    }
+
     /// Tells the host which of its chats the person reads here, or that they read none.
     public func viewChat(_ sessionID: UUID?) async throws {
         _ = try await session.invoke(capability: "agents", method: "view", payload: try JSONEncoder().encode(sessionID))

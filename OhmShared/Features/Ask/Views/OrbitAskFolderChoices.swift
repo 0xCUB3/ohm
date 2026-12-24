@@ -13,6 +13,8 @@ struct OrbitAskFolderChoices: View {
     /// A chat at work stays on its Mac.
     let isRunning: Bool
     let onSelect: (AskFolder) -> Void
+    /// The chat, once it has something to move to another Mac.
+    var chatID: UUID?
     /// Looks for a folder on that Mac no chat has used yet.
     let onChooseOther: (BrowserAskHost) -> Void
 
@@ -22,11 +24,17 @@ struct OrbitAskFolderChoices: View {
         let hosts = ask.hosts
         let recents = ask.recentFolders(on: Set(hosts.map(\.id)))
         let current = ask.resolved(selected)
+        let movable = chatID.map { ask.macs(toMove: $0) } ?? []
         ForEach(hosts) { host in
             let used = recents.filter { $0.hostID == host.id }.prefix(Self.maximumRecents)
             let isElsewhere = current.path == nil || current.hostID != host.id || used.contains(current)
             let folders = isElsewhere ? Array(used) : [current] + used
             Section {
+                if host.id != current.hostID, current.path != nil, let chatID, movable.contains(host) {
+                    Button("Move “\(ask.name(of: current))” Here", systemImage: "arrow.left.arrow.right") {
+                        ask.move(chatID, to: host)
+                    }
+                }
                 ForEach(folders) { folder in
                     choice(folder, current, isAmbiguous: folders.count { ask.name(of: $0) == ask.name(of: folder) } > 1)
                 }

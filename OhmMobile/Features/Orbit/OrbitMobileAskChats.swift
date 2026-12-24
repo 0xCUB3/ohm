@@ -385,6 +385,7 @@ struct OrbitMobileAskChatMenu: View {
                 }
             }
             AskChatSpaceMenu(chat: chat, ask: ask, browser: model.browser)
+            AskChatMacMenu(chat: chat, ask: ask)
         }
     }
 }

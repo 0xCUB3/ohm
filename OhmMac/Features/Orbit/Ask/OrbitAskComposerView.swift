@@ -547,6 +547,7 @@ struct OrbitAskComposerView: View {
     private var folderChoices: some View {
         OrbitAskFolderChoices(
             ask: ask, selected: askFolder, isRunning: thread?.isRunning == true, onSelect: choose,
+            chatID: thread?.id,
             onChooseOther: { chooseOtherFolder(on: $0) })
     }
 

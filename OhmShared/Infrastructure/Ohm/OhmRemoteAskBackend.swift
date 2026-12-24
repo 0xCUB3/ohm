@@ -465,6 +465,10 @@ final class OhmRemoteAskBackend: BrowserAskBackend {
         }
     }
 
+    func moveChat(_ request: ChatMoveRequest, on hostDeviceID: UUID) async throws -> ChatMoveAnswer {
+        try await bridge.call(hostDeviceID) { try await $0.moveChat(request) }
+    }
+
     /// A Mac that says no has heard it. Only one that couldn't be reached is asked again.
     func change(_ sessionID: UUID, _ change: ChatChange, on hostDeviceID: UUID) async -> Bool {
         do {

@@ -232,6 +232,7 @@ struct OrbitAskThreadSidebar: View {
                         renamingThreadID = item.id
                     }
                     if let browser { AskChatSpaceMenu(chat: item, ask: ask, browser: browser) }
+                    AskChatMacMenu(chat: item, ask: ask)
                     AskChatActionButton(action: .delete, chat: item, perform: perform)
                 }
                 .labelStyle(.titleAndIcon)
