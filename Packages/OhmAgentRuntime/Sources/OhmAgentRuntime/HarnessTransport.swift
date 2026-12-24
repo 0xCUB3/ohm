@@ -35,12 +35,12 @@ public enum SubprocessLifecycle {
         return pid != getpid() && responsibleProcess(for: pid) == getpid()
     }
 
+    private static let responsiblePIDLookup: (@convention(c) (pid_t) -> pid_t)? = dlsym(
+        UnsafeMutableRawPointer(bitPattern: -2), "responsibility_get_pid_responsible_for_pid"
+    ).map { unsafeBitCast($0, to: (@convention(c) (pid_t) -> pid_t).self) }
+
     private static func responsibleProcess(for pid: pid_t) -> pid_t? {
-        typealias Lookup = @convention(c) (pid_t) -> pid_t
-        let anyImage = UnsafeMutableRawPointer(bitPattern: -2)
-        return dlsym(anyImage, "responsibility_get_pid_responsible_for_pid").map {
-            unsafeBitCast($0, to: Lookup.self)(pid)
-        }
+        responsiblePIDLookup?(pid)
     }
 
     private static func markExited(_ pid: pid_t) {
@@ -404,9 +404,40 @@ public enum SubprocessLifecycle {
     }
 
     /// Merges the user's login `PATH` (when `base` isn't explicitly overridden) and attaches `OHM_MCP_NONCE`.
+    static func setNonBlocking(fd: Int32) -> Bool {
+        var flags: Int32
+        repeat { flags = fcntl(fd, F_GETFL, 0) } while flags < 0 && errno == EINTR
+        guard flags >= 0 else { return false }
+        if (flags & O_NONBLOCK) != 0 { return true }
+        var result: Int32
+        repeat { result = fcntl(fd, F_SETFL, flags | O_NONBLOCK) } while result < 0 && errno == EINTR
+        return result >= 0
+    }
+
+    static func deadline(after timeoutSeconds: TimeInterval) -> ContinuousClock.Instant {
+        let clamped = max(0, timeoutSeconds)
+        let whole = Int64(clamped)
+        let nanos = Int64((clamped - Double(whole)) * 1_000_000_000)
+        return ContinuousClock.now.advanced(by: .seconds(whole) + .nanoseconds(nanos))
+    }
+
+    static func remainingMilliseconds(until target: ContinuousClock.Instant, cap: Int64) -> Int32 {
+        let remaining = ContinuousClock.now.duration(to: target)
+        let ms = remaining.components.seconds * 1_000 + remaining.components.attoseconds / 1_000_000_000_000_000
+        return Int32(min(cap, max(1, ms)))
+    }
+
+    static func sanitizedNonEmpty(_ raw: String?) -> String? {
+        let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return trimmed.isEmpty ? nil : trimmed
+    }
+
     static func loginEnvironment(
         base: [String: String]? = nil,
-        nonce: String? = nil
+        nonce: String? = nil,
+        extra: [String: String] = [:],
+        stripping: Set<String> = [],
+        caseInsensitiveStrip: Bool = false
     ) -> [String: String] {
         var env = base ?? ProcessInfo.processInfo.environment
         if base == nil {
@@ -415,6 +446,15 @@ public enum SubprocessLifecycle {
                 env["PATH"] = discoveryPath.joined(separator: ":")
             }
         }
+        if !stripping.isEmpty {
+            if caseInsensitiveStrip {
+                let lower = Set(stripping.map { $0.lowercased() })
+                env = env.filter { !lower.contains($0.key.lowercased()) }
+            } else {
+                for key in stripping { env.removeValue(forKey: key) }
+            }
+        }
+        for (key, value) in extra { env[key] = value }
         if let nonce, !nonce.isEmpty {
             env["OHM_MCP_NONCE"] = nonce
         }
@@ -483,33 +523,27 @@ struct LineBuffer: Sendable {
         while !slice.isEmpty {
             let remaining = maxLineBytes - incompleteLineBytes
             if let newline = slice.firstIndex(of: 0x0A) {
-                let prefixLen = slice.distance(from: slice.startIndex, to: newline)
-                guard prefixLen <= remaining else {
-                    didExceedLimit = true
-                    bytes.removeAll(keepingCapacity: false)
-                    lineStart = 0
-                    scanned = 0
-                    incompleteLineBytes = 0
-                    return false
-                }
+                guard slice.distance(from: slice.startIndex, to: newline) <= remaining else { return failOverflow() }
                 bytes.append(contentsOf: slice[...newline])
                 incompleteLineBytes = 0
                 slice = slice[slice.index(after: newline)...]
             } else {
-                guard slice.count <= remaining else {
-                    didExceedLimit = true
-                    bytes.removeAll(keepingCapacity: false)
-                    lineStart = 0
-                    scanned = 0
-                    incompleteLineBytes = 0
-                    return false
-                }
+                guard slice.count <= remaining else { return failOverflow() }
                 bytes.append(contentsOf: slice)
                 incompleteLineBytes += slice.count
                 return true
             }
         }
         return true
+    }
+
+    private mutating func failOverflow() -> Bool {
+        didExceedLimit = true
+        bytes.removeAll(keepingCapacity: false)
+        lineStart = 0
+        scanned = 0
+        incompleteLineBytes = 0
+        return false
     }
 
     /// The next complete line, without its `\n`.
@@ -567,16 +601,30 @@ extension Array where Element: Sendable {
     /// Runs `transform` on every element concurrently and returns the results in input order. The only task-group
     /// fan-out in this module: it awaits into a local before pairing with the index, because `-c release` builds
     /// lose the index in `return (index, await …)`.
-    func concurrentMap<T: Sendable>(_ transform: @escaping @Sendable (Element) async -> T) async -> [T] {
-        await withTaskGroup(of: (Int, T).self) { group in
-            for (index, element) in enumerated() {
+    func concurrentMap<T: Sendable>(
+        maxConcurrency: Int? = nil,
+        _ transform: @escaping @Sendable (Element) async -> T
+    ) async -> [T] {
+        guard !isEmpty else { return [] }
+        let limit = Swift.max(1, Swift.min(maxConcurrency ?? count, count))
+        return await withTaskGroup(of: (Int, T).self) { group in
+            var nextIndex = 0
+            var results = [T?](repeating: nil, count: count)
+            func enqueueNext() {
+                guard nextIndex < count else { return }
+                let index = nextIndex
+                let element = self[index]
+                nextIndex += 1
                 group.addTask {
                     let value = await transform(element)
                     return (index, value)
                 }
             }
-            var results = [T?](repeating: nil, count: count)
-            for await (index, value) in group { results[index] = value }
+            for _ in 0..<limit { enqueueNext() }
+            for await (index, value) in group {
+                results[index] = value
+                enqueueNext()
+            }
             return results.compactMap { $0 }
         }
     }
@@ -1246,60 +1294,25 @@ public struct HarnessRequest: Sendable {
         return policyContext.isPrivateSpace ? agent : "\(agent) \(pack[.codingTask])"
     }
 
-    /// Complete system prompt for a Guard browser turn: a concise role preamble plus Ohm's prompt.
-    var leanBrowserInstructions: String {
-        guard let combined = combinedSystemPrompt else { return preamble }
-        return "\(preamble)\n\n\(combined)"
-    }
-
-    /// System prompt for a turn in a folder with Ohm MCP attached: Ohm visuals and browser tools without the Guard shell ban.
-    var fullAccessBrowserInstructions: String {
-        guard let combined = combinedSystemPrompt else { return fullAccessPreamble }
-        return "\(fullAccessPreamble)\n\n\(combined)"
-    }
-
-    /// Static system instructions for a pre-warmed persistent Guard turn (without `dynamicContextPrompt`).
-    var staticLeanBrowserInstructions: String {
-        guard let sys = systemPrompt?.trimmingCharacters(in: .whitespacesAndNewlines), !sys.isEmpty else {
-            return preamble
-        }
-        return "\(preamble)\n\n\(sys)"
-    }
-
-    /// Static system instructions for a persistent turn in a folder with Ohm MCP attached (without `dynamicContextPrompt`).
-    var staticFullAccessBrowserInstructions: String {
-        guard let sys = systemPrompt?.trimmingCharacters(in: .whitespacesAndNewlines), !sys.isEmpty else {
-            return fullAccessPreamble
-        }
-        return "\(fullAccessPreamble)\n\n\(sys)"
-    }
-
     /// Everything an agent is told at the start of a cold or single-shot turn, whichever it is.
-    var resolvedSystemInstructions: String? { withFolderBrief(ownInstructions) }
+    var resolvedSystemInstructions: String? { withFolderBrief(ownInstructions(base: combinedSystemPrompt)) }
 
     /// Everything an agent is told at the start of a persistent warm session, whichever it is.
-    var staticResolvedSystemInstructions: String? { withFolderBrief(staticOwnInstructions) }
+    var staticResolvedSystemInstructions: String? {
+        withFolderBrief(ownInstructions(base: SubprocessLifecycle.sanitizedNonEmpty(systemPrompt)))
+    }
 
     private func withFolderBrief(_ instructions: String?) -> String? {
         let parts = [instructions, folderBrief].compactMap(\.self)
         return parts.isEmpty ? nil : parts.joined(separator: "\n\n")
     }
 
-    private var ownInstructions: String? {
-        if isGuardBrowserTurn { return leanBrowserInstructions }
-        if effectivePermissionMode != .guardMode, hasOhmMCP {
-            return fullAccessBrowserInstructions
-        }
-        return combinedSystemPrompt
-    }
-
-    private var staticOwnInstructions: String? {
-        if isGuardBrowserTurn { return staticLeanBrowserInstructions }
-        if effectivePermissionMode != .guardMode, hasOhmMCP {
-            return staticFullAccessBrowserInstructions
-        }
-        return systemPrompt?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
-            ? systemPrompt?.trimmingCharacters(in: .whitespacesAndNewlines) : nil
+    private func ownInstructions(base: String?) -> String? {
+        let prefix: String? =
+            isGuardBrowserTurn
+            ? preamble : (effectivePermissionMode != .guardMode && hasOhmMCP ? fullAccessPreamble : nil)
+        guard let prefix else { return base }
+        return base.map { "\(prefix)\n\n\($0)" } ?? prefix
     }
 
     /// User-turn message for a pre-warmed persistent session: prepends `dynamicContextPrompt` when present.

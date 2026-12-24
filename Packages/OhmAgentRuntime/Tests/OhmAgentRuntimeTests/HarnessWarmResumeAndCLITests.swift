@@ -1654,84 +1654,6 @@ struct HarnessPrewarmAndSteerTests {
         await acp.stop()
     }
 
-    @Test("Stale resume ID clears and retries cleanly as a fresh session on Claude and Codex")
-    func staleResumeAutoRecovery() async throws {
-        let dir = try makeTempDir("ohm-resume-recovery")
-        defer { try? FileManager.default.removeItem(at: dir) }
-
-        // Claude --resume returns "No conversation found" before any output -> retries with --session-id.
-        let claudeScript = dir.appendingPathComponent("mock-claude-stale.py")
-        try """
-        #!/usr/bin/env python3
-        import json, sys
-        has_resume = "--resume" in sys.argv
-        for raw in sys.stdin:
-            raw = raw.strip()
-            if not raw:
-                continue
-            msg = json.loads(raw)
-            if msg.get("type") == "user":
-                if has_resume:
-                    print(json.dumps({"type": "result", "subtype": "error_during_execution", "is_error": True, "errors": ["No conversation found with session ID: stale-1"]}), flush=True)
-                    break
-                print(json.dumps({"type": "assistant", "message": {"role": "assistant", "content": [{"type": "text", "text": "fresh claude"}]}}), flush=True)
-                print(json.dumps({"type": "result", "subtype": "success", "is_error": False, "result": "fresh claude"}), flush=True)
-        """.write(to: claudeScript, atomically: true, encoding: .utf8)
-        chmod(claudeScript.path, 0o755)
-
-        let claude = ClaudeCodeHarness(executablePath: claudeScript.path, idleTimeoutSeconds: 10.0)
-        var claudeFinal = ""
-        for await event in await claude.start(
-            request: HarnessRequest(prompt: "hi", resumeSessionID: "stale-1", persistSession: true))
-        {
-            if case .completed(let text) = event { claudeFinal = text }
-        }
-        #expect(claudeFinal == "fresh claude")
-        #expect(await claude.spawnCount == 2)
-        await claude.stop()
-
-        // Codex thread/resume returns RPC error -> clears stale ID and retries with thread/start.
-        let codexScript = dir.appendingPathComponent("mock-codex-stale.py")
-        try """
-        #!/usr/bin/env python3
-        import json, sys
-        if "features" in sys.argv:
-            sys.exit(1)
-        def send(obj):
-            sys.stdout.write(json.dumps(obj) + "\\n"); sys.stdout.flush()
-        for raw in sys.stdin:
-            raw = raw.strip()
-            if not raw:
-                continue
-            msg = json.loads(raw)
-            rid, method = msg.get("id"), msg.get("method")
-            if method == "initialize":
-                send({"jsonrpc": "2.0", "id": rid, "result": {}})
-            elif method == "thread/resume":
-                send({"jsonrpc": "2.0", "id": rid, "error": {"code": -32001, "message": "Thread not found"}})
-                break
-            elif method == "thread/start":
-                send({"jsonrpc": "2.0", "id": rid, "result": {"thread": {"id": "thr-fresh"}}})
-            elif method == "turn/start":
-                send({"jsonrpc": "2.0", "id": rid, "result": {"turn": {"id": "turn-1"}}})
-                send({"jsonrpc": "2.0", "method": "item/completed", "params": {"item": {"id": "m1", "type": "agentMessage", "text": "fresh codex"}}})
-                send({"jsonrpc": "2.0", "method": "turn/completed", "params": {"turn": {"id": "turn-1", "status": "completed"}}})
-        """.write(to: codexScript, atomically: true, encoding: .utf8)
-        chmod(codexScript.path, 0o755)
-
-        let codex = CodexHarness(executablePath: codexScript.path, mode: .appServer, idleTimeoutSeconds: 10.0)
-        var codexFinal = ""
-        for await event in await codex.start(
-            request: HarnessRequest(prompt: "hi", resumeSessionID: "thr-stale", persistSession: true))
-        {
-            if case .completed(let text) = event { codexFinal = text }
-        }
-        #expect(codexFinal == "fresh codex")
-        #expect(await codex.lastSessionID == "thr-fresh")
-        #expect(await codex.spawnCount == 1)
-        await codex.stop()
-    }
-
     @Test("ACP uses session/load when advertised and falls back to session/new on load failure")
     func acpSessionLoadAndFallback() async throws {
         let dir = try makeTempDir("ohm-acp-load")
@@ -2007,6 +1929,7 @@ struct HarnessPrewarmAndSteerTests {
         {
             if case .completed(let text) = event { claudeFinal = text }
         }
+        #expect(await claude.spawnCount == 2)
         await claude.stop()
         #expect(claudeFinal == "claude-ok")
         let claudeEntries = try String(contentsOf: claudeLog, encoding: .utf8)
@@ -2058,6 +1981,8 @@ struct HarnessPrewarmAndSteerTests {
         {
             if case .completed(let text) = event { codexFinal = text }
         }
+        #expect(await codex.lastSessionID == "thr-fresh")
+        #expect(await codex.spawnCount == 1)
         await codex.stop()
         #expect(codexFinal == "codex-ok")
         let codexPrompts = try String(contentsOf: codexLog, encoding: .utf8)

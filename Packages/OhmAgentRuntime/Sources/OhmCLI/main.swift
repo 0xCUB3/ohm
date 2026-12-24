@@ -3,6 +3,7 @@ import Foundation
 import OhmAgentRuntime
 import OhmCore
 import OhmMemory
+import Synchronization
 
 @main
 struct OhmCLI {
@@ -506,10 +507,9 @@ struct OhmCLI {
                 } else {
                     fail("Usage: ohm devices host --on | --off [--json]", code: 2)
                 }
-                let reply = try service.callAppControl(["action": "host", "enabled": enabled], nonce: target.nonce)
-                guard reply["ok"] as? Bool == true else {
-                    fail("ohm devices host: \((reply["error"] as? String) ?? "failed")")
-                }
+                let reply = try checkedControl(
+                    command: "devices", action: "host",
+                    call: { try service.callAppControl(["action": "host", "enabled": enabled], nonce: target.nonce) })
                 if asJSON {
                     print(OhmJSONPretty.string(reply))
                 } else {
@@ -518,10 +518,9 @@ struct OhmCLI {
                 }
             case "pair":
                 if let inviteURL = rest.first {
-                    let reply = try service.callAppControl(["action": "pair", "url": inviteURL], nonce: target.nonce)
-                    guard reply["ok"] as? Bool == true else {
-                        fail("ohm devices pair: \((reply["error"] as? String) ?? "failed")")
-                    }
+                    let reply = try checkedControl(
+                        command: "devices", action: "pair",
+                        call: { try service.callAppControl(["action": "pair", "url": inviteURL], nonce: target.nonce) })
                     if asJSON {
                         print(OhmJSONPretty.string(reply))
                     } else if let device = reply["device"] as? [String: Any], let name = device["name"] as? String {
@@ -531,11 +530,12 @@ struct OhmCLI {
                         print("Paired.")
                     }
                 } else {
-                    let reply = try service.callAppOrDaemonControl(
-                        ["action": "pair", "autoHost": true], nonce: target.nonce)
-                    guard reply["ok"] as? Bool == true else {
-                        fail("ohm devices pair: \((reply["error"] as? String) ?? "failed")")
-                    }
+                    let reply = try checkedControl(
+                        command: "devices", action: "pair",
+                        call: {
+                            try service.callAppOrDaemonControl(
+                                ["action": "pair", "autoHost": true], nonce: target.nonce)
+                        })
                     if asJSON {
                         print(OhmJSONPretty.string(reply))
                     } else {
@@ -548,11 +548,12 @@ struct OhmCLI {
                 }
             case "access":
                 guard rest.count >= 2 else { fail("Usage: ohm devices access <device> tabs|ask [--json]", code: 2) }
-                let reply = try service.callAppControl(
-                    ["action": "access", "device": rest[0], "access": rest[1]], nonce: target.nonce)
-                guard reply["ok"] as? Bool == true else {
-                    fail("ohm devices access: \((reply["error"] as? String) ?? "failed")")
-                }
+                let reply = try checkedControl(
+                    command: "devices", action: "access",
+                    call: {
+                        try service.callAppControl(
+                            ["action": "access", "device": rest[0], "access": rest[1]], nonce: target.nonce)
+                    })
                 if asJSON {
                     print(OhmJSONPretty.string(reply))
                 } else {
@@ -560,10 +561,9 @@ struct OhmCLI {
                 }
             case "revoke":
                 guard let device = rest.first else { fail("Usage: ohm devices revoke <device> [--json]", code: 2) }
-                let reply = try service.callAppControl(["action": "revoke", "device": device], nonce: target.nonce)
-                guard reply["ok"] as? Bool == true else {
-                    fail("ohm devices revoke: \((reply["error"] as? String) ?? "failed")")
-                }
+                let reply = try checkedControl(
+                    command: "devices", action: "revoke",
+                    call: { try service.callAppControl(["action": "revoke", "device": device], nonce: target.nonce) })
                 if asJSON {
                     print(OhmJSONPretty.string(reply))
                 } else {
@@ -571,29 +571,29 @@ struct OhmCLI {
                 }
             case "tabs":
                 guard let device = rest.first else { fail("Usage: ohm devices tabs <device> [--json]", code: 2) }
-                let reply = try service.callAppOrDaemonControl(
-                    ["action": "tabs", "device": device], nonce: target.nonce)
-                guard reply["ok"] as? Bool == true else {
-                    fail("ohm devices tabs: \((reply["error"] as? String) ?? "failed")")
-                }
+                let reply = try checkedControl(
+                    command: "devices", action: "tabs",
+                    call: {
+                        try service.callAppOrDaemonControl(["action": "tabs", "device": device], nonce: target.nonce)
+                    })
                 print(OhmJSONPretty.string(reply))
             case "open":
                 guard rest.count >= 2 else { fail("Usage: ohm devices open <device> <url>", code: 2) }
-                let reply = try service.callAppOrDaemonControl(
-                    ["action": "open", "device": rest[0], "url": rest[1]], nonce: target.nonce)
-                guard reply["ok"] as? Bool == true else {
-                    fail("ohm devices open: \((reply["error"] as? String) ?? "failed")")
-                }
+                _ = try checkedControl(
+                    command: "devices", action: "open",
+                    call: {
+                        try service.callAppOrDaemonControl(
+                            ["action": "open", "device": rest[0], "url": rest[1]], nonce: target.nonce)
+                    })
                 print("Sent \(rest[1]) to \(rest[0]).")
             case "stop":
                 guard rest.count >= 2 else { fail("Usage: ohm devices stop <device> <session-id>", code: 2) }
                 guard UUID(uuidString: rest[1]) != nil else {
                     fail("ohm devices stop: invalid session ID '\(rest[1])'", code: 2)
                 }
-                let reply = try service.callControl(["action": "stop", "device": rest[0], "sessionID": rest[1]])
-                guard reply["ok"] as? Bool == true else {
-                    fail("ohm devices stop: \((reply["error"] as? String) ?? "failed")")
-                }
+                _ = try checkedControl(
+                    command: "devices", action: "stop",
+                    call: { try service.callControl(["action": "stop", "device": rest[0], "sessionID": rest[1]]) })
                 print("Stopped session \(rest[1]) on \(rest[0]).")
             case "send", "steer":
                 var positional: [String] = []
@@ -635,10 +635,8 @@ struct OhmCLI {
                 var payload: [String: Any] = ["action": action, "device": device, "prompt": prompt]
                 if let cwd { payload["cwd"] = cwd }
                 if let sessionID { payload["sessionID"] = sessionID }
-                let reply = try service.callControl(payload)
-                guard reply["ok"] as? Bool == true else {
-                    fail("ohm devices \(action): \((reply["error"] as? String) ?? "failed")")
-                }
+                let reply = try checkedControl(
+                    command: "devices", action: action, call: { try service.callControl(payload) })
                 print(OhmJSONPretty.string(reply))
             default:
                 fail(
@@ -658,10 +656,9 @@ struct OhmCLI {
         do {
             let request: [String: Any] =
                 action == "status" ? ["action": action] : ["action": "sync", "enabled": action == "on"]
-            let reply = try OhmServiceManager().callAppControl(request, nonce: target.nonce)
-            guard reply["ok"] as? Bool == true else {
-                fail("ohm sync \(action): \((reply["error"] as? String) ?? "failed")")
-            }
+            let reply = try checkedControl(
+                command: "sync", action: action,
+                call: { try OhmServiceManager().callAppControl(request, nonce: target.nonce) })
             if args.contains("--json") { return print(OhmJSONPretty.string(reply)) }
             let isOn = reply["sync"] as? Bool == true
             let status = reply["syncStatus"] as? String ?? ""
@@ -688,11 +685,9 @@ struct OhmCLI {
         func call(_ verb: String, _ words: [String], text: String? = nil) throws -> [String: Any] {
             var request: [String: Any] = ["action": "adblock", "verb": verb, "words": words]
             if let text { request["text"] = text }
-            let reply = try OhmServiceManager().callAppControl(request, nonce: target.nonce, timeoutSeconds: 180)
-            guard reply["ok"] as? Bool == true else {
-                fail("ohm adblock \(verb): \((reply["error"] as? String) ?? "failed")")
-            }
-            return reply
+            return try checkedControl(
+                command: "adblock", action: verb,
+                call: { try OhmServiceManager().callAppControl(request, nonce: target.nonce, timeoutSeconds: 180) })
         }
         do {
             var reply: [String: Any] = [:]
@@ -922,11 +917,11 @@ struct OhmCLI {
         let context = MemoryAccessContext(spaceID: spaceID, isPrivateSpace: isPrivate)
 
         do {
+            if !isPrivate, action == "list" || action == "search" {
+                _ = try? await vault.refreshIndex(context: context)
+            }
             switch action {
             case "list":
-                if !isPrivate {
-                    _ = try? await vault.refreshIndex(context: context)
-                }
                 let now = Date()
                 let notes = try await vault.noteSummaries(context: context)
                     .filter { $0.isDeliverableApproved(at: now) }
@@ -961,9 +956,6 @@ struct OhmCLI {
             case "search":
                 let query = positional.joined(separator: " ")
                 guard !query.isEmpty else { fail("Usage: ohm memory search <query>", code: 2) }
-                if !isPrivate {
-                    _ = try? await vault.refreshIndex(context: context)
-                }
                 let hits = try await vault.searchWithLegacyFallback(query: query, context: context)
                 if asJSON {
                     printJSON(hits)
@@ -1316,8 +1308,7 @@ struct OhmCLI {
     }
 
     private static func tildePath(_ path: String) -> String {
-        let home = FileManager.default.homeDirectoryForCurrentUser.path
-        return path.hasPrefix(home + "/") ? "~" + path.dropFirst(home.count) : path
+        (path as NSString).abbreviatingWithTildeInPath
     }
 
     /// `--binary`, else the stable `~/.local/bin/ohm` link when it points at this binary, else this binary's path.
@@ -1380,24 +1371,21 @@ struct OhmCLI {
         }
 
         let report = HarnessDiscovery.scan(checkAuth: false)
-        let selected: HarnessKind
+        let matchedHarness: DiscoveredHarness
         if let requested = opts.harness {
-            guard report.harnesses.contains(where: { $0.harnessKind == requested }) else {
+            guard let found = report.harnesses.first(where: { $0.harnessKind == requested }) else {
                 fail("ohm exec: \(unavailableHarnessMessage(requested))")
             }
-            selected = requested
-        } else if let first = HarnessKind.agents.first(where: { kind in
-            report.harnesses.contains(where: { $0.harnessKind == kind })
-        }) {
-            selected = first
+            matchedHarness = found
+        } else if let found = HarnessKind.agents.lazy.compactMap({ kind in
+            report.harnesses.first(where: { $0.harnessKind == kind })
+        }).first {
+            matchedHarness = found
         } else {
             fail("ohm exec: no supported CLI harness found (install claude, codex, antigravity, or pi).")
         }
-
+        let selected = matchedHarness.harnessKind
         let ohmPath = OhmCLIArgParser.currentExecutablePath()
-        guard let matchedHarness = report.harnesses.first(where: { $0.harnessKind == selected }) else {
-            fail("ohm exec: \(unavailableHarnessMessage(selected))")
-        }
 
         let sessionID = UUID()
         let registry = AgentSessionRegistry(isPrivateSpace: opts.isPrivate)
@@ -1452,8 +1440,8 @@ struct OhmCLI {
         if let warning = folderWarning(for: req) { fputs("ohm exec: \(warning)\n", stderr) }
 
         let emitJSON = opts.asJSON
-        let failedFlag = ManagedExitCode()
-        let summaryBox = ManagedSummaryBox()
+        let failedFlag = Mutex(false)
+        let summaryBox = Mutex("")
         let timeoutTask: Task<Void, Never>?
         if let timeoutSeconds = opts.timeoutSeconds {
             timeoutTask = Task {
@@ -1462,7 +1450,7 @@ struct OhmCLI {
                 fputs(
                     "\nohm exec: timed out after \(String(format: "%g", timeoutSeconds))s and stopped the agent.\n",
                     stderr)
-                failedFlag.markFailed()
+                failedFlag.withLock { $0 = true }
                 await transport.stop()
             }
         } else {
@@ -1470,17 +1458,17 @@ struct OhmCLI {
         }
 
         for await event in await transport.start(request: req) {
-            if case .failed = event { failedFlag.markFailed() }
+            if case .failed = event { failedFlag.withLock { $0 = true } }
             if emitJSON {
                 printJSON(["event": "\(event)"])
             } else {
                 switch event {
                 case .textDelta(let text):
-                    summaryBox.append(text)
+                    summaryBox.withLock { $0.append(text) }
                     print(text, terminator: "")
                     fflush(stdout)
                 case .completed(let finalText):
-                    if !finalText.isEmpty { summaryBox.set(finalText) }
+                    if !finalText.isEmpty { summaryBox.withLock { $0 = finalText } }
                     print("")
                 case .failed(let msg):
                     fputs("\nohm exec: \(msg)\n", stderr)
@@ -1490,22 +1478,29 @@ struct OhmCLI {
             }
         }
         timeoutTask?.cancel()
-        if failedFlag.didFail {
-            _ = try? await registry.stop(id: sessionID, summary: summaryBox.value)
+        let summary = summaryBox.withLock { $0.isEmpty ? nil : String($0.prefix(240)) }
+        if failedFlag.withLock({ $0 }) {
+            _ = try? await registry.stop(id: sessionID, summary: summary)
             exit(1)
         }
-        _ = try? await registry.complete(id: sessionID, summary: summaryBox.value)
+        _ = try? await registry.complete(id: sessionID, summary: summary)
     }
 
-    // MARK: - JSON Helpers
+    // MARK: - Helpers
+
+    private static func checkedControl(
+        command: String, action: String, call: () throws -> [String: Any]
+    ) throws -> [String: Any] {
+        let reply = try call()
+        guard reply["ok"] as? Bool == true else {
+            fail("ohm \(command) \(action): \((reply["error"] as? String) ?? "failed")")
+        }
+        return reply
+    }
 
     private enum OhmJSONPretty {
         static func string(_ object: [String: Any]) -> String {
-            let data =
-                (try? JSONSerialization.data(
-                    withJSONObject: object, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]))
-                ?? Data("{}".utf8)
-            return String(decoding: data, as: UTF8.self)
+            OhmJSON.prettyString(object)
         }
     }
 
@@ -1518,40 +1513,5 @@ struct OhmCLI {
         {
             print(str)
         }
-    }
-}
-
-private final class ManagedExitCode: @unchecked Sendable {
-    private let lock = NSLock()
-    private var failed = false
-    func markFailed() {
-        lock.lock()
-        failed = true
-        lock.unlock()
-    }
-    var didFail: Bool {
-        lock.lock()
-        defer { lock.unlock() }
-        return failed
-    }
-}
-
-private final class ManagedSummaryBox: @unchecked Sendable {
-    private let lock = NSLock()
-    private var text = ""
-    func append(_ chunk: String) {
-        lock.lock()
-        text.append(chunk)
-        lock.unlock()
-    }
-    func set(_ value: String) {
-        lock.lock()
-        text = value
-        lock.unlock()
-    }
-    var value: String? {
-        lock.lock()
-        defer { lock.unlock() }
-        return text.isEmpty ? nil : String(text.prefix(240))
     }
 }

@@ -576,8 +576,9 @@ public actor ClaudeCodeHarness: WarmSessionHarness {
             }
             let response: Outer?
         }
+        let decoder = JSONDecoder()
         let models = output.split(whereSeparator: \.isNewline).lazy.compactMap {
-            try? JSONDecoder().decode(Answer.self, from: Data($0.utf8)).response?.response?.models
+            try? decoder.decode(Answer.self, from: Data($0.utf8)).response?.response?.models
         }.first
         // "default" repeats one of the others. A description reads "Name 5.5 · What it is for".
         return (models ?? []).filter { $0.value != "default" }.map { model in

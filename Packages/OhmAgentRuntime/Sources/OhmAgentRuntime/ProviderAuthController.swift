@@ -100,94 +100,6 @@ public final class ProviderAuthController {
         }
     }
 
-    private struct JSONRPCRequest<Params: Encodable & Sendable>: Encodable, Sendable {
-        let jsonrpc = "2.0"
-        let id: String?
-        let method: String
-        let params: Params
-
-        init(id: String? = nil, method: String, params: Params) {
-            self.id = id
-            self.method = method
-            self.params = params
-        }
-    }
-
-    private struct CodexEmptyParams: Encodable, Sendable {}
-
-    private struct CodexClientInfo: Encodable, Sendable {
-        let name: String
-        let title: String
-        let version: String
-    }
-
-    private struct CodexInitializeParams: Encodable, Sendable {
-        let clientInfo: CodexClientInfo
-    }
-
-    private struct CodexLoginStartParams: Encodable, Sendable {
-        let type: String
-        let apiKey: String?
-    }
-
-    private struct CodexAccountReadParams: Encodable, Sendable {
-        let refreshToken: Bool
-    }
-
-    private struct CodexLoginCancelParams: Encodable, Sendable {
-        let loginId: String
-    }
-
-    private struct CodexRPCError: Decodable, Sendable {
-        let message: String?
-    }
-
-    private struct CodexLoginStartResult: Decodable, Sendable {
-        let loginId: String?
-        let authUrl: String?
-    }
-
-    private struct CodexLoginCompletedParams: Decodable, Sendable {
-        let loginId: String?
-        let success: Bool?
-        let error: String?
-    }
-
-    private struct CodexAccountSummary: Decodable, Sendable {}
-
-    private struct CodexAccountReadResult: Decodable, Sendable {
-        let account: CodexAccountSummary?
-    }
-
-    private struct CodexServerEnvelope: Decodable, Sendable {
-        let idString: String?
-        let method: String?
-        let error: CodexRPCError?
-        let loginResult: CodexLoginStartResult?
-        let completedParams: CodexLoginCompletedParams?
-        let accountResult: CodexAccountReadResult?
-
-        private enum CodingKeys: String, CodingKey {
-            case id, method, error, result, params
-        }
-
-        init(from decoder: Decoder) throws {
-            let c = try decoder.container(keyedBy: CodingKeys.self)
-            if let s = try? c.decode(String.self, forKey: .id) {
-                idString = s
-            } else if let n = try? c.decode(Int.self, forKey: .id) {
-                idString = String(n)
-            } else {
-                idString = nil
-            }
-            method = try c.decodeIfPresent(String.self, forKey: .method)
-            error = try? c.decodeIfPresent(CodexRPCError.self, forKey: .error)
-            loginResult = try? c.decodeIfPresent(CodexLoginStartResult.self, forKey: .result)
-            accountResult = try? c.decodeIfPresent(CodexAccountReadResult.self, forKey: .result)
-            completedParams = try? c.decodeIfPresent(CodexLoginCompletedParams.self, forKey: .params)
-        }
-    }
-
     struct ProcessHandle: Sendable {
         let pid: pid_t
         let stdinFD: Int32
@@ -267,34 +179,35 @@ public final class ProviderAuthController {
         }
 
         @discardableResult
-        func writeEncodableLine<T: Encodable>(
-            _ value: T,
+        func writeJSONRPC(
+            id: String? = nil,
+            method: String,
+            params: [String: Any] = [:],
             expectedGeneration: UInt64,
             timeoutSeconds: TimeInterval = 2.0
         ) -> Bool {
-            guard let data = try? JSONEncoder().encode(value),
-                let line = String(data: data, encoding: .utf8)
-            else { return false }
-            return writeLine(line, expectedGeneration: expectedGeneration, timeoutSeconds: timeoutSeconds)
+            var payload: [String: Any] = ["jsonrpc": "2.0", "method": method, "params": params]
+            if let id { payload["id"] = id }
+            guard let data = SubprocessLifecycle.jsonLine(payload) else { return false }
+            let dupFD = state.withLock { s -> Int32 in
+                guard s.generation == expectedGeneration, s.stdinFD >= 0 else { return -1 }
+                return dup(s.stdinFD)
+            }
+            guard dupFD >= 0 else { return false }
+            defer { close(dupFD) }
+            guard Self.configureNonBlockingWrite(fd: dupFD) else { return false }
+            return Self.writeAllNonBlocking(
+                fd: dupFD, data: data, timeoutSeconds: timeoutSeconds,
+                shouldContinue: { self.isCurrent(expectedGeneration) })
         }
 
         fileprivate static func configureNonBlockingWrite(fd: Int32) -> Bool {
             guard fd >= 0 else { return false }
-            func call(_ cmd: Int32, _ arg: Int32? = nil) -> Int32 {
-                var result: Int32
-                repeat {
-                    result = arg.map { fcntl(fd, cmd, $0) } ?? fcntl(fd, cmd)
-                } while result == -1 && errno == EINTR
-                return result
-            }
-            guard call(F_SETFD, FD_CLOEXEC) != -1 else { return false }
-            guard call(F_SETNOSIGPIPE, 1) != -1 else { return false }
-            let flags = call(F_GETFL)
-            guard flags != -1 else { return false }
-            if (flags & O_NONBLOCK) == 0 {
-                guard call(F_SETFL, flags | O_NONBLOCK) != -1 else { return false }
-            }
-            return true
+            var result: Int32
+            repeat { result = fcntl(fd, F_SETFD, FD_CLOEXEC) } while result == -1 && errno == EINTR
+            guard result != -1 else { return false }
+            SubprocessLifecycle.disableSigpipe(fd: fd)
+            return SubprocessLifecycle.setNonBlocking(fd: fd)
         }
 
         @discardableResult
@@ -304,18 +217,12 @@ public final class ProviderAuthController {
             timeoutSeconds: TimeInterval = 2.0,
             shouldContinue: () -> Bool = { true }
         ) -> Bool {
-            let clock = ContinuousClock()
-            let clamped = max(0, timeoutSeconds)
-            let wholeSeconds = Int64(clamped)
-            let fractionalNanos = Int64((clamped - Double(wholeSeconds)) * 1_000_000_000)
-            let deadline = clock.now.advanced(by: .seconds(wholeSeconds) + .nanoseconds(fractionalNanos))
+            let deadline = SubprocessLifecycle.deadline(after: timeoutSeconds)
             return data.withUnsafeBytes { raw in
                 guard let base = raw.baseAddress else { return false }
                 var written = 0
                 while written < raw.count {
-                    if !shouldContinue() { return false }
-                    let now = clock.now
-                    if now >= deadline { return false }
+                    if !shouldContinue() || ContinuousClock.now >= deadline { return false }
                     let n = Darwin.write(fd, base.advanced(by: written), raw.count - written)
                     if n > 0 {
                         written += n
@@ -324,11 +231,7 @@ public final class ProviderAuthController {
                     if n == 0 { return false }
                     if errno == EINTR { continue }
                     if errno != EAGAIN && errno != EWOULDBLOCK { return false }
-                    let remaining = now.duration(to: deadline)
-                    let ms =
-                        Int64(remaining.components.seconds) * 1000
-                        + remaining.components.attoseconds / 1_000_000_000_000_000
-                    let pollMs = Int32(min(50, max(1, ms)))
+                    let pollMs = SubprocessLifecycle.remainingMilliseconds(until: deadline, cap: 50)
                     var pfd = pollfd(fd: fd, events: Int16(POLLOUT), revents: 0)
                     let ready = Darwin.poll(&pfd, 1, pollMs)
                     if ready < 0 && errno != EINTR { return false }
@@ -534,16 +437,16 @@ public final class ProviderAuthController {
         if detached.hasWork {
             Task.detached(priority: .utility) {
                 if let loginID, detached.stdinFD >= 0 {
-                    let cancelReq = JSONRPCRequest(
-                        id: "cancel-\(UUID().uuidString)",
-                        method: "account/login/cancel",
-                        params: CodexLoginCancelParams(loginId: loginID)
-                    )
-                    if var data = try? JSONEncoder().encode(cancelReq) {
-                        data.append(0x0A)
-                        if ProcessBox.configureNonBlockingWrite(fd: detached.stdinFD) {
-                            ProcessBox.writeAllNonBlocking(fd: detached.stdinFD, data: data, timeoutSeconds: 0.5)
-                        }
+                    let cancelReq: [String: Any] = [
+                        "jsonrpc": "2.0",
+                        "id": "cancel-\(UUID().uuidString)",
+                        "method": "account/login/cancel",
+                        "params": ["loginId": loginID],
+                    ]
+                    if let data = SubprocessLifecycle.jsonLine(cancelReq),
+                        ProcessBox.configureNonBlockingWrite(fd: detached.stdinFD)
+                    {
+                        ProcessBox.writeAllNonBlocking(fd: detached.stdinFD, data: data, timeoutSeconds: 0.5)
                     }
                 }
                 if detached.stdinFD >= 0 { close(detached.stdinFD) }
@@ -831,15 +734,11 @@ public final class ProviderAuthController {
         }
 
         let isAPIKey = apiKey != nil
-        let initRequest = JSONRPCRequest(
-            id: "init-1",
-            method: "initialize",
-            params: CodexInitializeParams(
-                clientInfo: CodexClientInfo(name: "ohm", title: "Ohm", version: "1.0.0")
-            )
-        )
         let initWrote = await Task.detached(priority: .userInitiated) {
-            box.writeEncodableLine(initRequest, expectedGeneration: generation)
+            box.writeJSONRPC(
+                id: "init-1", method: "initialize",
+                params: ["clientInfo": ["name": "ohm", "title": "Ohm", "version": "1.0.0"]],
+                expectedGeneration: generation)
         }.value
         guard initWrote else {
             close(child.stdout)
@@ -853,50 +752,45 @@ public final class ProviderAuthController {
             from: child.stdout, pid: child.pid, timeoutSeconds: isAPIKey ? 20.0 : nil,
             box: box, generation: generation
         ) { [weak self] line in
-            guard box.isCurrent(generation), let data = line.data(using: .utf8),
-                let envelope = try? JSONDecoder().decode(CodexServerEnvelope.self, from: data)
-            else { return false }
+            guard box.isCurrent(generation), let envelope = OhmJSON.parseObject(line) else { return false }
+            let idString = (envelope["id"] as? String) ?? (envelope["id"] as? Int).map(String.init)
+            let method = envelope["method"] as? String
+            let rpcError = envelope["error"] as? [String: Any]
+            let result = envelope["result"] as? [String: Any]
+            let params = envelope["params"] as? [String: Any]
 
-            if envelope.idString == "init-1" {
-                let params =
-                    apiKey.map { CodexLoginStartParams(type: "apiKey", apiKey: $0) }
-                    ?? CodexLoginStartParams(type: "chatgpt", apiKey: nil)
+            if idString == "init-1" {
+                var loginParams: [String: Any] = ["type": apiKey == nil ? "chatgpt" : "apiKey"]
+                if let apiKey { loginParams["apiKey"] = apiKey }
                 guard
-                    box.writeEncodableLine(
-                        JSONRPCRequest(method: "initialized", params: CodexEmptyParams()),
-                        expectedGeneration: generation
-                    ),
-                    box.writeEncodableLine(
-                        JSONRPCRequest(id: "login-2", method: "account/login/start", params: params),
-                        expectedGeneration: generation
-                    )
+                    box.writeJSONRPC(method: "initialized", expectedGeneration: generation),
+                    box.writeJSONRPC(
+                        id: "login-2", method: "account/login/start", params: loginParams,
+                        expectedGeneration: generation)
                 else {
                     state.withLock { $0.failureMessage = "Codex sign-in process stopped accepting input." }
                     return true
                 }
-            } else if envelope.idString == "login-2" {
-                if let rpcError = envelope.error {
+            } else if idString == "login-2" {
+                if let rpcError {
                     let fallback = isAPIKey ? "Codex did not accept the API key." : "Codex sign-in did not complete."
-                    state.withLock { $0.failureMessage = isAPIKey ? fallback : (rpcError.message ?? fallback) }
+                    state.withLock {
+                        $0.failureMessage = isAPIKey ? fallback : ((rpcError["message"] as? String) ?? fallback)
+                    }
                     return true
                 }
                 if isAPIKey {
                     guard
-                        box.writeEncodableLine(
-                            JSONRPCRequest(
-                                id: "read-3",
-                                method: "account/read",
-                                params: CodexAccountReadParams(refreshToken: false)
-                            ),
-                            expectedGeneration: generation
-                        )
+                        box.writeJSONRPC(
+                            id: "read-3", method: "account/read", params: ["refreshToken": false],
+                            expectedGeneration: generation)
                     else {
                         state.withLock { $0.failureMessage = "Codex sign-in process stopped accepting input." }
                         return true
                     }
-                } else if let result = envelope.loginResult,
-                    let id = result.loginId, !id.isEmpty,
-                    let urlString = result.authUrl
+                } else if let result,
+                    let id = result["loginId"] as? String, !id.isEmpty,
+                    let urlString = result["authUrl"] as? String
                 {
                     guard let url = Self.extractCodexAuthURL(from: urlString) else {
                         state.withLock { $0.failureMessage = "Codex returned an invalid sign-in link." }
@@ -913,13 +807,11 @@ public final class ProviderAuthController {
                         self.openAuthorizationURL()
                     }
                 }
-            } else if !isAPIKey, envelope.method == "account/login/completed",
-                let params = envelope.completedParams
-            {
+            } else if !isAPIKey, method == "account/login/completed", let params {
                 let (expectedID, awaiting) = state.withLock { ($0.loginID, $0.awaitingCompletion) }
-                guard awaiting, let expectedID, params.loginId == expectedID else { return false }
+                guard awaiting, let expectedID, params["loginId"] as? String == expectedID else { return false }
                 state.withLock { $0.awaitingCompletion = false }
-                if params.success == true {
+                if params["success"] as? Bool == true {
                     await MainActor.run {
                         guard let self, self.flowGeneration == generation else { return }
                         self.activeCodexLoginID = nil
@@ -928,25 +820,20 @@ public final class ProviderAuthController {
                         self.statusMessage = "Confirming Codex account…"
                     }
                     guard
-                        box.writeEncodableLine(
-                            JSONRPCRequest(
-                                id: "read-3",
-                                method: "account/read",
-                                params: CodexAccountReadParams(refreshToken: false)
-                            ),
-                            expectedGeneration: generation
-                        )
+                        box.writeJSONRPC(
+                            id: "read-3", method: "account/read", params: ["refreshToken": false],
+                            expectedGeneration: generation)
                     else {
                         state.withLock { $0.failureMessage = "Codex sign-in process stopped accepting input." }
                         return true
                     }
                 } else {
-                    let msg = params.error ?? "ChatGPT sign-in did not complete."
+                    let msg = (params["error"] as? String) ?? "ChatGPT sign-in did not complete."
                     state.withLock { $0.failureMessage = msg }
                     return true
                 }
-            } else if envelope.idString == "read-3" {
-                let hasAccount = envelope.accountResult?.account != nil
+            } else if idString == "read-3" {
+                let hasAccount = result?["account"] is [String: Any]
                 state.withLock {
                     if hasAccount {
                         $0.succeeded = true
@@ -1053,7 +940,7 @@ public final class ProviderAuthController {
     ) async -> Int32 {
         await Task.detached(priority: .userInitiated) {
             defer { close(stdoutFD) }
-            var buffer = Data()
+            var lineBuffer = LineBuffer(maxLineBytes: 4 * 1024 * 1024)
             var readBuf = [UInt8](repeating: 0, count: 8192)
             let deadline = timeoutSeconds.map { Date().addingTimeInterval($0) }
             let isCancelled: () -> Bool = { !box.isCurrent(generation) || Task.isCancelled }
@@ -1071,11 +958,13 @@ public final class ProviderAuthController {
                 let count = readBuf.withUnsafeMutableBytes { Darwin.read(stdoutFD, $0.baseAddress, $0.count) }
                 if count == 0 || (count < 0 && errno != EINTR) { break }
                 if count < 0 { continue }
-                buffer.append(contentsOf: readBuf[..<count])
-                while !isCancelled(), let nl = buffer.firstRange(of: Data([0x0A])) {
-                    let line = String(decoding: buffer.subdata(in: buffer.startIndex..<nl.lowerBound), as: UTF8.self)
+                if !lineBuffer.append(readBuf[..<count]) {
+                    stoppedEarly = true
+                    break
+                }
+                while !isCancelled(), let lineData = lineBuffer.nextLine() {
+                    let line = String(decoding: lineData, as: UTF8.self)
                         .trimmingCharacters(in: CharacterSet(charactersIn: "\r"))
-                    buffer.removeSubrange(buffer.startIndex...nl.lowerBound)
                     if !line.isEmpty, await onLine(line) {
                         stoppedEarly = true
                         break
@@ -1084,8 +973,8 @@ public final class ProviderAuthController {
                 if stoppedEarly { break }
             }
 
-            if !stoppedEarly, !isCancelled(), !buffer.isEmpty {
-                let line = String(decoding: buffer, as: UTF8.self).trimmingCharacters(
+            if !stoppedEarly, !isCancelled(), let remainder = lineBuffer.takeRemainder(), !remainder.isEmpty {
+                let line = String(decoding: remainder, as: UTF8.self).trimmingCharacters(
                     in: CharacterSet(charactersIn: "\r"))
                 if !line.isEmpty { _ = await onLine(line) }
             }
@@ -1137,43 +1026,19 @@ public final class ProviderAuthController {
             let name = isCodex ? "Codex" : "Claude"
             let failure = "Could not sign out of \(name)."
             guard let expanded = HarnessDiscovery.expandTildePath(executablePath),
-                FileManager.default.isExecutableFile(atPath: expanded),
-                let child = try? SubprocessLifecycle.spawnChild(
-                    arguments: [expanded] + (isCodex ? ["logout"] : ["auth", "logout"]),
-                    environment: baseEnvironment(
-                        stripping: [], homeKey: isCodex ? "CODEX_HOME" : "CLAUDE_CONFIG_DIR", homePath: homePath
-                    ),
-                    workingDirectory: nil
-                ).get()
+                FileManager.default.isExecutableFile(atPath: expanded)
             else {
-                return HarnessDiscovery.expandTildePath(executablePath).map {
-                    FileManager.default.isExecutableFile(atPath: $0) ? failure : "\(name) CLI is not available."
-                } ?? "\(name) CLI is not available."
+                return "\(name) CLI is not available."
             }
-            defer { close(child.stdout) }
-            let deadline = Date().addingTimeInterval(10.0)
-            var status: Int32 = 0
-            var drainBuf = [UInt8](repeating: 0, count: 4096)
-            var stdoutOpen = true
-            while Date() < deadline {
-                if stdoutOpen {
-                    var pfd = pollfd(fd: child.stdout, events: Int16(POLLIN), revents: 0)
-                    if Darwin.poll(&pfd, 1, 20) > 0 {
-                        let n = drainBuf.withUnsafeMutableBytes { Darwin.read(child.stdout, $0.baseAddress, $0.count) }
-                        if n == 0 || (n < 0 && errno != EINTR) { stdoutOpen = false }
-                    }
-                } else {
-                    usleep(20_000)
-                }
-                let waited = waitpid(child.pid, &status, WNOHANG)
-                if waited == child.pid {
-                    SubprocessLifecycle.reap(pid: child.pid)
-                    return (status & 0x7F) == 0 && ((status >> 8) & 0xFF) == 0 ? nil : failure
-                }
-                if waited < 0 && errno != EINTR { break }
-            }
-            SubprocessLifecycle.terminateProcessGroup(pid: child.pid)
-            return failure
+            let env = baseEnvironment(
+                stripping: [], homeKey: isCodex ? "CODEX_HOME" : "CLAUDE_CONFIG_DIR", homePath: homePath)
+            guard
+                let result = try? HarnessDiscovery.probe(
+                    executable: expanded, arguments: isCodex ? ["logout"] : ["auth", "logout"],
+                    environment: env, timeoutSeconds: 10.0),
+                result.exitCode == 0
+            else { return failure }
+            return nil
         case nil:
             return nil
         }
@@ -1182,21 +1047,18 @@ public final class ProviderAuthController {
     nonisolated private static func baseEnvironment(
         stripping keys: Set<String>, homeKey: String? = nil, homePath: String? = nil
     ) -> [String: String] {
-        let upper = Set(keys.map { $0.uppercased() })
-        var env = ProcessInfo.processInfo.environment.filter { !upper.contains($0.key.uppercased()) }
-        let pathEntries = HarnessDiscovery.captureLoginPATH()
-        if !pathEntries.isEmpty { env["PATH"] = pathEntries.joined(separator: ":") }
-        if let homeKey, let expanded = HarnessDiscovery.expandTildePath(homePath) { env[homeKey] = expanded }
-        return env
+        let extra: [String: String] =
+            if let homeKey, let expanded = HarnessDiscovery.expandTildePath(homePath) { [homeKey: expanded] } else {
+                [:]
+            }
+        return SubprocessLifecycle.loginEnvironment(extra: extra, stripping: keys, caseInsensitiveStrip: true)
     }
 
     // MARK: - Helpers - Parsing
 
     nonisolated private static func stripANSIEscapes(_ text: String) -> String {
-        text.replacingOccurrences(
-            of: "\u{001B}(?:\\][^\u{0007}\u{001B}]*(?:\u{0007}|\u{001B}\\\\)|\\[[0-9;?]*[ -/]*[@-~])",
-            with: "", options: .regularExpression
-        )
+        text.replacing(
+            /\u{001B}(?:\][^\u{0007}\u{001B}]*(?:\u{0007}|\u{001B}\\)|\[[0-9;?]*[ -\/]*[@-~])/, with: "")
     }
 
     nonisolated private static func trimTrailingPunctuation(_ raw: Substring) -> String {
@@ -1207,8 +1069,8 @@ public final class ProviderAuthController {
 
     nonisolated public static func extractGoogleAuthURL(from line: String) -> URL? {
         let clean = stripANSIEscapes(line)
-        guard let range = clean.range(of: #"https://accounts\.google\.com/\S+"#, options: .regularExpression),
-            let url = URL(string: trimTrailingPunctuation(clean[range])),
+        guard let match = clean.firstMatch(of: /https:\/\/accounts\.google\.com\/\S+/),
+            let url = URL(string: trimTrailingPunctuation(match.output)),
             url.scheme == "https", url.user == nil, url.password == nil,
             url.host?.lowercased() == "accounts.google.com"
         else { return nil }
@@ -1217,19 +1079,15 @@ public final class ProviderAuthController {
 
     nonisolated public static func extractClaudeAuthURL(from line: String) -> URL? {
         let clean = stripANSIEscapes(line)
-        var start = clean.startIndex
-        while let range = clean.range(of: #"https://\S+"#, options: .regularExpression, range: start..<clean.endIndex) {
-            start = range.upperBound
-            guard let url = URL(string: trimTrailingPunctuation(clean[range])),
+        for match in clean.matches(of: /https:\/\/\S+/) {
+            guard let url = URL(string: trimTrailingPunctuation(match.output)),
                 url.scheme == "https", url.user == nil, url.password == nil,
                 let host = url.host?.lowercased(),
                 host == "claude.ai" || host.hasSuffix(".claude.ai")
                     || host == "claude.com" || host.hasSuffix(".claude.com")
                     || host == "anthropic.com" || host.hasSuffix(".anthropic.com")
             else { continue }
-            if url.path.lowercased().range(of: #"^/(?:oauth|authorize|login)(?:/|$)"#, options: .regularExpression)
-                != nil
-            {
+            if url.path.lowercased().contains(/^\/(?:oauth|authorize|login)(?:\/|$)/) {
                 return url
             }
         }
@@ -1249,9 +1107,7 @@ public final class ProviderAuthController {
             host == "openai.com" || host.hasSuffix(".openai.com")
             || host == "chatgpt.com" || host.hasSuffix(".chatgpt.com")
         guard isAllowedDomain else { return nil }
-        if url.path.lowercased().range(of: #"^/(?:oauth|authorize|login|auth)(?:/|$)"#, options: .regularExpression)
-            != nil
-        {
+        if url.path.lowercased().contains(/^\/(?:oauth|authorize|login|auth)(?:\/|$)/) {
             return url
         }
         return nil

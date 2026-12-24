@@ -60,8 +60,7 @@ public final class LocalUnixJSONControlServer: @unchecked Sendable {
 
     public func start() throws {
         let dir = socketURL.deletingLastPathComponent()
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        chmod(dir.path, 0o700)
+        try OhmUnixMCPServer.ensurePrivateDirectory(dir)
         unlink(socketURL.path)
 
         let fd = Darwin.socket(AF_UNIX, SOCK_STREAM, 0)
@@ -125,14 +124,8 @@ public final class LocalUnixJSONControlServer: @unchecked Sendable {
             }
         }
         if let bound = boundSocket {
-            var st = stat()
-            if lstat(bound.path, &st) == 0,
-                (st.st_mode & S_IFMT) == S_IFSOCK,
-                st.st_dev == bound.dev,
-                st.st_ino == bound.ino
-            {
-                unlink(bound.path)
-            }
+            _ = OhmUnixMCPServer.unlinkIfMatching(
+                path: bound.path, identity: (dev: bound.dev, ino: bound.ino))
             boundSocket = nil
         }
     }
@@ -174,7 +167,7 @@ public final class LocalUnixJSONControlServer: @unchecked Sendable {
 
         if let expected = requiredNonce {
             let provided = (req["nonce"] as? String) ?? ""
-            guard Self.constantTimeEqual(provided, expected) else {
+            guard !provided.isEmpty, OhmUnixMCPServer.constantTimeEquals(provided, expected) else {
                 let denied = Data(
                     (OhmJSON.string([
                         "ok": false,
@@ -205,17 +198,6 @@ public final class LocalUnixJSONControlServer: @unchecked Sendable {
                 )
             }
         }
-    }
-
-    private static func constantTimeEqual(_ lhs: String, _ rhs: String) -> Bool {
-        let a = Array(lhs.utf8)
-        let b = Array(rhs.utf8)
-        guard a.count == b.count, !a.isEmpty else { return false }
-        var diff: UInt8 = 0
-        for i in 0..<a.count {
-            diff |= a[i] ^ b[i]
-        }
-        return diff == 0
     }
 
     private static func remainingMilliseconds(until deadline: ContinuousClock.Instant) -> Int32? {

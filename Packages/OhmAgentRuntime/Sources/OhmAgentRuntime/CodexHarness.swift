@@ -62,9 +62,7 @@ public actor CodexHarness: WarmSessionHarness {
     }
 
     private struct CatalogCacheEntry: Sendable {
-        let path: String
-        let modifiedTime: TimeInterval
-        let fileSize: Int64
+        let stamp: String
         let catalogData: Data
     }
 
@@ -491,31 +489,11 @@ public actor CodexHarness: WarmSessionHarness {
         let env = childEnvironment(nonce: nil, packageRoot: packageRoot, extraEnvironment: extraEnvironment)
         let parsed: Set<String>? = {
             guard
-                case .success(let child) = SubprocessLifecycle.spawnChild(
-                    arguments: [expanded, "features", "list"],
-                    environment: env,
-                    workingDirectory: nil,
-                    pipeStdin: false,
-                    separateStderr: true
-                )
+                let result = try? HarnessDiscovery.probe(
+                    executable: expanded, arguments: ["features", "list"], environment: env, timeoutSeconds: 2.0),
+                !result.output.isEmpty
             else { return nil }
-            if let errFD = child.stderr { close(errFD) }
-            let handle = FileHandle(fileDescriptor: child.stdout, closeOnDealloc: true)
-            let deadline = Date().addingTimeInterval(2.0)
-            var data = Data()
-            while Date() < deadline {
-                var pfd = pollfd(fd: child.stdout, events: Int16(POLLIN), revents: 0)
-                let ready = Darwin.poll(&pfd, 1, 100)
-                if ready < 0 { break }
-                if ready == 0 { continue }
-                let chunk = handle.availableData
-                if chunk.isEmpty { break }
-                data.append(chunk)
-            }
-            SubprocessLifecycle.terminateProcessGroup(pid: child.pid)
-            guard !data.isEmpty else { return nil }
-            let output = String(decoding: data, as: UTF8.self)
-            let features = parseSupportedFeatures(from: output)
+            let features = parseSupportedFeatures(from: result.output)
             return features.isEmpty ? nil : features
         }()
         supportedFeaturesCache.withLock {
@@ -763,10 +741,8 @@ public actor CodexHarness: WarmSessionHarness {
         return false
     }
 
-    private static func sanitizedNonEmpty(_ raw: String?) -> String? {
-        guard let raw else { return nil }
-        let clean = ApprovalTextSanitizer.sanitize(raw).trimmingCharacters(in: .whitespacesAndNewlines)
-        return clean.isEmpty ? nil : clean
+    static func sanitizedNonEmpty(_ raw: String?) -> String? {
+        raw.flatMap { SubprocessLifecycle.sanitizedNonEmpty(ApprovalTextSanitizer.sanitize($0)) }
     }
 
     private static func extractCommand(from params: [String: Any]?) -> String? {
@@ -1286,18 +1262,21 @@ public actor CodexHarness: WarmSessionHarness {
     }
 
     private static func appendExternalMCPServersOff(to args: inout [String], codexHome: URL) {
-        for server in configuredExternalMCPServerNames(configURL: codexHome.appendingPathComponent("config.toml")) {
+        let configURL = codexHome.appendingPathComponent("config.toml")
+        guard let config = try? String(contentsOf: configURL, encoding: .utf8) else { return }
+        for server in configuredExternalMCPServerNames(in: config) {
             args.append(contentsOf: ["-c", "mcp_servers.\(server).enabled=false"])
         }
-        for plugin in rivalPlugins(codexHome: codexHome) {
+        for plugin in rivalPlugins(codexHome: codexHome, config: config) {
             args.append(contentsOf: ["-c", "plugins.\(plugin).enabled=false"])
         }
     }
 
     /// The person's Codex plugins that stand in for what Ohm does, or bring a tool server of their own. Codex's computer
     /// use tells its agent to use nothing else, which leaves Ohm's out. The others, such as for documents, stay.
-    static func rivalPlugins(codexHome: URL) -> [String] {
-        let config = (try? String(contentsOf: codexHome.appendingPathComponent("config.toml"), encoding: .utf8)) ?? ""
+    static func rivalPlugins(codexHome: URL, config: String? = nil) -> [String] {
+        let config =
+            config ?? (try? String(contentsOf: codexHome.appendingPathComponent("config.toml"), encoding: .utf8)) ?? ""
         let names = config.matches(of: /(?m)^\[plugins\."([\w@-]+)"\]/).map { String($0.1) }
         return names.filter { plugin in
             let parts = plugin.split(separator: "@", maxSplits: 1).map(String.init)
@@ -1433,26 +1412,12 @@ public actor CodexHarness: WarmSessionHarness {
 
     private static func cachedLeanModelCatalog(codexHome: URL) -> Data? {
         let cacheURL = codexHome.appendingPathComponent("models_cache.json")
-        var st = stat()
-        guard stat(cacheURL.path, &st) == 0 else { return nil }
-        let mtime = TimeInterval(st.st_mtimespec.tv_sec) + TimeInterval(st.st_mtimespec.tv_nsec) / 1_000_000_000.0
-        let size = Int64(st.st_size)
-
-        if let hit = catalogCache.withLock({ entry -> Data? in
-            guard let entry, entry.path == cacheURL.path, entry.modifiedTime == mtime, entry.fileSize == size else {
-                return nil
-            }
-            return entry.catalogData
-        }) {
-            return hit
-        }
-
+        guard let stamp = SubprocessLifecycle.fileStatStamp(cacheURL.path) else { return nil }
+        if let hit = catalogCache.withLock({ $0?.stamp == stamp ? $0?.catalogData : nil }) { return hit }
         guard let cache = try? Data(contentsOf: cacheURL), let catalog = leanModelCatalog(fromCache: cache) else {
             return nil
         }
-        catalogCache.withLock {
-            $0 = CatalogCacheEntry(path: cacheURL.path, modifiedTime: mtime, fileSize: size, catalogData: catalog)
-        }
+        catalogCache.withLock { $0 = CatalogCacheEntry(stamp: stamp, catalogData: catalog) }
         return catalog
     }
 
@@ -1622,6 +1587,10 @@ public actor CodexHarness: WarmSessionHarness {
     public static func configuredExternalMCPServerNames(configURL: URL? = nil) -> [String] {
         let resolvedURL = configURL ?? codexHomeURL().appendingPathComponent("config.toml")
         guard let raw = try? String(contentsOf: resolvedURL, encoding: .utf8) else { return [] }
+        return configuredExternalMCPServerNames(in: raw)
+    }
+
+    private static func configuredExternalMCPServerNames(in raw: String) -> [String] {
         var seen: Set<String> = []
         var names: [String] = []
         for line in raw.components(separatedBy: .newlines) {

@@ -255,23 +255,24 @@ public actor AgentSessionRegistry {
         return matches.count == 1 ? matches.first : nil
     }
 
-    @discardableResult
-    public func resume(id: UUID, prompt: String? = nil) throws -> AgentSessionRecord {
+    private func update(id: UUID, _ mutate: (inout AgentSessionRecord) -> Void) throws -> AgentSessionRecord {
         loadIfNeeded()
-        guard var record = records[id] else {
-            throw AgentSessionRegistryError.sessionNotFound(id)
-        }
-        record.status = .running
-        if let prompt {
-            let trimmed = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !trimmed.isEmpty {
-                record.queuedPrompts.append(trimmed)
-            }
-        }
+        guard var record = records[id] else { throw AgentSessionRegistryError.sessionNotFound(id) }
+        mutate(&record)
         record.updatedAt = Date()
         records[id] = record
         try persistIfAllowed()
         return record
+    }
+
+    @discardableResult
+    public func resume(id: UUID, prompt: String? = nil) throws -> AgentSessionRecord {
+        try update(id: id) { record in
+            record.status = .running
+            if let trimmed = prompt?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty {
+                record.queuedPrompts.append(trimmed)
+            }
+        }
     }
 
     @discardableResult
@@ -280,15 +281,7 @@ public actor AgentSessionRegistry {
         guard !trimmed.isEmpty else {
             throw AgentSessionRegistryError.invalidInput("Steering instruction cannot be empty")
         }
-        loadIfNeeded()
-        guard var record = records[id] else {
-            throw AgentSessionRegistryError.sessionNotFound(id)
-        }
-        record.steeringInstructions.append(trimmed)
-        record.updatedAt = Date()
-        records[id] = record
-        try persistIfAllowed()
-        return record
+        return try update(id: id) { $0.steeringInstructions.append(trimmed) }
     }
 
     @discardableResult
@@ -297,60 +290,28 @@ public actor AgentSessionRegistry {
         guard !trimmed.isEmpty else {
             throw AgentSessionRegistryError.invalidInput("Queued prompt cannot be empty")
         }
-        loadIfNeeded()
-        guard var record = records[id] else {
-            throw AgentSessionRegistryError.sessionNotFound(id)
-        }
-        record.queuedPrompts.append(trimmed)
-        record.updatedAt = Date()
-        records[id] = record
-        try persistIfAllowed()
-        return record
+        return try update(id: id) { $0.queuedPrompts.append(trimmed) }
     }
 
     @discardableResult
     public func stop(id: UUID, summary: String? = nil) throws -> AgentSessionRecord {
-        loadIfNeeded()
-        guard var record = records[id] else {
-            throw AgentSessionRegistryError.sessionNotFound(id)
+        try update(id: id) { record in
+            record.status = .stopped
+            if let summary { record.lastSummary = summary }
         }
-        record.status = .stopped
-        if let summary {
-            record.lastSummary = summary
-        }
-        record.updatedAt = Date()
-        records[id] = record
-        try persistIfAllowed()
-        return record
     }
 
     @discardableResult
     public func complete(id: UUID, summary: String? = nil) throws -> AgentSessionRecord {
-        loadIfNeeded()
-        guard var record = records[id] else {
-            throw AgentSessionRegistryError.sessionNotFound(id)
+        try update(id: id) { record in
+            record.status = .completed
+            if let summary { record.lastSummary = summary }
         }
-        record.status = .completed
-        if let summary {
-            record.lastSummary = summary
-        }
-        record.updatedAt = Date()
-        records[id] = record
-        try persistIfAllowed()
-        return record
     }
 
     @discardableResult
     public func archive(id: UUID) throws -> AgentSessionRecord {
-        loadIfNeeded()
-        guard var record = records[id] else {
-            throw AgentSessionRegistryError.sessionNotFound(id)
-        }
-        record.status = .archived
-        record.updatedAt = Date()
-        records[id] = record
-        try persistIfAllowed()
-        return record
+        try update(id: id) { $0.status = .archived }
     }
 
     @discardableResult
@@ -742,112 +703,72 @@ public enum OhmCLIArgParser {
         // Full Access without `--cwd` works in the folder the command runs in.
         var usesCurrentFolder = false
         var i = 0
+        func requireValue(_ flag: String) throws -> String {
+            guard i + 1 < args.count else {
+                throw AgentSessionRegistryError.invalidInput("Missing value for \(flag)")
+            }
+            defer { i += 2 }
+            return args[i + 1]
+        }
         while i < args.count {
             let arg = args[i]
             switch arg {
             case "--model":
-                guard i + 1 < args.count else {
-                    throw AgentSessionRegistryError.invalidInput("Missing value for --model")
-                }
-                opts.model = args[i + 1]
-                i += 2
+                opts.model = try requireValue(arg)
             case "--harness":
-                guard i + 1 < args.count else {
-                    throw AgentSessionRegistryError.invalidInput("Missing value for --harness")
-                }
-                opts.harness = try harnessKind(forFlag: args[i + 1])
-                i += 2
+                opts.harness = try harnessKind(forFlag: try requireValue(arg))
             case "--effort":
-                guard i + 1 < args.count else {
-                    throw AgentSessionRegistryError.invalidInput("Missing value for --effort")
-                }
-                let raw = args[i + 1].trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                let value = try requireValue(arg)
+                let raw = value.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
                 opts.effortLabel = raw
                 switch raw {
-                case "off", "none":
-                    opts.effort = .off
-                    opts.modelTier = .fast
-                case "minimal":
-                    opts.effort = .minimal
-                    opts.modelTier = .fast
-                case "low":
-                    opts.effort = .low
-                    opts.modelTier = .fast
-                case "medium":
-                    opts.effort = .medium
-                    opts.modelTier = .auto
-                case "high":
-                    opts.effort = .high
-                    opts.modelTier = .smart
-                case "xhigh":
-                    opts.effort = .xhigh
-                    opts.modelTier = .best
-                case "max", "ultrabrowse":
-                    opts.effort = .max
-                    opts.modelTier = .best
+                case "off", "none": (opts.effort, opts.modelTier) = (.off, .fast)
+                case "minimal": (opts.effort, opts.modelTier) = (.minimal, .fast)
+                case "low": (opts.effort, opts.modelTier) = (.low, .fast)
+                case "medium": (opts.effort, opts.modelTier) = (.medium, .auto)
+                case "high": (opts.effort, opts.modelTier) = (.high, .smart)
+                case "xhigh": (opts.effort, opts.modelTier) = (.xhigh, .best)
+                case "max", "ultrabrowse": (opts.effort, opts.modelTier) = (.max, .best)
                 default:
                     throw AgentSessionRegistryError.invalidInput(
-                        "Invalid --effort '\(args[i + 1])' (expected off|minimal|low|medium|high|xhigh|max|ultrabrowse)"
+                        "Invalid --effort '\(value)' (expected off|minimal|low|medium|high|xhigh|max|ultrabrowse)"
                     )
                 }
-                i += 2
             case "--speed":
-                guard i + 1 < args.count else {
-                    throw AgentSessionRegistryError.invalidInput("Missing value for --speed")
-                }
-                let raw = args[i + 1].trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-                switch raw {
+                let value = try requireValue(arg)
+                switch value.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
                 case "default", "standard": opts.fastMode = false
                 case "fast": opts.fastMode = true
                 default:
-                    throw AgentSessionRegistryError.invalidInput(
-                        "Invalid --speed '\(args[i + 1])' (expected default|fast)")
+                    throw AgentSessionRegistryError.invalidInput("Invalid --speed '\(value)' (expected default|fast)")
                 }
-                i += 2
             case "--timeout":
-                guard i + 1 < args.count else {
-                    throw AgentSessionRegistryError.invalidInput("Missing value for --timeout")
-                }
-                guard let seconds = parseDurationSeconds(args[i + 1]) else {
-                    throw AgentSessionRegistryError.invalidInput("Invalid --timeout '\(args[i + 1])'")
+                let value = try requireValue(arg)
+                guard let seconds = parseDurationSeconds(value) else {
+                    throw AgentSessionRegistryError.invalidInput("Invalid --timeout '\(value)'")
                 }
                 opts.timeoutSeconds = seconds
-                i += 2
             case "--permission":
-                guard i + 1 < args.count else {
-                    throw AgentSessionRegistryError.invalidInput("Missing value for --permission")
-                }
-                let raw = args[i + 1].trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-                switch raw {
-                case "ask":
-                    opts.trustDialMode = .ask
-                case "guard", "look":
-                    opts.trustDialMode = .look
+                let value = try requireValue(arg)
+                switch value.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+                case "ask": opts.trustDialMode = .ask
+                case "guard", "look": opts.trustDialMode = .look
                 case "full-access":
                     opts.trustDialMode = .handsFree
                     usesCurrentFolder = true
-                case "hands-free", "handsfree":
-                    opts.trustDialMode = .handsFree
+                case "hands-free", "handsfree": opts.trustDialMode = .handsFree
                 default:
                     throw AgentSessionRegistryError.invalidInput(
-                        "Invalid --permission '\(args[i + 1])' (expected ask|guard|full-access)")
+                        "Invalid --permission '\(value)' (expected ask|guard|full-access)")
                 }
-                i += 2
             case "--cwd", "--folder":
-                guard i + 1 < args.count else {
+                let value = try requireValue(arg)
+                guard !value.isEmpty else {
                     throw AgentSessionRegistryError.invalidInput("Missing value for \(arg)")
                 }
-                guard !args[i + 1].isEmpty else {
-                    throw AgentSessionRegistryError.invalidInput("Missing value for \(arg)")
-                }
-                opts.workingDirectoryPath = args[i + 1]
-                i += 2
+                opts.workingDirectoryPath = value
             case "--space":
-                guard i + 1 < args.count else {
-                    throw AgentSessionRegistryError.invalidInput("Missing value for --space")
-                }
-                opts.space = args[i + 1]
-                i += 2
+                opts.space = try requireValue(arg)
             case "--json":
                 opts.asJSON = true
                 i += 1
@@ -901,22 +822,14 @@ public enum OhmCLIArgParser {
     public static func parseDurationSeconds(_ raw: String) -> TimeInterval? {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         guard !trimmed.isEmpty else { return nil }
-        if trimmed.hasSuffix("ms"), let val = Double(trimmed.dropLast(2)), val > 0 {
-            return val / 1000.0
+        for (suffix, multiplier) in [("ms", 0.001), ("s", 1.0), ("m", 60.0), ("h", 3600.0)] {
+            if trimmed.hasSuffix(suffix) {
+                guard let val = Double(trimmed.dropLast(suffix.count)), val > 0 else { return nil }
+                return val * multiplier
+            }
         }
-        if trimmed.hasSuffix("s"), let val = Double(trimmed.dropLast(1)), val > 0 {
-            return val
-        }
-        if trimmed.hasSuffix("m"), let val = Double(trimmed.dropLast(1)), val > 0 {
-            return val * 60.0
-        }
-        if trimmed.hasSuffix("h"), let val = Double(trimmed.dropLast(1)), val > 0 {
-            return val * 3600.0
-        }
-        if let val = Double(trimmed), val > 0 {
-            return val
-        }
-        return nil
+        guard let val = Double(trimmed), val > 0 else { return nil }
+        return val
     }
 }
 
