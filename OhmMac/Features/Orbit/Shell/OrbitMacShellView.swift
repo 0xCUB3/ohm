@@ -655,7 +655,7 @@ struct OrbitMacShellView: View {
                     onDockAskToSidebar: eligibleDockWebTab != nil ? { dockAskTabToSidebar($0) } : nil
                 )
                 .environment(\.browserPagePresentationWindowID, model.pages.windowID)
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .modifier(OrbitShellPane())
                 BrowserExtensionSidePanelColumn(host: model.extensionSidePanel)
             }
             .modifier(SidebarPageCard(enabled: layout.showsSidebar && showsSidebar && !isReaderFocusMode))
@@ -951,6 +951,18 @@ struct OrbitMacShellView: View {
 @MainActor
 final class OrbitShellDetail {
     var frame = CGRect(x: 0, y: 0, width: 800, height: 600)
+}
+
+/// Lays its content out for the size it has, and never on the way to it. AppKit resizes a pane in an animation of its
+/// own, and every size on the way would start another for all that is inside.
+private struct OrbitShellPane: ViewModifier {
+    func body(content: Content) -> some View {
+        GeometryReader { proxy in
+            content
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .transaction(value: proxy.size) { $0.animation = nil }
+        }
+    }
 }
 
 private struct OrbitShellMinimumWidth: ViewModifier {
