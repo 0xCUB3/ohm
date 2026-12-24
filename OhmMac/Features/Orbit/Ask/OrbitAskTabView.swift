@@ -103,6 +103,22 @@ struct OrbitAskTabView: View {
     }
 }
 
+// MARK: - Sized Content
+
+/// Makes `content` again for another `value`, or when the view it is part of is made again, which `pass` tells apart
+/// from a pane that only has another size.
+private struct OrbitAskSized<Value: Equatable & Sendable, Content: View>: View, Equatable {
+    let value: Value
+    let pass: UUID
+    @ViewBuilder let content: (Value) -> Content
+
+    nonisolated static func == (left: Self, right: Self) -> Bool {
+        left.pass == right.pass && left.value == right.value
+    }
+
+    var body: some View { content(value) }
+}
+
 // MARK: - Tab Content
 
 private struct OrbitAskTabContent: View {
@@ -117,6 +133,15 @@ private struct OrbitAskTabContent: View {
     private struct TurnScrollKey: Equatable {
         let threadID: UUID?
         let turnCount: Int
+    }
+
+    /// What a conversation takes from the width of its pane. A pane that moves changes its width with every frame, and
+    /// this hardly ever.
+    private struct ConversationRoom: Equatable {
+        let inlineHistory: Bool
+        let hasRoom: Bool
+        let showsPages: Bool
+        let width: CGFloat
     }
 
     // MARK: - Variables
@@ -178,25 +203,19 @@ private struct OrbitAskTabContent: View {
     // MARK: - Body
 
     var body: some View {
+        let items = chatItems
+        let pass = UUID()
         GeometryReader { proxy in
             let inlineHistory = !isDrawer && proxy.size.width >= 720
             HStack(spacing: 0) {
-                if inlineHistory {
-                    threadList(inline: true)
-                        .background(Color(nsColor: .windowBackgroundColor))
-                        .frame(width: historyWidth(in: proxy.size.width))
-                    Divider()
-                        .overlay {
-                            OrbitResizeSeam(
-                                width: $storedHistoryWidth, currentWidth: storedHistoryWidth,
-                                range: Self.historyWidths, defaultWidth: Self.defaultHistoryWidth,
-                                liveWidth: $liveHistoryWidth, accessibilityLabel: "Resize Chat List",
-                                accessibilityIdentifier: "orbit-ask-history-seam")
-                        }
-                        .zIndex(1)
+                OrbitAskSized(value: inlineHistory ? historyWidth(in: proxy.size.width) : nil, pass: pass) { width in
+                    if let width { history(width: width) }
                 }
+                .equatable()
+                .zIndex(1)
                 GeometryReader { pane in
-                    conversation(width: pane.size.width, inlineHistory: inlineHistory)
+                    let room = room(in: pane.size.width, inlineHistory: inlineHistory, items: items)
+                    OrbitAskSized(value: room, pass: pass) { conversation(in: $0, items: items) }.equatable()
                 }
             }
             .onChange(of: inlineHistory) { _, _ in header.showsThreadList = false }
@@ -379,14 +398,38 @@ private struct OrbitAskTabContent: View {
 
     // MARK: - Actions - Header & Threads
 
-    private func conversation(width mainWidth: CGFloat, inlineHistory: Bool) -> some View {
-        let items = chatItems
+    /// The chat list and the seam that resizes it.
+    private func history(width: CGFloat) -> some View {
+        HStack(spacing: 0) {
+            threadList(inline: true)
+                .background(Color(nsColor: .windowBackgroundColor))
+                .frame(width: width)
+            Divider()
+                .overlay {
+                    OrbitResizeSeam(
+                        width: $storedHistoryWidth, currentWidth: storedHistoryWidth,
+                        range: Self.historyWidths, defaultWidth: Self.defaultHistoryWidth,
+                        liveWidth: $liveHistoryWidth, accessibilityLabel: "Resize Chat List",
+                        accessibilityIdentifier: "orbit-ask-history-seam")
+                }
+        }
+    }
+
+    private func room(in width: CGFloat, inlineHistory: Bool, items: [OrbitAskPageCards.Item]) -> ConversationRoom {
         // The chat keeps the room it needs, so a narrow window has no cards.
-        let hasRoom = !isDrawer && mainWidth >= OrbitAskPageCards.width + 420
+        let hasRoom = !isDrawer && width >= OrbitAskPageCards.width + 420
         let showsPages = !hidesPages && hasRoom && !items.isEmpty
+        let room = showsPages ? width - OrbitAskPageCards.width : width
+        return ConversationRoom(
+            inlineHistory: inlineHistory, hasRoom: hasRoom, showsPages: showsPages,
+            width: isDrawer ? width : min(room, Self.readingWidth + 2 * OrbitTokens.inset))
+    }
+
+    private func conversation(in room: ConversationRoom, items: [OrbitAskPageCards.Item]) -> some View {
+        let (inlineHistory, hasRoom, showsPages, width) = (
+            room.inlineHistory, room.hasRoom, room.showsPages, room.width
+        )
         let working = hasRoom ? nil : workingItem(in: items)
-        let room = showsPages ? mainWidth - OrbitAskPageCards.width : mainWidth
-        let width = isDrawer ? mainWidth : min(room, Self.readingWidth + 2 * OrbitTokens.inset)
         return VStack(spacing: 0) {
             if let onCloseDrawer, !usesWindowToolbar {
                 drawerHeader(close: onCloseDrawer)
