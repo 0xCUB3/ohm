@@ -176,6 +176,7 @@ final class AskSessionStore {
     @ObservationIgnored private let reconnectDelays: [Duration]
     @ObservationIgnored var running: [UUID: Task<Void, Never>] = [:]
     @ObservationIgnored var orchestration = OrchestrationState()
+    var backgroundWorkRevision: Int = 0
     @ObservationIgnored var pendingBackgroundTasksByThread: [UUID: [AskPendingBackgroundTask]] = [:]
     @ObservationIgnored var wakeCoalesceDelay: Duration = .milliseconds(80)
     @ObservationIgnored var macSyncs: [UUID: Task<Void, Never>] = [:]

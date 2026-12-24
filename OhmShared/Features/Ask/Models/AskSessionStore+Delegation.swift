@@ -40,6 +40,7 @@ extension AskSessionStore {
 
     /// Current live work state for `threadID`, including active delegated children and registered background tasks.
     func delegatedWorkState(for threadID: UUID) -> AskDelegatedWorkState {
+        _ = backgroundWorkRevision
         if threadMetadata(threadID)?.isRunning == true { return .working }
         let hasActiveChild = orchestration.tasks.values.contains {
             $0.parentThreadID == threadID && !$0.didNotifyTerminal && !$0.wasCancelled
@@ -56,6 +57,7 @@ extension AskSessionStore {
             tasks.append(task)
         }
         pendingBackgroundTasksByThread[threadID] = tasks
+        backgroundWorkRevision &+= 1
     }
 
     func completeBackgroundTask(
@@ -72,6 +74,7 @@ extension AskSessionStore {
                 removed = tasks.remove(at: idx)
             }
             pendingBackgroundTasksByThread[threadID] = tasks.isEmpty ? nil : tasks
+            backgroundWorkRevision &+= 1
         }
         let source = removed?.source ?? .backgroundTask
         let title = removed?.title ?? taskID
@@ -244,6 +247,7 @@ extension AskSessionStore {
 
         guard isTerminal, orchestration.tasks[taskID]?.didNotifyTerminal == false else { return }
         orchestration.tasks[taskID]?.didNotifyTerminal = true
+        backgroundWorkRevision &+= 1
 
         guard let parent = thread(record.parentThreadID), isVisible(parent) else { return }
         let notification = AskWakeNotification(
