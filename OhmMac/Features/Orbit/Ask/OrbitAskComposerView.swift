@@ -213,7 +213,7 @@ struct OrbitAskComposerView: View {
     }
     /// The shown Space's tabs beside the page the prompt goes with already.
     private var attachableTabs: [TabStateModel] {
-        guard let model, !model.browser.isPrivateBrowsing, !model.selectedSpaceIsLocked else { return [] }
+        guard isVisible, let model, !model.browser.isPrivateBrowsing, !model.selectedSpaceIsLocked else { return [] }
         let page = pageTabID
         // An agent's own tabs are its work, not something to hand it, though one on screen still shows as the page.
         return (model.browser.shownSpace?.tabs.models ?? []).filter {
