@@ -96,6 +96,8 @@ struct OrbitMobilePromptOptions: View {
     // MARK: - Variables
 
     let model: MobileBrowserRootModel
+    /// Whether they lie in the prompt's own card, which is their ground.
+    var isInCard = false
 
     @Environment(\.scenePhase) private var scenePhase
     @State private var showsModels = false
@@ -128,7 +130,7 @@ struct OrbitMobilePromptOptions: View {
 
     var body: some View {
         ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 8) {
+            HStack(spacing: isInCard ? 0 : 8) {
                 if let page = model.askPageContext { pageToggle(page) }
                 if let ask { folderButton(ask) }
                 if let mac = model.askMac, let permissions = ask?.settingsSnapshot(for: mac.id)?.permissions {
@@ -152,10 +154,10 @@ struct OrbitMobilePromptOptions: View {
                 }
             }
             .font(.subheadline)
-            .buttonStyle(OrbitMobilePromptOptionStyle())
+            .buttonStyle(OrbitMobilePromptOptionStyle(isPlain: isInCard))
             .menuStyle(.button)
         }
-        .scrollClipDisabled()
+        .scrollClipDisabled(!isInCard)
         .task(id: shownMacID) {
             if let shownMacID { await ask?.keepRemoteProvidersFresh(for: shownMacID) }
         }
@@ -283,6 +285,7 @@ struct OrbitMobilePromptOptions: View {
 
 /// A small capsule that reads as part of the bar it sits in.
 private struct OrbitMobilePromptOptionStyle: ButtonStyle {
+    let isPlain: Bool
     @Environment(\.isEnabled) private var isEnabled
 
     func makeBody(configuration: Configuration) -> some View {
@@ -293,7 +296,9 @@ private struct OrbitMobilePromptOptionStyle: ButtonStyle {
             .frame(minHeight: 34)
             .contentShape(.capsule)
             .opacity(isEnabled ? 1 : 0.4)
-            .glassEffect(.regular.interactive(isEnabled), in: .capsule)
+            .background(.fill.tertiary.opacity(isPlain && configuration.isPressed ? 1 : 0), in: .capsule)
+            .glassEffect(isPlain ? .identity : .regular.interactive(isEnabled), in: .capsule)
+            .hoverEffect(.highlight, isEnabled: isPlain)
     }
 }
 

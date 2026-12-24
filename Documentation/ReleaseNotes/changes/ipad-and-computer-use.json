@@ -1,0 +1,58 @@
+{
+  "entries": [
+    {
+      "id": "computer-use-native-mark",
+      "category": "improved",
+      "message": "While an agent uses one of your apps, macOS itself marks the window with its purple sharing button, which also stops the agent. Ohm no longer puts a bar over your screen.",
+      "platforms": ["mac"]
+    },
+    {
+      "id": "computer-use-quicker-surer",
+      "category": "improved",
+      "message": "Agents use your apps in fewer steps: an app opens by itself, typing reaches apps that read one letter at a time, and each action answers with what is on screen.",
+      "platforms": ["mac"]
+    },
+    {
+      "id": "codex-chats-fewer-turns",
+      "category": "improved",
+      "message": "Chats with Codex reach Ohm’s tools directly, which makes them quicker and uses less of your plan.",
+      "platforms": ["mac"]
+    },
+    {
+      "id": "closed-tab-not-private",
+      "category": "fixed",
+      "message": "An agent whose attached tab was closed opens the page again instead of being told that it is private.",
+      "platforms": ["mac"]
+    },
+    {
+      "id": "settled-chat-stays-in-sight",
+      "category": "improved",
+      "message": "A settled chat you open shows in the chat list while the Settled section is closed.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "ipad-compact-tabs",
+      "category": "new",
+      "message": "iPad has compact tabs, which share the toolbar with the address. Choose them in Settings, General, Tab layout.",
+      "platforms": ["ios"]
+    },
+    {
+      "id": "ipad-address-in-place",
+      "category": "improved",
+      "message": "On iPad the address opens where it is, with suggestions under it, new tabs open at the end of the row, and the toolbar holds still.",
+      "platforms": ["ios"]
+    },
+    {
+      "id": "ipad-ask-beside-chats",
+      "category": "improved",
+      "message": "Ask on iPad opens beside your chats in one tap, with the page you were on attached and everything a prompt goes with in one card.",
+      "platforms": ["ios"]
+    },
+    {
+      "id": "ios-saved-logins-over-keyboard",
+      "category": "fixed",
+      "message": "Your saved passwords and codes for a site show above the keyboard on iPhone and iPad.",
+      "platforms": ["ios"]
+    }
+  ]
+}

@@ -59,24 +59,48 @@ struct OrbitMobileAskView: View {
                 OrbitAskQueuedFollowUpsStrip(ask: ask, threadID: id) { model.shownChat?.id == id }
             }
             OrbitMobileAskTabs(model: model)
-            OrbitMobilePromptOptions(model: model)
-            HStack(alignment: .bottom, spacing: 8) {
-                OrbitMobilePromptField(model: model, followsPresentation: false)
-                    .padding(.vertical, 13)
-                OrbitMobilePromptButton(model: model)
-                    .padding(.bottom, 9)
+            if horizontalSizeClass == .regular {
+                card
+            } else {
+                OrbitMobilePromptOptions(model: model)
+                HStack(alignment: .bottom, spacing: 8) {
+                    OrbitMobilePromptField(model: model, followsPresentation: false)
+                        .padding(.vertical, 13)
+                    OrbitMobilePromptButton(model: model)
+                        .padding(.bottom, 9)
+                }
+                .padding(.leading, 16)
+                .padding(.trailing, 9)
+                .frame(minHeight: OrbitMobileTokens.iphoneCapsuleHeight)
+                .glassEffect(.regular.interactive(), in: .rect(cornerRadius: OrbitMobileTokens.iphoneCapsuleHeight / 2))
+                .simultaneousGesture(TapGesture().onEnded { onComposerFocus?() })
             }
-            .padding(.leading, 16)
-            .padding(.trailing, 9)
-            .frame(minHeight: OrbitMobileTokens.iphoneCapsuleHeight)
-            .glassEffect(.regular.interactive(), in: .rect(cornerRadius: OrbitMobileTokens.iphoneCapsuleHeight / 2))
-            .simultaneousGesture(TapGesture().onEnded { onComposerFocus?() })
         }
         .frame(maxWidth: OrbitMobileAskConversation.readingWidth)
         .padding(.horizontal, 16)
-        .padding(.vertical, 8)
-        .padding(.bottom, bottomOverlayInset)
+        .padding(.top, 8)
+        // An iPad's home indicator lies under it.
+        .padding(.bottom, bottomOverlayInset + (horizontalSizeClass == .regular ? 20 : 8))
         .frame(maxWidth: .infinity)
+    }
+
+    /// The words over what they go with, in one card, as on the Mac.
+    private var card: some View {
+        VStack(spacing: 8) {
+            OrbitMobilePromptField(model: model, followsPresentation: false)
+                .padding(.horizontal, 18)
+                .padding(.top, 16)
+            HStack(spacing: 8) {
+                OrbitMobilePromptOptions(model: model, isInCard: true)
+                OrbitMobilePromptButton(model: model)
+            }
+            .padding(.leading, 6)
+            .padding(.trailing, 10)
+            .padding(.bottom, 8)
+        }
+        .clipShape(.rect(cornerRadius: 24))
+        .glassEffect(.regular, in: .rect(cornerRadius: 24))
+        .simultaneousGesture(TapGesture().onEnded { onComposerFocus?() })
     }
 }
 
