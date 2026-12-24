@@ -142,10 +142,6 @@ extension BrowserMacShell {
         guard canPerform(command) else { return }
         if let actions = actions(for: command) {
             actions.perform(command)
-            // Mount the address editor before AppKit delivers the next key to the page.
-            if command == .openLocation, actions.chrome.isEditingLocation {
-                NSApp.keyWindow?.contentView?.layoutSubtreeIfNeeded()
-            }
             return
         }
         if let windows { BrowserMacCommand.of(command)?.withoutWindow?.run(windows) }

@@ -59,9 +59,37 @@ struct OrbitTopbarView: View {
         return model.agentTabGroups(in: space, ask: ohm?.intelligence?.ask)
     }
 
+    static func needsStrip(in model: BrowserRootModel) -> Bool {
+        guard let space = model.browser.shownSpace, !model.spaceAccess.isLocked(space) else { return false }
+        if !space.shownPins.isEmpty { return true }
+        if space.tabs.models.contains(where: { $0.placement == .agent }) { return true }
+        let currentRows = space.sidebar.section(.current).rows
+        if currentRows.count > 1 { return true }
+        if currentRows.first?.kind == .split { return true }
+        // Check if any saved/extra active card makes more than one strip entry.
+        var count = 0
+        var seen: Set<UUID> = []
+        for row in currentRows {
+            let ids = row.kind == .split ? row.members : [row.id]
+            if row.kind == .folder {
+                for inner in space.sidebar.inside(row.id).rows {
+                    if seen.insert(inner.id).inserted { count += 1 }
+                    if count > 1 { return true }
+                }
+            } else if ids.contains(where: { space.shownTab($0) != nil && seen.insert($0).inserted }) {
+                count += 1
+                if count > 1 { return true }
+            }
+        }
+        for card in model.browser.shownCards where card.placement != .pinned && seen.insert(card.id).inserted {
+            count += 1
+            if count > 1 { return true }
+        }
+        return false
+    }
+
     var needsStrip: Bool {
-        !pinnedTabs.isEmpty || activeSpace?.tabs.models.contains { $0.placement == .agent } == true
-            || horizontalEntries.count > 1 || (horizontalEntries.first?.tabs.count ?? 0) > 1
+        Self.needsStrip(in: model)
     }
 
     private var activeSpace: SpaceModel? {
@@ -137,38 +165,46 @@ struct OrbitTopbarView: View {
         if let space = activeSpace, !isActiveSpaceLocked {
             let pins = pinnedTabs
             let entries = horizontalEntries
+            let agents = agentGroups
+            let agentTabSelected = isAgentTabSelected
+            let entryIDs = entries.map(\.id)
+            let pinIDs = pins.map(\.id)
             GeometryReader { proxy in
                 // In the toolbar the strip has all the room between the buttons, and takes its place in it.
                 let room = proxy.frame(in: .global)
                 let span =
                     compact
-                    ? span(of: entries.count, pins: pins.count, in: room.minX...room.maxX) : room.minX...room.maxX
+                    ? span(of: entries.count, pins: pins.count, hasAgents: !agents.isEmpty, in: room.minX...room.maxX)
+                    : room.minX...room.maxX
                 let total = span.upperBound - span.lowerBound
-                strip(entries: entries, pins: pins, in: space, width: total)
-                    .frame(width: total, height: compact ? 36 : OrbitTabTrack.height)
-                    .clipShape(Capsule())
-                    .modifier(OrbitTabStripSurface(isShown: compact))
-                    .modifier(OrbitTabTrack(isShown: !compact))
-                    .padding(
-                        .leading,
-                        layoutDirection == .rightToLeft ? room.maxX - span.upperBound : span.lowerBound - room.minX
-                    )
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .onHover { inside in
-                        isPointerInside = inside
-                        if !inside { heldCount = nil }
-                    }
-                    .onChange(of: entries.map(\.id)) { old, new in
-                        let isClosing = isPointerInside && new.count < old.count
-                        heldCount = isClosing ? max(heldCount ?? 0, old.count) : nil
-                    }
-                    .animation(motion, value: entries.map(\.id))
-                    .animation(motion, value: pins.map(\.id))
-                    .animation(motion, value: agentGroups.isEmpty)
-                    // Below the toolbar choosing a tab changes nothing's size, so it shows at once. In the toolbar
-                    // the chosen tab becomes the address, and the others make room.
-                    .animation(motion, value: compact ? selectedTabID : nil)
-                    .animation(motion, value: heldCount)
+                strip(
+                    entries: entries, pins: pins, agents: agents, isAgentTabSelected: agentTabSelected, in: space,
+                    width: total
+                )
+                .frame(width: total, height: compact ? 36 : OrbitTabTrack.height)
+                .clipShape(Capsule())
+                .modifier(OrbitTabStripSurface(isShown: compact))
+                .modifier(OrbitTabTrack(isShown: !compact))
+                .padding(
+                    .leading,
+                    layoutDirection == .rightToLeft ? room.maxX - span.upperBound : span.lowerBound - room.minX
+                )
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .onHover { inside in
+                    isPointerInside = inside
+                    if !inside { heldCount = nil }
+                }
+                .onChange(of: entryIDs) { old, new in
+                    let isClosing = isPointerInside && new.count < old.count
+                    heldCount = isClosing ? max(heldCount ?? 0, old.count) : nil
+                }
+                .animation(motion, value: entryIDs)
+                .animation(motion, value: pinIDs)
+                .animation(motion, value: agents.isEmpty)
+                // Below the toolbar choosing a tab changes nothing's size, so it shows at once. In the toolbar
+                // the chosen tab becomes the address, and the others make room.
+                .animation(motion, value: compact && entries.count > 1 ? selectedTabID : nil)
+                .animation(motion, value: heldCount)
             }
             .frame(height: compact ? 36 : OrbitTabTrack.height)
             .padding(.horizontal, compact ? 0 : 8)
@@ -180,17 +216,19 @@ struct OrbitTopbarView: View {
 
     /// Where the strip goes in the toolbar. It leaves the middle before a tab has no room for its title, or the
     /// address for itself.
-    private func span(of count: Int, pins: Int, in room: ClosedRange<CGFloat>) -> ClosedRange<CGFloat> {
+    private func span(of count: Int, pins: Int, hasAgents: Bool, in room: ClosedRange<CGFloat>) -> ClosedRange<CGFloat>
+    {
         // Always with room for the address of a pin or an agent's tab, so choosing one never moves the strip.
-        let count = CGFloat(max(1, count, heldCount ?? 0) + (pins == 0 && agentGroups.isEmpty ? 0 : 1))
-        let beside = CGFloat(pins) * 37 + (agentGroups.isEmpty ? 0 : OrbitAgentTabsButton.width)
+        let count = CGFloat(max(1, count, heldCount ?? 0) + (pins == 0 && !hasAgents ? 0 : 1))
+        let beside = CGFloat(pins) * 37 + (hasAgents ? OrbitAgentTabsButton.width : 0)
         return BrowserToolbarState.stripSpan(
             in: room, around: (page.lowerBound + page.upperBound) / 2,
             comfortable: beside + 420 + (count - 1) * 160, most: beside + count * 624)
     }
 
     private func strip(
-        entries: [TopbarEntry], pins: [TabStateModel], in space: SpaceModel, width total: CGFloat
+        entries: [TopbarEntry], pins: [TabStateModel], agents: [OrbitAgentTabGroup], isAgentTabSelected: Bool,
+        in space: SpaceModel, width total: CGFloat
     ) -> some View {
         let slots = max(1, Int((total * 0.4) / 37))
         let visibleCount = pins.count > slots ? slots - 1 : pins.count
@@ -198,7 +236,6 @@ struct OrbitTopbarView: View {
         // A pin from the menu shows while it is the address.
         let visible = pins.prefix(visibleCount) + (open.map { $0 < visibleCount ? [] : [pins[$0]] } ?? [])
         let hasMenu = pins.count > visibleCount
-        let agents = agentGroups
         let room =
             total - CGFloat(visible.count + (hasMenu ? 1 : 0)) * 37 - (agents.isEmpty ? 0 : OrbitAgentTabsButton.width)
         let isAgentOpen = compact && isAgentTabSelected && !agents.isEmpty
@@ -213,7 +250,8 @@ struct OrbitTopbarView: View {
             if hasMenu { overflowMenu(of: pins.dropFirst(visibleCount), in: space) }
             tabs(entries, in: space, available: room - address, total: total, width: width, extra: extra)
             if !agents.isEmpty {
-                agentTabs(agents, in: space, address: isAgentOpen ? address : 0).transition(.opacity)
+                agentTabs(agents, in: space, isAgentTabSelected: isAgentTabSelected, address: isAgentOpen ? address : 0)
+                    .transition(.opacity)
             }
         }
         .overlay(alignment: .leading) {
@@ -275,7 +313,9 @@ struct OrbitTopbarView: View {
 
     /// The agents' button opens into the address of the agent's tab chosen from it, as a pin does: the button stays put
     /// and the address, `address` wide, comes out from behind it.
-    private func agentTabs(_ groups: [OrbitAgentTabGroup], in space: SpaceModel, address: CGFloat) -> some View {
+    private func agentTabs(
+        _ groups: [OrbitAgentTabGroup], in space: SpaceModel, isAgentTabSelected: Bool, address: CGFloat
+    ) -> some View {
         ZStack(alignment: .trailing) {
             if address > 0, let tab = model.browser.shownTab {
                 Capsule().fill(.primary.opacity(0.13)).frame(height: 32).transition(.opacity)
@@ -296,23 +336,28 @@ struct OrbitTopbarView: View {
         _ entries: [TopbarEntry], in space: SpaceModel, available: CGFloat, total: CGFloat, width: CGFloat,
         extra: CGFloat
     ) -> some View {
-        let beforeSelection = entries.prefix { $0.id != selectedTabID }.last?.id
+        let selectedIndex = selectedTabID.flatMap { id in entries.firstIndex { $0.id == id } }
+        let beforeSelection = selectedIndex.flatMap { $0 > 0 ? entries[$0 - 1].id : nil }
+        let lastID = entries.last?.id
+        let isAlone = entries.count == 1 && available == total
+        let baseWidth = width - 1
         return ScrollViewReader { scroll in
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 1) {
                     ForEach(entries) { entry in
                         let isSelected = entry.id == selectedTabID
-                        content(of: entry, in: space, isAlone: entries.count == 1 && available == total)
-                            .modifier(OrbitTabWidth(width: width - 1 + (isSelected ? extra : 0)))
+                        let entryWidth = baseWidth + (isSelected ? extra : 0)
+                        content(of: entry, in: space, isAlone: isAlone, width: entryWidth)
+                            .modifier(OrbitTabWidth(width: entryWidth))
                             .overlay(alignment: .trailing) {
-                                if entry.id != entries.last?.id && !isSelected && entry.id != beforeSelection {
+                                if entry.id != lastID && !isSelected && entry.id != beforeSelection {
                                     Rectangle().fill(.separator).frame(width: 1, height: 16)
                                 }
                             }
                             // What comes into a tab as it changes roles moves with it, not straight to where it ends up.
                             .geometryGroup()
                             .id(entry.id)
-                            .transition(entrance(isLast: entry.id == entries.last?.id, width: width))
+                            .transition(entrance(isLast: entry.id == lastID, width: width))
                     }
                 }
                 .overlay(alignment: .trailing) {
@@ -345,7 +390,7 @@ struct OrbitTopbarView: View {
     }
 
     @ViewBuilder
-    private func content(of entry: TopbarEntry, in space: SpaceModel, isAlone: Bool) -> some View {
+    private func content(of entry: TopbarEntry, in space: SpaceModel, isAlone: Bool, width: CGFloat) -> some View {
         if entry.tabs.count > 1 {
             OrbitInlineSplitTabRowView(
                 members: entry.tabs, space: space, model: model, layoutMode: .topbar, selectedTabID: selectedTabID)
@@ -358,7 +403,8 @@ struct OrbitTopbarView: View {
                     selectedTab(tab, in: space).transition(Self.swap)
                 } else {
                     OrbitTabRowView(
-                        tab: tab, space: space, model: model, layoutMode: .topbar, isActive: tab.id == selectedTabID
+                        tab: tab, space: space, model: model, layoutMode: .topbar, isActive: tab.id == selectedTabID,
+                        rowWidth: width
                     )
                     .transition(Self.swap)
                 }
@@ -385,7 +431,10 @@ struct OrbitTopbarView: View {
                 BrowserTabDragItem(tabID: tab.id, spaceID: space.id, profileID: space.profileID))
         )
         .overlay(alignment: .leading) {
-            BrowserTabCloseButton(tab: tab, space: space, model: model, isShown: showsClose)
+            if showsClose {
+                BrowserTabCloseButton(tab: tab, space: space, model: model, isShown: true)
+                    .transition(.opacity)
+            }
         }
         .onHover { hovering in
             withAnimation(OrbitTokens.hoverFade) { hoveredTabID = hovering ? tab.id : nil }
@@ -431,8 +480,12 @@ private struct OrbitTabWidth: ViewModifier {
 
     func body(content: Content) -> some View {
         // What shows is laid out for the whole width from the start, so its title comes in with it.
-        content.frame(width: width).frame(width: max(0, width * growth), alignment: .leading)
-            .clipShape(Rectangle().inset(by: growth < 1 ? 0 : -8))
+        if growth < 1 {
+            content.frame(width: width).frame(width: max(0, width * growth), alignment: .leading)
+                .clipped()
+        } else {
+            content.frame(width: width)
+        }
     }
 }
 

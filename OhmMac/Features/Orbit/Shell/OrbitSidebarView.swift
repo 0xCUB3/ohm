@@ -13,6 +13,14 @@ enum OrbitSidebarMetrics {
 }
 
 struct OrbitSidebarView: View {
+    // MARK: - Static Variables
+
+    private static let favoriteColumns: [Int: [GridItem]] = Dictionary(
+        uniqueKeysWithValues: (1...4).map { count in
+            (count, Array(repeating: GridItem(.flexible(), spacing: 8), count: count))
+        }
+    )
+
     // MARK: - Variables
 
     let model: BrowserRootModel
@@ -117,15 +125,25 @@ struct OrbitSidebarView: View {
 
     private func sidebarList(in space: SpaceModel) -> some View {
         let selectedTabID = model.browser.selectedTabID(in: space.id)
-        let activeSplitTabIDs = Set(model.browser.cards(in: space).map(\.id))
+        let cards = model.browser.cards(in: space)
+        let activeSplitTabIDs: Set<UUID> = cards.count > 1 ? Set(cards.map(\.id)) : []
         let savedRows = space.sidebar.section(.saved).rows
         let currentRows = space.sidebar.section(.current).rows
-        let hasPins = !space.shownPins.isEmpty
+        let pins = space.shownPins
+        let hasPins = !pins.isEmpty
         let hasSaved = !savedRows.isEmpty
+        var hasher = Hasher()
+        hasher.combine(savedRows.count)
+        for row in savedRows { hasher.combine(row.id) }
+        hasher.combine(currentRows.count)
+        for row in currentRows { hasher.combine(row.id) }
+        hasher.combine(pins.count)
+        for pin in pins { hasher.combine(pin.id) }
+        let listFingerprint = hasher.finalize()
         return ScrollView {
             LazyVStack(spacing: OrbitSidebarMetrics.rowSpacing) {
                 if hasPins {
-                    favoritesGrid(in: space)
+                    favoritesGrid(pins: pins, in: space, selectedTabID: selectedTabID)
                         .padding(.vertical, 4)
                 }
                 spacePicker(space)
@@ -163,9 +181,7 @@ struct OrbitSidebarView: View {
                 if !agents.isEmpty { OrbitAgentTabsSection(groups: agents, space: space, model: model) }
             }
             .padding(.horizontal, 8)
-            .animation(
-                reduceMotion ? nil : OrbitTokens.tabMotion,
-                value: [savedRows.map(\.id), currentRows.map(\.id), space.shownPins.map(\.id)])
+            .animation(reduceMotion ? nil : OrbitTokens.tabMotion, value: listFingerprint)
         }
     }
 
@@ -178,17 +194,17 @@ struct OrbitSidebarView: View {
             .accessibilityHidden(true)
     }
 
-    private func favoritesGrid(in space: SpaceModel) -> some View {
-        let pins = space.shownPins
-        let columns = max(1, min(4, pins.count))
-        return LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: columns), spacing: 8) {
+    private func favoritesGrid(pins: [TabStateModel], in space: SpaceModel, selectedTabID: UUID?) -> some View {
+        let columnCount = max(1, min(4, pins.count))
+        let columns = Self.favoriteColumns[columnCount] ?? Self.favoriteColumns[1]!
+        return LazyVGrid(columns: columns, spacing: 8) {
             ForEach(pins) { tab in
                 OrbitFavoriteTile(
                     height: 44,
                     tab: tab,
                     space: space,
                     model: model,
-                    isActive: tab.id == model.browser.selectedTabID(in: space.id)
+                    isActive: tab.id == selectedTabID
                 )
             }
         }

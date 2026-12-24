@@ -90,7 +90,10 @@ struct OrbitMacShellView: View {
     /// The chat the Space shows, beside its pages or in its Ask tab.
     private var currentChatID: UUID? { ohm?.intelligence?.ask.current(in: model.browser.shownSpace?.id)?.id }
     private var activeDrawerThreadID: UUID? { isAskDrawerVisible ? arrivingThreadID ?? currentChatID : nil }
-    private var shownPlace: [UUID?] { [model.browser.shownSpace?.id, model.browser.shownTab?.id] }
+    private var shownPlace: [UUID?] {
+        guard !model.browser.isClosed else { return [nil, nil] }
+        return [model.browser.shownSpace?.id, model.browser.shownTab?.id]
+    }
 
     private var paneAnimation: Animation? {
         reduceMotion ? nil : OrbitTokens.paneMotion
@@ -641,13 +644,14 @@ struct OrbitMacShellView: View {
 
     private var browserDetail: some View {
         let shellSpace = shellSpace
-        let tabs = OrbitTopbarView(model: model, compact: false)
+        let showsSeparateStrip =
+            !isReaderFocusMode
+            && layout.hasSeparateStrip(supportsInlineEditing: OrbitTopbarView.supportsInlineEditing(in: model))
+            && OrbitTopbarView.needsStrip(in: model)
         let searching = layout.showsSidebar && paletteController.isPresented && !model.selectedSpaceIsLocked
         return VStack(spacing: 0) {
-            if !isReaderFocusMode && tabs.needsStrip
-                && layout.hasSeparateStrip(supportsInlineEditing: OrbitTopbarView.supportsInlineEditing(in: model))
-            {
-                tabs
+            if showsSeparateStrip {
+                OrbitTopbarView(model: model, compact: false)
                 Divider()
             }
             HStack(spacing: 0) {

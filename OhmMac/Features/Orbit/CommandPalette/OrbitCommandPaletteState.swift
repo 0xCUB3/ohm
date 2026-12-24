@@ -38,6 +38,9 @@ final class OrbitCommandPaletteController {
     @ObservationIgnored private weak var previousResponder: NSResponder?
     @ObservationIgnored private weak var previousWindow: NSWindow?
     @ObservationIgnored private weak var paletteTextField: NSTextField?
+    @ObservationIgnored private var cachedHostFavicons: (spaceID: UUID?, tabCount: Int, map: [String: Data])?
+    @ObservationIgnored private var cachedHistoryMeta:
+        (spaceID: UUID?, count: Int, firstID: UUID?, map: [String: OrbitPaletteHistoryMetadata])?
 
     static func allowsSuggestions(_ query: String, isPrivate: Bool) -> Bool {
         let text = query.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -130,6 +133,59 @@ final class OrbitCommandPaletteController {
         query = ""
         openedAddress = ""
         selectAllOnFocus = false
+        invalidateResultCaches()
+    }
+
+    /// Drops cached host favicons and normalized history metadata for the current palette session.
+    func invalidateResultCaches() {
+        cachedHostFavicons = nil
+        cachedHistoryMeta = nil
+    }
+
+    /// Returns cached host->favicon data for the open session, rebuilding only when Space or tab count changes.
+    func hostFavicons(in model: BrowserRootModel) -> [String: Data] {
+        let spaceID = model.browser.shownSpace?.id
+        let totalTabs = model.browser.spaceModels.reduce(0) { total, space in
+            model.spaceAccess.isLocked(space) ? total : total + space.tabs.models.count + space.archive.entries.count
+        }
+        if let cached = cachedHostFavicons, cached.spaceID == spaceID, cached.tabCount == totalTabs {
+            return cached.map
+        }
+        var map: [String: Data] = [:]
+        let favicons = model.browser.core.state.favicons
+        for space in model.browser.spaceModels where !model.spaceAccess.isLocked(space) {
+            for tab in space.tabs.models {
+                guard let url = tab.url,
+                    let data = favicons.icon(of: tab.id)?.data,
+                    let host = OrbitPaletteCompletionHelper.normalizedHost(for: url),
+                    map[host] == nil
+                else { continue }
+                map[host] = data
+            }
+            for entry in space.archive.entries {
+                guard let url = entry.tab.url,
+                    let data = favicons.icon(of: entry.tab.id)?.data,
+                    let host = OrbitPaletteCompletionHelper.normalizedHost(for: url),
+                    map[host] == nil
+                else { continue }
+                map[host] = data
+            }
+        }
+        cachedHostFavicons = (spaceID, totalTabs, map)
+        return map
+    }
+
+    /// Returns cached normalized history metadata, avoiding URLComponents parsing on every keystroke or render.
+    func historyMetadata(for entries: [HistoryEntryState], spaceID: UUID?) -> [String: OrbitPaletteHistoryMetadata] {
+        let firstID = entries.first?.id
+        if let cached = cachedHistoryMeta, cached.spaceID == spaceID, cached.count == entries.count,
+            cached.firstID == firstID
+        {
+            return cached.map
+        }
+        let map = OrbitPaletteCompletionHelper.historyMetadata(for: entries)
+        cachedHistoryMeta = (spaceID, entries.count, firstID, map)
+        return map
     }
 
     func setMode(_ next: OrbitCommandBarMode, canUseAsk: Bool) {

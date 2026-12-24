@@ -1,9 +1,16 @@
+import AppKit
 import SwiftUI
 
 /// A title on one line that fades out where its room ends. It is drawn whole at every width, so a tab that grows
 /// or shrinks moves its title without cutting it off again, which would blend the old and the new letters.
 struct OrbitFadingTitle: View {
     // MARK: - Types
+
+    private struct WidthKey: Hashable {
+        let text: String
+        let pointSize: CGFloat
+        let isMedium: Bool
+    }
 
     /// Takes the title's own width, or the room there is.
     private struct Room: Layout {
@@ -20,31 +27,92 @@ struct OrbitFadingTitle: View {
     // MARK: - Static Variables
 
     private static let fade: CGFloat = 18
+    private static let closeFade: CGFloat = 16
+    private static let closeClear: CGFloat = 14
+    private static let maxCachedWidths = 512
+    @MainActor private static var widthCache: [WidthKey: CGFloat] = [:]
 
     // MARK: - Variables
 
     let text: String
     var font = NSFont.systemFont(ofSize: 13)
+    /// Extra trailing fade reserved for a hovered row's close button, avoiding a second offscreen mask.
+    var fadesForCloseButton = false
+    /// Known width from the parent (such as the horizontal tab strip), avoiding per-row geometry queries.
+    var knownWidth: CGFloat? = nil
 
-    /// Measured here rather than once it's on screen, so the first frame is already right.
-    private var textWidth: CGFloat { (text as NSString).size(withAttributes: [.font: font]).width }
+    @State private var measuredOverflow = false
+
+    // MARK: - Actions
+
+    /// Cached text measurement shared by tab titles and address bar inline completion.
+    @MainActor
+    static func measuredWidth(of text: String, font: NSFont) -> CGFloat {
+        guard !text.isEmpty else { return 0 }
+        let key = WidthKey(
+            text: text,
+            pointSize: font.pointSize,
+            isMedium: font.fontDescriptor.symbolicTraits.contains(.bold)
+                || (font.fontDescriptor.object(forKey: .traits) as? [NSFontDescriptor.TraitKey: Any])?[
+                    .weight
+                ] as? CGFloat ?? 0 > 0.1
+        )
+        if let cached = widthCache[key] { return cached }
+        let width = (text as NSString).size(withAttributes: [.font: font]).width
+        if widthCache.count >= maxCachedWidths { widthCache.removeAll(keepingCapacity: true) }
+        widthCache[key] = width
+        return width
+    }
 
     // MARK: - Body
 
     var body: some View {
-        let textWidth = textWidth
-        Room {
+        let textWidth = Self.measuredWidth(of: text, font: font)
+        let isTruncated = knownWidth.map { textWidth > $0 + 0.5 } ?? measuredOverflow
+        let content = Room {
             Text(verbatim: text).font(Font(font)).lineLimit(1)
         }
-        .mask {
-            GeometryReader { proxy in
-                let width = max(1, proxy.size.width)
-                LinearGradient(
-                    stops: [
-                        .init(color: .black, location: max(0, 1 - Self.fade / width)),
-                        .init(color: .black.opacity(1 - min(1, max(0, textWidth - width - 0.5) / 4)), location: 1),
-                    ], startPoint: .leading, endPoint: .trailing)
+        .modifier(OverflowObserver(enabled: knownWidth == nil, textWidth: textWidth, isOverflowing: $measuredOverflow))
+
+        if fadesForCloseButton {
+            content
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .mask {
+                    HStack(spacing: 0) {
+                        Color.black
+                        LinearGradient(colors: [.black, .clear], startPoint: .leading, endPoint: .trailing)
+                            .frame(width: Self.closeFade)
+                        Color.clear.frame(width: Self.closeClear)
+                    }
+                }
+        } else if isTruncated {
+            content.mask {
+                HStack(spacing: 0) {
+                    Color.black
+                    LinearGradient(colors: [.black, .clear], startPoint: .leading, endPoint: .trailing)
+                        .frame(width: Self.fade)
+                }
             }
+        } else {
+            content
+        }
+    }
+}
+
+private struct OverflowObserver: ViewModifier {
+    let enabled: Bool
+    let textWidth: CGFloat
+    @Binding var isOverflowing: Bool
+
+    func body(content: Content) -> some View {
+        if enabled {
+            content.onGeometryChange(for: Bool.self) {
+                textWidth > $0.size.width + 0.5
+            } action: { next in
+                if isOverflowing != next { isOverflowing = next }
+            }
+        } else {
+            content
         }
     }
 }
