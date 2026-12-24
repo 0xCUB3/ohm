@@ -63,6 +63,7 @@ public enum ProbeScript {
         const isSensitiveIdentifier = (v) => SENSITIVE_ID_RE.test(v) || SENSITIVE_SHORT_RE.test(v) || SENSITIVE_CAMEL_RE.test(v);
         const isSensitiveElement = (el) => {
         if (!isElementLike(el)) return false;
+        if (globalThis.__ohmVaultFilledElements instanceof WeakSet && globalThis.__ohmVaultFilledElements.has(el)) return true;
         if (el.hasAttribute('data-ohm-sensitive') || el.hasAttribute('data-ohm-vault-filled') ||
         (typeof el.closest === 'function' && el.closest('[data-ohm-sensitive], [data-ohm-vault-filled]'))) return true;
         if (isSensitiveHref(el.getAttribute('href')) || isSensitiveHref(hrefOf(el))) return true;
