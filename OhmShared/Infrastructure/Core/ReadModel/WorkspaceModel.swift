@@ -82,7 +82,7 @@ final class WorkspaceModel: Identifiable {
 
     /// Whether any Space of the workspace holds the tab open.
     func holdsOpen(tabID: UUID) -> Bool {
-        spaces.models.contains { $0.tabs.contains(tabID) }
+        spaces.models.contains { $0.tabs.holdsWithoutObservation(tabID) }
     }
 
     // MARK: - Actions - Batches

@@ -9,7 +9,7 @@ extension BrowserStore {
     /// window; nil while it is being deleted or once the core no longer holds
     /// it.
     var shownSpace: SpaceModel? {
-        let spaceID = windowModel?.shownSpaceID ?? selectedSpaceID
+        let spaceID = selectedSpaceID
         guard !isDeleting(spaceID) else { return nil }
         return spaceModel(spaceID)
     }
@@ -35,7 +35,9 @@ extension BrowserStore {
     /// Where the tab this window shows lives, for the page and palette
     /// actions that name a tab by its Space and profile.
     var shownTabAssignment: BrowserTabRuntimeAssignment? {
-        guard let space = shownSpace, let tab = shownTab else { return nil }
+        guard let space = shownSpace, let id = selectedTabID(in: space.id), let tab = space.shownTab(id) else {
+            return nil
+        }
         return BrowserTabRuntimeAssignment(tabID: tab.id, spaceID: space.id, profileID: space.profileID)
     }
 

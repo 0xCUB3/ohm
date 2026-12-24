@@ -153,12 +153,17 @@ internal sealed partial class SqliteConnection : IDisposable {
     #region Actions - Parts
 
     /// A part's bytes, or null when the table does not hold it.
-    public byte[]? Read(string part) => Query("SELECT data FROM checkpoint WHERE part=?", statement => {
+    public byte[]? Read(string part) => ReadPart<byte[]?>(part, statement => ValidPart(part, Sqlite.ColumnBlob(statement, 0)));
+
+    /// Checks a candidate without copying the stored bytes into the managed heap.
+    public bool Holds(string part, byte[] data) => ReadPart(part, statement => Sqlite.BlobEquals(statement, 0, data));
+
+    private T? ReadPart<T>(string part, Func<nint, T> read) => Query("SELECT data FROM checkpoint WHERE part=?", statement => {
         Bind(statement, 1, part);
         int result = Sqlite.sqlite3_step(statement);
-        if (result == Sqlite.Done) return null;
+        if (result == Sqlite.Done) return default;
         if (result != Sqlite.Row) throw Failure(result);
-        return ValidPart(part, Sqlite.ColumnBlob(statement, 0));
+        return read(statement);
     });
 
     /// Every part the table holds.

@@ -100,6 +100,12 @@ internal static unsafe partial class ContentFilterLibrary {
 
     /// Lends `text` as UTF-8 to the call `use` makes, and answers what it answers.
     public static T LendText<T>(string text, LentText<T> use) {
+        // A downloaded resource is used once. Never leave its multi-megabyte
+        // buffer in the shared pool after the filter has read it.
+        if (text.Length >= 16 * 1024) {
+            var bytes = Encoding.UTF8.GetBytes(text);
+            fixed (byte* lent = bytes) return use(new Text { Bytes = lent, Length = (nuint)bytes.Length });
+        }
         int maxBytes = Encoding.UTF8.GetMaxByteCount(text.Length);
         byte[]? rented = maxBytes > 512 ? ArrayPool<byte>.Shared.Rent(maxBytes) : null;
         Span<byte> buffer = rented is null ? stackalloc byte[512] : rented;
@@ -150,9 +156,13 @@ internal static unsafe partial class ContentFilterLibrary {
     #region Actions - Buffers
 
     /// The buffer's bytes, copied out, after which the buffer is freed.
-    public static byte[] Take(ref Allocation buffer) {
+    public static byte[] Take(ref Allocation buffer) => Read(ref buffer, bytes => bytes.ToArray());
+
+    /// Borrows the native answer for a synchronous read, including when
+    /// decoding or writing its contents fails.
+    public static T Read<T>(ref Allocation buffer, Func<ReadOnlySpan<byte>, T> read) {
         try {
-            return buffer.Bytes == null ? [] : new ReadOnlySpan<byte>(buffer.Bytes, checked((int)buffer.Length)).ToArray();
+            return read(buffer.Bytes == null ? [] : new ReadOnlySpan<byte>(buffer.Bytes, checked((int)buffer.Length)));
         } finally {
             fixed (Allocation* owned = &buffer) ohm_content_filter_buffer_free(owned);
         }

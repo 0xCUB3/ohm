@@ -169,6 +169,8 @@ internal sealed partial class FilterListText {
                 string? hosts = HostsRule(trimmed);
                 if (hosts is not null) {
                     if (scope.Scoped(hosts) is { } hostRule) resolved.Append(hostRule).Append('\n');
+                } else if (scope.Reach == FilterListReach.Everywhere) {
+                    resolved.Append(line).Append('\n');
                 } else if (scope.Scoped(line.ToString()) is { } rule) {
                     resolved.Append(rule).Append('\n');
                 }
