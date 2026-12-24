@@ -20,11 +20,12 @@ public sealed class CredentialFileColumn {
     public static readonly CredentialFileColumn DisplayName = new(name: "displayName", title: "Name", headers: ["name", "title"],
         missing: null, repeated: null);
     /// The note a row keeps beside its password.
-    public static readonly CredentialFileColumn Note = new(name: "note", title: "Notes", headers: ["note", "notes", "comments"],
+    public static readonly CredentialFileColumn Note = new(name: "note", title: "Notes", headers: ["note", "notes", "comments", "extra"],
         missing: null, repeated: null);
     /// The `otpauth://` link a row's one-time codes come from.
     public static readonly CredentialFileColumn OneTimeCode = new(name: "oneTimeCode", title: "One-time code",
-        headers: ["otpauth", "otp_auth", "totp", "otp", "one_time_code", "one_time_password", "login_totp"], missing: null, repeated: null);
+        headers: ["otpauth", "otp_auth", "otpsecret", "totp", "otp", "one_time_code", "one_time_password", "login_totp"],
+        missing: null, repeated: null);
 
     public static IReadOnlyList<CredentialFileColumn> All { get; } = [Site, Username, Password, DisplayName, Note, OneTimeCode];
 

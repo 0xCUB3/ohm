@@ -238,4 +238,28 @@ public sealed class CredentialImportTests {
                 .Groups[0].Candidates[0].Effect);
         Assert.Equal(CredentialImportEffect.Replaces, Preview(file, Saved("ada", "old")).Groups[0].Candidates[0].Effect);
     }
+
+    [Fact]
+    public void PasswordManagerExportsImportWithNotesAndOneTimeCodeSecrets() {
+        const string otpLink = "otpauth://totp/Ohm:ada?secret=JBSWY3DPEHPK3PXP";
+        const string otpSecret = "JBSWY3DPEHPK3PXP";
+        var cases = new (string Header, string Row, string? DisplayName, string? Note, string? Code)[] {
+            ("Title,Website,Username,Password,OTPAuth",
+                $"Work,https://accounts.example,ada,secret,{otpLink}", "Work", null, otpLink),
+            ("username,username2,password,url,otpSecret,note",
+                $"ada,alt,secret,https://accounts.example,{otpSecret},In the desk", null, "In the desk", otpSecret),
+            ("url,username,password,totp,extra,name",
+                $"https://accounts.example,ada,secret,{otpSecret},In the desk,Work", "Work", "In the desk", otpSecret),
+            ("name,url,username,password,note",
+                "Work,https://accounts.example,ada,secret,In the desk", "Work", "In the desk", null),
+            ("name,login_uri,login_username,login_password,login_totp,notes",
+                $"Work,https://accounts.example,ada,secret,{otpLink},In the desk", "Work", "In the desk", otpLink)
+        };
+        foreach (var (header, row, displayName, note, code) in cases) {
+            var group = Assert.Single(Preview($"{header}\n{row}\n").Groups);
+            var candidate = Assert.Single(group.Candidates);
+            Assert.Equal((Accounts, "ada", "secret", displayName, note, code),
+                (group.Origin, group.Username, candidate.Password, candidate.DisplayName, candidate.Note, candidate.OneTimeCodeLink));
+        }
+    }
 }
