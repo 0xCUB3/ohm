@@ -35,6 +35,9 @@
   const quiet = new Set(["SCRIPT", "STYLE", "LINK", "META", "NOSCRIPT", "TEMPLATE", "BR", "HEAD", "TITLE", "BASE"]);
   const kinds = { IFRAME: "frame", FRAME: "frame", IMG: "image", EMBED: "object", OBJECT: "object" };
   const loading = "iframe,frame,img,embed,object";
+  // What the survey lists: looking at an element that names nothing and loads
+  // nothing would only build an object for it.
+  const telling = "[class],[id]," + loading;
   const seenClasses = new Set(), seenIds = new Set(), seenResources = new Set(), collapsed = new Set();
   const seenStyle = new Set(), seenProcedural = new Set();
   const pending = { classes: [], ids: [], resources: [] };
@@ -232,7 +235,7 @@
       }
       if (roots.length) {
         const root = roots.pop();
-        try { listed = selectAll.call(root, "*"); } catch (_) {}
+        try { listed = selectAll.call(root, telling); } catch (_) {}
         if (listed && root === document.documentElement) documentSize = listed.length;
       } else if (batchHead < batches.length) {
         const batch = batches[batchHead];
