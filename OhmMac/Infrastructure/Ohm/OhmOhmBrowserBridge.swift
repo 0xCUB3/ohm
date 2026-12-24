@@ -1186,12 +1186,23 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
                 pressed = try await probe.act(ref: ref, action: .click, expectedOrigin: origin)
             }
             guard pressed.succeeded else { return pressed }
-            for _ in 0..<20 where desk.hasFiles { try await Task.sleep(for: .milliseconds(50)) }
+            for _ in 0..<40 where desk.hasFiles { try await Task.sleep(for: .milliseconds(50)) }
             if !desk.hasFiles { return pressed }
         } else if !hasField {
             _ = try await agentScripts.evaluate(ProbeScript.catchFileField(opens: false))
             _ = try await probe.act(ref: ref, action: .click, expectedOrigin: origin)
             isMade = try await agentScripts.evaluate(ProbeScript.hasCaughtFileField) == "yes"
+        }
+        let maxJSFallbackBytes: Int64 = 100 * 1024 * 1024
+        for file in files {
+            let size = Int64((try? file.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0)
+            if size > maxJSFallbackBytes {
+                return PageActionResult(
+                    succeeded: false,
+                    error:
+                        "File '\(file.lastPathComponent)' (\(size / (1024 * 1024)) MB) is too large for JS upload fallback; target the button or file input that opens the browser file chooser."
+                )
+            }
         }
         let uploadProbe = isMade ? agentScripts : probe
         for (index, file) in files.enumerated() {

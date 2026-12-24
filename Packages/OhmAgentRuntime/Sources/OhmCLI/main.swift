@@ -74,7 +74,7 @@ struct OhmCLI {
                     [--chat] [--cwd <folder>] [--message <text>] [--note <text>]
                     [--separate]]
           ohm snapshot [--tab <id>] [--all] [--selector <css>] [--ref <ref>] [--json]
-          ohm act <ref> <click|fill|type|press|select|hover|focus|scroll|upload> [text] [--tab <id>] [--json]
+          ohm act <ref> <click|fill|type|press|select|hover|focus|scroll|upload> [text|path...] [--path <file>]... [--tab <id>] [--json]
           ohm repl <js-code>
           ohm browse script [-e <code> | --file <path>] [--close]
           ohm screenshot [--tab <id>] [--annotated] [--format jpeg|png] [--out <path>] [--json]
@@ -154,7 +154,8 @@ struct OhmCLI {
                   page.reload({ engine? })        page.close()
                   page.click(ref)              page.fill(ref, text)        page.press(ref, key)   page.hover(ref)
                   page.locator(ref).{click(), fill(text), type(text), press(key), selectOption(val), hover(), focus(),
-                                     scroll(dir?), upload(content, { fileName?, mimeType? }), textContent(), innerText()}
+                                     scroll(dir?), setInputFiles(path | paths[]), upload(content, { fileName?, mimeType? }),
+                                     textContent(), innerText()}
                   Keys: "Enter", "Tab", "Escape", "ArrowDown ArrowDown", "Shift+Tab"; dir: down|up|top|bottom|pixels
                 """)
         } else {
@@ -345,8 +346,9 @@ struct OhmCLI {
 
     private static func handleAct(_ args: [String], target: OhmLiveTarget) {
         let usage =
-            "Usage: ohm act <ref> <click|fill|type|press|select|hover|focus|scroll|upload> [text] [--tab <id>] [--json]"
+            "Usage: ohm act <ref> <click|fill|type|press|select|hover|focus|scroll|upload> [text|path...] [--path <file>]... [--tab <id>] [--json]"
         var positional: [String] = []
+        var uploadPaths: [String] = []
         var tabID: String?
         var asJSON = false
         var i = 0
@@ -354,6 +356,10 @@ struct OhmCLI {
             switch args[i] {
             case "--tab" where i + 1 < args.count:
                 tabID = args[i + 1]
+                i += 2
+            case "--path",
+                "--file" where i + 1 < args.count:
+                uploadPaths.append(resolveUploadPath(args[i + 1]))
                 i += 2
             case "--json":
                 asJSON = true
@@ -364,12 +370,26 @@ struct OhmCLI {
             }
         }
         guard positional.count >= 2 else { fail(usage, code: 2) }
+        let action = positional[1]
         var arguments: [String: Any] = [
             "ref": positional[0],
-            "action": positional[1],
+            "action": action,
             "returnSnapshot": true,
         ]
-        if positional.count > 2 {
+        if action.lowercased() == "upload" {
+            let extra = Array(positional.dropFirst(2))
+            if !uploadPaths.isEmpty {
+                arguments["paths"] = uploadPaths
+                if !extra.isEmpty { arguments["text"] = extra.joined(separator: " ") }
+            } else if !extra.isEmpty {
+                let resolved = extra.map(resolveUploadPath)
+                if resolved.allSatisfy({ FileManager.default.fileExists(atPath: $0) }) {
+                    arguments["paths"] = resolved
+                } else {
+                    arguments["text"] = extra.joined(separator: " ")
+                }
+            }
+        } else if positional.count > 2 {
             arguments["text"] = positional.dropFirst(2).joined(separator: " ")
         }
         if let tabID { arguments["tabID"] = tabID }
@@ -399,6 +419,13 @@ struct OhmCLI {
         } catch {
             fail("ohm act: \(error)")
         }
+    }
+
+    private static func resolveUploadPath(_ raw: String) -> String {
+        let expanded = (raw as NSString).expandingTildeInPath
+        if expanded.hasPrefix("/") { return URL(filePath: expanded).standardizedFileURL.path(percentEncoded: false) }
+        let base = URL(filePath: FileManager.default.currentDirectoryPath, directoryHint: .isDirectory)
+        return URL(filePath: expanded, relativeTo: base).standardizedFileURL.path(percentEncoded: false)
     }
 
     private static func handleScreenshot(_ args: [String], target: OhmLiveTarget) {

@@ -191,6 +191,13 @@ struct BrowserAskStep: Identifiable, Hashable, Sendable, Codable {
     var delegated: DelegatedSummary? = nil
     /// The chat the step started, wrote to or gave a task, as the Mac that ran it names it.
     var chatID: UUID? = nil
+    /// The pixel dimensions of a viewed image file, read when the step finishes so layouts reserve its space.
+    var pictureSize: PictureSize? = nil
+
+    struct PictureSize: Hashable, Sendable, Codable {
+        var width: Int
+        var height: Int
+    }
 
     /// What a call that started a chat or wrote to one says of it.
     private struct ChatResult: Decodable {
@@ -233,7 +240,7 @@ struct BrowserAskStep: Identifiable, Hashable, Sendable, Codable {
     private enum CodingKeys: String, CodingKey {
         case id, toolName, detail, kind, isFinished, isError, wasInterrupted, intent, failure, reasoningOffset,
             narrationStart, startedAt, finishedAt, addedLines, removedLines, exitCode, page,
-            workID, delegated, chatID
+            workID, delegated, chatID, pictureSize
     }
 
     /// Whether the agent is still at it.
@@ -241,11 +248,37 @@ struct BrowserAskStep: Identifiable, Hashable, Sendable, Codable {
     /// Whether there is something to open: what it ran, changed or found, or why it failed.
     var hasWork: Bool { workID != nil || work.map { !$0.isEmpty } == true || failure != nil }
     /// The picture the step looked at, in a file.
-    var picture: String? {
-        guard kind == .read, isFinished, !isError, let detail, detail.hasPrefix("/"),
-            UTType(filenameExtension: (detail as NSString).pathExtension)?.conforms(to: .image) == true
-        else { return nil }
-        return detail
+    var picture: String? { picture(in: nil) }
+
+    /// The picture the step looked at, resolving workspace-relative paths and `file://` URLs when `folder` is known.
+    func picture(in folder: String?) -> String? {
+        guard kind == .read, isFinished, !isError, let rawDetail = detail else { return nil }
+        let trimmed = rawDetail.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, trimmed.count <= 4096, !trimmed.contains(where: \.isNewline) else { return nil }
+        let candidate: String
+        if trimmed.lowercased().hasPrefix("file://") {
+            guard let url = URL(string: trimmed), url.isFileURL,
+                url.host == nil || url.host?.isEmpty == true || url.host?.lowercased() == "localhost"
+            else { return nil }
+            candidate = url.path(percentEncoded: false)
+        } else if trimmed.contains("://") {
+            return nil
+        } else if trimmed.hasPrefix("/") {
+            candidate = trimmed
+        } else if trimmed.hasPrefix("~/") {
+            candidate = (trimmed as NSString).expandingTildeInPath
+        } else if let folder, !folder.isEmpty {
+            candidate = URL(filePath: folder).appending(path: trimmed).standardizedFileURL.path(percentEncoded: false)
+        } else {
+            return nil
+        }
+        guard candidate.hasPrefix("/") else { return nil }
+        let ext = (candidate as NSString).pathExtension.lowercased()
+        guard !ext.isEmpty else { return nil }
+        let isImage =
+            UTType(filenameExtension: ext)?.conforms(to: .image) == true
+            || ["apng", "avif", "jfif", "webp", "heic", "heif"].contains(ext)
+        return isImage ? candidate : nil
     }
 
     /// Takes what the agent says of the step now, and shows the command and the changed lines in its row.
@@ -292,6 +325,7 @@ extension BrowserAskStep {
         workID = try values.decodeIfPresent(UUID.self, forKey: .workID)
         delegated = try values.decodeIfPresent(DelegatedSummary.self, forKey: .delegated)
         chatID = try values.decodeIfPresent(UUID.self, forKey: .chatID)
+        pictureSize = try values.decodeIfPresent(PictureSize.self, forKey: .pictureSize)
     }
 }
 

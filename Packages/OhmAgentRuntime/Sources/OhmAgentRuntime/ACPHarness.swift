@@ -975,7 +975,10 @@ public actor ACPHarness: WarmSessionHarness {
             let mappedKind = HarnessToolKind.ohmToolKind(for: mcp.toolName, server: mcp.server) ?? .mcp
             let extracted = HarnessToolKind.extractTarget(
                 from: mcp.arguments,
-                keys: ["query", "url", "urls", "file_path", "path", "pattern", "command", "cmd"])
+                keys: [
+                    "query", "url", "urls", "file_path", "path", "Path", "AbsolutePath", "target_file", "pattern",
+                    "command", "cmd",
+                ])
             let scrubbed = scrubDetailTarget(extracted.target)
             return (mappedKind, scrubbed.target, scrubbed.didScrub ? nil : extracted.count, scrubbed.didScrub)
         }
@@ -1039,7 +1042,8 @@ public actor ACPHarness: WarmSessionHarness {
             }
             if let locationPath { return locationPath }
             return HarnessToolKind.extractTarget(
-                from: rawInput, keys: ["file_path", "path", "query", "pattern", "url", "urls"]
+                from: rawInput,
+                keys: ["file_path", "path", "Path", "AbsolutePath", "target_file", "query", "pattern", "url", "urls"]
             ).target ?? cleanedTitle
         }()
         let scrubbed = scrubDetailTarget(rawTarget)

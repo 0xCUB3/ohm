@@ -1,0 +1,16 @@
+{
+  "entries": [
+    {
+      "id": "inline-viewed-images-in-ask-timeline",
+      "category": "improved",
+      "platforms": ["mac", "ios"],
+      "message": "Show images an Ask agent inspects inline in the chat timeline as it works, including across paired Macs and iPhone or iPad."
+    },
+    {
+      "id": "cli-act-upload-file-paths",
+      "category": "fixed",
+      "platforms": ["mac"],
+      "message": "Allow `ohm act <ref> upload` to pass local file paths directly instead of text only, and guard large files against falling back to in-memory JS upload."
+    }
+  ]
+}

@@ -255,18 +255,22 @@ enum OrbitAskMarkdown {
 }
 
 extension BrowserAskThread {
-    /// The files its replies show, with what the agent said on the way to them.
+    /// The files its replies show, with what the agent said and the pictures its steps inspected on the way to them.
     @MainActor
     var shownFiles: [String] {
-        turns.flatMap { OrbitAskMarkdown.files(in: $0.reply) + OrbitAskMarkdown.files(in: $0.reasoning) }
+        turns.flatMap { turn in
+            OrbitAskMarkdown.files(in: turn.reply) + OrbitAskMarkdown.files(in: turn.reasoning)
+                + turn.steps.compactMap { $0.picture(in: workspacePath) }
+        }
     }
 
-    /// Every file its replies embed or link to, which a paired device may fetch piece by piece.
+    /// Every file its replies embed, inspect, or link to, which a paired device may fetch piece by piece.
     @MainActor
     var shareableFiles: [String] {
-        turns.flatMap {
-            OrbitAskMarkdown.files(in: $0.reply) + OrbitAskMarkdown.files(in: $0.reasoning)
-                + OrbitAskMarkdown.linkedFiles(in: $0.reply)
+        turns.flatMap { turn in
+            OrbitAskMarkdown.files(in: turn.reply) + OrbitAskMarkdown.files(in: turn.reasoning)
+                + turn.steps.compactMap { $0.picture(in: workspacePath) }
+                + OrbitAskMarkdown.linkedFiles(in: turn.reply)
         }
     }
 }

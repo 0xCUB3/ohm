@@ -178,6 +178,24 @@ struct OrbitAskWorkTimelineView: View {
         return sections
     }
 
+    /// Deduplicated images read by completed non-failed steps, in first-seen order.
+    private static func viewedImages(in steps: [BrowserAskStep], folder: String?) -> [OrbitAskViewedImage] {
+        var order: [String] = []
+        var byPath: [String: OrbitAskViewedImage] = [:]
+        for step in steps {
+            guard let path = step.picture(in: folder) else { continue }
+            let size = step.pictureSize.map { CGSize(width: $0.width, height: $0.height) }
+            if let existing = byPath[path] {
+                byPath[path] = OrbitAskViewedImage(
+                    path: path, size: size ?? existing.size, finishedAt: step.finishedAt ?? existing.finishedAt)
+            } else {
+                order.append(path)
+                byPath[path] = OrbitAskViewedImage(path: path, size: size, finishedAt: step.finishedAt)
+            }
+        }
+        return order.compactMap { byPath[$0] }
+    }
+
     // MARK: - Actions - Subviews
 
     private func headerText(now: Date) -> some View {
@@ -218,6 +236,16 @@ struct OrbitAskWorkTimelineView: View {
         let isRunning = turn.state.isRunning
         let sections = isRunning || isExpanded ? Self.sections(of: turn) : []
         let tasks = turn.steps.filter { $0.delegated != nil }
+        let collapsedImages: [OrbitAskViewedImage] =
+            if isRunning || isExpanded {
+                []
+            } else {
+                {
+                    let shownInReply = Set(OrbitAskMarkdown.files(in: turn.reply))
+                    return Self.viewedImages(in: turn.steps, folder: actions.folder)
+                        .filter { !shownInReply.contains($0.path) }
+                }()
+            }
         return VStack(alignment: .leading, spacing: 0) {
             header
             if isRunning || isExpanded {
@@ -240,9 +268,18 @@ struct OrbitAskWorkTimelineView: View {
                 }
                 .padding(.bottom, isRunning ? 0 : 10)
                 .transition(.opacity)
-            } else if !tasks.isEmpty {
-                // They can go on after the turn, and nothing else leads to their chats.
-                rows(of: tasks).padding(.bottom, 10).transition(.opacity)
+            } else if !collapsedImages.isEmpty || !tasks.isEmpty {
+                VStack(alignment: .leading, spacing: 8) {
+                    if !collapsedImages.isEmpty {
+                        OrbitAskViewedImagesView(images: collapsedImages)
+                    }
+                    if !tasks.isEmpty {
+                        // They can go on after the turn, and nothing else leads to their chats.
+                        rows(of: tasks)
+                    }
+                }
+                .padding(.bottom, 10)
+                .transition(.opacity)
             }
             if !isRunning { Divider().transition(.opacity) }
         }
@@ -259,7 +296,15 @@ struct OrbitAskWorkTimelineView: View {
             OrbitAskMarkdownView(text: text, fontSize: bodyFontSize).padding(.vertical, 4)
         case .work(let entries):
             if isAlone || entries.count == 1 {
-                VStack(alignment: .leading, spacing: OrbitAskStepMetrics.rowSpacing) { rows(of: entries) }
+                let images = Self.viewedImages(in: entries.compactMap(\.step), folder: actions.folder)
+                let hidesSingleOpen =
+                    entries.count == 1 && entries[0].step.map { places?.isOpen($0.id, of: turn.id) == true } == true
+                VStack(alignment: .leading, spacing: OrbitAskStepMetrics.rowSpacing) {
+                    rows(of: entries)
+                    if !images.isEmpty, !hidesSingleOpen {
+                        OrbitAskViewedImagesView(images: images)
+                    }
+                }
             } else {
                 group(section.id, entries, isLatest: isLatest)
             }
@@ -275,6 +320,7 @@ struct OrbitAskWorkTimelineView: View {
         let active = steps.filter(\.isActive)
         let told = isLatest ? steps.filter { !$0.isActive } : steps
         let summary = OrbitAskWorkSummary.describe(steps: told)
+        let images = Self.viewedImages(in: steps, folder: actions.folder)
         return VStack(alignment: .leading, spacing: OrbitAskStepMetrics.rowSpacing) {
             if summary != nil || !isLatest {
                 OrbitAskStepRow(
@@ -292,6 +338,9 @@ struct OrbitAskWorkTimelineView: View {
             } else if isLatest {
                 if case .thought(_, let text)? = entries.last { rows(of: [.thought(id: "latest", text: text)]) }
                 ForEach(active) { OrbitAskStepView(step: $0, turn: turn, actions: actions, toggle: toggle) }
+            }
+            if !images.isEmpty {
+                OrbitAskViewedImagesView(images: images)
             }
         }
     }

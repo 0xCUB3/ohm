@@ -819,9 +819,12 @@ public actor ClaudeCodeHarness: WarmSessionHarness {
             return (mcpKind, extracted.target, extracted.count)
         }
         switch lower {
-        case "read", "view", "read_file", "view_file":
+        case "read", "view", "read_file", "view_file", "view_image":
             return (
-                .read, HarnessToolKind.extractTarget(from: input, keys: ["file_path", "path", "target_file"]).target,
+                .read,
+                HarnessToolKind.extractTarget(
+                    from: input, keys: ["file_path", "path", "Path", "AbsolutePath", "target_file", "filePath"]
+                ).target,
                 nil
             )
         case "edit", "write", "multiedit", "notebookedit", "edit_file", "write_file":

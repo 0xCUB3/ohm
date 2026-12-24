@@ -249,8 +249,8 @@ struct OrbitAskStepView: View {
 
     private var isOpen: Bool { places?.isOpen(step.id, of: turn.id) == true }
     private var work: AgentStepWork? { step.work ?? read }
-    /// The picture it looked at, where the file is.
-    private var picture: String? { actions.revealPath == nil ? nil : step.picture }
+    /// The picture it looked at, local or on the paired Mac running the chat.
+    private var picture: String? { step.picture(in: actions.folder) }
     private var opens: Bool { step.hasWork || picture != nil }
     private var category: OrbitAskWorkSummary.Category {
         OrbitAskWorkSummary.category(for: step.toolName, kind: step.kind)

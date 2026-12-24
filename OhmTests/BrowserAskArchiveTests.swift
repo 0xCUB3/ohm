@@ -324,6 +324,41 @@ final class BrowserAskArchiveTests: XCTestCase {
         XCTAssertEqual(AskFailure(plain).sentence(naming: "Claude Code"), plain)
     }
 
+    func testStepViewedImageResolutionAndShareableFiles() {
+        let abs = BrowserAskStep(
+            id: "1", toolName: "Read", detail: "/tmp/still_vertigo.jpg", kind: .read, isFinished: true)
+        let rel = BrowserAskStep(id: "2", toolName: "Read", detail: "frames/shot.png", kind: .read, isFinished: true)
+        let fileURL = BrowserAskStep(
+            id: "3", toolName: "read_file", detail: "file:///tmp/my%20chart.webp", kind: .read, isFinished: true)
+        let failed = BrowserAskStep(
+            id: "4", toolName: "Read", detail: "/tmp/failed.png", kind: .read, isFinished: true, isError: true)
+        let active = BrowserAskStep(
+            id: "5", toolName: "Read", detail: "/tmp/pending.png", kind: .read, isFinished: false)
+        let nonImage = BrowserAskStep(
+            id: "6", toolName: "Read", detail: "/tmp/notes.txt", kind: .read, isFinished: true)
+        let remoteURL = BrowserAskStep(
+            id: "7", toolName: "Read", detail: "https://example.com/a.png", kind: .read, isFinished: true)
+
+        XCTAssertEqual(abs.picture(in: "/work/project"), "/tmp/still_vertigo.jpg")
+        XCTAssertEqual(rel.picture(in: "/work/project"), "/work/project/frames/shot.png")
+        XCTAssertNil(rel.picture(in: nil))
+        XCTAssertEqual(fileURL.picture(in: nil), "/tmp/my chart.webp")
+        XCTAssertNil(failed.picture(in: "/work/project"))
+        XCTAssertNil(active.picture(in: "/work/project"))
+        XCTAssertNil(nonImage.picture(in: "/work/project"))
+        XCTAssertNil(remoteURL.picture(in: "/work/project"))
+
+        var thread = BrowserAskThread(id: UUID(), title: "Frames", workspacePath: "/work/project")
+        var turn = BrowserAskTurn(id: UUID(), prompt: "Show frames")
+        turn.steps = [abs, rel, fileURL, failed, active, nonImage, remoteURL]
+        thread.turns = [turn]
+
+        XCTAssertEqual(
+            thread.shownFiles, ["/tmp/still_vertigo.jpg", "/work/project/frames/shot.png", "/tmp/my chart.webp"])
+        XCTAssertEqual(
+            thread.shareableFiles, ["/tmp/still_vertigo.jpg", "/work/project/frames/shot.png", "/tmp/my chart.webp"])
+    }
+
     func testAShortOutageTriesAgainThreeTimesWithoutRepeatingFinishedSteps() async throws {
         let backend = Self.makeReadyEventStreamBackend()
         let store = makeStore(local: backend, reconnectDelays: [.zero, .zero, .zero])

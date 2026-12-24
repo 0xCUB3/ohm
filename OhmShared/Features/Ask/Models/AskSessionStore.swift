@@ -1,4 +1,5 @@
 import Foundation
+import ImageIO
 import Observation
 import OhmCore
 
@@ -2327,6 +2328,9 @@ final class AskSessionStore {
             let previous = previewTabIDs[id, default: []].filter { !ids.contains($0) }
             previewTabIDs[id] = Array((ids.sorted { $0.uuidString < $1.uuidString } + previous).prefix(6))
         case .stepFinished(let callID, let isError, let failure):
+            var pictureToMeasure: String?
+            let workspacePath = thread(id)?.workspacePath
+            let isLocalThread = thread(id)?.hostDeviceID == nil
             setTurn(turnID, in: id) { turn in
                 guard let index = turn.steps.firstIndex(where: { $0.id == callID }) else { return }
                 turn.steps[index].isFinished = true
@@ -2334,6 +2338,20 @@ final class AskSessionStore {
                 turn.steps[index].failure = failure
                 turn.steps[index].finishedAt = .now
                 keepWork(of: &turn.steps[index])
+                if isLocalThread, !isError, turn.steps[index].pictureSize == nil {
+                    pictureToMeasure = turn.steps[index].picture(in: workspacePath)
+                }
+            }
+            if let picturePath = pictureToMeasure {
+                Task { [weak self] in
+                    guard let measured = await Self.measureImageDimensions(at: picturePath) else { return }
+                    self?.setTurn(turnID, in: id) { turn in
+                        guard let index = turn.steps.firstIndex(where: { $0.id == callID }),
+                            turn.steps[index].pictureSize == nil
+                        else { return }
+                        turn.steps[index].pictureSize = measured
+                    }
+                }
             }
             // A crash loses what isn't saved, and the turn goes on from its finished steps. Quick ones share a save.
             guard stepsSave == nil else { break }
@@ -2659,5 +2677,23 @@ final class AskSessionStore {
             return "~" + String(path.dropFirst(home.count))
         }
         return path
+    }
+
+    /// Reads header-only pixel dimensions of an image file off the main thread, respecting EXIF orientation.
+    nonisolated static func measureImageDimensions(at path: String) async -> BrowserAskStep.PictureSize? {
+        await Task.detached(priority: .utility) {
+            guard let source = CGImageSourceCreateWithURL(URL(filePath: path) as CFURL, nil),
+                let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+                let rawWidth = properties[kCGImagePropertyPixelWidth] as? Int,
+                let rawHeight = properties[kCGImagePropertyPixelHeight] as? Int,
+                rawWidth > 0, rawHeight > 0
+            else { return nil }
+            let orientation = properties[kCGImagePropertyOrientation] as? Int ?? 1
+            let swapsAxes = (5...8).contains(orientation)
+            return BrowserAskStep.PictureSize(
+                width: swapsAxes ? rawHeight : rawWidth,
+                height: swapsAxes ? rawWidth : rawHeight
+            )
+        }.value
     }
 }

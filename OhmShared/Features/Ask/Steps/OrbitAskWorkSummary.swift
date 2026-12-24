@@ -38,6 +38,7 @@ struct OrbitAskWorkSummary: Equatable, Sendable {
         "screenshot": ToolMeta(category: .site, done: "Captured screenshot", active: "Capturing screenshot"),
         "read": ToolMeta(category: .read, done: "Read file", active: "Reading", short: "Read"),
         "read_file": ToolMeta(category: .read, done: "Read file", active: "Reading", short: "Read"),
+        "view_image": ToolMeta(category: .read, done: "Read file", active: "Reading", short: "Read"),
         "workspace_read": ToolMeta(category: .read, done: "Read file", active: "Reading", short: "Read"),
         "write": ToolMeta(category: .edit, done: "Edited file", active: "Editing", short: "Edited"),
         "edit": ToolMeta(category: .edit, done: "Edited file", active: "Editing", short: "Edited"),

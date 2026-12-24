@@ -70,6 +70,15 @@ struct OrbitAskPictureView: View {
     /// Whether it stands beside others, all of one shape.
     var isTile = false
     var hasCaption = true
+    /// Pixel dimensions read when a step finished, so layouts reserve space before pixels decode.
+    var knownSize: CGSize? = nil
+    /// Changing this reloads a file that may have been updated at the same path.
+    var refreshID: Date? = nil
+
+    private struct LoadKey: Equatable {
+        let files: OrbitAskHostFiles?
+        let refreshID: Date?
+    }
 
     @Environment(\.displayScale) private var displayScale
     @State private var load = Load.waiting
@@ -114,7 +123,18 @@ struct OrbitAskPictureView: View {
                 }
                 .buttonStyle(.bordered)
                 .controlSize(.small)
-            case .waiting, .loading: OrbitQuietProgressRing(size: 14)
+            case .waiting, .loading:
+                if let knownSize, knownSize.width > 0, knownSize.height > 0 {
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .fill(.fill.quaternary)
+                        .modifier(
+                            OrbitAskPictureFrame(size: knownSize, scale: displayScale, tallest: tallest)
+                        )
+                        .overlay { OrbitQuietProgressRing(size: 14) }
+                        .modifier(OrbitAskPictureEdge())
+                } else {
+                    OrbitQuietProgressRing(size: 14)
+                }
             case .missing:
                 Label(title, systemImage: symbol)
                     .foregroundStyle(.secondary)
@@ -125,7 +145,7 @@ struct OrbitAskPictureView: View {
             }
         }
         // Again once its Mac is back, and once the turn that may still be making it is over.
-        .task(id: files) { if !isRemote { await read() } }
+        .task(id: LoadKey(files: files, refreshID: refreshID)) { if !isRemote { await read() } }
     }
 
     // MARK: - Actions - Subviews
@@ -337,6 +357,100 @@ struct OrbitAskPictureView: View {
         guard isLong, let top = image.cropping(to: CGRect(x: 0, y: 0, width: image.width, height: image.width * 5 / 8))
         else { return (image, false) }
         return (top, true)
+    }
+}
+
+/// One image an agent read during a work step, shown inline below its work group.
+struct OrbitAskViewedImage: Identifiable, Equatable {
+    let path: String
+    let size: CGSize?
+    let finishedAt: Date?
+
+    var id: String { path }
+}
+
+/// Inline wrapping gallery of images the agent inspected during a work group.
+struct OrbitAskViewedImagesView: View {
+    // MARK: - Static Variables
+
+    private static let maxHeight: CGFloat = 160
+
+    // MARK: - Variables
+
+    let images: [OrbitAskViewedImage]
+
+    // MARK: - Body
+
+    var body: some View {
+        OrbitAskWrapLayout(spacing: 8) {
+            ForEach(images) { image in
+                OrbitAskPictureView(
+                    name: (image.path as NSString).lastPathComponent,
+                    source: image.path,
+                    tallest: Self.maxHeight,
+                    hasCaption: false,
+                    knownSize: image.size,
+                    refreshID: image.finishedAt
+                )
+                .id(image.path)
+            }
+        }
+        .padding(.vertical, 2)
+    }
+}
+
+/// Horizontal wrapping layout matching T3 Code's `flex flex-wrap items-start gap-2` image gallery.
+private struct OrbitAskWrapLayout: Layout {
+    // MARK: - Variables
+
+    var spacing: CGFloat = 8
+
+    // MARK: - Actions - Layout
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let maxWidth = proposal.width ?? .infinity
+        var rowWidth: CGFloat = 0
+        var rowHeight: CGFloat = 0
+        var totalWidth: CGFloat = 0
+        var totalHeight: CGFloat = 0
+
+        for subview in subviews {
+            let size = subview.sizeThatFits(ProposedViewSize(width: maxWidth.isFinite ? maxWidth : nil, height: nil))
+            if rowWidth > 0, rowWidth + spacing + size.width > maxWidth {
+                totalWidth = max(totalWidth, rowWidth)
+                totalHeight += rowHeight + spacing
+                rowWidth = size.width
+                rowHeight = size.height
+            } else {
+                rowWidth = rowWidth == 0 ? size.width : rowWidth + spacing + size.width
+                rowHeight = max(rowHeight, size.height)
+            }
+        }
+        totalWidth = max(totalWidth, rowWidth)
+        totalHeight += rowHeight
+        return CGSize(width: proposal.width ?? totalWidth, height: totalHeight)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        var x = bounds.minX
+        var y = bounds.minY
+        var rowHeight: CGFloat = 0
+
+        for subview in subviews {
+            let size = subview.sizeThatFits(ProposedViewSize(width: bounds.width, height: nil))
+            if x > bounds.minX, x + size.width > bounds.maxX + 0.5 {
+                x = bounds.minX
+                y += rowHeight + spacing
+                rowHeight = 0
+            }
+            subview.place(
+                at: CGPoint(x: x, y: y),
+                anchor: .topLeading,
+                proposal: ProposedViewSize(width: min(size.width, bounds.width), height: size.height)
+            )
+            x += size.width + spacing
+            rowHeight = max(rowHeight, size.height)
+        }
     }
 }
 
