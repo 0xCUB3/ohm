@@ -44,6 +44,12 @@ final class MobileBrowserPageStoreRegistry: BrowserSpaceDataDeleting {
             .filter { $0 !== primary }
     }
 
+    /// The live non-private window stores, which extensions may see.
+    var normalStores: [MobileBrowserPageStore] {
+        stores = stores.filter { $0.value.value != nil }
+        return stores.values.compactMap(\.value).filter { !$0.browser.isPrivateBrowsing }
+    }
+
     func deleteData(for deletion: SpaceDeletionState) async throws {
         guard spacesDeletingData.insert(deletion.spaceID).inserted else { return }
         defer { spacesDeletingData.remove(deletion.spaceID) }

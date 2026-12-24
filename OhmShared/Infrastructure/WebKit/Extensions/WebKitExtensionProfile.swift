@@ -44,14 +44,14 @@ final class WebKitExtensionProfile {
     /// page uses costs nothing.
     @ObservationIgnored private(set) var isStarted = false
     /// The browser windows showing one of the profile's unlocked Spaces, the front one first.
-    @ObservationIgnored private let pools: @MainActor () -> [BrowserPagePool]
+    @ObservationIgnored private let pools: @MainActor () -> [BrowserPlatformPagePool]
 
     // MARK: - Initializers
 
     init(
         id: UUID, folder: URL, packages: WebKitExtensionPackages, store: WKWebsiteDataStore,
         delegate: any WKWebExtensionControllerDelegate,
-        pools: @escaping @MainActor () -> [BrowserPagePool]
+        pools: @escaping @MainActor () -> [BrowserPlatformPagePool]
     ) {
         self.id = id
         self.folder = folder
@@ -300,7 +300,7 @@ final class WebKitExtensionProfile {
     func actionChanged() { revision &+= 1 }
 
     /// The button of an extension for the tab showing in `pool`'s window.
-    func action(of extensionID: String, in pool: BrowserPagePool?) -> BrowserExtensionAction? {
+    func action(of extensionID: String, in pool: BrowserPlatformPagePool?) -> BrowserExtensionAction? {
         _ = revision
         return contexts[extensionID]?.action(for: activeTab(in: pool)).map {
             BrowserExtensionAction(
@@ -314,7 +314,7 @@ final class WebKitExtensionProfile {
     /// The windows extensions may see, the front one first.
     var openWindows: [WebKitExtensionWindow] { windows(of: pools()) }
 
-    private func windows(of pools: [BrowserPagePool]) -> [WebKitExtensionWindow] {
+    private func windows(of pools: [BrowserPlatformPagePool]) -> [WebKitExtensionWindow] {
         pools.map { pool in
             if let window = windows[pool.windowID], window.pool === pool { return window }
             let window = WebKitExtensionWindow(pool: pool, profile: self)
@@ -328,7 +328,7 @@ final class WebKitExtensionProfile {
     }
 
     /// The tab showing in `pool`'s window.
-    func activeTab(in pool: BrowserPagePool?) -> WebKitExtensionTab? {
+    func activeTab(in pool: BrowserPlatformPagePool?) -> WebKitExtensionTab? {
         pool?.activePage.flatMap { tabs[$0.corePage.id] }
     }
 

@@ -316,6 +316,8 @@ struct OrbitIPhoneBar: View {
             }
             .menuOrder(.fixed)
             .buttonStyle(.plain)
+            .background { MobileExtensionAnchor() }
+            .modifier(OrbitMobileExtensionsPreloader(model: model))
             .accessibilityLabel("Page Menu")
         }
     }
@@ -502,6 +504,7 @@ struct OrbitIPhoneBar: View {
         if !isSpaceLocked, let tab = browser.shownTab {
             OrbitMobileTabMenu(tab: tab, model: model, onAskAboutPage: model.startAsking)
         }
+        OrbitMobileExtensionsMenuSection(model: model)
         if !browser.spaceModels.isEmpty {
             Section("Spaces") { OrbitSpacePicker(model: model) }
         }

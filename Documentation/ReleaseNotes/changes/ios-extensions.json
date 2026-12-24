@@ -1,0 +1,10 @@
+{
+  "entries": [
+    {
+      "id": "ios-web-extensions",
+      "category": "new",
+      "platforms": ["ios"],
+      "message": "Install and manage Chrome Web Store extensions on iPhone and iPad from the page menu and Settings."
+    }
+  ]
+}

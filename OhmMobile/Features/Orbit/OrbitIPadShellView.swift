@@ -236,10 +236,13 @@ struct OrbitIPadShellView: View {
         return HStack(spacing: 0) {
             if let shownTab, page != nil {
                 Menu {
+                    OrbitMobileExtensionsMenuSection(model: model)
                     tabContextMenu(for: shownTab)
                 } label: {
                     fieldIcon(page?.readerModeState.canToggle == true ? "line.3.horizontal" : "text.page")
                 }
+                .background { MobileExtensionAnchor() }
+                .modifier(OrbitMobileExtensionsPreloader(model: model))
                 .accessibilityLabel(Text("Page Menu"))
             }
             Button(action: model.editAddress) {

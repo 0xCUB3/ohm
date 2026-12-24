@@ -33,9 +33,7 @@ struct OrbitSettingsView: View {
         case privacy
         case adBlocker
         case spaces
-        #if os(macOS)
-            case extensions
-        #endif
+        case extensions
         case aiAndMemory
         case devices
         #if os(macOS)
@@ -55,9 +53,9 @@ struct OrbitSettingsView: View {
             #endif
             case .adBlocker: String(localized: "Ad Blocker")
             case .spaces: String(localized: "Spaces")
+            case .extensions: String(localized: "Extensions")
             #if os(macOS)
                 case .shortcuts: String(localized: "Shortcuts")
-                case .extensions: String(localized: "Extensions")
                 case .advanced: String(localized: "Advanced")
                 case .featureFlags: String(localized: "Feature Flags")
             #endif
@@ -83,9 +81,9 @@ struct OrbitSettingsView: View {
             #endif
             case .adBlocker: "shield.lefthalf.filled"
             case .spaces: "square.grid.2x2"
+            case .extensions: "puzzlepiece.extension"
             #if os(macOS)
                 case .shortcuts: "keyboard"
-                case .extensions: "puzzlepiece.extension"
                 case .advanced: "gearshape.2"
                 case .featureFlags: "flag.2.crossed"
             #endif
@@ -119,6 +117,10 @@ struct OrbitSettingsView: View {
                         "space", "spaces", "profile", "profiles", "cookies", "isolated", "workspace",
                         "rename", "delete",
                     ]
+                case .extensions:
+                    [
+                        "extension", "extensions", "add-on", "addon", "chrome", "web store", "plugin", "plugins",
+                    ]
                 case .aiAndMemory:
                     [
                         "ai", "ask", "agent", "agents", "memory", "vault", "notes", "mac", "default mac",
@@ -151,7 +153,8 @@ struct OrbitSettingsView: View {
             static var sidebarGroups: [SidebarGroup] {
                 [
                     SidebarGroup(
-                        id: "browser", title: String(localized: "Browser"), items: [.general, .spaces, .adBlocker]),
+                        id: "browser", title: String(localized: "Browser"),
+                        items: [.general, .spaces, .adBlocker, .extensions]),
                     SidebarGroup(id: "agents", title: String(localized: "Agents"), items: [.aiAndMemory, .devices]),
                     SidebarGroup(id: "privacy", title: String(localized: "Privacy"), items: [.passwords, .privacy]),
                 ]
@@ -180,11 +183,11 @@ struct OrbitSettingsView: View {
             switch destination {
             case .adBlocking: return .adBlocker
             case .spaces: return .spaces
+            case .extensions: return .extensions
             #if os(macOS)
                 case .tabs: return .tabs
                 case .search: return .search
                 case .shortcuts: return .shortcuts
-                case .extensions: return .extensions
                 case .advanced: return .advanced
                 case .featureFlags: return .featureFlags
             #endif
@@ -401,6 +404,8 @@ struct OrbitSettingsView: View {
                 )
             case .spaces:
                 OrbitSpacesSettingsPane(browser: browser, spaceAccess: spaceAccess, dataDeleter: dataDeleter)
+            case .extensions:
+                OrbitMobileExtensionsSettingsPane(browser: browser, spaceAccess: spaceAccess, onDismiss: onDismiss)
             case .aiAndMemory:
                 OrbitAIMemorySettingsPane(browser: browser, ohm: ohm, onOpenDevices: { splitSelection = .devices })
             case .devices:

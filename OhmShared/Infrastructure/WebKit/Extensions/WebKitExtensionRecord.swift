@@ -128,6 +128,11 @@ extension WKWebExtension {
             let hosts = Set(sites.compactMap(\.host).map { $0.replacingOccurrences(of: "*.", with: "") }).sorted()
             lines.append(String(localized: "Read and change your data on \(hosts.formatted(.list(type: .and)))"))
         }
+        #if os(macOS)
+            let nativeMessaging = String(localized: "Communicate with other apps on this Mac")
+        #else
+            let nativeMessaging = String(localized: "Communicate with other apps on this device")
+        #endif
         let known: [(Permission, String)] = [
             (.tabs, String(localized: "Read your browsing history")),
             (.webNavigation, String(localized: "Read your browsing history")),
@@ -135,7 +140,7 @@ extension WKWebExtension {
             (.webRequest, String(localized: "See the requests those sites make")),
             (.declarativeNetRequest, String(localized: "Block content on any page")),
             (.clipboardWrite, String(localized: "Change what you copy and paste")),
-            (.nativeMessaging, String(localized: "Communicate with other apps on this Mac")),
+            (.nativeMessaging, nativeMessaging),
         ]
         for (permission, line) in known where permissions.contains(permission) && !lines.contains(line) {
             lines.append(line)

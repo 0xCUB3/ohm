@@ -1,4 +1,4 @@
-import AppKit
+import Foundation
 import Observation
 
 /// The person's extensions on this Mac, whichever engine shows the page. The
@@ -19,13 +19,16 @@ final class BrowserExtensions: BrowserExtensionHosting {
     @ObservationIgnored let places: [any BrowserExtensionPlace]
     @ObservationIgnored private weak var core: OhmKernel?
     /// The open browser windows, the front one first.
-    @ObservationIgnored private let windows: @MainActor () -> [BrowserPagePool]
+    @ObservationIgnored let windows: @MainActor () -> [BrowserPlatformPagePool]
     /// Each extension's artwork, which every engine draws from the same file.
-    private var icons: [String: NSImage] = [:]
+    private var icons: [String: BrowserExtensionImage] = [:]
 
     // MARK: - Initializers
 
-    init(places: [any BrowserExtensionPlace], core: OhmKernel, windows: @escaping @MainActor () -> [BrowserPagePool]) {
+    init(
+        places: [any BrowserExtensionPlace], core: OhmKernel,
+        windows: @escaping @MainActor () -> [BrowserPlatformPagePool]
+    ) {
         self.places = places
         self.core = core
         self.windows = windows
@@ -60,16 +63,18 @@ final class BrowserExtensions: BrowserExtensionHosting {
 
     /// The place that runs `item` for `page`: its engine, or with no page, the
     /// first that can. Nil when the page's engine can't.
-    private func place(for item: InstalledExtension, page: BrowserPage?) -> (any BrowserExtensionPlace)? {
+    func place(for item: InstalledExtension, page: BrowserPlatformPage?) -> (any BrowserExtensionPlace)? {
         let able = places.filter { !item.unavailableEngines.contains($0.engine) }
         guard let engine = page.flatMap(engine(of:)) else { return able.first }
         return able.first { $0.engine == engine }
     }
 
-    private func engine(of page: BrowserPage) -> EngineKind? { core?.state.pages[page.corePage.id]?.engine }
+    func engine(of page: BrowserPlatformPage) -> EngineKind? { core?.state.pages[page.corePage.id]?.engine }
 
     /// What `item`'s button shows in `pool`'s window.
-    func action(of item: InstalledExtension, in pool: BrowserPagePool, space: SpaceModel) -> BrowserExtensionAction {
+    func action(of item: InstalledExtension, in pool: BrowserPlatformPagePool, space: SpaceModel)
+        -> BrowserExtensionAction
+    {
         guard let place = place(for: item, page: pool.activePage) else {
             let title = String(localized: (pool.activePage.flatMap(engine(of:)) ?? .webKit).title)
             return BrowserExtensionAction(
@@ -83,7 +88,7 @@ final class BrowserExtensions: BrowserExtensionHosting {
         return action
     }
 
-    func icon(of item: InstalledExtension) -> NSImage? { icons[item.id] }
+    func icon(of item: InstalledExtension) -> BrowserExtensionImage? { icons[item.id] }
 
     /// Reads `item`'s artwork from the first engine that has it.
     func loadIcon(of item: InstalledExtension, in space: SpaceModel) async {
@@ -96,17 +101,17 @@ final class BrowserExtensions: BrowserExtensionHosting {
         }
     }
 
-    func perform(_ item: InstalledExtension, in pool: BrowserPagePool, space: SpaceModel) {
+    func perform(_ item: InstalledExtension, in pool: BrowserPlatformPagePool, space: SpaceModel) {
         place(for: item, page: pool.activePage)?.perform(item.id, for: pool.activePage, in: pool, space: space)
     }
 
-    func sidePanel(of item: InstalledExtension, in pool: BrowserPagePool) -> (@MainActor () -> Void)? {
+    func sidePanel(of item: InstalledExtension, in pool: BrowserPlatformPagePool) -> (@MainActor () -> Void)? {
         place(for: item, page: pool.activePage)?.sidePanel(of: item.id, for: pool.activePage, in: pool)
     }
 
     /// Opens the settings the extension keeps in the engine of the page in
     /// front, or, from Settings, in `engine`.
-    func openOptions(_ item: InstalledExtension, in space: SpaceModel, page: BrowserPage?) {
+    func openOptions(_ item: InstalledExtension, in space: SpaceModel, page: BrowserPlatformPage?) {
         (place(for: item, page: page) ?? place(for: item, page: nil))?.openOptions(item.id, in: space)
     }
 
@@ -114,15 +119,10 @@ final class BrowserExtensions: BrowserExtensionHosting {
         places.first { $0.engine == engine }?.openOptions(item.id, in: space)
     }
 
-    func performShortcut(for event: NSEvent, page: BrowserPage) -> Bool {
-        guard !page.isPrivateBrowsing, let engine = engine(of: page) else { return false }
-        return places.first { $0.engine == engine }?.performShortcut(for: event, page: page) == true
-    }
-
     // MARK: - Actions - Popup cycle
 
     /// The next popup Open Next Extension opens in `pool`'s window.
-    private func nextPopup(in pool: BrowserPagePool, space: SpaceModel) -> ExtensionPopupStep? {
+    private func nextPopup(in pool: BrowserPlatformPagePool, space: SpaceModel) -> ExtensionPopupStep? {
         let shown = installed(in: space).filter { $0.enabled && $0.pinned }.map { item in
             let action = action(of: item, in: pool, space: space)
             return ExtensionAction(
@@ -133,7 +133,7 @@ final class BrowserExtensions: BrowserExtensionHosting {
         return try? core?.query(NextExtensionPopup(pinned: shown, page: [], showing: showing))
     }
 
-    func opensNextPopup(in pool: BrowserPagePool, space: SpaceModel) -> Bool {
+    func opensNextPopup(in pool: BrowserPlatformPagePool, space: SpaceModel) -> Bool {
         guard let step = nextPopup(in: pool, space: space) else { return false }
         return step.extensionID != nil || step.closesPopup
     }
@@ -141,7 +141,7 @@ final class BrowserExtensions: BrowserExtensionHosting {
     /// Opens the popup after the one that shows, or closes the last. It runs a
     /// turn later: the key can come from inside the popup, which must not go
     /// while it hands the key on.
-    func openNextPopup(in pool: BrowserPagePool, space: SpaceModel) {
+    func openNextPopup(in pool: BrowserPlatformPagePool, space: SpaceModel) {
         Task {
             guard let step = nextPopup(in: pool, space: space) else { return }
             for place in places { place.closePopup(in: pool) }
@@ -177,7 +177,7 @@ final class BrowserExtensions: BrowserExtensionHosting {
 
     /// Asks the core for an intent, saying why when it refuses.
     @discardableResult
-    private func send(_ intent: some Intent, reportsRefusal: Bool = true) -> Bool {
+    func send(_ intent: some Intent, reportsRefusal: Bool = true) -> Bool {
         guard let core else { return false }
         do {
             _ = try core.send(intent)
@@ -219,53 +219,6 @@ final class BrowserExtensions: BrowserExtensionHosting {
         notify(String(localized: failure.message))
     }
 
-    /// Asks the person whether to add the extension an engine verified.
-    func ask(_ asked: ExtensionInstallAsked) {
-        let question = asked.question
-        let alert = NSAlert()
-        alert.messageText = String(localized: "Add “\(question.name.isEmpty ? question.extensionID : question.name)”?")
-        alert.informativeText =
-            question.permissions.isEmpty
-            ? String(localized: "It doesn’t ask for any special access.")
-            : String(localized: "It can:") + "\n" + question.permissions.map { "• \($0)" }.joined(separator: "\n")
-        alert.icon = question.icon.flatMap(NSImage.init(data:))
-        alert.addButton(withTitle: String(localized: "Add Extension"))
-        alert.addButton(withTitle: String(localized: "Cancel"))
-        if question.canWithholdSiteAccess {
-            alert.showsSuppressionButton = true
-            alert.suppressionButton?.title = String(localized: "Only on websites I allow")
-            alert.suppressionButton?.state = question.withholdsSiteAccess ? .on : .off
-        }
-        present(alert) { [weak self] accepted in
-            self?.send(
-                AnswerExtensionInstall(
-                    promptID: asked.promptID, accepted: accepted,
-                    withholdsSiteAccess: alert.suppressionButton?.state == .on && question.canWithholdSiteAccess,
-                    copySpaceIDs: []))
-        }
-    }
-
-    /// Confirms removing the extension from `space`.
-    func confirmRemoval(_ item: InstalledExtension, in space: SpaceModel) {
-        let alert = NSAlert()
-        alert.messageText = String(localized: "Remove “\(item.name)”?")
-        alert.informativeText = String(localized: "Its settings and data are removed too.")
-        alert.addButton(withTitle: String(localized: "Remove")).hasDestructiveAction = true
-        alert.addButton(withTitle: String(localized: "Cancel"))
-        present(alert) { [weak self] accepted in
-            if accepted { self?.change(item, .remove, in: space) }
-        }
-    }
-
-    func present(_ alert: NSAlert, answer: @escaping @MainActor (Bool) -> Void) {
-        guard let window = windows().first?.presentationWindow else {
-            return answer(alert.runModal() == .alertFirstButtonReturn)
-        }
-        alert.beginSheetModal(for: window) { response in
-            MainActor.assumeIsolated { answer(response == .alertFirstButtonReturn) }
-        }
-    }
-
     // MARK: - Actions - Copies
 
     /// The other Spaces `item` could be added to.
@@ -286,15 +239,13 @@ final class BrowserExtensions: BrowserExtensionHosting {
         guard let item = installed(in: space).first(where: { $0.id == extensionID }) else { return }
         confirmRemoval(item, in: space)
     }
-
-    func openInBrowser(_ url: URL) {
-        guard let pool = windows().first, pool.browser.openNewTab(url: url) != nil else { return }
-        pool.select()
-        pool.presentationWindow?.makeKeyAndOrderFront(nil)
-    }
 }
 
 extension Engines {
-    /// The Mac's extensions, when some engine of the composition runs them.
-    var macExtensions: BrowserExtensions? { extensions as? BrowserExtensions }
+    /// The app's extensions, when some engine of the composition runs them.
+    var browserExtensions: BrowserExtensions? { extensions as? BrowserExtensions }
+    #if os(macOS)
+        /// The Mac's extensions, when some engine of the composition runs them.
+        var macExtensions: BrowserExtensions? { browserExtensions }
+    #endif
 }
