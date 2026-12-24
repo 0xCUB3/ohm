@@ -1495,7 +1495,7 @@ final class OhmAskApprovalRouter {
         if let question = request.computer {
             var approval = BrowserAskApproval(
                 id: request.requestID, summary: question.prompt, site: "", toolName: request.toolName,
-                detail: request.detail)
+                detail: request.detail, canTakeover: question.subject == .use)
             approval.app = BrowserAskApproval.App(name: question.app.name, opensSettings: question.subject != .use)
             if question.subject == .use {
                 approval.alwaysTitle = String(localized: "Always Allow \(question.app.name)")
@@ -1503,15 +1503,16 @@ final class OhmAskApprovalRouter {
             return approval
         }
         let signsIn = request.toolName == AgentToolDispatcher.signInTool
+        let canTakeover = signsIn || request.tabID != nil || request.appName != nil
         var approval = BrowserAskApproval(
             id: request.requestID, summary: request.actionSummary, site: request.domain,
             toolName: request.appName ?? request.folder.map(AskSessionStore.abbreviateHome) ?? request.toolName,
             detail: request.detail,
             actionVerb: signsIn
-                ? String(localized: "I’ve Signed In") : request.kind == .pay ? String(localized: "Pay") : nil,
+                ? String(localized: "Done") : request.kind == .pay ? String(localized: "Pay") : nil,
             isUndoable: !signsIn && request.proposedAction.tier < .tier2Irreversible
                 && request.signedInTextSource == nil,
-            reason: request.reason, tabID: request.tabID)
+            reason: request.reason, tabID: request.tabID, signInNeed: request.signInNeed, canTakeover: canTakeover)
         if request.folder != nil {
             approval.alwaysTitle = String(localized: "Allow in This Chat")
         } else if approval.isUndoable, !approval.site.isEmpty {

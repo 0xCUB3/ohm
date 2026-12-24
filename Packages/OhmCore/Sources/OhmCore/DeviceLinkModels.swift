@@ -107,6 +107,9 @@ public struct LinkedDevice: Identifiable, Codable, Sendable, Hashable {
     public var publicKeyData: Data
     /// Host-local grant controlling what this peer may ask THIS device to do.
     public var grantedScope: DeviceLinkScope
+    /// Host-local opt-in allowing this peer to view and drive live pages or windows during handoff.
+    /// Always defaults to `false` for both existing and newly paired peers.
+    public var allowsRemoteTakeover: Bool
     public var routes: [LinkRoute]
     public var pairedAt: Date
     public var lastSeenAt: Date
@@ -125,6 +128,7 @@ public struct LinkedDevice: Identifiable, Codable, Sendable, Hashable {
         publicKeyFingerprint: String,
         publicKeyData: Data = Data(),
         grantedScope: DeviceLinkScope,
+        allowsRemoteTakeover: Bool = false,
         routes: [LinkRoute] = [],
         pairedAt: Date = Date(),
         lastSeenAt: Date = Date()
@@ -135,6 +139,7 @@ public struct LinkedDevice: Identifiable, Codable, Sendable, Hashable {
         self.publicKeyFingerprint = publicKeyFingerprint
         self.publicKeyData = publicKeyData
         self.grantedScope = grantedScope
+        self.allowsRemoteTakeover = allowsRemoteTakeover
         self.routes = routes
         self.pairedAt = pairedAt
         self.lastSeenAt = lastSeenAt
@@ -148,6 +153,7 @@ public struct LinkedDevice: Identifiable, Codable, Sendable, Hashable {
         publicKeyFingerprint = try c.decode(String.self, forKey: .publicKeyFingerprint)
         publicKeyData = try c.decodeIfPresent(Data.self, forKey: .publicKeyData) ?? Data()
         grantedScope = try c.decode(DeviceLinkScope.self, forKey: .grantedScope)
+        allowsRemoteTakeover = try c.decodeIfPresent(Bool.self, forKey: .allowsRemoteTakeover) ?? false
         let rawRoutes = try c.decodeIfPresent([LenientRoute].self, forKey: .routes) ?? []
         routes = rawRoutes.compactMap(\.route)
         pairedAt = try c.decode(Date.self, forKey: .pairedAt)

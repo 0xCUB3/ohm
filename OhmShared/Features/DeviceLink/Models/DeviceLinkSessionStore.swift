@@ -308,6 +308,16 @@ final class DeviceLinkSessionStore {
         await hosting?.setAccess(access, for: id)
     }
 
+    func setRemoteTakeover(_ allowed: Bool, for id: UUID) async {
+        guard bridge.setRemoteTakeover(allowed, for: id) else {
+            if let persistenceError = bridge.lastError {
+                problem = persistenceError.localizedDescription
+            }
+            return
+        }
+        await hosting?.setRemoteTakeover(allowed, for: id)
+    }
+
     // MARK: - Actions - Hosting
 
     /// Turns hosting on or off, and remembers the choice for the next launch.

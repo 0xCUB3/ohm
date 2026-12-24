@@ -195,19 +195,27 @@ public struct PeerContext: Sendable, Equatable {
     public let peerKind: DeviceKind
     public let publicKeyFingerprint: String
     public let effectiveScope: DeviceLinkScope
+    /// Unique identifier of the authenticated server connection session handling this call.
+    public let sessionID: UUID
+    /// Whether this host explicitly allows this peer to view and drive live pages/windows.
+    public let allowsRemoteTakeover: Bool
 
     public init(
         peerID: UUID,
         peerName: String,
         peerKind: DeviceKind,
         publicKeyFingerprint: String,
-        effectiveScope: DeviceLinkScope
+        effectiveScope: DeviceLinkScope,
+        sessionID: UUID = UUID(),
+        allowsRemoteTakeover: Bool = false
     ) {
         self.peerID = peerID
         self.peerName = peerName
         self.peerKind = peerKind
         self.publicKeyFingerprint = publicKeyFingerprint
         self.effectiveScope = effectiveScope
+        self.sessionID = sessionID
+        self.allowsRemoteTakeover = allowsRemoteTakeover
     }
 }
 

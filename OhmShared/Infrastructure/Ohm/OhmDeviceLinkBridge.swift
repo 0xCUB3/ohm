@@ -120,6 +120,7 @@ final class OhmDeviceLinkBridge {
             BrowserLinkedDevice(
                 id: device.id, name: device.name, symbol: device.kind.symbolName, isMac: device.kind.isMac,
                 access: device.grantedScope >= .approve ? .askAndTabs : .tabsOnly,
+                allowsRemoteTakeover: device.allowsRemoteTakeover,
                 pairedAt: device.pairedAt, lastSeenAt: device.lastSeenAt,
                 isReachable: !unreachable.contains(device.id), isConnected: reachable.contains(device.id))
         }
@@ -183,6 +184,23 @@ final class OhmDeviceLinkBridge {
         let succeeded = mutatePairedDevices(action: "update access for", requireFile: true) { current in
             guard let index = current.firstIndex(where: { $0.id == id }) else { return false }
             current[index].grantedScope = Self.scope(for: access)
+            if access == .tabsOnly {
+                current[index].allowsRemoteTakeover = false
+            }
+            updated = true
+            return true
+        }
+        if succeeded && updated { onChange?() }
+        return succeeded && updated
+    }
+
+    @discardableResult
+    func setRemoteTakeover(_ allowed: Bool, for id: UUID) -> Bool {
+        var updated = false
+        let succeeded = mutatePairedDevices(action: "update remote Live Page permission for", requireFile: true) {
+            current in
+            guard let index = current.firstIndex(where: { $0.id == id }) else { return false }
+            current[index].allowsRemoteTakeover = allowed && current[index].grantedScope >= .approve
             updated = true
             return true
         }
@@ -496,6 +514,66 @@ final class OhmDeviceLinkBridge {
 
     func requestAskAccess(on id: UUID) async throws -> RemoteAccessUpgradeResponse {
         try await call(id, retryOnTransportError: true) { try await $0.requestAskAccess() }
+    }
+
+    // MARK: - Actions - Live Page Takeover
+
+    func remoteSurfaces(
+        chatID: UUID, on id: UUID, includePreviews: Bool = true
+    ) async throws -> [RemoteAgentSurface] {
+        try await call(id, retryOnTransportError: true) {
+            try await $0.listRemoteSurfaces(chatID: chatID, includePreviews: includePreviews).surfaces
+        }
+    }
+
+    func closeRemoteSurface(chatID: UUID, surfaceID: UUID, on id: UUID) async throws -> Bool {
+        try await call(id) { try await $0.closeRemoteSurface(chatID: chatID, surfaceID: surfaceID) }
+    }
+
+    /// Opens a remote Live Page takeover session on `id` and subscribes to its unicast event stream
+    /// on the exact same `LinkSession` before issuing `open`, so the first frame is never missed.
+    func openTakeover(
+        _ request: TakeoverOpenRequest, on id: UUID
+    ) async throws -> (response: TakeoverOpenResponse, events: AsyncStream<TakeoverStreamEvent>) {
+        reloadDevices()
+        guard let device = devices.first(where: { $0.id == id }) else { throw Failure.unknownDevice }
+        let link = try await connect(device)
+        let rawEvents = await link.session.subscribeEvents(capability: TakeoverWire.capabilityID, sessionID: nil)
+        let client = DeviceLinkClient(session: link.session)
+        let response: TakeoverOpenResponse
+        do {
+            response = try await client.openTakeover(request)
+            seen(id)
+        } catch {
+            throw error
+        }
+        let takeoverID = response.takeoverID
+        let filtered = AsyncStream<TakeoverStreamEvent>(bufferingPolicy: .bufferingNewest(8)) { continuation in
+            let task = Task {
+                for await wire in rawEvents {
+                    guard wire.sessionID == takeoverID, let event = TakeoverWire.decode(wire) else { continue }
+                    continuation.yield(event)
+                    if case .ended = event { break }
+                }
+                continuation.finish()
+            }
+            continuation.onTermination = { _ in task.cancel() }
+        }
+        return (response, filtered)
+    }
+
+    func updateTakeover(_ request: TakeoverUpdateRequest, on id: UUID) async throws -> TakeoverUpdateResponse {
+        try await call(id) { try await $0.updateTakeover(request) }
+    }
+
+    func submitTakeoverCode(_ request: TakeoverSubmitCodeRequest, on id: UUID) async throws
+        -> TakeoverSubmitCodeResponse
+    {
+        try await call(id) { try await $0.submitTakeoverCode(request) }
+    }
+
+    func stopTakeover(_ request: TakeoverStopRequest, on id: UUID) async throws {
+        try await call(id) { try await $0.stopTakeover(request) }
     }
 
     /// Runs `body` against device `id`'s link, dialing it first when needed.

@@ -480,6 +480,32 @@ final class OhmRemoteAskBackend: BrowserAskBackend {
         try? await bridge.call(hostDeviceID) { try await $0.viewChat(sessionID) }
     }
 
+    func revokeLease(threadID: UUID, tabID _: UUID?, remoteSessionID: UUID?, hostDeviceID: UUID?) async {
+        guard let host = hostDeviceID ?? sessionByThread[threadID]?.hostID,
+            let session = remoteSessionID ?? sessionByThread[threadID]?.sessionID
+        else { return }
+        do {
+            _ = try await bridge.call(host) { try await $0.revokeLease(sessionID: session) }
+        } catch {
+            Self.logger.error(
+                "Failed to revoke remote lease for \(session.uuidString, privacy: .public): \(error.localizedDescription, privacy: .public)"
+            )
+        }
+    }
+
+    func restoreLease(threadID: UUID, tabID _: UUID?, remoteSessionID: UUID?, hostDeviceID: UUID?) async {
+        guard let host = hostDeviceID ?? sessionByThread[threadID]?.hostID,
+            let session = remoteSessionID ?? sessionByThread[threadID]?.sessionID
+        else { return }
+        do {
+            _ = try await bridge.call(host) { try await $0.restoreLease(sessionID: session) }
+        } catch {
+            Self.logger.error(
+                "Failed to restore remote lease for \(session.uuidString, privacy: .public): \(error.localizedDescription, privacy: .public)"
+            )
+        }
+    }
+
     private static func chat(_ summary: RemoteChatSessionSummary, on mac: UUID) -> BrowserAskHostedChat {
         var thread = BrowserAskThread(
             id: summary.id, title: summary.title, hostDeviceID: mac, remoteSessionID: summary.id,
@@ -562,7 +588,9 @@ final class OhmRemoteAskBackend: BrowserAskBackend {
             candidatePath: approval.candidatePath, detail: approval.detail,
             fieldDiffs: approval.fieldDiffs ?? [:],
             actionVerb: approval.actionVerb,
-            isUndoable: approval.isUndoable ?? false, reason: approval.reason)
+            isUndoable: approval.isUndoable ?? false, reason: approval.reason,
+            signInNeed: approval.signInNeed,
+            canTakeover: approval.canTakeover ?? false)
         shown.alwaysTitle = approval.alwaysTitle
         return shown
     }

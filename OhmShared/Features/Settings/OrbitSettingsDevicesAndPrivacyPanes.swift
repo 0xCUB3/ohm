@@ -167,6 +167,20 @@ struct OrbitDevicesSettingsPane: View {
                 Spacer()
                 syncButton
                 if deviceLink.canHost {
+                    Toggle(
+                        "Live Page",
+                        isOn: Binding(
+                            get: { device.access == .askAndTabs && device.allowsRemoteTakeover },
+                            set: { allowed in
+                                guard allowed != device.allowsRemoteTakeover else { return }
+                                Task { await deviceLink.setRemoteTakeover(allowed, for: device.id) }
+                            }
+                        )
+                    )
+                    .toggleStyle(.checkbox)
+                    .controlSize(.small)
+                    .disabled(device.access != .askAndTabs)
+                    .help("Let \(device.name) view and interact with live pages and app windows during Ask handoff")
                     Picker(
                         "Access",
                         selection: Binding(

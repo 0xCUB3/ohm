@@ -1,0 +1,22 @@
+{
+  "entries": [
+    {
+      "id": "remote-live-page-and-2fa-handoff",
+      "category": "new",
+      "message": "Interact with live pages, native app windows, and one-time verification codes from another Mac, iPad, or iPhone during Ask handoff over Device Link.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "remote-agent-tabs-overview",
+      "category": "new",
+      "message": "View and open another Mac's agent tabs and apps alongside remote Ask chats.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "remote-takeover-lease-and-signin-wait",
+      "category": "fixed",
+      "message": "Keep waiting sign-in turns alive when opening a page and transfer Take Over leases cleanly across linked Macs.",
+      "platforms": ["mac", "ios"]
+    }
+  ]
+}

@@ -231,10 +231,14 @@ public actor LinkSession {
     }
 
     /// Dispatches incoming RPC calls concurrently (bounded and tracked by `callID`) so a slow
-    /// request never blocks control calls (`stop`, `answerApproval`, `answer`, `approvals.respond`),
-    /// `ping`, or `goodbye`, while `.event` frames stay strictly ordered on the receive loop.
+    /// request never blocks control calls (`stop`, `answerApproval`, `answer`, `approvals.respond`,
+    /// `takeover.update`, `takeover.stop`), `ping`, or `goodbye`, while `.event` frames stay strictly
+    /// ordered on the receive loop.
     private static func isControlCall(_ call: LinkCall) -> Bool {
-        controlMethods.contains(call.method) || (call.capability == "approvals" && call.method == "respond")
+        controlMethods.contains(call.method)
+            || (call.capability == "approvals" && call.method == "respond")
+            || (call.capability == TakeoverWire.capabilityID
+                && (call.method == "update" || call.method == "stop" || call.method == "submitCode"))
     }
 
     private func dispatchIncomingCall(_ call: LinkCall) async {
@@ -482,15 +486,23 @@ public struct RemoteChatApproval: Identifiable, Codable, Sendable, Equatable, Ha
     public let reason: String?
     /// What a yes that lasts is called, such as “Always Allow Notes”, when the Mac takes one.
     public let alwaysTitle: String?
+    /// Typed human-only sign-in need (e.g., `.code`, `.check`, `.consent`, `.account`, `.page`).
+    public let signInNeed: SignInNeed?
+    /// Whether the host can stream a live interactive target for this approval.
+    /// Never carries raw PIDs, window IDs, or tab IDs.
+    public let canTakeover: Bool?
 
     public init(
         id: UUID, summary: String, site: String, toolName: String,
         kind: String = "action", candidatePath: String? = nil, detail: String? = nil,
         fieldDiffs: [String: String]? = nil, actionVerb: String? = nil, isUndoable: Bool? = nil,
-        reason: String? = nil, alwaysTitle: String? = nil
+        reason: String? = nil, alwaysTitle: String? = nil,
+        signInNeed: SignInNeed? = nil, canTakeover: Bool? = nil
     ) {
         self.reason = reason
         self.alwaysTitle = alwaysTitle
+        self.signInNeed = signInNeed
+        self.canTakeover = canTakeover
         self.id = id
         self.summary = summary
         self.site = site
@@ -709,7 +721,7 @@ public struct RemoteChatSessionDetail: Codable, Sendable, Equatable {
                     id: $0.id, summary: $0.summary, site: $0.site, toolName: $0.toolName,
                     kind: $0.kind, candidatePath: $0.candidatePath, detail: nil,
                     fieldDiffs: nil, actionVerb: $0.actionVerb, isUndoable: $0.isUndoable, reason: $0.reason,
-                    alwaysTitle: $0.alwaysTitle
+                    alwaysTitle: $0.alwaysTitle, signInNeed: $0.signInNeed, canTakeover: $0.canTakeover
                 )
             }
             if let fitted = fittedTruncatedText() { return fitted }
@@ -1091,11 +1103,11 @@ public struct DeviceLinkClient: Sendable {
         return reply.payload
     }
 
-    private func call<R: Decodable>(_ capability: String, _ method: String, timeout: Double = 10.0) async throws -> R {
+    func call<R: Decodable>(_ capability: String, _ method: String, timeout: Double = 10.0) async throws -> R {
         try JSONDecoder().decode(R.self, from: try await invokeOK(capability, method, timeout: timeout))
     }
 
-    private func call<B: Encodable, R: Decodable>(
+    func call<B: Encodable, R: Decodable>(
         _ capability: String, _ method: String, _ body: B, timeout: Double = 10.0
     ) async throws -> R {
         let payload = try JSONEncoder().encode(body)
@@ -1103,13 +1115,13 @@ public struct DeviceLinkClient: Sendable {
             R.self, from: try await invokeOK(capability, method, payload: payload, timeout: timeout))
     }
 
-    private func send<B: Encodable>(_ capability: String, _ method: String, _ body: B, timeout: Double = 10.0)
+    func send<B: Encodable>(_ capability: String, _ method: String, _ body: B, timeout: Double = 10.0)
         async throws
     {
         _ = try await invokeOK(capability, method, payload: try JSONEncoder().encode(body), timeout: timeout)
     }
 
-    private func mapEvents<T: Sendable>(
+    func mapEvents<T: Sendable>(
         capability: String,
         sessionID: UUID? = nil,
         bufferingPolicy: AsyncStream<T>.Continuation.BufferingPolicy = .unbounded,
@@ -1216,6 +1228,22 @@ public struct DeviceLinkClient: Sendable {
     /// Tells the host which of its chats the person reads here, or that they read none.
     public func viewChat(_ sessionID: UUID?) async throws {
         _ = try await session.invoke(capability: "agents", method: "view", payload: try JSONEncoder().encode(sessionID))
+    }
+
+    /// Revokes the agent's lease on `sessionID` on the host Mac (manual Take Over).
+    public func revokeLease(sessionID: UUID) async throws -> Bool {
+        let payload = try await invokeOK(
+            "agents", "revokeLease",
+            payload: try JSONEncoder().encode(RemoteChatSessionRequest(sessionID: sessionID)))
+        return (try? JSONDecoder().decode(Bool.self, from: payload)) ?? true
+    }
+
+    /// Restores the agent's lease on `sessionID` on the host Mac (Hand Back).
+    public func restoreLease(sessionID: UUID) async throws -> Bool {
+        let payload = try await invokeOK(
+            "agents", "restoreLease",
+            payload: try JSONEncoder().encode(RemoteChatSessionRequest(sessionID: sessionID)))
+        return (try? JSONDecoder().decode(Bool.self, from: payload)) ?? true
     }
 
     /// Yields when the host's list of chats changed. Changes nobody has read yet count as one.

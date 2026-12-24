@@ -332,14 +332,20 @@ struct BrowserAskApproval: Identifiable, Hashable, Sendable, Codable {
     var isUndoable: Bool = false
     /// What a yes that lasts is called, when the Mac that asks takes one: for the site, or for the app.
     var alwaysTitle: String? = nil
+    /// Typed human-only sign-in need when `asksToSignIn` is true.
+    var signInNeed: SignInNeed? = nil
+    /// Whether the host can stream a live interactive view for this approval.
+    var canTakeover: Bool = false
     /// Whether Ask waits for the person to sign in, rather than for a yes.
     var asksToSignIn: Bool { toolName == "browser_wait_for_sign_in" }
+    /// Whether this approval asks the person to authorize a payment.
+    var isPayment: Bool { actionVerb?.caseInsensitiveCompare("Pay") == .orderedSame }
 
     init(
         id: UUID, summary: String, site: String, toolName: String,
         kind: Kind = .action, candidatePath: String? = nil, detail: String? = nil,
         fieldDiffs: [String: String] = [:], actionVerb: String? = nil, isUndoable: Bool = false,
-        reason: String? = nil, tabID: UUID? = nil
+        reason: String? = nil, tabID: UUID? = nil, signInNeed: SignInNeed? = nil, canTakeover: Bool = false
     ) {
         self.id = id
         self.summary = ApprovalTextSanitizer.sanitize(summary)
@@ -353,6 +359,8 @@ struct BrowserAskApproval: Identifiable, Hashable, Sendable, Codable {
         self.isUndoable = isUndoable
         self.reason = reason.map(ApprovalTextSanitizer.sanitize)
         self.tabID = tabID
+        self.signInNeed = signInNeed
+        self.canTakeover = canTakeover
     }
 
     init(from decoder: any Decoder) throws {
@@ -369,7 +377,9 @@ struct BrowserAskApproval: Identifiable, Hashable, Sendable, Codable {
             actionVerb: try values.decodeIfPresent(String.self, forKey: .actionVerb),
             isUndoable: try values.decodeIfPresent(Bool.self, forKey: .isUndoable) ?? false,
             reason: try values.decodeIfPresent(String.self, forKey: .reason),
-            tabID: try values.decodeIfPresent(UUID.self, forKey: .tabID)
+            tabID: try values.decodeIfPresent(UUID.self, forKey: .tabID),
+            signInNeed: try values.decodeIfPresent(SignInNeed.self, forKey: .signInNeed),
+            canTakeover: try values.decodeIfPresent(Bool.self, forKey: .canTakeover) ?? false
         )
         app = try values.decodeIfPresent(App.self, forKey: .app)
         alwaysTitle = try values.decodeIfPresent(String.self, forKey: .alwaysTitle)
@@ -445,6 +455,50 @@ struct BrowserAskMemoryReceipt: Identifiable, Hashable, Sendable, Codable {
     }
 }
 
+/// Transient classification of an active human-only wait on a running turn.
+/// Excluded from archival coding so stale interaction prompts never persist across restarts.
+struct AskHumanRequest: Hashable, Sendable {
+    enum Kind: String, Hashable, Sendable {
+        case code
+        case captcha
+        case consent
+        case signIn
+        case payment
+        case appPrompt
+        case page
+    }
+
+    let approvalID: UUID
+    let kind: Kind
+    let site: String
+    let summary: String
+    let canStreamTarget: Bool
+
+    init?(approval: BrowserAskApproval) {
+        let kind: Kind
+        if approval.asksToSignIn {
+            switch approval.signInNeed {
+            case .code: kind = .code
+            case .check: kind = .captcha
+            case .consent: kind = .consent
+            case .account: kind = .signIn
+            case .page, nil: kind = .page
+            }
+        } else if approval.isPayment {
+            kind = .payment
+        } else if approval.app != nil {
+            kind = .appPrompt
+        } else {
+            return nil
+        }
+        self.approvalID = approval.id
+        self.kind = kind
+        self.site = approval.site
+        self.summary = approval.summary
+        self.canStreamTarget = approval.canTakeover || approval.asksToSignIn
+    }
+}
+
 /// One prompt and the reply to it. `id` is the turn ID that Stop and
 /// Redirect name, so a late stop never reaches the turn that replaced it.
 struct BrowserAskTurn: Identifiable, Hashable, Sendable, Codable {
@@ -470,8 +524,11 @@ struct BrowserAskTurn: Identifiable, Hashable, Sendable, Codable {
                 waited += Date().timeIntervalSince(since)
                 waitingSince = nil
             }
+            humanRequest = pendingApprovals.first.flatMap(AskHumanRequest.init(approval:))
         }
     }
+    /// Transient human-only handoff state derived from the active waiting approval; never archived.
+    var humanRequest: AskHumanRequest? = nil
     var state = BrowserAskTurnState.running
     var providerID: String? = nil
     var modelID: String? = nil
@@ -542,6 +599,7 @@ struct BrowserAskTurn: Identifiable, Hashable, Sendable, Codable {
             queue.insert(approval, at: 0)
         }
         self.pendingApprovals = queue
+        self.humanRequest = queue.first.flatMap(AskHumanRequest.init(approval:))
         self.state = state
         self.providerID = providerID
         self.modelID = modelID
@@ -644,6 +702,7 @@ extension BrowserAskTurn {
             queue.insert(legacy, at: 0)
         }
         pendingApprovals = queue
+        humanRequest = queue.first.flatMap(AskHumanRequest.init(approval:))
         state = try values.decodeIfPresent(BrowserAskTurnState.self, forKey: .state) ?? .done
         providerID = try values.decodeIfPresent(String.self, forKey: .providerID)
         modelID = try values.decodeIfPresent(String.self, forKey: .modelID)
@@ -1316,6 +1375,10 @@ protocol BrowserAskBackend: AnyObject {
     func revokeLease(threadID: UUID, tabID: UUID?) async
     /// Hands the page on tab `tabID` back to thread `threadID`'s hand.
     func restoreLease(threadID: UUID, tabID: UUID?) async
+    /// Remote-aware lease revocation so a paired device revokes the host Mac's lease.
+    func revokeLease(threadID: UUID, tabID: UUID?, remoteSessionID: UUID?, hostDeviceID: UUID?) async
+    /// Remote-aware lease restoration so a paired device restores the host Mac's lease.
+    func restoreLease(threadID: UUID, tabID: UUID?, remoteSessionID: UUID?, hostDeviceID: UUID?) async
     /// Reads the Mac's CLI provider status and persisted config snapshot.
     func providerSettingsSnapshot(forceRefresh: Bool) async -> RemoteProviderSettingsSnapshot?
     /// Persists a provider settings patch locally and returns the updated snapshot.
@@ -1359,6 +1422,12 @@ extension BrowserAskBackend {
     ) async {}
     func revokeLease(threadID: UUID, tabID: UUID?) async {}
     func restoreLease(threadID: UUID, tabID: UUID?) async {}
+    func revokeLease(threadID: UUID, tabID: UUID?, remoteSessionID _: UUID?, hostDeviceID _: UUID?) async {
+        await revokeLease(threadID: threadID, tabID: tabID)
+    }
+    func restoreLease(threadID: UUID, tabID: UUID?, remoteSessionID _: UUID?, hostDeviceID _: UUID?) async {
+        await restoreLease(threadID: threadID, tabID: tabID)
+    }
     func providerSettingsSnapshot(forceRefresh _: Bool) async -> RemoteProviderSettingsSnapshot? { nil }
     func applyProviderSettingsPatch(_: RemoteProviderSettingsPatch) async -> RemoteProviderSettingsSnapshot? { nil }
     func title(for _: ChatTitleRequest, hostDeviceID _: UUID?) async -> String? { nil }

@@ -106,7 +106,9 @@ struct OhmVaultRuntimeTests {
         #expect(await bridge.turns.isEmpty)
     }
 
-    @Test("What only the person can do waits for them in every mode, goes on by itself, and is asked for once")
+    @Test(
+        "What only the person can do waits for them in every mode, goes on by itself, and re-asks cleanly on early Done"
+    )
     func signInWaitsForThePerson() async {
         for mode in [TrustDialMode.ask, .handsFree] {
             let bridge = MockVaultBridge()
@@ -119,11 +121,23 @@ struct OhmVaultRuntimeTests {
             }
             #expect(!run.result.isError)
             #expect(run.asked.map(\.toolName) == [AgentToolDispatcher.signInTool])
+            #expect(run.asked.first?.signInNeed == .code)
             #expect(await bridge.turns == [.begin(account: nil), .personDone])
 
-            await bridge.answer([.needsPerson(.page), .needsPerson(.page)])
+            // Early "Done" while page still waits re-asks cleanly, then finishes once signed in.
+            await bridge.answer([.needsPerson(.code), .needsPerson(.code), .signedIn(Self.google)])
+            let retried = await signIn(bridge, mode: mode) { _ in true }
+            #expect(!retried.result.isError && retried.result.contentJSON.contains("signedIn"))
+            #expect(retried.asked.count == 2)
+            #expect(retried.asked.allSatisfy { $0.signInNeed == .code })
+
+            // Persistent unmet need still stops at the bounded retry limit instead of looping forever.
+            await bridge.answer([
+                .needsPerson(.page), .needsPerson(.page), .needsPerson(.page), .needsPerson(.page),
+                .needsPerson(.page),
+            ])
             let stuck = await signIn(bridge, mode: mode)
-            #expect(stuck.asked.count == 1 && stuck.uses.isEmpty)
+            #expect(stuck.asked.count == 4 && stuck.uses.isEmpty)
             #expect(stuck.result.contentJSON.contains(SignInNeed.page.request))
 
             await bridge.answer([.needsPerson(.page)])

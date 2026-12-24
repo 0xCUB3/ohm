@@ -51,6 +51,8 @@ public final class AgentRelayCapability: LinkCapability, @unchecked Sendable {
     private let onFetchFile: @Sendable (ChatFileRequest) async -> ChatFilePiece?
     private let onSendChatMessage: @Sendable (RemoteChatSendRequest, PeerContext) async -> RemoteChatSessionDetail?
     private let onStopChatSession: @Sendable (UUID, String?, PeerContext) async -> Bool
+    private let onRevokeLease: @Sendable (UUID, PeerContext) async -> Bool
+    private let onRestoreLease: @Sendable (UUID, PeerContext) async -> Bool
     private let onChangeChat: @Sendable (UUID, ChatChange) async -> Bool
     private let onChangeFolder: @Sendable (String, ChatFolderSettings) async -> Bool
     private let onBrowseFolders: @Sendable (FolderBrowseRequest) async -> FolderListing?
@@ -73,6 +75,8 @@ public final class AgentRelayCapability: LinkCapability, @unchecked Sendable {
         onSendChatMessage: @escaping @Sendable (RemoteChatSendRequest, PeerContext) async -> RemoteChatSessionDetail? =
             { _, _ in nil },
         onStopChatSession: @escaping @Sendable (UUID, String?, PeerContext) async -> Bool = { _, _, _ in false },
+        onRevokeLease: @escaping @Sendable (UUID, PeerContext) async -> Bool = { _, _ in false },
+        onRestoreLease: @escaping @Sendable (UUID, PeerContext) async -> Bool = { _, _ in false },
         onChangeChat: @escaping @Sendable (UUID, ChatChange) async -> Bool = { _, _ in false },
         onChangeFolder: @escaping @Sendable (String, ChatFolderSettings) async -> Bool = { _, _ in false },
         onBrowseFolders: @escaping @Sendable (FolderBrowseRequest) async -> FolderListing? = { _ in nil },
@@ -104,6 +108,8 @@ public final class AgentRelayCapability: LinkCapability, @unchecked Sendable {
         self.onFetchFile = onFetchFile
         self.onSendChatMessage = onSendChatMessage
         self.onStopChatSession = onStopChatSession
+        self.onRevokeLease = onRevokeLease
+        self.onRestoreLease = onRestoreLease
         self.onChangeChat = onChangeChat
         self.onChangeFolder = onChangeFolder
         self.onBrowseFolders = onBrowseFolders
@@ -122,8 +128,8 @@ public final class AgentRelayCapability: LinkCapability, @unchecked Sendable {
         switch method {
         case "list", "sessions", "session", "work", "file", "settings", "requestAccess", "view", "routes":
             return .tabsOnly
-        case "send", "stop", "change", "changeFolder", "browseFolders", "moveChat", "movePiece", "takeChat",
-            "updateSettings", "title":
+        case "send", "stop", "revokeLease", "restoreLease", "change", "changeFolder", "browseFolders", "moveChat",
+            "movePiece", "takeChat", "updateSettings", "title":
             return .approve
         default: return .fullControl
         }
@@ -150,6 +156,18 @@ public final class AgentRelayCapability: LinkCapability, @unchecked Sendable {
         case "stop":
             let req = try Self.decode(RemoteChatSessionRequest.self, from: call)
             let ok = await onStopChatSession(req.sessionID, req.turnID, peer)
+            return LinkReply(
+                callID: call.callID, ok: ok, payload: try JSONEncoder().encode(ok),
+                errorMessage: ok ? nil : Self.unavailable)
+        case "revokeLease":
+            let req = try Self.decode(RemoteChatSessionRequest.self, from: call)
+            let ok = await onRevokeLease(req.sessionID, peer)
+            return LinkReply(
+                callID: call.callID, ok: ok, payload: try JSONEncoder().encode(ok),
+                errorMessage: ok ? nil : Self.unavailable)
+        case "restoreLease":
+            let req = try Self.decode(RemoteChatSessionRequest.self, from: call)
+            let ok = await onRestoreLease(req.sessionID, peer)
             return LinkReply(
                 callID: call.callID, ok: ok, payload: try JSONEncoder().encode(ok),
                 errorMessage: ok ? nil : Self.unavailable)
@@ -458,6 +476,8 @@ public actor DeviceLinkHostServer {
     private var onPeerPaired: @Sendable (LinkedDevice) async -> Void
     /// Told when a device that was connected no longer is.
     private let onPeerLeft: (@Sendable (UUID) async -> Void)?
+    /// Told whenever a specific authenticated session ends, is displaced, or is revoked.
+    private let onSessionEnded: (@Sendable (_ fingerprint: String, _ sessionID: UUID, _ peerID: UUID) async -> Void)?
     /// Shows a device's request to link, or, with none, takes the one with that ID off the screen.
     private let onLinkRequest: (@Sendable (UUID, DeviceLinkRequest?) async -> Void)?
 
@@ -467,6 +487,7 @@ public actor DeviceLinkHostServer {
         lookupPeer: @escaping @Sendable (String) async -> LinkedDevice?,
         onPeerPaired: @escaping @Sendable (LinkedDevice) async -> Void,
         onPeerLeft: (@Sendable (UUID) async -> Void)? = nil,
+        onSessionEnded: (@Sendable (_ fingerprint: String, _ sessionID: UUID, _ peerID: UUID) async -> Void)? = nil,
         onLinkRequest: (@Sendable (UUID, DeviceLinkRequest?) async -> Void)? = nil,
         onConnectionsChange: (@Sendable (Set<UUID>) async -> Void)? = nil
     ) {
@@ -475,6 +496,7 @@ public actor DeviceLinkHostServer {
         self.lookupPeer = lookupPeer
         self.onPeerPaired = onPeerPaired
         self.onPeerLeft = onPeerLeft
+        self.onSessionEnded = onSessionEnded
         self.onLinkRequest = onLinkRequest
         self.onConnectionsChange = onConnectionsChange
     }
@@ -573,6 +595,7 @@ public actor DeviceLinkHostServer {
         let matching = activeSessions.values.filter { $0.peerID == id }
         for entry in matching {
             if let removed = removeSessionIfCurrent(fingerprint: entry.fingerprint, sessionID: entry.sessionID) {
+                await onSessionEnded?(removed.fingerprint, removed.sessionID, removed.peerID)
                 await removed.session.revokeAndClose()
             }
         }
@@ -581,6 +604,7 @@ public actor DeviceLinkHostServer {
     public func revokePeer(fingerprint: String) async {
         authorizationGeneration &+= 1
         if let entry = activeSessions.removeValue(forKey: fingerprint) {
+            await onSessionEnded?(entry.fingerprint, entry.sessionID, entry.peerID)
             await entry.session.revokeAndClose()
         }
     }
@@ -590,6 +614,76 @@ public actor DeviceLinkHostServer {
         let matching = activeSessions.values.filter { $0.peerID == id }
         for entry in matching {
             await entry.session.updateScope(scope)
+            if scope < .approve {
+                await onSessionEnded?(entry.fingerprint, entry.sessionID, entry.peerID)
+            }
+        }
+    }
+
+    /// Bumps authorization generation when a peer's remote takeover permission changes.
+    public func updatePeerTakeoverPermission(id: UUID, allowed: Bool) async {
+        authorizationGeneration &+= 1
+        if !allowed {
+            let matching = activeSessions.values.filter { $0.peerID == id }
+            for entry in matching {
+                await onSessionEnded?(entry.fingerprint, entry.sessionID, entry.peerID)
+            }
+        }
+    }
+
+    /// Whether `sessionID` is still the active authenticated session for `fingerprint`.
+    public func isSessionCurrent(fingerprint: String, sessionID: UUID) -> Bool {
+        activeSessions[fingerprint]?.sessionID == sessionID
+    }
+
+    /// Strict unicast event emission to ONE authenticated connection session (`fingerprint` + `sessionID`).
+    /// Revalidates live pairing, scope, and (when requested) `allowsRemoteTakeover` before sending.
+    /// NEVER broadcasts to other peers or replaced sessions.
+    @discardableResult
+    public func emitUnicastEvent(
+        _ event: LinkStreamEvent,
+        toPeerFingerprint fingerprint: String,
+        sessionID: UUID,
+        requiredScope: DeviceLinkScope = .approve,
+        requiresRemoteTakeover: Bool = true
+    ) async -> Bool {
+        guard let entry = activeSessions[fingerprint], entry.sessionID == sessionID else {
+            return false
+        }
+        guard let peer = await lookupPeer(fingerprint) else {
+            if let removed = removeSessionIfCurrent(fingerprint: fingerprint, sessionID: sessionID) {
+                await onSessionEnded?(removed.fingerprint, removed.sessionID, removed.peerID)
+                await removed.session.revokeAndClose()
+            }
+            return false
+        }
+        guard let current = activeSessions[fingerprint], current.sessionID == sessionID else {
+            return false
+        }
+        await current.session.updateScope(peer.grantedScope)
+        guard requiredScope <= peer.grantedScope,
+            !requiresRemoteTakeover || peer.allowsRemoteTakeover
+        else {
+            return false
+        }
+        let closeStalled: @Sendable () async -> Void = { [weak self] in
+            await self?.closeSessionIfCurrent(fingerprint: fingerprint, sessionID: sessionID)
+        }
+        let result = await Self.emitWithTimeout(
+            session: current.session,
+            event: event,
+            requiredScope: requiredScope,
+            timeout: Self.broadcastTimeout,
+            onTimeout: closeStalled
+        )
+        switch result {
+        case .success:
+            return true
+        case .failure(DeviceLinkError.frameTooLarge):
+            return false
+        case .failure:
+            await closeStalled()
+            return false
         }
     }
 
@@ -684,6 +778,7 @@ public actor DeviceLinkHostServer {
     /// Lets go of a session that closed, and says its device left unless another session took its place.
     private func sessionEnded(_ entry: ActivePeerSession) async {
         _ = removeSessionIfCurrent(fingerprint: entry.fingerprint, sessionID: entry.sessionID)
+        await onSessionEnded?(entry.fingerprint, entry.sessionID, entry.peerID)
         if activeSessions[entry.fingerprint] == nil { await onPeerLeft?(entry.peerID) }
     }
 
@@ -720,7 +815,9 @@ public actor DeviceLinkHostServer {
                 peerName: existing.name,
                 peerKind: existing.kind,
                 publicKeyFingerprint: fingerprint,
-                effectiveScope: existing.grantedScope
+                effectiveScope: existing.grantedScope,
+                sessionID: sessionID,
+                allowsRemoteTakeover: existing.allowsRemoteTakeover
             )
         )
     }
@@ -859,6 +956,7 @@ public actor DeviceLinkHostServer {
             }
             await session.start()
             if let displaced {
+                await onSessionEnded?(displaced.fingerprint, displaced.sessionID, displaced.peerID)
                 await displaced.session.close()
             }
         } catch {

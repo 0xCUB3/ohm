@@ -242,6 +242,37 @@ private struct OrbitAskTabContent: View {
         .overlay(alignment: .bottom) {
             OrbitAskFileProgressBar(opener: fileOpener)
         }
+        .overlay {
+            if let takeoverRequest = ask.activeTakeover {
+                ZStack {
+                    Color.black.opacity(0.28)
+                        .contentShape(Rectangle())
+                        .onTapGesture { ask.dismissRemoteTakeover() }
+                    OrbitAskTakeoverView(
+                        request: takeoverRequest,
+                        controller: ask.takeover,
+                        ask: ask,
+                        onDismiss: { ask.dismissRemoteTakeover() }
+                    )
+                    .frame(maxWidth: 1080, maxHeight: 780)
+                    .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                    .overlay {
+                        RoundedRectangle(cornerRadius: 14, style: .continuous)
+                            .strokeBorder(Color(nsColor: .separatorColor).opacity(0.6), lineWidth: 0.5)
+                    }
+                    .shadow(color: .black.opacity(0.36), radius: 36, y: 14)
+                    .padding(28)
+                }
+                .transition(
+                    .scale(scale: CGFloat(DesignMotion.entranceScale)).combined(with: .opacity)
+                )
+                .zIndex(20)
+            }
+        }
+        .animation(reduceMotion ? nil : .snappy(duration: 0.24), value: ask.activeTakeover?.id)
+        .task(id: remoteSurfaceLoadKey) {
+            await followRemoteSurfaces()
+        }
         .onAppear {
             fileOpener.present = { [model] url, link in
                 Self.openLocalFile(url, fragment: link.page.map { "page=\($0)" }, in: model)
@@ -424,14 +455,60 @@ private struct OrbitAskTabContent: View {
         }
     }
 
+    private struct RemoteSurfaceLoadKey: Equatable {
+        let threadID: UUID?
+        let hostID: UUID?
+        let sessionID: UUID?
+        let isRunning: Bool
+        let hidesPages: Bool
+        let stepCount: Int
+    }
+
+    private var remoteSurfaceLoadKey: RemoteSurfaceLoadKey {
+        guard let thread, visibleThreadID == thread.id, thread.hostDeviceID != nil else {
+            return RemoteSurfaceLoadKey(
+                threadID: nil, hostID: nil, sessionID: nil, isRunning: false, hidesPages: hidesPages, stepCount: 0)
+        }
+        let steps = thread.turns.last?.steps.count ?? 0
+        return RemoteSurfaceLoadKey(
+            threadID: thread.id,
+            hostID: thread.hostDeviceID,
+            sessionID: thread.remoteSessionID,
+            isRunning: thread.isRunning,
+            hidesPages: hidesPages,
+            stepCount: steps
+        )
+    }
+
+    private func followRemoteSurfaces() async {
+        guard let thread, visibleThreadID == thread.id,
+            !hidesPages,
+            let hostID = thread.hostDeviceID,
+            let sessionID = thread.remoteSessionID
+        else { return }
+        repeat {
+            await ask.takeover.refreshSurfaces(
+                for: thread.id, remoteSessionID: sessionID, hostDeviceID: hostID, includePreviews: true)
+            guard thread.isRunning, !Task.isCancelled else { return }
+            try? await Task.sleep(for: .seconds(2.5))
+        } while thread.isRunning && !Task.isCancelled
+    }
+
     private var chatItems: [OrbitAskPageCards.Item] {
         guard let model, let thread else { return [] }
+        if thread.hostDeviceID != nil {
+            return ask.takeover.surfaces(for: thread.id).map(OrbitAskPageCards.Item.remote)
+        }
         return OrbitAskPageCards.items(of: thread, workedTabIDs: ask.previewTabIDs[thread.id] ?? [], in: model)
     }
 
     /// What Ask works in now, unless it is the page the person has beside the chat.
     private func workingItem(in items: [OrbitAskPageCards.Item]) -> OrbitAskPageCards.Item? {
         guard let model, let thread, thread.isRunning else { return nil }
+        if thread.hostDeviceID != nil {
+            return items.first { if case .remote(let surface) = $0 { surface.isWorking } else { false } }
+                ?? items.first
+        }
         let workingID = ask.previewTabIDs[thread.id]?.first
         return items.first { if case .app(let app) = $0 { app.phase == .working } else { false } }
             ?? items.first {
@@ -547,7 +624,7 @@ private struct OrbitAskTabContent: View {
                             .clipped()
                         Group {
                             if let working, let model, let thread, thread.pendingApproval == nil {
-                                OrbitAskWorkingCard(model: model, thread: thread, item: working)
+                                OrbitAskWorkingCard(model: model, thread: thread, ask: ask, item: working)
                                     .id(working.id)
                                     .padding(.horizontal, OrbitTokens.inset)
                                     .padding(.bottom, 8)
@@ -566,7 +643,8 @@ private struct OrbitAskTabContent: View {
                     .geometryGroup()
                     if showsPages, let model, let thread {
                         OrbitAskPageCards(
-                            model: model, thread: thread, items: items, workingID: ask.previewTabIDs[thread.id]?.first
+                            model: model, thread: thread, ask: ask, items: items,
+                            workingID: ask.previewTabIDs[thread.id]?.first
                         )
                         .id(thread.id)
                         .transition(.move(edge: .trailing).combined(with: .opacity))
@@ -626,12 +704,22 @@ private struct OrbitAskTabContent: View {
                 .padding(.horizontal, OrbitTokens.inset)
                 .padding(.bottom, 8)
             }
-            OrbitApprovalCard(approval: approval, thread: thread, ask: ask)
-                .id(approval.id)
-                .padding(.horizontal, OrbitTokens.inset)
-                .padding(.bottom, 8)
-                .transition(
-                    .scale(scale: CGFloat(DesignMotion.entranceScale), anchor: .bottom).combined(with: .opacity))
+            OrbitApprovalCard(
+                approval: approval, thread: thread, ask: ask,
+                onOpenLocalTab: model.map { model in
+                    { tabID in
+                        if let page = approvalPage(of: thread), model.browser.shownSpace?.id != page.space.id {
+                            model.browser.selectSpace(page.space.id)
+                        }
+                        model.showAgentTab(tabID)
+                    }
+                }
+            )
+            .id(approval.id)
+            .padding(.horizontal, OrbitTokens.inset)
+            .padding(.bottom, 8)
+            .transition(
+                .scale(scale: CGFloat(DesignMotion.entranceScale), anchor: .bottom).combined(with: .opacity))
         }
     }
 

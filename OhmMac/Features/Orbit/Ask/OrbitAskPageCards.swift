@@ -19,11 +19,13 @@ struct OrbitAskPageCards: View {
     enum Item: Identifiable {
         case page(Page)
         case app(OhmUsedApp)
+        case remote(AskRemoteSurface)
 
         nonisolated var id: String {
             switch self {
             case .page(let page): page.id.uuidString
             case .app(let app): app.id
+            case .remote(let surface): "remote-\(surface.id.uuidString)"
             }
         }
     }
@@ -57,6 +59,7 @@ struct OrbitAskPageCards: View {
 
     let model: BrowserRootModel
     let thread: BrowserAskThread
+    let ask: AskSessionStore
     let items: [Item]
     /// The tab Ask works in now.
     let workingID: UUID?
@@ -102,6 +105,77 @@ struct OrbitAskPageCards: View {
                 isWorking: thread.isRunning && page.id == workingID && !worksInApp)
         case .app(let app):
             OrbitAskAppCard(app: app)
+        case .remote(let surface):
+            OrbitAskRemoteSurfaceCard(surface: surface, thread: thread, ask: ask)
+        }
+    }
+}
+
+/// A remote Mac agent tab or app window rendered in the exact same Safari Tab Overview card style.
+private struct OrbitAskRemoteSurfaceCard: View {
+    let surface: AskRemoteSurface
+    let thread: BrowserAskThread
+    let ask: AskSessionStore
+
+    var body: some View {
+        OrbitAskCard(
+            title: surface.title,
+            openLabel: "Open \(surface.title)",
+            close: (surface.isAgentTab || surface.kind == .app)
+                ? (
+                    surface.kind == .app ? "Stop Using \(surface.title)" : "Close Tab",
+                    { closeSurface() }
+                )
+                : nil,
+            open: { ask.openRemoteTakeover(for: surface, in: thread) }
+        ) {
+            ZStack {
+                if let data = surface.previewJPEG, let cgImage = AskTakeoverDecoder.decodeJPEG(data) {
+                    Color.clear.overlay(alignment: .top) {
+                        Image(decorative: cgImage, scale: 1)
+                            .resizable()
+                            .aspectRatio(contentMode: .fill)
+                    }
+                } else {
+                    Image(systemName: surface.kind == .app ? "macwindow" : "globe")
+                        .font(.system(size: 24))
+                        .foregroundStyle(.secondary)
+                        .opacity(0.55)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                }
+            }
+            .frame(width: OrbitAskPageCards.width - 24, height: 115)
+        } icon: {
+            if surface.isWorking {
+                OrbitQuietProgressRing(size: 12)
+            } else {
+                Image(systemName: surface.kind == .app ? "macwindow" : "globe")
+                    .font(.system(size: 12))
+            }
+        }
+        .contextMenu {
+            Group {
+                Button("Open Live Page", systemImage: "macwindow") {
+                    ask.openRemoteTakeover(for: surface, in: thread)
+                }
+                if surface.isAgentTab || surface.kind == .app {
+                    Divider()
+                    Button(
+                        surface.kind == .app ? "Stop Using \(surface.title)" : "Close Tab",
+                        systemImage: "xmark",
+                        action: closeSurface
+                    )
+                }
+            }
+            .labelStyle(.titleAndIcon)
+        }
+        .accessibilityIdentifier("orbit-ask-remote-surface-card")
+    }
+
+    private func closeSurface() {
+        guard let hostID = thread.hostDeviceID, let sessionID = thread.remoteSessionID else { return }
+        Task {
+            await ask.takeover.closeSurface(surface.id, in: thread.id, remoteSessionID: sessionID, hostDeviceID: hostID)
         }
     }
 }
@@ -279,6 +353,7 @@ struct OrbitAskWorkingCard: View {
 
     let model: BrowserRootModel
     let thread: BrowserAskThread
+    let ask: AskSessionStore
     let item: OrbitAskPageCards.Item
     @State private var picture: NSImage?
     @State private var isHovered = false
@@ -298,6 +373,18 @@ struct OrbitAskWorkingCard: View {
                         .frame(width: 84, height: 52)
                     case .app(let app):
                         OrbitAskAppPicture(app: app, room: CGSize(width: 84, height: 52), pointerSize: 11)
+                    case .remote(let surface):
+                        Group {
+                            if let data = surface.previewJPEG, let cgImage = AskTakeoverDecoder.decodeJPEG(data) {
+                                Image(decorative: cgImage, scale: 1)
+                                    .resizable()
+                                    .aspectRatio(contentMode: .fill)
+                            } else {
+                                Image(systemName: surface.kind == .app ? "macwindow" : "globe")
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                        .frame(width: 84, height: 52)
                     }
                 }
                 .background(.background)
@@ -309,6 +396,10 @@ struct OrbitAskWorkingCard: View {
                         tab: page.tab, favicons: model.browser.core.state.favicons, size: 16, cornerRadius: 3)
                 case .app(let app):
                     OrbitAskAppIcon(app: app, size: 18)
+                case .remote(let surface):
+                    Image(systemName: surface.kind == .app ? "macwindow" : "globe")
+                        .font(.system(size: 13))
+                        .foregroundStyle(.secondary)
                 }
                 Text(verbatim: title).lineLimit(1)
                 Spacer(minLength: 0)
@@ -328,6 +419,7 @@ struct OrbitAskWorkingCard: View {
         switch item {
         case .page(let page): page.tab.shownTitle(in: model.browser.core.state)
         case .app(let app): app.app.name
+        case .remote(let surface): surface.title
         }
     }
 
@@ -339,6 +431,7 @@ struct OrbitAskWorkingCard: View {
             if model.browser.shownSpace?.id != page.space.id { model.browser.selectSpace(page.space.id) }
             model.showAgentTab(page.id)
         case .app(let app): app.open()
+        case .remote(let surface): ask.openRemoteTakeover(for: surface, in: thread)
         }
     }
 }

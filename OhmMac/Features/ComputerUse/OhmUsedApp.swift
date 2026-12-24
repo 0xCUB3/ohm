@@ -93,6 +93,15 @@ final class OhmUsedApp: Identifiable {
         (phase, mark, stop) = (.resting, nil, nil)
     }
 
+    /// Temporarily suspends the 16×16 marker stream while remote Live Page streams this window directly.
+    func setRemoteStreamActive(_ active: Bool) {
+        if active {
+            share.end()
+        } else if phase == .working, let window, CGPreflightScreenCaptureAccess() {
+            share.show(window)
+        }
+    }
+
     private var running: NSRunningApplication? {
         (window?.pid).flatMap(NSRunningApplication.init(processIdentifier:))
             ?? NSRunningApplication.runningApplications(withBundleIdentifier: app.bundleID).first
