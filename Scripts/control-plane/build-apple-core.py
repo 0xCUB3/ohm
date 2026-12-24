@@ -18,15 +18,9 @@ import mac_core  # noqa: E402
 def main():
     repo = Path(__file__).resolve().parents[2]
     platform = os.environ["PLATFORM_NAME"]
-    architectures = tuple(os.environ.get("ARCHS", "arm64").split())
-    # The Mac builds each architecture its build asks for; iOS builds arm64.
-    runtimes = {"iphoneos": "ios-arm64", "iphonesimulator": "iossimulator-arm64"}
-    if platform == "macosx":
-        if not architectures or not set(architectures) <= set(mac_core.RUNTIMES):
-            raise RuntimeError(f"The Ohm core builds the Mac for {', '.join(mac_core.RUNTIMES)}, "
-                               f"not {' '.join(architectures)}")
-    elif platform not in runtimes or architectures != ("arm64",):
-        raise RuntimeError("The Ohm core builds arm64 iOS and arm64 iOS Simulator apps")
+    runtimes = {"macosx": mac_core.RUNTIME, "iphoneos": "ios-arm64", "iphonesimulator": "iossimulator-arm64"}
+    if platform not in runtimes or os.environ.get("ARCHS", "arm64") != "arm64":
+        raise RuntimeError("The Ohm core builds arm64 Mac, iOS and iOS Simulator apps")
     default = Path(os.environ["BUILT_PRODUCTS_DIR"]) / "OhmKernel"
     key = "OHM_CORE_LIBRARY_DIR" if platform == "macosx" else "OHM_CORE_FRAMEWORK_DIR"
     output = Path(os.environ[key]).resolve()
@@ -34,8 +28,6 @@ def main():
     if output != default.resolve():
         if not product.is_file():
             raise RuntimeError(f"Explicit {key} has no core library: {product}")
-        if platform == "macosx" and not set(architectures) <= mac_core.architectures_of(product):
-            raise RuntimeError(f"Explicit {key} lacks {' '.join(architectures)}: {product}")
         print(f"Using explicitly supplied core: {product}")
         return
     dotnet = mac_core.dotnet_path()
@@ -73,7 +65,6 @@ def main():
     # A Debug app's core runs the core's cross-checks, which Release builds leave out.
     cross_checks = os.environ.get("CONFIGURATION") == "Debug"
     digest.update(f"cross-checks:{cross_checks}".encode())
-    digest.update(f"architectures:{' '.join(architectures)}".encode())
     fingerprint = digest.hexdigest()
     output.mkdir(parents=True, exist_ok=True)
     # App and framework targets can request the same core in a parallel build.
@@ -81,8 +72,7 @@ def main():
         fcntl.flock(lock, fcntl.LOCK_EX)
         stamp = output / ".source-hash"
         if product.is_file() and stamp.exists() and stamp.read_text() == fingerprint:
-            built = " ".join(architectures) if platform == "macosx" else runtimes[platform]
-            print(f"Ohm core is current ({built}, SDK {version})")
+            print(f"Ohm core is current ({runtimes[platform]}, SDK {version})")
             return
         # The Swift models and codecs are generated from the same contract
         # records; a stale copy would misread the core, so refuse to build.
@@ -95,7 +85,7 @@ def main():
             subprocess.run([dotnet, "run", "--project", "tools/OhmKernel.Generator", "--nologo", "--",
                             "--check", "--root", str(repo)], cwd=core, env=environment, check=True)
         if platform == "macosx":
-            mac_core.publish(dotnet, output, architectures, environment, cross_checks)
+            mac_core.publish(dotnet, output, environment, cross_checks)
         else:
             publish = output / "publish"
             subprocess.run([dotnet, "publish", "src/OhmKernel.Native", "-c", "Release", "-r", runtimes[platform],

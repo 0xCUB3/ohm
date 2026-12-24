@@ -84,7 +84,7 @@ Run `Scripts/audit-licenses.py` whenever a package, website dependency, copied
 source file, font, or other third-party asset changes. New runtime dependencies
 must have a redistributable license and a preserved notice before they land.
 
-Mac builds are universal: arm64 and x86_64, built on Apple silicon. New Mac targets, destinations, and scripts build both.
+Ohm for Mac runs on Apple silicon only, so Mac builds are arm64.
 
 ## Community and planning
 

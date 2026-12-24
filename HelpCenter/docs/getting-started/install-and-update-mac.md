@@ -7,7 +7,7 @@ keywords: [download, install, update, macOS, GitHub Releases, Sparkle]
 
 # Install and update Ohm for Mac
 
-Ohm for Mac requires macOS 15 or later, on Apple silicon or Intel. It is distributed directly as one signed and notarized universal app with Chromium and WebKit; see [Chromium and WebKit on Mac](../browsing/engines.md). Ohm for iPhone and iPad is on the App Store and continues to use WebKit.
+Ohm for Mac requires macOS 15 or later, on Apple silicon. It is distributed directly as one signed and notarized app with Chromium and WebKit; see [Chromium and WebKit on Mac](../browsing/engines.md). Ohm for iPhone and iPad is on the App Store and continues to use WebKit.
 
 ## Install the latest Mac release
 

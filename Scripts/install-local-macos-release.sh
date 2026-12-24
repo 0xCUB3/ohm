@@ -208,7 +208,6 @@ fi
 # engine. ---
 OHM_DOTNET="$dotnet" python3 Scripts/control-plane/mac_core.py >/dev/null
 core_library="$PWD/OhmKernel/artifacts/mac-core/OhmKernel.Native.dylib"
-for arch in arm64 x86_64; do lipo "$core_library" -verify_arch "$arch"; done
 
 xcodebuild build \
   -quiet \
