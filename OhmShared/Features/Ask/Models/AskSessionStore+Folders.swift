@@ -23,7 +23,7 @@ extension AskSessionStore {
     /// Every folder a chat used on `macs`, this one being nil, the one used last first. None is of a locked Space's
     /// chat, or gone from this Mac.
     func recentFolders(on macs: Set<UUID?>) -> [AskFolder] {
-        let own = threads.filter { isVisible($0) && (!$0.turns.isEmpty || $0.remoteSessionID != nil) }.map {
+        let own = threads.filter { isVisible($0) && ($0.hasTurns || $0.remoteSessionID != nil) }.map {
             (folder: AskFolder(hostID: $0.hostDeviceID, path: $0.workspacePath), usedAt: $0.updatedAt)
         }
         let told = macModels.flatMap { mac, models in
@@ -66,18 +66,20 @@ extension AskSessionStore {
     /// Has chat `id` work in `folder`, on that folder's Mac, where the chat moves with what was said. A running chat
     /// stays on its Mac. One nobody wrote in yet takes the agent the folder's chats start with.
     func setFolder(_ folder: AskFolder, for id: UUID) {
-        if let chat = thread(id), chat.hostDeviceID != folder.hostID {
-            guard chat.turns.isEmpty else {
+        if let chat = threadMetadata(id), chat.hostDeviceID != folder.hostID {
+            guard !chat.hasTurns else {
                 guard let mac = macs(toMove: id).first(where: { $0.id == folder.hostID }) else { return }
                 return move(id, to: mac, bringsFolder: false, path: folder.path)
             }
             setHost(folder.hostID, for: id)
         }
-        guard let chat = thread(id), chat.hostDeviceID == folder.hostID else { return }
+        guard let chat = threadMetadata(id), chat.hostDeviceID == folder.hostID else { return }
         setWorkspace(folder.path, for: id)
         let settings = entry(of: folder).settings
-        if chat.turns.isEmpty, let providerID = settings.providerID {
-            update(id) { ($0.providerID, $0.modelID, $0.effortID) = (providerID, settings.modelID, settings.effortID) }
+        if !chat.hasTurns, let providerID = settings.providerID {
+            update(id, content: false) {
+                ($0.providerID, $0.modelID, $0.effortID) = (providerID, settings.modelID, settings.effortID)
+            }
         }
     }
 }
@@ -203,7 +205,7 @@ extension AskSessionStore {
 
     /// The folders of Space `spaceID`'s chats, when there is more than one to tell apart.
     func folderChoices(in spaceID: UUID?) -> [AskFolderGroup] {
-        let groups = folderGroups(of: visibleThreads.filter { self.spaceID(of: $0) == spaceID && !$0.turns.isEmpty })
+        let groups = folderGroups(of: visibleThreads.filter { self.spaceID(of: $0) == spaceID && $0.hasTurns })
         return groups.count { $0.folder != nil } > 1 ? groups : []
     }
 }

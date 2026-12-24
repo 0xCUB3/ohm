@@ -34,7 +34,7 @@ extension AskSessionStore {
 
     /// The chats of Space `spaceID` that anything was said in, most recent first.
     func chats(in spaceID: UUID) -> [BrowserAskThread] {
-        visibleThreads.filter { !$0.turns.isEmpty && self.spaceID(of: $0) == spaceID }
+        visibleThreads.filter { $0.hasTurns && self.spaceID(of: $0) == spaceID }
             .sorted { $0.updatedAt > $1.updatedAt }
     }
 
@@ -60,6 +60,7 @@ extension AskSessionStore {
     func show(_ id: UUID) {
         guard let chat = visibleThread(id), let spaceID = spaceID(of: chat) else { return }
         shown[spaceID] = .chat(id)
+        hydrateInPlace(id)
         markRead(id)
     }
 

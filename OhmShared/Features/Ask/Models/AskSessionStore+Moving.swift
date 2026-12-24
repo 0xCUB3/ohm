@@ -16,7 +16,7 @@ extension AskSessionStore {
 
     /// The Macs chat `id` can move to, once they can be reached.
     func macs(toMove id: UUID) -> [BrowserAskHost] {
-        guard let chat = thread(id), !chat.turns.isEmpty, !chat.isRunning, chat.queue.isEmpty, moves[id] == nil,
+        guard let chat = threadMetadata(id), chat.hasTurns, !chat.isRunning, chat.queue.isEmpty, moves[id] == nil,
             hosts.first(where: { $0.id == chat.hostDeviceID })?.isReachable == true
         else { return [] }
         return hosts.filter { $0.id != chat.hostDeviceID }
@@ -91,6 +91,7 @@ extension AskSessionStore {
         }
         own.takenOut.pages = chat.takenOut.pages
         threads.insert(own, at: 0)
+        markDirty(own.id, content: true)
         saveNow()
     }
 }

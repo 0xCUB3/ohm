@@ -70,7 +70,7 @@ extension AskSessionStore {
 
     /// Reads chat `id` from its Mac now, for a person who opened one whose turns haven't come yet.
     func loadTurns(of id: UUID) async {
-        guard let thread = thread(id), thread.turns.isEmpty, let mac = thread.hostDeviceID,
+        guard let thread = threadMetadata(id), !thread.hasTurns, let mac = thread.hostDeviceID,
             let session = thread.remoteSessionID, let turns = try? await remote.turns(of: session, on: mac)
         else { return }
         take(turns, version: nil, in: id)
@@ -153,7 +153,9 @@ extension AskSessionStore {
         for thread in threads where thread.hostDeviceID == mac {
             for turn in thread.turns { running.removeValue(forKey: turn.id)?.cancel() }
         }
-        let gone = threads.filter { $0.hostDeviceID == mac }.flatMap(\.turns)
+        let goneThreads = threads.filter { $0.hostDeviceID == mac }
+        let gone = goneThreads.flatMap(\.turns)
+        for thread in goneThreads { markDeleted(thread.id) }
         threads.removeAll { $0.hostDeviceID == mac }
         forgetWorks(of: gone)
         save()
@@ -190,14 +192,16 @@ extension AskSessionStore {
     private func take(_ chats: [BrowserAskHostedChat], from mac: UUID) {
         let changes = macModels[mac]?.changes ?? [:]
         let listed = Set(chats.map(\.thread.id))
-        let turns = threads.filter { $0.hostDeviceID == mac }.flatMap(\.turns)
-        threads.removeAll {
-            // One the Mac never listed, such as from when its Ohm was closed, isn't its to take away.
+        let removed = threads.filter {
             guard $0.hostDeviceID == mac, let session = $0.remoteSessionID, $0.remoteVersion != nil else {
                 return false
             }
             return !listed.contains(session) && !isFollowing($0)
         }
+        let turns = removed.flatMap(\.turns)
+        for gone in removed { markDeleted(gone.id) }
+        let removedIDs = Set(removed.map(\.id))
+        threads.removeAll { removedIDs.contains($0.id) }
         forgetWorks(of: turns)
         let known = Dictionary(
             threads.indices.filter { threads[$0].hostDeviceID == mac }.compactMap { index in
@@ -209,7 +213,13 @@ extension AskSessionStore {
             var thread = known[chat.thread.id].map { threads[$0] } ?? chat.thread
             if known[chat.thread.id] == nil { thread.remoteVersion = nil }
             thread.adopt(chat.thread, under: change)
-            if let index = known[chat.thread.id] { threads[index] = thread } else { threads.append(thread) }
+            if let index = known[chat.thread.id] {
+                threads[index] = thread
+                markDirty(thread.id, content: false)
+            } else {
+                threads.append(thread)
+                markDirty(thread.id, content: true)
+            }
         }
         threads.sort { $0.updatedAt > $1.updatedAt }
         // What the person reads here is read, whatever the Mac thought.
@@ -221,7 +231,8 @@ extension AskSessionStore {
     /// Brings chat `id`'s turns up to what its Mac says of them, and follows the one it still runs. Turns only this
     /// device has, such as one that never reached the Mac, stay.
     private func take(_ turns: [BrowserAskTurn], version: String?, in id: UUID) {
-        guard let index = threads.firstIndex(where: { $0.id == id }), !isFollowing(threads[index]) else { return }
+        hydrateInPlace(id, evict: false)
+        guard let index = threadIndex(id), !isFollowing(threads[index]) else { return }
         let theirs = Set(turns.map(\.id))
         let own = Dictionary(threads[index].turns.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         let before = threads[index].turns
@@ -235,6 +246,7 @@ extension AskSessionStore {
                 return turn
             } + turns.map { own[$0.id]?.updated(from: $0) ?? $0 }).sorted { $0.startedAt < $1.startedAt }
         threads[index].remoteVersion = version ?? threads[index].remoteVersion
+        markDirty(id, content: true)
         let thread = threads[index]
         guard let turn = thread.runningTurn else { return }
         start(

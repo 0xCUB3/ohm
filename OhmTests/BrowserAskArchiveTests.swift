@@ -28,6 +28,18 @@ final class BrowserAskArchiveTests: XCTestCase {
             lastFolders: lastFolders, reconnectDelays: reconnectDelays)
     }
 
+    private func persistedThreads() -> [BrowserAskThread]? {
+        let indexArchive = OhmLocalArchive<AskThreadIndex>(url: dir.appending(path: "index.json"))
+        guard let index = indexArchive.read() else { return archive.read() }
+        return index.threads.map { summary in
+            let file = OhmLocalArchive<BrowserAskThread>(
+                url: dir.appending(path: "threads").appending(path: "\(summary.thread.id.uuidString).json"))
+            var thread = summary.thread
+            if let loaded = file.read() { thread.turns = loaded.turns }
+            return thread
+        }
+    }
+
     func testAnAttachedPassageGoesWithTheNextPromptOnlyAndIsKept() throws {
         let store = makeStore()
         let passage = BrowserAskPageContext(selection: "Five rides", link: nil, title: "Fares")
@@ -269,10 +281,10 @@ final class BrowserAskArchiveTests: XCTestCase {
         backend.emit(.stepStarted(id: "2", toolName: "browser_act"))
         await waitUntil { store.thread(thread.id)?.turns.last?.steps.count == 3 }
         // Saved while the turn still runs, which is all a crash leaves.
-        for _ in 0..<40 where archive.read()?.first?.turns.last?.steps.first?.isFinished != true {
+        for _ in 0..<40 where persistedThreads()?.first?.turns.last?.steps.first?.isFinished != true {
             try await Task.sleep(for: .milliseconds(100))
         }
-        XCTAssertEqual(archive.read()?.first?.turns.last?.steps.first?.isFinished, true)
+        XCTAssertEqual(persistedThreads()?.first?.turns.last?.steps.first?.isFinished, true)
         await store.shutdown()
 
         let reopened = makeStore(local: backend)
@@ -477,7 +489,7 @@ final class BrowserAskArchiveTests: XCTestCase {
         var reconcealed = concealed
         reconcealed.concealContent(remotePlaceholder: false)
         XCTAssertEqual(reconcealed.id, concealed.id)
-        let persisted = try XCTUnwrap(archive.read()?.first?.turns.first?.memoryReceipts.first)
+        let persisted = try XCTUnwrap(persistedThreads()?.first?.turns.first?.memoryReceipts.first)
         XCTAssertEqual(persisted.id, concealed.id)
         XCTAssertEqual(persisted.title, String(localized: "Forgotten memory"))
         XCTAssertEqual(persisted.filePath, "")
@@ -591,7 +603,7 @@ final class BrowserAskArchiveTests: XCTestCase {
             XCTAssertEqual(loaded?.filePath, "")
             XCTAssertEqual(loaded?.scopeLabel, "")
             XCTAssertNil(loaded?.excerpt)
-            let saved = archive.read()?.first(where: { $0.id == id })?.turns.first?.memoryReceipts.first
+            let saved = persistedThreads()?.first(where: { $0.id == id })?.turns.first?.memoryReceipts.first
             XCTAssertEqual(saved?.id, loaded?.id)
             XCTAssertEqual(saved?.title, String(localized: "Memory note"))
             XCTAssertEqual(saved?.filePath, "")
@@ -607,7 +619,7 @@ final class BrowserAskArchiveTests: XCTestCase {
         XCTAssertEqual(loadedLocal?.filePath, "")
         XCTAssertEqual(loadedLocal?.scopeLabel, "")
         XCTAssertEqual(loadedLocal?.excerpt, "")
-        let savedLocal = archive.read()?.first(where: { $0.id == localForgottenThread.id })?.turns.first?
+        let savedLocal = persistedThreads()?.first(where: { $0.id == localForgottenThread.id })?.turns.first?
             .memoryReceipts.first
         XCTAssertEqual(savedLocal?.id, loadedLocal?.id)
         XCTAssertEqual(savedLocal?.title, String(localized: "Forgotten memory"))
@@ -1244,7 +1256,7 @@ final class BrowserAskArchiveTests: XCTestCase {
         XCTAssertEqual(turn.attachedPage, page)
         XCTAssertEqual(turn.attachments, [file])
         await reopened.shutdown()
-        XCTAssertEqual(archive.read()?.first?.queue.map(\.prompt), ["B", "A"])
+        XCTAssertEqual(persistedThreads()?.first?.queue.map(\.prompt), ["B", "A"])
         store.stop(thread.id)
     }
 
@@ -1630,7 +1642,13 @@ final class BrowserAskArchiveTests: XCTestCase {
         store.branch(thread.id, after: turnID)
         let branchID = try XCTUnwrap(store.threads.first { $0.id != thread.id }?.id)
         archive.flush()
-        XCTAssertFalse(String(decoding: try Data(contentsOf: archive.url), as: UTF8.self).contains("last line"))
+        let diskFiles =
+            [dir.appending(path: "index.json")]
+            + ((try? FileManager.default.contentsOfDirectory(
+                at: dir.appending(path: "threads"), includingPropertiesForKeys: nil)) ?? [])
+        for file in diskFiles {
+            XCTAssertFalse(String(decoding: try Data(contentsOf: file), as: UTF8.self).contains("last line"))
+        }
 
         let reopened = makeStore(local: backend)
         let step = try XCTUnwrap(reopened.thread(thread.id)?.turns.last?.steps.first)
@@ -2806,7 +2824,7 @@ final class BrowserAskArchiveTests: XCTestCase {
         await finishTurn("And a fern?", in: named.id)
         XCTAssertEqual(backend.titleRequests.map(\.prompt), ["How do I repot a fig?"])
         XCTAssertEqual(backend.titleRequests.map(\.reply), ["In spring."], "A drawing's code names nothing.")
-        XCTAssertEqual(archive.read()?.first?.title, "Repotting a Fig")
+        XCTAssertEqual(persistedThreads()?.first?.title, "Repotting a Fig")
 
         let typed = store.startThread(in: nil)
         await finishTurn("Plan a trip", in: typed.id)
@@ -2872,6 +2890,59 @@ final class BrowserAskArchiveTests: XCTestCase {
             openWebTabID: openWebTab.id,
             lockedTabID: lockedTab.id,
             privateTabID: privateTab.id)
+    }
+
+    func testLazyIndexMigrationDirtyOnlySaveLRUAndDraftIsolation() throws {
+        let now = Date()
+        let threads = (0..<12).map { i -> BrowserAskThread in
+            var turn = BrowserAskTurn(
+                id: UUID(), prompt: "Prompt \(i)", reply: "Reply \(i) token sk-proj-4fQ9xT2LmZ8rV1bN7kW3pY6cH0dJ",
+                state: .done, startedAt: now.addingTimeInterval(Double(-i * 10)))
+            turn.steps = [
+                BrowserAskStep(id: "s", toolName: "Read", detail: "a\"b\\c\n😀", kind: .read, isFinished: true)
+            ]
+            var chat = BrowserAskThread(
+                id: UUID(), title: "Chat \(i)", turns: [turn], updatedAt: now.addingTimeInterval(Double(-i * 60)))
+            chat.hasUnread = true
+            return chat
+        }
+        archive.write(threads)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: archive.url.path))
+
+        // First load migrates legacy threads.json -> index.json + threads/<uuid>.json and removes legacy file.
+        let store = makeStore()
+        store.saveNow()
+        XCTAssertFalse(FileManager.default.fileExists(atPath: archive.url.path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: dir.appending(path: "index.json").path))
+        let coldURL = dir.appending(path: "threads").appending(path: "\(threads[11].id.uuidString).json")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: coldURL.path))
+        // Direct JSON redaction kept structure/escapes intact and redacted the secret token.
+        let rawCold = try String(contentsOf: coldURL, encoding: .utf8)
+        XCTAssertFalse(rawCold.contains("sk-proj-4fQ9xT2LmZ8rV1bN7kW3pY6cH0dJ"))
+        XCTAssertTrue(rawCold.contains("[REDACTED]"))
+        XCTAssertTrue(rawCold.contains("😀"))
+        // Cold thread beyond LRU window is stubbed in memory, yet full turns hydrate transparently on read.
+        XCTAssertTrue(store.threads[11].isCold)
+        XCTAssertEqual(store.thread(threads[11].id)?.turns.first?.prompt, "Prompt 11")
+        XCTAssertEqual(store.thread(threads[11].id)?.turns.first?.steps.first?.detail, "a\"b\\c\n😀")
+
+        // Marking a cold thread read updates only index.json and leaves threads/<uuid>.json untouched.
+        let mtimeBefore = try FileManager.default.attributesOfItem(atPath: coldURL.path)[.modificationDate] as? Date
+        Thread.sleep(forTimeInterval: 0.05)
+        store.markRead(threads[11].id)
+        store.saveNow()
+        let mtimeAfter = try FileManager.default.attributesOfItem(atPath: coldURL.path)[.modificationDate] as? Date
+        XCTAssertEqual(mtimeBefore, mtimeAfter)
+        XCTAssertEqual(store.threadMetadata(threads[11].id)?.hasUnread, false)
+
+        // Switching threads preserves unsaved composer drafts for each thread.
+        store.setDraft("draft for 0", for: threads[0].id)
+        store.setDraft("draft for 11", for: threads[11].id)
+        store.show(threads[11].id)
+        store.show(threads[0].id)
+        XCTAssertEqual(store.draft(for: threads[0].id), "draft for 0")
+        XCTAssertEqual(store.draft(for: threads[11].id), "draft for 11")
+        XCTAssertEqual(store.threads[0].turns.count, 1)
     }
 }
 

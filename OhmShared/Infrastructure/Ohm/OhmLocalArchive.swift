@@ -37,28 +37,39 @@ struct OhmLocalArchive<Value: Codable & Sendable>: Sendable {
         url = target
     }
 
-    /// What is saved, with every write asked for before it done.
+    /// What is saved, waiting only when this file has a queued write.
     func read() -> Value? {
-        flush()
+        if OhmLocalArchiveQueue.hasPending(url) { flush() }
         guard let data = try? Data(contentsOf: url) else { return nil }
         return try? OhmLocalArchiveQueue.decoder.decode(Value.self, from: data)
     }
 
-    /// Writes `value`, with any credential its strings hold, such as an API token, a bearer header, a private key
-    /// or a typed password, replaced by `[REDACTED]`, so none sits on disk in plain text.
+    /// Writes `value`, with any credential its strings hold replaced by `[REDACTED]`.
     func write(_ value: Value) {
-        OhmLocalArchiveQueue.queue.sync { save(value) }
+        OhmLocalArchiveQueue.queue.sync {
+            let turn = OhmLocalArchiveQueue.nextTurn(for: url)
+            save(value)
+            OhmLocalArchiveQueue.markCompleted(url, turn: turn)
+        }
     }
 
     /// Writes `value` while the app goes on, unless a newer one is asked for first.
     func writeSoon(_ value: Value) {
-        let turn = OhmLocalArchiveQueue.latest.withLock { latest in
-            latest[url, default: 0] += 1
-            return latest[url]
-        }
+        let turn = OhmLocalArchiveQueue.nextTurn(for: url)
         OhmLocalArchiveQueue.queue.async {
-            guard OhmLocalArchiveQueue.latest.withLock({ $0[url] }) == turn else { return }
+            guard OhmLocalArchiveQueue.isLatest(url, turn: turn) else { return }
             save(value)
+            OhmLocalArchiveQueue.markCompleted(url, turn: turn)
+        }
+    }
+
+    /// Removes the saved file after earlier queued writes, cancelling any stale write for it.
+    func remove() {
+        let turn = OhmLocalArchiveQueue.nextTurn(for: url)
+        OhmLocalArchiveQueue.queue.async {
+            guard OhmLocalArchiveQueue.isLatest(url, turn: turn) else { return }
+            try? FileManager.default.removeItem(at: url)
+            OhmLocalArchiveQueue.markCompleted(url, turn: turn)
         }
     }
 
@@ -66,20 +77,20 @@ struct OhmLocalArchive<Value: Codable & Sendable>: Sendable {
     func flush() { OhmLocalArchiveQueue.queue.sync {} }
 
     private func save(_ value: Value) {
-        guard let encoded = try? OhmLocalArchiveQueue.encoder.encode(value),
-            let data = SecretRedactor.redactStrings(inJSON: encoded)
-        else { return }
+        guard let encoded = try? OhmLocalArchiveQueue.encoder.encode(value) else { return }
+        let data = OhmLocalArchiveQueue.redactJSONStrings(encoded)
         try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
         try? data.write(to: url, options: .atomic)
     }
 }
 
-/// Where archives are written, one after another, so an older value never lands on a newer one.
+/// Serial queue, shared codecs, and direct JSON string redaction for local archives.
 private enum OhmLocalArchiveQueue {
     static let queue = DispatchQueue(label: "ohm.local-archive", qos: .userInitiated)
     static let encoder: JSONEncoder = {
         let encoder = JSONEncoder()
         encoder.dateEncodingStrategy = .iso8601
+        encoder.outputFormatting = [.withoutEscapingSlashes]
         return encoder
     }()
     static let decoder: JSONDecoder = {
@@ -87,6 +98,162 @@ private enum OhmLocalArchiveQueue {
         decoder.dateDecodingStrategy = .iso8601
         return decoder
     }()
-    /// How often each file was asked for, which tells the newest value.
-    static let latest = Mutex<[URL: Int]>([:])
+    /// Tracks latest requested and last completed turn per file to drop superseded writes and avoid unneeded flushes.
+    static let state = Mutex<(latest: [URL: Int], completed: [URL: Int])>(([:], [:]))
+
+    static func nextTurn(for url: URL) -> Int {
+        state.withLock {
+            let next = $0.latest[url, default: 0] + 1
+            $0.latest[url] = next
+            return next
+        }
+    }
+
+    static func isLatest(_ url: URL, turn: Int) -> Bool {
+        state.withLock { $0.latest[url] == turn }
+    }
+
+    static func markCompleted(_ url: URL, turn: Int) {
+        state.withLock {
+            if $0.latest[url] == turn { $0.completed[url] = turn }
+        }
+    }
+
+    static func hasPending(_ url: URL) -> Bool {
+        state.withLock { $0.latest[url, default: 0] != $0.completed[url, default: 0] }
+    }
+
+    /// Redacts every JSON string value in place without a `JSONSerialization` round-trip.
+    /// Returns the original `Data` untouched when no string changed.
+    static func redactJSONStrings(_ data: Data) -> Data {
+        data.withUnsafeBytes { raw in
+            let bytes = raw.bindMemory(to: UInt8.self)
+            let count = bytes.count
+            var out = Data()
+            var copyStart = 0
+            var i = 0
+            while i < count {
+                guard bytes[i] == 0x22 else {
+                    i += 1
+                    continue
+                }
+                let tokenStart = i
+                i += 1
+                var hasEscape = false
+                while i < count && bytes[i] != 0x22 {
+                    if bytes[i] == 0x5C {
+                        hasEscape = true
+                        i += 2
+                    } else {
+                        i += 1
+                    }
+                }
+                guard i < count else { break }
+                let strEnd = i
+                i += 1
+                // Skip JSON whitespace; a following ':' marks an object key, which is never redacted.
+                var look = i
+                while look < count
+                    && (bytes[look] == 0x20 || bytes[look] == 0x09 || bytes[look] == 0x0A || bytes[look] == 0x0D)
+                {
+                    look += 1
+                }
+                if look < count && bytes[look] == 0x3A { continue }
+                let inner = bytes[(tokenStart + 1)..<strEnd]
+                guard !inner.isEmpty else { continue }
+                let original = hasEscape ? unescapeJSONString(inner) : String(decoding: inner, as: UTF8.self)
+                let redacted = SecretRedactor.redact(original)
+                guard redacted != original else { continue }
+                if out.isEmpty { out.reserveCapacity(count + 64) }
+                out.append(contentsOf: bytes[copyStart..<tokenStart])
+                appendEscapedJSONString(redacted, to: &out)
+                copyStart = i
+            }
+            guard copyStart > 0 else { return data }
+            out.append(contentsOf: bytes[copyStart..<count])
+            return out
+        }
+    }
+
+    private static func unescapeJSONString(_ bytes: UnsafeBufferPointer<UInt8>.SubSequence) -> String {
+        var result: [UInt8] = []
+        result.reserveCapacity(bytes.count)
+        var i = bytes.startIndex
+        while i < bytes.endIndex {
+            let b = bytes[i]
+            if b != 0x5C || i + 1 >= bytes.endIndex {
+                result.append(b)
+                i += 1
+                continue
+            }
+            let esc = bytes[i + 1]
+            i += 2
+            switch esc {
+            case 0x22: result.append(0x22)
+            case 0x5C: result.append(0x5C)
+            case 0x2F: result.append(0x2F)
+            case 0x62: result.append(0x08)
+            case 0x66: result.append(0x0C)
+            case 0x6E: result.append(0x0A)
+            case 0x72: result.append(0x0D)
+            case 0x74: result.append(0x09)
+            case 0x75 where i + 4 <= bytes.endIndex:
+                guard let high = parseHex4(bytes, at: i) else { continue }
+                i += 4
+                let scalar: UnicodeScalar?
+                if (0xD800...0xDBFF).contains(high), i + 6 <= bytes.endIndex,
+                    bytes[i] == 0x5C, bytes[i + 1] == 0x75, let low = parseHex4(bytes, at: i + 2),
+                    (0xDC00...0xDFFF).contains(low)
+                {
+                    i += 6
+                    scalar = UnicodeScalar(0x10000 + ((UInt32(high) - 0xD800) << 10) + (UInt32(low) - 0xDC00))
+                } else {
+                    scalar = UnicodeScalar(high)
+                }
+                if let scalar { result.append(contentsOf: String(scalar).utf8) }
+            default:
+                result.append(esc)
+            }
+        }
+        return String(decoding: result, as: UTF8.self)
+    }
+
+    private static func parseHex4(_ bytes: UnsafeBufferPointer<UInt8>.SubSequence, at index: Int) -> UInt16? {
+        var value: UInt16 = 0
+        for offset in 0..<4 {
+            let b = bytes[index + offset]
+            let digit: UInt16
+            if b >= 0x30 && b <= 0x39 {
+                digit = UInt16(b - 0x30)
+            } else if b >= 0x41 && b <= 0x46 {
+                digit = UInt16(b - 0x37)
+            } else if b >= 0x61 && b <= 0x66 {
+                digit = UInt16(b - 0x57)
+            } else {
+                return nil
+            }
+            value = (value << 4) | digit
+        }
+        return value
+    }
+
+    private static func appendEscapedJSONString(_ text: String, to out: inout Data) {
+        out.append(0x22)
+        for b in text.utf8 {
+            switch b {
+            case 0x22: out.append(contentsOf: [0x5C, 0x22])
+            case 0x5C: out.append(contentsOf: [0x5C, 0x5C])
+            case 0x08: out.append(contentsOf: [0x5C, 0x62])
+            case 0x0C: out.append(contentsOf: [0x5C, 0x66])
+            case 0x0A: out.append(contentsOf: [0x5C, 0x6E])
+            case 0x0D: out.append(contentsOf: [0x5C, 0x72])
+            case 0x09: out.append(contentsOf: [0x5C, 0x74])
+            case 0x00..<0x20:
+                out.append(contentsOf: String(format: "\\u%04x", b).utf8)
+            default:
+                out.append(b)
+            }
+        }
+        out.append(0x22)
+    }
 }

@@ -85,7 +85,8 @@ extension AskSessionStore {
 
     /// The chat an agent named `id`, which a paired device keeps under an ID of its own.
     func namedChat(_ id: UUID) -> BrowserAskThread? {
-        (thread(id) ?? threads.first { $0.remoteSessionID == id }).flatMap { isVisible($0) ? $0 : nil }
+        let found = thread(id) ?? threads.first { $0.remoteSessionID == id }.flatMap { thread($0.id) }
+        return found.flatMap { isVisible($0) ? $0 : nil }
     }
 
     func applyDelegatedSummary(
