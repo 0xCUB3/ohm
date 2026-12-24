@@ -408,8 +408,8 @@ extension MemorySearchIndex {
         }
         sqlite3_reset(stmt)
 
-        let expressions = query.map { Self.matchExpressions(for: $0, columns: "{title excerpt}") } ?? []
-        guard !expressions.isEmpty else { return candidates }
+        let plans = query.map { Self.matchPlans(for: $0, columns: "{title excerpt}") } ?? []
+        guard !plans.isEmpty else { return candidates }
         for owner in owners {
             guard let fts = try knownFTSTable(handle, for: owner) else { continue }
             let lexical = try preparedStatement(
@@ -421,15 +421,17 @@ extension MemorySearchIndex {
                 WHERE \(fts) MATCH ?1 AND b.approved = 1 AND b.muted = 0 AND (b.expires_at IS NULL OR b.expires_at > ?2)
                 ORDER BY bm25(\(fts)) LIMIT \(lexicalLimit)
                 """)
-            for expression in expressions {
+            for (tierIndex, plan) in plans.enumerated() {
                 sqlite3_reset(lexical)
-                bindText(lexical, 1, expression)
+                bindText(lexical, 1, plan.expression)
                 sqlite3_bind_double(lexical, 2, now.timeIntervalSince1970)
+                let tierPenalty = Double(tierIndex) * 0.25
                 var found = false
                 while sqlite3_step(lexical) == SQLITE_ROW {
                     candidates.append(
-                        candidate(lexical, owner: owner, reason: .lexicalBM25, rank: sqlite3_column_double(lexical, 15))
-                    )
+                        candidate(
+                            lexical, owner: owner, reason: .lexicalBM25,
+                            rank: sqlite3_column_double(lexical, 15) + tierPenalty))
                     found = true
                 }
                 if found { break }

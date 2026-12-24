@@ -230,6 +230,7 @@ struct OrbitAIMemorySettingsPane: View {
                         OrbitSettingsCaption(Text("\(waiting) to review"))
                     }
                 }
+                OrbitActivityWatcherSettingsRows()
                 if !macs.ask.trust.trustedSites.isEmpty {
                     OrbitSettingsRow("Trusted sites") {
                         Button("Manage Trusted Sites…") { showsTrustedSites = true }

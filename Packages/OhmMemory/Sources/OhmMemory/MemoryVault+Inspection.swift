@@ -149,8 +149,8 @@ extension MemorySearchIndex {
                 let rows = try queryRows(
                     handle,
                     """
-                    SELECT \(columns), bm25(\(fts)) FROM \(fts) JOIN blocks b ON b.rid = \(fts).rowid
-                    WHERE \(fts) MATCH ?1 AND b.owner = ?2 ORDER BY bm25(\(fts)) LIMIT ?3
+                    SELECT \(columns), bm25(\(fts), 3.0, 1.0) FROM \(fts) JOIN blocks b ON b.rid = \(fts).rowid
+                    WHERE \(fts) MATCH ?1 AND b.owner = ?2 ORDER BY bm25(\(fts), 3.0, 1.0) LIMIT ?3
                     """,
                     bind: {
                         self.bindText($0, 1, expression)
