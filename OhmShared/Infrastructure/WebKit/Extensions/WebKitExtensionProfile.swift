@@ -40,6 +40,7 @@ final class WebKitExtensionProfile {
     @ObservationIgnored private weak var delegate: (any WKWebExtensionControllerDelegate)?
     @ObservationIgnored private let folder: URL
     @ObservationIgnored private let packages: WebKitExtensionPackages
+    @ObservationIgnored private let encoder = JSONEncoder()
     /// The extensions run from the profile's first page on, so a profile no
     /// page uses costs nothing.
     @ObservationIgnored private(set) var isStarted = false
@@ -261,7 +262,7 @@ final class WebKitExtensionProfile {
 
     private func save() throws {
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        try JSONEncoder().encode(records).write(
+        try encoder.encode(records).write(
             to: folder.appendingPathComponent(Self.manifestName), options: .atomic)
     }
 

@@ -40,6 +40,15 @@ struct BrowserContentMessage {
     static func isValidIdentity(_ identity: String) -> Bool {
         !identity.isEmpty && identity.utf8.count <= maximumIdentityBytes
     }
+
+    /// Encodes `value` as a safely escaped JavaScript/JSON string literal.
+    static func jsonStringLiteral(_ value: String) -> String? {
+        guard let data = try? JSONSerialization.data(withJSONObject: [value]),
+            let array = String(data: data, encoding: .utf8),
+            array.count >= 2
+        else { return nil }
+        return String(array.dropFirst().dropLast())
+    }
 }
 
 /// A script one of Ohm's content bridges runs in every document of a page.

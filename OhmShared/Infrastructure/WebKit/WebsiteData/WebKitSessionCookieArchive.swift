@@ -68,6 +68,8 @@ final class WebKitSessionCookieArchive {
     private let directory: URL?
     private let storeIdentifier: (UUID) -> UUID
     private let fileManager: FileManager
+    private let encoder = JSONEncoder()
+    private let decoder = JSONDecoder()
 
     // MARK: - Initializers
 
@@ -100,7 +102,7 @@ final class WebKitSessionCookieArchive {
     func load(for profileID: UUID) -> [SiteCookie] {
         guard let url = fileURL(for: profileID),
             let data = try? Data(contentsOf: url),
-            let stored = try? JSONDecoder().decode([StoredCookie].self, from: data)
+            let stored = try? decoder.decode([StoredCookie].self, from: data)
         else { return [] }
         return stored.map(\.siteCookie)
     }
@@ -115,7 +117,7 @@ final class WebKitSessionCookieArchive {
             try fileManager.createDirectory(
                 at: directory, withIntermediateDirectories: true,
                 attributes: [.posixPermissions: 0o700])
-            let data = try JSONEncoder().encode(cookies.map(StoredCookie.init))
+            let data = try encoder.encode(cookies.map(StoredCookie.init))
             try data.write(to: url, options: .atomic)
             try? fileManager.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
         } catch {}

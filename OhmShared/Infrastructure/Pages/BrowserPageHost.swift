@@ -400,6 +400,9 @@ final class BrowserPageHost {
             }
         ).union(nativeTabIDs)
         let probes = releasePages(for: tabIDs) + releaseTransientPages(in: deletion.spaceID)
+        #if os(macOS)
+            BrowserVisitedLinkStyler.remove(spaceID: deletion.spaceID)
+        #endif
         await BrowserSpaceDataReleaseBarrier.waitForRetainedViews(probes)
     }
 

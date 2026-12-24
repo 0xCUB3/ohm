@@ -1,5 +1,6 @@
 import Foundation
 import ImageIO
+import Synchronization
 import UniformTypeIdentifiers
 
 /// Saved logins' site icons, fetched once from each site itself: never through
@@ -11,6 +12,7 @@ actor BrowserSiteIconStore {
     // MARK: - Static Variables
 
     static let shared = BrowserSiteIconStore()
+    private static let isLoaded = Mutex(false)
 
     /// The most of a site's front page Ohm reads looking for its icons.
     private static let maximumPageBytes = 512 * 1024
@@ -45,6 +47,18 @@ actor BrowserSiteIconStore {
         directory = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first?
             .appending(path: Bundle.main.bundleIdentifier ?? "Ohm", directoryHint: .isDirectory)
             .appending(path: "SiteIcons", directoryHint: .isDirectory)
+        Self.isLoaded.withLock { $0 = true }
+    }
+
+    /// Drops in-memory site icons under critical memory pressure; disk copies stay intact.
+    func relieveMemoryPressure() {
+        icons.removeAll()
+    }
+
+    /// Relieves memory pressure without instantiating the store if unused.
+    static func relieveMemoryPressureIfLoaded() async {
+        guard isLoaded.withLock({ $0 }) else { return }
+        await shared.relieveMemoryPressure()
     }
 
     // MARK: - Actions - Icons
@@ -122,6 +136,9 @@ actor BrowserSiteIconStore {
             http.expectedContentLength <= Int64(limit)
         else { return nil }
         var data = Data()
+        if http.expectedContentLength > 0 {
+            data.reserveCapacity(Int(http.expectedContentLength))
+        }
         do {
             for try await byte in bytes {
                 data.append(byte)

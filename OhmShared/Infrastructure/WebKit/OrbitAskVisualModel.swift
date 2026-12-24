@@ -73,6 +73,11 @@ final class OrbitAskVisualModel {
 
     // MARK: - Actions - Showing
 
+    /// Drops cached visual snapshots and measurements under critical memory pressure.
+    static func relieveMemoryPressure() {
+        records.removeAllObjects()
+    }
+
     /// Sets what to draw. A visual already drawn keeps its page and only takes the new look.
     func set(_ next: OrbitAskVisualDrawing) {
         let isSame =

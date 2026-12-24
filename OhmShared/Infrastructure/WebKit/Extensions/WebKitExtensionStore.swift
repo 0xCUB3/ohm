@@ -201,6 +201,8 @@ final class WebKitExtensionStore: NSObject, WebKitExtensionHosting {
         let folders = (try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? []
         packages.prune(
             keeping: folders.reduce(into: []) { $0.formUnion(WebKitExtensionProfile.packageNames(in: $1)) })
+        let liveIDs = Set(profiles.values.flatMap { $0.records.map(\.id) })
+        icons = icons.filter { liveIDs.contains($0.key) }
     }
 
     // MARK: - Actions - Installs

@@ -195,11 +195,11 @@ extension BrowserPlatformPage {
     func sendWebAuthnResponse(_ response: [String: Any], requestID: String, expectedOrigin: String?) async {
         guard let payloadData = try? JSONSerialization.data(withJSONObject: response),
             let payloadJSON = String(data: payloadData, encoding: .utf8),
-            let idLiteral = Self.jsStringLiteral(requestID)
+            let idLiteral = BrowserContentMessage.jsonStringLiteral(requestID)
         else { return }
         let js: String
         if let expectedOrigin {
-            guard let originLiteral = Self.jsStringLiteral(expectedOrigin) else { return }
+            guard let originLiteral = BrowserContentMessage.jsonStringLiteral(expectedOrigin) else { return }
             js =
                 "if (window.location.origin === \(originLiteral)) { globalThis.__ohmResolveWebAuthnRelay?.(\(idLiteral), \(payloadJSON)); }"
         } else {
@@ -214,13 +214,5 @@ extension BrowserPlatformPage {
                 _ = try? await scripting.callAsyncJavaScriptInMainFrame(js, arguments: [:])
             }
         #endif
-    }
-
-    private static func jsStringLiteral(_ value: String) -> String? {
-        guard let data = try? JSONSerialization.data(withJSONObject: [value]),
-            let array = String(data: data, encoding: .utf8),
-            array.count >= 2
-        else { return nil }
-        return String(array.dropFirst().dropLast())
     }
 }

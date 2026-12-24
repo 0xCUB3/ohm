@@ -381,6 +381,8 @@ extension SiteCookie {
         (.lax, HTTPCookieStringPolicy.sameSiteLax.rawValue), (.strict, HTTPCookieStringPolicy.sameSiteStrict.rawValue),
         (.none, "none"),
     ]
+    private static let sameSiteByPolicy = Dictionary(
+        uniqueKeysWithValues: sameSitePolicies.map { ($0.1.lowercased(), $0.0) })
 
     fileprivate init(_ cookie: HTTPCookie, partition: String?) {
         let policy = cookie.sameSitePolicy?.rawValue.lowercased()
@@ -389,7 +391,7 @@ extension SiteCookie {
             domain: cookie.domain.trimmingCharacters(in: CharacterSet(charactersIn: ".")),
             hostOnly: !cookie.domain.hasPrefix("."), path: cookie.path, expires: cookie.expiresDate,
             secure: cookie.isSecure, httpOnly: cookie.isHTTPOnly,
-            sameSite: Self.sameSitePolicies.first { $0.1.lowercased() == policy }?.0 ?? .unspecified,
+            sameSite: policy.flatMap { Self.sameSiteByPolicy[$0] } ?? .unspecified,
             partition: partition)
     }
 

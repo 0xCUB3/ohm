@@ -125,11 +125,7 @@ enum BrowserGeolocationContentBridge {
     }
 
     private static func jsonStringLiteral(_ value: String) -> String {
-        guard let data = try? JSONSerialization.data(withJSONObject: [value]),
-            let array = String(data: data, encoding: .utf8),
-            array.count >= 2
-        else { return "\"\"" }
-        return String(array.dropFirst().dropLast())
+        BrowserContentMessage.jsonStringLiteral(value) ?? "\"\""
     }
 
     static let source = #"""
