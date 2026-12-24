@@ -13,15 +13,7 @@ struct OrbitWebContentSurface: View {
     let onOpenSettings: (BrowserSettingsDestination?) -> Void
     var onDockAskToSidebar: ((UUID) -> Void)? = nil
 
-    private struct SplitDragEvaluation {
-        let visualFractions: [CGFloat]
-        let committedFractions: [CGFloat]
-        let panel: OrbitResizePhysics.PanelEvaluation
-    }
-
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    /// The panes' shares while a seam is dragged. The saved ones stay as the drag found them until it ends.
-    @State private var liveSplitFractions: [CGFloat]?
     @State private var activeSplitDropEdge: HorizontalEdge?
 
     private var activeSpace: SpaceModel? {
@@ -62,9 +54,18 @@ struct OrbitWebContentSurface: View {
         return !(cards.count == 1 && cards[0].isStartPage)
     }
 
+    private func splitAnimationKey(for cards: [TabStateModel]) -> Int {
+        guard cards.count > 1 else { return 0 }
+        var hasher = Hasher()
+        for card in cards { hasher.combine(card.id) }
+        return hasher.finalize()
+    }
+
     var body: some View {
+        let cards = shownCards
+        let hasPeek = activePeekRequest != nil
         ZStack {
-            mainContent
+            mainContent(cards: cards, hasPeek: hasPeek)
 
             if canAcceptSplitDrop {
                 OrbitSplitEdgeDropOverlay(
@@ -77,7 +78,7 @@ struct OrbitWebContentSurface: View {
             }
 
             if let edge = activeSplitDropEdge, canAcceptSplitDrop {
-                OrbitSplitDropPreviewOverlay(edge: edge, currentPaneCount: max(1, shownCards.count))
+                OrbitSplitDropPreviewOverlay(edge: edge, currentPaneCount: max(1, cards.count))
                     .zIndex(30)
             }
 
@@ -98,51 +99,146 @@ struct OrbitWebContentSurface: View {
         .animation(
             reduceMotion
                 ? nil
-                : (activePeekRequest != nil ? OrbitTokens.floatAppearSpring : OrbitTokens.floatDismissSpring),
+                : (hasPeek ? OrbitTokens.floatAppearSpring : OrbitTokens.floatDismissSpring),
             value: activePeekRequest?.id
         )
         // Cards move as a split gains or loses one. A tab shown alone replaces the one before it at once, which
         // would show through it otherwise.
         .animation(
             reduceMotion ? nil : OrbitTokens.sidebarOpenSpring,
-            value: {
-                guard shownCards.count > 1 else { return 0 }
-                var hasher = Hasher()
-                for card in shownCards { hasher.combine(card.id) }
-                return hasher.finalize()
-            }()
+            value: splitAnimationKey(for: cards)
         )
         .onChange(of: canAcceptSplitDrop) { _, allowed in
             if !allowed { activeSplitDropEdge = nil }
         }
-        .onChange(of: shownCards.count) { liveSplitFractions = nil }
     }
 
     @ViewBuilder
-    private var mainContent: some View {
+    private func mainContent(cards: [TabStateModel], hasPeek: Bool) -> some View {
         if let space = activeSpace, isSpaceLocked {
             OrbitLockedSpaceCard(
                 space: space,
                 spaceAccess: model.spaceAccess,
-                allowsDefaultAction: !isOverlayActive && activePeekRequest == nil
+                allowsDefaultAction: !isOverlayActive && !hasPeek
             ) {
                 model.synchronizeAfterLockChange()
             }
-        } else if let space = activeSpace, !shownCards.isEmpty {
-            if shownCards.count == 1 {
-                paneCard(tab: shownCards[0], space: space, isFocused: true, isSplit: false)
+        } else if let space = activeSpace, !cards.isEmpty {
+            if cards.count == 1 {
+                let card = cards[0]
+                OrbitPaneCardContent(
+                    tab: card,
+                    tabID: card.id,
+                    nativeView: card.nativeView,
+                    surface: card.surface,
+                    space: space,
+                    spaceID: space.id,
+                    model: model,
+                    isFirstCard: true,
+                    isFocused: true,
+                    isSplit: false,
+                    isSpaceLocked: false,
+                    isOverlayActive: isOverlayActive || hasPeek,
+                    onAskAboutSelection: onAskAboutSelection,
+                    onOpenCommandPalette: onOpenCommandPalette,
+                    onOpenSettings: onOpenSettings,
+                    onDockAskToSidebar: onDockAskToSidebar
+                )
             } else {
-                splitPanesRow(cards: shownCards, space: space)
+                OrbitSplitPanesView(
+                    cards: cards,
+                    space: space,
+                    model: model,
+                    isOverlayActive: isOverlayActive || hasPeek,
+                    onAskAboutSelection: onAskAboutSelection,
+                    onOpenCommandPalette: onOpenCommandPalette,
+                    onOpenSettings: onOpenSettings,
+                    onDockAskToSidebar: onDockAskToSidebar
+                )
             }
         } else {
             OrbitEmptyWebView(onOpenCommandPalette: onOpenCommandPalette)
         }
     }
 
-    // MARK: - Split View (2-3 Panes with 5 pt Frosted Gaps & Unified Resize Seams)
+    private func canJoinDroppedTab(_ item: BrowserTabDragItem) -> Bool {
+        guard canAcceptSplitDrop,
+            let space = activeSpace,
+            !model.spaceAccess.isLocked(space),
+            item.spaceID == space.id,
+            item.profileID == space.profileID,
+            space.shownTab(item.tabID) != nil
+        else { return false }
+        return model.browser.canSplitTabWithSelectedTab(
+            item.tabID,
+            matching: BrowserSpaceRuntimeAssignment(space: space)
+        )
+    }
 
-    private func splitPanesRow(cards: [TabStateModel], space: SpaceModel) -> some View {
-        GeometryReader { proxy in
+    private func joinDroppedTab(
+        _ item: BrowserTabDragItem,
+        target: OrbitSplitDropTargetContext?,
+        at edge: HorizontalEdge
+    ) {
+        guard canJoinDroppedTab(item), let space = activeSpace else { return }
+        let currentGroupID = model.browser.shownSplitGroupID(in: space)
+        let currentSelectedID = model.browser.selectedTabID(in: space.id)
+        if let target {
+            guard target.spaceID == space.id,
+                target.profileID == space.profileID,
+                target.selectedTabID == currentSelectedID,
+                target.groupID == currentGroupID,
+                target.memberTabIDs == shownCards.map(\.id)
+            else { return }
+        }
+        let joined: Bool
+        if edge == .leading, let selectedTabID = currentSelectedID {
+            joined = model.browser.addTabToSplit(item, joining: selectedTabID, at: 0)
+        } else {
+            joined = model.browser.splitTabWithSelectedTab(
+                item.tabID, matching: BrowserSpaceRuntimeAssignment(space: space))
+        }
+
+        if joined {
+            OrbitHaptics.alignment()
+            model.pages.select()
+        }
+    }
+}
+
+// MARK: - Split View (2-3 Panes with Local Drag State & 120Hz Resize Seams)
+
+/// Owns live divider drag fractions locally so dragging a split seam never re-evaluates
+/// `OrbitWebContentSurface` or any pane card content on every 120Hz frame.
+private struct OrbitSplitPanesView: View {
+    // MARK: - Types
+
+    private struct SplitDragEvaluation {
+        let visualFractions: [CGFloat]
+        let committedFractions: [CGFloat]
+        let panel: OrbitResizePhysics.PanelEvaluation
+    }
+
+    // MARK: - Variables
+
+    let cards: [TabStateModel]
+    let space: SpaceModel
+    let model: BrowserRootModel
+    let isOverlayActive: Bool
+    let onAskAboutSelection: ((BrowserAskPageContext) -> Void)?
+    let onOpenCommandPalette: () -> Void
+    let onOpenSettings: (BrowserSettingsDestination?) -> Void
+    let onDockAskToSidebar: ((UUID) -> Void)?
+
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var liveSplitFractions: [CGFloat]?
+
+    // MARK: - Body
+
+    var body: some View {
+        let cardIDs = cards.map(\.id)
+        let focusedTabID = model.browser.shownTab?.id
+        return GeometryReader { proxy in
             let count = cards.count
             let gap = OrbitTokens.bezel
             let totalGap = gap * CGFloat(max(0, count - 1))
@@ -154,10 +250,27 @@ struct OrbitWebContentSurface: View {
             ZStack(alignment: .leading) {
                 HStack(spacing: gap) {
                     ForEach(Array(cards.enumerated()), id: \.element.id) { index, tab in
-                        let width = widths[index]
-                        let isFocused = model.browser.shownTab?.id == tab.id
-                        paneCard(tab: tab, space: space, isFocused: isFocused, isSplit: true)
-                            .frame(width: width)
+                        let isFocused = focusedTabID == tab.id
+                        OrbitPaneCardContent(
+                            tab: tab,
+                            tabID: tab.id,
+                            nativeView: tab.nativeView,
+                            surface: tab.surface,
+                            space: space,
+                            spaceID: space.id,
+                            model: model,
+                            isFirstCard: index == 0,
+                            isFocused: isFocused,
+                            isSplit: true,
+                            isSpaceLocked: false,
+                            isOverlayActive: isOverlayActive,
+                            onAskAboutSelection: onAskAboutSelection,
+                            onOpenCommandPalette: onOpenCommandPalette,
+                            onOpenSettings: onOpenSettings,
+                            onDockAskToSidebar: onDockAskToSidebar
+                        )
+                        .equatable()
+                        .frame(width: widths[index])
                     }
                 }
 
@@ -218,7 +331,10 @@ struct OrbitWebContentSurface: View {
                 }
             }
         }
+        .onChange(of: cardIDs) { liveSplitFractions = nil }
     }
+
+    // MARK: - Actions - Layout
 
     /// Computes pane widths clamped proportionally so their sum never exceeds `usableWidth`,
     /// even when 3 panes share a narrow window.
@@ -255,8 +371,7 @@ struct OrbitWebContentSurface: View {
     /// current member count so adding or removing a pane never double-snaps.
     private func savedSplitFractions(for count: Int) -> [CGFloat] {
         guard count > 1 else { return count == 1 ? [1.0] : [] }
-        if let space = activeSpace,
-            let settled = model.browser.windowModel?.cards(in: space.id),
+        if let settled = model.browser.windowModel?.cards(in: space.id),
             settled.columnShares.count == count
         {
             let values = settled.columnShares.map { CGFloat($0) }
@@ -309,12 +424,9 @@ struct OrbitWebContentSurface: View {
     }
 
     private func commitSplitFractions(_ fractions: [CGFloat]) {
-        guard fractions.count > 1,
-            let space = activeSpace,
-            let groupID = model.browser.shownSplitGroupID(in: space)
-        else { return }
+        guard fractions.count > 1, let groupID = model.browser.shownSplitGroupID(in: space) else { return }
         model.windowState?.captureSplitLayout(
-            fractions: fractions.map(Double.init), for: groupID, expectedMembers: shownCards.map(\.id))
+            fractions: fractions.map(Double.init), for: groupID, expectedMembers: cards.map(\.id))
     }
 
     private func equalizeSplitFractions(count: Int) {
@@ -324,55 +436,45 @@ struct OrbitWebContentSurface: View {
             commitSplitFractions(equal)
         }
     }
+}
 
-    private func canJoinDroppedTab(_ item: BrowserTabDragItem) -> Bool {
-        guard canAcceptSplitDrop,
-            let space = activeSpace,
-            !model.spaceAccess.isLocked(space),
-            item.spaceID == space.id,
-            item.profileID == space.profileID,
-            space.shownTab(item.tabID) != nil
-        else { return false }
-        return model.browser.canSplitTabWithSelectedTab(
-            item.tabID,
-            matching: BrowserSpaceRuntimeAssignment(space: space)
-        )
+// MARK: - Individual Rounded Page Card
+
+/// Equatable wrapper around a single pane card so split divider drags resize pane frames
+/// without re-evaluating page/selection/accessibility bodies on every 120Hz tick.
+private struct OrbitPaneCardContent: View, Equatable {
+    nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.tabID == rhs.tabID
+            && lhs.spaceID == rhs.spaceID
+            && lhs.nativeView == rhs.nativeView
+            && lhs.surface == rhs.surface
+            && lhs.isFirstCard == rhs.isFirstCard
+            && lhs.isFocused == rhs.isFocused
+            && lhs.isSplit == rhs.isSplit
+            && lhs.isSpaceLocked == rhs.isSpaceLocked
+            && lhs.isOverlayActive == rhs.isOverlayActive
+            && (lhs.onAskAboutSelection != nil) == (rhs.onAskAboutSelection != nil)
+            && (lhs.onDockAskToSidebar != nil) == (rhs.onDockAskToSidebar != nil)
     }
 
-    private func joinDroppedTab(
-        _ item: BrowserTabDragItem,
-        target: OrbitSplitDropTargetContext?,
-        at edge: HorizontalEdge
-    ) {
-        guard canJoinDroppedTab(item), let space = activeSpace else { return }
-        let currentGroupID = model.browser.shownSplitGroupID(in: space)
-        let currentSelectedID = model.browser.selectedTabID(in: space.id)
-        if let target {
-            guard target.spaceID == space.id,
-                target.profileID == space.profileID,
-                target.selectedTabID == currentSelectedID,
-                target.groupID == currentGroupID,
-                target.memberTabIDs == shownCards.map(\.id)
-            else { return }
-        }
-        let joined: Bool
-        if edge == .leading, let selectedTabID = currentSelectedID {
-            joined = model.browser.addTabToSplit(item, joining: selectedTabID, at: 0)
-        } else {
-            joined = model.browser.splitTabWithSelectedTab(
-                item.tabID, matching: BrowserSpaceRuntimeAssignment(space: space))
-        }
+    let tab: TabStateModel
+    let tabID: UUID
+    let nativeView: NativeView?
+    let surface: TabSurface
+    let space: SpaceModel
+    let spaceID: UUID
+    let model: BrowserRootModel
+    let isFirstCard: Bool
+    let isFocused: Bool
+    let isSplit: Bool
+    let isSpaceLocked: Bool
+    let isOverlayActive: Bool
+    let onAskAboutSelection: ((BrowserAskPageContext) -> Void)?
+    let onOpenCommandPalette: () -> Void
+    let onOpenSettings: (BrowserSettingsDestination?) -> Void
+    let onDockAskToSidebar: ((UUID) -> Void)?
 
-        if joined {
-            OrbitHaptics.alignment()
-            model.pages.select()
-        }
-    }
-
-    // MARK: - Individual Rounded Page Card
-
-    @ViewBuilder
-    private func paneCard(tab: TabStateModel, space: SpaceModel, isFocused: Bool, isSplit: Bool) -> some View {
+    var body: some View {
         let residentPage =
             tab.nativeView == .ask || tab.isStartPage || !tab.surface.showsPage
             ? nil
@@ -386,7 +488,7 @@ struct OrbitWebContentSurface: View {
             usesSwiftUIFocusTap: residentPage == nil || residentPage?.showsFailure == true,
             isFocused: isFocused,
             isSplit: isSplit,
-            isOverlayActive: isOverlayActive || activePeekRequest != nil
+            isOverlayActive: isOverlayActive
         ) {
             ZStack {
                 if tab.nativeView == .ask {
@@ -394,7 +496,7 @@ struct OrbitWebContentSurface: View {
                         onOpenSettings: onOpenSettings,
                         onDockToSidebar: onDockAskToSidebar
                     )
-                    .transformEnvironment(\.askHoldsWindowControls) { if tab.id != shownCards.first?.id { $0 = false } }
+                    .transformEnvironment(\.askHoldsWindowControls) { if !isFirstCard { $0 = false } }
                 } else if tab.isStartPage || !tab.surface.showsPage {
                     OrbitEmptyWebView(onOpenCommandPalette: onOpenCommandPalette)
                 } else if let page = residentPage {
@@ -413,7 +515,7 @@ struct OrbitWebContentSurface: View {
                             page: page,
                             // The system's translation may send the passage to Apple, so a
                             // private window, which has no Ask either, offers nothing.
-                            isAvailable: !isOverlayActive && !isSpaceLocked && activePeekRequest == nil
+                            isAvailable: !isOverlayActive && !isSpaceLocked
                                 && !page.showsFailure && !model.browser.isPrivateBrowsing,
                             onAsk: onAskAboutSelection
                         )

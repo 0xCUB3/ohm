@@ -94,7 +94,7 @@ struct OrbitReaderFocusExitPill: View {
 /// Private windows and locked Spaces keep the plain command.
 /// Never acts during IME composition, behind a sheet or app-modal window, or while the palette is up.
 struct OrbitShellKeyMonitor: NSViewRepresentable {
-    let isPalettePresented: Bool
+    let isPalettePresented: () -> Bool
     let allowsTabSwitcher: Bool
     let switcher: OrbitQuickTabSwitcherController
     let recentItems: () -> [RecentTabItem]
@@ -161,7 +161,7 @@ struct OrbitShellKeyMonitor: NSViewRepresentable {
             let isTab =
                 event.keyCode == Self.tabKeyCode && (modifiers == .control || modifiers == [.control, .shift])
             return isTab
-                && OrbitKeyMonitorRepresentable.canHandleKeyEvent(event, in: window) && !monitor.isPalettePresented
+                && OrbitKeyMonitorRepresentable.canHandleKeyEvent(event, in: window) && !monitor.isPalettePresented()
                 && monitor.allowsTabSwitcher && !event.isARepeat
                 && switcher.begin(with: monitor.recentItems(), backward: modifiers.contains(.shift))
         }

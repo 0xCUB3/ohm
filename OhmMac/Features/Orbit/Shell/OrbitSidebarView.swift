@@ -27,7 +27,7 @@ struct OrbitSidebarView: View {
     @Environment(OhmIntelligenceHost.self) private var ohm: OhmIntelligenceHost?
     @Environment(\.layoutDirection) private var layoutDirection
     @Environment(\.colorScheme) private var colorScheme
-    var editingLocation = false
+    var paletteController: OrbitCommandPaletteController?
     @AppStorage(BrowserTabLayout.storageKey) private var layout = BrowserTabLayout.standard
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var pageID: UUID?
@@ -77,7 +77,7 @@ struct OrbitSidebarView: View {
         }
         .scrollIndicators(.hidden)
         .scrollTargetBehavior(.paging)
-        .scrollDisabled(editingLocation)
+        .modifier(OrbitSpacePagerScrollLock(paletteController: paletteController))
         .scrollPosition(id: $pageID, anchor: .center)
         .onAppear { pageID = activeID }
         .onChange(of: activeID) { previous, selected in
@@ -99,7 +99,7 @@ struct OrbitSidebarView: View {
     }
 
     private func selectSpace(_ id: UUID) {
-        guard id != activeID, !editingLocation, !model.browser.isDeleting(id) else {
+        guard id != activeID, paletteController?.isPresented != true, !model.browser.isDeleting(id) else {
             pageID = activeID
             return
         }
@@ -225,6 +225,17 @@ struct OrbitSidebarView: View {
         .buttonStyle(SidebarActionStyle())
         .foregroundStyle(.secondary)
         .accessibilityIdentifier("orbit-sidebar-new-tab")
+    }
+}
+
+/// Reads `paletteController.isPresented` only for disabling horizontal space paging,
+/// so opening or dismissing the command palette never re-evaluates `OrbitSidebarView`
+/// or its tab rows.
+private struct OrbitSpacePagerScrollLock: ViewModifier {
+    let paletteController: OrbitCommandPaletteController?
+
+    func body(content: Content) -> some View {
+        content.scrollDisabled(paletteController?.isPresented == true)
     }
 }
 

@@ -43,7 +43,6 @@ struct OrbitMacShellView: View {
     /// closing jump open.
     @State private var reopensSidebar = false
     @State private var paletteController = OrbitCommandPaletteController()
-    @State private var editingTabID: UUID?
     /// Counts the passages handed to Ask Side, each of which focuses its field.
     @State private var askFocusRequest = 0
     @State private var agentBeads = OrbitAgentBeadsController()
@@ -114,77 +113,19 @@ struct OrbitMacShellView: View {
     }
 
     /// The pages a full Ask tab can move beside.
-    private var dockableTabs: some Collection<TabStateModel> {
-        let isOffered = !model.browser.isPrivateBrowsing && !model.selectedSpaceIsLocked
-        return (isOffered ? model.browser.shownSpace?.tabs.models ?? [] : []).lazy
-            .filter { $0.nativeView != .ask && !$0.isStartPage && $0.placement.isPersons }
+    private var hasDockableTab: Bool {
+        guard !model.browser.isPrivateBrowsing, !model.selectedSpaceIsLocked else { return false }
+        return model.browser.shownSpace?.tabs.models.contains {
+            $0.nativeView != .ask && !$0.isStartPage && $0.placement.isPersons
+        } == true
     }
 
     private var isContentFullscreen: Bool {
         model.pages.activePage?.isContentFullscreen == true
     }
 
-    private var activePeekRequest: BrowserPeekRequest? {
-        model.orbitActivePeekRequest(in: transientBrowsing)
-    }
-
     private var shellWithCoreModifiers: some View {
         shellWithDrawerModifiers
-            // Sync ⌘L / ⌘T / ⌘K / Ask menu commands (`chrome.commandPaletteMode`) -> `paletteController`.
-            .onChange(of: model.chrome.paletteRevision) { _, _ in
-                let mode = model.chrome.commandPaletteMode
-                guard !model.selectedSpaceIsLocked else {
-                    if mode != nil { model.chrome.dismissCommandPalette() }
-                    if paletteController.isPresented { paletteController.dismiss(restoreFocus: false) }
-                    return
-                }
-                if let mode {
-                    let sameTab = editingTabID == model.browser.shownTab?.id
-                    editingTabID = model.browser.shownTab?.id
-                    switch mode {
-                    case .history:
-                        paletteController.open(mode: .search, canUseAsk: canUseAsk)
-                    case .newTab:
-                        paletteController.open(canUseAsk: canUseAsk, opensInNewTab: true)
-                    case .commandBar:
-                        paletteController.open(canUseAsk: canUseAsk, attachPage: model.pages.activePage != nil)
-                    case .editLocation(let text):
-                        if sameTab, paletteController.isPresented, paletteController.mode == .search {
-                            paletteController.reselectLocation()
-                            return
-                        }
-                        paletteController.open(mode: .search, canUseAsk: canUseAsk, initialQuery: text)
-                    case .ask(let attachingPage):
-                        paletteController.open(mode: .ask, canUseAsk: canUseAsk, attachPage: attachingPage)
-                    }
-                } else if paletteController.isPresented {
-                    paletteController.dismiss()
-                }
-            }
-            .onChange(of: model.chrome.askModeSwitchRequest) { _, request in
-                guard let request, paletteController.isPresented, !model.selectedSpaceIsLocked else { return }
-                paletteController.attachesActivePage = request.attachPage
-                paletteController.setMode(.ask, canUseAsk: canUseAsk)
-            }
-            // Sync `paletteController` dismissal back to `chrome.dismissCommandPalette()`.
-            .onChange(of: paletteController.isPresented) { _, isPresented in
-                if isPresented {
-                    quickSwitcher.cancel()
-                    agentBeads.closeChats()
-                } else if model.chrome.isCommandPalettePresented {
-                    model.chrome.dismissCommandPalette()
-                }
-            }
-            .onChange(of: model.browser.shownTab?.id) { _, id in
-                if paletteController.isPresented, editingTabID != id {
-                    paletteController.dismiss(restoreFocus: false)
-                }
-            }
-            .onChange(of: model.browser.shownSpace?.id) { _, _ in
-                quickSwitcher.cancel()
-                model.chrome.downloadPreviewURL = nil
-            }
-            .onChange(of: model.browser.shownSpace?.profileID) { _, _ in model.chrome.downloadPreviewURL = nil }
             // Shown from the shell, which stays when the button it came from goes.
             .quickLookPreview(Bindable(model.chrome).downloadPreviewURL)
             .onChange(of: model.selectedSpaceIsLocked, initial: true) { _, isLocked in
@@ -200,34 +141,24 @@ struct OrbitMacShellView: View {
             .onChange(of: isContentFullscreen) { _, fullscreen in
                 if fullscreen { putAwayDownloads() }
             }
-            .onChange(of: model.chrome.isDownloadsPresented) { _, isPresented in
-                guard isPresented else { return }
-                guard !model.selectedSpaceIsLocked, !isContentFullscreen else {
-                    putAwayDownloads()
-                    return
-                }
-                if isReaderFocusMode {
-                    putAwayDownloads()
-                    setReaderFocusMode(false)
-                    let targetSpaceID = model.browser.shownSpace?.id
-                    deferredDownloadsTask = Task { @MainActor in
-                        try? await Task.sleep(for: .milliseconds(180))
-                        guard !Task.isCancelled,
-                            !isReaderFocusMode,
-                            !isContentFullscreen,
-                            !model.selectedSpaceIsLocked,
-                            model.browser.shownSpace?.id == targetSpaceID
-                        else { return }
-                        model.chrome.isDownloadsPresented = true
-                        deferredDownloadsTask = nil
-                    }
-                }
-            }
-            .onChange(of: transientBrowsing.orphanedPeeks(in: model.browser), initial: true) {
-                transientBrowsing.reconcilePeeks(in: model.browser)
-            }
-            .onChange(of: transientBrowsing.peekRequests, initial: true) {
-                model.pages.retainPeekPages(for: transientBrowsing.peekRequests)
+            .background {
+                OrbitShellEventBridge(
+                    model: model,
+                    transientBrowsing: transientBrowsing,
+                    paletteController: paletteController,
+                    quickSwitcher: quickSwitcher,
+                    agentBeads: agentBeads,
+                    canUseAsk: canUseAsk,
+                    isAskDrawerVisible: isAskDrawerVisible,
+                    isReaderFocusMode: isReaderFocusMode,
+                    isContentFullscreen: isContentFullscreen,
+                    onPutAwayDownloads: putAwayDownloads,
+                    onExitReaderFocus: { setReaderFocusMode(false) },
+                    onCloseAskDrawer: { closeAskDrawer() },
+                    canDismissAskDrawerOnEscape: canDismissAskDrawerOnEscape
+                )
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
             }
     }
 
@@ -245,11 +176,6 @@ struct OrbitMacShellView: View {
             .onChange(of: controlActiveState, initial: true) { _, state in
                 model.isWindowFocusedBinding.wrappedValue = (state == .key)
             }
-            .orbitEscapeMonitor(
-                isActive: hasEscapeDismissTarget,
-                shouldHandle: canHandleOrderedEscape,
-                perform: handleOrderedEscape
-            )
             .onDisappear {
                 deferredDownloadsTask?.cancel()
                 deferredDownloadsTask = nil
@@ -257,71 +183,6 @@ struct OrbitMacShellView: View {
                 agentBeads.onOpenInDrawer = nil
                 agentBeads.onOpenInTab = nil
             }
-    }
-
-    private var activeFindPage: BrowserPage? {
-        if let commandPage = model.pages.commandPage, commandPage.isFindPresented {
-            return commandPage
-        }
-        if let activePage = model.pages.activePage, activePage.isFindPresented {
-            return activePage
-        }
-        return nil
-    }
-
-    private var activePicker: BrowserElementPicker? {
-        guard !model.selectedSpaceIsLocked, let page = model.pages.activePage,
-            page.elementPicker.isActive
-        else { return nil }
-        return page.elementPicker
-    }
-
-    private var hasEscapeDismissTarget: Bool {
-        paletteController.isPresented
-            || activePicker != nil
-            || activeFindPage != nil
-            || activePeekRequest != nil
-            || isAskDrawerVisible
-            || isReaderFocusMode
-    }
-
-    /// Single ordered Escape stack when no text view owns focus:
-    /// palette -> peek -> Ask drawer -> reader focus -> find.
-    private func canHandleOrderedEscape() -> Bool {
-        if isContentFullscreen || NSApp.keyWindow?.firstResponder is NSTextView {
-            return false
-        }
-        if paletteController.isPresented || activePeekRequest != nil {
-            return true
-        }
-        if activePicker != nil || canDismissAskDrawerOnEscape() {
-            return true
-        }
-        return isReaderFocusMode || activeFindPage != nil
-    }
-
-    private func handleOrderedEscape() {
-        if paletteController.isPresented {
-            paletteController.dismiss()
-        } else if activePeekRequest != nil {
-            dismissActivePeek()
-        } else if let activePicker {
-            activePicker.escape()
-        } else if canDismissAskDrawerOnEscape() {
-            closeAskDrawer()
-        } else if isReaderFocusMode {
-            setReaderFocusMode(false)
-        } else if let findPage = activeFindPage {
-            findPage.dismissFind()
-        }
-    }
-
-    private func dismissActivePeek() {
-        guard let request = activePeekRequest else { return }
-        if let peekPage = model.pages.peekPage {
-            model.pages.returnFocus(fromPeek: peekPage)
-        }
-        _ = transientBrowsing.dismissPeek(request)
     }
 
     private var sidebarTitlebar: Bool {
@@ -336,22 +197,12 @@ struct OrbitMacShellView: View {
             && model.browser.shownCards.first?.nativeView == .ask
     }
 
-    private var toolbarAccent: BrowserTabIconAccent? {
-        guard usesToolbar, layout.inline, !model.selectedSpaceIsLocked, !model.browser.isPrivateBrowsing,
-            model.browser.shownTab?.surface.showsPage == true,
-            let accent = model.pages.activePage?.toolbarAccent
-        else { return nil }
-        return accent
-    }
-
     private var shellWithDrawerModifiers: some View {
-        let accent = toolbarAccent
-        return
-            rootShellStack
+        rootShellStack
             .environment(model)
             .modifier(minimumWidth)
             .background {
-                TitlebarAppearance(scheme: accent?.toolbarScheme)
+                OrbitToolbarAccentTitlebar(model: model, enabled: usesToolbar && layout.inline)
                 if stylesWindow {
                     BrowserToolbarBridge(
                         model: model, agentBeads: agentBeads, askHeader: askHeader, update: updateToolbar)
@@ -385,7 +236,6 @@ struct OrbitMacShellView: View {
                 }
                 setReaderFocusMode(!isReaderFocusMode)
             }
-            .animation(reduceMotion ? nil : OrbitTokens.floatAppearSpring, value: quickSwitcher.isVisible)
             .onChange(of: isAskDrawerVisible, initial: true) { _, visible in
                 if model.chrome.isAskDrawerPresented != visible {
                     model.chrome.isAskDrawerPresented = visible
@@ -447,21 +297,13 @@ struct OrbitMacShellView: View {
                 standardShell
             }
 
-            // Quiet transient toast notice tucked in top-trailing of the web canvas.
-            if let notice = model.chrome.notices.shown, !isContentFullscreen {
-                OrbitNoticeToastView(notice: notice) { model.chrome.notices.dismiss(notice) }
-                    .padding(10)
-                    .allowsHitTesting(notice.action != nil)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
-                    .transition(reduceMotion ? .opacity : .orbitFluidPop(anchor: .topTrailing))
+            if !isContentFullscreen {
+                // Quiet transient toast notice tucked in top-trailing of the web canvas.
+                OrbitNoticeToastHost(notices: model.chrome.notices)
                     .zIndex(50)
-            }
 
-            // Held ⌃Tab recent-tab switcher (commits when Control is released).
-            if quickSwitcher.isVisible, !isContentFullscreen {
-                OrbitQuickTabSwitcherOverlay(model: model, controller: quickSwitcher)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .transition(reduceMotion ? .opacity : .orbitFluidPop(anchor: .center))
+                // Held ⌃Tab recent-tab switcher (commits when Control is released).
+                OrbitQuickTabSwitcherHost(model: model, controller: quickSwitcher)
                     .zIndex(110)
             }
 
@@ -501,12 +343,12 @@ struct OrbitMacShellView: View {
         actions.editor = { palette(fieldOnly: true) }
         state.ohm = ohm
         state.windows = windows
+        state.paletteController = paletteController
         // AppKit centers the native traffic lights in its unified titlebar. In the vertical layout the page
         // draws through it, and the only visible navigation controls live in the sidebar.
         state.set(\.style, usesToolbar ? .items : (sidebarTitlebar ? .titleBar : .none))
         state.set(\.layout, layout)
         state.set(\.showsSidebar, showsSidebar)
-        state.set(\.isEditing, paletteController.isPresented)
         state.set(\.hasAsk, !model.browser.isPrivateBrowsing && ohm != nil)
         state.set(\.canShowAsk, canShowAskDrawer)
         state.set(\.activeDrawerThreadID, activeDrawerThreadID)
@@ -539,7 +381,9 @@ struct OrbitMacShellView: View {
             NavigationSplitView(columnVisibility: columns) {
                 VStack(spacing: 0) {
                     if layout.showsSidebar { sidebarNavigation }
-                    OrbitSidebarView(model: model, editingLocation: paletteController.isPresented)
+                    if layout.showsSidebar || showsSidebar {
+                        OrbitSidebarView(model: model, paletteController: paletteController)
+                    }
                     if layout.showsSidebar { sidebarActions }
                 }
                 .ignoresSafeArea(.container, edges: layout.showsSidebar ? .top : [])
@@ -565,15 +409,13 @@ struct OrbitMacShellView: View {
 
             // Reader Focus Mode's hover-revealed exit pill, tucked into the empty top band.
             if isReaderFocusMode {
-                OrbitReaderFocusExitPill { setReaderFocusMode(false) }
-                    .frame(maxWidth: .infinity, alignment: .center)
-                    .allowsHitTesting(!paletteController.isPresented)
+                OrbitReaderFocusExitPillHost(controller: paletteController) { setReaderFocusMode(false) }
                     .transition(.opacity)
             }
 
             // Held ⌃Tab recent-tab switcher (IME, sheets and modals keep their keys).
             OrbitShellKeyMonitor(
-                isPalettePresented: paletteController.isPresented,
+                isPalettePresented: { paletteController.isPresented },
                 allowsTabSwitcher: !model.browser.isPrivateBrowsing && !model.selectedSpaceIsLocked,
                 switcher: quickSwitcher,
                 recentItems: { model.browser.recentTabItems() },
@@ -644,26 +486,21 @@ struct OrbitMacShellView: View {
 
     private var browserDetail: some View {
         let shellSpace = shellSpace
-        let showsSeparateStrip =
-            !isReaderFocusMode
-            && layout.hasSeparateStrip(supportsInlineEditing: OrbitTopbarView.supportsInlineEditing(in: model))
-            && OrbitTopbarView.needsStrip(in: model)
-        let searching = layout.showsSidebar && paletteController.isPresented && !model.selectedSpaceIsLocked
+        let offersDock = model.isShowingAskSurface && hasDockableTab
         return VStack(spacing: 0) {
-            if showsSeparateStrip {
-                OrbitTopbarView(model: model, compact: false)
-                Divider()
+            if !isReaderFocusMode && !layout.showsSidebar {
+                OrbitSeparateStripHost(model: model, layout: layout)
             }
             HStack(spacing: 0) {
                 OrbitWebContentSurface(
                     model: model,
                     transientBrowsing: transientBrowsing,
-                    isOverlayActive: paletteController.isPresented || activePeekRequest != nil,
-                    isCommandPalettePresented: paletteController.isPresented,
+                    isOverlayActive: false,
+                    isCommandPalettePresented: false,
                     onAskAboutSelection: canShowAskDrawer ? { askAboutSelection($0) } : nil,
                     onOpenCommandPalette: { model.chrome.openLocation() },
                     onOpenSettings: openSettingsDestination,
-                    onDockAskToSidebar: !dockableTabs.isEmpty ? { dockAskTabToSidebar($0) } : nil
+                    onDockAskToSidebar: offersDock ? { dockAskTabToSidebar($0) } : nil
                 )
                 .environment(\.browserPagePresentationWindowID, model.pages.windowID)
                 .environment(\.askHoldsWindowControls, askHoldsWindowControls)
@@ -674,17 +511,19 @@ struct OrbitMacShellView: View {
             .frame(maxWidth: isReaderFocusMode ? 1120 : pageWidthOnArrival ?? .infinity)
             .frame(maxWidth: .infinity, alignment: pageWidthOnArrival == nil ? .center : .leading)
             .overlay(alignment: .bottom) {
-                if let picker = activePicker {
-                    BrowserElementPickerBar(picker: picker).id(ObjectIdentifier(picker))
-                }
+                OrbitElementPickerBarHost(model: model)
             }
         }
-        .blur(radius: searching && !reduceTransparency ? 12 : 0)
-        .overlay {
-            if searching && reduceTransparency { Color.black.opacity(0.22) }
-        }
+        .modifier(
+            OrbitPaletteBackdropModifier(
+                model: model,
+                controller: paletteController,
+                blursContent: layout.showsSidebar,
+                usesToolbar: usesToolbar,
+                reduceTransparency: reduceTransparency
+            )
+        )
         .ignoresSafeArea(.container, edges: layout.showsSidebar ? .top : [])
-        .allowsHitTesting(!paletteController.isPresented || usesToolbar)
         .onGeometryChange(for: CGRect.self) {
             $0.frame(in: .named(shellSpace))
         } action: {
@@ -694,10 +533,11 @@ struct OrbitMacShellView: View {
         // The hosted window's titlebar is transparent and takes no toolbar background of its own. The page's color stays
         // with the page, or a sidebar's glass would show it too.
         .background {
-            let accent = toolbarAccent
-            (accent.map { Color(red: $0.red, green: $0.green, blue: $0.blue) } ?? .clear)
-                .ignoresSafeArea(.container, edges: .top)
-                .animation(reduceMotion ? nil : .easeOut(duration: 0.1), value: accent)
+            OrbitToolbarAccentBackground(
+                model: model,
+                enabled: usesToolbar && layout.inline,
+                reduceMotion: reduceMotion
+            )
         }
         .onChange(of: isAskDrawerVisible, initial: true) { _, isVisible in
             if isVisible { hasAskDrawer = true }
@@ -937,7 +777,11 @@ struct OrbitMacShellView: View {
     }
 
     private func dockAskTabToSidebar(_ threadID: UUID) {
-        guard let webTab = dockableTabs.max(by: { $0.lastActivatedAt < $1.lastActivatedAt }) else { return }
+        guard !model.browser.isPrivateBrowsing, !model.selectedSpaceIsLocked,
+            let webTab = model.browser.shownSpace?.tabs.models
+                .filter({ $0.nativeView != .ask && !$0.isStartPage && $0.placement.isPersons })
+                .max(by: { $0.lastActivatedAt < $1.lastActivatedAt })
+        else { return }
         model.browser.selectTab(webTab.id)
         model.pages.select()
         openAskInDrawer(threadID)
@@ -955,6 +799,304 @@ struct OrbitMacShellView: View {
         guard let space = model.browser.shownSpace else { return }
         let assignment = BrowserSpaceRuntimeAssignment(space: space)
         windows?.openSettings(destination ?? .general, for: assignment, in: model.windowID)
+    }
+}
+
+// MARK: - Isolated Shell Observers
+
+/// Observes transient palette, peek, download, and Escape triggers outside `OrbitMacShellView.body`
+/// so pressing `Cmd-L` / `Cmd-T` / `Esc`, toggling Find, or opening Peek never cascades through
+/// the entire shell, sidebar, topbar, or web content surface.
+private struct OrbitShellEventBridge: View {
+    let model: BrowserRootModel
+    let transientBrowsing: BrowserTransientBrowsingCoordinator
+    let paletteController: OrbitCommandPaletteController
+    let quickSwitcher: OrbitQuickTabSwitcherController
+    let agentBeads: OrbitAgentBeadsController
+    let canUseAsk: Bool
+    let isAskDrawerVisible: Bool
+    let isReaderFocusMode: Bool
+    let isContentFullscreen: Bool
+    let onPutAwayDownloads: () -> Void
+    let onExitReaderFocus: () -> Void
+    let onCloseAskDrawer: () -> Void
+    let canDismissAskDrawerOnEscape: () -> Bool
+
+    @State private var editingTabID: UUID?
+
+    private var activePeekRequest: BrowserPeekRequest? {
+        model.orbitActivePeekRequest(in: transientBrowsing)
+    }
+
+    private var activeFindPage: BrowserPage? {
+        if let commandPage = model.pages.commandPage, commandPage.isFindPresented {
+            return commandPage
+        }
+        if let activePage = model.pages.activePage, activePage.isFindPresented {
+            return activePage
+        }
+        return nil
+    }
+
+    private var activePicker: BrowserElementPicker? {
+        guard !model.selectedSpaceIsLocked, let page = model.pages.activePage,
+            page.elementPicker.isActive
+        else { return nil }
+        return page.elementPicker
+    }
+
+    private var hasEscapeDismissTarget: Bool {
+        paletteController.isPresented
+            || activePicker != nil
+            || activeFindPage != nil
+            || activePeekRequest != nil
+            || isAskDrawerVisible
+            || isReaderFocusMode
+    }
+
+    var body: some View {
+        Color.clear
+            .frame(width: 0, height: 0)
+            // Sync ⌘L / ⌘T / ⌘K / Ask menu commands (`chrome.commandPaletteMode`) -> `paletteController`.
+            .onChange(of: model.chrome.paletteRevision) { _, _ in
+                let mode = model.chrome.commandPaletteMode
+                guard !model.selectedSpaceIsLocked else {
+                    if mode != nil { model.chrome.dismissCommandPalette() }
+                    if paletteController.isPresented { paletteController.dismiss(restoreFocus: false) }
+                    return
+                }
+                if let mode {
+                    let sameTab = editingTabID == model.browser.shownTab?.id
+                    editingTabID = model.browser.shownTab?.id
+                    switch mode {
+                    case .history:
+                        paletteController.open(mode: .search, canUseAsk: canUseAsk)
+                    case .newTab:
+                        paletteController.open(canUseAsk: canUseAsk, opensInNewTab: true)
+                    case .commandBar:
+                        paletteController.open(canUseAsk: canUseAsk, attachPage: model.pages.activePage != nil)
+                    case .editLocation(let text):
+                        if sameTab, paletteController.isPresented, paletteController.mode == .search {
+                            paletteController.reselectLocation()
+                            return
+                        }
+                        paletteController.open(mode: .search, canUseAsk: canUseAsk, initialQuery: text)
+                    case .ask(let attachingPage):
+                        paletteController.open(mode: .ask, canUseAsk: canUseAsk, attachPage: attachingPage)
+                    }
+                } else if paletteController.isPresented {
+                    paletteController.dismiss()
+                }
+            }
+            .onChange(of: model.chrome.askModeSwitchRequest) { _, request in
+                guard let request, paletteController.isPresented, !model.selectedSpaceIsLocked else { return }
+                paletteController.attachesActivePage = request.attachPage
+                paletteController.setMode(.ask, canUseAsk: canUseAsk)
+            }
+            .onChange(of: paletteController.isPresented) { _, isPresented in
+                if isPresented {
+                    quickSwitcher.cancel()
+                    agentBeads.closeChats()
+                } else if model.chrome.isCommandPalettePresented {
+                    model.chrome.dismissCommandPalette()
+                }
+            }
+            .onChange(of: model.browser.shownTab?.id) { _, id in
+                if paletteController.isPresented, editingTabID != id {
+                    paletteController.dismiss(restoreFocus: false)
+                }
+            }
+            .onChange(of: model.browser.shownSpace?.id) { _, _ in
+                quickSwitcher.cancel()
+                model.chrome.downloadPreviewURL = nil
+            }
+            .onChange(of: model.browser.shownSpace?.profileID) { _, _ in model.chrome.downloadPreviewURL = nil }
+            .onChange(of: model.chrome.isDownloadsPresented) { _, isPresented in
+                guard isPresented else { return }
+                guard !model.selectedSpaceIsLocked, !isContentFullscreen else {
+                    onPutAwayDownloads()
+                    return
+                }
+                if isReaderFocusMode {
+                    onPutAwayDownloads()
+                    onExitReaderFocus()
+                    let targetSpaceID = model.browser.shownSpace?.id
+                    Task { @MainActor in
+                        try? await Task.sleep(for: .milliseconds(180))
+                        guard !Task.isCancelled,
+                            !isReaderFocusMode,
+                            !isContentFullscreen,
+                            !model.selectedSpaceIsLocked,
+                            model.browser.shownSpace?.id == targetSpaceID
+                        else { return }
+                        model.chrome.isDownloadsPresented = true
+                    }
+                }
+            }
+            .onChange(of: transientBrowsing.orphanedPeeks(in: model.browser), initial: true) {
+                transientBrowsing.reconcilePeeks(in: model.browser)
+            }
+            .onChange(of: transientBrowsing.peekRequests, initial: true) {
+                model.pages.retainPeekPages(for: transientBrowsing.peekRequests)
+            }
+            .orbitEscapeMonitor(
+                isActive: hasEscapeDismissTarget,
+                shouldHandle: canHandleOrderedEscape,
+                perform: handleOrderedEscape
+            )
+    }
+
+    private func canHandleOrderedEscape() -> Bool {
+        if isContentFullscreen || NSApp.keyWindow?.firstResponder is NSTextView {
+            return false
+        }
+        if paletteController.isPresented || activePeekRequest != nil {
+            return true
+        }
+        if activePicker != nil || canDismissAskDrawerOnEscape() {
+            return true
+        }
+        return isReaderFocusMode || activeFindPage != nil
+    }
+
+    private func handleOrderedEscape() {
+        if paletteController.isPresented {
+            paletteController.dismiss()
+        } else if activePeekRequest != nil {
+            dismissActivePeek()
+        } else if let activePicker {
+            activePicker.escape()
+        } else if canDismissAskDrawerOnEscape() {
+            onCloseAskDrawer()
+        } else if isReaderFocusMode {
+            onExitReaderFocus()
+        } else if let findPage = activeFindPage {
+            findPage.dismissFind()
+        }
+    }
+
+    private func dismissActivePeek() {
+        guard let request = activePeekRequest else { return }
+        if let peekPage = model.pages.peekPage {
+            model.pages.returnFocus(fromPeek: peekPage)
+        }
+        _ = transientBrowsing.dismissPeek(request)
+    }
+}
+
+private struct OrbitPaletteBackdropModifier: ViewModifier {
+    let model: BrowserRootModel
+    let controller: OrbitCommandPaletteController
+    let blursContent: Bool
+    let usesToolbar: Bool
+    let reduceTransparency: Bool
+
+    func body(content: Content) -> some View {
+        let isPresented = controller.isPresented
+        let searching = blursContent && isPresented && !model.selectedSpaceIsLocked
+        content
+            .blur(radius: searching && !reduceTransparency ? 12 : 0)
+            .overlay {
+                if searching && reduceTransparency { Color.black.opacity(0.22) }
+            }
+            .allowsHitTesting(!isPresented || usesToolbar)
+    }
+}
+
+private struct OrbitReaderFocusExitPillHost: View {
+    let controller: OrbitCommandPaletteController
+    let onExit: () -> Void
+
+    var body: some View {
+        OrbitReaderFocusExitPill(onExit: onExit)
+            .frame(maxWidth: .infinity, alignment: .center)
+            .allowsHitTesting(!controller.isPresented)
+    }
+}
+
+private struct OrbitNoticeToastHost: View {
+    let notices: BrowserNotices
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        if let notice = notices.shown {
+            OrbitNoticeToastView(notice: notice) { notices.dismiss(notice) }
+                .padding(10)
+                .allowsHitTesting(notice.action != nil)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
+                .transition(reduceMotion ? .opacity : .orbitFluidPop(anchor: .topTrailing))
+        }
+    }
+}
+
+private struct OrbitQuickTabSwitcherHost: View {
+    let model: BrowserRootModel
+    let controller: OrbitQuickTabSwitcherController
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        Group {
+            if controller.isVisible {
+                OrbitQuickTabSwitcherOverlay(model: model, controller: controller)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .transition(reduceMotion ? .opacity : .orbitFluidPop(anchor: .center))
+            }
+        }
+        .animation(reduceMotion ? nil : OrbitTokens.floatAppearSpring, value: controller.isVisible)
+    }
+}
+
+private struct OrbitElementPickerBarHost: View {
+    let model: BrowserRootModel
+
+    var body: some View {
+        if !model.selectedSpaceIsLocked, let page = model.pages.activePage, page.elementPicker.isActive {
+            let picker = page.elementPicker
+            BrowserElementPickerBar(picker: picker).id(ObjectIdentifier(picker))
+        }
+    }
+}
+
+private struct OrbitSeparateStripHost: View {
+    let model: BrowserRootModel
+    let layout: BrowserTabLayout
+
+    var body: some View {
+        if layout.hasSeparateStrip(supportsInlineEditing: OrbitTopbarView.supportsInlineEditing(in: model)),
+            OrbitTopbarView.needsStrip(in: model)
+        {
+            OrbitTopbarView(model: model, compact: false)
+            Divider()
+        }
+    }
+}
+
+private struct OrbitToolbarAccentTitlebar: View {
+    let model: BrowserRootModel
+    let enabled: Bool
+
+    var body: some View {
+        TitlebarAppearance(scheme: OrbitToolbarAccentBackground.accent(in: model, enabled: enabled)?.toolbarScheme)
+    }
+}
+
+private struct OrbitToolbarAccentBackground: View {
+    let model: BrowserRootModel
+    let enabled: Bool
+    let reduceMotion: Bool
+
+    static func accent(in model: BrowserRootModel, enabled: Bool) -> BrowserTabIconAccent? {
+        guard enabled, !model.selectedSpaceIsLocked, !model.browser.isPrivateBrowsing,
+            model.browser.shownTab?.surface.showsPage == true
+        else { return nil }
+        return model.pages.activePage?.toolbarAccent
+    }
+
+    var body: some View {
+        let accent = Self.accent(in: model, enabled: enabled)
+        (accent.map { Color(red: $0.red, green: $0.green, blue: $0.blue) } ?? .clear)
+            .ignoresSafeArea(.container, edges: .top)
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.1), value: accent)
     }
 }
 

@@ -875,6 +875,7 @@ struct OrbitTabContextMenuContent: View {
 
     var body: some View {
         if !isSpaceLocked {
+            let openTabs = OrbitTabActions.openTabs(in: space, model: model)
             Group {
                 item("Reload", symbol: "arrow.clockwise") {
                     if let page = residentPage {
@@ -937,8 +938,8 @@ struct OrbitTabContextMenuContent: View {
                 }
 
                 moveToSpaceMenu
-                moveToWindowButton
-                arrangeMenu
+                moveToWindowButton(openTabs: openTabs)
+                arrangeMenu(openTabs: openTabs)
 
                 if let adBlockAction {
                     Divider()
@@ -961,12 +962,12 @@ struct OrbitTabContextMenuContent: View {
                 }
                 closeButton(
                     "Close Other Tabs", systemImage: "xmark.square",
-                    tabs: OrbitTabActions.otherTabs(than: tab, in: space, model: model))
+                    tabs: OrbitTabActions.otherTabs(than: tab, in: openTabs))
                 closeButton(
                     isInStrip ? "Close Tabs to the Right" : "Close Tabs Below",
                     systemImage: isInStrip
                         ? "rectangle.trailinghalf.inset.filled.arrow.trailing" : "rectangle.bottomhalf.inset.filled",
-                    tabs: OrbitTabActions.tabs(after: tab, in: space, model: model))
+                    tabs: OrbitTabActions.tabs(after: tab, in: openTabs))
             }
             .labelStyle(.titleAndIcon)
         }
@@ -989,9 +990,9 @@ struct OrbitTabContextMenuContent: View {
     }
 
     @ViewBuilder
-    private var moveToWindowButton: some View {
+    private func moveToWindowButton(openTabs: [TabStateModel]) -> some View {
         if let windows, tab.placement == .current, !model.browser.isPrivateBrowsing {
-            let neighbor = OrbitTabActions.neighbor(of: tab, in: space, model: model)
+            let neighbor = OrbitTabActions.neighbor(of: tab, in: openTabs)
             item("Move Tab to New Window", symbol: "macwindow.badge.plus") {
                 guard let neighbor else { return }
                 // The window the tab leaves goes on with the one beside it.
@@ -1007,7 +1008,7 @@ struct OrbitTabContextMenuContent: View {
         }
     }
 
-    private var arrangeMenu: some View {
+    private func arrangeMenu(openTabs: [TabStateModel]) -> some View {
         Menu("Arrange Tabs By", systemImage: "arrow.up.arrow.down") {
             ForEach(TabArrangement.all, id: \.self) { arrangement in
                 Button(arrangement.title, systemImage: arrangement.symbol) {
@@ -1016,7 +1017,7 @@ struct OrbitTabContextMenuContent: View {
             }
             .labelStyle(.titleAndIcon)
         }
-        .disabled(OrbitTabActions.openTabs(in: space, model: model).count < 2)
+        .disabled(openTabs.count < 2)
     }
 
     @ViewBuilder
@@ -1092,19 +1093,17 @@ enum OrbitTabActions {
     }
 
     /// Every open tab but `tab` and the ones split with it, which only go together.
-    static func otherTabs(than tab: TabStateModel, in space: SpaceModel, model: BrowserRootModel) -> [TabStateModel] {
-        openTabs(in: space, model: model).filter { !isTogether($0, tab) }
+    static func otherTabs(than tab: TabStateModel, in open: [TabStateModel]) -> [TabStateModel] {
+        open.filter { !isTogether($0, tab) }
     }
 
-    static func tabs(after tab: TabStateModel, in space: SpaceModel, model: BrowserRootModel) -> [TabStateModel] {
-        let open = openTabs(in: space, model: model)
+    static func tabs(after tab: TabStateModel, in open: [TabStateModel]) -> [TabStateModel] {
         guard let last = open.lastIndex(where: { isTogether($0, tab) }) else { return [] }
         return Array(open[(last + 1)...])
     }
 
     /// The tab beside `tab`, the next one first.
-    static func neighbor(of tab: TabStateModel, in space: SpaceModel, model: BrowserRootModel) -> TabStateModel? {
-        let open = openTabs(in: space, model: model)
+    static func neighbor(of tab: TabStateModel, in open: [TabStateModel]) -> TabStateModel? {
         guard let index = open.firstIndex(where: { $0.id == tab.id }) else { return nil }
         return index + 1 < open.count ? open[index + 1] : index > 0 ? open[index - 1] : nil
     }

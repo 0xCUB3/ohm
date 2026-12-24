@@ -15,7 +15,7 @@ final class OrbitCommandPaletteController {
     var revealsMatches = false
     @ObservationIgnored weak var resultsPanel: NSView?
     var allowsInlineCompletion = false
-    var lastObservedQuery = ""
+    @ObservationIgnored var lastObservedQuery = ""
     var heldModifiers: NSEvent.ModifierFlags = []
     var isPresented: Bool = false
     var mode: OrbitCommandBarMode = .search
@@ -88,6 +88,8 @@ final class OrbitCommandPaletteController {
             previousWindow = NSApp.keyWindow
             let responder = previousWindow?.firstResponder
             previousResponder = (responder as? NSTextView)?.delegate as? NSControl ?? responder
+            heldModifiers = []
+            invalidateResultCaches()
         }
         if isPresented && mode == .ask { askDraft = query }
 
@@ -104,6 +106,11 @@ final class OrbitCommandPaletteController {
         }
         openedAddress = resolved == .search ? initialQuery : ""
         attachesActivePage = attachPage
+        selectedID = nil
+        allowsInlineCompletion = false
+        lastObservedQuery = query
+        revealsMatches =
+            resolved == .ask || (!selectAllOnFocus && !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
         isPresented = true
         focusRevision &+= 1
     }
