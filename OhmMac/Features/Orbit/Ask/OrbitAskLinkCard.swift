@@ -34,11 +34,15 @@ final class OrbitAskLinkCard {
             guard !Task.isCancelled, let self, let text, text.window != nil,
                 let line = text.lines(of: range).first(where: { $0.insetBy(dx: -2, dy: -2).contains(point) })
             else { return }
-            let card = OrbitAskLinkCardView(about: about, site: OrbitAskSites.host(of: url) ?? "", sites: links.sites)
+            var card = OrbitAskLinkCardView(about: about, site: OrbitAskSites.host(of: url) ?? "", sites: links.sites)
             let host = NSHostingController(rootView: card)
+            // As wide as its words on one line, up to the most it may be, where they wrap.
+            card.width = min(320, host.view.fittingSize.width)
+            host.rootView = card
+            // Only the size the content asks for by itself leaves the popover centered on the link.
+            host.sizingOptions = .preferredContentSize
+            popover.hasFullSizeContent = true
             popover.contentViewController = host
-            // As narrow as its words, which wrap at the most it may take.
-            popover.contentSize = host.sizeThatFits(in: CGSize(width: 320, height: CGFloat.greatestFiniteMagnitude))
             popover.behavior = .semitransient
             popover.show(relativeTo: line, of: text, preferredEdge: .minY)
         }
@@ -57,6 +61,7 @@ private struct OrbitAskLinkCardView: View {
     let about: OrbitAskLinks.About
     let site: String
     let sites: OrbitAskSites
+    var width: CGFloat?
 
     @Environment(\.colorScheme) private var colorScheme
 
@@ -80,6 +85,10 @@ private struct OrbitAskLinkCardView: View {
             }
         }
         .padding(12)
+        .frame(width: width, alignment: .leading)
+        .fixedSize(horizontal: width == nil, vertical: true)
+        // Under the arrow too. The reply's words would show through glass alone.
+        .background { Color(nsColor: .windowBackgroundColor).ignoresSafeArea() }
     }
 
     // MARK: - Actions - Subviews
