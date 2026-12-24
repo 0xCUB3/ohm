@@ -3,7 +3,7 @@ import PencilKit
 import SwiftUI
 import UIKit
 
-/// Keeps unsent iPad scratch pad drawings in memory while the app runs so leaving and returning to a chat preserves work.
+/// Persists unsent iPad scratch pad drawings so leaving a chat or restarting Ohm preserves work.
 @Observable
 @MainActor
 final class OrbitAskScratchpadStore {
@@ -13,6 +13,19 @@ final class OrbitAskScratchpadStore {
         let chatID: UUID?
         /// Nil for the manual composer scratch pad; set to the turn ID for a reply's inline pad.
         let turnID: UUID?
+    }
+
+    struct PersistedState: Codable {
+        struct Entry: Codable {
+            let chatID: UUID?
+            let turnID: UUID?
+            let drawing: Data
+            let height: CGFloat
+        }
+
+        var entries: [Entry] = []
+        var openComposerChats: [UUID?] = []
+        var dismissedTurns: [UUID] = []
     }
 
     // MARK: - Static Variables
@@ -28,10 +41,27 @@ final class OrbitAskScratchpadStore {
 
     // MARK: - Variables
 
+    @ObservationIgnored private let archive: OhmLocalArchive<PersistedState>
     private var drawings: [Key: PKDrawing] = [:]
     private var heights: [Key: CGFloat] = [:]
     private var openComposerChats: Set<UUID?> = []
     private var dismissedTurns: Set<UUID> = []
+
+    // MARK: - Initializers
+
+    init(archive: OhmLocalArchive<PersistedState> = OhmLocalArchive("Ask", "scratchpads.json")) {
+        self.archive = archive
+        if let saved = archive.read() {
+            for entry in saved.entries {
+                guard let drawing = try? PKDrawing(data: entry.drawing), !drawing.strokes.isEmpty else { continue }
+                let key = Key(chatID: entry.chatID, turnID: entry.turnID)
+                drawings[key] = drawing
+                heights[key] = min(Self.maxHeight, max(Self.defaultHeight, entry.height))
+            }
+            openComposerChats = Set(saved.openComposerChats)
+            dismissedTurns = Set(saved.dismissedTurns)
+        }
+    }
 
     // MARK: - Actions - State
 
@@ -51,6 +81,7 @@ final class OrbitAskScratchpadStore {
                 heights[key] = min(Self.maxHeight, max(current + Self.growthStep, needed))
             }
         }
+        saveSoon()
     }
 
     func height(for key: Key) -> CGFloat {
@@ -60,6 +91,7 @@ final class OrbitAskScratchpadStore {
     func clear(_ key: Key) {
         drawings.removeValue(forKey: key)
         heights.removeValue(forKey: key)
+        saveSoon()
     }
 
     func isComposerOpen(for chatID: UUID?) -> Bool {
@@ -72,6 +104,7 @@ final class OrbitAskScratchpadStore {
         } else {
             openComposerChats.remove(chatID)
         }
+        saveSoon()
     }
 
     func isTurnDismissed(_ turnID: UUID) -> Bool {
@@ -80,6 +113,7 @@ final class OrbitAskScratchpadStore {
 
     func dismissTurn(_ turnID: UUID) {
         dismissedTurns.insert(turnID)
+        saveSoon()
     }
 
     /// Moves any unsent strokes from an inline turn pad into the manual composer pad so only one pad shows.
@@ -95,6 +129,29 @@ final class OrbitAskScratchpadStore {
         }
         drawings.removeValue(forKey: source)
         heights.removeValue(forKey: source)
+        saveSoon()
+    }
+
+    /// Writes unsent drawings and open-pad state immediately before backgrounding.
+    func saveNow() {
+        saveSoon()
+        archive.flush()
+    }
+
+    private func saveSoon() {
+        let entries = drawings.compactMap { key, drawing -> PersistedState.Entry? in
+            guard !drawing.strokes.isEmpty else { return nil }
+            return PersistedState.Entry(
+                chatID: key.chatID,
+                turnID: key.turnID,
+                drawing: drawing.dataRepresentation(),
+                height: heights[key] ?? Self.defaultHeight)
+        }
+        archive.writeSoon(
+            PersistedState(
+                entries: entries,
+                openComposerChats: Array(openComposerChats),
+                dismissedTurns: Array(dismissedTurns)))
     }
 
     // MARK: - Actions - Exporting

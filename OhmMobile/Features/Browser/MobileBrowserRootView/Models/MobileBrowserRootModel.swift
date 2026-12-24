@@ -214,6 +214,7 @@ extension MobileBrowserRootModel {
         isSceneActive = phase == .active
         if phase == .background {
             askStore?.saveNow()
+            OrbitAskScratchpadStore.shared.saveNow()
         }
         guard isSceneActive else { return }
         BrowserNoticeCenter.shared.register(pages.notices) { [weak self] in self?.isSceneActive == true }

@@ -17,6 +17,8 @@ struct BrowserStartPage<Favorites: View>: View {
     let access: BrowserSpaceAccessController
     let reopen: (UUID) -> Void
     let openAsk: () -> Void
+    /// Opens a specific recent chat directly, when the host tracks open chats separately from `openAsk`.
+    var openChat: ((BrowserAskThread) -> Void)? = nil
     /// Opens a page another device has open.
     let open: (URL) -> Void
     var bottomOverlayInset: CGFloat = 0
@@ -103,8 +105,12 @@ struct BrowserStartPage<Favorites: View>: View {
                                         chatRow(thread)
                                     } action: {
                                         guard chats.contains(where: { $0.id == thread.id }) else { return }
-                                        ohm?.intelligence?.ask.show(thread.id)
-                                        openAsk()
+                                        if let openChat {
+                                            openChat(thread)
+                                        } else {
+                                            ohm?.intelligence?.ask.show(thread.id)
+                                            openAsk()
+                                        }
                                     }
                                 }
                             }
