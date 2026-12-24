@@ -13,6 +13,7 @@ struct OrbitIPadShellView: View {
     /// Whether the tabs have a row of their own or share the toolbar with the address, while no sidebar holds them.
     @AppStorage(BrowserTabLayout.storageKey) private var tabLayout = BrowserTabLayout.standard
     @State private var barWidth: CGFloat = 0
+    private static let startFieldID = UUID()
     @GestureState private var splitDrag: SplitDragState?
     @State private var splitDragSession = SplitDragSessionBox()
     @State private var splitEqualizeCount = 0
@@ -291,11 +292,7 @@ struct OrbitIPadShellView: View {
             reduceMotion ? OrbitMobileTokens.contentMotion : OrbitMobileTokens.tabMotion,
             value: model.presentation.isComposing
         )
-        .onGeometryChange(for: CGRect.self) {
-            $0.frame(in: .global)
-        } action: {
-            if !inSidebar { model.barFieldFrame = $0 }
-        }
+        .background { if !inSidebar { OrbitMobileBarFieldAnchor(model: model) } }
     }
 
     private func fieldIcon(_ symbol: String) -> some View {
@@ -353,7 +350,7 @@ struct OrbitIPadShellView: View {
                                 locationField.frame(width: fieldWidth)
                             } else {
                                 switch entry {
-                                case .tab(let tab): compactTab(tab, showsTitle: width > 90)
+                                case .tab(let tab): compactTab(tab, showsTitle: width > 76)
                                 case .folder(let folder, let tabs): topbarFolderMenu(folder, tabs: tabs)
                                 }
                             }
@@ -364,16 +361,16 @@ struct OrbitIPadShellView: View {
                     }
                     // A Start Page of its own is no tab yet.
                     if !pins.contains(where: { $0.id == shownID }), !entries.contains(where: { $0.containsTab(shownID) }) {
-                        locationField.frame(width: fieldWidth)
+                        locationField.frame(width: fieldWidth).id(Self.startFieldID)
                     }
                 }
             }
+            .scrollEdgeEffectStyle(.soft, for: .horizontal)
             .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
             .scrollClipDisabled(others * (width + 8) + 240 <= room)
             .onChange(of: shownID, initial: true) { old, id in
-                guard let id else { return }
                 withAnimation(old == id || reduceMotion ? nil : OrbitMobileTokens.tabMotion) {
-                    scroll.scrollTo(entries.first { $0.containsTab(id) }?.id ?? id)
+                    scroll.scrollTo(entries.first { $0.containsTab(id) }?.id ?? id ?? Self.startFieldID)
                 }
             }
         }
@@ -812,6 +809,19 @@ struct OrbitIPadShellView: View {
     private func tabTitle(for tab: TabStateModel) -> String {
         OrbitMobileTokens.title(for: tab, chat: model.shownChat)
     }
+}
+
+/// Marks where the toolbar has the address.
+private struct OrbitMobileBarFieldAnchor: UIViewRepresentable {
+    let model: MobileBrowserRootModel
+
+    func makeUIView(context: Context) -> UIView {
+        let view = UIView()
+        view.isUserInteractionEnabled = false
+        return view
+    }
+
+    func updateUIView(_ view: UIView, context: Context) { model.barField = view }
 }
 
 extension View {

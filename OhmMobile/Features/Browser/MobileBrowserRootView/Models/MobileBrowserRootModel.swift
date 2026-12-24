@@ -28,8 +28,9 @@ final class MobileBrowserRootModel {
     let tabPictures = MobileTabPictures()
     let askFinder = OrbitAskFinder()
     let askQuoting = OrbitAskQuoting()
-    /// Where a wide window's toolbar has the address, which the field opens out of.
-    var barFieldFrame = CGRect.zero
+    /// What lies under the address in a wide window's toolbar, which the field opens out of. UIKit moves a toolbar
+    /// without a word, so whoever needs the place asks for it then.
+    @ObservationIgnored weak var barField: UIView?
     /// The height of the row of tabs under it, or 0 without one.
     var tabStripHeight: CGFloat = 0
     /// Where the app keeps Ohm's intelligence, which nothing here makes until

@@ -299,7 +299,8 @@ struct OrbitMobileAddressView: View {
         GeometryReader { proxy in
             let sections = suggestions.sections
             let origin = proxy.frame(in: .global).origin
-            let bar = model.barFieldFrame.offsetBy(dx: -origin.x, dy: -origin.y)
+            let bar = (model.barField.map { $0.convert($0.bounds, to: nil) } ?? .zero)
+                .offsetBy(dx: -origin.x, dy: -origin.y)
             let room = proxy.size.width - 2 * OrbitMobileTokens.ipadBarButtonsWidth
             let openWidth = max(min(bar.width, room), min(Self.fieldMaximumWidth, room), 240)
             ZStack(alignment: .top) {
