@@ -336,8 +336,10 @@ final class BrowserWindowToolbar: NSObject {
 
 extension BrowserWindowToolbar: NSMenuItemValidation {
     func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
-        (menuItem.representedObject as? String).flatMap { BrowserToolbarItem.named($0, in: state) }?.isEnabled(state)
-            ?? false
+        guard let name = menuItem.representedObject as? String, let kind = BrowserToolbarItem.named(name, in: state)
+        else { return false }
+        kind.fill(menuItem, in: state)
+        return kind.isEnabled(state)
     }
 }
 
