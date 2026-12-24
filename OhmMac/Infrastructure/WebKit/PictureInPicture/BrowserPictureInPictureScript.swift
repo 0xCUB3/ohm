@@ -10,12 +10,44 @@ enum BrowserPictureInPictureScript {
           const documentID = crypto.randomUUID?.() || `${Date.now()}-${Math.random()}`;
           const ids = new WeakMap();
           const interacted = new WeakSet();
-          const knownVideos = new Set();
-          const knownFrames = new Set();
-          const interestedFrames = new Set();
+          const makeElementPool = () => {
+            const seen = new WeakSet();
+            const refs = new Set();
+            return {
+              get size() { return refs.size; },
+              add(element, limit = Infinity) {
+                if (seen.has(element) || refs.size >= limit) return;
+                seen.add(element);
+                refs.add(new WeakRef(element));
+              },
+              delete(element) {
+                seen.delete(element);
+                for (const ref of refs) {
+                  const live = ref.deref();
+                  if (!live || live === element) refs.delete(ref);
+                }
+              },
+              values() {
+                const live = [];
+                for (const ref of refs) {
+                  const element = ref.deref();
+                  if (!element || !element.isConnected) {
+                    if (element) seen.delete(element);
+                    refs.delete(ref);
+                    continue;
+                  }
+                  live.push(element);
+                }
+                return live;
+              }
+            };
+          };
+          const knownVideos = makeElementPool();
+          const knownFrames = makeElementPool();
+          const interestedFrames = makeElementPool();
           const frameVisibility = new WeakMap();
           const observedRoots = new WeakSet();
-          const roots = new Set([document]);
+          const roots = new Set([new WeakRef(document)]);
           let discoveryPending = false;
           let discoveryTimer = null;
           let observesAttributes = false;
@@ -45,10 +77,7 @@ enum BrowserPictureInPictureScript {
             return ids.get(video);
           };
           const send = payload => handler.postMessage({ documentID, ...payload });
-          const connected = elements => {
-            for (const element of elements) if (!element.isConnected) elements.delete(element);
-            return Array.from(elements);
-          };
+          const connected = elements => elements.values();
           const videos = () => connected(knownVideos);
           \#(BrowserMediaPlayerPolicyScript.source)
           // A video floats only while it plays, and plays with sound unless the
@@ -105,6 +134,7 @@ enum BrowserPictureInPictureScript {
             send(state);
           };
           const schedule = () => {
+            if (!knownVideos.size && !interestedFrames.size && !publishedActive) return;
             reportInterest();
             if (!hasInterest() && !publishedActive) return;
             if (scheduled) return;
@@ -197,9 +227,8 @@ enum BrowserPictureInPictureScript {
           };
           const observeInteraction = event => {
             if (!event.isTrusted || (event.type === 'keydown' && ![' ', 'Enter', 'k', 'K'].includes(event.key))) return;
-            // A person starting a player is when one inside a shadow root
-            // needs finding: playing with sound takes their gesture first.
-            queueDiscovery();
+            // Walk only shadow roots along the event path instead of scanning
+            // the whole document with XPath on every click.
             for (const node of event.composedPath()) if (node instanceof ShadowRoot) walkInto(node);
             for (const video of videos()) {
               let container = video;
@@ -212,22 +241,23 @@ enum BrowserPictureInPictureScript {
           };
           const observeMedia = event => {
             if (!(event.target instanceof HTMLVideoElement)) return;
-            if (knownVideos.size < 32) knownVideos.add(event.target);
+            if (event.type === 'emptied' || event.type === 'ended') connected(knownVideos);
+            knownVideos.add(event.target, 32);
             idFor(event.target);
             updateObservation();
             schedule();
           };
           for (const type of ['playing', 'pause', 'ended', 'emptied', 'loadedmetadata', 'resize', 'volumechange',
                               'enterpictureinpicture', 'leavepictureinpicture', 'webkitpresentationmodechanged']) {
-            document.addEventListener(type, observeMedia, true);
+            document.addEventListener(type, observeMedia, { capture: true, passive: true });
           }
-          document.addEventListener('pointerdown', observeInteraction, true);
-          document.addEventListener('keydown', observeInteraction, true);
-          document.addEventListener('visibilitychange', () => { lastState = ''; schedule(); });
-          addEventListener('resize', schedule);
+          document.addEventListener('pointerdown', observeInteraction, { capture: true, passive: true });
+          document.addEventListener('keydown', observeInteraction, { capture: true, passive: true });
+          document.addEventListener('visibilitychange', () => { lastState = ''; schedule(); }, { passive: true });
+          addEventListener('resize', schedule, { passive: true });
           addEventListener('scroll', schedule, { passive: true, capture: true });
-          addEventListener('pageshow', () => { lastState = ''; queueDiscovery(); schedule(); });
-          addEventListener('pagehide', () => send({ kind: 'removed' }));
+          addEventListener('pageshow', () => { lastState = ''; queueDiscovery(); schedule(); }, { passive: true });
+          addEventListener('pagehide', () => send({ kind: 'removed' }), { passive: true });
           // No observer watches the document: one on a page that keeps
           // rebuilding its DOM costs every insertion and removal, in every
           // frame, whether or not the page has media. Players in the light DOM
@@ -245,18 +275,16 @@ enum BrowserPictureInPictureScript {
             connected(knownVideos);
             connected(knownFrames);
             for (const element of root.querySelectorAll('video, iframe')) {
-              if (element instanceof HTMLVideoElement && knownVideos.size < 32) knownVideos.add(element);
-              if (element instanceof HTMLIFrameElement && knownFrames.size < 64) knownFrames.add(element);
+              if (element instanceof HTMLVideoElement) knownVideos.add(element, 32);
+              if (element instanceof HTMLIFrameElement) knownFrames.add(element, 64);
             }
             for (const host of shadowHosts(root)) walkInto(host.shadowRoot, scannedRoots);
           };
           const walkInto = (shadow, scannedRoots) => {
-            if (!roots.has(shadow)) {
-              roots.add(shadow);
-              if (!observedRoots.has(shadow)) {
-                observedRoots.add(shadow);
-                shadow.addEventListener('playing', observeMedia, true);
-              }
+            if (!observedRoots.has(shadow)) {
+              observedRoots.add(shadow);
+              roots.add(new WeakRef(shadow));
+              shadow.addEventListener('playing', observeMedia, { capture: true, passive: true });
               if (observesAttributes) attributeObserver.observe(shadow, observerOptions);
             }
             // A known root is walked again: nothing watches it for new players or roots.
@@ -264,15 +292,24 @@ enum BrowserPictureInPictureScript {
           };
           const updateObservation = () => {
             let removedRoot = false;
-            for (const root of roots) {
-              if (root !== document && !root.host?.isConnected) { roots.delete(root); removedRoot = true; }
+            const liveRoots = [];
+            for (const ref of roots) {
+              const root = ref.deref();
+              if (!root) {
+                roots.delete(ref);
+                removedRoot = true;
+              } else if (root === document || root.host?.isConnected) {
+                liveRoots.push(root);
+              } else {
+                removedRoot = true;
+              }
             }
             const needed = connected(knownVideos).length > 0 || connected(interestedFrames).length > 0;
             if (needed === observesAttributes && !removedRoot) return;
             observesAttributes = needed;
             attributeObserver.disconnect();
             if (!needed) return;
-            for (const root of roots) {
+            for (const root of liveRoots) {
               attributeObserver.observe(root, observerOptions);
             }
           };
@@ -290,14 +327,15 @@ enum BrowserPictureInPictureScript {
             discoveryTimer = setTimeout(() => { flushDiscovery(); schedule(); }, 100);
           };
           const attributeObserver = new MutationObserver(schedule);
-          document.addEventListener('DOMContentLoaded', queueDiscovery, { once: true });
-          addEventListener('load', queueDiscovery, { once: true });
-          discover(document);
-          updateObservation();
+          document.addEventListener('DOMContentLoaded', queueDiscovery, { once: true, passive: true });
+          addEventListener('load', queueDiscovery, { once: true, passive: true });
+          if (document.readyState !== 'loading') {
+            discover(document);
+            updateObservation();
+          }
           globalThis.__ohmPictureInPicture = Object.freeze({ enter, cancel, retire, snapshot,
             emit() { lastState = ''; queueDiscovery(); publish(true); } });
           if (window !== top) parent.postMessage({ ohmPiPFrame: 'interest', interested: false }, '*');
-          schedule();
         })();
         """#
 }

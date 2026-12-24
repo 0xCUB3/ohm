@@ -127,9 +127,20 @@ final class WebKitExtensionStore: NSObject, WebKitExtensionHosting {
     func prepare(_ configuration: WKWebViewConfiguration, for profileID: UUID, store: WKWebsiteDataStore) {
         let profile = profile(profileID, store: store)
         configuration.webExtensionController = profile.controller
-        WebKitExtensionPageScripts.install(in: configuration.userContentController)
-        storefront.install(in: configuration.userContentController)
+        // Only create the extension scripts world and listener on profiles that
+        // actually have an enabled extension; WebKitExtensionProfile installs it
+        // on live pages as soon as one starts.
+        if profile.records.contains(where: \.enabled) {
+            WebKitExtensionPageScripts.install(in: configuration.userContentController)
+        }
         Task { await started(profile) }
+    }
+
+    /// Installs the Chrome Web Store bridge only on pages that actually visit
+    /// the Chrome Web Store, keeping its content world and script off every other site.
+    func prepareStorefront(for url: URL?, on page: WebKitEnginePage) {
+        guard !page.isPrivate else { return }
+        storefront.installIfNeeded(for: url, on: page)
     }
 
     func opened(_ page: WebKitEnginePage) {

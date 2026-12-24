@@ -32,6 +32,7 @@ final class WebKitExtensionStorefront {
     // MARK: - Variables
 
     private unowned let store: WebKitExtensionStore
+    private let installed = NSHashTable<WKUserContentController>.weakObjects()
 
     // MARK: - Initializers
 
@@ -42,10 +43,23 @@ final class WebKitExtensionStorefront {
     // MARK: - Actions - Pages
 
     func install(in controller: WKUserContentController) {
+        guard !installed.contains(controller) else { return }
+        installed.add(controller)
         let proxy = BrowserScriptMessageProxy { [weak self] in self?.receive($0) }
         controller.add(proxy, contentWorld: Self.world, name: Self.handlerName)
         controller.addUserScript(
             WKUserScript(source: Self.script, injectionTime: .atDocumentEnd, forMainFrameOnly: true, in: Self.world))
+    }
+
+    /// Installs the storefront bridge on demand for Chrome Web Store pages and
+    /// runs it immediately if the document is already loaded.
+    func installIfNeeded(for url: URL?, on page: WebKitEnginePage) {
+        guard url?.scheme == "https", url?.host() == Self.host else { return }
+        let controller = page.webView.configuration.userContentController
+        let wasInstalled = installed.contains(controller)
+        if page.ownsUserContentController { install(in: controller) }
+        guard !wasInstalled, installed.contains(controller) else { return }
+        page.webView.evaluateJavaScript(Self.script, in: nil, in: Self.world) { _ in }
     }
 
     /// The extension a listing's address names: `/detail/<id>`, or

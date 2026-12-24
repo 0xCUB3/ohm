@@ -154,7 +154,7 @@ final class BrowserPictureInPicturePageController: BrowserPagePictureInPictureCo
         refreshCandidates()
     }
 
-    func navigationDidCommit() { refreshCandidates() }
+    func navigationDidCommit() { acceptsEvents = true }
 
     private func refreshCandidates() {
         acceptsEvents = true

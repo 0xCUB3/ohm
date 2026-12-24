@@ -162,7 +162,6 @@ final class BrowserWebKitPageAdapter: BrowserPageEngineAdapter {
             BrowserLinkHoverContentBridge.install(in: controller)
             BrowserLinkDragContentBridge.install(in: controller)
             BrowserFirstPaintContentBridge.install(in: controller)
-            BrowserPage.installNoteBridge(in: controller)
             _ = BrowserLinkContextContentBridge.install(in: controller) { [weak page] message in
                 page?.receiveLinkContextMessage(message)
             }

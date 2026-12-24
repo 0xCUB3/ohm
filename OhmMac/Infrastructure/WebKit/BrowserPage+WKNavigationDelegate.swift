@@ -88,6 +88,14 @@ extension BrowserPage: WKNavigationDelegate {
     ) {
         if navigationAction.targetFrame?.isMainFrame == true {
             webKitAdapter?.webKitPage.engine.noteRestoredRequest(navigationAction.request)
+            if let url = navigationAction.request.url {
+                if url.isFileURL, webKitAdapter?.ownsUserContentController == true {
+                    Self.installNoteBridge(in: webView.configuration.userContentController)
+                }
+                if #available(macOS 15.4, *), let webKitPage = webKitAdapter?.webKitPage {
+                    webKitPage.binding?.extensions?.prepareStorefront(for: url, on: webKitPage)
+                }
+            }
         }
         navigationDecider.decision(
             for: navigationAction,
