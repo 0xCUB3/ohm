@@ -187,7 +187,7 @@ extension BrowserPage {
                 guard message.frameInfo.isMainFrame, let webView = message.webView as? BrowserDesktopWebView else {
                     return
                 }
-                (webView.menuHost as? BrowserPage)?.receiveNoteMessage(message.body) { [weak webView] body, arguments in
+                webView.menuHost?.receiveNoteMessage(message.body) { [weak webView] body, arguments in
                     try await webView?.callAsyncJavaScript(
                         body, arguments: arguments, in: message.frameInfo, contentWorld: noteWorld)
                 }

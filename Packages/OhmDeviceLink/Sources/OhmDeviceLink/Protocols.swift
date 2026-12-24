@@ -10,14 +10,14 @@ import Security
 public enum DeviceLinkCodec {
     // MARK: - Static Variables
 
-    nonisolated(unsafe) public static let encoder = JSONEncoder()
-    nonisolated(unsafe) public static let decoder = JSONDecoder()
-    nonisolated(unsafe) public static let iso8601Encoder: JSONEncoder = {
+    public static let encoder = JSONEncoder()
+    public static let decoder = JSONDecoder()
+    public static let iso8601Encoder: JSONEncoder = {
         let encoder = JSONEncoder()
         encoder.dateEncodingStrategy = .iso8601
         return encoder
     }()
-    nonisolated(unsafe) public static let iso8601Decoder: JSONDecoder = {
+    public static let iso8601Decoder: JSONDecoder = {
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
         return decoder

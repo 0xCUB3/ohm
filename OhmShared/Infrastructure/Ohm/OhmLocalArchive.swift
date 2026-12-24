@@ -77,12 +77,12 @@ struct OhmLocalArchive<Value: Codable & Sendable>: Sendable {
 /// Where archives are written, one after another, so an older value never lands on a newer one.
 private enum OhmLocalArchiveQueue {
     static let queue = DispatchQueue(label: "ohm.local-archive", qos: .userInitiated)
-    nonisolated(unsafe) static let encoder: JSONEncoder = {
+    static let encoder: JSONEncoder = {
         let encoder = JSONEncoder()
         encoder.dateEncodingStrategy = .iso8601
         return encoder
     }()
-    nonisolated(unsafe) static let decoder: JSONDecoder = {
+    static let decoder: JSONDecoder = {
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
         return decoder

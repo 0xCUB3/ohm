@@ -1,0 +1,16 @@
+{
+  "entries": [
+    {
+      "id": "cross-origin-iframe-native-input",
+      "category": "fixed",
+      "message": "Agent clicks, typing, and key presses now deliver trusted native input inside embedded cross-origin frames.",
+      "platforms": ["mac"]
+    },
+    {
+      "id": "palette-search-deduplicate-rebuilds",
+      "category": "improved",
+      "message": "Typing in the address bar and command palette avoids redundant result rebuilds when matches do not change.",
+      "platforms": ["mac"]
+    }
+  ]
+}

@@ -178,11 +178,16 @@ final class OrbitPaletteSearchEngine {
 
     private var rankedRows: [PaletteRankedRow] = []
     private(set) var inlineCompletion: AddressCompletion? = nil
-    private var lastQueryText: String = ""
     private var rankedOrigin: PaletteOrigin?
+    private var displayRevision = 0
 
+    /// Updated on every settled query for `rows(for:)` without invalidating SwiftUI
+    /// when the displayed rows, completion, and origin did not change.
+    @ObservationIgnored private var lastQueryText: String = ""
     /// The last suggestions a provider gave, and the words they were for.
     @ObservationIgnored private var answered: (text: String, suggestions: [String]) = ("", [])
+    @ObservationIgnored private var lastRequest:
+        (text: String, origin: PaletteOrigin, allowsCompletion: Bool, allowsRemoteSuggestions: Bool)?
     @ObservationIgnored private var sequence = 0
     @ObservationIgnored private var task: Task<Void, Never>?
 
@@ -192,17 +197,19 @@ final class OrbitPaletteSearchEngine {
         sequence &+= 1
         task?.cancel()
         task = nil
-        rankedOrigin = nil
+        lastRequest = nil
         answered = ("", [])
+        lastQueryText = ""
+        if rankedOrigin != nil { rankedOrigin = nil }
         if !rankedRows.isEmpty { rankedRows = [] }
         if inlineCompletion != nil { inlineCompletion = nil }
-        if !lastQueryText.isEmpty { lastQueryText = "" }
     }
 
     func cancel() {
         sequence &+= 1
         task?.cancel()
         task = nil
+        lastRequest = nil
     }
 
     func queryLocation(
@@ -233,6 +240,7 @@ final class OrbitPaletteSearchEngine {
     /// Keep the panel mounted during a prefix edit. These rows are for
     /// display only. Resolve every action through rows(for:) with live text.
     func displayRows(for text: String, origin: PaletteOrigin) -> [PaletteRankedRow] {
+        _ = displayRevision
         guard rankedOrigin == origin else { return [] }
         return Self.isEdit(text, of: lastQueryText) ? rankedRows : rows(for: text)
     }
@@ -265,6 +273,9 @@ final class OrbitPaletteSearchEngine {
         allowsCompletion: Bool,
         allowsRemoteSuggestions: Bool = true
     ) {
+        let request = (text, origin, allowsCompletion, allowsRemoteSuggestions)
+        if task != nil, let lastRequest, lastRequest == request { return }
+        lastRequest = request
         sequence &+= 1
         let revision = sequence
         task?.cancel()
@@ -297,27 +308,47 @@ final class OrbitPaletteSearchEngine {
             self.show(frame, for: text, origin: origin)
             guard let address, let url = URL(string: address) else {
                 self.answered = ("", [])
+                self.task = nil
                 return
             }
 
             try? await Task.sleep(for: .milliseconds(100))
             guard !Task.isCancelled else { return }
             let suggestions = await Self.suggestions(from: url, core: core)
+            guard !Task.isCancelled, revision == self.sequence else { return }
+            self.answered = (text, suggestions)
+            if suggestions.isEmpty && earlier.isEmpty {
+                self.task = nil
+                return
+            }
+            if !suggestions.isEmpty && suggestions == earlier {
+                self.task = nil
+                return
+            }
             frame = initial
             if !suggestions.isEmpty {
                 frame = await rank(with: PaletteRemoteReply(address: address, suggestions: suggestions)) ?? initial
             }
             guard !Task.isCancelled, revision == self.sequence else { return }
-            self.answered = (text, suggestions)
+            self.task = nil
             self.show(frame, for: text, origin: origin)
         }
     }
 
     private func show(_ frame: PaletteFrame?, for text: String, origin: PaletteOrigin) {
-        rankedOrigin = origin
-        rankedRows = frame?.groups.flatMap(\.rows) ?? []
-        inlineCompletion = frame?.continuation?.completion
+        let nextRows = frame?.groups.flatMap(\.rows) ?? []
+        let nextCompletion = frame?.continuation?.completion
+        let sameOrigin = rankedOrigin == origin
+        let sameRows = rankedRows == nextRows
+        let sameCompletion = inlineCompletion == nextCompletion
+        let wasPrefixEdit = sameOrigin && Self.isEdit(text, of: lastQueryText)
         lastQueryText = text
+        if !sameOrigin { rankedOrigin = origin }
+        if !sameRows { rankedRows = nextRows }
+        if !sameCompletion { inlineCompletion = nextCompletion }
+        if sameOrigin && sameRows && sameCompletion && !wasPrefixEdit && !nextRows.isEmpty {
+            displayRevision &+= 1
+        }
     }
 
     /// What the provider at `url` suggests, or nothing when it doesn't answer.

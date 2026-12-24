@@ -34,8 +34,19 @@ protocol EnginePageFrame {
     /// The site it shows, such as `https://pay.example`.
     var origin: String { get }
 
+    /// The URL this frame loaded, if known, to disambiguate sibling iframes sharing an origin.
+    var url: String? { get }
+
+    /// Enclosing child frames from the top document down; empty when directly inside the top document.
+    var ancestors: [any EnginePageFrame] { get }
+
     /// Runs `source`, the body of an async function, in the agent's world of the frame, and answers its value.
     func evaluate(_ source: String) async throws -> Any?
+}
+
+extension EnginePageFrame {
+    var url: String? { nil }
+    var ancestors: [any EnginePageFrame] { [] }
 }
 
 /// The pages attached to one engine's direct path, held weakly so each goes

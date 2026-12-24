@@ -2326,6 +2326,112 @@ public enum ProbeScript {
             with: PageMediaScript.mainMediaJSHelper + "\n" + PageMediaScript.summaryJSHelper
         )
 
+    /// Offsets a child-frame rect into its parent or top viewport coordinates, applying optional content scale.
+    public static func offsetRect(
+        _ rect: CGRect,
+        by origin: CGPoint,
+        scale: CGPoint = CGPoint(x: 1, y: 1)
+    ) -> CGRect {
+        let sx = scale.x.isFinite && scale.x > 0 ? scale.x : 1
+        let sy = scale.y.isFinite && scale.y > 0 ? scale.y : 1
+        return CGRect(
+            x: origin.x + rect.origin.x * sx,
+            y: origin.y + rect.origin.y * sy,
+            width: rect.size.width * sx,
+            height: rect.size.height * sy
+        )
+    }
+
+    /// Resolves the visible content-box `{ x, y, width, height, scaleX, scaleY }` of the child `<iframe>`/`<frame>`
+    /// matching `origin` (preferring an exact `url` match when provided), or `null` if missing or ambiguous.
+    public static func frameViewportOffsetScript(
+        origin: String,
+        url: String? = nil,
+        scrollIntoView: Bool = false
+    ) -> String {
+        let originJSON = encodeJSONString(origin.lowercased())
+        let urlJSON = encodeJSONString(url)
+        let scrollFlag = scrollIntoView ? "true" : "false"
+        return """
+            (() => {
+              const targetOrigin = \(originJSON);
+              const targetURL = \(urlJSON);
+              const scroll = \(scrollFlag);
+              let targetNoHash = null;
+              let targetPath = null;
+              if (targetURL) {
+                try {
+                  const parsed = new URL(targetURL);
+                  targetNoHash = parsed.origin + parsed.pathname + parsed.search;
+                  targetPath = parsed.pathname;
+                } catch (_) {}
+              }
+              const frames = [];
+              const collect = (root) => {
+                if (!root || typeof root.querySelectorAll !== 'function') return;
+                for (const el of root.querySelectorAll('iframe, frame')) frames.push(el);
+                for (const node of root.querySelectorAll('*')) {
+                  if (node.shadowRoot) collect(node.shadowRoot);
+                }
+              };
+              collect(document);
+              let bestLevel = -1;
+              let matches = [];
+              for (const el of frames) {
+                if (!el.isConnected) continue;
+                const rawSrc = el.getAttribute('src') || el.src || '';
+                if (!rawSrc) continue;
+                let resolved;
+                try { resolved = new URL(rawSrc, el.baseURI || document.baseURI); } catch (_) { continue; }
+                const elOrigin = String(resolved.origin || '').toLowerCase();
+                if (elOrigin !== targetOrigin) continue;
+                const r = el.getBoundingClientRect();
+                if (r.width <= 1 || r.height <= 1) continue;
+                const st = getComputedStyle(el);
+                if (st.display === 'none' || st.visibility === 'hidden' || st.opacity === '0') continue;
+                const noHash = resolved.origin + resolved.pathname + resolved.search;
+                const level =
+                  targetURL && resolved.href === targetURL ? 3
+                  : targetNoHash && noHash === targetNoHash ? 2
+                  : targetPath && resolved.pathname === targetPath ? 1
+                  : 0;
+                if (level > bestLevel) {
+                  bestLevel = level;
+                  matches = [el];
+                } else if (level === bestLevel) {
+                  matches.push(el);
+                }
+              }
+              if (matches.length !== 1) return null;
+              const el = matches[0];
+              let r = el.getBoundingClientRect();
+              if (scroll && (r.bottom <= 0 || r.top >= window.innerHeight || r.right <= 0 || r.left >= window.innerWidth)) {
+                try { el.scrollIntoView({ block: 'nearest', inline: 'nearest', behavior: 'instant' }); } catch (_) {}
+                r = el.getBoundingClientRect();
+              }
+              const st = getComputedStyle(el);
+              const bl = parseFloat(st.borderLeftWidth) || 0;
+              const bt = parseFloat(st.borderTopWidth) || 0;
+              const br = parseFloat(st.borderRightWidth) || 0;
+              const bb = parseFloat(st.borderBottomWidth) || 0;
+              const pl = parseFloat(st.paddingLeft) || 0;
+              const pt = parseFloat(st.paddingTop) || 0;
+              const pr = parseFloat(st.paddingRight) || 0;
+              const pb = parseFloat(st.paddingBottom) || 0;
+              const sx = el.offsetWidth > 0 && Number.isFinite(r.width / el.offsetWidth) && r.width > 0 ? r.width / el.offsetWidth : 1;
+              const sy = el.offsetHeight > 0 && Number.isFinite(r.height / el.offsetHeight) && r.height > 0 ? r.height / el.offsetHeight : 1;
+              return {
+                x: r.left + (bl + pl) * sx,
+                y: r.top + (bt + pt) * sy,
+                width: Math.max(0, r.width - (bl + pl + br + pr) * sx),
+                height: Math.max(0, r.height - (bt + pt + bb + pb) * sy),
+                scaleX: sx,
+                scaleY: sy,
+              };
+            })()
+            """
+    }
+
     private static func decodeRect(_ raw: Any?) -> CGRect? {
         guard let dict = raw as? [String: Any],
             let x = doubleValue(dict["x"]),

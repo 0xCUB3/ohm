@@ -26,8 +26,8 @@ final class OhmChatMover {
     private static let bundleName = "folder.bundle"
     private static let chatName = "chat.json"
     private static let pieceSize = 512 * 1024
-    private nonisolated(unsafe) static let encoder = JSONEncoder()
-    private nonisolated(unsafe) static let decoder = JSONDecoder()
+    private static let encoder = JSONEncoder()
+    private static let decoder = JSONDecoder()
 
     // MARK: - Variables
 

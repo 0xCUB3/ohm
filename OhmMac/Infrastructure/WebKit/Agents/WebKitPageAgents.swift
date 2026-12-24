@@ -207,14 +207,24 @@ final class WebKitPageAgents {
                 webView, Self.framesSelector, answer)
         }.root
         var found: [WebKitPageFrame] = []
-        func visit(_ node: NSObject, under parent: WKFrameInfo?) {
+        func visit(_ node: NSObject, under parent: WKFrameInfo?, ancestors: [WebKitPageFrame]) {
             guard let info = node.value(forKey: "info") as? WKFrameInfo else { return }
-            if let parent, Self.origin(of: info) != Self.origin(of: parent), !Self.origin(of: info).isEmpty {
-                found.append(WebKitPageFrame(info: info, origin: Self.origin(of: info), webView: webView))
+            let origin = Self.origin(of: info)
+            var nextAncestors = ancestors
+            if let parent, !origin.isEmpty {
+                let frame = WebKitPageFrame(
+                    info: info, origin: origin, url: info.request.url?.absoluteString,
+                    ancestors: ancestors, webView: webView)
+                if origin != Self.origin(of: parent) {
+                    found.append(frame)
+                }
+                nextAncestors.append(frame)
             }
-            for child in node.value(forKey: "childFrames") as? [NSObject] ?? [] { visit(child, under: info) }
+            for child in node.value(forKey: "childFrames") as? [NSObject] ?? [] {
+                visit(child, under: info, ancestors: nextAncestors)
+            }
         }
-        if let root { visit(root, under: nil) }
+        if let root { visit(root, under: nil, ancestors: []) }
         return found
     }
 
@@ -910,6 +920,8 @@ final class WebKitPageAgents {
 private struct WebKitPageFrame: EnginePageFrame {
     let info: WKFrameInfo
     let origin: String
+    let url: String?
+    let ancestors: [any EnginePageFrame]
     weak var webView: WKWebView?
 
     func evaluate(_ source: String) async throws -> Any? {

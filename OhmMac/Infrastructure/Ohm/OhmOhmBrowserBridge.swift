@@ -1206,10 +1206,9 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
                         tabID: tabID, page: page, probe: probe, desk: desk)
                     return (result, true)
                 }
-                if scripts == nil,
-                    let native = try await actNatively(
-                        kind, on: target, origin: known?.origin, tabID: tabID, expectedGeneration: expectedGeneration,
-                        page: page, probe: probe, point: place.at)
+                if let native = try await actNatively(
+                    kind, on: target, origin: known?.origin, tabID: tabID, expectedGeneration: expectedGeneration,
+                    page: page, probe: probe, point: place.at, frame: scripts?.frame)
                 {
                     return native
                 }
@@ -1254,7 +1253,7 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
             let pressed: PageActionResult
             if let native = try await actNatively(
                 .click, on: ref, origin: origin, tabID: tabID, expectedGeneration: nil,
-                page: page, probe: probe, point: nil)
+                page: page, probe: probe, point: nil, frame: nil)
             {
                 pressed = native.0
             } else {
@@ -1577,9 +1576,52 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
     /// as editors such as ProseMirror and Google Docs need. Nil leaves the
     /// action to the page script, as for a picker input or a key Ohm
     /// doesn't know; the flag says whether the engine's input was trusted.
+    private struct FrameTransform {
+        let origin: CGPoint
+        let scale: CGPoint
+        let bounds: CGRect
+    }
+
+    /// Resolves `frame`'s accumulated content-box offset, scale, and clipped bounds in the top-level viewport.
+    private func resolveFrameTransform(
+        for frame: any EnginePageFrame, on page: BrowserPage, scrollIntoView: Bool
+    ) async -> FrameTransform? {
+        let chain = frame.ancestors + [frame]
+        var origin = CGPoint.zero
+        var scale = CGPoint(x: 1, y: 1)
+        var clip: CGRect?
+        var parentProbe = self.probe(page)
+        for child in chain {
+            guard
+                let raw = try? await parentProbe.evaluateJSON(
+                    ProbeScript.frameViewportOffsetScript(
+                        origin: child.origin, url: child.url, scrollIntoView: scrollIntoView)) as? [String: Any],
+                let x = (raw["x"] as? NSNumber)?.doubleValue,
+                let y = (raw["y"] as? NSNumber)?.doubleValue,
+                let width = (raw["width"] as? NSNumber)?.doubleValue,
+                let height = (raw["height"] as? NSNumber)?.doubleValue
+            else { return nil }
+            let stepSX = (raw["scaleX"] as? NSNumber)?.doubleValue ?? 1
+            let stepSY = (raw["scaleY"] as? NSNumber)?.doubleValue ?? 1
+            let safeSX = stepSX.isFinite && stepSX > 0 ? stepSX : 1
+            let safeSY = stepSY.isFinite && stepSY > 0 ? stepSY : 1
+            let stepOrigin = CGPoint(x: origin.x + x * scale.x, y: origin.y + y * scale.y)
+            let frameRect = CGRect(
+                x: stepOrigin.x, y: stepOrigin.y, width: width * scale.x, height: height * scale.y)
+            let nextClip = clip?.intersection(frameRect) ?? frameRect
+            guard !nextClip.isNull, nextClip.width > 1, nextClip.height > 1 else { return nil }
+            clip = nextClip
+            origin = stepOrigin
+            scale = CGPoint(x: scale.x * safeSX, y: scale.y * safeSY)
+            parentProbe = OhmPageProbeExecutor(page: OhmFrameScripts(frame: child))
+        }
+        guard let clip else { return nil }
+        return FrameTransform(origin: origin, scale: scale, bounds: clip)
+    }
+
     private func actNatively(
         _ kind: PageActionKind, on ref: String, origin: String?, tabID: UUID, expectedGeneration: Int?,
-        page: BrowserPage, probe: OhmPageProbeExecutor, point: CGPoint?
+        page: BrowserPage, probe: OhmPageProbeExecutor, point: CGPoint?, frame: (any EnginePageFrame)?
     ) async throws -> (PageActionResult, Bool)? {
         let inputs: (PagePoint) -> [EnginePageInput]
         let preparing: PageActionKind
@@ -1600,13 +1642,43 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
         default:
             return nil
         }
+        var frameTransform: FrameTransform?
+        var preparePoint = point
+        if let frame, let point {
+            guard let resolved = await resolveFrameTransform(for: frame, on: page, scrollIntoView: true) else {
+                return nil
+            }
+            frameTransform = resolved
+            preparePoint = CGPoint(
+                x: (point.x - resolved.origin.x) / resolved.scale.x,
+                y: (point.y - resolved.origin.y) / resolved.scale.y)
+        }
         let prepared = try await probe.act(
-            ref: ref, action: preparing, expectedOrigin: origin, prepareOnly: true, point: point)
-        guard prepared.succeeded, let rect = prepared.rect else { return (prepared, true) }
+            ref: ref, action: preparing, expectedOrigin: origin, prepareOnly: true, point: preparePoint)
+        guard prepared.succeeded, let rawRect = prepared.rect else { return (prepared, true) }
+        var rect = rawRect
+        if let frame {
+            let resolved: FrameTransform
+            if let frameTransform {
+                resolved = frameTransform
+            } else if let found = await resolveFrameTransform(for: frame, on: page, scrollIntoView: true) {
+                resolved = found
+            } else {
+                return nil
+            }
+            rect = ProbeScript.offsetRect(rawRect, by: resolved.origin, scale: resolved.scale)
+            let center = CGPoint(x: rect.midX, y: rect.midY)
+            guard resolved.bounds.contains(center) else { return nil }
+            if let viewport = await viewportSize(of: page),
+                !CGRect(origin: .zero, size: viewport).contains(center)
+            {
+                return nil
+            }
+        }
         await mark(kind, at: rect, on: page, tabID: tabID)
         // The person sees where it goes before anything changes there.
         if Self.isOnScreen(page) { try await Task.sleep(for: OhmAgentPointerView.lead) }
-        if case .type(let text, let clearFirst) = kind, let editor = prepared.editor {
+        if frame == nil, case .type(let text, let clearFirst) = kind, let editor = prepared.editor {
             guard await mayAskEditors(of: page, tabID: tabID) else { return nil }
             try ensureSnapshotGeneration(expectedGeneration, for: tabID, ref: ref)
             let answer =
@@ -1616,10 +1688,6 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
             guard answer?["asked"] as? Bool == true else { return nil }
             let error = answer?["error"] as? String
             return (PageActionResult(succeeded: error == nil, error: error, rect: rect), true)
-        }
-        if case .type = kind, let point {
-            // Another site's frame takes the keyboard once it is pressed.
-            _ = await deliver([.click(at: PagePoint(x: point.x, y: point.y))], to: page)
         }
         if case .type = kind {
             let focused: String
@@ -1637,8 +1705,12 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
             guard !atomicOnlyTypes.contains(focused) else { return nil }
         }
         try ensureSnapshotGeneration(expectedGeneration, for: tabID, ref: ref)
-        let point = PagePoint(x: rect.midX, y: rect.midY)
-        guard let trusted = await deliver(inputs(point), to: page, paced: kind.isPress) else { return nil }
+        let targetPoint = PagePoint(x: rect.midX, y: rect.midY)
+        if case .type = kind, frame != nil || point != nil {
+            // Another site's frame takes the keyboard once it is pressed.
+            guard await deliver([.click(at: targetPoint)], to: page) == true else { return nil }
+        }
+        guard let trusted = await deliver(inputs(targetPoint), to: page, paced: kind.isPress) else { return nil }
         return (PageActionResult(succeeded: true, rect: rect, navigatedURL: page.live.url), trusted)
     }
 

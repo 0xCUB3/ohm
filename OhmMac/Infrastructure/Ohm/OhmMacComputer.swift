@@ -712,7 +712,7 @@ actor OhmMacComputer {
 
     // MARK: - Actions - Answers
 
-    private nonisolated(unsafe) static let answerEncoder: JSONEncoder = {
+    private static let answerEncoder: JSONEncoder = {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
         return encoder

@@ -175,7 +175,7 @@ extension PageAutofilling {
     /// already. It then takes the username its form was sent with, which the
     /// form may not have held when the password was made.
     func keepsStrongPassword(_ submitted: BrowserCredentialSaveCandidate, in browser: BrowserStore) async -> Bool {
-        guard let page, let made = strongPassword, made.password == submitted.password,
+        guard page != nil, let made = strongPassword, made.password == submitted.password,
             made.login.origins.contains(submitted.origin)
         else { return false }
         strongPassword = nil

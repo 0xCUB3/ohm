@@ -1183,6 +1183,60 @@ struct OhmPageProbeTests {
             #expect(await page.page("document.title") == "pressed")
         }
 
+        @Test("Cross-origin iframe viewport offset accounts for border, padding, scale, and disambiguates siblings")
+        func frameViewportOffsetScriptResolvesCleanly() async {
+            let page = await LiveProbePage(
+                html: """
+                    <style>
+                      body { margin: 0; }
+                      iframe { display: block; border: 0; padding: 0; }
+                    </style>
+                    <iframe src="https://auth.example/hidden" style="width:0;height:0;border:0"></iframe>
+                    <iframe id="login" src="https://auth.example/signin?a=1" style="margin:20px 0 0 30px;width:300px;height:200px;border:4px solid black;padding:6px;box-sizing:content-box"></iframe>
+                    <iframe id="scaled" src="https://scaled.example/embed" style="margin:10px 0 0 10px;width:200px;height:100px;transform:scale(0.5);transform-origin:top left"></iframe>
+                    <iframe src="https://dup.example/one" style="width:100px;height:60px"></iframe>
+                    <iframe src="https://dup.example/two" style="width:100px;height:60px"></iframe>
+                    """)
+            let login =
+                await page.run(
+                    ProbeScript.frameViewportOffsetScript(
+                        origin: "https://auth.example", url: "https://auth.example/signin?a=1")) as? [String: Any]
+            let lx = (login?["x"] as? NSNumber)?.doubleValue ?? -1
+            let ly = (login?["y"] as? NSNumber)?.doubleValue ?? -1
+            let lw = (login?["width"] as? NSNumber)?.doubleValue ?? -1
+            let lh = (login?["height"] as? NSNumber)?.doubleValue ?? -1
+            #expect(lx == 40)
+            #expect(ly == 30)
+            #expect(lw == 300)
+            #expect(lh == 200)
+            let childRect = CGRect(x: 10, y: 20, width: 100, height: 30)
+            let mapped = ProbeScript.offsetRect(childRect, by: CGPoint(x: lx, y: ly))
+            #expect(mapped == CGRect(x: 50, y: 50, width: 100, height: 30))
+
+            let scaled =
+                await page.run(
+                    ProbeScript.frameViewportOffsetScript(origin: "https://scaled.example")
+                ) as? [String: Any]
+            let sx = (scaled?["scaleX"] as? NSNumber)?.doubleValue ?? -1
+            let sy = (scaled?["scaleY"] as? NSNumber)?.doubleValue ?? -1
+            #expect(abs(sx - 0.5) < 0.01)
+            #expect(abs(sy - 0.5) < 0.01)
+            let scaledMapped = ProbeScript.offsetRect(
+                CGRect(x: 20, y: 10, width: 40, height: 20),
+                by: CGPoint(x: 100, y: 200), scale: CGPoint(x: sx, y: sy))
+            #expect(scaledMapped == CGRect(x: 110, y: 205, width: 20, height: 10))
+
+            let dupExact =
+                await page.run(
+                    ProbeScript.frameViewportOffsetScript(
+                        origin: "https://dup.example", url: "https://dup.example/two")) as? [String: Any]
+            #expect(dupExact != nil)
+
+            let dupAmbiguous = await page.run(
+                ProbeScript.frameViewportOffsetScript(origin: "https://dup.example"))
+            #expect(dupAmbiguous == nil || dupAmbiguous is NSNull)
+        }
+
         @Test("Disabled and read-only targets fail identically in prepare (Compatibility) and execute (Fast)")
         func disabledAndReadOnlyGuard() async {
             let page = await LiveProbePage(

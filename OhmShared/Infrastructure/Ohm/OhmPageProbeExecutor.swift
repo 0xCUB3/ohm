@@ -62,7 +62,7 @@ struct OhmPageProbeExecutor {
         let metadata: [String: String]
     }
 
-    private nonisolated(unsafe) static let decoder = JSONDecoder()
+    private static let decoder = JSONDecoder()
 
     /// The page's readable text from `offset` on, with its links and media,
     /// read without moving it.
