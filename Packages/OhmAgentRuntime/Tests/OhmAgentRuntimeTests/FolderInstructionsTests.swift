@@ -142,6 +142,35 @@ final class FolderInstructionsTests {
         #expect(request.folderBrief?.contains("too long: \(folder.path)/CLAUDE.md") == true)
     }
 
+    @Test("Loads user-global rules before folder rules and deduplicates symlinks")
+    func userGlobalRules() throws {
+        let home = root.appending(path: "home", directoryHint: .isDirectory)
+        let project = home.appending(path: "projects/app", directoryHint: .isDirectory)
+        try write("GLOBAL_AGENTS", to: "home/.agents/AGENTS.md")
+        try write("GLOBAL_CLAUDE", to: "home/.claude/CLAUDE.md")
+        try write("GLOBAL_CODEX", to: "home/.codex/AGENTS.md")
+        try FileManager.default.createDirectory(
+            at: home.appending(path: ".gemini", directoryHint: .isDirectory), withIntermediateDirectories: true)
+        try FileManager.default.createSymbolicLink(
+            at: home.appending(path: ".gemini/GEMINI.md"),
+            withDestinationURL: home.appending(path: ".agents/AGENTS.md"))
+        try write("LOCAL_AGENTS", to: "home/projects/app/AGENTS.md")
+
+        let read = FolderInstructions(of: project, home: home)
+        let text = try #require(read.text)
+        #expect(text.components(separatedBy: "GLOBAL_AGENTS").count == 2)
+        #expect(text.contains("GLOBAL_CLAUDE"))
+        #expect(text.contains("GLOBAL_CODEX"))
+        #expect(!text.contains(".gemini/GEMINI.md"))
+        let globalRange = try #require(text.range(of: "GLOBAL_AGENTS"))
+        let claudeRange = try #require(text.range(of: "GLOBAL_CLAUDE"))
+        let codexRange = try #require(text.range(of: "GLOBAL_CODEX"))
+        let localRange = try #require(text.range(of: "LOCAL_AGENTS"))
+        #expect(globalRange.lowerBound < claudeRange.lowerBound)
+        #expect(claudeRange.lowerBound < codexRange.lowerBound)
+        #expect(codexRange.lowerBound < localRange.lowerBound)
+    }
+
     @Test("A session keeps the instructions it began with, and hears of each change once, as the lines that changed")
     func changes() throws {
         let plan = (1...40).map { "- step \($0)" }
