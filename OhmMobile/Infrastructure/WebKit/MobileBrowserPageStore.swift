@@ -59,6 +59,17 @@ final class MobileBrowserPageStore:
     /// The window this store hosts pages for. Its pages open through the core
     /// from this window, in its workspace.
     @ObservationIgnored let browser: BrowserStore
+    /// The window showing this store's scene, used by extensions for popovers
+    /// and window geometry.
+    @ObservationIgnored weak var boundWindow: UIWindow?
+
+    var windowID: UUID { browser.windowID }
+    var presentationWindow: UIWindow? { boundWindow ?? activePage?.webView.window }
+
+    /// The live page of tab `tabID`, if it has one.
+    func residentPage(ofTab tabID: UUID) -> MobileBrowserPage? {
+        host.page(for: tabID)
+    }
 
     // MARK: - Initializers
 

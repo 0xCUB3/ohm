@@ -109,7 +109,8 @@ private final class BrowserMobileApplication {
             return intelligence
         }
         self.ohm = ohm
-        core.engines.register(WebKitEngineBinding(keepsProfilesInMemory: usesIsolatedLaunch), isDefault: true)
+        let webKit = WebKitEngineBinding(keepsProfilesInMemory: usesIsolatedLaunch, runsExtensions: true)
+        core.engines.register(webKit, isDefault: true)
         BrowserDeviceAppearanceStore.shared.adopt(into: core, environment: launchEnvironment)
         let legacyDevice = BrowserLegacyDeviceDefaults.read(for: launchEnvironment)
         BrowserLinkPreferenceStore.adopt(legacyDevice.linkPreferences, into: core)
@@ -183,6 +184,19 @@ private final class BrowserMobileApplication {
         self.permissionCenter = permissionCenter
         let pageStoreRegistry = MobileBrowserPageStoreRegistry(primary: pages)
         self.pageStoreRegistry = pageStoreRegistry
+        let openWindows: @MainActor () -> [MobileBrowserPageStore] = { [weak pageStoreRegistry] in
+            pageStoreRegistry?.normalStores ?? []
+        }
+        let extensionStore = WebKitExtensionStore(
+            binding: webKit,
+            folder: usesIsolatedLaunch
+                ? nil
+                : try? BrowserStore.sessionDirectory(for: launchEnvironment)?.deletingLastPathComponent()
+                    .appendingPathComponent("Extensions", isDirectory: true),
+            windows: openWindows,
+            isLocked: { [weak spaceAccess] in spaceAccess?.isLocked($0) ?? true })
+        webKit.extensions = extensionStore
+        core.engines.extensions = BrowserExtensions(places: [extensionStore], core: core, windows: openWindows)
         self.mediaSessions = mediaSessions
         self.downloads = downloads
         self.privateDownloads = privateDownloads

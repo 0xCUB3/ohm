@@ -1,4 +1,3 @@
-import AppKit
 import WebKit
 
 /// Runs the profiles' extensions in WebKit's pages. Each profile keeps its
@@ -38,13 +37,13 @@ final class WebKitExtensionStore: NSObject, WebKitExtensionHosting {
     private let folder: URL
     private let packages: WebKitExtensionPackages
     /// The open browser windows, the front one first.
-    private let windows: @MainActor () -> [BrowserPagePool]
+    private let windows: @MainActor () -> [BrowserPlatformPagePool]
     private let isLocked: @MainActor (SpaceModel) -> Bool
     private var profiles: [UUID: WebKitExtensionProfile] = [:]
     private var installs: [UUID: Install] = [:]
     private var questions: [UUID: Question] = [:]
     /// The artwork of extensions that aren't running, read from their packages.
-    private var icons: [String: NSImage] = [:]
+    private var icons: [String: BrowserExtensionImage] = [:]
     /// Newer versions that ask for more than the person gave, by profile.
     private var held: [UUID: Set<String>] = [:]
     private var updates: Task<Void, Never>?
@@ -53,13 +52,13 @@ final class WebKitExtensionStore: NSObject, WebKitExtensionHosting {
     private let popup = WebKitExtensionPopup()
 
     var core: OhmKernel? { binding?.core }
-    var extensions: BrowserExtensions? { core?.engines.macExtensions }
+    var extensions: BrowserExtensions? { core?.engines.browserExtensions }
 
     // MARK: - Initializers
 
     /// A host keeping its extensions in `folder`, or nowhere past this launch without one.
     init(
-        binding: WebKitEngineBinding, folder: URL?, windows: @escaping @MainActor () -> [BrowserPagePool],
+        binding: WebKitEngineBinding, folder: URL?, windows: @escaping @MainActor () -> [BrowserPlatformPagePool],
         isLocked: @escaping @MainActor (SpaceModel) -> Bool
     ) {
         self.binding = binding
@@ -101,7 +100,7 @@ final class WebKitExtensionStore: NSObject, WebKitExtensionHosting {
         profiles.values.first { $0.identifier(of: context) != nil }
     }
 
-    private func pools(showing profileID: UUID) -> [BrowserPagePool] {
+    private func pools(showing profileID: UUID) -> [BrowserPlatformPagePool] {
         windows().filter { pool in
             guard let space = pool.browser.shownSpace else { return false }
             return space.profileID == profileID && !isLocked(space)
@@ -231,7 +230,7 @@ final class WebKitExtensionStore: NSObject, WebKitExtensionHosting {
                     question: ExtensionInstallQuestion(
                         extensionID: install.extensionID, name: web.displayName ?? "", version: web.version ?? "",
                         summary: web.displayDescription ?? "", permissions: web.accessDescriptions,
-                        icon: web.icon(for: CGSize(width: 64, height: 64))?.tiffRepresentation,
+                        icon: web.icon(for: CGSize(width: 64, height: 64))?.extensionIconData,
                         canWithholdSiteAccess: !web.allRequestedMatchPatterns.isEmpty, withholdsSiteAccess: false)))
         }
     }
@@ -323,14 +322,14 @@ final class WebKitExtensionStore: NSObject, WebKitExtensionHosting {
 
 @available(macOS 15.4, *)
 extension WebKitExtensionStore: BrowserExtensionPlace {
-    func action(of extensionID: String, for page: BrowserPage?, in pool: BrowserPagePool, space: SpaceModel)
-        -> BrowserExtensionAction?
-    {
+    func action(
+        of extensionID: String, for page: BrowserPlatformPage?, in pool: BrowserPlatformPagePool, space: SpaceModel
+    ) -> BrowserExtensionAction? {
         profiles[space.profileID]?.action(of: extensionID, in: pool)
     }
 
     /// The artwork from the extension's package, which needs nothing running.
-    func icon(of extensionID: String, in space: SpaceModel) async -> NSImage? {
+    func icon(of extensionID: String, in space: SpaceModel) async -> BrowserExtensionImage? {
         if let icon = icons[extensionID] { return icon }
         guard let profile = opened(space.profileID), let record = profile.record(extensionID),
             let web = try? await profile.web(of: record)
@@ -341,7 +340,9 @@ extension WebKitExtensionStore: BrowserExtensionPlace {
 
     /// Runs the extension's action on the tab `pool` shows, as a click on its
     /// icon does. One whose popup shows closes it.
-    func perform(_ extensionID: String, for page: BrowserPage?, in pool: BrowserPagePool, space: SpaceModel) {
+    func perform(
+        _ extensionID: String, for page: BrowserPlatformPage?, in pool: BrowserPlatformPagePool, space: SpaceModel
+    ) {
         guard !popup.closes(extensionID), let profile = opened(space.profileID) else { return }
         pages.personActed()
         Task {
@@ -350,8 +351,8 @@ extension WebKitExtensionStore: BrowserExtensionPlace {
         }
     }
 
-    func shownPopup(in pool: BrowserPagePool) -> String? { popup.shown(in: pool.presentationWindow) }
-    func closePopup(in pool: BrowserPagePool) { popup.close() }
+    func shownPopup(in pool: BrowserPlatformPagePool) -> String? { popup.shown(in: pool.presentationWindow) }
+    func closePopup(in pool: BrowserPlatformPagePool) { popup.close() }
 
     func openOptions(_ extensionID: String, in space: SpaceModel) {
         guard let profile = opened(space.profileID) else { return }
@@ -362,12 +363,14 @@ extension WebKitExtensionStore: BrowserExtensionPlace {
         }
     }
 
-    /// Runs the shortcut an extension of the page's profile binds to `event`.
-    func performShortcut(for event: NSEvent, page: BrowserPage) -> Bool {
-        guard let profile = profiles[page.profileID] else { return false }
-        pages.personActed()
-        return profile.records.contains { profile.contexts[$0.id]?.performCommand(for: event) == true }
-    }
+    #if os(macOS)
+        /// Runs the shortcut an extension of the page's profile binds to `event`.
+        func performShortcut(for event: BrowserExtensionKeyEvent, page: BrowserPage) -> Bool {
+            guard let profile = profiles[page.profileID] else { return false }
+            pages.personActed()
+            return profile.records.contains { profile.contexts[$0.id]?.performCommand(for: event) == true }
+        }
+    #endif
 
     func holdsUpdate(of extensionID: String, in space: SpaceModel) -> Bool {
         held[space.profileID]?.contains(extensionID) == true
@@ -432,10 +435,17 @@ extension WebKitExtensionStore: WKWebExtensionControllerDelegate {
         for context: WKWebExtensionContext
     ) async throws {
         guard let profile = profile(of: context), let extensionID = profile.identifier(of: context),
-            let popover = action.popupPopover, let window = pools(showing: profile.id).first?.presentationWindow,
-            let source = BrowserExtensionAnchor.source(for: extensionID, in: window)
+            let window = pools(showing: profile.id).first?.presentationWindow
         else { return }
-        popup.show(popover, of: extensionID, from: source)
+        #if os(macOS)
+            guard let popover = action.popupPopover,
+                let source = BrowserExtensionAnchor.source(for: extensionID, in: window)
+            else { return }
+            popup.show(popover, of: extensionID, from: source)
+        #else
+            guard let viewController = action.popupViewController else { return }
+            popup.show(viewController, of: extensionID, in: window)
+        #endif
     }
 
     func webExtensionController(
@@ -477,15 +487,8 @@ extension WebKitExtensionStore: WKWebExtensionControllerDelegate {
     /// Asks the person about access an extension wants beyond what it had.
     private func allows(_ access: [String], for context: WKWebExtensionContext) async -> Bool {
         let name = context.webExtension.displayName ?? String(localized: "An extension")
-        let alert = NSAlert()
-        alert.messageText = String(localized: "“\(name)” wants more access")
-        alert.informativeText = access.map { "• \($0)" }.joined(separator: "\n")
-        alert.addButton(withTitle: String(localized: "Allow"))
-        alert.addButton(withTitle: String(localized: "Don’t Allow"))
         guard let extensions else { return false }
-        return await withCheckedContinuation { continuation in
-            extensions.present(alert) { continuation.resume(returning: $0) }
-        }
+        return await extensions.allowsMoreAccess(name: name, access: access)
     }
 
     private func remember(

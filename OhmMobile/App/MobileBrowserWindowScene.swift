@@ -66,7 +66,8 @@ struct MobileBrowserWindowScene: View {
         browserSurface
             .background {
                 MobileWindowAppearance(
-                    colorScheme: workspaceKind.isPrivate ? .dark : BrowserDeviceAppearanceStore.shared.colorScheme)
+                    colorScheme: workspaceKind.isPrivate ? .dark : BrowserDeviceAppearanceStore.shared.colorScheme,
+                    onWindow: { [weak pages = model.pages] window in pages?.boundWindow = window })
             }
             .environment(model.browser.core)
             .environment(model.browser.core.engines)
