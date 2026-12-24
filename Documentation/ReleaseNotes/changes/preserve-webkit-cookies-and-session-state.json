@@ -2,7 +2,7 @@
   "entries": [
     {
       "id": "preserve-webkit-cookies-and-session-state",
-      "kind": "fixed",
+      "category": "fixed",
       "platforms": ["mac", "ios"],
       "message": "WebKit spaces now keep session preferences like YouTube theater mode across tab closes and restarts, and flush cookies cleanly before quitting."
     }
