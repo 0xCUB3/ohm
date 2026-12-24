@@ -1,6 +1,11 @@
 import Foundation
 
-extension PageLiveState {
+extension PageLiveStateModel {
+    // MARK: - Static Variables
+
+    /// What a page the core doesn't hold yet shows.
+    static let blank = PageLiveStateModel(.blank)
+
     // MARK: - Variables
 
     /// The address of the document the page shows.

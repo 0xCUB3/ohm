@@ -260,7 +260,8 @@ internal static class SwiftEmitter {
     /// SwiftUI can render while a change is announced, so a view rendered
     /// there reads the new value instead of keeping the old one; and an equal
     /// value notifies no observer whatever the Observation runtime does with
-    /// equal writes. The identity is fixed.
+    /// equal writes. The identity is fixed. A field that is an observed record
+    /// itself is a model of its own, so its readers hear only of its fields too.
     private static void EmitModel(StringBuilder code, ContractRecord record, HashSet<Type> equatable) {
         if (!equatable.Contains(record.Type))
             throw new ContractSchemaException($"{record.Name}: an [Observed] record compares its fields, so none may hold an intent or a query.");
@@ -268,14 +269,16 @@ internal static class SwiftEmitter {
         var labels = InitializerLabels(record);
         var fields = record.Wire.Select((field, index) => (Label: labels[index], Name: Local(field.Name),
             Storage: $"{Naming.SwiftMember(field.Name)}{ObservedStorageSuffix}", Type: TypeName(field.Type),
-            IsIdentity: field.Name == ContractRecord.IdentityField)).ToList();
-        var observed = fields.Where(field => !field.IsIdentity).ToList();
+            IsIdentity: field.Name == ContractRecord.IdentityField,
+            IsModel: field.Type is RecordField part && part.Type.IsDefined(typeof(Contracts.ObservedAttribute), inherit: false))).ToList();
+        var observed = fields.Where(field => !field.IsIdentity && !field.IsModel).ToList();
         code.Append('\n').Append($"/// `{record.Name}` as an object views observe field by field. `update` stores each\n");
         code.Append("/// field that differs before it announces the change, and announces nothing for a\n");
         code.Append("/// field that keeps its value.\n");
         code.Append("@MainActor\n@Observable\n");
         code.Append($"final class {model}: {ObservedModelProtocol}{(record.IsIdentified ? ", Identifiable" : "")} {{\n");
-        foreach (var field in fields.Where(field => field.IsIdentity)) code.Append($"    let {field.Name}: {field.Type}\n");
+        foreach (var field in fields.Where(field => field.IsIdentity || field.IsModel))
+            code.Append($"    let {field.Name}: {field.Type}{(field.IsModel ? "Model" : "")}\n");
         foreach (var field in observed) {
             code.Append($"    var {field.Name}: {field.Type} {{\n");
             code.Append($"        access(keyPath: \\.{field.Name})\n");
@@ -285,14 +288,17 @@ internal static class SwiftEmitter {
         if (observed.Count > 0) code.Append('\n');
         foreach (var field in observed) code.Append($"    @ObservationIgnored private var {field.Storage}: {field.Type}\n");
         code.Append('\n').Append($"    var value: {record.Name} {{\n");
-        code.Append(Wrapped($"        {record.Name}(", ")", [.. fields.Select(field => $"{field.Label}: {field.Name}")])).Append('\n');
+        code.Append(Wrapped($"        {record.Name}(", ")", [.. fields.Select(field => $"{field.Label}: {field.Name}{(field.IsModel ? ".value" : "")}")])).Append('\n');
         code.Append("    }\n");
         code.Append('\n').Append($"    init(_ value: {record.Name}) {{\n");
-        foreach (var field in fields) code.Append($"        {(field.IsIdentity ? field.Name : field.Storage)} = value.{field.Name}\n");
+        foreach (var field in fields)
+            code.Append(field.IsModel ? $"        {field.Name} = {field.Type}Model(value.{field.Name})\n"
+                : $"        {(field.IsIdentity ? field.Name : field.Storage)} = value.{field.Name}\n");
         code.Append("    }\n");
         code.Append('\n').Append($"    func update(_ value: {record.Name}) {{\n");
         foreach (var field in fields.Where(field => field.IsIdentity))
             code.Append($"        precondition(value.{field.Name} == {field.Name}, \"A {model} takes only its own {record.Name}'s values.\")\n");
+        foreach (var field in fields.Where(field => field.IsModel)) code.Append($"        {field.Name}.update(value.{field.Name})\n");
         foreach (var field in observed) {
             code.Append($"        if {field.Storage} != value.{field.Name} {{\n");
             code.Append($"            {field.Storage} = value.{field.Name}\n");
