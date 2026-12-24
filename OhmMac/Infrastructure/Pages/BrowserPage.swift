@@ -590,21 +590,26 @@ final class BrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
             && !tab.hasCurrentAutomaticFavicon
             && live.url != nil
             && !live.isLoading
-        if faviconData != tab.displayFaviconData
+        let iconChanged =
+            faviconData != tab.displayFaviconData
             || navigationContext?.iconMode != tab.state.iconMode
             || navigationContext?.tabID != tab.id
-        {
+        if iconChanged {
             faviconSession?.invalidate()
             faviconData = tab.displayFaviconData
         }
-        navigationContext = BrowserPageNavigationContext(
+        let nextContext = BrowserPageNavigationContext(
             tab: tab.state,
             spaceID: spaceID,
             profileID: profileID
         )
-        linkDrag?.contextDidChange()
-        autofill?.reportFilledSecrets()
-        if previousTitle != navigationContext?.title {
+        let contextChanged = navigationContext != nextContext
+        navigationContext = nextContext
+        if contextChanged || iconChanged {
+            linkDrag?.contextDidChange()
+            autofill?.reportFilledSecrets()
+        }
+        if previousTitle != nextContext.title {
             mediaSessionCoordinator?.ownerTitleDidChange()
         }
         if shouldRefreshAutomaticIcon {

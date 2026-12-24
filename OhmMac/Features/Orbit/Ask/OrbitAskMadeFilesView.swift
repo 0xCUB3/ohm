@@ -47,16 +47,23 @@ struct OrbitAskMadeFilesView: View {
 
     // MARK: - Subviews
 
+    @State private var icons: [String: NSImage] = [:]
+
     /// A tab opens what it can show and the preview the rest, so a script an agent wrote never runs from here.
     private func row(_ file: URL) -> some View {
         Button {
             if file.opensAsPage, let open = tabs.open { open(file) } else { previewed = file }
         } label: {
             HStack(spacing: 8) {
-                Image(nsImage: NSWorkspace.shared.icon(forFile: file.path))
-                    .resizable()
-                    .frame(width: 20, height: 20)
-                    .accessibilityHidden(true)
+                Group {
+                    if let icon = icons[file.path] {
+                        Image(nsImage: icon).resizable()
+                    } else {
+                        Image(systemName: "doc").foregroundStyle(.secondary)
+                    }
+                }
+                .frame(width: 20, height: 20)
+                .accessibilityHidden(true)
                 Text(verbatim: file.lastPathComponent)
                     .font(.system(size: 13))
                     .lineLimit(1)
@@ -66,6 +73,14 @@ struct OrbitAskMadeFilesView: View {
             .padding(.vertical, 5)
             .background(.fill.quaternary, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
             .contentShape(Rectangle())
+        }
+        .task(id: file.path) {
+            let path = file.path
+            guard icons[path] == nil else { return }
+            let icon = await Task.detached(priority: .utility) {
+                NSWorkspace.shared.icon(forFile: path)
+            }.value
+            icons[path] = icon
         }
         .buttonStyle(.plain)
         .help(file.path)

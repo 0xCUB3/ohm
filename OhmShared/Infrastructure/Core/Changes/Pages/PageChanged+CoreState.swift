@@ -6,7 +6,12 @@ extension PageChanged {
     /// change to it, so a change for a page the state does not hold is about
     /// one already removed and changes nothing.
     @MainActor func apply(to state: CoreState) {
-        state.pages[self.page.id]?.update(self.page)
+        guard let existing = state.pagesStorage[self.page.id] else { return }
+        let oldTabID = existing.tabID
+        let oldPhase = existing.phase
+        existing.update(self.page)
+        state.indexPageChanged(
+            pageID: self.page.id, from: oldTabID, to: self.page.tabID, phaseChanged: oldPhase != self.page.phase)
     }
 
     @MainActor func apply(to core: OhmKernel, in batch: inout CoreChangeBatch) {

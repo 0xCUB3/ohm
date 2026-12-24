@@ -1,0 +1,16 @@
+{
+  "entries": [
+    {
+      "id": "faster-tab-close-click",
+      "category": "improved",
+      "platforms": ["mac"],
+      "message": "Clicking a tab's close button removes the tab more quickly without waiting on drag tracking."
+    },
+    {
+      "id": "smoother-loading-multiple-pages",
+      "category": "improved",
+      "platforms": ["mac", "ios"],
+      "message": "Reduces main-thread work from title, favicon, and media session updates while multiple pages load."
+    }
+  ]
+}

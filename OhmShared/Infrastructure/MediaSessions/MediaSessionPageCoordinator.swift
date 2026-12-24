@@ -72,9 +72,11 @@ final class BrowserMediaSessionPageCoordinator {
     }
 
     /// A custom tab rename is Ohm state rather than page Media Session state.
-    /// Ask the same bounded bridge for a fresh sequenced event so the shared
-    /// store can publish the new owner title without creating another truth.
+    /// Ask the same bounded bridge for a fresh sequenced event only when the
+    /// page already publishes a media session, avoiding a JS and core round
+    /// trip on ordinary pages.
     func ownerTitleDidChange() {
+        guard let owner = owner(), store.hasSession(for: owner) else { return }
         emitCurrentState()
     }
 

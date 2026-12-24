@@ -50,6 +50,8 @@ final class BrowserWindowToolbar: NSObject {
     private var visibility: [NSToolbarItem.Identifier: NSKeyValueObservation] = [:]
     /// How often a button went to the overflow menu or came back while the page was as wide as it is.
     private var flips = 0
+    /// Last Ask divider threshold state, so pane resizes only re-arrange when a threshold flips.
+    private var lastAskArrangementState: (besideAsk: Bool, showsAskItems: Bool)?
 
     /// How narrow and how wide the address field may be. AppKit takes the last button before a divider out for want
     /// of a point or two, finds that it fits, and puts it back, in every layout from then on. A field that gives up a
@@ -291,9 +293,20 @@ final class BrowserWindowToolbar: NSObject {
     }
 
     @objc private func paneMoved() {
-        if state.style == .items { fitLocation() }
-        // The split is in the middle of its own layout here.
-        Task { if state.style == .items { arrange(arrangement.items(showing: shownExtensions)) } }
+        if state.style == .items {
+            fitLocation()
+            let width = askWidth
+            let items = arrangement.items(showing: shownExtensions)
+            let nextState = (
+                besideAsk: width >= BrowserToolbarArrangement.dividingWidth(for: items),
+                showsAskItems: width >= Self.askItemsWidth
+            )
+            if lastAskArrangementState.map({ $0 != nextState }) ?? true {
+                lastAskArrangementState = nextState
+                // The split is in the middle of its own layout here.
+                Task { if state.style == .items { arrange(arrangement.items(showing: shownExtensions)) } }
+            }
+        }
         // A pane has its whole width for a moment before it starts to slide in.
         settling?.cancel()
         settling = Task {

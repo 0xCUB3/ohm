@@ -140,12 +140,47 @@ struct OrbitCommandPaletteOverlay: View {
 
     var body: some View {
         if fieldOnly {
-            let rows = activeMode == .search ? buildSections().flatMap(\.rows) : []
+            let rows =
+                activeMode == .search && !floating ? inlineCompletionTopRow() : []
             addressField(flatRows: rows)
                 .background { ToolbarFieldAnchor(controller: controller).allowsHitTesting(false) }
         } else {
             resultOverlay
         }
+    }
+
+    private func inlineCompletionTopRow() -> [DropdownRow] {
+        guard let c = activeInlineCompletion else { return [] }
+        let display = c.typed + c.suffix
+        let key = OrbitPaletteCompletionHelper.historyDedupKey(for: c.accepted)
+        let host = OrbitPaletteCompletionHelper.normalizedHost(for: c.accepted) ?? display
+        let space = model.browser.shownSpace.flatMap { model.spaceAccess.isLocked($0) ? nil : $0 }
+        let title = space?.groupHistory.first {
+            OrbitPaletteCompletionHelper.historyDedupKey(for: $0.url) == key
+        }?.title
+        let resolvedTitle = (title?.isEmpty == false) ? title! : display
+        let favicons = model.browser.core.state.favicons
+        var faviconData: Data?
+        for candidate in model.browser.spaceModels where !model.spaceAccess.isLocked(candidate) {
+            for tab in candidate.tabs.models {
+                guard tab.url.flatMap(OrbitPaletteCompletionHelper.normalizedHost(for:)) == host,
+                    let data = favicons.icon(of: tab.id)?.data
+                else { continue }
+                faviconData = data
+                break
+            }
+            if faviconData != nil { break }
+        }
+        return [
+            DropdownRow(
+                id: "top-\(c.accepted)",
+                title: resolvedTitle,
+                subtitle: host,
+                symbol: "globe",
+                faviconData: faviconData,
+                action: .navigation(.openAddress(c.accepted))
+            )
+        ]
     }
 
     private var resultOverlay: some View {
@@ -1193,11 +1228,21 @@ private struct ToolbarFieldAnchor: NSViewRepresentable {
 
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
-            NotificationCenter.default.removeObserver(self, name: NSWindow.didUpdateNotification, object: nil)
+            let center = NotificationCenter.default
+            center.removeObserver(self, name: NSWindow.didResizeNotification, object: nil)
+            center.removeObserver(self, name: NSView.frameDidChangeNotification, object: self)
+            postsFrameChangedNotifications = true
             guard let window else { return }
-            NotificationCenter.default.addObserver(
-                self, selector: #selector(measure), name: NSWindow.didUpdateNotification, object: window)
+            center.addObserver(
+                self, selector: #selector(measure), name: NSWindow.didResizeNotification, object: window)
+            center.addObserver(
+                self, selector: #selector(measure), name: NSView.frameDidChangeNotification, object: self)
             DispatchQueue.main.async { [weak self] in self?.measure() }
+        }
+
+        override func layout() {
+            super.layout()
+            measure()
         }
 
         @objc private func measure() {

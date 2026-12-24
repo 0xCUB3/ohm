@@ -637,7 +637,7 @@ struct OrbitMacShellView: View {
         let searching = layout.showsSidebar && paletteController.isPresented && !model.selectedSpaceIsLocked
         return VStack(spacing: 0) {
             if !isReaderFocusMode && tabs.needsStrip
-                && layout.hasSeparateStrip(supportsInlineEditing: tabs.supportsInlineEditing)
+                && layout.hasSeparateStrip(supportsInlineEditing: OrbitTopbarView.supportsInlineEditing(in: model))
             {
                 tabs
                 Divider()
