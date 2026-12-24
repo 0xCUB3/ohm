@@ -12,6 +12,8 @@ struct MobileBrowserWindowScene: View {
     @State private var runtime = Runtime()
     private let makeModel: @MainActor () -> MobileBrowserWindowSceneModel
     @State private var workspaceKind: WorkspaceKind = .persistent
+    /// Whether the window came to this workspace from the other one's tabs, to its own.
+    @State private var startsInOverview = false
     @State private var pendingPairInviteURL: URL?
 
     init(
@@ -144,6 +146,7 @@ struct MobileBrowserWindowScene: View {
                 spaceAccess: model.spaceAccess,
                 windowState: model.windowState,
                 startupBehavior: .lastActiveTab,
+                window: windowContext,
                 togglePrivateBrowsing: togglePrivateBrowsing
             )
         } else {
@@ -155,24 +158,42 @@ struct MobileBrowserWindowScene: View {
                 spaceAccess: model.spaceAccess,
                 windowState: model.windowState,
                 startupBehavior: model.startupBehavior,
+                window: windowContext,
                 togglePrivateBrowsing: togglePrivateBrowsing
             )
             .environment(\.mobileOpenInPrivateBrowsing) { url in openInPrivateBrowsing(url) }
         }
     }
 
-    private func togglePrivateBrowsing() {
-        let destinationMode = model.togglePrivateBrowsing(from: workspaceKind)
-        withAnimation(modeAnimation) {
-            workspaceKind = destinationMode
+    private var windowContext: MobileBrowserWindowContext {
+        MobileBrowserWindowContext(
+            spaces: model.browser, tabPictures: model.tabPictures, startsInOverview: startsInOverview,
+            showTabs: showTabs)
+    }
+
+    /// Goes from one workspace's tabs to the other's. The tab overview is the
+    /// same in both, so it stays, and only the tabs in it move.
+    private func showTabs(at place: MobileTabsPlace) {
+        if case .space(let id) = place { model.browser.selectSpace(id) }
+        var transaction = Transaction()
+        transaction.disablesAnimations = true
+        withTransaction(transaction) {
+            startsInOverview = true
+            workspaceKind = model.togglePrivateBrowsing(from: workspaceKind)
         }
     }
 
+    private func togglePrivateBrowsing() {
+        show(model.togglePrivateBrowsing(from: workspaceKind))
+    }
+
     private func openInPrivateBrowsing(_ url: URL) {
-        let destinationMode = model.openInPrivateBrowsing(url, from: workspaceKind)
-        withAnimation(modeAnimation) {
-            workspaceKind = destinationMode
-        }
+        show(model.openInPrivateBrowsing(url, from: workspaceKind))
+    }
+
+    private func show(_ kind: WorkspaceKind) {
+        startsInOverview = false
+        withAnimation(modeAnimation) { workspaceKind = kind }
     }
 
     private func openExternalURL(_ url: URL) {
@@ -183,15 +204,14 @@ struct MobileBrowserWindowScene: View {
         }
         if let chatID = AgentRun.chatID(in: url) {
             ohm.activate().ask.requestedChatID = chatID
+            startsInOverview = false
             workspaceKind = .persistent
             return
         }
         let link = BrowserSharedLink(handOffURL: url)?.url ?? url
         Task {
             guard await model.routeExternalURL(link) else { return }
-            withAnimation(modeAnimation) {
-                workspaceKind = .persistent
-            }
+            show(.persistent)
         }
     }
 

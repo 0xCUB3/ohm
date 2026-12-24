@@ -1,0 +1,107 @@
+import SwiftUI
+
+/// Private Browsing and every Space in one capsule, as Safari has its tab
+/// groups. A tap goes to one, and a drag along it to the next.
+struct OrbitMobileOverviewSwitcher: View {
+    // MARK: - Static Variables
+
+    private static let height: CGFloat = 46
+
+    // MARK: - Variables
+
+    let model: MobileBrowserRootModel
+
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Namespace private var selection
+    @State private var editedSpace: SpaceSheet.Subject?
+
+    private var motion: Animation? { reduceMotion ? nil : OrbitMobileTokens.tabMotion }
+
+    // MARK: - Body
+
+    var body: some View {
+        ViewThatFits(in: .horizontal) {
+            row
+            ScrollViewReader { scroll in
+                ScrollView(.horizontal, showsIndicators: false) { row }
+                    .onChange(of: model.place, initial: true) { _, place in
+                        withAnimation(motion) { scroll.scrollTo(place, anchor: .center) }
+                    }
+            }
+        }
+        .frame(height: Self.height)
+        .clipShape(.capsule)
+        .glassEffect(.regular, in: .capsule)
+        .simultaneousGesture(step)
+        .sensoryFeedback(.selection, trigger: model.place)
+        .sheet(item: $editedSpace) { SpaceSheet($0, browser: model.browser, access: model.spaceAccess) }
+    }
+
+    // MARK: - Actions - Places
+
+    private var row: some View {
+        HStack(spacing: 0) {
+            ForEach(model.places, id: \.self) { place in
+                let isSelected = place == model.place
+                Button {
+                    model.go(to: place)
+                } label: {
+                    label(for: place, isSelected: isSelected)
+                        .font(.subheadline.weight(isSelected ? .semibold : .regular))
+                        .foregroundStyle(isSelected ? .primary : .secondary)
+                        .lineLimit(1)
+                        .padding(.horizontal, 14)
+                        .frame(height: Self.height - 8)
+                        .background {
+                            if isSelected {
+                                Capsule().fill(.fill.secondary).matchedGeometryEffect(id: "selection", in: selection)
+                            }
+                        }
+                        .contentShape(.capsule)
+                }
+                .buttonStyle(.plain)
+                .accessibilityAddTraits(isSelected ? .isSelected : [])
+                .contextMenu { menu(for: place).labelStyle(.titleAndIcon) }
+            }
+        }
+        .padding(.horizontal, 4)
+        // Only the switcher's own: the tabs move by themselves, and Private Browsing takes the window's place at once.
+        .animation(motion, value: model.place)
+    }
+
+    @ViewBuilder
+    private func label(for place: MobileTabsPlace, isSelected: Bool) -> some View {
+        switch place {
+        case .privateBrowsing:
+            Text("Private").accessibilityLabel(Text("Private Browsing"))
+        case .space(let id):
+            if let space = model.space(id) {
+                let isLocked = model.spaceAccess.isLocked(space)
+                let count = isSelected && !isLocked ? OrbitUnboxedTabListView.openTabs(in: space).count : 0
+                HStack(spacing: 5) {
+                    if isLocked { Image(systemName: "lock.fill").font(.caption) }
+                    Text(verbatim: count > 0 ? "\(space.settings.name), \(count)" : space.settings.name)
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func menu(for place: MobileTabsPlace) -> some View {
+        // A Space is made and edited in its own browser, not in the private one.
+        if !model.browser.isPrivateBrowsing, case .space(let id) = place, let space = model.space(id) {
+            if !model.spaceAccess.isLocked(space) {
+                Button("Edit Space…", systemImage: "pencil") { editedSpace = .edit(id) }
+            }
+            Button("New Space…", systemImage: "plus") { editedSpace = .new }
+        }
+    }
+
+    private var step: some Gesture {
+        DragGesture(minimumDistance: 12).onEnded { value in
+            let headed = value.translation.width + value.velocity.width * 0.12
+            guard abs(value.translation.width) > abs(value.translation.height) * 1.2, abs(headed) > 36 else { return }
+            model.step(by: headed > 0 ? 1 : -1)
+        }
+    }
+}

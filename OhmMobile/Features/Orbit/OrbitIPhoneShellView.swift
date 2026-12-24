@@ -13,13 +13,11 @@ struct OrbitIPhoneShellView: View {
     @Environment(\.verticalSizeClass) private var verticalSizeClass
 
     @State private var scrollObserver = OrbitWebViewScrollObserver()
-    @State private var drag = OrbitMobilePageDrag()
-    @State private var overviewTransition = OrbitMobileOverviewTransition()
     /// The safe areas with the keyboard down, which the page keeps while the
     /// keyboard comes and goes.
     @State private var safeArea = EdgeInsets()
     @State private var windowControlsHeight: CGFloat = 0
-    /// Keeps the UIKit overview collection view warm so opening under a finger never stalls.
+    /// Whether the tabs are made and out of sight, which takes too long to do under a finger.
     @State private var hasTabsReady = false
 
     private var browser: BrowserStore { model.browser }
@@ -28,17 +26,7 @@ struct OrbitIPhoneShellView: View {
     private var presentation: BrowserPresentation { model.presentation }
     private var activePage: MobileBrowserPage? { model.selectedSpaceIsLocked ? nil : model.selectedPage }
     private var isShowingEmptyState: Bool { browser.shownTab.map(OrbitMobileTokens.isStartSurface) ?? true }
-    private var isShowingOverview: Bool { presentation.surface == .overview }
-    private var overviewVisible: Bool {
-        overviewTransition.phase.showsOverviewSurface || drag.showsTabs || isShowingOverview
-    }
-    private var stageHidden: Bool {
-        switch overviewTransition.phase {
-        case .opening, .open, .closing: true
-        case .closed, .interactive: false
-        }
-    }
-
+    private var overview: OrbitMobileOverviewTransition { model.overview }
     /// The bar over the page. It collapses only over a page that scrolls.
     private var bars: BrowserPresentation.Bars {
         let bars = presentation.bars
@@ -51,9 +39,7 @@ struct OrbitIPhoneShellView: View {
     /// Under the field the bar stays where it is, for the field to open out of
     /// and return to. On its side a phone puts the field over the bar instead.
     private var showsBar: Bool {
-        if overviewTransition.phase == .opening || overviewTransition.phase == .closing {
-            return true
-        }
+        if overview.phase == .opening || overview.phase == .closing { return true }
         return switch bars {
         case .full, .collapsed: true
         case .field: !barIsOnTop
@@ -76,7 +62,7 @@ struct OrbitIPhoneShellView: View {
         case .full, .field: OrbitMobileTokens.iphoneCapsuleHeight + 18
         case .collapsed: OrbitMobileTokens.iphoneTuckedHeight + 12
         // The page leaves for its card, or gives its bottom to the keyboard.
-        case .hidden: isShowingOverview ? OrbitMobileTokens.iphoneCapsuleHeight + 18 : 0
+        case .hidden: overview.phase.hidesPage ? OrbitMobileTokens.iphoneCapsuleHeight + 18 : 0
         }
     }
 
@@ -93,47 +79,31 @@ struct OrbitIPhoneShellView: View {
         ZStack(alignment: barIsOnTop ? .top : .bottom) {
             Color(uiColor: .systemGroupedBackground).ignoresSafeArea()
 
-            // UIKit tab overview behind the page stage, kept warm after launch.
-            if overviewVisible || hasTabsReady {
-                OrbitMobileTabOverview(
-                    model: model,
-                    transition: overviewTransition,
-                    hasDownloads: hasActiveDownloads,
-                    isPadLayout: false,
-                    togglePrivateBrowsing: onTogglePrivateBrowsing
-                )
-                .zIndex(1)
+            if overview.phase != .closed || hasTabsReady {
+                OrbitMobileTabOverview(model: model, hasDownloads: hasActiveDownloads)
+                    .zIndex(1)
             }
 
-            // Live page stage (shrinks/slides directly under the finger, hands off to flying snapshot).
             OrbitMobilePageStage(
                 model: model,
                 tabs: tabs,
-                drag: drag,
-                overviewTransition: overviewTransition,
-                isInCard: isShowingOverview,
                 canAddTab: canAddTab,
                 topBarInset: topBarInset,
                 safeArea: safeArea,
                 coversBottomSafeArea: !(bars == .hidden && presentation.isKeyboardShown),
                 bottomInset: pageBottomInset
             )
-            .background {
-                OrbitMobileTransitionAnchor { overviewTransition.pageStageView = $0 }
-            }
+            .background { OrbitMobileOverviewAnchor { overview.pageView = $0 } }
             .ignoresSafeArea(.container)
-            .opacity(stageHidden ? 0 : 1)
-            .allowsHitTesting(!stageHidden && !isShowingOverview)
-            .accessibilityHidden(stageHidden || isShowingOverview)
+            .opacity(overview.phase.hidesPage ? 0 : 1)
+            .allowsHitTesting(!overview.phase.hidesPage)
+            .accessibilityHidden(overview.phase.hidesPage)
             .zIndex(2)
 
-            // Browsing address bar (cross-fades cleanly with overview bars).
             if showsBar {
                 OrbitIPhoneBar(
                     model: model,
                     tabs: tabs,
-                    drag: drag,
-                    overviewTransition: overviewTransition,
                     canAddTab: canAddTab,
                     scroll: scrollObserver,
                     bars: bars,
@@ -148,17 +118,16 @@ struct OrbitIPhoneShellView: View {
                         Rectangle().fill(.bar).ignoresSafeArea()
                     }
                 }
-                .opacity(Double(overviewTransition.browseBarOpacity))
-                .allowsHitTesting(!overviewTransition.phase.isOpenOrOpening)
+                .allowsHitTesting(!overview.phase.isOpenOrOpening)
                 .frame(maxHeight: .infinity, alignment: barIsOnTop ? .top : .bottom)
                 .ignoresSafeArea(.keyboard)
                 .transition(.identity)
                 .animation(reduceMotion ? nil : OrbitMobileTokens.tabMotion, value: bars)
+                .modifier(OrbitMobileOverviewFade(overview: overview, opacity: \.pageBarOpacity))
                 .zIndex(10)
             }
 
-            // Full-screen overlay host where the flying card zoom transition renders.
-            OrbitMobileTransitionAnchor { overviewTransition.hostView = $0 }
+            OrbitMobileOverviewAnchor { overview.hostView = $0 }
                 .ignoresSafeArea()
                 .allowsHitTesting(false)
                 .zIndex(15)
@@ -186,26 +155,6 @@ struct OrbitIPhoneShellView: View {
                 } action: {
                     safeArea = $0
                 }
-        }
-        .onChange(of: drag.place.lift) { _, _ in
-            guard drag.phase == .lifted || drag.phase == .overTabs || drag.phase == .pinched else { return }
-            overviewTransition.updateInteractive(progress: drag.liftProgress)
-        }
-        .onChange(of: drag.phase) { _, phase in
-            if phase == .resting && overviewTransition.phase == .interactive {
-                overviewTransition.cancelInteractive()
-            }
-        }
-        .onChange(of: isShowingOverview) { _, shown in
-            if shown && overviewTransition.phase == .closed {
-                overviewTransition.open(model: model)
-            } else if !shown && overviewTransition.phase == .open {
-                if case .browsing = model.presentation.surface {
-                    overviewTransition.close(to: nil, model: model, sendClose: false)
-                } else {
-                    overviewTransition.dismissImmediately()
-                }
-            }
         }
         .task {
             try? await Task.sleep(for: .milliseconds(500))

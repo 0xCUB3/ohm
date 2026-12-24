@@ -17,6 +17,7 @@ struct MobileBrowserRootView: View {
         spaceAccess: BrowserSpaceAccessController,
         windowState: BrowserWindowStateStore,
         startupBehavior: StartupBehavior,
+        window: MobileBrowserWindowContext,
         togglePrivateBrowsing: @escaping () -> Void
     ) {
         self.dataDeleter = dataDeleter
@@ -25,7 +26,7 @@ struct MobileBrowserRootView: View {
         _model = State(
             initialValue: MobileBrowserRootModel(
                 browser: browser, pages: pages, spaceAccess: spaceAccess, windowState: windowState,
-                startupBehavior: startupBehavior))
+                startupBehavior: startupBehavior, window: window))
     }
 
     var body: some View {

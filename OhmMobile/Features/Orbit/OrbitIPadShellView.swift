@@ -20,9 +20,9 @@ struct OrbitIPadShellView: View {
     @State private var splitEqualizeCount = 0
     /// The tab of the strip the finger picked up to move.
     @State private var heldTabID: UUID?
-    @State private var overviewTransition = OrbitMobileOverviewTransition()
     @State private var hasTabsReady = false
-    @State private var pinchDrag = OrbitMobilePageDrag()
+    /// The top of the window over its toolbar, which the tab overview reaches up to.
+    @State private var windowTopInset: CGFloat = 0
 
     private struct SplitDragState: Equatable {
         var isLockedHorizontal: Bool
@@ -37,6 +37,7 @@ struct OrbitIPadShellView: View {
     }
 
     private var browser: BrowserStore { model.browser }
+    private var overview: OrbitMobileOverviewTransition { model.overview }
     private var pages: MobileBrowserPageStore { model.pages }
     private var spaceAccess: BrowserSpaceAccessController { model.spaceAccess }
     private var activeSpace: SpaceModel? { browser.shownSpace }
@@ -102,67 +103,36 @@ struct OrbitIPadShellView: View {
                 ToolbarItemGroup(placement: .topBarLeading) { historyButtons }
             }
             .navigationSplitViewColumnWidth(min: 220, ideal: 280, max: 380)
+            // The tabs have a button for the sidebar of their own, in the same place.
+            .toolbar(removing: overview.phase.isOpenOrOpening && !model.showsSidebar ? .sidebarToggle : nil)
         } detail: {
             let stage = stage
             let entries = stripEntries
             let pins = stripPins
             let stripHeight = hasSeveralTabs && !tabLayout.inline ? OrbitMobileTokens.ipadTabStripHeight : 0
-            let isShowingOverview = model.presentation.surface == .overview
-            let overviewVisible =
-                overviewTransition.phase.showsOverviewSurface || pinchDrag.showsTabs || isShowingOverview
-            let stageHidden =
-                overviewTransition.phase == .opening || overviewTransition.phase == .open
-                || overviewTransition.phase == .closing
             ZStack(alignment: .top) {
                 contentStage
+                    .background(stage.color)
+                    .onGeometryChange(for: CGSize.self) {
+                        $0.size
+                    } action: {
+                        overview.drag.window = $0
+                    }
+                    .modifier(OrbitMobileDraggedPage(drag: overview.drag))
+                    .background { OrbitMobileOverviewAnchor { overview.pageView = $0 } }
                     .padding(.top, stripHeight)
                     .ignoresSafeArea(isShowingAsk ? .container : .all, edges: .bottom)
                     .animation(reduceMotion ? nil : OrbitMobileTokens.tabMotion) {
                         $0.modifier(
                             OrbitMobileStripShift(shownHeight: stripHeight, height: stripHeight).ignoredByLayout())
                     }
-                    .background {
-                        OrbitMobileTransitionAnchor { overviewTransition.pageStageView = $0 }
-                    }
-                    .gesture(
-                        OrbitMobilePagePinch(
-                            page: activePage,
-                            moved: { scale in
-                                pinchDrag.pinch(to: scale)
-                                overviewTransition.updateInteractive(progress: pinchDrag.liftProgress)
-                            },
-                            ended: { speed in
-                                let lift = pinchDrag.pinchLift(of: speed)
-                                let willOpen =
-                                    pinchDrag.phase == .pinched
-                                    && (pinchDrag.place.lift - lift * 0.25 > pinchDrag.window.height / 6
-                                        || speed < -0.5)
-                                if willOpen && !isSpaceLocked {
-                                    let frame = pinchDrag.drawnPageFrame()
-                                    let snapshot = overviewTransition.captureStageSnapshot(model: model)
-                                    pinchDrag.finishIntoOverview()
-                                    overviewTransition.open(
-                                        model: model,
-                                        startFrame: frame.isEmpty ? nil : frame,
-                                        startCornerRadius: 18,
-                                        fromSnapshot: snapshot)
-                                } else {
-                                    pinchDrag.end(
-                                        velocity: CGSize(width: 0, height: lift),
-                                        shown: browser.shownTab, isAdding: false,
-                                        animation: reduceMotion
-                                            ? OrbitMobileTokens.contentMotion : OrbitMobileTokens.pageMotion,
-                                        show: { _ in false },
-                                        showTabs: { overviewTransition.open(model: model) },
-                                        rested: { overviewTransition.cancelInteractive() })
-                                }
-                            })
-                    )
-                    .opacity(stageHidden ? 0 : 1)
-                    .allowsHitTesting(!stageHidden && !isShowingOverview)
-                    .accessibilityHidden(stageHidden || isShowingOverview)
+                    .gesture(OrbitMobilePagePinch(page: activePage, drag: overview.drag))
+                    .opacity(overview.phase.hidesPage ? 0 : 1)
+                    .allowsHitTesting(!overview.phase.hidesPage)
+                    .accessibilityHidden(overview.phase.hidesPage)
+                    .zIndex(1)
                 ZStack {
-                    if stripHeight > 0 && !overviewVisible {
+                    if stripHeight > 0, overview.phase == .closed {
                         tabStrip(entries, pins: pins)
                             .environment(\.colorScheme, stage.scheme)
                             .transition(.opacity.combined(with: .move(edge: .top)))
@@ -170,42 +140,24 @@ struct OrbitIPadShellView: View {
                 }
                 .animation(
                     reduceMotion ? nil : OrbitMobileTokens.tabMotion,
-                    value: StripState(tabs: entries.map(\.id) + pins.map(\.id), shownID: browser.shownTab?.id))
+                    value: StripState(tabs: entries.map(\.id) + pins.map(\.id), shownID: browser.shownTab?.id)
+                )
 
-                if overviewVisible || hasTabsReady {
-                    OrbitMobileTabOverview(
-                        model: model,
-                        transition: overviewTransition,
-                        hasDownloads: hasActiveDownloads,
-                        isPadLayout: true,
-                        togglePrivateBrowsing: onTogglePrivateBrowsing
-                    )
-                    .zIndex(5)
+                .zIndex(2)
+
+                if overview.phase != .closed || hasTabsReady {
+                    OrbitMobileTabOverview(model: model, hasDownloads: hasActiveDownloads)
+                        .safeAreaPadding(.top, windowTopInset)
+                        .ignoresSafeArea(.container, edges: .top)
                 }
 
-                OrbitMobileTransitionAnchor { overviewTransition.hostView = $0 }
+                OrbitMobileOverviewAnchor { overview.hostView = $0 }
                     .ignoresSafeArea()
                     .allowsHitTesting(false)
                     .zIndex(15)
             }
-            .onGeometryChange(for: CGSize.self) {
-                $0.size
-            } action: {
-                pinchDrag.window = $0
-            }
             .onChange(of: stripHeight, initial: true) { _, height in model.tabStripHeight = height }
             .onChange(of: stage.scheme, initial: true) { _, scheme in model.barScheme = scheme }
-            .onChange(of: isShowingOverview) { _, shown in
-                if shown && overviewTransition.phase == .closed {
-                    overviewTransition.open(model: model)
-                } else if !shown && overviewTransition.phase == .open {
-                    if case .browsing = model.presentation.surface {
-                        overviewTransition.close(to: nil, model: model, sendClose: false)
-                    } else {
-                        overviewTransition.dismissImmediately()
-                    }
-                }
-            }
             .task {
                 try? await Task.sleep(for: .milliseconds(600))
                 hasTabsReady = true
@@ -225,12 +177,16 @@ struct OrbitIPadShellView: View {
             .modifier(OrbitMobileExtensionsPreloader(model: model))
             .toolbarColorScheme(stage.scheme == colorScheme ? nil : stage.scheme, for: .navigationBar)
             .navigationBarTitleDisplayMode(.inline)
-            .toolbar { if !model.showsSidebar && !overviewTransition.phase.showsOverviewSurface { browserToolbar } }
-            .toolbar(
-                model.showsSidebar || overviewTransition.phase.showsOverviewSurface ? .hidden : .visible,
-                for: .navigationBar)
+            // The bar itself stays while the tabs are up, so the page under them keeps its place.
+            .toolbar { if !model.showsSidebar && !overview.phase.isOpenOrOpening { browserToolbar } }
+            .toolbar(model.showsSidebar ? .hidden : .visible, for: .navigationBar)
         }
         .navigationSplitViewStyle(.balanced)
+        .onGeometryChange(for: CGFloat.self) {
+            $0.safeAreaInsets.top
+        } action: {
+            windowTopInset = $0
+        }
         // A page makes its own room for the keyboard. Only a chat's composer rides on it.
         .ignoresSafeArea(isShowingAsk ? [] : .keyboard)
         // A row of tabs grows at its end, as Safari's does, and a list at its top.
@@ -345,8 +301,7 @@ struct OrbitIPadShellView: View {
                 overflowMenu(for: layout.overflow)
             }
             Button("Tab Overview", systemImage: "square.on.square") {
-                guard !isSpaceLocked else { return }
-                overviewTransition.open(model: model)
+                overview.open()
             }
             .disabled(isSpaceLocked)
             .accessibilityLabel(Text("Tab Overview"))
@@ -941,7 +896,7 @@ struct OrbitIPadShellView: View {
     @ViewBuilder
     private var sidebarView: some View {
         if let space = activeSpace, !isSpaceLocked {
-            OrbitUnboxedTabListView(model: model, space: space, isSidebar: true, onSelectTab: model.selectTab)
+            OrbitUnboxedTabListView(model: model, space: space, onSelectTab: model.selectTab)
         } else {
             OrbitSpacePicker(model: model)
         }
