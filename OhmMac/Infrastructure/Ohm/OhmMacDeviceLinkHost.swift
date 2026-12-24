@@ -326,20 +326,28 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
         return false
     }
 
+    /// Whether Space `id` was deleted. Before any is loaded none is, as one that isn't there yet may be locked.
+    private static func isGone(_ id: UUID, in core: OhmKernel) -> Bool {
+        core.state.workspaces.values.contains { $0.kind.keepsAppPreferences && !$0.spaces.models.isEmpty }
+            && core.state.space(id) == nil
+    }
+
     static func isShareableThread(
         _ thread: BrowserAskThread, in core: OhmKernel, spaceAccess: BrowserSpaceAccessController
     ) -> Bool {
         guard thread.hostDeviceID == nil else { return false }
-        // A page whose Space isn't known may be a locked one's.
+        // A page whose Space isn't known may be a locked one's. A Space that is gone locks nothing, as on the Mac itself.
         return thread.touchedSpaceIDs { core.state.spaceID(forTab: $0) }.allSatisfy {
-            $0.map { isShareableSpace($0, in: core, spaceAccess: spaceAccess) } ?? false
+            $0.map {
+                isGone($0, in: core) || isShareableSpace($0, in: core, spaceAccess: spaceAccess)
+            } ?? false
         }
     }
 
     /// Whether `thread` touches a Space that takes unlocking, open or not, or one that can't be told.
     static func takesUnlocking(_ thread: BrowserAskThread, in core: OhmKernel) -> Bool {
         thread.touchedSpaceIDs { core.state.spaceID(forTab: $0) }.contains {
-            $0.flatMap(core.state.space)?.settings.requiresAuthentication ?? true
+            $0.map { !isGone($0, in: core) && core.state.space($0)?.settings.requiresAuthentication != false } ?? true
         }
     }
 

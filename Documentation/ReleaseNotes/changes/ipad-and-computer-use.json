@@ -25,6 +25,12 @@
       "platforms": ["mac"]
     },
     {
+      "id": "every-counted-chat-in-reach",
+      "category": "fixed",
+      "message": "Chats from a Space you deleted show on your other devices, and unread chats of other Spaces are listed, so every chat the badge counts can be opened.",
+      "platforms": ["mac", "ios"]
+    },
+    {
       "id": "settled-chat-stays-in-sight",
       "category": "improved",
       "message": "A settled chat you open shows in the chat list while the Settled section is closed.",

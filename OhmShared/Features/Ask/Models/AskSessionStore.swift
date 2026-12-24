@@ -1041,7 +1041,10 @@ final class AskSessionStore {
         var buckets = TriageBuckets()
         for thread in visible {
             if trimmed.isEmpty, self.spaceID(of: thread) != spaceID {
-                if [.needsInput, .working].contains(thread.lifecycleState) { buckets.elsewhere.append(thread) }
+                // What calls the person, or is counted for them, is never out of reach.
+                if thread.hasUnread || [.needsInput, .working].contains(thread.lifecycleState) {
+                    buckets.elsewhere.append(thread)
+                }
             } else if let shownFolder, folderKey(of: thread) != shownFolder {
                 continue
             } else if thread.isSettled {

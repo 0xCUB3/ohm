@@ -2411,6 +2411,11 @@ final class BrowserAskArchiveTests: XCTestCase {
         XCTAssertTrue(
             OhmMacDeviceLinkHost.isShareableThread(
                 globalThread, in: fixture.core, spaceAccess: fixture.spaceAccess))
+        // A Space that was deleted locks nothing, and its chats show on the Mac itself.
+        let goneSpaceThread = BrowserAskThread(id: UUID(), title: "Gone", turns: [plainTurn], spaceID: UUID())
+        XCTAssertTrue(
+            OhmMacDeviceLinkHost.isShareableThread(
+                goneSpaceThread, in: fixture.core, spaceAccess: fixture.spaceAccess))
 
         let closedTabID = UUID()
         let persistedClosedLockedAttachmentThread = BrowserAskThread(
