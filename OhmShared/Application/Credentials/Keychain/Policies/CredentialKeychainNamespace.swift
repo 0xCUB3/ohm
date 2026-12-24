@@ -16,9 +16,6 @@ enum CredentialKeychainNamespace {
     /// per login under the login's own account.
     static func extrasService(prefix: String = productionPrefix) -> String { "\(service(prefix: prefix))-extras" }
 
-    /// Passkeys: their private keys, with what they are for in the open.
-    static func passkeysService(prefix: String = productionPrefix) -> String { "\(service(prefix: prefix))-passkeys" }
-
     /// When this device used each login and passkey, which stays on it.
     static func usesService(prefix: String = productionPrefix) -> String { "\(service(prefix: prefix))-used" }
 

@@ -13,6 +13,7 @@ final class SavedSignInWatch {
 
     static weak var active: SavedSignInWatch?
     private static let interval = Duration.seconds(60)
+    private static let moveCooldown = Duration.seconds(30)
 
     /// Has the watch in charge look, for a store that just changed something.
     nonisolated static let changed: @Sendable () -> Void = { Task { @MainActor in await active?.look() } }
@@ -26,6 +27,11 @@ final class SavedSignInWatch {
     @ObservationIgnored private let locks: @MainActor () -> [UUID: CredentialSpaceLock]
     @ObservationIgnored private let lockNote: CredentialLockNote
     @ObservationIgnored private var known: SavedSignInIndex?
+    @ObservationIgnored private var knownLocks: [UUID: CredentialSpaceLock]?
+    @ObservationIgnored private var knownLockedSpaces: Set<UUID>?
+    @ObservationIgnored private var isActive = false
+    @ObservationIgnored private var observers: [NSObjectProtocol] = []
+    @ObservationIgnored private var lastMoveAt: ContinuousClock.Instant?
     @ObservationIgnored private var watching: Task<Void, Never>?
     @ObservationIgnored private var looking: Task<Void, Never>?
 
@@ -43,6 +49,10 @@ final class SavedSignInWatch {
         followLocks()
     }
 
+    isolated deinit {
+        for observer in observers { NotificationCenter.default.removeObserver(observer) }
+    }
+
     // MARK: - Actions - Watching
 
     /// Takes charge: looks as Ohm comes to the front, which `came` posts, and
@@ -50,18 +60,29 @@ final class SavedSignInWatch {
     /// started there, Ohm leaves the Keychain and the battery alone.
     func start(came: Notification.Name, left: Notification.Name) {
         Self.active = self
-        for name in [came, left] {
+        for observer in observers { NotificationCenter.default.removeObserver(observer) }
+        observers = [came, left].map { name in
             NotificationCenter.default.addObserver(forName: name, object: nil, queue: nil) { [weak self] _ in
                 MainActor.assumeIsolated {
-                    self?.watching?.cancel()
-                    self?.watching = name == came ? Task { await self?.watch() } : nil
+                    guard let self else { return }
+                    if name == came {
+                        guard !self.isActive else { return }
+                        self.isActive = true
+                        self.watching?.cancel()
+                        self.watching = Task { await self.watch() }
+                    } else {
+                        self.isActive = false
+                        self.watching?.cancel()
+                        self.watching = nil
+                    }
                 }
             }
         }
     }
 
     private func watch() async {
-        await look(anew: true)
+        let shouldMove = lastMoveAt.map { ContinuousClock.now - $0 >= Self.moveCooldown } ?? true
+        await look(anew: shouldMove, checksAutofill: true)
         while !Task.isCancelled {
             try? await Task.sleep(for: Self.interval)
             guard !Task.isCancelled else { return }
@@ -71,23 +92,28 @@ final class SavedSignInWatch {
 
     /// A Space that locks takes what was saved in it out of AutoFill at once.
     private func followLocks() {
-        withObservationTracking {
-            _ = locks()
+        let current = withObservationTracking {
+            locks()
         } onChange: { [weak self] in
             Task { @MainActor in
-                await self?.look()
                 self?.followLocks()
             }
+        }
+        let previous = knownLocks
+        knownLocks = current
+        if let previous, previous != current {
+            Task { await look() }
         }
     }
 
     /// Looks at what is saved, one look at a time. `anew` also brings in what is
     /// yet to be moved into the library or iCloud.
-    func look(anew: Bool = false) async {
+    func look(anew: Bool = false, checksAutofill: Bool = false) async {
         let earlier = looking
         let look = Task {
             await earlier?.value
             if anew {
+                lastMoveAt = .now
                 await vault.lookAgain()
                 await passkeys.lookAgain()
             }
@@ -96,12 +122,20 @@ final class SavedSignInWatch {
                 return
             }
             let index = SavedSignInIndex(inventory: inventory, passkeys: passkeys)
-            if index != known {
+            let indexChanged = index != known
+            if indexChanged {
                 known = index
                 revision += 1
             }
-            if Self.active === self { try? await lockNote.write(Set(locks().filter { $0.value == .locked }.keys)) }
-            await SystemAutofill.shared.publish(index)
+            let lockedSpaces = Set(locks().filter { $0.value == .locked }.keys)
+            if Self.active === self, lockedSpaces != knownLockedSpaces,
+                (try? await lockNote.write(lockedSpaces)) != nil
+            {
+                knownLockedSpaces = lockedSpaces
+            }
+            if anew || checksAutofill || indexChanged || SystemAutofill.shared.isOn == nil {
+                await SystemAutofill.shared.publish(index)
+            }
         }
         looking = look
         await look.value

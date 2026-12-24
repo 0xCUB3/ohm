@@ -18,6 +18,8 @@ final class SystemAutofill {
     /// said.
     private(set) var isOn: Bool?
     @ObservationIgnored private var latest: SavedSignInIndex?
+    @ObservationIgnored private var publishedIndex: SavedSignInIndex?
+    @ObservationIgnored private var lastLogged: (logins: Int, passkeys: Int, isOn: Bool)?
     @ObservationIgnored private let isAvailable = !BrowserLaunchEnvironment.current.requiresIsolation
 
     // MARK: - Actions - Turning on
@@ -32,7 +34,7 @@ final class SystemAutofill {
         let isTurnedOn = await ASSettingsHelper.requestToTurnOnCredentialProviderExtension()
         DiagnosticLog.credentialLibrary.logger.notice(
             "Asked for system AutoFill: \(isTurnedOn ? "on" : "still off", privacy: .public)")
-        isOn = isTurnedOn
+        setIsOn(isTurnedOn)
         if isTurnedOn, let latest { await publish(latest) }
         return isTurnedOn
     }
@@ -43,23 +45,38 @@ final class SystemAutofill {
     func publish(_ index: SavedSignInIndex) async {
         latest = index
         guard isAvailable else { return }
-        isOn = await Self.publish(index)
-        DiagnosticLog.credentialLibrary.logger.notice(
-            "Saved: \(index.logins.count) passwords, \(index.passkeys.count) passkeys. System AutoFill: \(self.isOn == true ? "on" : "off", privacy: .public)"
-        )
+        let previous = isOn == true ? publishedIndex : nil
+        let (enabled, didSync) = await Self.publish(index, skippingIfEqualTo: previous)
+        setIsOn(enabled)
+        publishedIndex = enabled && didSync ? index : nil
+        let summary = (logins: index.logins.count, passkeys: index.passkeys.count, isOn: enabled)
+        if lastLogged.map({ $0 != summary }) ?? true {
+            lastLogged = summary
+            DiagnosticLog.credentialLibrary.logger.notice(
+                "Saved: \(summary.logins) passwords, \(summary.passkeys) passkeys. System AutoFill: \(enabled ? "on" : "off", privacy: .public)"
+            )
+        }
+    }
+
+    private func setIsOn(_ value: Bool) {
+        if isOn != value { isOn = value }
+        if !value { publishedIndex = nil }
     }
 
     /// Changes only what differs, where the system takes that, and answers
-    /// whether the person has Ohm on for AutoFill.
-    nonisolated private static func publish(_ index: SavedSignInIndex) async -> Bool {
+    /// whether the person has Ohm on for AutoFill and whether the list synced.
+    nonisolated private static func publish(
+        _ index: SavedSignInIndex, skippingIfEqualTo previous: SavedSignInIndex?
+    ) async -> (isEnabled: Bool, didSync: Bool) {
         let store = ASCredentialIdentityStore.shared
         let state = await store.state()
-        guard state.isEnabled else { return false }
+        guard state.isEnabled else { return (false, false) }
+        if previous == index { return (true, true) }
         let wanted = index.identities
         do {
             guard state.supportsIncrementalUpdates else {
                 try await store.replaceCredentialIdentities(wanted)
-                return true
+                return (true, true)
             }
             let published = await store.credentialIdentities(forService: nil, credentialIdentityTypes: [])
             let (new, old) = (Set(wanted.map(IdentityKey.init)), Set(published.map(IdentityKey.init)))
@@ -67,12 +84,13 @@ final class SystemAutofill {
             let added = wanted.filter { !old.contains(IdentityKey($0)) }
             if !gone.isEmpty { try await store.removeCredentialIdentities(gone) }
             if !added.isEmpty { try await store.saveCredentialIdentities(added) }
+            return (true, true)
         } catch {
             // The next look tries again.
             DiagnosticLog.credentialLibrary.logger.error(
                 "AutoFill didn’t take what is saved: \(String(describing: type(of: error)))")
+            return (true, false)
         }
-        return true
     }
 }
 
