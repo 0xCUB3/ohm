@@ -12,12 +12,15 @@ struct OrbitMobilePromptField: View {
     let followsPresentation: Bool
 
     @FocusState private var isFocused: Bool
+    @AppStorage(AskFollowUpBehavior.storageKey) private var followUpBehavior = AskFollowUpBehavior.standard
 
     private var isRunning: Bool { model.shownChat?.isRunning == true }
 
-    private var prompt: LocalizedStringKey {
-        if isRunning { return "Queue a follow-up…" }
-        return model.shownChat?.turns.isEmpty == false ? "Follow up…" : "Ask anything, @ for tabs"
+    private var prompt: String {
+        if isRunning { return followUpBehavior.placeholder }
+        return model.shownChat?.turns.isEmpty == false
+            ? String(localized: "Follow up…")
+            : String(localized: "Ask anything, @ for tabs")
     }
 
     // MARK: - Body
@@ -31,11 +34,12 @@ struct OrbitMobilePromptField: View {
         .lineLimit(1...6)
         .focused($isFocused)
         .onKeyPress(keys: [.return], phases: .down) { press in
-            guard press.modifiers.isEmpty else { return .ignored }
-            if let tab = model.mentionedTabs.first {
+            let isAlternate = press.modifiers == .command
+            guard press.modifiers.isEmpty || isAlternate else { return .ignored }
+            if !isAlternate, let tab = model.mentionedTabs.first {
                 model.attachMentionedTab(tab.id)
             } else {
-                model.sendPrompt()
+                model.sendPrompt(steers: isRunning && followUpBehavior.resolved(alternate: isAlternate).steers)
             }
             return .handled
         }
@@ -53,6 +57,7 @@ struct OrbitMobilePromptButton: View {
     // MARK: - Variables
 
     let model: MobileBrowserRootModel
+    @AppStorage(AskFollowUpBehavior.storageKey) private var followUpBehavior = AskFollowUpBehavior.standard
 
     private var isRunning: Bool { model.shownChat?.runningTurn != nil }
     private var hasDraft: Bool { model.hasPrompt }
@@ -61,22 +66,26 @@ struct OrbitMobilePromptButton: View {
 
     var body: some View {
         if isRunning, !hasDraft {
-            button("Stop", systemImage: "stop.fill", action: model.stopReply)
+            button(String(localized: "Stop"), systemImage: "stop.fill", action: model.stopReply)
         } else if hasDraft {
-            button(isRunning ? "Queue Follow-Up" : "Send", systemImage: "arrow.up", isEnabled: model.canSendPrompt) {
-                model.sendPrompt()
+            let behavior = followUpBehavior
+            let title = isRunning ? behavior.actionTitle : String(localized: "Send")
+            let symbol = isRunning ? behavior.symbol : "arrow.up"
+            button(title, systemImage: symbol, isEnabled: model.canSendPrompt) {
+                model.sendPrompt(steers: isRunning && behavior.steers)
             }
             .contextMenu {
                 if isRunning {
-                    Button("Queue Follow-Up", systemImage: "arrow.turn.down.right") { model.sendPrompt() }
-                    Button("Steer Now", systemImage: "arrow.up.circle") { model.sendPrompt(steers: true) }
+                    Button(behavior.alternate.actionTitle, systemImage: behavior.alternate.symbol) {
+                        model.sendPrompt(steers: behavior.alternate.steers)
+                    }
                 }
             }
         }
     }
 
     private func button(
-        _ title: LocalizedStringKey, systemImage: String, isEnabled: Bool = true, action: @escaping () -> Void
+        _ title: String, systemImage: String, isEnabled: Bool = true, action: @escaping () -> Void
     ) -> some View {
         Button(title, systemImage: systemImage, action: action)
             .labelStyle(.iconOnly)
