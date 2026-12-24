@@ -2927,6 +2927,9 @@ public actor AgentToolDispatcher {
     }
 
     /// Whether a script names another site and a way to send there, or hides what it does. A page's own requests, and
+    private static let scriptAddressRegex = try? NSRegularExpression(
+        pattern: #"(?:https?:|wss?:|["'`])//([a-z0-9.\-]+)"#)
+
     /// scripts that only read, don't count.
     static func sendsFromScript(_ expression: String, on host: String) -> Bool {
         let lower = expression.lowercased()
@@ -2937,7 +2940,7 @@ public actor AgentToolDispatcher {
         guard sends else { return false }
         if ["eval(", "atob(", "fromcharcode", "new function("].contains(where: { lower.contains($0) }) { return true }
         let site = PublicSuffix.etldPlusOne(for: host)
-        guard let address = try? NSRegularExpression(pattern: #"(?:https?:|wss?:|["'`])//([a-z0-9.\-]+)"#) else {
+        guard let address = scriptAddressRegex else {
             return true
         }
         return address.matches(in: lower, range: NSRange(lower.startIndex..., in: lower)).contains { match in

@@ -1526,6 +1526,12 @@ public final class LocalProviderSettingsService: @unchecked Sendable {
     private let catalog = HarnessModelCatalog()
     private let scanOverride: (@Sendable ([String: String], Bool) -> HarnessDiscoveryReport)?
     private let lock = Mutex<Void>(())
+    private let configDecoder = JSONDecoder()
+    private let configEncoder: JSONEncoder = {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        return encoder
+    }()
     private var _lastPersistenceError: String?
     private var unmigratedPlaintextProviderIDs: Set<String> = []
     private let isRefreshingBehind = Mutex(false)
@@ -2139,7 +2145,7 @@ public final class LocalProviderSettingsService: @unchecked Sendable {
 
         var decoded: MacProviderSettingsData
         do {
-            decoded = try JSONDecoder().decode(MacProviderSettingsData.self, from: data)
+            decoded = try configDecoder.decode(MacProviderSettingsData.self, from: data)
         } catch {
             _lastPersistenceError = error.localizedDescription
             Self.logger.error("Failed to decode provider settings: \(error.localizedDescription, privacy: .public)")
@@ -2219,9 +2225,7 @@ public final class LocalProviderSettingsService: @unchecked Sendable {
                 scrubbed.providers[id]?.apiKey = nil
             }
         }
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-        let data = try encoder.encode(scrubbed)
+        let data = try configEncoder.encode(scrubbed)
         try PrivateFile.replace(storageURL, with: data)
     }
 }

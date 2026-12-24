@@ -291,6 +291,25 @@ public enum BrowserFetchService {
         }
     }
 
+    private static func page(
+        _ rawURL: String,
+        finalURL: String? = nil,
+        status: Int = 0,
+        contentType: String = "",
+        title: String = "",
+        text: String = "",
+        links: [AgentPageLink] = [],
+        truncated: Bool = false,
+        error: String? = nil,
+        needsBrowserFallback: Bool? = nil,
+        nextOffset: Int? = nil
+    ) -> FetchedPage {
+        FetchedPage(
+            url: rawURL, finalURL: finalURL ?? rawURL, status: status, contentType: contentType,
+            title: title, text: text, links: links, truncated: truncated, error: error,
+            needsBrowserFallback: needsBrowserFallback, nextOffset: nextOffset)
+    }
+
     private static func failure(
         _ rawURL: String,
         finalURL: String? = nil,
@@ -302,10 +321,9 @@ public enum BrowserFetchService {
         error: String,
         needsBrowserFallback: Bool? = nil
     ) -> FetchedPage {
-        FetchedPage(
-            url: rawURL, finalURL: finalURL ?? rawURL, status: status, contentType: contentType,
-            title: title, text: text, links: [], truncated: truncated, error: error,
-            needsBrowserFallback: needsBrowserFallback)
+        page(
+            rawURL, finalURL: finalURL, status: status, contentType: contentType, title: title, text: text,
+            truncated: truncated, error: error, needsBrowserFallback: needsBrowserFallback)
     }
 
     private static func normalizeAllowedOrigins(_ allowedOrigins: Set<String>?) -> Set<String>? {
@@ -458,23 +476,18 @@ public enum BrowserFetchService {
                         rawURL, finalURL: finalURL.absoluteString, status: status, contentType: contentType,
                         title: title, error: "Could not parse ZIP archive")
                 }
-                return FetchedPage(
-                    url: rawURL, finalURL: finalURL.absoluteString, status: status,
-                    contentType: contentType, title: title, text: inspection.text,
-                    links: [], truncated: inspection.truncated, error: nil
-                )
+                return page(
+                    rawURL, finalURL: finalURL.absoluteString, status: status, contentType: contentType,
+                    title: title, text: inspection.text, truncated: inspection.truncated)
             }
 
             let rawText = String(decoding: data, as: UTF8.self)
 
             if contentType.contains("json") || contentType.contains("text/plain") || contentType.contains("csv") {
                 let finalBody = applyGrepIfNeeded(rawText, terms: grepTerms, budget: budget, offset: offset)
-                return FetchedPage(
-                    url: rawURL, finalURL: finalURL.absoluteString, status: status,
-                    contentType: contentType, title: "",
-                    text: finalBody.text,
-                    links: [], truncated: finalBody.truncated || bodyTruncated, error: nil, nextOffset: finalBody.next
-                )
+                return page(
+                    rawURL, finalURL: finalURL.absoluteString, status: status, contentType: contentType,
+                    text: finalBody.text, truncated: finalBody.truncated || bodyTruncated, nextOffset: finalBody.next)
             }
 
             if contentType.contains("xml") || rawURL.lowercased().hasSuffix(".xml")
@@ -482,20 +495,16 @@ public enum BrowserFetchService {
             {
                 let (title, body, links, trunc) = extractXML(
                     rawText, budget: budget, linkCap: linkCap, grepTerms: grepTerms)
-                return FetchedPage(
-                    url: rawURL, finalURL: finalURL.absoluteString, status: status,
-                    contentType: contentType, title: title, text: body,
-                    links: links, truncated: trunc || bodyTruncated, error: nil
-                )
+                return page(
+                    rawURL, finalURL: finalURL.absoluteString, status: status, contentType: contentType,
+                    title: title, text: body, links: links, truncated: trunc || bodyTruncated)
             }
 
             let (title, body, links, trunc, next) = extractHTML(
                 rawText, baseURL: finalURL, budget: budget, linkCap: linkCap, grepTerms: grepTerms, offset: offset)
-            return FetchedPage(
-                url: rawURL, finalURL: finalURL.absoluteString, status: status,
-                contentType: contentType, title: title, text: body,
-                links: links, truncated: trunc || bodyTruncated, error: nil, nextOffset: next
-            )
+            return page(
+                rawURL, finalURL: finalURL.absoluteString, status: status, contentType: contentType,
+                title: title, text: body, links: links, truncated: trunc || bodyTruncated, nextOffset: next)
         } catch {
             if redirectGuard.wasBlocked {
                 return failure(rawURL, error: "Blocked redirect to disallowed host")
@@ -575,24 +584,22 @@ public enum BrowserFetchService {
     ) -> FetchedPage {
         #if canImport(PDFKit)
             guard let doc = PDFDocument(data: data) else {
-                return FetchedPage(
-                    url: rawURL, finalURL: finalURL, status: status, contentType: contentType, title: "", text: "",
-                    links: [], truncated: false, error: "Could not parse PDF")
+                return failure(
+                    rawURL, finalURL: finalURL, status: status, contentType: contentType, error: "Could not parse PDF")
             }
             let docTitle =
                 (doc.documentAttributes?[PDFDocumentAttribute.titleAttribute] as? String)?
                 .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             let extracted = pdfText(doc, pages: pages, budget: offset + budget, grepTerms: grepTerms)
-            return FetchedPage(
-                url: rawURL, finalURL: finalURL, status: status, contentType: contentType,
+            return page(
+                rawURL, finalURL: finalURL, status: status, contentType: contentType,
                 title: docTitle.isEmpty ? (URL(string: finalURL)?.lastPathComponent ?? "PDF") : docTitle,
-                text: String(extracted.text.dropFirst(offset)), links: [], truncated: extracted.truncated, error: nil,
-                nextOffset: extracted.truncated && grepTerms.isEmpty ? offset + budget : nil
-            )
+                text: String(extracted.text.dropFirst(offset)), truncated: extracted.truncated,
+                nextOffset: extracted.truncated && grepTerms.isEmpty ? offset + budget : nil)
         #else
-            return FetchedPage(
-                url: rawURL, finalURL: finalURL, status: status, contentType: contentType, title: "", text: "",
-                links: [], truncated: false, error: "PDF extraction unavailable on this platform")
+            return failure(
+                rawURL, finalURL: finalURL, status: status, contentType: contentType,
+                error: "PDF extraction unavailable on this platform")
         #endif
     }
 

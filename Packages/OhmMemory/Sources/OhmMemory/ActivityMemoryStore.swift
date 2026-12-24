@@ -118,6 +118,40 @@ public actor ActivityMemoryStore {
 
     public static let shared = ActivityMemoryStore()
 
+    private static let dbSuffixes = ["", "-wal", "-shm"]
+    private static let selectColumns =
+        "id, timestamp, last_seen_at, bundle_id, app_name, window_title, url, summary_text, content_hash, seen_count"
+    private static let latestSQL =
+        "SELECT \(selectColumns) FROM activity ORDER BY last_seen_at DESC, id DESC LIMIT 1"
+    private static let recentSQL = """
+        SELECT \(selectColumns)
+        FROM activity
+        WHERE last_seen_at >= ?1 AND (?2 = '' OR LOWER(app_name) = ?2 OR LOWER(bundle_id) = ?2)
+        ORDER BY last_seen_at DESC, id DESC
+        LIMIT ?3
+        """
+    private static let searchSQL = """
+        SELECT a.id, a.timestamp, a.last_seen_at, a.bundle_id, a.app_name, a.window_title, a.url, a.summary_text, a.content_hash, a.seen_count,
+               bm25(activity_fts, 2.5, 3.0, 1.5, 1.0)
+        FROM activity_fts
+        JOIN activity a ON a.id = activity_fts.rowid
+        WHERE activity_fts MATCH ?1 AND a.last_seen_at >= ?2
+          AND (?3 = '' OR LOWER(a.app_name) = ?3 OR LOWER(a.bundle_id) = ?3)
+        ORDER BY bm25(activity_fts, 2.5, 3.0, 1.5, 1.0) ASC
+        LIMIT ?4
+        """
+    private static let insertSQL = """
+        INSERT INTO activity(timestamp, last_seen_at, bundle_id, app_name, window_title, url, summary_text, content_hash, seen_count)
+        VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 1)
+        """
+    private static let updateSeenSQL = "UPDATE activity SET last_seen_at = ?1, seen_count = ?2 WHERE id = ?3"
+    private static let deleteOlderSQL = "DELETE FROM activity WHERE last_seen_at < ?1"
+    private static let countSQL = "SELECT COUNT(*) FROM activity"
+    private static let statsSQL = "SELECT COUNT(*), MIN(timestamp), MAX(last_seen_at) FROM activity"
+    private static let pruneExcessSQL = """
+        DELETE FROM activity
+        WHERE id NOT IN (SELECT id FROM activity ORDER BY last_seen_at DESC, id DESC LIMIT ?1)
+        """
     private static let schemaSQL = """
         PRAGMA busy_timeout=5000;
         PRAGMA checkpoint_fullfsync=OFF;
@@ -252,13 +286,7 @@ public actor ActivityMemoryStore {
 
         var recorded: ActivityRecord?
         try inImmediateTransaction(handle) {
-            let latestSQL = """
-                SELECT id, timestamp, last_seen_at, bundle_id, app_name, window_title, url, summary_text, content_hash, seen_count
-                FROM activity
-                ORDER BY last_seen_at DESC, id DESC
-                LIMIT 1
-                """
-            let latest = try queryRows(handle, latestSQL, bind: { _ in }, row: readRecord).first
+            let latest = try queryRows(handle, Self.latestSQL, bind: { _ in }, row: readRecord).first
 
             if let latest,
                 latest.bundleID == bundleID,
@@ -267,10 +295,7 @@ public actor ActivityMemoryStore {
             {
                 let extended = max(latest.lastSeenAt.timeIntervalSince1970, observedSeconds)
                 let nextCount = latest.seenCount + 1
-                try write(
-                    handle,
-                    "UPDATE activity SET last_seen_at = ?1, seen_count = ?2 WHERE id = ?3"
-                ) { stmt in
+                try write(handle, Self.updateSeenSQL) { stmt in
                     sqlite3_bind_double(stmt, 1, extended)
                     sqlite3_bind_int64(stmt, 2, Int64(nextCount))
                     sqlite3_bind_int64(stmt, 3, latest.id)
@@ -288,13 +313,7 @@ public actor ActivityMemoryStore {
                     seenCount: nextCount
                 )
             } else {
-                try write(
-                    handle,
-                    """
-                    INSERT INTO activity(timestamp, last_seen_at, bundle_id, app_name, window_title, url, summary_text, content_hash, seen_count)
-                    VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 1)
-                    """
-                ) { stmt in
+                try write(handle, Self.insertSQL) { stmt in
                     sqlite3_bind_double(stmt, 1, observedSeconds)
                     sqlite3_bind_double(stmt, 2, observedSeconds)
                     bindText(stmt, 3, bundleID)
@@ -308,9 +327,8 @@ public actor ActivityMemoryStore {
                     bindText(stmt, 7, summaryText)
                     bindText(stmt, 8, contentHash)
                 }
-                let rowID = sqlite3_last_insert_rowid(handle)
                 recorded = ActivityRecord(
-                    id: rowID,
+                    id: sqlite3_last_insert_rowid(handle),
                     timestamp: observation.timestamp,
                     lastSeenAt: observation.timestamp,
                     bundleID: bundleID,
@@ -347,39 +365,14 @@ public actor ActivityMemoryStore {
         spy?.recordIndexOperation("activity:recent")
         let clampedLimit = Int32(max(1, min(limit, 500)))
         let sinceSeconds = since?.timeIntervalSince1970 ?? -Double.greatestFiniteMagnitude
-        let appFilter = app?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let appFilter = Self.normalizedAppFilter(app)
 
-        if let appFilter, !appFilter.isEmpty {
-            let sql = """
-                SELECT id, timestamp, last_seen_at, bundle_id, app_name, window_title, url, summary_text, content_hash, seen_count
-                FROM activity
-                WHERE last_seen_at >= ?1 AND (LOWER(app_name) = ?2 OR LOWER(bundle_id) = ?2)
-                ORDER BY last_seen_at DESC, id DESC
-                LIMIT ?3
-                """
-            return try queryRows(
-                handle, sql,
-                bind: { stmt in
-                    sqlite3_bind_double(stmt, 1, sinceSeconds)
-                    bindText(stmt, 2, appFilter)
-                    sqlite3_bind_int(stmt, 3, clampedLimit)
-                },
-                row: readRecord
-            )
-        }
-
-        let sql = """
-            SELECT id, timestamp, last_seen_at, bundle_id, app_name, window_title, url, summary_text, content_hash, seen_count
-            FROM activity
-            WHERE last_seen_at >= ?1
-            ORDER BY last_seen_at DESC, id DESC
-            LIMIT ?2
-            """
         return try queryRows(
-            handle, sql,
+            handle, Self.recentSQL,
             bind: { stmt in
                 sqlite3_bind_double(stmt, 1, sinceSeconds)
-                sqlite3_bind_int(stmt, 2, clampedLimit)
+                bindText(stmt, 2, appFilter)
+                sqlite3_bind_int(stmt, 3, clampedLimit)
             },
             row: readRecord
         )
@@ -411,54 +404,22 @@ public actor ActivityMemoryStore {
         let clampedLimit = max(1, min(limit, 200))
         let candidateLimit = Int32(min(500, max(clampedLimit * 3, 40)))
         let sinceSeconds = since?.timeIntervalSince1970 ?? -Double.greatestFiniteMagnitude
-        let appFilter = app?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let appFilter = Self.normalizedAppFilter(app)
         let nowSeconds = nowProvider().timeIntervalSince1970
 
         var bestByID: [Int64: (record: ActivityRecord, score: Double)] = [:]
         for (tierIndex, expression) in expressions.enumerated() {
             let tierBonus = max(0.0, 2.0 - Double(tierIndex) * 0.5)
-            let rows: [(ActivityRecord, Double)]
-            if let appFilter, !appFilter.isEmpty {
-                let sql = """
-                    SELECT a.id, a.timestamp, a.last_seen_at, a.bundle_id, a.app_name, a.window_title, a.url, a.summary_text, a.content_hash, a.seen_count,
-                           bm25(activity_fts, 2.5, 3.0, 1.5, 1.0)
-                    FROM activity_fts
-                    JOIN activity a ON a.id = activity_fts.rowid
-                    WHERE activity_fts MATCH ?1 AND a.last_seen_at >= ?2
-                      AND (LOWER(a.app_name) = ?3 OR LOWER(a.bundle_id) = ?3)
-                    ORDER BY bm25(activity_fts, 2.5, 3.0, 1.5, 1.0) ASC
-                    LIMIT ?4
-                    """
-                rows = try queryRows(
-                    handle, sql,
-                    bind: { stmt in
-                        bindText(stmt, 1, expression)
-                        sqlite3_bind_double(stmt, 2, sinceSeconds)
-                        bindText(stmt, 3, appFilter)
-                        sqlite3_bind_int(stmt, 4, candidateLimit)
-                    },
-                    row: { (self.readRecord($0), sqlite3_column_double($0, 10)) }
-                )
-            } else {
-                let sql = """
-                    SELECT a.id, a.timestamp, a.last_seen_at, a.bundle_id, a.app_name, a.window_title, a.url, a.summary_text, a.content_hash, a.seen_count,
-                           bm25(activity_fts, 2.5, 3.0, 1.5, 1.0)
-                    FROM activity_fts
-                    JOIN activity a ON a.id = activity_fts.rowid
-                    WHERE activity_fts MATCH ?1 AND a.last_seen_at >= ?2
-                    ORDER BY bm25(activity_fts, 2.5, 3.0, 1.5, 1.0) ASC
-                    LIMIT ?3
-                    """
-                rows = try queryRows(
-                    handle, sql,
-                    bind: { stmt in
-                        bindText(stmt, 1, expression)
-                        sqlite3_bind_double(stmt, 2, sinceSeconds)
-                        sqlite3_bind_int(stmt, 3, candidateLimit)
-                    },
-                    row: { (self.readRecord($0), sqlite3_column_double($0, 10)) }
-                )
-            }
+            let rows = try queryRows(
+                handle, Self.searchSQL,
+                bind: { stmt in
+                    bindText(stmt, 1, expression)
+                    sqlite3_bind_double(stmt, 2, sinceSeconds)
+                    bindText(stmt, 3, appFilter)
+                    sqlite3_bind_int(stmt, 4, candidateLimit)
+                },
+                row: { (self.readRecord($0), sqlite3_column_double($0, 10)) }
+            )
 
             for (record, bm25Rank) in rows {
                 let bm25Signal = min(25.0, max(0.0, -bm25Rank))
@@ -491,7 +452,7 @@ public actor ActivityMemoryStore {
         var deleted = 0
         try inImmediateTransaction(handle) {
             if let cutoff {
-                try write(handle, "DELETE FROM activity WHERE last_seen_at < ?1") { stmt in
+                try write(handle, Self.deleteOlderSQL) { stmt in
                     sqlite3_bind_double(stmt, 1, cutoff.timeIntervalSince1970)
                 }
             } else {
@@ -510,24 +471,20 @@ public actor ActivityMemoryStore {
         guard databaseFileExists() else { return .empty }
         let handle = try openIfNeeded()
         spy?.recordIndexOperation("activity:stats")
-        let sql = "SELECT COUNT(*), MIN(timestamp), MAX(last_seen_at) FROM activity"
         let summary =
             try queryRows(
-                handle, sql, bind: { _ in },
+                handle, Self.statsSQL, bind: { _ in },
                 row: { stmt -> (Int, Date?, Date?) in
-                    let count = Int(sqlite3_column_int64(stmt, 0))
-                    let oldest: Date? =
-                        sqlite3_column_type(stmt, 1) == SQLITE_NULL
-                        ? nil : Date(timeIntervalSince1970: sqlite3_column_double(stmt, 1))
-                    let newest: Date? =
-                        sqlite3_column_type(stmt, 2) == SQLITE_NULL
-                        ? nil : Date(timeIntervalSince1970: sqlite3_column_double(stmt, 2))
-                    return (count, oldest, newest)
+                    (
+                        Int(sqlite3_column_int64(stmt, 0)),
+                        optionalDateColumn(stmt, 1),
+                        optionalDateColumn(stmt, 2)
+                    )
                 }
             ).first ?? (0, nil, nil)
 
         var totalBytes: Int64 = 0
-        for suffix in ["", "-wal", "-shm"] {
+        for suffix in Self.dbSuffixes {
             var st = stat()
             if lstat(databaseURL.path + suffix, &st) == 0 {
                 totalBytes += Int64(st.st_size)
@@ -553,41 +510,33 @@ public actor ActivityMemoryStore {
     // MARK: - Actions - SQLite
 
     private func pruneLocked(_ handle: OpaquePointer, cutoffSeconds: Double) throws {
-        try write(handle, "DELETE FROM activity WHERE last_seen_at < ?1") { stmt in
+        try write(handle, Self.deleteOlderSQL) { stmt in
             sqlite3_bind_double(stmt, 1, cutoffSeconds)
         }
         let count =
             try queryRows(
-                handle, "SELECT COUNT(*) FROM activity", bind: { _ in },
+                handle, Self.countSQL, bind: { _ in },
                 row: { Int(sqlite3_column_int64($0, 0)) }
             ).first ?? 0
         guard count > maxRows else { return }
-        try write(
-            handle,
-            """
-            DELETE FROM activity
-            WHERE id NOT IN (
-                SELECT id FROM activity ORDER BY last_seen_at DESC, id DESC LIMIT ?1
-            )
-            """
-        ) { stmt in
+        try write(handle, Self.pruneExcessSQL) { stmt in
             sqlite3_bind_int64(stmt, 1, Int64(maxRows))
         }
     }
 
     private func databaseFileExists() -> Bool {
+        fileMode(databaseURL.path) == S_IFREG
+    }
+
+    private func fileMode(_ path: String) -> mode_t? {
         var st = stat()
-        guard lstat(databaseURL.path, &st) == 0 else { return false }
-        return (st.st_mode & S_IFMT) == S_IFREG
+        guard lstat(path, &st) == 0 else { return nil }
+        return st.st_mode & S_IFMT
     }
 
     private func openIfNeeded() throws -> OpaquePointer {
         if let existing = handleBox.pointer { return existing }
-        if databaseURL.path.contains("\0") {
-            throw ActivityMemoryStoreError.invalidDatabasePath(databaseURL.path)
-        }
-        var st = stat()
-        if lstat(databaseURL.path, &st) == 0 && (st.st_mode & S_IFMT) == S_IFLNK {
+        if databaseURL.path.contains("\0") || fileMode(databaseURL.path) == S_IFLNK {
             throw ActivityMemoryStoreError.invalidDatabasePath(databaseURL.path)
         }
 
@@ -596,7 +545,7 @@ public actor ActivityMemoryStore {
             try FileManager.default.createDirectory(at: parent, withIntermediateDirectories: true)
             _ = chmod(parent.path, S_IRWXU)
         }
-        if lstat(parent.path, &st) == 0 && (st.st_mode & S_IFMT) == S_IFLNK {
+        if fileMode(parent.path) == S_IFLNK {
             throw ActivityMemoryStoreError.invalidDatabasePath(parent.path)
         }
 
@@ -621,10 +570,9 @@ public actor ActivityMemoryStore {
     }
 
     private func enforcePermissions() {
-        for suffix in ["", "-wal", "-shm"] {
+        for suffix in Self.dbSuffixes {
             let path = databaseURL.path + suffix
-            var st = stat()
-            if lstat(path, &st) == 0 && (st.st_mode & S_IFMT) == S_IFREG {
+            if fileMode(path) == S_IFREG {
                 _ = chmod(path, S_IRUSR | S_IWUSR)
             }
         }
@@ -662,16 +610,28 @@ public actor ActivityMemoryStore {
         return stmt
     }
 
-    private func write(_ handle: OpaquePointer, _ sql: String, bind: (OpaquePointer) -> Void) throws {
+    private func withStatement<T>(
+        _ handle: OpaquePointer,
+        _ sql: String,
+        bind: (OpaquePointer) -> Void,
+        body: (OpaquePointer) throws -> T
+    ) throws -> T {
         let stmt = try preparedStatement(handle, sql)
         defer {
             sqlite3_reset(stmt)
             sqlite3_clear_bindings(stmt)
         }
         bind(stmt)
-        let stepCode = sqlite3_step(stmt)
-        guard stepCode == SQLITE_DONE else {
-            throw ActivityMemoryStoreError.sqlite(code: stepCode, message: String(cString: sqlite3_errmsg(handle)))
+        return try body(stmt)
+    }
+
+    private func write(_ handle: OpaquePointer, _ sql: String, bind: (OpaquePointer) -> Void) throws {
+        try withStatement(handle, sql, bind: bind) { stmt in
+            let stepCode = sqlite3_step(stmt)
+            guard stepCode == SQLITE_DONE else {
+                throw ActivityMemoryStoreError.sqlite(
+                    code: stepCode, message: String(cString: sqlite3_errmsg(handle)))
+            }
         }
     }
 
@@ -681,24 +641,20 @@ public actor ActivityMemoryStore {
         bind: (OpaquePointer) -> Void,
         row: (OpaquePointer) -> T
     ) throws -> [T] {
-        let stmt = try preparedStatement(handle, sql)
-        defer {
-            sqlite3_reset(stmt)
-            sqlite3_clear_bindings(stmt)
-        }
-        bind(stmt)
-        var results: [T] = []
-        while true {
-            let stepCode = sqlite3_step(stmt)
-            if stepCode == SQLITE_ROW {
-                results.append(row(stmt))
-            } else if stepCode == SQLITE_DONE {
-                break
-            } else {
-                throw ActivityMemoryStoreError.sqlite(code: stepCode, message: String(cString: sqlite3_errmsg(handle)))
+        try withStatement(handle, sql, bind: bind) { stmt in
+            var results: [T] = []
+            while true {
+                let stepCode = sqlite3_step(stmt)
+                if stepCode == SQLITE_ROW {
+                    results.append(row(stmt))
+                } else if stepCode == SQLITE_DONE {
+                    return results
+                } else {
+                    throw ActivityMemoryStoreError.sqlite(
+                        code: stepCode, message: String(cString: sqlite3_errmsg(handle)))
+                }
             }
         }
-        return results
     }
 
     private func readRecord(_ stmt: OpaquePointer) -> ActivityRecord {
@@ -718,6 +674,11 @@ public actor ActivityMemoryStore {
         )
     }
 
+    private func optionalDateColumn(_ stmt: OpaquePointer, _ col: Int32) -> Date? {
+        sqlite3_column_type(stmt, col) == SQLITE_NULL
+            ? nil : Date(timeIntervalSince1970: sqlite3_column_double(stmt, col))
+    }
+
     private func bindText(_ stmt: OpaquePointer, _ index: Int32, _ value: String) {
         _ = value.withCString { cstr in
             sqlite3_bind_text(stmt, index, cstr, -1, transient)
@@ -730,6 +691,10 @@ public actor ActivityMemoryStore {
     }
 
     // MARK: - Actions - Sanitization
+
+    private static func normalizedAppFilter(_ app: String?) -> String {
+        app?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
+    }
 
     private static func sanitizeLine(_ raw: String, limit: Int) -> String {
         let collapsed = raw.split(whereSeparator: \.isWhitespace).joined(separator: " ")

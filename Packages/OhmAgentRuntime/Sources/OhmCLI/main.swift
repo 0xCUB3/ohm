@@ -371,11 +371,8 @@ struct OhmCLI {
                 return
             }
             if let obj = OhmJSON.parseObject(json), let tree = obj["tree"] as? String {
-                let title = (obj["title"] as? String) ?? ""
-                let url = (obj["url"] as? String) ?? ""
                 let refsCount = (obj["refsCount"] as? NSNumber)?.intValue
-                let refsTag = refsCount.map { " [refs: \($0)]" } ?? ""
-                print("# \(title) (\(url))\(refsTag)")
+                printPageHeader(obj, suffix: refsCount.map { " [refs: \($0)]" } ?? "")
                 print(tree)
             } else {
                 print(json)
@@ -400,7 +397,7 @@ struct OhmCLI {
                 i += 2
             case "--path",
                 "--file" where i + 1 < args.count:
-                uploadPaths.append(resolveUploadPath(args[i + 1]))
+                uploadPaths.append(resolvedAbsolutePath(args[i + 1], expandTilde: true))
                 i += 2
             case "--json":
                 asJSON = true
@@ -423,7 +420,7 @@ struct OhmCLI {
                 arguments["paths"] = uploadPaths
                 if !extra.isEmpty { arguments["text"] = extra.joined(separator: " ") }
             } else if !extra.isEmpty {
-                let resolved = extra.map(resolveUploadPath)
+                let resolved = extra.map { resolvedAbsolutePath($0, expandTilde: true) }
                 if resolved.allSatisfy({ FileManager.default.fileExists(atPath: $0) }) {
                     arguments["paths"] = resolved
                 } else {
@@ -451,9 +448,9 @@ struct OhmCLI {
             if let obj {
                 let diff = (obj["diff"] as? String) ?? ""
                 let tree = (obj["tree"] as? String) ?? ""
-                let title = (obj["title"] as? String) ?? ""
-                let url = (obj["url"] as? String) ?? ""
-                if !title.isEmpty || !url.isEmpty { print("# \(title) (\(url))") }
+                if (obj["title"] as? String)?.isEmpty == false || (obj["url"] as? String)?.isEmpty == false {
+                    printPageHeader(obj)
+                }
                 if !diff.isEmpty {
                     print(diff)
                 } else if !tree.isEmpty {
@@ -469,13 +466,6 @@ struct OhmCLI {
         } catch {
             fail("ohm act: \(error)")
         }
-    }
-
-    private static func resolveUploadPath(_ raw: String) -> String {
-        let expanded = (raw as NSString).expandingTildeInPath
-        if expanded.hasPrefix("/") { return URL(filePath: expanded).standardizedFileURL.path(percentEncoded: false) }
-        let base = URL(filePath: FileManager.default.currentDirectoryPath, directoryHint: .isDirectory)
-        return URL(filePath: expanded, relativeTo: base).standardizedFileURL.path(percentEncoded: false)
     }
 
     private static func handleScreenshot(_ args: [String], target: OhmLiveTarget) {
@@ -537,7 +527,7 @@ struct OhmCLI {
                 if let markdown = obj["markdown"] as? String, !markdown.isEmpty {
                     result["markdown"] = markdown
                 }
-                print(OhmJSONPretty.string(result))
+                print(OhmJSON.prettyString(result))
             } else {
                 print(destination)
             }
@@ -593,9 +583,7 @@ struct OhmCLI {
                 let reply = try checkedControl(
                     command: "devices", action: "host",
                     call: { try service.callAppControl(["action": "host", "enabled": enabled], nonce: target.nonce) })
-                if asJSON {
-                    print(OhmJSONPretty.string(reply))
-                } else {
+                printJSONOr(asJSON, reply) {
                     let isOn = reply["isHosting"] as? Bool ?? enabled
                     print(isOn ? "Other devices can connect to this Mac." : "Other devices can’t connect to this Mac.")
                 }
@@ -604,13 +592,13 @@ struct OhmCLI {
                     let reply = try checkedControl(
                         command: "devices", action: "pair",
                         call: { try service.callAppControl(["action": "pair", "url": inviteURL], nonce: target.nonce) })
-                    if asJSON {
-                        print(OhmJSONPretty.string(reply))
-                    } else if let device = reply["device"] as? [String: Any], let name = device["name"] as? String {
-                        let route = (device["activeRoute"] as? String).map { " via \($0)" } ?? ""
-                        print("Paired with \(name)\(route).")
-                    } else {
-                        print("Paired.")
+                    printJSONOr(asJSON, reply) {
+                        if let device = reply["device"] as? [String: Any], let name = device["name"] as? String {
+                            let route = (device["activeRoute"] as? String).map { " via \($0)" } ?? ""
+                            print("Paired with \(name)\(route).")
+                        } else {
+                            print("Paired.")
+                        }
                     }
                 } else {
                     let reply = try checkedControl(
@@ -619,9 +607,7 @@ struct OhmCLI {
                             try service.callAppOrDaemonControl(
                                 ["action": "pair", "autoHost": true], nonce: target.nonce)
                         })
-                    if asJSON {
-                        print(OhmJSONPretty.string(reply))
-                    } else {
+                    printJSONOr(asJSON, reply) {
                         if let url = reply["url"] as? String, !url.isEmpty { print("Invite link:  \(url)") }
                         if let ts = (reply["tailscaleDNS"] as? String) ?? (reply["tailscaleIPv4"] as? String) {
                             let port = (reply["listeningPort"] as? Int).map { ":\($0)" } ?? ""
@@ -637,21 +623,13 @@ struct OhmCLI {
                         try service.callAppControl(
                             ["action": "access", "device": rest[0], "access": rest[1]], nonce: target.nonce)
                     })
-                if asJSON {
-                    print(OhmJSONPretty.string(reply))
-                } else {
-                    print("Updated access for \(rest[0]) to \(rest[1]).")
-                }
+                printJSONOr(asJSON, reply) { print("Updated access for \(rest[0]) to \(rest[1]).") }
             case "revoke":
                 guard let device = rest.first else { fail("Usage: ohm devices revoke <device> [--json]", code: 2) }
                 let reply = try checkedControl(
                     command: "devices", action: "revoke",
                     call: { try service.callAppControl(["action": "revoke", "device": device], nonce: target.nonce) })
-                if asJSON {
-                    print(OhmJSONPretty.string(reply))
-                } else {
-                    print("Revoked \(device).")
-                }
+                printJSONOr(asJSON, reply) { print("Revoked \(device).") }
             case "tabs":
                 guard let device = rest.first else { fail("Usage: ohm devices tabs <device> [--json]", code: 2) }
                 let reply = try checkedControl(
@@ -659,7 +637,7 @@ struct OhmCLI {
                     call: {
                         try service.callAppOrDaemonControl(["action": "tabs", "device": device], nonce: target.nonce)
                     })
-                print(OhmJSONPretty.string(reply))
+                print(OhmJSON.prettyString(reply))
             case "open":
                 guard rest.count >= 2 else { fail("Usage: ohm devices open <device> <url>", code: 2) }
                 _ = try checkedControl(
@@ -720,7 +698,7 @@ struct OhmCLI {
                 if let sessionID { payload["sessionID"] = sessionID }
                 let reply = try checkedControl(
                     command: "devices", action: action, call: { try service.callControl(payload) })
-                print(OhmJSONPretty.string(reply))
+                print(OhmJSON.prettyString(reply))
             default:
                 fail(
                     "Usage: ohm devices list | host --on|--off | pair [<invite-url>] | access <device> tabs|ask | revoke <device> | tabs <device> | open <device> <url> | send <device> <prompt> | steer <device> <session-id> <prompt> | stop <device> <session-id>",
@@ -742,7 +720,7 @@ struct OhmCLI {
             let reply = try checkedControl(
                 command: "sync", action: action,
                 call: { try OhmServiceManager().callAppControl(request, nonce: target.nonce) })
-            if args.contains("--json") { return print(OhmJSONPretty.string(reply)) }
+            if args.contains("--json") { return print(OhmJSON.prettyString(reply)) }
             let isOn = reply["sync"] as? Bool == true
             let status = reply["syncStatus"] as? String ?? ""
             print(isOn ? "Sync is on. \(status)" : "Sync is off.")
@@ -787,7 +765,7 @@ struct OhmCLI {
             } else {
                 reply = try call(reads ? "status" : verb, words)
             }
-            if args.contains("--json") { return print(OhmJSONPretty.string(reply)) }
+            if args.contains("--json") { return print(OhmJSON.prettyString(reply)) }
             let rules = reply["rules"] as? [String] ?? []
             let lists = reply["lists"] as? [[String: Any]] ?? []
             switch verb {
@@ -980,9 +958,7 @@ struct OhmCLI {
                 asJSON = true
                 i += 1
             case "--space":
-                guard i + 1 < rest.count else { fail("ohm memory: --space requires a value.", code: 2) }
-                spaceID = rest[i + 1]
-                i += 2
+                spaceID = requiredFlagValue(rest, at: &i, context: "ohm memory")
             default:
                 positional.append(rest[i])
                 i += 1
@@ -1085,27 +1061,28 @@ struct OhmCLI {
                 confirmed = true
                 i += 1
             case "--app":
-                guard i + 1 < rest.count else { fail("ohm activity: --app requires a value", code: 2) }
-                appFilter = rest[i + 1]
-                i += 2
+                appFilter = requiredFlagValue(rest, at: &i, context: "ohm activity")
             case "--limit":
-                guard i + 1 < rest.count, let n = Int(rest[i + 1]), n > 0 else {
+                let raw = requiredFlagValue(
+                    rest, at: &i, context: "ohm activity", message: "--limit requires a positive integer")
+                guard let n = Int(raw), n > 0 else {
                     fail("ohm activity: --limit requires a positive integer", code: 2)
                 }
                 limit = n
-                i += 2
             case "--since-hours":
-                guard i + 1 < rest.count, let h = Double(rest[i + 1]), h > 0 else {
+                let raw = requiredFlagValue(
+                    rest, at: &i, context: "ohm activity", message: "--since-hours requires a positive number")
+                guard let h = Double(raw), h > 0 else {
                     fail("ohm activity: --since-hours requires a positive number", code: 2)
                 }
                 sinceHours = h
-                i += 2
             case "--older-than-hours":
-                guard i + 1 < rest.count, let h = Double(rest[i + 1]), h > 0 else {
+                let raw = requiredFlagValue(
+                    rest, at: &i, context: "ohm activity", message: "--older-than-hours requires a positive number")
+                guard let h = Double(raw), h > 0 else {
                     fail("ohm activity: --older-than-hours requires a positive number", code: 2)
                 }
                 olderThanHours = h
-                i += 2
             default:
                 positional.append(rest[i])
                 i += 1
@@ -1120,39 +1097,13 @@ struct OhmCLI {
             switch action {
             case "recent":
                 let rows = try await store.recent(limit: limit, since: since, app: appFilter, context: context)
-                if asJSON {
-                    printJSON(rows)
-                } else if rows.isEmpty {
-                    print("No recorded activity.")
-                } else {
-                    let fmt = ISO8601DateFormatter()
-                    for row in rows {
-                        let ts = fmt.string(from: row.lastSeenAt)
-                        let urlPart = row.url.map { " (\($0))" } ?? ""
-                        print("\(ts)\t\(row.appName)\t\(row.windowTitle)\(urlPart)")
-                        if !row.summaryText.isEmpty {
-                            let snippet = row.summaryText.replacingOccurrences(of: "\n", with: " ").prefix(160)
-                            print("  \(snippet)")
-                        }
-                    }
-                }
+                printActivityRows(rows, asJSON: asJSON, emptyMessage: "No recorded activity.", includeSummary: true)
             case "search":
                 let query = positional.joined(separator: " ")
                 guard !query.isEmpty else { fail("Usage: ohm activity search <query>", code: 2) }
                 let rows = try await store.search(
                     query: query, limit: limit, since: since, app: appFilter, context: context)
-                if asJSON {
-                    printJSON(rows)
-                } else if rows.isEmpty {
-                    print("No matching activity.")
-                } else {
-                    let fmt = ISO8601DateFormatter()
-                    for row in rows {
-                        let ts = fmt.string(from: row.lastSeenAt)
-                        let urlPart = row.url.map { " (\($0))" } ?? ""
-                        print("\(ts)\t\(row.appName)\t\(row.windowTitle)\(urlPart)")
-                    }
-                }
+                printActivityRows(rows, asJSON: asJSON, emptyMessage: "No matching activity.", includeSummary: false)
             case "status":
                 let prefs = ActivityWatcherPreferences.load()
                 let stats = try await store.stats()
@@ -1430,7 +1381,7 @@ struct OhmCLI {
                 clients.append(entry)
             }
             print(
-                OhmJSONPretty.string([
+                OhmJSON.prettyString([
                     "binaryPath": binaryPath, "command": [binaryPath] + ExternalAgentSetup.serverArguments,
                     "clients": clients,
                 ]))
@@ -1523,7 +1474,7 @@ struct OhmCLI {
             }
         }
         if asJSON {
-            print(OhmJSONPretty.string(["binaryPath": binaryPath, "scope": scope.rawValue, "results": results]))
+            print(OhmJSON.prettyString(["binaryPath": binaryPath, "scope": scope.rawValue, "results": results]))
         }
         if failed { exit(1) }
     }
@@ -1535,12 +1486,7 @@ struct OhmCLI {
     /// `--binary`, else the stable `~/.local/bin/ohm` link when it points at this binary, else this binary's path.
     private static func resolveBinaryPath(override: String?) -> String {
         if let raw = override {
-            let url =
-                raw.hasPrefix("/")
-                ? URL(fileURLWithPath: raw)
-                : URL(fileURLWithPath: FileManager.default.currentDirectoryPath, isDirectory: true)
-                    .appendingPathComponent(raw)
-            return url.standardizedFileURL.path
+            return resolvedAbsolutePath(raw, expandTilde: false)
         }
         let current = OhmCLIArgParser.currentExecutablePath()
         let link = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".local/bin/ohm").path
@@ -1719,9 +1665,53 @@ struct OhmCLI {
         return reply
     }
 
-    private enum OhmJSONPretty {
-        static func string(_ object: [String: Any]) -> String {
-            OhmJSON.prettyString(object)
+    private static func resolvedAbsolutePath(_ raw: String, expandTilde: Bool) -> String {
+        let path = expandTilde ? (raw as NSString).expandingTildeInPath : raw
+        let url =
+            path.hasPrefix("/")
+            ? URL(filePath: path)
+            : URL(
+                filePath: path,
+                relativeTo: URL(filePath: FileManager.default.currentDirectoryPath, directoryHint: .isDirectory))
+        return url.standardizedFileURL.path(percentEncoded: false)
+    }
+
+    private static func requiredFlagValue(
+        _ args: [String], at index: inout Int, context: String, message: String? = nil
+    ) -> String {
+        guard index + 1 < args.count else {
+            fail("\(context): \(message ?? "\(args[index]) requires a value")", code: 2)
+        }
+        let value = args[index + 1]
+        index += 2
+        return value
+    }
+
+    private static func printPageHeader(_ obj: [String: Any], suffix: String = "") {
+        let title = (obj["title"] as? String) ?? ""
+        let url = (obj["url"] as? String) ?? ""
+        print("# \(title) (\(url))\(suffix)")
+    }
+
+    private static func printActivityRows(
+        _ rows: [ActivityRecord], asJSON: Bool, emptyMessage: String, includeSummary: Bool
+    ) {
+        if asJSON { return printJSON(rows) }
+        guard !rows.isEmpty else { return print(emptyMessage) }
+        for row in rows {
+            let urlPart = row.url.map { " (\($0))" } ?? ""
+            print("\(row.lastSeenAt.ISO8601Format())\t\(row.appName)\t\(row.windowTitle)\(urlPart)")
+            if includeSummary, !row.summaryText.isEmpty {
+                print("  \(row.summaryText.replacingOccurrences(of: "\n", with: " ").prefix(160))")
+            }
+        }
+    }
+
+    private static func printJSONOr(_ asJSON: Bool, _ object: [String: Any], text: () -> Void) {
+        if asJSON {
+            print(OhmJSON.prettyString(object))
+        } else {
+            text()
         }
     }
 

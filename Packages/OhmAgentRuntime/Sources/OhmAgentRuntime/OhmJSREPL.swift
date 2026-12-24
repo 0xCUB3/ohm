@@ -737,30 +737,10 @@ public final class OhmJSREPL: @unchecked Sendable {
         ctx.setObject(
             unsafeBitCast(closeTabsOnExitBlock, to: AnyObject.self), forKeyedSubscript: "closeTabsOnExit" as NSString)
 
-        func attachTab(
-            _ resolve: @escaping @Sendable (OhmJSREPL) async throws -> UUID
-        ) -> JSValue {
-            let token = self.activeEvaluationToken
-            return self.makePromise(token: token) { [weak self] in
-                guard let self else { throw OhmJSREPLError.bridgeFailed("Evaluation expired") }
-                let uuid = try await resolve(self)
-                if let bridge = self.dispatcher.bridge {
-                    _ = try await self.dispatcher.readableTab(uuid, bridge: bridge)
-                }
-                guard let token,
-                    await self.dispatcher.setAttachedTabID(
-                        uuid, ifAuthorized: { !token.isRevoked && !Task.isCancelled })
-                else {
-                    throw OhmJSREPLError.bridgeFailed("Evaluation expired")
-                }
-                return OhmJSON.string(["attached": uuid.uuidString, "id": uuid.uuidString])
-            }
-        }
-
         let attachTabBlock: @convention(block) (JSValue) -> JSValue = { [weak self] idVal in
             guard let self else { return JSValue(undefinedIn: ctx) }
             let idString = idVal.toString() ?? ""
-            return attachTab { _ in
+            return self.makeAttachTabPromise { _ in
                 guard let uuid = UUID(uuidString: idString) else {
                     throw OhmJSREPLError.bridgeFailed("Invalid tab UUID: \(idString)")
                 }
@@ -772,7 +752,7 @@ public final class OhmJSREPL: @unchecked Sendable {
 
         let attachActiveBlock: @convention(block) () -> JSValue = { [weak self] in
             guard let self else { return JSValue(undefinedIn: ctx) }
-            return attachTab { repl in
+            return self.makeAttachTabPromise { repl in
                 guard let bridge = repl.dispatcher.bridge, let active = await bridge.activeTabID() else {
                     throw OhmJSREPLError.bridgeFailed("No active browser tab")
                 }
@@ -797,33 +777,54 @@ public final class OhmJSREPL: @unchecked Sendable {
         installPlaywrightWrapperJS(in: ctx)
     }
 
+    private func makeAttachTabPromise(
+        _ resolve: @escaping @Sendable (OhmJSREPL) async throws -> UUID
+    ) -> JSValue {
+        let token = activeEvaluationToken
+        return makePromise(token: token) { [weak self] in
+            guard let self else { throw OhmJSREPLError.bridgeFailed("Evaluation expired") }
+            let uuid = try await resolve(self)
+            if let bridge = self.dispatcher.bridge {
+                _ = try await self.dispatcher.readableTab(uuid, bridge: bridge)
+            }
+            guard let token,
+                await self.dispatcher.setAttachedTabID(
+                    uuid, ifAuthorized: { !token.isRevoked && !Task.isCancelled })
+            else {
+                throw OhmJSREPLError.bridgeFailed("Evaluation expired")
+            }
+            return OhmJSON.string(["attached": uuid.uuidString, "id": uuid.uuidString])
+        }
+    }
+
     private func installJailedFS(in ctx: JSContext) {
         ctx.setObject(artifactJail.canonicalRootPath, forKeyedSubscript: "pwd" as NSString)
 
-        let setJSError: (Error) -> Void = { error in
-            ctx.exception = JSValue(newErrorFromMessage: "fs error: \(error)", in: ctx)
-        }
-
-        let mkdirBlock: @convention(block) (JSValue, JSValue) -> JSValue = { [weak self] pathVal, optsVal in
+        let runJailed: (JSValue, Bool, String, (OhmJSREPL, URL) throws -> Any) -> JSValue = {
+            [weak self] pathVal, createRoot, fallbackPath, body in
             guard let self else { return JSValue(undefinedIn: ctx) }
-            let rawPath = pathVal.isString ? (pathVal.toString() ?? "") : ""
-            let recursive =
-                (optsVal.isObject && !optsVal.isNull) ? ((optsVal.toDictionary()?["recursive"] as? Bool) ?? true) : true
+            let raw = pathVal.isString ? (pathVal.toString() ?? "") : ""
+            let effectivePath = raw.isEmpty ? fallbackPath : raw
             do {
-                let url = try self.artifactJail.resolveURL(for: rawPath, createRootIfNeeded: true)
-                try FileManager.default.createDirectory(at: url, withIntermediateDirectories: recursive)
-                return JSValue(object: self.artifactJail.relativePath(for: url), in: ctx)
+                let url = try self.artifactJail.resolveURL(for: effectivePath, createRootIfNeeded: createRoot)
+                return JSValue(object: try body(self, url), in: ctx)
             } catch {
-                setJSError(error)
+                ctx.exception = JSValue(newErrorFromMessage: "fs error: \(error)", in: ctx)
                 return JSValue(undefinedIn: ctx)
             }
         }
 
-        let writeFileBlock: @convention(block) (JSValue, JSValue) -> JSValue = { [weak self] pathVal, contentVal in
-            guard let self else { return JSValue(undefinedIn: ctx) }
-            let rawPath = pathVal.isString ? (pathVal.toString() ?? "") : ""
-            do {
-                let url = try self.artifactJail.resolveURL(for: rawPath, createRootIfNeeded: true)
+        let mkdirBlock: @convention(block) (JSValue, JSValue) -> JSValue = { pathVal, optsVal in
+            let recursive =
+                (optsVal.isObject && !optsVal.isNull) ? ((optsVal.toDictionary()?["recursive"] as? Bool) ?? true) : true
+            return runJailed(pathVal, true, "") { repl, url in
+                try FileManager.default.createDirectory(at: url, withIntermediateDirectories: recursive)
+                return repl.artifactJail.relativePath(for: url)
+            }
+        }
+
+        let writeFileBlock: @convention(block) (JSValue, JSValue) -> JSValue = { pathVal, contentVal in
+            runJailed(pathVal, true, "") { repl, url in
                 try FileManager.default.createDirectory(
                     at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
                 let data: Data
@@ -837,67 +838,39 @@ public final class OhmJSREPL: @unchecked Sendable {
                     data = Data((contentVal.toString() ?? "").utf8)
                 }
                 try data.write(to: url, options: .atomic)
-                return JSValue(
-                    object: ["path": self.artifactJail.relativePath(for: url), "byteCount": data.count], in: ctx)
-            } catch {
-                setJSError(error)
-                return JSValue(undefinedIn: ctx)
+                return ["path": repl.artifactJail.relativePath(for: url), "byteCount": data.count]
             }
         }
 
-        let readFileBlock: @convention(block) (JSValue, JSValue) -> JSValue = { [weak self] pathVal, encodingVal in
-            guard let self else { return JSValue(undefinedIn: ctx) }
-            let rawPath = pathVal.isString ? (pathVal.toString() ?? "") : ""
+        let readFileBlock: @convention(block) (JSValue, JSValue) -> JSValue = { pathVal, encodingVal in
             let encoding = encodingVal.isString ? (encodingVal.toString()?.lowercased() ?? "utf8") : "utf8"
-            do {
-                let url = try self.artifactJail.resolveURL(for: rawPath, createRootIfNeeded: false)
+            return runJailed(pathVal, false, "") { _, url in
                 let data = try Data(contentsOf: url)
-                if encoding == "base64" {
-                    return JSValue(object: data.base64EncodedString(), in: ctx)
-                }
+                if encoding == "base64" { return data.base64EncodedString() }
                 guard let text = String(data: data, encoding: .utf8) else {
                     throw OhmJSREPLError.bridgeFailed("File is not valid UTF-8")
                 }
-                return JSValue(object: text, in: ctx)
-            } catch {
-                setJSError(error)
-                return JSValue(undefinedIn: ctx)
+                return text
             }
         }
 
-        let statBlock: @convention(block) (JSValue) -> JSValue = { [weak self] pathVal in
-            guard let self else { return JSValue(undefinedIn: ctx) }
-            let rawPath = pathVal.isString ? (pathVal.toString() ?? "") : ""
-            do {
-                let url = try self.artifactJail.resolveURL(for: rawPath, createRootIfNeeded: false)
+        let statBlock: @convention(block) (JSValue) -> JSValue = { pathVal in
+            runJailed(pathVal, false, "") { repl, url in
                 let attrs = try FileManager.default.attributesOfItem(atPath: url.path)
                 let fileType = attrs[.type] as? FileAttributeType
-                let size = (attrs[.size] as? NSNumber)?.intValue ?? 0
-                let mtimeMs = ((attrs[.modificationDate] as? Date)?.timeIntervalSince1970 ?? 0) * 1000.0
-                return JSValue(
-                    object: [
-                        "size": size,
-                        "isFile": fileType == .typeRegular,
-                        "isDirectory": fileType == .typeDirectory,
-                        "mtimeMs": mtimeMs,
-                        "path": self.artifactJail.relativePath(for: url),
-                    ], in: ctx)
-            } catch {
-                setJSError(error)
-                return JSValue(undefinedIn: ctx)
+                return [
+                    "size": (attrs[.size] as? NSNumber)?.intValue ?? 0,
+                    "isFile": fileType == .typeRegular,
+                    "isDirectory": fileType == .typeDirectory,
+                    "mtimeMs": ((attrs[.modificationDate] as? Date)?.timeIntervalSince1970 ?? 0) * 1000.0,
+                    "path": repl.artifactJail.relativePath(for: url),
+                ]
             }
         }
 
-        let readdirBlock: @convention(block) (JSValue) -> JSValue = { [weak self] pathVal in
-            guard let self else { return JSValue(undefinedIn: ctx) }
-            let rawPath = (pathVal.isString && !(pathVal.toString() ?? "").isEmpty) ? (pathVal.toString() ?? ".") : "."
-            do {
-                let url = try self.artifactJail.resolveURL(for: rawPath, createRootIfNeeded: false)
-                let entries = try FileManager.default.contentsOfDirectory(atPath: url.path).sorted()
-                return JSValue(object: entries, in: ctx)
-            } catch {
-                setJSError(error)
-                return JSValue(undefinedIn: ctx)
+        let readdirBlock: @convention(block) (JSValue) -> JSValue = { pathVal in
+            runJailed(pathVal, false, ".") { _, url in
+                try FileManager.default.contentsOfDirectory(atPath: url.path).sorted()
             }
         }
 

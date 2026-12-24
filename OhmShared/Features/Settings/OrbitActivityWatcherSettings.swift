@@ -15,14 +15,17 @@
 
         var body: some View {
             OrbitSettingsRow("Activity Watcher") {
-                Toggle("Keep a local activity timeline", isOn: enabledBinding)
+                Toggle(
+                    "Keep a local activity timeline",
+                    isOn: binding(\.isEnabled) { if $1 { $0.showsMenuBarItem = true } }
+                )
             }
             .orbitSettingsGroup()
 
-            Toggle("Show in menu bar", isOn: menuBarBinding)
+            Toggle("Show in menu bar", isOn: binding(\.showsMenuBarItem))
                 .padding(.leading, OrbitSettingsMetrics.checkboxIndent)
 
-            Toggle("Read visible text on screen", isOn: screenTextBinding)
+            Toggle("Read visible text on screen", isOn: binding(\.screenTextCaptureEnabled))
                 .disabled(!preferences.isEnabled)
                 .padding(.leading, OrbitSettingsMetrics.checkboxIndent)
 
@@ -33,7 +36,7 @@
                 underCheckbox: true
             )
 
-            OrbitSettingsPopUp("Keep activity for", selection: retentionBinding, width: 180) {
+            OrbitSettingsPopUp("Keep activity for", selection: binding(\.retentionPeriod), width: 180) {
                 ForEach(ActivityRetentionPeriod.allCases) { period in
                     Text(verbatim: period.title).tag(period)
                 }
@@ -66,14 +69,8 @@
             }
             .sheet(isPresented: $showsExcludedSheet) {
                 OrbitActivityExclusionsSheet(
-                    excludedApps: Binding(
-                        get: { preferences.excludedApps },
-                        set: { update { $0.excludedApps = $1 }($0) }
-                    ),
-                    excludedDomains: Binding(
-                        get: { preferences.excludedDomains },
-                        set: { update { $0.excludedDomains = $1 }($0) }
-                    )
+                    excludedApps: binding(\.excludedApps),
+                    excludedDomains: binding(\.excludedDomains)
                 )
             }
             .confirmationDialog(
@@ -103,54 +100,18 @@
 
         // MARK: - Actions - Bindings
 
-        private var enabledBinding: Binding<Bool> {
+        private func binding<Value>(
+            _ keyPath: WritableKeyPath<ActivityWatcherPreferences, Value>,
+            onSet: ((inout ActivityWatcherPreferences, Value) -> Void)? = nil
+        ) -> Binding<Value> {
             Binding(
-                get: { preferences.isEnabled },
-                set: { isOn in
-                    preferences.isEnabled = isOn
-                    if isOn { preferences.showsMenuBarItem = true }
+                get: { preferences[keyPath: keyPath] },
+                set: { value in
+                    preferences[keyPath: keyPath] = value
+                    onSet?(&preferences, value)
                     preferences.save()
                 }
             )
-        }
-
-        private var menuBarBinding: Binding<Bool> {
-            Binding(
-                get: { preferences.showsMenuBarItem },
-                set: { isOn in
-                    preferences.showsMenuBarItem = isOn
-                    preferences.save()
-                }
-            )
-        }
-
-        private var screenTextBinding: Binding<Bool> {
-            Binding(
-                get: { preferences.screenTextCaptureEnabled },
-                set: { isOn in
-                    preferences.screenTextCaptureEnabled = isOn
-                    preferences.save()
-                }
-            )
-        }
-
-        private var retentionBinding: Binding<ActivityRetentionPeriod> {
-            Binding(
-                get: { preferences.retentionPeriod },
-                set: { period in
-                    preferences.retentionPeriod = period
-                    preferences.save()
-                }
-            )
-        }
-
-        private func update<Value>(
-            _ apply: @escaping (inout ActivityWatcherPreferences, Value) -> Void
-        ) -> (Value) -> Void {
-            { value in
-                apply(&preferences, value)
-                preferences.save()
-            }
         }
 
         // MARK: - Actions - Data
@@ -192,32 +153,26 @@
                                 .foregroundStyle(.secondary)
                         }
                     }
-                    if !excludedApps.isEmpty {
-                        Section("Excluded Apps") {
-                            ForEach(excludedApps, id: \.self) { app in
-                                HStack {
-                                    Text(verbatim: app)
-                                    Spacer()
-                                    Button("Remove") { removeApp(app) }
-                                        .buttonStyle(.link)
-                                }
-                            }
-                        }
-                    }
-                    if !excludedDomains.isEmpty {
-                        Section("Excluded Domains") {
-                            ForEach(excludedDomains, id: \.self) { domain in
-                                HStack {
-                                    Text(verbatim: domain)
-                                    Spacer()
-                                    Button("Remove") { removeDomain(domain) }
-                                        .buttonStyle(.link)
-                                }
-                            }
+                    excludedSection("Excluded Apps", items: $excludedApps)
+                    excludedSection("Excluded Domains", items: $excludedDomains)
+                }
+                .orbitSettingsList(empty: nil)
+            }
+        }
+
+        @ViewBuilder
+        private func excludedSection(_ title: LocalizedStringKey, items: Binding<[String]>) -> some View {
+            if !items.wrappedValue.isEmpty {
+                Section(title) {
+                    ForEach(items.wrappedValue, id: \.self) { entry in
+                        HStack {
+                            Text(verbatim: entry)
+                            Spacer()
+                            Button("Remove") { items.wrappedValue.removeAll { $0 == entry } }
+                                .buttonStyle(.link)
                         }
                     }
                 }
-                .orbitSettingsList(empty: nil)
             }
         }
 
@@ -240,26 +195,23 @@
         private func addApp() {
             let value = trimmedEntry
             guard !value.isEmpty else { return }
-            if !excludedApps.contains(where: { $0.caseInsensitiveCompare(value) == .orderedSame }) {
-                excludedApps = (excludedApps + [value]).sorted()
-            }
+            insertSorted(value, into: &excludedApps, caseInsensitive: true)
             newEntry = ""
         }
 
         private func addDomain() {
             guard let domain = ActivityWatcherExclusion.normalizedDomain(trimmedEntry) else { return }
-            if !excludedDomains.contains(domain) {
-                excludedDomains = (excludedDomains + [domain]).sorted()
-            }
+            insertSorted(domain, into: &excludedDomains, caseInsensitive: false)
             newEntry = ""
         }
 
-        private func removeApp(_ value: String) {
-            excludedApps.removeAll { $0 == value }
-        }
-
-        private func removeDomain(_ value: String) {
-            excludedDomains.removeAll { $0 == value }
+        private func insertSorted(_ value: String, into items: inout [String], caseInsensitive: Bool) {
+            let exists = items.contains {
+                caseInsensitive ? $0.caseInsensitiveCompare(value) == .orderedSame : $0 == value
+            }
+            if !exists {
+                items = (items + [value]).sorted()
+            }
         }
     }
 #endif
