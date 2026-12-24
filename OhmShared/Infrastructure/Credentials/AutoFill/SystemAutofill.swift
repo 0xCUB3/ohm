@@ -46,6 +46,8 @@ final class SystemAutofill {
 
     private func turnOn() async -> Bool {
         let isTurnedOn = await ASSettingsHelper.requestToTurnOnCredentialProviderExtension()
+        DiagnosticLog.credentialLibrary.logger.notice(
+            "Asked for system AutoFill: \(isTurnedOn ? "on" : "still off", privacy: .public)")
         isOn = isTurnedOn
         if isTurnedOn, let latest { await publish(latest) }
         return isTurnedOn
@@ -58,6 +60,9 @@ final class SystemAutofill {
         latest = index
         guard isAvailable else { return }
         isOn = await Self.publish(index)
+        DiagnosticLog.credentialLibrary.logger.notice(
+            "Saved: \(index.logins.count) passwords, \(index.passkeys.count) passkeys. System AutoFill: \(self.isOn == true ? "on" : "off", privacy: .public)"
+        )
     }
 
     /// Changes only what differs, where the system takes that, and answers

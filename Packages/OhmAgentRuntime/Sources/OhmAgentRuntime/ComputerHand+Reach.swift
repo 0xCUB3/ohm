@@ -144,6 +144,7 @@ extension ComputerHand {
         }
         /// Whether what the app does would show by now without the front.
         var isTelling: Bool { isInSight || drawsOnlyAwake != nil }
+        defer { if kind == .menu || kind == .shortcut { opened = .now } }
         return try inOneGo {
             let least = max(!isInSight && drawsOnlyAwake == true ? .awake : .behind, needed[kind] ?? .behind)
             for way in ways where !isVain.contains(skill(way)) {

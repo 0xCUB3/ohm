@@ -79,6 +79,8 @@ public final class ComputerHand<Screen: ComputerScreen> {
     /// The least noticeable stance in which each way has worked, and the ways the app only seems to take.
     var works: [Skill: Stance] = [:]
     var isVain: Set<Skill> = []
+    /// When a menu or a shortcut last did something, which may have opened a field.
+    var opened: ContinuousClock.Instant?
     /// The row the last click selected.
     private var chosen: Element?
     /// How many actions deep what goes on now is.
@@ -399,8 +401,7 @@ public final class ComputerHand<Screen: ComputerScreen> {
 
     /// Types `text` into `element`, or where the app has the keyboard, in place of what is there when it `replaces`.
     public func type(_ text: String, into element: Element?, replaces: Bool = false) throws -> ComputerOutcome {
-        // What the last action opened may be about to take the keyboard, and would miss the first letters.
-        if element == nil { settle() }
+        if element == nil { awaitField() }
         try refuseSecure(element)
         show(.type, on: element ?? screen.focused)
         return try inOneGo {
@@ -440,11 +441,44 @@ public final class ComputerHand<Screen: ComputerScreen> {
             _ = self.screen.focus(target)
             return self.screen.insert(part, into: target)
         }
-        let shows = before.map { before in { target.flatMap { self.screen.value(of: $0) } != before } }
-        return try carryOut(
+        // A field may hold these very words, selected, as one that remembers the last ones does.
+        let same = before.map { before in
+            guard let range = target.flatMap({ self.screen.selectedRange(in: $0) }), range.length > 0,
+                NSMaxRange(range) <= (before as NSString).length
+            else { return false }
+            return (before as NSString).replacingCharacters(in: range, with: part) == before
+        }
+        let shows = before.map { before in { same == true || target.flatMap { self.screen.value(of: $0) } != before } }
+        let entered = try carryOut(
             .text, on: target, [insert] + keys(to: target) { try self.screen.send(part) },
             mayRepeat: { before.map { !Self.plain($0).contains(Self.plain(part)) } ?? false }, shows: shows)
-            ?? refused("the text")
+        if entered?.ok == true, entered?.method != .accessibility { try mend(part, typedInto: isField ? target : nil) }
+        return entered ?? refused("the text")
+    }
+
+    /// Gives what the last menu or shortcut opened a moment to take the keyboard, as the name of a new folder does.
+    private func awaitField() {
+        settle()
+        guard let opened, .now - opened < .seconds(2) else { return }
+        for _ in 0..<16 {
+            if screen.focused.flatMap({ screen.read($0)?.role })?.hasPrefix("AXText") == true { return settle() }
+            screen.pause(0.05)
+        }
+    }
+
+    /// Enters `part` again in a field that came up as it was typed, or that selected itself once more and lost the
+    /// first letters. `field` is the one it was typed into, if any was there. One that hands the keyboard on by itself,
+    /// as the boxes of a code do, is left alone.
+    private func mend(_ part: String, typedInto field: Element?) throws {
+        settle()
+        guard let now = screen.focused, !screen.isSecure(now),
+            screen.read(now)?.role.hasPrefix("AXText") == true, let held = screen.value(of: now)
+        else { return }
+        let lostFirst = part.hasSuffix(held) && (1...2).contains(part.count - held.count)
+        guard lostFirst || field == nil && !Self.plain(held).contains(Self.plain(part)) else { return }
+        guard screen.selectText(nil, in: now) else { return }
+        try screen.send(part)
+        settle()
     }
 
     /// Presses a key where the app has the keyboard, or first gives it to `element`. A shortcut goes to the menu item

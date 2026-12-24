@@ -92,6 +92,7 @@ final class SavedSignInWatch {
                 await passkeys.lookAgain()
             }
             guard let inventory = try? await vault.inventory(), let passkeys = try? await passkeys.passkeys() else {
+                DiagnosticLog.credentialLibrary.logger.error("What is saved couldn’t be read")
                 return
             }
             let index = SavedSignInIndex(inventory: inventory, passkeys: passkeys)
