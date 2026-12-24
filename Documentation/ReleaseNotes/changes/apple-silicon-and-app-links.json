@@ -28,9 +28,18 @@
     {
       "id": "smoother-space-switch",
       "category": "improved",
-      "message": "Switching Spaces in the sidebar is smoother.",
+      "message": "Switching Spaces no longer makes the sidebar stutter.",
       "platforms": [
         "mac"
+      ]
+    },
+    {
+      "id": "quiet-loading-ring",
+      "category": "improved",
+      "message": "The spinner on a loading tab or a working chat takes next to no power.",
+      "platforms": [
+        "mac",
+        "ios"
       ]
     }
   ]
