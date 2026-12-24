@@ -2206,15 +2206,27 @@
       "message": "The sidebar slides when you show or hide it from the keyboard or the menu bar, as it does from its button."
     },
     {
+      "id": "pages-open-faster",
+      "category": "improved",
+      "message": "Pages open faster and use less memory: Ohm’s own page tools share one place, visited links are kept as you go, and nothing in the window redraws for a page that is there at once.",
+      "platforms": ["mac"]
+    },
+    {
+      "id": "idle-saves-battery",
+      "category": "improved",
+      "message": "Ohm uses less battery behind other apps, where it no longer checks for new saved passwords.",
+      "platforms": ["mac", "ios"]
+    },
+    {
       "id": "ask-links-show-their-site",
       "category": "new",
       "message": "Links in Ask's replies show their site's icon, and on the Mac a card with the page's title and address when you rest the pointer on one.",
       "platforms": ["mac", "ios"]
     },
     {
-      "id": "ask-shows-pages",
-      "category": "new",
-      "message": "Ask can show you a page, all of it or just a part, as a picture in its reply. Click it to look closer, or its caption to open the page.",
+      "id": "frames-with-fields-let-go",
+      "category": "fixed",
+      "message": "A page no longer keeps every frame whose field you used in memory.",
       "platforms": ["mac", "ios"]
     }
   ]

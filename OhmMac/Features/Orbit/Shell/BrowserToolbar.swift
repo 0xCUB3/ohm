@@ -313,7 +313,6 @@ struct BrowserLocationButton: View {
 
     @Environment(\.browserMacWindows) private var windows
     @Environment(\.layoutDirection) private var layoutDirection
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     var inSidebar = false
     var compact = false
     var showsCloseButton = false
@@ -428,17 +427,9 @@ struct BrowserLocationButton: View {
             isRoomy = $0
         }
         .overlay(alignment: .bottomLeading) {
-            if let page, page.live.isLoading {
-                GeometryReader { proxy in
-                    Capsule().fill(Color.accentColor)
-                        .frame(width: proxy.size.width * max(0.04, min(1, page.estimatedProgress)))
-                        .animation(reduceMotion ? nil : .linear(duration: 0.16), value: page.estimatedProgress)
-                }
+            BrowserLoadingBar(page: page)
                 .frame(height: 2)
                 .padding(.horizontal, inSidebar ? 6 : 10)
-                .allowsHitTesting(false)
-                .accessibilityHidden(true)
-            }
         }
         .disabled(model.selectedSpaceIsLocked)
     }

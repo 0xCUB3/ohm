@@ -48,7 +48,7 @@ struct BrowserReloadButton: View {
     private var page: BrowserPage? { model.selectedSpaceIsLocked ? nil : model.pages.activePage }
 
     var body: some View {
-        let loading = page?.live.isLoading == true
+        let loading = page?.showsLoading == true
         Menu {
             BrowserReloadMenuContent(model: model)
         } label: {

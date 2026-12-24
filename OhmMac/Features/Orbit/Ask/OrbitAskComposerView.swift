@@ -160,9 +160,9 @@ struct OrbitAskComposerView: View {
         let page = pageTabID
         return ask.attachedTabs(for: composerID()).compactMap { $0 == page ? nil : model?.askTab($0) }
     }
-    /// The page beside the panel. A full Ask tab has none.
+    /// The page beside the panel. A full Ask tab has none, and a closed panel doesn’t follow it.
     private var shownWebTab: TabStateModel? {
-        isFullTab ? nil : model?.browser.shownTab.flatMap { model?.askTab($0.id) }
+        isFullTab || !isVisible ? nil : model?.browser.shownTab.flatMap { model?.askTab($0.id) }
     }
     private var suggestionRows: [OrbitAskSuggestion] {
         if isCommandQuery { return commandRows }

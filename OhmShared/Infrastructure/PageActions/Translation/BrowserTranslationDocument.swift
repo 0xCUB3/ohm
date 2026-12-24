@@ -14,7 +14,7 @@ struct BrowserTranslationDocument {
     typealias Evaluate = @MainActor (_ body: String, _ arguments: [String: Any]) async throws -> Any?
 
     /// Words from the page, and the language the page says it is in.
-    struct Sample {
+    nonisolated struct Sample: Sendable {
         let text: String
         let declaredLanguage: String
     }

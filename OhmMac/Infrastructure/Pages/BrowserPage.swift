@@ -92,6 +92,11 @@ final class BrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
     }
 
     var estimatedProgress = 0.0
+    /// Whether the page has been loading long enough to say so. One that is
+    /// there at once doesn't flash a bar, a spinner and a Stop button.
+    private(set) var showsLoading = false
+    @ObservationIgnored private var showingLoading: Task<Void, Never>?
+    private static let loadingPatience = Duration.milliseconds(150)
     var isContentFullscreen: Bool {
         get { observed(\.isContentFullscreenStorage, as: \.isContentFullscreen) }
         set { publish(newValue, into: \.isContentFullscreenStorage, as: \.isContentFullscreen) }
@@ -407,7 +412,27 @@ final class BrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
         }
         corePage.engineMoved = { [weak self] in self?.moveToNewEngine() }
         installEngine()
+        followLoading()
         autofill?.start()
+    }
+
+    private func followLoading() {
+        let isLoading = withObservationTracking {
+            live.isLoading
+        } onChange: { [weak self] in
+            Task { @MainActor in self?.followLoading() }
+        }
+        guard isLoading else {
+            showingLoading?.cancel()
+            showingLoading = nil
+            if showsLoading { showsLoading = false }
+            return
+        }
+        guard showingLoading == nil else { return }
+        showingLoading = Task { [weak self] in
+            guard (try? await Task.sleep(for: Self.loadingPatience)) != nil else { return }
+            self?.showsLoading = true
+        }
     }
 
     /// Wires the engine adapter into the page: the site decisions it carries,
