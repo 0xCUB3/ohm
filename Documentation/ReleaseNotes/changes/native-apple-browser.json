@@ -2228,6 +2228,18 @@
       "category": "fixed",
       "message": "A page no longer keeps every frame whose field you used in memory.",
       "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "mac-ask-tab-slides-with-the-sidebar",
+      "category": "improved",
+      "platforms": ["mac"],
+      "message": "Ask's tab moves smoothly as the sidebar opens and closes beside it, however long the chat."
+    },
+    {
+      "id": "mac-many-tabs-stay-quick",
+      "category": "fixed",
+      "platforms": ["mac"],
+      "message": "Switching tabs no longer takes more work with every tab opened since Ohm started."
     }
   ]
 }
