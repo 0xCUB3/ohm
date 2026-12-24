@@ -33,7 +33,7 @@ struct OrbitAskFolderChoices: View {
                 choice(AskFolder(hostID: host.id), current)
             } header: {
                 if !ask.runsLocally || hosts.count > 1 {
-                    Text(verbatim: host.isReachable ? host.name : String(localized: "\(host.name) (Offline)"))
+                    Text(verbatim: header(of: host))
                 }
             }
             .disabled(host.id != selected.hostID && (isRunning || !host.isReachable))
@@ -45,6 +45,13 @@ struct OrbitAskFolderChoices: View {
     }
 
     // MARK: - Actions - Subviews
+
+    /// The Mac's name, with why it can't be chosen now.
+    private func header(of host: BrowserAskHost) -> String {
+        if !host.isReachable { return String(localized: "\(host.name) (Offline)") }
+        return isRunning && host.id != selected.hostID
+            ? String(localized: "\(host.name) (After This Answer)") : host.name
+    }
 
     private func choice(_ folder: AskFolder, _ current: AskFolder, isAmbiguous: Bool = false) -> some View {
         Toggle(isOn: Binding(get: { folder == current }, set: { _ in onSelect(folder) })) {
