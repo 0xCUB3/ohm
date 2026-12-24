@@ -59,14 +59,19 @@ extension BrowserPage: WKNavigationDelegate {
         webKitAdapter?.webKitPage.resetAutomaticDownloads()
     }
 
+    private static let blockedLoadSelector = NSSelectorFromString("blockedLoad")
+
     /// WebKit names this only privately. A system without it reports nothing, and the page shows no count.
     @objc(_webView:contentRuleListWithIdentifier:performedAction:forURL:)
     func webView(
         _ webView: WKWebView, contentRuleListWithIdentifier identifier: String, performedAction action: NSObject,
         forURL url: URL
     ) {
-        guard action.responds(to: NSSelectorFromString("blockedLoad")),
-            action.value(forKey: "blockedLoad") as? Bool == true, let host = url.host()
+        typealias BooleanGetter = @convention(c) (AnyObject, Selector) -> Bool
+        guard action.responds(to: Self.blockedLoadSelector),
+            unsafeBitCast(action.method(for: Self.blockedLoadSelector), to: BooleanGetter.self)(
+                action, Self.blockedLoadSelector),
+            let host = url.host()
         else { return }
         blockedRequests.record(host)
     }

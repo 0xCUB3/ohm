@@ -1,0 +1,13 @@
+{
+  "entries": [
+    {
+      "id": "reuse-cached-site-icons",
+      "category": "improved",
+      "message": "Pages reuse cached site icons and web manifests instead of downloading them again on every visit.",
+      "platforms": [
+        "mac",
+        "ios"
+      ]
+    }
+  ]
+}
