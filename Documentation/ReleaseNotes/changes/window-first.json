@@ -1,0 +1,10 @@
+{
+  "entries": [
+    {
+      "id": "mac-window-first",
+      "category": "improved",
+      "message": "Ohm’s window appears sooner when you open the app.",
+      "platforms": ["mac"]
+    }
+  ]
+}

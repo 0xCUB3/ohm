@@ -48,8 +48,12 @@ final class BrowserMacDockTile {
         guard state == nil else { return }
         state = core.state
         appearanceObserver = BrowserMacAppIconAppearanceObserver { [weak self] in self?.refreshIcon() }
-        followIcon()
-        followDownloads()
+        // The Dock shows the picked icon already, so drawing it here waits until the first window is up.
+        Task {
+            try? await Task.sleep(for: .milliseconds(300))
+            followIcon()
+            followDownloads()
+        }
     }
 
     // MARK: - Actions - Icon
