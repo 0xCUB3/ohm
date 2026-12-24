@@ -507,7 +507,9 @@ public sealed partial class FilterLibraryTests {
         var id = Guid.NewGuid();
         var library = new Library();
         library.CustomLists.Add(new(id, Url: null, IsOn: true, Name: null, Summary: null, FilterListGroup.Custom));
-        library.Filters.Keep(id, "Mine", "||mine-ads.example^\n");
+        const string text = "\uFEFF! Title: Café\r\n||mine-ads.example^\n";
+        library.Filters.Keep(id, "Mine", text);
+        Assert.Equal(text, library.Filters.Text(id));
         library.Filters.SubscriptionsChanged();
         Assert.DoesNotContain(library.Filters.Due(), fetch => fetch.Id == id);
         nint slot = library.Filters.SlotAddress();
