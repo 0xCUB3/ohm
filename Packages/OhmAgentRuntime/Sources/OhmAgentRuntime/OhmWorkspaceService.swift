@@ -298,6 +298,7 @@ public actor OhmWorkspaceService {
     public let searchRoots: [URL]
     private let approvalStore: any WorkspaceApprovalStore
     private let homeDirectory: URL
+    var homePath: String { Self.canonicalPath(homeDirectory.path) ?? homeDirectory.path }
 
     public private(set) var boundWorkspaceURL: URL?
     /// The bound folder's device and inode when it was bound; every operation fails closed if the path stops
@@ -611,9 +612,8 @@ public actor OhmWorkspaceService {
         let root = try await authorizedRoot(candidatePath: candidatePath, toolName: "workspace_run", context: context)
         _ = try openRoot(root)
         let timeout = min(max(timeoutSeconds ?? Self.defaultRunTimeout, 1), Self.maxRunTimeout)
-        let home = Self.canonicalPath(homeDirectory.path) ?? homeDirectory.path
         return try await Self.runSandboxed(
-            command, in: root, home: home, timeout: timeout, outputCap: Self.maxRunOutputBytes)
+            command, in: root, home: homePath, timeout: timeout, outputCap: Self.maxRunOutputBytes)
     }
 
     // MARK: - Authorization
@@ -754,7 +754,7 @@ public actor OhmWorkspaceService {
     }
 
     func validateAllowedPath(canonicalPath path: String, raw: String) throws {
-        let home = Self.canonicalPath(homeDirectory.path) ?? homeDirectory.path
+        let home = homePath
         let segments = path.split(separator: "/").map(String.init)
         let isHidden = segments.contains { $0.hasPrefix(".") }
         let isSystem = Self.systemRoots.contains { Self.isInside(path, root: $0) }

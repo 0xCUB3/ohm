@@ -777,6 +777,8 @@ public protocol OhmBrowserBridge: Sendable {
     /// Tells the person, before each action, that an agent is using an app.
     func showComputerUse(_ use: ComputerUse) async
     func endComputerUse(chatID: UUID) async
+    /// The tab to sign in on for `tabID`: another one when the person sees nothing of it.
+    func tabToSignIn(for tabID: UUID) async throws -> UUID
     /// Signs `tabID` in with what the person last used on its site, as far as it goes alone. No secret is ever part of
     /// the answer.
     func signIn(tabID: UUID, _ turn: SignInTurn) async throws -> SignInOutcome
@@ -795,6 +797,8 @@ extension OhmBrowserBridge {
     public func computerAction(action: String, arguments: [String: JSONValue]) async throws -> String {
         throw BrowserBridgeError.unsupportedAction("computer(\(action))")
     }
+
+    public func tabToSignIn(for tabID: UUID) async throws -> UUID { tabID }
 
     public func signIn(tabID: UUID, _ turn: SignInTurn) async throws -> SignInOutcome {
         throw BrowserBridgeError.unsupportedAction("browser_sign_in")

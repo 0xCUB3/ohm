@@ -102,6 +102,7 @@ struct OrbitMobilePromptOptions: View {
     @Environment(\.scenePhase) private var scenePhase
     @State private var showsModels = false
     @State private var editedFolder: AskFolder?
+    @State private var browsedMac: BrowserAskHost?
 
     private var ask: AskSessionStore? { model.askStore }
     private var isRunning: Bool { model.shownChat?.isRunning == true }
@@ -189,7 +190,8 @@ struct OrbitMobilePromptOptions: View {
         return Menu {
             OrbitAskFolderChoices(
                 ask: ask, selected: folder,
-                isRunning: isRunning && model.shownChat?.lifecycleState != .unreachable, onSelect: model.chooseFolder)
+                isRunning: isRunning && model.shownChat?.lifecycleState != .unreachable, onSelect: model.chooseFolder,
+                onChooseOther: { browsedMac = $0 })
             if folder.path != nil {
                 Divider()
                 Button("Folder Settings…", systemImage: "gearshape") { editedFolder = folder }
@@ -206,6 +208,7 @@ struct OrbitMobilePromptOptions: View {
             }
         }
         .sheet(item: $editedFolder) { OrbitAskFolderSettings($0, ask: ask) }
+        .sheet(item: $browsedMac) { OrbitAskFolderBrowser(ask: ask, mac: $0, onChoose: model.chooseFolder) }
         .accessibilityLabel(Text("Folder"))
         .accessibilityValue(Text(verbatim: [folder.name, mac?.name].compactMap(\.self).joined(separator: ", ")))
     }

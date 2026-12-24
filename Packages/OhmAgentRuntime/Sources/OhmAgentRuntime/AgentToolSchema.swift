@@ -916,7 +916,8 @@ public actor AgentToolDispatcher {
 
         case "browser_sign_in":
             guard !context.isPrivateSpace else { throw OhmVaultError.privateSpaceBlocked }
-            let (bridge, tabID) = try await tabToUse(from: args, uses: context)
+            let (bridge, named) = try await tabToUse(from: args, uses: context)
+            let tabID = try await bridge.tabToSignIn(for: named)
             return try await signIn(
                 tabID: tabID, account: args["account"] as? String, bridge: bridge, context: context)
 

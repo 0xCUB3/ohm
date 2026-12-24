@@ -57,6 +57,12 @@ extension AskSessionStore {
         saveMacModels()
     }
 
+    /// Does what `request` asks in the folders of Mac `mac`, or answers nil when it says no. Throws when it can't be
+    /// reached.
+    func browseFolders(_ request: FolderBrowseRequest, on mac: UUID) async throws -> FolderListing? {
+        try await remote.browseFolders(request, on: mac)
+    }
+
     /// Has chat `id` work in `folder`, on that folder's Mac. A running chat stays on its Mac. One nobody wrote in yet
     /// takes the agent the folder's chats start with.
     func setFolder(_ folder: AskFolder, for id: UUID) {

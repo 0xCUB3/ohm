@@ -1201,6 +1201,9 @@ protocol BrowserAskBackend: AnyObject {
     func change(_ sessionID: UUID, _ change: ChatChange, on hostDeviceID: UUID) async -> Bool
     /// Has a paired Mac keep `settings` for its folder `path`. False when it couldn't be asked or said no.
     func changeFolder(_ path: String, _ settings: ChatFolderSettings, on hostDeviceID: UUID) async -> Bool
+    /// Does what `request` asks in a paired Mac's folders, or answers nil when the Mac says no. Throws when it can't be
+    /// reached.
+    func browseFolders(_ request: FolderBrowseRequest, on hostDeviceID: UUID) async throws -> FolderListing?
     /// Tells a paired Mac which of its chats the person reads here.
     func view(_ sessionID: UUID?, on hostDeviceID: UUID) async
     /// Ends every turn and frees what the backend holds.
@@ -1252,6 +1255,7 @@ extension BrowserAskBackend {
     func chatChanges(on _: UUID) async -> AsyncStream<Void>? { nil }
     func change(_: UUID, _: ChatChange, on _: UUID) async -> Bool { false }
     func changeFolder(_: String, _: ChatFolderSettings, on _: UUID) async -> Bool { false }
+    func browseFolders(_: FolderBrowseRequest, on _: UUID) async throws -> FolderListing? { nil }
     func view(_: UUID?, on _: UUID) async {}
     func keepAnswer(approvalID: UUID, always: Bool) {}
     func forget(threadID: UUID) {}

@@ -257,7 +257,7 @@ actor OhmMacComputer {
     func target(of action: BrowserComputerAction, arguments: [String: JSONValue]) throws -> ComputerTarget {
         if action == .open { return try installed(arguments).target }
         // Any action opens an app that isn't.
-        if action != .windows, running(arguments).isEmpty, let target = try? installed(arguments).target {
+        if running(arguments).isEmpty, let target = try? installed(arguments).target {
             return target
         }
         let app = try resolve(arguments)
@@ -338,7 +338,7 @@ actor OhmMacComputer {
         let pid = arguments["pid"]?.intValue
         let shown = arguments["app"]?.stringValue ?? arguments["bundleId"]?.stringValue ?? "The app"
         guard !named.isEmpty else {
-            throw BrowserBridgeError.scriptError("\(shown) is not running.")
+            throw BrowserBridgeError.scriptError("No app named \(shown) is installed.")
         }
         let found = named.filter { app in pid.map { Int(app.processIdentifier) == $0 } ?? true }
         guard let app = found.first(where: { $0.activationPolicy == .regular }) ?? found.first else {
@@ -400,7 +400,7 @@ actor OhmMacComputer {
 
     /// Opens the app for an action on one that isn't open, and waits a moment for its window.
     private func openIfNeeded(for action: BrowserComputerAction, _ arguments: Arguments) async throws {
-        guard ![.apps, .open, .windows].contains(action), arguments["app"] != nil || arguments["bundleId"] != nil,
+        guard ![.apps, .open].contains(action), arguments["app"] != nil || arguments["bundleId"] != nil,
             running(arguments).isEmpty, (try? installed(arguments)) != nil
         else { return }
         _ = try await open(arguments)

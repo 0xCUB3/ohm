@@ -65,6 +65,18 @@
       "category": "fixed",
       "message": "Your saved passwords and codes for a site show above the keyboard on iPhone and iPad.",
       "platforms": ["ios"]
+    },
+    {
+      "id": "choose-any-mac-folder",
+      "category": "new",
+      "message": "Choose any folder on a linked Mac for a chat, or make a new one, from your iPhone, iPad or another Mac.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "agents-open-apps-and-sign-in",
+      "category": "fixed",
+      "message": "Agents no longer give up on an app that isn’t open, or on a page they need to sign in to.",
+      "platforms": ["mac"]
     }
   ]
 }

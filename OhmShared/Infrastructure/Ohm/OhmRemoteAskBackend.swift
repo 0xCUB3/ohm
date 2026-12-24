@@ -457,6 +457,14 @@ final class OhmRemoteAskBackend: BrowserAskBackend {
         }) != nil
     }
 
+    func browseFolders(_ request: FolderBrowseRequest, on hostDeviceID: UUID) async throws -> FolderListing? {
+        do {
+            return try await bridge.call(hostDeviceID) { try await $0.browseFolders(request) }
+        } catch  where OhmDeviceLinkBridge.wasRefused(error) {
+            return nil
+        }
+    }
+
     /// A Mac that says no has heard it. Only one that couldn't be reached is asked again.
     func change(_ sessionID: UUID, _ change: ChatChange, on hostDeviceID: UUID) async -> Bool {
         do {

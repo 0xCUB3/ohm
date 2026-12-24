@@ -10,6 +10,8 @@ final class OhmHiddenCopies {
 
     private struct Copy {
         let lease: BrowserTransientPageLease
+        /// What it was opened with, before any redirect.
+        let address: URL
         let openedAt: Date
     }
 
@@ -34,11 +36,13 @@ final class OhmHiddenCopies {
         // Before its document starts, so nothing in it is ever heard.
         page.runAtDocumentStart(PageMediaScript.silenceScript)
         let id = UUID()
-        copies[id] = Copy(lease: lease, openedAt: .now)
+        copies[id] = Copy(lease: lease, address: url, openedAt: .now)
         return id
     }
 
     func page(_ id: UUID) -> BrowserPage? { copies[id]?.lease.page }
+
+    func address(_ id: UUID) -> URL? { copies[id]?.address }
 
     func spaceID(_ id: UUID) -> UUID? { copies[id]?.lease.spaceID }
 

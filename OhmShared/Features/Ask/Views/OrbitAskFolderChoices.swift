@@ -13,8 +13,8 @@ struct OrbitAskFolderChoices: View {
     /// A chat at work stays on its Mac.
     let isRunning: Bool
     let onSelect: (AskFolder) -> Void
-    /// Opens the system's own panel.
-    var onChooseOther: (() -> Void)?
+    /// Looks for a folder on that Mac no chat has used yet.
+    let onChooseOther: (BrowserAskHost) -> Void
 
     // MARK: - Body
 
@@ -31,16 +31,14 @@ struct OrbitAskFolderChoices: View {
                     choice(folder, current, isAmbiguous: folders.count { ask.name(of: $0) == ask.name(of: folder) } > 1)
                 }
                 choice(AskFolder(hostID: host.id), current)
+                Button("Choose Other…", systemImage: "folder.badge.plus") { onChooseOther(host) }
+                    .keyboardShortcut(host.id == hosts.first?.id ? KeyboardShortcut("o") : nil)
             } header: {
                 if !ask.runsLocally || hosts.count > 1 {
                     Text(verbatim: header(of: host))
                 }
             }
             .disabled(host.id != selected.hostID && (isRunning || !host.isReachable))
-        }
-        if let onChooseOther {
-            Divider()
-            Button("Choose Other…", action: onChooseOther).keyboardShortcut("o")
         }
     }
 

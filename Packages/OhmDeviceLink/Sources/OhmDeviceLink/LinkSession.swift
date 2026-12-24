@@ -1186,6 +1186,18 @@ public struct DeviceLinkClient: Sendable {
         }
     }
 
+    /// Does what `request` asks in the host's folders. A Mac that predates it refuses. The first look in some folders
+    /// waits for the person there to let Ohm in.
+    public func browseFolders(_ request: FolderBrowseRequest) async throws -> FolderListing {
+        let reply = try await session.invoke(
+            capability: "agents", method: "browseFolders", payload: try JSONEncoder().encode(request),
+            timeoutSeconds: 20.0)
+        guard reply.ok else {
+            throw DeviceLinkError.handshakeFailed(reply.errorMessage ?? "agents.browseFolders failed")
+        }
+        return try JSONDecoder().decode(FolderListing.self, from: reply.payload)
+    }
+
     /// Tells the host which of its chats the person reads here, or that they read none.
     public func viewChat(_ sessionID: UUID?) async throws {
         _ = try await session.invoke(capability: "agents", method: "view", payload: try JSONEncoder().encode(sessionID))

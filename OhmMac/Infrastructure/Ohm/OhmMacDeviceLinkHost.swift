@@ -183,6 +183,7 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
                 onStopChatSession: { [weak self] id, turnID, _ in await self?.stop(id, turnID: turnID) ?? false },
                 onChangeChat: { [weak self] id, change in await self?.change(id, change) ?? false },
                 onChangeFolder: { [weak self] path, settings in await self?.changeFolder(path, settings) ?? false },
+                onBrowseFolders: { await OhmWorkspaceService().browse($0) },
                 onViewChat: { [weak self] id, peer in await self?.view(id, on: peer.peerID) },
                 onFetchProviderSettings: { [weak self] forceRefresh in
                     let snapshot = await Task.detached(priority: .userInitiated) {

@@ -65,6 +65,35 @@ struct RemoteChatRelayTests {
         #expect(try JSONDecoder().decode(RemoteChatList.self, from: older).folders == nil)
     }
 
+    @Test("A device looks through a Mac's folders with the right to run agents, and hears no from it as a refusal")
+    func browsing() async throws {
+        let asked = LockedBox<[FolderBrowseRequest]>([])
+        let trip = FolderListing(path: "/work", folders: [.init(path: "/work/trip")], isChoosable: false)
+        func relay() -> AgentRelayCapability {
+            AgentRelayCapability(
+                onBrowseFolders: { request in
+                    asked.mutate { $0.append(request) }
+                    return request == .open(path: nil) ? trip : nil
+                },
+                onRunRemoteAsk: { _, _ in RemoteAskResponse(accepted: true, threadLabel: "Mac", summary: "ok") })
+        }
+        let (host, session, _) = try await connect(scope: .approve, relay())
+        let client = DeviceLinkClient(session: session)
+        #expect(try await client.browseFolders(.open(path: nil)) == trip)
+        await #expect(throws: DeviceLinkError.self) { try await client.browseFolders(.choose(path: "/etc")) }
+        #expect(asked.value == [.open(path: nil), .choose(path: "/etc")])
+        await session.close()
+        await host.close()
+
+        let (reader, readerSession, _) = try await connect(scope: .tabsOnly, relay())
+        await #expect(throws: (any Error).self) {
+            try await DeviceLinkClient(session: readerSession).browseFolders(.open(path: nil))
+        }
+        #expect(asked.value.count == 2)
+        await readerSession.close()
+        await reader.close()
+    }
+
     @Test("list, read, send, steer and stop round-trip through DeviceLinkClient")
     func chatRoundTrip() async throws {
         let sessionID = UUID()

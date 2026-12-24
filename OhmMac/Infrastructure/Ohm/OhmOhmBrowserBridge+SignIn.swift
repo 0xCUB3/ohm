@@ -6,10 +6,13 @@ import OhmCore
 extension OhmOhmBrowserBridge {
     // MARK: - Actions - Signing in
 
+    /// A hidden copy signs in on a tab of its own, where the person can do their part.
+    func tabToSignIn(for tabID: UUID) async throws -> UUID {
+        guard let address = hiddenCopies.address(tabID) else { return tabID }
+        return try await openTab(url: address, background: true).id
+    }
+
     func signIn(tabID: UUID, _ turn: SignInTurn) async throws -> SignInOutcome {
-        guard hiddenCopies.page(tabID) == nil else {
-            throw BrowserBridgeError.scriptError("This is a hidden copy. Sign in on a tab: open one with browser_open.")
-        }
         let signIn: AgentSignIn
         switch turn {
         case .begin(let account):

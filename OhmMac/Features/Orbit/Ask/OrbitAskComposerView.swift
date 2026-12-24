@@ -72,6 +72,7 @@ struct OrbitAskComposerView: View {
     /// The files the `@` being typed could mean.
     @State private var files: [String] = []
     @State private var showsModels = false
+    @State private var browsedMac: BrowserAskHost?
     @State private var caret = 0
     /// The earlier prompt the field shows, counted from the newest.
     @State private var recalledPrompt: Int?
@@ -370,6 +371,7 @@ struct OrbitAskComposerView: View {
         .padding(.top, 8)
         .padding(.bottom, 10)
         .frame(minWidth: 0, maxWidth: .infinity)
+        .sheet(item: $browsedMac) { OrbitAskFolderBrowser(ask: ask, mac: $0, onChoose: choose) }
         .onChange(of: quoting.sends) { submitAsk() }
         .onChange(of: draftText) { _, _ in
             // Escape holds for the rest of the word it was pressed in.
@@ -548,7 +550,11 @@ struct OrbitAskComposerView: View {
             onChooseOther: chooseOtherFolder)
     }
 
-    private func chooseOtherFolder() {
+    private func chooseOtherFolder(on mac: BrowserAskHost) {
+        guard mac.isLocal else {
+            browsedMac = mac
+            return
+        }
         Self.pickLocalFolder(startingAt: folder) { choose(AskFolder(path: $0)) }
     }
 

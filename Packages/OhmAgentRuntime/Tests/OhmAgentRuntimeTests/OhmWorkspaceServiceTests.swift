@@ -1,5 +1,6 @@
 import Darwin
 import Foundation
+import OhmCore
 import Testing
 
 @testable import OhmAgentRuntime
@@ -80,6 +81,42 @@ private func errorText(_ reply: (isError: Bool, json: [String: Any])) -> String 
 
 @Suite("Workspace tools: host-enforced project folders")
 struct OhmWorkspaceServiceTests {
+    @Test("A linked device sees and makes folders of the person's own, and only the one it chooses is approved")
+    func browsing() async throws {
+        let box = try Sandbox()
+        defer { box.remove() }
+        let trip = try box.folder("Trip 2/Photos", files: ["a.txt": "a"]).replacing("/Photos", with: "")
+        try box.folder("Trip 10")
+        try box.folder(".ssh")
+        try box.folder("Library/Keychains")
+        try box.folder("Game.app/Contents")
+        let home = canonical(box.home.path)
+        try FileManager.default.createSymbolicLink(atPath: home + "/Outside", withDestinationPath: "/etc")
+        let service = box.service()
+
+        let start = try #require(await service.browse(.open(path: nil)))
+        #expect(start.path == home && !start.isChoosable)
+        #expect(start.folders.map(\.name) == ["Trip 2", "Trip 10"])
+        #expect(await service.browse(.open(path: trip))?.folders.map(\.name) == ["Photos"])
+        for path in [
+            "/", "/etc", home + "/.ssh", home + "/Library/Keychains", home + "/Outside", trip + "/../..", trip + "/a",
+        ] {
+            #expect(await service.browse(.open(path: path)) == nil, "\(path)")
+        }
+
+        let made = try #require(await service.browse(.create(name: "New", inside: trip)))
+        #expect(made == FolderListing(path: trip + "/New") && made.isChoosable)
+        for name in ["New", "../Up", ".hidden", " "] {
+            #expect(await service.browse(.create(name: name, inside: trip)) == nil, "\(name)")
+        }
+        #expect(await service.browse(.create(name: "New", inside: "/tmp")) == nil)
+
+        #expect(box.store.approvedPaths().isEmpty)
+        #expect(await service.browse(.choose(path: home)) == nil)
+        #expect(await service.browse(.choose(path: made.path))?.path == made.path)
+        #expect(box.store.approvedPaths() == [made.path])
+    }
+
     @Test("workspace_create makes an exclusive new folder, never reusing one, and binds it without asking")
     func exclusiveCreate() async throws {
         let box = try Sandbox()
