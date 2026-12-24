@@ -176,6 +176,8 @@ final class AskSessionStore {
     @ObservationIgnored private let reconnectDelays: [Duration]
     @ObservationIgnored var running: [UUID: Task<Void, Never>] = [:]
     @ObservationIgnored var orchestration = OrchestrationState()
+    @ObservationIgnored var pendingBackgroundTasksByThread: [UUID: [AskPendingBackgroundTask]] = [:]
+    @ObservationIgnored var wakeCoalesceDelay: Duration = .milliseconds(80)
     @ObservationIgnored var macSyncs: [UUID: Task<Void, Never>] = [:]
     @ObservationIgnored private var providerSettingsSyncGeneration = 0
     @ObservationIgnored private var providerRefreshGeneration = 0
@@ -727,6 +729,86 @@ final class AskSessionStore {
         save()
     }
 
+    /// Clones `sourceID` turns up to `upToTurnID` (default latest) into a new thread without auto-running.
+    @discardableResult
+    func forkThread(_ sourceID: UUID, upToTurnID: UUID? = nil, title: String? = nil) -> BrowserAskThread? {
+        guard let source = thread(sourceID) else { return nil }
+        let slice: [BrowserAskTurn]
+        if let upToTurnID {
+            guard let end = source.turns.firstIndex(where: { $0.id == upToTurnID }) else { return nil }
+            slice = source.turns[...end].map { $0.copied() }
+        } else {
+            slice = source.turns.map { $0.copied() }
+        }
+        let copies = Dictionary(uniqueKeysWithValues: zip(source.turns, slice).map { ($0.id, $1.id) })
+        let turns = slice.map { original in
+            var turn = original
+            if turn.state.isRunning {
+                turn.state = .stopped
+                turn.finishedAt = turn.finishedAt ?? .now
+                turn.pendingApprovals = []
+            }
+            let quotes = turn.quotes.map { quote in
+                var q = quote
+                q.turnID = copies[q.turnID] ?? q.turnID
+                return q
+            }
+            if !quotes.isEmpty { turn.attachedPage?.quotes = quotes }
+            return turn
+        }
+        let cleanTitle = title?.trimmingCharacters(in: .whitespacesAndNewlines)
+        var forked = BrowserAskThread(
+            id: UUID(),
+            title: (cleanTitle?.isEmpty == false ? cleanTitle! : source.title),
+            hostDeviceID: source.hostDeviceID,
+            workspacePath: source.workspacePath,
+            providerID: source.providerID,
+            modelID: source.modelID,
+            effortID: source.effortID,
+            turns: turns,
+            spaceID: source.spaceID,
+            awaitsTitle: false)
+        forked.omitsPage = source.omitsPage
+        forked.takenOut = source.takenOut
+        threads.insert(forked, at: 0)
+        markDirty(forked.id, content: true)
+        touchHydrated(forked.id)
+        save()
+        return forked
+    }
+
+    /// Appends a structured `.system` merge-back handoff turn from `sourceID` into `targetID` in the same workspace.
+    @discardableResult
+    func mergeBackThread(_ sourceID: UUID, into targetID: UUID, summary: String) -> Bool {
+        guard sourceID != targetID, let source = thread(sourceID), let target = thread(targetID),
+            source.workspacePath == target.workspacePath
+        else { return false }
+        let trimmed = summary.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return false }
+        let notification = AskWakeNotification(
+            source: .system, outcome: "merged", summary: trimmed, taskIDs: [sourceID.uuidString])
+        let turn = BrowserAskTurn(
+            id: UUID(), prompt: "Merged back from \"\(source.title)\": \(trimmed)", reply: "", state: .done,
+            providerID: target.providerID, modelID: target.modelID, finishedAt: .now,
+            wakeNotification: notification)
+        update(targetID, content: true) {
+            $0.turns.append(turn)
+            $0.hasUnread = !isViewedOnScreen(targetID)
+            $0.settledAt = nil
+        }
+        return true
+    }
+
+    func snoozeThread(_ id: UUID, until date: Date) {
+        guard threadMetadata(id) != nil else { return }
+        update(id, touch: false, content: false) { $0.snoozedUntil = date }
+    }
+
+    func unsnoozeThread(_ id: UUID) {
+        guard threadMetadata(id)?.snoozedUntil != nil else { return }
+        update(id, touch: false, content: false) { $0.snoozedUntil = nil }
+    }
+
     @discardableResult
     func startThread(
         in spaceID: UUID?, on hostDeviceID: UUID? = nil, workspacePath: String? = nil,
@@ -1216,8 +1298,6 @@ final class AskSessionStore {
             macModels[targetHostID]?.modelID = modelID
             macModels[targetHostID]?.effortID = effortID
             saveMacModels()
-        } else {
-            (defaultProviderID, defaultModelID, defaultEffortID) = (providerID, modelID, effortID)
         }
     }
 
@@ -1226,17 +1306,21 @@ final class AskSessionStore {
     func send(
         _ prompt: String, in id: UUID, page: BrowserAskPageContext? = nil, attachments: [BrowserAskAttachment] = [],
         turnID: UUID? = nil, clearsPendingAttachments: Bool = true, continues: Bool = false,
-        supportsHandwriting: Bool = false
+        supportsHandwriting: Bool = false, wakeNotification: AskWakeNotification? = nil
     ) {
         let prompt = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
         guard Self.saysSomething(prompt, page) else { return }
         hydrateInPlace(id)
         guard let thread = threadMetadata(id) else { return }
         askedElsewhere.remove(id)
-        if clearsPendingAttachments { composers[id] = .init(draft: draft(for: id)) }
+        if clearsPendingAttachments && wakeNotification == nil {
+            composers[id] = .init(draft: draft(for: id))
+        }
         let replaced = thread.runningTurn
         if let replaced {
-            if clearsPendingAttachments, draft(for: id).trimmingCharacters(in: .whitespacesAndNewlines) == prompt {
+            if clearsPendingAttachments && wakeNotification == nil,
+                draft(for: id).trimmingCharacters(in: .whitespacesAndNewlines) == prompt
+            {
                 composers[id] = nil
                 saveDrafts()
             }
@@ -1251,7 +1335,7 @@ final class AskSessionStore {
         let turn = BrowserAskTurn(
             id: turnID ?? UUID(), prompt: prompt, providerID: turnProviderID, modelID: turnModelID,
             modelTitle: turnModelTitle, host: .init(deviceID: thread.hostDeviceID), attachedPage: page,
-            isSteered: replaced != nil, attachments: attachments)
+            isSteered: replaced != nil, attachments: attachments, wakeNotification: wakeNotification)
         let clearsWorkspace = clearedWorkspaces.remove(id) != nil
         if thread.hostDeviceID == nil, !thread.isFolderAgents,
             thread.workspacePath != nil || thread.turns.isEmpty || clearsWorkspace
@@ -1265,7 +1349,7 @@ final class AskSessionStore {
             keep(settings, for: path)
         }
         update(id, content: true) {
-            if $0.turns.isEmpty, $0.awaitsTitle { $0.title = ChatTitle.local(for: prompt) }
+            if $0.turns.isEmpty, $0.awaitsTitle, wakeNotification == nil { $0.title = ChatTitle.local(for: prompt) }
             $0.turns.append(turn)
             $0.isArchived = false
             $0.settledAt = nil
@@ -1277,10 +1361,14 @@ final class AskSessionStore {
         if thread.hostDeviceID == nil, thread.workspacePath != nil, permissions(of: id).worksFreely {
             workingFreely.insert(id)
         }
+        let stoppedNote =
+            wakeNotification == nil ? orchestration.stoppedTasksNoteByThread.removeValue(forKey: id) : nil
+        let basePrompt = page?.modelPrompt(for: prompt, onThisMac: thread.hostDeviceID == nil) ?? prompt
+        let modelPrompt = stoppedNote.map { basePrompt + BrowserAskTurn.contextMarker + $0 } ?? basePrompt
         start(
             BrowserAskTurnRequest(
                 threadID: id, turnID: turn.id,
-                prompt: page?.modelPrompt(for: prompt, onThisMac: thread.hostDeviceID == nil) ?? prompt,
+                prompt: modelPrompt,
                 steer: replaced != nil, providerID: turnProviderID, modelID: turnModelID, effortID: turnEffortID,
                 workspacePath: thread.workspacePath, clearWorkspace: clearsWorkspace,
                 hostDeviceID: thread.hostDeviceID, remoteSessionID: thread.remoteSessionID, page: page,
@@ -1531,6 +1619,7 @@ final class AskSessionStore {
     }
 
     func stop(_ id: UUID, turn turnID: UUID? = nil) {
+        disposePendingWakes(in: id)
         guard let thread = threadMetadata(id), let turn = thread.runningTurn, turnID == nil || turn.id == turnID else {
             return
         }
@@ -2177,9 +2266,13 @@ final class AskSessionStore {
         if let current = threadMetadata(id), current.turns.last?.id == turnID, !current.isRunning {
             if turnState != .done {
                 pauseQueue(in: id)
-            } else if !current.queue.isEmpty {
+            } else {
                 if completedImplicitly { markUnreadIfUnseen(id) }
-                if runNextQueued(in: id) { return }
+                if orchestration.pendingWakesByThread[id]?.isEmpty == false {
+                    flushPendingWakes(in: id)
+                    if threadMetadata(id)?.isRunning == true { return }
+                }
+                if !current.queue.isEmpty, runNextQueued(in: id) { return }
             }
         }
         if completedImplicitly, markUnreadIfUnseen(id) { return }

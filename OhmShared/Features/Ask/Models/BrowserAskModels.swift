@@ -441,6 +441,61 @@ struct AskHumanRequest: Hashable, Sendable {
     }
 }
 
+/// Source of a synthetic reactive wake turn that resumes a thread without user input.
+enum AskWakeSource: String, Codable, Hashable, Sendable {
+    case delegatedTask
+    case backgroundTask
+    case monitor
+    case scheduledTask
+    case system
+}
+
+/// Structured metadata distinguishing an automated wake turn from a human-typed message.
+struct AskWakeNotification: Codable, Hashable, Equatable, Sendable {
+    var source: AskWakeSource
+    var outcome: String
+    var summary: String
+    var taskIDs: [String]
+}
+
+/// Delivery lifecycle for a pending reactive wake notification.
+enum AskCompletionDeliveryState: String, Codable, Hashable, Sendable {
+    case pending
+    case claimed
+    case delivered
+    case acknowledged
+    case disposed
+}
+
+/// In-memory record of an external background job keeping a thread alive until completion.
+struct AskPendingBackgroundTask: Identifiable, Hashable, Sendable {
+    let id: String
+    var source: AskWakeSource
+    var title: String
+    var startedAt: Date
+
+    init(id: String, source: AskWakeSource = .backgroundTask, title: String, startedAt: Date = Date()) {
+        self.id = id
+        self.source = source
+        self.title = title
+        self.startedAt = startedAt
+    }
+}
+
+/// Live background/delegation activity state for a thread.
+enum AskDelegatedWorkState: String, Hashable, Sendable {
+    case working
+    case waitingForBackground
+    case idle
+}
+
+/// Delivery strategy when enqueueing a reactive wake turn.
+enum AskWakeDeliveryMode: Sendable {
+    case immediate
+    case coalesce
+    case queue
+}
+
 /// One prompt and the reply to it.
 struct BrowserAskTurn: Identifiable, Hashable, Sendable, Codable {
     struct Host: Hashable, Sendable, Codable {
@@ -484,8 +539,10 @@ struct BrowserAskTurn: Identifiable, Hashable, Sendable, Codable {
     var isSteered = false
     var attachments: [BrowserAskAttachment] = []
     var endedByQuit = false
+    var wakeNotification: AskWakeNotification? = nil
     /// Transient outage/reconnect flag; never archived.
     var isReconnecting = false
+    var isSystemWake: Bool { wakeNotification != nil }
 
     var approval: BrowserAskApproval? {
         get { pendingApprovals.first }
@@ -509,7 +566,8 @@ struct BrowserAskTurn: Identifiable, Hashable, Sendable, Codable {
         modelTitle: String? = nil, startedAt: Date = Date(), finishedAt: Date? = nil, host: Host? = nil,
         remoteMessageID: UUID? = nil, attachedPage: BrowserAskPageContext? = nil, spaceID: UUID? = nil,
         memoryReceipts: [BrowserAskMemoryReceipt] = [], actionReceipts: [BrowserAskActionReceipt] = [],
-        isSteered: Bool = false, attachments: [BrowserAskAttachment] = []
+        isSteered: Bool = false, attachments: [BrowserAskAttachment] = [],
+        wakeNotification: AskWakeNotification? = nil
     ) {
         self.id = id
         self.prompt = prompt
@@ -534,6 +592,7 @@ struct BrowserAskTurn: Identifiable, Hashable, Sendable, Codable {
         self.actionReceipts = actionReceipts
         self.isSteered = isSteered
         self.attachments = attachments
+        self.wakeNotification = wakeNotification
     }
 
     func worked(until end: Date) -> TimeInterval {
@@ -564,7 +623,10 @@ struct BrowserAskTurn: Identifiable, Hashable, Sendable, Codable {
     }
 
     var quotes: [ChatQuote] { attachedPage?.quotes ?? [] }
-    var personWords: String { ([displayPrompt] + quotes.compactMap(\.comment)).joined(separator: "\n") }
+    var personWords: String {
+        guard !isSystemWake else { return "" }
+        return ([displayPrompt] + quotes.compactMap(\.comment)).joined(separator: "\n")
+    }
     var promptMarkdown: String {
         (quotes.map(\.markdown) + [displayPrompt]).filter { !$0.isEmpty }.joined(separator: "\n\n")
     }
@@ -585,7 +647,7 @@ struct BrowserAskTurn: Identifiable, Hashable, Sendable, Codable {
     enum CodingKeys: String, CodingKey {
         case id, prompt, reply, visualStates, reasoning, steps, approval, pendingApprovals, state, providerID,
             modelID, modelTitle, startedAt, host, finishedAt, remoteMessageID, attachedPage, spaceID, memoryReceipts,
-            actionReceipts, isSteered, attachments, readPage, endedByQuit, waited
+            actionReceipts, isSteered, attachments, readPage, endedByQuit, waited, wakeNotification
     }
 
     init(from decoder: any Decoder) throws {
@@ -619,6 +681,7 @@ struct BrowserAskTurn: Identifiable, Hashable, Sendable, Codable {
         attachments = try c.val(.attachments, [])
         endedByQuit = try c.val(.endedByQuit, false)
         waited = try c.val(.waited, 0)
+        wakeNotification = try c.opt(.wakeNotification)
     }
 
     func encode(to encoder: any Encoder) throws {
@@ -648,6 +711,7 @@ struct BrowserAskTurn: Identifiable, Hashable, Sendable, Codable {
         if !attachments.isEmpty { try c.encode(attachments, forKey: .attachments) }
         if endedByQuit { try c.encode(endedByQuit, forKey: .endedByQuit) }
         if waited > 0 { try c.encode(waited, forKey: .waited) }
+        try c.encodeIfPresent(wakeNotification, forKey: .wakeNotification)
     }
 }
 
@@ -762,6 +826,9 @@ struct BrowserAskThread: Identifiable, Hashable, Sendable, Codable {
     var delegatedWorktreePath: String? = nil
     var delegatedBranch: String? = nil
     var delegatedTrustCeiling: TrustDialMode? = nil
+    var snoozedUntil: Date? = nil
+    var settledOverride: String? = nil
+    var lastVisitedAt: Date? = nil
     struct ColdSummary: Hashable, Sendable, Codable {
         struct AttachedPlace: Hashable, Sendable, Codable {
             let tabID: UUID
@@ -781,6 +848,9 @@ struct BrowserAskThread: Identifiable, Hashable, Sendable, Codable {
         var hasMemoryReceipts = false
         var staticSpaceIDs: [UUID] = []
         var attachedPlaces: [AttachedPlace] = []
+        var snoozedUntil: Date? = nil
+        var settledOverride: String? = nil
+        var lastVisitedAt: Date? = nil
 
         init(of source: BrowserAskThread) {
             turnCount = source.turns.count
@@ -795,6 +865,9 @@ struct BrowserAskThread: Identifiable, Hashable, Sendable, Codable {
             lastSiteLabel = source.siteLabel
             hasCompletedRun = source.hasCompletedRun
             hasMemoryReceipts = source.turns.contains { !$0.memoryReceipts.isEmpty }
+            snoozedUntil = source.snoozedUntil
+            settledOverride = source.settledOverride
+            lastVisitedAt = source.lastVisitedAt
             var spaces = Set<UUID>()
             var places: [AttachedPlace] = []
             for turn in source.turns {
@@ -826,6 +899,7 @@ struct BrowserAskThread: Identifiable, Hashable, Sendable, Codable {
     var workspaceName: String? { workspacePath.map { URL(fileURLWithPath: $0).lastPathComponent } }
     var pendingApproval: BrowserAskApproval? { isCold ? nil : turns.last?.approval }
     var isWorkingForShelf: Bool { [.working, .unreachable].contains(lifecycleState) }
+    var isSnoozed: Bool { snoozedUntil.map { $0 > Date() } ?? false }
     var isSettled: Bool { lifecycleState == .settled }
     var canSettle: Bool { !isSettled && lifecycleState.settleBlocker == nil }
     var hasCompletedRun: Bool {
@@ -974,7 +1048,7 @@ struct BrowserAskThread: Identifiable, Hashable, Sendable, Codable {
             providerID, modelID, effortID, turns, updatedAt, boundTabID, spaceID, isArchived, isPinned, settledAt,
             hasUnread, leaseHeldByUser, awaitsTitle, omitsPage, takenOut, queue, isQueuePaused, parentThreadID,
             delegatedTaskID, delegatedRole, delegatedDepth, delegatedWorktreePath, delegatedBranch,
-            delegatedTrustCeiling
+            delegatedTrustCeiling, snoozedUntil, settledOverride, lastVisitedAt
     }
 }
 
@@ -1013,6 +1087,9 @@ extension BrowserAskThread {
         delegatedWorktreePath = try c.opt(.delegatedWorktreePath)
         delegatedBranch = try c.opt(.delegatedBranch)
         delegatedTrustCeiling = try c.opt(.delegatedTrustCeiling)
+        snoozedUntil = try c.opt(.snoozedUntil)
+        settledOverride = try c.opt(.settledOverride)
+        lastVisitedAt = try c.opt(.lastVisitedAt)
     }
 }
 

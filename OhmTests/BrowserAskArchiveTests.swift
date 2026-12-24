@@ -2944,6 +2944,172 @@ final class BrowserAskArchiveTests: XCTestCase {
         XCTAssertEqual(store.draft(for: threads[11].id), "draft for 11")
         XCTAssertEqual(store.threads[0].turns.count, 1)
     }
+
+    func testWakeNotificationRoundTripAndLegacyDefaults() throws {
+        let note = AskWakeNotification(
+            source: .delegatedTask, outcome: "done", summary: "Audit clean", taskIDs: ["t-1", "t-2"])
+        let wakeTurn = BrowserAskTurn(
+            id: UUID(), prompt: "Delegated task done", state: .done, wakeNotification: note)
+        XCTAssertTrue(wakeTurn.isSystemWake)
+        XCTAssertEqual(wakeTurn.personWords, "")
+
+        let decoded = try JSONDecoder().decode(BrowserAskTurn.self, from: JSONEncoder().encode(wakeTurn))
+        XCTAssertEqual(decoded.wakeNotification, note)
+
+        // Legacy JSON without wakeNotification or snooze fields decodes cleanly.
+        let legacyTurnJSON = Data(
+            #"{"id":"00000000-0000-0000-0000-000000000001","prompt":"Hi","state":{"done":{}}}"#.utf8)
+        let legacyTurn = try JSONDecoder().decode(BrowserAskTurn.self, from: legacyTurnJSON)
+        XCTAssertNil(legacyTurn.wakeNotification)
+        XCTAssertFalse(legacyTurn.isSystemWake)
+
+        let legacyThreadJSON = Data(#"{"id":"00000000-0000-0000-0000-000000000002","title":"Old"}"#.utf8)
+        let legacyThread = try JSONDecoder().decode(BrowserAskThread.self, from: legacyThreadJSON)
+        XCTAssertNil(legacyThread.snoozedUntil)
+        XCTAssertNil(legacyThread.settledOverride)
+        XCTAssertNil(legacyThread.lastVisitedAt)
+        XCTAssertFalse(legacyThread.isSnoozed)
+    }
+
+    func testSiblingWakeCoalescingBackgroundStateAndStopDisposal() async throws {
+        let backend = Self.makeReadyEventStreamBackend()
+        let store = makeStore(local: backend)
+        store.isSpaceLocked = { _ in false }
+        store.wakeCoalesceDelay = .milliseconds(25)
+        await store.refreshProviders()
+
+        let thread = store.startThread(in: UUID())
+        XCTAssertEqual(store.delegatedWorkState(for: thread.id), .idle)
+
+        // Background task keeps thread in waitingForBackground while idle.
+        store.registerBackgroundTask(
+            AskPendingBackgroundTask(id: "job-1", source: .backgroundTask, title: "Build"),
+            in: thread.id)
+        XCTAssertEqual(store.delegatedWorkState(for: thread.id), .waitingForBackground)
+
+        // Completing a background task while idle transitions back to working via a structured wake turn.
+        store.completeBackgroundTask(
+            id: "job-1", in: thread.id, outcome: "done", summary: "Build passed")
+        await backend.waitForRun()
+        XCTAssertEqual(store.delegatedWorkState(for: thread.id), .working)
+        let wakeTurn1 = try XCTUnwrap(store.thread(thread.id)?.turns.last)
+        XCTAssertEqual(wakeTurn1.wakeNotification?.source, .backgroundTask)
+        XCTAssertEqual(wakeTurn1.wakeNotification?.outcome, "done")
+        XCTAssertEqual(wakeTurn1.wakeNotification?.taskIDs, ["job-1"])
+
+        // Simultaneous sibling wakes while running coalesce into one wake turn after the active turn finishes.
+        let w1 = try XCTUnwrap(
+            store.enqueueWake(
+                AskWakeNotification(source: .delegatedTask, outcome: "done", summary: "A ok", taskIDs: ["a"]),
+                prompt: "Task A done", in: thread.id, mode: .queue))
+        let w2 = try XCTUnwrap(
+            store.enqueueWake(
+                AskWakeNotification(source: .delegatedTask, outcome: "done", summary: "B ok", taskIDs: ["b"]),
+                prompt: "Task B done", in: thread.id, mode: .queue))
+        XCTAssertEqual(store.wakeDeliveryState(for: w1), .pending)
+        XCTAssertEqual(store.wakeDeliveryState(for: w2), .pending)
+
+        backend.emit(.completed("First done."))
+        backend.finishStream()
+        await backend.waitForRun()
+        XCTAssertEqual(store.wakeDeliveryState(for: w1), .delivered)
+        XCTAssertEqual(store.wakeDeliveryState(for: w2), .delivered)
+        let coalescedTurn = try XCTUnwrap(store.thread(thread.id)?.turns.last)
+        XCTAssertEqual(coalescedTurn.wakeNotification?.taskIDs, ["a", "b"])
+        XCTAssertTrue(coalescedTurn.prompt.contains("Task A done"))
+        XCTAssertTrue(coalescedTurn.prompt.contains("Task B done"))
+
+        // Stop disposes pending wakes and records stoppedTasksNote for the next human turn.
+        let w3 = try XCTUnwrap(
+            store.enqueueWake(
+                AskWakeNotification(source: .monitor, outcome: "done", summary: "PR check", taskIDs: ["pr-1"]),
+                prompt: "PR check finished", in: thread.id, mode: .queue))
+        store.stop(thread.id)
+        XCTAssertEqual(store.wakeDeliveryState(for: w3), .disposed)
+        let note = try XCTUnwrap(store.stoppedTasksNote(for: thread.id))
+        XCTAssertTrue(note.contains("PR check"))
+
+        store.send("What next?", in: thread.id)
+        await backend.waitForRun()
+        let nextReq = try XCTUnwrap(backend.requests.last)
+        XCTAssertTrue(nextReq.prompt.contains("PR check"))
+        XCTAssertEqual(store.thread(thread.id)?.turns.last?.displayPrompt, "What next?")
+        XCTAssertNil(store.stoppedTasksNote(for: thread.id))
+        store.stop(thread.id)
+
+        // Coalesce mode merges rapid sibling wakes arriving while idle.
+        _ = store.enqueueWake(
+            AskWakeNotification(source: .delegatedTask, outcome: "done", summary: "X", taskIDs: ["x"]),
+            prompt: "X done", in: thread.id, mode: .coalesce)
+        _ = store.enqueueWake(
+            AskWakeNotification(source: .delegatedTask, outcome: "done", summary: "Y", taskIDs: ["y"]),
+            prompt: "Y done", in: thread.id, mode: .coalesce)
+        await backend.waitForRun()
+        let idleCoalesced = try XCTUnwrap(store.thread(thread.id)?.turns.last)
+        XCTAssertEqual(idleCoalesced.wakeNotification?.taskIDs, ["x", "y"])
+        store.stop(thread.id)
+    }
+
+    func testForkMergeBackSnoozeAndSetModelPreservesGlobalDefault() async throws {
+        let localBackend = StubEventStreamBackend(providersList: [
+            BrowserAskProvider(
+                id: "claude", title: "Claude", symbol: "sparkles",
+                models: [
+                    BrowserAskModel(
+                        id: "sonnet", title: "Sonnet", efforts: [], defaultEffortID: "medium", isDefault: true),
+                    BrowserAskModel(id: "opus", title: "Opus", efforts: [], defaultEffortID: "high", isDefault: false),
+                ], isReady: true)
+        ])
+        let store = makeStore(local: localBackend)
+        await store.refreshProviders()
+        XCTAssertEqual(store.defaultProviderID, "claude")
+        XCTAssertEqual(store.defaultModelID, "sonnet")
+        XCTAssertEqual(store.defaultEffortID, "medium")
+
+        let spaceID = UUID()
+        let repoPath = dir.appending(path: "repo").path
+        let t1 = BrowserAskTurn(id: UUID(), prompt: "One", reply: "R1", state: .done)
+        let t2 = BrowserAskTurn(id: UUID(), prompt: "Two", reply: "R2", state: .done)
+        let source = store.startThread(in: spaceID, workspacePath: repoPath)
+        store.update(source.id, content: true) { $0.turns = [t1, t2] }
+
+        // setModel changes only this chat and does NOT clobber global defaults.
+        store.setModel(providerID: "claude", modelID: "opus", effortID: "high", for: source.id)
+        XCTAssertEqual(store.thread(source.id)?.modelID, "opus")
+        XCTAssertEqual(store.thread(source.id)?.effortID, "high")
+        XCTAssertEqual(store.defaultProviderID, "claude")
+        XCTAssertEqual(store.defaultModelID, "sonnet")
+        XCTAssertEqual(store.defaultEffortID, "medium")
+
+        // forkThread clones up to upToTurnID without auto-running.
+        let forked = try XCTUnwrap(store.forkThread(source.id, upToTurnID: t1.id, title: "Forked"))
+        XCTAssertEqual(forked.title, "Forked")
+        XCTAssertEqual(forked.spaceID, spaceID)
+        XCTAssertEqual(forked.workspacePath, repoPath)
+        XCTAssertEqual(forked.modelID, "opus")
+        XCTAssertEqual(forked.effortID, "high")
+        XCTAssertEqual(forked.turns.map(\.prompt), ["One"])
+        XCTAssertFalse(forked.isRunning)
+        XCTAssertTrue(localBackend.requests.isEmpty)
+
+        // mergeBackThread appends a structured .system handoff turn when workspaces match.
+        XCTAssertTrue(store.mergeBackThread(forked.id, into: source.id, summary: "Adopted approach A"))
+        let merged = try XCTUnwrap(store.thread(source.id)?.turns.last)
+        XCTAssertEqual(merged.wakeNotification?.source, .system)
+        XCTAssertEqual(merged.wakeNotification?.outcome, "merged")
+        XCTAssertEqual(merged.wakeNotification?.taskIDs, [forked.id.uuidString])
+
+        let otherWS = store.startThread(in: spaceID, workspacePath: dir.appending(path: "other").path)
+        XCTAssertFalse(store.mergeBackThread(forked.id, into: otherWS.id, summary: "Should fail"))
+
+        // snoozeThread / unsnoozeThread persist on thread metadata.
+        let until = Date().addingTimeInterval(3600)
+        store.snoozeThread(source.id, until: until)
+        XCTAssertTrue(store.threadMetadata(source.id)?.isSnoozed == true)
+        store.unsnoozeThread(source.id)
+        XCTAssertNil(store.threadMetadata(source.id)?.snoozedUntil)
+        XCTAssertFalse(store.threadMetadata(source.id)?.isSnoozed == true)
+    }
 }
 
 @MainActor

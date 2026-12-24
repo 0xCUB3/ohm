@@ -20,9 +20,188 @@ extension AskSessionStore {
         var waiters: [CheckedContinuation<Void, Never>] = []
     }
 
+    struct PendingWake: Sendable {
+        let id: UUID
+        var notification: AskWakeNotification
+        var prompts: [String]
+        var state: AskCompletionDeliveryState = .pending
+    }
+
     struct OrchestrationState {
         var tasks: [UUID: DelegatedTaskRecord] = [:]
         var taskIDByChildThread: [UUID: UUID] = [:]
+        var pendingWakesByThread: [UUID: [PendingWake]] = [:]
+        var wakeDeliveryStates: [UUID: AskCompletionDeliveryState] = [:]
+        var wakeFlushTasks: [UUID: Task<Void, Never>] = [:]
+        var stoppedTasksNoteByThread: [UUID: String] = [:]
+    }
+
+    // MARK: - Actions - Reactive Wakeups
+
+    /// Current live work state for `threadID`, including active delegated children and registered background tasks.
+    func delegatedWorkState(for threadID: UUID) -> AskDelegatedWorkState {
+        if threadMetadata(threadID)?.isRunning == true { return .working }
+        let hasActiveChild = orchestration.tasks.values.contains {
+            $0.parentThreadID == threadID && !$0.didNotifyTerminal && !$0.wasCancelled
+        }
+        let hasBackground = !(pendingBackgroundTasksByThread[threadID] ?? []).isEmpty
+        return (hasActiveChild || hasBackground) ? .waitingForBackground : .idle
+    }
+
+    func registerBackgroundTask(_ task: AskPendingBackgroundTask, in threadID: UUID) {
+        var tasks = pendingBackgroundTasksByThread[threadID] ?? []
+        if let idx = tasks.firstIndex(where: { $0.id == task.id }) {
+            tasks[idx] = task
+        } else {
+            tasks.append(task)
+        }
+        pendingBackgroundTasksByThread[threadID] = tasks
+    }
+
+    func completeBackgroundTask(
+        id taskID: String,
+        in threadID: UUID,
+        outcome: String,
+        summary: String,
+        wakePrompt: String? = nil,
+        mode: AskWakeDeliveryMode = .immediate
+    ) {
+        var removed: AskPendingBackgroundTask?
+        if var tasks = pendingBackgroundTasksByThread[threadID] {
+            if let idx = tasks.firstIndex(where: { $0.id == taskID }) {
+                removed = tasks.remove(at: idx)
+            }
+            pendingBackgroundTasksByThread[threadID] = tasks.isEmpty ? nil : tasks
+        }
+        let source = removed?.source ?? .backgroundTask
+        let title = removed?.title ?? taskID
+        let notification = AskWakeNotification(
+            source: source,
+            outcome: outcome,
+            summary: summary,
+            taskIDs: [taskID])
+        let prompt = wakePrompt ?? "Background task \"\(title)\" [\(outcome)]: \(summary)"
+        enqueueWake(notification, prompt: prompt, in: threadID, mode: mode)
+    }
+
+    /// Enqueues a structured system wake turn, coalescing simultaneous sibling completions into one wake turn.
+    @discardableResult
+    func enqueueWake(
+        _ notification: AskWakeNotification,
+        prompt: String,
+        in threadID: UUID,
+        mode: AskWakeDeliveryMode = .immediate
+    ) -> UUID? {
+        guard let target = thread(threadID), isVisible(target) else { return nil }
+        let wakeID = UUID()
+        let entry = PendingWake(id: wakeID, notification: notification, prompts: [prompt], state: .pending)
+        orchestration.pendingWakesByThread[threadID, default: []].append(entry)
+        orchestration.wakeDeliveryStates[wakeID] = .pending
+
+        if target.isRunning { return wakeID }
+        switch mode {
+        case .coalesce:
+            scheduleWakeFlush(in: threadID)
+        case .immediate, .queue:
+            flushPendingWakes(in: threadID)
+        }
+        return wakeID
+    }
+
+    private func scheduleWakeFlush(in threadID: UUID) {
+        guard orchestration.wakeFlushTasks[threadID] == nil else { return }
+        let delay = wakeCoalesceDelay
+        orchestration.wakeFlushTasks[threadID] = Task { @MainActor [weak self] in
+            if delay > .zero { try? await Task.sleep(for: delay) }
+            guard !Task.isCancelled, let self else { return }
+            self.orchestration.wakeFlushTasks.removeValue(forKey: threadID)
+            self.flushPendingWakes(in: threadID)
+        }
+    }
+
+    func flushPendingWakes(in threadID: UUID) {
+        orchestration.wakeFlushTasks.removeValue(forKey: threadID)?.cancel()
+        guard let pending = orchestration.pendingWakesByThread.removeValue(forKey: threadID), !pending.isEmpty else {
+            return
+        }
+        guard let target = thread(threadID), isVisible(target) else {
+            for item in pending { orchestration.wakeDeliveryStates[item.id] = .disposed }
+            return
+        }
+        if target.isRunning {
+            orchestration.pendingWakesByThread[threadID] =
+                pending + (orchestration.pendingWakesByThread[threadID] ?? [])
+            return
+        }
+        guard sendBlocker(in: target) == nil else {
+            for item in pending { orchestration.wakeDeliveryStates[item.id] = .disposed }
+            return
+        }
+        for item in pending { orchestration.wakeDeliveryStates[item.id] = .claimed }
+        let coalesced = Self.coalesceWakes(pending)
+        send(
+            coalesced.prompt,
+            in: threadID,
+            clearsPendingAttachments: false,
+            wakeNotification: coalesced.notification)
+        for item in pending { orchestration.wakeDeliveryStates[item.id] = .delivered }
+    }
+
+    /// Disposes pending wake deliveries on user Stop and records a note so the next turn knows stopped children won't auto-report.
+    func disposePendingWakes(in threadID: UUID) {
+        orchestration.wakeFlushTasks.removeValue(forKey: threadID)?.cancel()
+        let disposed = orchestration.pendingWakesByThread.removeValue(forKey: threadID) ?? []
+        for item in disposed { orchestration.wakeDeliveryStates[item.id] = .disposed }
+
+        var affectedNames: [String] = []
+        for item in disposed {
+            let summary = item.notification.summary.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !summary.isEmpty { affectedNames.append(summary) }
+        }
+        for record in orchestration.tasks.values
+        where record.parentThreadID == threadID && !record.didNotifyTerminal && !record.wasCancelled {
+            affectedNames.append(record.title)
+        }
+        for task in pendingBackgroundTasksByThread[threadID] ?? [] {
+            affectedNames.append(task.title)
+        }
+        guard !disposed.isEmpty || !affectedNames.isEmpty else { return }
+        let uniqueNames = affectedNames.reduce(into: [String]()) { acc, name in
+            if !acc.contains(name) { acc.append(name) }
+        }
+        let note =
+            uniqueNames.isEmpty
+            ? "Pending background wakeups were stopped and will not auto-report."
+            : "Stopped tasks will not auto-report: \(uniqueNames.joined(separator: ", "))."
+        orchestration.stoppedTasksNoteByThread[threadID] = note
+    }
+
+    func wakeDeliveryState(for wakeID: UUID) -> AskCompletionDeliveryState? {
+        orchestration.wakeDeliveryStates[wakeID]
+    }
+
+    func stoppedTasksNote(for threadID: UUID) -> String? {
+        orchestration.stoppedTasksNoteByThread[threadID]
+    }
+
+    private static func coalesceWakes(_ items: [PendingWake]) -> (notification: AskWakeNotification, prompt: String) {
+        if items.count == 1 {
+            return (items[0].notification, items[0].prompts.joined(separator: "\n"))
+        }
+        let firstSource = items[0].notification.source
+        let source: AskWakeSource = items.allSatisfy { $0.notification.source == firstSource } ? firstSource : .system
+        let firstOutcome = items[0].notification.outcome
+        let outcome = items.allSatisfy { $0.notification.outcome == firstOutcome } ? firstOutcome : "coalesced"
+        var taskIDs: [String] = []
+        for item in items {
+            for id in item.notification.taskIDs where !taskIDs.contains(id) { taskIDs.append(id) }
+        }
+        let summary = items.map(\.notification.summary).joined(separator: " | ")
+        let prompt = items.flatMap(\.prompts).joined(separator: "\n")
+        return (
+            AskWakeNotification(source: source, outcome: outcome, summary: summary, taskIDs: taskIDs),
+            prompt
+        )
     }
 
     // MARK: - Actions - Parent
@@ -67,12 +246,18 @@ extension AskSessionStore {
         orchestration.tasks[taskID]?.didNotifyTerminal = true
 
         guard let parent = thread(record.parentThreadID), isVisible(parent) else { return }
+        let notification = AskWakeNotification(
+            source: .delegatedTask,
+            outcome: status,
+            summary: projected.summary,
+            taskIDs: [taskID.uuidString])
         let message = "Delegated task \"\(record.title)\" [\(status)]: \(projected.summary)"
-        if parent.isRunning {
-            _ = enqueue(message, in: parent.id)
-        } else if sendBlocker(in: parent) == nil {
-            send(message, in: parent.id, clearsPendingAttachments: false)
+        let hasOtherActiveSibling = orchestration.tasks.values.contains {
+            $0.parentThreadID == parent.id && $0.taskID != taskID && !$0.didNotifyTerminal && !$0.wasCancelled
         }
+        let mode: AskWakeDeliveryMode =
+            parent.isRunning ? .queue : (hasOtherActiveSibling ? .coalesce : .immediate)
+        enqueueWake(notification, prompt: message, in: parent.id, mode: mode)
     }
 
     /// `summary` as its chat stands now, which goes on after an answer or another message from the person.

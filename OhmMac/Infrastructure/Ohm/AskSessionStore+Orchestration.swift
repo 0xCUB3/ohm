@@ -343,6 +343,35 @@ extension AskSessionStore {
 
     // MARK: - Actions - Multi-Thread Orchestration
 
+    /// Creates a git worktree for `threadID`, moves its workspace there, and enqueues a `.system` continuation wake turn.
+    func handoffThreadToWorktree(_ threadID: UUID, branch: String) async throws -> String {
+        guard let current = thread(threadID), isVisible(current) else {
+            throw AgentDelegationError.threadNotFound(threadID)
+        }
+        guard let repoPath = current.workspacePath, !repoPath.isEmpty else {
+            throw AgentDelegationError.worktreeFailed("Thread has no workspace folder.")
+        }
+        let created = try await AgentWorktreeManager.createWorktree(
+            repoPath: repoPath,
+            taskID: UUID(),
+            title: branch)
+        update(threadID, content: false) {
+            $0.workspacePath = created.path
+            $0.delegatedWorktreePath = created.path
+            $0.delegatedBranch = created.branch
+        }
+        let notification = AskWakeNotification(
+            source: .system,
+            outcome: "handoff",
+            summary: "Moved workspace to worktree \(created.branch).",
+            taskIDs: [threadID.uuidString])
+        let wakePrompt =
+            "Handoff succeeded. You're in the new worktree at \(created.path) on branch \(created.branch). "
+            + "Continue from here."
+        enqueueWake(notification, prompt: wakePrompt, in: threadID, mode: .immediate)
+        return created.path
+    }
+
     func orchestratorThreadList(_ request: AgentThreadListRequest) throws -> AgentThreadListResult {
         let macFilter = request.mac?.trimmingCharacters(in: .whitespacesAndNewlines)
         let targetHost = try (macFilter?.isEmpty == false ? resolveHost(named: macFilter) : nil)
