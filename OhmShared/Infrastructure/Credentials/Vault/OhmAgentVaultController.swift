@@ -594,12 +594,14 @@ final class OhmAgentVaultController {
             return ["fallback": true]
         }
 
+        func denyLocked() async {
+            await recordDenial(
+                of: .signPasskey, in: spaceID, at: verifiedOrigin, rpId: rpId, actor: "webauthn-bridge",
+                detail: "Locked Space blocked")
+        }
+
         if isPrivate || effectiveLocked {
-            if !isPrivate {
-                await recordDenial(
-                    of: .signPasskey, in: spaceID, at: verifiedOrigin, rpId: rpId, actor: "webauthn-bridge",
-                    detail: "Locked Space blocked")
-            }
+            if !isPrivate { await denyLocked() }
             return ["fallback": true]
         }
 
@@ -616,9 +618,7 @@ final class OhmAgentVaultController {
             let candidates = (try? await passkeyStore.passkeys(matchingRPID: rpId)) ?? []
             guard !candidates.isEmpty else { return ["fallback": true] }
             if spaceLockChecker?(spaceID) ?? false {
-                await recordDenial(
-                    of: .signPasskey, in: spaceID, at: verifiedOrigin, rpId: rpId, actor: "webauthn-bridge",
-                    detail: "Locked Space blocked")
+                await denyLocked()
                 return ["fallback": true]
             }
             var overrides = Dictionary(

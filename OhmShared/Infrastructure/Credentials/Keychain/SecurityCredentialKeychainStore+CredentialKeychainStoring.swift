@@ -20,17 +20,7 @@ extension SecurityCredentialKeychainStore: CredentialKeychainStoring {
             var query = baseQuery(service: service)
             query[kSecMatchLimit] = kSecMatchLimitAll
             query[kSecReturnAttributes] = true
-
-            let result = try copyMatching(query)
-            guard let result else { return [] }
-
-            if let dictionaries = result as? [NSDictionary] {
-                return dictionaries.compactMap(decodeDescriptorItem)
-            }
-            if let dictionary = result as? NSDictionary {
-                return [dictionary].compactMap(decodeDescriptorItem)
-            }
-            throw SecurityCredentialKeychainError.unexpectedResult
+            return try decodeList(try copyMatching(query), using: decodeDescriptorItem)
         }.value
     }
 
@@ -47,16 +37,13 @@ extension SecurityCredentialKeychainStore: CredentialKeychainStoring {
         query[kSecMatchLimit] = kSecMatchLimitAll
         query[kSecReturnAttributes] = true
         query[kSecReturnData] = true
+        return try decodeList(try copyMatching(query), using: decodeItem)
+    }
 
-        let result = try copyMatching(query)
+    private func decodeList<Item>(_ result: CFTypeRef?, using decode: (NSDictionary) -> Item?) throws -> [Item] {
         guard let result else { return [] }
-
-        if let dictionaries = result as? [NSDictionary] {
-            return dictionaries.compactMap(decodeItem)
-        }
-        if let dictionary = result as? NSDictionary {
-            return [dictionary].compactMap(decodeItem)
-        }
+        if let dictionaries = result as? [NSDictionary] { return dictionaries.compactMap(decode) }
+        if let dictionary = result as? NSDictionary { return [decode(dictionary)].compactMap(\.self) }
         throw SecurityCredentialKeychainError.unexpectedResult
     }
 
@@ -66,15 +53,9 @@ extension SecurityCredentialKeychainStore: CredentialKeychainStoring {
         _ item: CredentialKeychainItem,
         in service: String
     ) async throws {
-        let attributes: [CFString: Any] = [
-            kSecAttrGeneric: item.metadata,
-            kSecValueData: item.secret,
-            kSecAttrLabel: Self.itemLabel,
-            kSecAttrAccessible: Self.accessibility(for: item, in: service),
-        ]
         var query = baseQuery(service: service, account: item.account)
         query[kSecAttrSynchronizable] = item.isSynchronizable
-        let status = client.update(query, attributes: attributes)
+        let status = client.update(query, attributes: Self.itemAttributes(for: item, in: service))
         switch status {
         case errSecSuccess:
             return
@@ -100,10 +81,7 @@ extension SecurityCredentialKeychainStore: CredentialKeychainStoring {
         in service: String
     ) throws {
         var attributes = baseQuery(service: service, account: item.account)
-        attributes[kSecAttrGeneric] = item.metadata
-        attributes[kSecValueData] = item.secret
-        attributes[kSecAttrLabel] = Self.itemLabel
-        attributes[kSecAttrAccessible] = Self.accessibility(for: item, in: service)
+        attributes.merge(Self.itemAttributes(for: item, in: service)) { _, new in new }
         attributes[kSecAttrSynchronizable] = item.isSynchronizable
 
         let status = client.add(attributes)
@@ -112,11 +90,15 @@ extension SecurityCredentialKeychainStore: CredentialKeychainStoring {
         }
     }
 
-    private static func accessibility(for item: CredentialKeychainItem, in service: String) -> CFString {
-        if !item.isSynchronizable, service.hasSuffix("-passkeys") {
-            return kSecAttrAccessibleWhenUnlockedThisDeviceOnly
-        }
-        return kSecAttrAccessibleWhenUnlocked
+    private static func itemAttributes(for item: CredentialKeychainItem, in service: String) -> [CFString: Any] {
+        [
+            kSecAttrGeneric: item.metadata,
+            kSecValueData: item.secret,
+            kSecAttrLabel: itemLabel,
+            kSecAttrAccessible:
+                !item.isSynchronizable && service.hasSuffix("-passkeys")
+                ? kSecAttrAccessibleWhenUnlockedThisDeviceOnly : kSecAttrAccessibleWhenUnlocked,
+        ]
     }
 
     private func delete(_ query: [CFString: Any]) throws {

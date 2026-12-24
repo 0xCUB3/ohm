@@ -87,14 +87,15 @@ struct CredentialKeychainCodec {
             metadata: try encoder.encode(
                 StoredExtrasMetadata(
                     version: StoredExtrasMetadata.currentVersion, ownerID: descriptor.id, summary: extras.summary)),
-            secret: try encoder.encode(SavedLoginExtrasSecret(notes: extras.notes.nilIfEmpty, codeLink: extras.codeLink)),
+            secret: try encoder.encode(
+                SavedLoginExtrasSecret(notes: extras.notes.nilIfEmpty, codeLink: extras.codeLink)),
             isSynchronizable: descriptor.isSynchronizable)
     }
 
     /// The extras a companion item keeps, or nil when it isn't one this
     /// build reads.
     func extras(from item: CredentialKeychainItem, expectedID: UUID) -> BrowserCredentialExtras? {
-        guard extrasSummary(account: item.account, metadata: item.metadata, expectedID: expectedID) != nil,
+        guard extrasMetadata(account: item.account, metadata: item.metadata)?.ownerID == expectedID,
             let secret = try? decoder.decode(SavedLoginExtrasSecret.self, from: item.secret)
         else { return nil }
         return BrowserCredentialExtras(notes: secret.notes ?? "", codeLink: secret.codeLink)
@@ -105,18 +106,13 @@ struct CredentialKeychainCodec {
     func extrasSummary(from item: CredentialKeychainDescriptorItem) -> (
         ownerID: UUID, summary: BrowserCredentialExtrasSummary
     )? {
-        guard let metadata = try? decoder.decode(StoredExtrasMetadata.self, from: item.metadata),
-            metadata.version <= StoredExtrasMetadata.currentVersion,
-            account(for: metadata.ownerID) == item.account
-        else { return nil }
-        return (metadata.ownerID, metadata.summary)
+        extrasMetadata(account: item.account, metadata: item.metadata).map { ($0.ownerID, $0.summary) }
     }
 
     /// The companion item `item` as the login `id` keeps it.
     func extrasItem(from item: CredentialKeychainItem, for id: UUID, isSynchronizable: Bool) -> CredentialKeychainItem?
     {
-        guard let stored = try? decoder.decode(StoredExtrasMetadata.self, from: item.metadata),
-            stored.version <= StoredExtrasMetadata.currentVersion, account(for: stored.ownerID) == item.account,
+        guard let stored = extrasMetadata(account: item.account, metadata: item.metadata),
             let metadata = stored.ownerID == id
                 ? item.metadata
                 : try? encoder.encode(
@@ -126,12 +122,12 @@ struct CredentialKeychainCodec {
             account: account(for: id), metadata: metadata, secret: item.secret, isSynchronizable: isSynchronizable)
     }
 
-    private func extrasSummary(account: String, metadata: Data, expectedID: UUID) -> BrowserCredentialExtrasSummary? {
+    private func extrasMetadata(account: String, metadata: Data) -> StoredExtrasMetadata? {
         guard let stored = try? decoder.decode(StoredExtrasMetadata.self, from: metadata),
-            stored.ownerID == expectedID, self.account(for: expectedID) == account,
-            stored.version <= StoredExtrasMetadata.currentVersion
+            stored.version <= StoredExtrasMetadata.currentVersion,
+            self.account(for: stored.ownerID) == account
         else { return nil }
-        return stored.summary
+        return stored
     }
 }
 

@@ -14,10 +14,6 @@ final class BrowserWebsiteDataList {
     let ephemeral: Bool
     /// The sites, sorted by name, or nil until the first listing ends.
     private(set) var sites: [StoredSite]?
-    /// Every engine listed its own sites; one that could not may hide some.
-    private(set) var isComplete = true
-    /// The last removal left something an engine could not clear.
-    private(set) var removalFailed = false
     /// A removal is under way.
     private(set) var isRemoving = false
 
@@ -36,7 +32,6 @@ final class BrowserWebsiteDataList {
         let read = await core.readWebsiteData(
             ReadWebsiteData(requestID: UUID(), profileID: profileID, ephemeral: ephemeral, host: nil))
         sites = read?.sites ?? sites ?? []
-        isComplete = read?.complete ?? false
     }
 
     /// The sites whose names contain `query`, or every site for an empty one.
@@ -58,15 +53,6 @@ final class BrowserWebsiteDataList {
                 categories: BrowsingDataCategory.all.filter(\.clearsBySite)))
     }
 
-    /// Removes every site's data in the Space, a site no engine could list
-    /// included, then lists the sites again.
-    func removeAll() async {
-        await removing(
-            DeleteBrowsingData(
-                requestID: UUID(), profileID: profileID, ephemeral: ephemeral, range: .allTime,
-                categories: BrowsingDataCategory.all.filter(\.clearsBySite)))
-    }
-
     /// Removes every site's data named by a core-confirmed deletion request,
     /// then lists the sites again.
     func removeAll(_ request: DeleteBrowsingData) async {
@@ -76,7 +62,7 @@ final class BrowserWebsiteDataList {
     private func removing(_ request: some DataDeletionRequest) async {
         guard !isRemoving else { return }
         isRemoving = true
-        removalFailed = !(await core.deleteData(request))
+        _ = await core.deleteData(request)
         await read()
         isRemoving = false
     }

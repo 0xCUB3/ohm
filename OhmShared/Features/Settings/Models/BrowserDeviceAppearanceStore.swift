@@ -71,9 +71,6 @@ final class BrowserDeviceAppearanceStore {
     var shownColorScheme: ColorScheme = .light
 
     var colorScheme: ColorScheme? { mode.colorScheme }
-    var preferredColorScheme: ColorScheme? { mode.colorScheme }
-    var allowsFloatingSidebar: Bool { true }
-    var previewsTabsOnHover: Bool { false }
     var pictureInPictureAppearance: PictureInPictureAppearance {
         PictureInPictureAppearance(borderWidth: 1, cornerRadius: 12)
     }
