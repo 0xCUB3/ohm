@@ -85,8 +85,8 @@ extension BrowserRootModel {
         defersContentBlocking = !selectedSpaceIsLocked && pages.showsOnlyNativeContent
         isPrepared = true
         synchronizeSelection()
-        // As in Safari, a window without a page is ready to type in.
-        if !selectedSpaceIsLocked, browser.shownTab?.surface == .startPage { chrome.openLocation() }
+        // As in Safari, a window on the Start Page is ready to type in. One with no tab shows it too.
+        if !selectedSpaceIsLocked, (browser.shownTab?.surface ?? .startPage) == .startPage { chrome.openLocation() }
         if !defersContentBlocking { await pages.reconcileContentBlocking() }
     }
 
