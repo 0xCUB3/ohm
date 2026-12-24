@@ -126,7 +126,7 @@ internal sealed partial class FilterLibrary {
     private const string EngineRevision = "adblock-0.13.5+css-validation;own-hiding-only;trusted-chosen;hosts";
     /// Names the WebKit converter: the engine's, and how the content rules are
     /// split into compiled lists, which no saved engine filter depends on.
-    private const string RulesRevision = EngineRevision + ";140k-shards";
+    private const string RulesRevision = EngineRevision + ";140k-shards;quick-patterns";
 
     private static readonly string BaselineDigest =
         Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(BaselineRules)));
@@ -782,7 +782,7 @@ internal sealed partial class FilterLibrary {
                 }
             }
         }
-        if (critical) CollectSoon();
+        if (critical) ManagedHeap.CollectSoon();
     }
 
     #endregion
@@ -821,32 +821,12 @@ internal sealed partial class FilterLibrary {
             try {
                 work();
             } finally {
-                CollectSoon();
+                ManagedHeap.CollectSoon();
             }
         });
         workers.Add(worker);
         return worker;
     }
-
-    /// Whether a collection is already on its way.
-    private static int collectionPending;
-
-    /// Hands the managed heap's garbage back to the system shortly: a worker
-    /// converting or compiling lists, and an engine reading back the rules it
-    /// made, each leave tens to hundreds of megabytes of text, few of them
-    /// live. The collector keeps that committed until its next collection,
-    /// which an idle app may never run, so a moment later, once the reads
-    /// around it are done too, one collection compacts the heap and gives the
-    /// memory back.
-    private static void CollectSoon() {
-        if (Interlocked.Exchange(ref collectionPending, 1) == 1) return;
-        _ = Task.Delay(CollectionDelay).ContinueWith(_ => {
-            Volatile.Write(ref collectionPending, 0);
-            GC.Collect(2, GCCollectionMode.Aggressive, blocking: true, compacting: true);
-        }, TaskScheduler.Default);
-    }
-
-    private static readonly TimeSpan CollectionDelay = TimeSpan.FromSeconds(2);
 
     #endregion
 }

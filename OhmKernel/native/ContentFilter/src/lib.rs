@@ -21,6 +21,20 @@ use adblock::request::Request;
 use adblock::resources::{PermissionMask, Resource};
 use serde::{Deserialize, Serialize};
 
+/// Keeps `load`'s copy of `pages`, where the system can't share them with it.
+#[cfg(not(target_vendor = "apple"))]
+mod memory {
+    pub const SHARED_PAGE: usize = 1 << 14;
+    pub fn sharing<T>(_pages: &[u8], load: impl FnOnce() -> T) -> T {
+        load()
+    }
+}
+
+/// What adblock-rust writes before a saved filter's data.
+const SAVED_HEADER: usize = 29;
+/// What a saved filter starts with, so that its data starts on a page of its file.
+const SAVED_PADDING: usize = memory::SHARED_PAGE - SAVED_HEADER;
+
 // MARK: - Interface
 
 /// Bumped with every change to the header's functions or records.
@@ -113,6 +127,26 @@ impl Filter {
         Filter(engine)
     }
 
+    /// The filter in the form `load` reads back.
+    fn save(&self) -> Vec<u8> {
+        let mut saved = vec![0; SAVED_PADDING];
+        saved.append(&mut self.0.serialize());
+        saved
+    }
+
+    fn load(saved: &[u8], resources: Option<Vec<Resource>>) -> Result<Filter, i32> {
+        let saved = saved.get(SAVED_PADDING..).ok_or(UNREADABLE)?;
+        let mut engine = Engine::default();
+        memory::sharing(saved.get(SAVED_HEADER..).unwrap_or_default(), || {
+            engine.deserialize(saved)
+        })
+        .map_err(|_| UNREADABLE)?;
+        if let Some(resources) = resources {
+            engine.use_resources(resources);
+        }
+        Ok(Filter(engine))
+    }
+
     fn check(&self, request: &RequestInfo) -> Result<Decision, i32> {
         Ok(self.check_with_redirect(request)?.0)
     }
@@ -178,9 +212,53 @@ impl ContentRules {
         let (converted, _) = set.into_content_blocking().map_err(|_| FAILED)?;
         let (exceptions, rules) = converted
             .into_iter()
+            .map(|mut rule| {
+                rule.trigger.url_filter = quick_pattern(rule.trigger.url_filter);
+                rule
+            })
             .partition(|rule| matches!(rule.action.typ, CbType::IgnorePreviousRules));
         Ok(ContentRules { rules, exceptions })
     }
+}
+
+/// `pattern` as WebKit matches it fastest. A page waits for WebKit to match
+/// every address it loads, and WebKit reads the whole address once more for
+/// nearly each pattern with a wildcard in its middle. Those few hundred cost a
+/// page fifty times what the other hundred thousand do. One that starts with a
+/// host is looked for only there, where WebKit gives up at the first letter
+/// that differs.
+fn quick_pattern(pattern: String) -> String {
+    // adblock-rust leaves a separator before a wildcard as a plain caret,
+    // which no address has.
+    let pattern = pattern.replace(r"\^", "[^a-z0-9_.%-]");
+    let Some((head, tail)) = pattern.split_once(".*") else {
+        return pattern;
+    };
+    if pattern.starts_with("://") {
+        return format!("^[^:]+{pattern}");
+    }
+    match pattern.as_bytes()[0] {
+        b'/' if names_host(&head[1..], tail) => format!("^[^:]+:/{pattern}"),
+        b'\\' if names_host(head, tail) => format!("^[^:]+://[^/]*{pattern}"),
+        _ => pattern,
+    }
+}
+
+/// Whether `head`, what a pattern has before its first wildcard, is a host's
+/// name and then its path, as in `mail\..*/open` and `\.example\.com/a.*b`,
+/// rather than a file's name.
+fn names_host(head: &str, tail: &str) -> bool {
+    let end = head
+        .find(|c: char| !c.is_ascii_alphanumeric() && !r"\.-".contains(c))
+        .unwrap_or(head.len());
+    let (host, path) = head.split_at(end);
+    let whole = if path.is_empty() {
+        host.ends_with(r"\.") && tail.starts_with('/')
+    } else {
+        path.starts_with(['/', '['])
+    };
+    let last = host.rsplit(r"\.").next().unwrap_or_default();
+    whole && host.contains(r"\.") && !["php", "cgi", "js", "html", "htm", "asp", "aspx", "jsp"].contains(&last)
 }
 
 /// A list without the filters that block in order to serve a replacement
@@ -433,14 +511,9 @@ pub unsafe extern "C" fn ohm_content_filter_load_with_resources(
                 return Err(INVALID_ARGUMENT);
             }
             let lent = Text { bytes, length };
-            let data = self::bytes(&lent)?;
-            let mut engine = Engine::default();
-            engine.deserialize(data).map_err(|_| UNREADABLE)?;
-            if let Some(resources) = self::resources(&resources)? {
-                engine.use_resources(resources);
-            }
+            let loaded = Filter::load(self::bytes(&lent)?, self::resources(&resources)?)?;
             // SAFETY: checked above.
-            unsafe { *out = Arc::into_raw(Arc::new(Filter(engine))) };
+            unsafe { *out = Arc::into_raw(Arc::new(loaded)) };
             Ok(())
         })())
     })
@@ -460,11 +533,9 @@ pub unsafe extern "C" fn ohm_content_filter_load(bytes: *const u8, length: usize
                 return Err(INVALID_ARGUMENT);
             }
             let lent = Text { bytes, length };
-            let data = self::bytes(&lent)?;
-            let mut engine = Engine::default();
-            engine.deserialize(data).map_err(|_| UNREADABLE)?;
+            let loaded = Filter::load(self::bytes(&lent)?, None)?;
             // SAFETY: checked above.
-            unsafe { *out = Arc::into_raw(Arc::new(Filter(engine))) };
+            unsafe { *out = Arc::into_raw(Arc::new(loaded)) };
             Ok(())
         })())
     })
@@ -481,7 +552,7 @@ pub unsafe extern "C" fn ohm_content_filter_save(filter: *const Filter, out: *mu
             if out.is_null() {
                 return Err(INVALID_ARGUMENT);
             }
-            hand_over(self::filter(filter)?.0.serialize(), out);
+            hand_over(self::filter(filter)?.save(), out);
             Ok(())
         })())
     })
@@ -859,20 +930,32 @@ mod tests {
         assert!(filter.0.url_cosmetic_resources("https://chosen.example/").injected_script.contains("fromChosen"));
         assert!(!filter.0.url_cosmetic_resources("https://added.example/").injected_script.contains("fromAdded"));
         // A saved filter keeps each list's permission.
-        let mut engine = Engine::default();
-        engine.deserialize(&filter.0.serialize()).unwrap();
-        engine.use_resources(resources);
-        assert!(engine.url_cosmetic_resources("https://chosen.example/").injected_script.contains("fromChosen"));
-        assert!(!engine.url_cosmetic_resources("https://added.example/").injected_script.contains("fromAdded"));
+        let engine = Filter::load(&filter.save(), Some(resources)).unwrap().0;
+        assert!(
+            engine
+                .url_cosmetic_resources("https://chosen.example/")
+                .injected_script
+                .contains("fromChosen")
+        );
+        assert!(
+            !engine
+                .url_cosmetic_resources("https://added.example/")
+                .injected_script
+                .contains("fromAdded")
+        );
     }
 
     #[test]
     fn saved_filters_load_with_the_same_decisions() {
         let filter = Filter::build(&["||track.example^\n@@||track.example/ok^".to_owned()], 1, None);
-        let saved = filter.0.serialize();
-        let mut engine = Engine::default();
-        engine.deserialize(&saved).unwrap();
-        let loaded = Filter(engine);
+        let saved = filter.save();
+        // Its data starts with a page, which holds only if the header's size does.
+        assert_eq!(
+            saved[SAVED_PADDING + SAVED_HEADER..],
+            filter.0.serialize()[SAVED_HEADER..]
+        );
+        assert_eq!(saved.len() - SAVED_PADDING, filter.0.serialize().len());
+        let loaded = Filter::load(&saved, None).unwrap();
         let page = "https://news.example/";
         assert_eq!(
             loaded
@@ -888,6 +971,36 @@ mod tests {
                 .verdict,
             ALLOW
         );
+    }
+
+    #[test]
+    fn patterns_with_a_wildcard_look_for_a_host_only_where_it_is() {
+        for (slow, quick) in [
+            (r"://a\..*/warp", r"^[^:]+://a\..*/warp"),
+            (r"/email\..*/open/", r"^[^:]+://email\..*/open/"),
+            (
+                r"/link\.news\.example/img/.*\.gif",
+                r"^[^:]+://link\.news\.example/img/.*\.gif",
+            ),
+            (r"\.top/gd/.*\?md=", r"^[^:]+://[^/]*\.top/gd/.*\?md="),
+            (r"\.mail\..*/o/", r"^[^:]+://[^/]*\.mail\..*/o/"),
+        ] {
+            assert_eq!(quick_pattern(slow.into()), quick);
+        }
+        // A file, a folder, a query and a pattern without a wildcard stay as they are.
+        for kept in [
+            r"/click\.php\?key=.*&id=",
+            r"/index\.php/.*/ad",
+            r"\.html/.*ad",
+            r"/images/.*/analytics\.js",
+            r"/edgemesh\..*\.js",
+            r"&zone=.*&pub=",
+            r"/ads\.js",
+            r"^[^:]+:(//)?([^/]+\.)?ads\.example/.*/a",
+        ] {
+            assert_eq!(quick_pattern(kept.into()), kept);
+        }
+        assert_eq!(quick_pattern(r"/a\^.*b".into()), "/a[^a-z0-9_.%-].*b");
     }
 
     #[test]
