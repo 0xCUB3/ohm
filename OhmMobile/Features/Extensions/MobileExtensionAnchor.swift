@@ -1,38 +1,57 @@
 import SwiftUI
 import UIKit
 
-/// Marks where the page menu button sits in the address bar so extension
+/// Marks where an extension button or the page menu button sits so extension
 /// popovers on iPad point at it.
 struct MobileExtensionAnchor: UIViewRepresentable {
     // MARK: - Types
 
-    final class Marker: UIView {}
+    final class Marker: UIView {
+        var extensionID: String?
+    }
 
     // MARK: - Static Variables
 
     private static let markers = NSHashTable<Marker>.weakObjects()
+
+    // MARK: - Variables
+
+    /// The extension this button represents, or nil for the page menu fallback.
+    var extensionID: String? = nil
 
     // MARK: - Actions - View
 
     func makeUIView(context: Context) -> Marker {
         let marker = Marker()
         marker.isUserInteractionEnabled = false
+        marker.extensionID = extensionID
         Self.markers.add(marker)
         return marker
     }
 
-    func updateUIView(_ marker: Marker, context: Context) {}
+    func updateUIView(_ marker: Marker, context: Context) {
+        marker.extensionID = extensionID
+    }
 
     // MARK: - Actions - Popovers
 
-    /// Where an extension popover opens in `window`: the visible page menu
-    /// button, or the top bar center.
-    static func source(in window: UIWindow) -> (view: UIView, rect: CGRect) {
-        if let shown = markers.allObjects.first(where: { isVisible($0, in: window) }) {
-            return (shown, shown.bounds)
+    /// Where `extensionID`'s popover opens in `window`: its own visible button,
+    /// the visible page menu button, or the top bar center.
+    static func source(for extensionID: String, in window: UIWindow) -> (view: UIView, rect: CGRect) {
+        let visible = markers.allObjects.filter { isVisible($0, in: window) }
+        if let button = visible.first(where: { $0.extensionID == extensionID }) {
+            return (button, button.bounds)
+        }
+        if let menu = visible.first(where: { $0.extensionID == nil }) {
+            return (menu, menu.bounds)
         }
         let rect = CGRect(x: window.bounds.midX, y: window.safeAreaInsets.top + 44, width: 1, height: 1)
         return (window, rect)
+    }
+
+    /// Where an extension popover opens when no extension button is named.
+    static func source(in window: UIWindow) -> (view: UIView, rect: CGRect) {
+        source(for: "", in: window)
     }
 
     private static func isVisible(_ view: UIView, in window: UIWindow) -> Bool {

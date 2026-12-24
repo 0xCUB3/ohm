@@ -31,6 +31,7 @@ struct BrowserPresentation: Equatable, Sendable {
         case history
         case archive
         case adBlocker
+        case customizeToolbar
 
         var id: Self { self }
     }

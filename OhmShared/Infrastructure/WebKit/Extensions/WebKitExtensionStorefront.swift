@@ -116,10 +116,11 @@ final class WebKitExtensionStorefront {
           // The store words its button in the page's language, and some languages
           // leave Chrome out of it, so the button is known by what the store does
           // with it: it is the labelled control the store disables for a browser that
-          // is not Chrome, or the one that names Chrome or, once adopted, Ohm.
+          // is not Chrome, or the one that names Chrome, Desktop (on narrow mobile
+          // pages) or, once adopted, Ohm.
           function installButton(button) {
             var value = text(label(button));
-            return value !== '' && (button.disabled || /chrome|ohm/i.test(value));
+            return value !== '' && (button.disabled || /chrome|desktop|ohm/i.test(value));
           }
           // The listing's own install button: the one in the section that carries the
           // extension's title, so a related listing's button is never adopted.

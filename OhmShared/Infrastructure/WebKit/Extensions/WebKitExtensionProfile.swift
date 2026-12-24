@@ -302,10 +302,13 @@ final class WebKitExtensionProfile {
     /// The button of an extension for the tab showing in `pool`'s window.
     func action(of extensionID: String, in pool: BrowserPlatformPagePool?) -> BrowserExtensionAction? {
         _ = revision
-        return contexts[extensionID]?.action(for: activeTab(in: pool)).map {
+        guard let context = contexts[extensionID] else { return nil }
+        let activeTab = activeTab(in: pool)
+        let isActive = activeTab?.page?.webView.url.map { context.hasInjectedContent(for: $0) } ?? false
+        return context.action(for: activeTab).map {
             BrowserExtensionAction(
                 icon: $0.icon(for: CGSize(width: 32, height: 32)), badge: $0.badgeText, label: $0.label,
-                isEnabled: $0.isEnabled, hasPopup: $0.presentsPopup)
+                isEnabled: $0.isEnabled, hasPopup: $0.presentsPopup, isActive: isActive)
         }
     }
 

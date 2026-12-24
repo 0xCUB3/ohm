@@ -305,20 +305,45 @@ struct OrbitIPhoneBar: View {
         .scaleEffect(1 + (Self.tuckedLabelScale - 1) * tuck)
     }
 
+    private var hasExtensionMark: Bool {
+        guard !browser.isPrivateBrowsing, !isSpaceLocked,
+            let space = browser.shownSpace,
+            let extensions = browser.core.engines.browserExtensions
+        else { return false }
+        _ = activePage?.live.displayURL
+        return extensions.installed(in: space).contains { item in
+            guard item.enabled else { return false }
+            let action = extensions.action(of: item, in: model.pages, space: space)
+            return action.isActive || !action.badge.isEmpty
+        }
+    }
+
     @ViewBuilder
     private var leadingControl: some View {
         if hasPageControls {
+            let showsMark = hasExtensionMark
             Menu {
                 pageMenu
             } label: {
                 controlIcon(activePage?.readerModeState.canToggle == true ? "line.3.horizontal" : "text.page")
                     .font(.body)
+                    .overlay {
+                        if showsMark {
+                            Circle()
+                                .fill(Color.accentColor)
+                                .frame(width: 7, height: 7)
+                                .offset(x: 9, y: -7)
+                                .allowsHitTesting(false)
+                                .accessibilityHidden(true)
+                        }
+                    }
             }
             .menuOrder(.fixed)
             .buttonStyle(.plain)
             .background { MobileExtensionAnchor() }
             .modifier(OrbitMobileExtensionsPreloader(model: model))
             .accessibilityLabel("Page Menu")
+            .accessibilityValue(showsMark ? Text("Extensions active") : Text(""))
         }
     }
 
@@ -492,6 +517,7 @@ struct OrbitIPhoneBar: View {
 
     @ViewBuilder
     private var pageMenu: some View {
+        OrbitMobileExtensionsMenuSection(model: model)
         if let page = activePage, page.live.canGoForward {
             Menu {
                 historyItems(page, forward: true)
@@ -504,7 +530,6 @@ struct OrbitIPhoneBar: View {
         if !isSpaceLocked, let tab = browser.shownTab {
             OrbitMobileTabMenu(tab: tab, model: model, onAskAboutPage: model.startAsking)
         }
-        OrbitMobileExtensionsMenuSection(model: model)
         if !browser.spaceModels.isEmpty {
             Section("Spaces") { OrbitSpacePicker(model: model) }
         }

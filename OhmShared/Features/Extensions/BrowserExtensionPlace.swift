@@ -9,6 +9,7 @@ struct BrowserExtensionAction {
     var label = ""
     var isEnabled = true
     var hasPopup = false
+    var isActive = false
 }
 
 /// An engine that runs the person's extensions, as the toolbar and Settings

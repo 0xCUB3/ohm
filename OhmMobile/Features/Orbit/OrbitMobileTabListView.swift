@@ -41,6 +41,7 @@ struct OrbitSpacePickerButton: View {
 
     let model: MobileBrowserRootModel
     let onTogglePrivateBrowsing: () -> Void
+    var onCustomizeToolbar: (() -> Void)? = nil
 
     private var currentSpace: SpaceModel? { model.browser.shownSpace }
 
@@ -61,7 +62,11 @@ struct OrbitSpacePickerButton: View {
                     isPrivate: model.browser.isPrivateBrowsing, toggle: onTogglePrivateBrowsing)
                 Button("Settings", systemImage: "gearshape") { model.openSettings() }
                     .disabled(model.selectedSpaceIsLocked)
+                if let onCustomizeToolbar {
+                    Button("Customize Toolbar…", systemImage: "slider.horizontal.3", action: onCustomizeToolbar)
+                }
             }
+            .labelStyle(.titleAndIcon)
         } label: {
             Label(
                 currentSpace?.settings.name ?? String(localized: "Space"),
