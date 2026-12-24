@@ -200,6 +200,7 @@ enum BrowserPictureInPictureScript {
             // A person starting a player is when one inside a shadow root
             // needs finding: playing with sound takes their gesture first.
             queueDiscovery();
+            for (const node of event.composedPath()) if (node instanceof ShadowRoot) walkInto(node);
             for (const video of videos()) {
               let container = video;
               for (let depth = 0; container && depth < 4; depth++, container = parentOf(container)) {
@@ -243,38 +244,23 @@ enum BrowserPictureInPictureScript {
             scannedRoots.add(root);
             connected(knownVideos);
             connected(knownFrames);
-            const host = element => {
-              const shadow = element.shadowRoot;
-              if (!shadow) return;
-              if (!roots.has(shadow)) {
-                roots.add(shadow);
-                if (!observedRoots.has(shadow)) {
-                  observedRoots.add(shadow);
-                  shadow.addEventListener('playing', observeMedia, true);
-                }
-                if (observesAttributes) attributeObserver.observe(shadow, observerOptions);
-              }
-              // A known root is walked again: nothing watches it for new players or roots.
-              discover(shadow, scannedRoots);
-            };
-            const inspect = element => {
+            for (const element of root.querySelectorAll('video, iframe')) {
               if (element instanceof HTMLVideoElement && knownVideos.size < 32) knownVideos.add(element);
               if (element instanceof HTMLIFrameElement && knownFrames.size < 64) knownFrames.add(element);
-              host(element);
-            };
-            inspect(root);
-            // Find the root's players and frames even beyond the bounded
-            // walk for further open shadow roots below.
-            for (const element of root.querySelectorAll('video, iframe')) inspect(element);
-            // The native query above already found this subtree's players and
-            // frames; the walk only looks for open shadow roots, one getter per
-            // element, since a page that keeps rebuilding its DOM pays for it.
-            let visited = 0;
-            const elements = root.querySelectorAll('*');
-            for (const element of elements) {
-              if (++visited > 10000) break;
-              host(element);
             }
+            for (const host of shadowHosts(root)) walkInto(host.shadowRoot, scannedRoots);
+          };
+          const walkInto = (shadow, scannedRoots) => {
+            if (!roots.has(shadow)) {
+              roots.add(shadow);
+              if (!observedRoots.has(shadow)) {
+                observedRoots.add(shadow);
+                shadow.addEventListener('playing', observeMedia, true);
+              }
+              if (observesAttributes) attributeObserver.observe(shadow, observerOptions);
+            }
+            // A known root is walked again: nothing watches it for new players or roots.
+            discover(shadow, scannedRoots);
           };
           const updateObservation = () => {
             let removedRoot = false;

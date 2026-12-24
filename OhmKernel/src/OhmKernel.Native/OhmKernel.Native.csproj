@@ -10,6 +10,9 @@
          compile committed whatever a collection frees, 94 MB for 4 in use where
          it otherwise keeps 18. -->
     <ConcurrentGarbageCollection>true</ConcurrentGarbageCollection>
+    <!-- The compiler's tables stay in the library, read from disk as they are
+         used, rather than being unpacked into 8 MB of memory at launch. -->
+    <IlcDehydrate>false</IlcDehydrate>
     <OhmRuntimeFamily Condition="$(RuntimeIdentifier.StartsWith('osx-')) or $(RuntimeIdentifier.StartsWith('ios'))">apple</OhmRuntimeFamily>
     <OhmRuntimeFamily Condition="$(RuntimeIdentifier.StartsWith('win-'))">windows</OhmRuntimeFamily>
     <OhmRuntimeFamily Condition="$(RuntimeIdentifier.StartsWith('linux-'))">linux</OhmRuntimeFamily>

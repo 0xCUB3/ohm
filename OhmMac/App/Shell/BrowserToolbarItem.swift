@@ -174,8 +174,13 @@ struct BrowserToolbarItem {
         let item = NSMenuItem(title: title, action: #selector(BrowserWindowToolbar.press), keyEquivalent: "")
         item.target = toolbar
         item.representedObject = name
-        item.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
-        item.submenu = menu?(toolbar.state)
         return item
+    }
+
+    /// Gives `item` its image and its own menu, which it needs only once it is in the overflow menu.
+    func fill(_ item: NSMenuItem, in state: BrowserToolbarState) {
+        guard item.image == nil else { return }
+        item.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
+        item.submenu = menu?(state)
     }
 }

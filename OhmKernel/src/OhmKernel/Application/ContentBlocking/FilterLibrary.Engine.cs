@@ -216,6 +216,7 @@ internal sealed partial class FilterLibrary {
                     loaded = SavedEngine(loadedKey, inputs, resources);
                 } catch (Exception error) when (IsBuildFailure(error)) {
                 }
+                ManagedHeap.CollectSoon();
             }
             lock (gate) {
                 engineLoading = false;
@@ -279,9 +280,10 @@ internal sealed partial class FilterLibrary {
         long writes) {
         ContentFilter? built = null;
         byte[]? compiled = null;
+        string? resources = null;
         bool stale = false, again, installed = false;
         try {
-            (key, inputs, var resources) = WithResources(key, inputs, writes);
+            (key, inputs, resources) = WithResources(key, inputs, writes);
             built = SavedEngine(key, inputs, resources);
             if (built is null) {
                 if (InputTexts(inputs, customFilters, writes) is { } texts) {
@@ -311,9 +313,9 @@ internal sealed partial class FilterLibrary {
                     RefreshWantedEngine(chosen);
                     save = compiled is not null && !stopped && IsWantedEngine(key);
                 }
-                if (save && !TrySaveEngine(key, compiled!)) {
+                if (save) {
                     built!.Dispose();
-                    built = null;
+                    built = SaveEngine(key, inputs, resources, compiled!);
                 }
                 lock (gate) {
                     // Refresh `wantedEngine` again under `gate` in case a
@@ -386,8 +388,7 @@ internal sealed partial class FilterLibrary {
     /// version saved, is compiled again.
     private ContentFilter? SavedEngine(string key, IReadOnlyList<Input> inputs, string? resources) {
         if (folder is null) return null;
-        string path = Path.Combine(folder, "engine", key[..16] + ".dat");
-        var saved = File.Exists(path) ? ContentFilter.Load(File.ReadAllBytes(path), resources) : null;
+        var saved = ContentFilter.Load(Path.Combine(folder, "engine", key[..16] + ".dat"), resources);
         saved?.HoldsLists = HoldsLists(inputs);
         return saved;
     }
@@ -397,13 +398,14 @@ internal sealed partial class FilterLibrary {
         inputs.Any(input => input.Name is not (ResourcesName or CustomFiltersName));
 
     /// Saves the engine filter `compiled` for `key`, beside those saved
-    /// before; answers whether it could.
-    private bool TrySaveEngine(string key, byte[] compiled) {
+    /// before, and answers it read back, which takes next to no memory; null
+    /// when it could not.
+    private ContentFilter? SaveEngine(string key, IReadOnlyList<Input> inputs, string? resources, byte[] compiled) {
         try {
             WriteAtomically(Path.Combine(folder!, "engine", key[..16] + ".dat"), compiled);
-            return true;
-        } catch (Exception error) when (error is IOException or UnauthorizedAccessException) {
-            return false;
+            return SavedEngine(key, inputs, resources);
+        } catch (Exception error) when (IsBuildFailure(error)) {
+            return null;
         }
     }
 

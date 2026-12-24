@@ -1,4 +1,5 @@
 using System.Buffers;
+using System.IO.MemoryMappedFiles;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.Json;
@@ -147,21 +148,28 @@ internal sealed class ContentFilter : IDisposable {
         return new ContentFilter(handle);
     }
 
-    /// The filter `Save` wrote, with `resources`, which a saved filter does
-    /// not keep, or null when this library cannot read it, such as one a
-    /// previous version saved. Only pass what the core itself saved: the
-    /// library trusts its own version's data.
-    public static unsafe ContentFilter? Load(ReadOnlySpan<byte> saved, string? resources = null) {
+    /// The filter `Save` wrote to the file at `path`, with `resources`, which
+    /// a saved filter does not keep, or null without a file or when this
+    /// library cannot read it, such as one a previous version saved. Only pass
+    /// what the core itself saved: the library trusts its own version's data.
+    /// The filter keeps reading the file's pages, so a new filter replaces the
+    /// file and never writes into it.
+    public static unsafe ContentFilter? Load(string path, string? resources = null) {
         RequireCompatibleLibrary();
+        if (new FileInfo(path) is not { Exists: true, Length: > 0 and var length }) return null;
+        using var file = MemoryMappedFile.CreateFromFile(path, FileMode.Open, null, 0, MemoryMappedFileAccess.Read);
+        using var pages = file.CreateViewAccessor(0, length, MemoryMappedFileAccess.Read);
+        byte* bytes = null;
+        pages.SafeMemoryMappedViewHandle.AcquirePointer(ref bytes);
         FilterHandle handle;
         int status;
-        fixed (byte* bytes = saved) {
-            byte* lent = bytes;
-            nuint length = (nuint)saved.Length;
+        try {
             (status, handle) = LendText(resources ?? "", resourceText => {
-                int result = ohm_content_filter_load_with_resources(lent, length, resourceText, out var loaded);
+                int result = ohm_content_filter_load_with_resources(bytes, (nuint)length, resourceText, out var loaded);
                 return (result, loaded);
             });
+        } finally {
+            pages.SafeMemoryMappedViewHandle.ReleasePointer();
         }
         if (status == Unreadable) {
             handle.Dispose();

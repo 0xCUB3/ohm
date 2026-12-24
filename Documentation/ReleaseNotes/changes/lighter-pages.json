@@ -1,0 +1,40 @@
+{
+  "entries": [
+    {
+      "id": "lighter-idle-app",
+      "category": "improved",
+      "message": "Ohm takes about 30 MB less memory while it sits idle.",
+      "platforms": [
+        "mac"
+      ]
+    },
+    {
+      "id": "quicker-pictures-with-ad-blocker",
+      "category": "improved",
+      "message": "Pages with many pictures load faster with the ad blocker on, which also follows several hundred rules it used to miss.",
+      "platforms": [
+        "mac",
+        "ios"
+      ]
+    },
+    {
+      "id": "lighter-embeds",
+      "category": "improved",
+      "message": "Pages with ads, embeds and other frames take much less memory.",
+      "platforms": [
+        "mac",
+        "ios"
+      ]
+    },
+    {
+      "id": "more-tabs-stay-loaded",
+      "category": "improved",
+      "message": "Computers with more memory keep more tabs loaded.",
+      "platforms": [
+        "mac",
+        "windows",
+        "linux"
+      ]
+    }
+  ]
+}

@@ -39,6 +39,7 @@ public static unsafe partial class Exports {
                 return CoreStatus.InternalError;
             }
             *app = id;
+            ManagedHeap.CollectSoon();
             return CoreStatus.Ok;
         });
     }

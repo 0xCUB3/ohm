@@ -72,11 +72,15 @@ public sealed class ContentFilterTests {
 
     [Fact]
     public void ASavedFilterLoadsWithTheSameDecisionsAndDamageIsRefused() {
+        string folder = Directory.CreateTempSubdirectory("ohm-filters-").FullName, path = Path.Combine(folder, "saved.dat");
         byte[] saved;
         using (var filter = Compile(["||track.example^\n@@||track.example/ok^"])) saved = filter.Save();
+        File.WriteAllBytes(path, saved);
 
-        using (var loaded = Load(saved)) {
+        using (var loaded = Load(path)) {
             Assert.NotNull(loaded);
+            // The next filter takes the file's place while this one reads it.
+            File.Delete(path);
             using var slot = new ContentFilterSlot();
             slot.Install(loaded);
             Assert.True(slot.Blocks(Image("https://track.example/p.gif")));
@@ -85,7 +89,11 @@ public sealed class ContentFilterTests {
 
         var damaged = saved.ToArray();
         damaged[^1] ^= 0xFF;
-        Assert.Null(Load(damaged));
+        File.WriteAllBytes(path, damaged);
+        Assert.Null(Load(path));
+        File.WriteAllBytes(path, []);
+        Assert.Null(Load(path));
+        Directory.Delete(folder, recursive: true);
     }
 
     [Fact]

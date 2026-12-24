@@ -68,4 +68,12 @@ internal sealed class TabRules {
     }
 
     #endregion
+
+    #region Actions
+
+    /// How many tab pages a computer with `memory` bytes keeps loaded: one for
+    /// every 2 GB, and never fewer than eight.
+    internal static int LivePagesFor(long memory) => (int)Math.Clamp(memory >> 31, 8, int.MaxValue);
+
+    #endregion
 }

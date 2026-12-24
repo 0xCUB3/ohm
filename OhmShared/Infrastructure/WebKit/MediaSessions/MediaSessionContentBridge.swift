@@ -434,27 +434,22 @@ enum BrowserMediaSessionContentBridge {
               qualifiedElements.delete(element);
             }
           };
+          const enter = shadow => {
+            if (!observedRoots.has(shadow)) {
+              observedRoots.add(shadow);
+              observedRootList.add(shadow);
+              for (const type of mediaEvents) shadow.addEventListener(type, observeMedia, { capture:true, passive:true });
+              if (observes) observer.observe(shadow, observerOptions);
+            }
+            // A known root is walked again: nothing may have watched it since.
+            discover(shadow);
+          };
           const discover = root => {
             if (!root.querySelectorAll) return;
-            const inspect = element => {
-              if (element instanceof HTMLMediaElement && knownElements.size < 32) knownElements.add(element);
-              const shadow = element.shadowRoot;
-              if (!shadow) return;
-              if (!observedRoots.has(shadow)) {
-                observedRoots.add(shadow);
-                observedRootList.add(shadow);
-                for (const type of mediaEvents) shadow.addEventListener(type, observeMedia, { capture:true, passive:true });
-                if (observes) observer.observe(shadow, observerOptions);
-              }
-              // A known root is walked again: nothing may have watched it since.
-              discover(shadow);
-            };
-            inspect(root);
-            let visited = 0;
-            for (const element of root.querySelectorAll('*')) {
-              if (++visited > 10000) break;
-              inspect(element);
-            }
+            const found = Array.from(root.querySelectorAll('video, audio'));
+            if (root instanceof HTMLMediaElement) found.push(root);
+            for (const element of found) if (knownElements.size < 32) knownElements.add(element);
+            for (const host of shadowHosts(root)) enter(host.shadowRoot);
           };
           // What the page inserts is looked at once it pauses, as one batch:
           // the walk for players and shadow roots never runs inside the page's
@@ -496,7 +491,11 @@ enum BrowserMediaSessionContentBridge {
             // A press may be the first sign of a player in a shadow root.
             if (!knownElements.size) {
               if (event.type === 'keydown') queueDiscovery(document);
-              else { discover(document); syncObservation(); }
+              else {
+                discover(document);
+                for (const node of event.composedPath()) if (node instanceof ShadowRoot) enter(node);
+                syncObservation();
+              }
             }
             for (const media of knownElements) {
               let container = media;
@@ -595,6 +594,26 @@ enum BrowserMediaSessionContentBridge {
 /// paused and background playback while the same player still exists.
 enum BrowserMediaPlayerPolicyScript {
     static let source = #"""
+          // The elements in `root` with an open shadow root. The engine finds
+          // those that may have one: custom elements, and boxes with nothing in
+          // them. Looking at every element from here would build an object for
+          // each, megabytes in every frame of a page. The rest are found once
+          // they are pressed.
+          const findElements = Document.prototype.evaluate;
+          const mayHost = "descendant-or-self::*[contains(local-name(), '-')"
+            + " or ((self::div or self::section) and not(node()))]";
+          const shadowHosts = root => {
+            const hosts = [];
+            for (const top of root instanceof ShadowRoot ? root.children : [root]) {
+              const found = findElements.call(document, mayHost, top, null,
+                XPathResult.ORDERED_NODE_SNAPSHOT_TYPE, null);
+              for (let index = 0; index < found.snapshotLength && hosts.length < 10000; index++) {
+                const element = found.snapshotItem(index);
+                if (element.shadowRoot) hosts.push(element);
+              }
+            }
+            return hosts;
+          };
           const parentOf = element => element.parentElement || element.getRootNode()?.host;
           // A player whose own overlay takes the pointer sets pointer-events:
           // none on the video; a caller that knows the video plays with sound
