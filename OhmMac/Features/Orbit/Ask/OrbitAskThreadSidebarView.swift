@@ -5,11 +5,46 @@ import SwiftUI
 struct OrbitAskThreadSidebar: View {
     // MARK: - Types
 
+    private struct RowHeader: Equatable {
+        let id: UUID
+        let isPinned: Bool
+        let isSettled: Bool
+        let hasUnread: Bool
+        let lifecycleState: BrowserAskLifecycleState
+        let hostDeviceID: UUID?
+        let workspacePath: String?
+        let leaseHeldByUser: Bool
+    }
+
+    private final class RowSnapshotCache {
+        struct Key: Hashable {
+            let id: UUID
+            let groupID: String?
+        }
+
+        struct Signature: Equatable {
+            let updatedAt: Date
+            let title: String
+            let isPinned, isSettled, hostIsReachable: Bool
+            let status: BrowserAskLifecycleState
+            let providerID, hostName, workspacePath, spaceName, spaceSymbol, lastTurnProviderID, summary: String?
+            let hostDeviceID, lastTurnID: UUID?
+            let turnCount, minuteBucket: Int
+        }
+
+        var entries: [Key: (signature: Signature, snapshot: OrbitAskSidebarRowSnapshot)] = [:]
+
+        func prune(keeping validIDs: Set<UUID>) {
+            guard entries.count > validIDs.count * 2 + 32 else { return }
+            entries = entries.filter { validIDs.contains($0.key.id) }
+        }
+    }
+
     /// What the list shows, which few of the words its chats get change.
     private struct ListKey: Equatable {
         let ids: [[UUID]]
         let rows: [OrbitAskSidebarRowSnapshot]
-        let chats: [BrowserAskThread]
+        let headers: [RowHeader]
         let summaries: [String]
         let folders: [String]
         let isExpanded: [Bool]
@@ -52,6 +87,7 @@ struct OrbitAskThreadSidebar: View {
 
     @AppStorage(OrbitAskFolderFilter.groupsKey) private var groupsByFolder = false
     private let closedFolders = OrbitAskClosedFolders()
+    @State private var rowCache = RowSnapshotCache()
 
     private var showHost: Bool { ask.hosts.count > 1 }
 
@@ -125,8 +161,28 @@ struct OrbitAskThreadSidebar: View {
 
     private func key(of buckets: AskSessionStore.TriageBuckets, folders: [AskFolderGroup]) -> ListKey {
         let chats = buckets.pinned + buckets.active + buckets.working + buckets.elsewhere + buckets.settled
+        let now = Date()
+        let minuteBucket = Int(now.timeIntervalSince1970 / 60)
+        var rows: [OrbitAskSidebarRowSnapshot] = []
+        rows.reserveCapacity(chats.count)
+        var headers: [RowHeader] = []
+        headers.reserveCapacity(chats.count)
+        for chat in chats {
+            rows.append(snapshot(of: chat, now: now, minuteBucket: minuteBucket))
+            headers.append(
+                RowHeader(
+                    id: chat.id,
+                    isPinned: chat.isPinned,
+                    isSettled: chat.isSettled,
+                    hasUnread: chat.hasUnread,
+                    lifecycleState: chat.lifecycleState,
+                    hostDeviceID: chat.hostDeviceID,
+                    workspacePath: chat.workspacePath,
+                    leaseHeldByUser: chat.leaseHeldByUser))
+        }
+        rowCache.prune(keeping: Set(chats.map(\.id)))
         return ListKey(
-            ids: buckets.ids, rows: chats.map { snapshot(of: $0) }, chats: chats.map(\.withoutTurns),
+            ids: buckets.ids, rows: rows, headers: headers,
             summaries: groupsByFolder ? chats.map(\.shortLiveSummary) : [], folders: folders.map(\.id),
             isExpanded: [pinnedExpanded, activeExpanded, workingExpanded, elsewhereExpanded, settledExpanded]
                 + folders.map { closedFolders.isExpanded($0.id).wrappedValue } + [groupsByFolder, searchText.isEmpty],
@@ -134,8 +190,25 @@ struct OrbitAskThreadSidebar: View {
             isRenaming: renamingFieldFocused, isUndoOffered: isUndoOffered, showsHost: showHost)
     }
 
-    private func snapshot(of item: BrowserAskThread, group: AskFolderGroup? = nil) -> OrbitAskSidebarRowSnapshot {
-        .from(thread: item, ask: ask, space: browser?.otherSpace(of: item, in: ask), group: group)
+    private func snapshot(
+        of item: BrowserAskThread, group: AskFolderGroup? = nil, now: Date = Date(), minuteBucket: Int? = nil
+    ) -> OrbitAskSidebarRowSnapshot {
+        let host = ask.host(of: item)
+        let space = browser?.otherSpace(of: item, in: ask)
+        let lastTurn = item.turns.last
+        let signature = RowSnapshotCache.Signature(
+            updatedAt: item.updatedAt, title: item.title, isPinned: item.isPinned, isSettled: item.isSettled,
+            hostIsReachable: host?.isReachable ?? false, status: item.lifecycleState, providerID: item.providerID,
+            hostName: host?.name, workspacePath: item.workspacePath, spaceName: space?.settings.name,
+            spaceSymbol: space?.settings.symbol, lastTurnProviderID: lastTurn?.providerID,
+            summary: group == nil ? nil : item.shortLiveSummary, hostDeviceID: item.hostDeviceID,
+            lastTurnID: lastTurn?.id, turnCount: item.turnCount,
+            minuteBucket: minuteBucket ?? Int(now.timeIntervalSince1970 / 60))
+        let cacheKey = RowSnapshotCache.Key(id: item.id, groupID: group?.id)
+        if let entry = rowCache.entries[cacheKey], entry.signature == signature { return entry.snapshot }
+        let built = OrbitAskSidebarRowSnapshot.from(thread: item, ask: ask, space: space, group: group, now: now)
+        rowCache.entries[cacheKey] = (signature, built)
+        return built
     }
 
     // MARK: - Actions - Rows

@@ -39,12 +39,6 @@ struct OrbitAskTurnView: View, Equatable {
     private var isRemoteHost: Bool { thread.hostDeviceID != nil }
     private var isRemoteTurn: Bool { isRemoteHost || turn.remoteMessageID != nil }
     nonisolated private var isLast: Bool { latest.id == thread.turns.last?.id }
-    /// The chat but for its turns, each of which has a view of its own.
-    nonisolated private var chat: BrowserAskThread {
-        var chat = thread
-        chat.turns = []
-        return chat
-    }
 
     private func isRemoteAccessPermissionError(_ message: String) -> Bool {
         guard isRemoteHost else { return false }
@@ -62,8 +56,8 @@ struct OrbitAskTurnView: View, Equatable {
 
     /// What the closures do goes by the chat and the turn, which are the same where these are.
     nonisolated static func == (one: Self, other: Self) -> Bool {
-        one.latest == other.latest && one.isLast == other.isLast && one.found == other.found
-            && one.isCompact == other.isCompact && one.bodyFontSize == other.bodyFontSize && one.chat == other.chat
+        one.isLast == other.isLast && one.isCompact == other.isCompact && one.bodyFontSize == other.bodyFontSize
+            && one.thread.hasSameTurnHeader(as: other.thread) && one.found == other.found && one.latest == other.latest
     }
 
     // MARK: - Body
@@ -819,6 +813,51 @@ struct OrbitAskMemoryRow: View {
         }
         .font(.system(size: 11.5))
         .foregroundStyle(.secondary)
+    }
+}
+
+extension BrowserAskThread {
+    /// Compares only the lightweight chat-header fields read by `OrbitAskTurnView`, avoiding struct or `turns` copies.
+    nonisolated func hasSameTurnHeader(as other: Self) -> Bool {
+        id == other.id && title == other.title && workspacePath == other.workspacePath
+            && hostDeviceID == other.hostDeviceID && remoteSessionID == other.remoteSessionID
+            && spaceID == other.spaceID && providerID == other.providerID && isArchived == other.isArchived
+            && leaseHeldByUser == other.leaseHeldByUser
+    }
+
+    /// Compares all non-`turns` fields in place without copying the thread or touching its turns.
+    nonisolated func hasSameHeader(as other: Self) -> Bool {
+        id == other.id && title == other.title && hostDeviceID == other.hostDeviceID
+            && remoteSessionID == other.remoteSessionID && remoteVersion == other.remoteVersion
+            && takesUnlocking == other.takesUnlocking && isFolderAgents == other.isFolderAgents
+            && workspacePath == other.workspacePath && providerID == other.providerID
+            && modelID == other.modelID && effortID == other.effortID && updatedAt == other.updatedAt
+            && boundTabID == other.boundTabID && spaceID == other.spaceID && isArchived == other.isArchived
+            && isPinned == other.isPinned && settledAt == other.settledAt && hasUnread == other.hasUnread
+            && leaseHeldByUser == other.leaseHeldByUser && awaitsTitle == other.awaitsTitle
+            && omitsPage == other.omitsPage && takenOut == other.takenOut && queue == other.queue
+            && isQueuePaused == other.isQueuePaused && parentThreadID == other.parentThreadID
+            && delegatedTaskID == other.delegatedTaskID && delegatedRole == other.delegatedRole
+            && delegatedDepth == other.delegatedDepth && delegatedWorktreePath == other.delegatedWorktreePath
+            && delegatedBranch == other.delegatedBranch && delegatedTrustCeiling == other.delegatedTrustCeiling
+            && isCold == other.isCold
+    }
+}
+
+extension Array where Element == BrowserAskTurn {
+    /// O(1) when both arrays share a copy-on-write buffer; otherwise scans from the tail so active streaming diffs
+    /// fail on the last turn without walking untouched history.
+    nonisolated func isSameTurns(as other: Self) -> Bool {
+        guard count == other.count else { return false }
+        if isEmpty { return true }
+        let sameBuffer = withUnsafeBufferPointer { lhs in
+            other.withUnsafeBufferPointer { rhs in lhs.baseAddress == rhs.baseAddress }
+        }
+        if sameBuffer { return true }
+        for index in stride(from: count - 1, through: 0, by: -1) {
+            if self[index] != other[index] { return false }
+        }
+        return true
     }
 }
 

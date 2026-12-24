@@ -87,7 +87,7 @@ struct OrbitAskTabView: View {
                 OrbitAskTabContent(
                     header: header ?? ownHeader,
                     ask: ask,
-                    thread: ask.current(in: model?.browser.shownSpace?.id)?.withoutComingWords,
+                    thread: ask.current(in: model?.browser.shownSpace?.id),
                     ohm: ohm,
                     isDrawerPresented: isDrawerPresented,
                     externalFocusRequest: focusRequest,
@@ -115,12 +115,6 @@ struct OrbitAskTabView: View {
 
 // MARK: - Kept Content
 
-/// What a part of the tab shows at the width it has, and which look at the tab it was made in.
-private struct OrbitAskSized<Value: Equatable & Sendable>: Equatable {
-    let value: Value
-    let pass: UUID
-}
-
 /// Leaves `content` as it was made for as long as `key`, which is all it shows, stays the same. A reply that streams
 /// changes its chat many times a second, and little of what is around it.
 struct OrbitAskKept<Key: Equatable & Sendable, Content: View>: View, Equatable {
@@ -133,20 +127,14 @@ struct OrbitAskKept<Key: Equatable & Sendable, Content: View>: View, Equatable {
 }
 
 extension BrowserAskThread {
-    /// The chat but for what was said in it.
-    var withoutTurns: BrowserAskThread {
-        var chat = self
-        chat.turns = []
-        return chat
-    }
-
-    /// The chat but for the words its reply gets right now, which only the transcript shows.
-    fileprivate var withoutComingWords: BrowserAskThread {
-        guard isRunning, let last = turns.indices.last else { return self }
-        var chat = self
-        (chat.turns[last].reply, chat.turns[last].reasoning) = ("", "")
-        for step in chat.turns[last].steps.indices { chat.turns[last].steps[step].work = nil }
-        return chat
+    /// Compares header fields and last-turn chrome metadata without copying or walking historical turns.
+    fileprivate nonisolated func hasSameChrome(as other: Self) -> Bool {
+        guard hasSameHeader(as: other), turnCount == other.turnCount else { return false }
+        let lhs = turns.last
+        let rhs = other.turns.last
+        return lhs?.id == rhs?.id && lhs?.state == rhs?.state && lhs?.approval == rhs?.approval
+            && lhs?.steps.count == rhs?.steps.count && lhs?.isReconnecting == rhs?.isReconnecting
+            && lhs?.providerID == rhs?.providerID
     }
 }
 
@@ -174,6 +162,98 @@ private struct OrbitAskTabContent: View, Equatable {
         let width: CGFloat
         let sends: Int
         let isFocused: Bool
+
+        nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
+            lhs.width == rhs.width && lhs.sends == rhs.sends && lhs.isFocused == rhs.isFocused
+                && lhs.thread.hasSameHeader(as: rhs.thread)
+                && lhs.thread.turns.isSameTurns(as: rhs.thread.turns)
+        }
+    }
+
+    private struct HistoryKey: Equatable {
+        let width: CGFloat?
+        let selectedThreadID: UUID?
+        let isUndoOffered: Bool
+        let holdsWindowControls: Bool
+        let spaceID: UUID?
+    }
+
+    private struct ConversationItemKey: Equatable {
+        let id: String
+        let isWorking: Bool
+        let previewLength: Int
+    }
+
+    private struct ThreadChromeKey: Equatable {
+        let id: UUID
+        let title, workspacePath, providerID, modelID, effortID, remoteVersion: String?
+        let hostDeviceID, remoteSessionID, boundTabID, spaceID, parentThreadID, delegatedTaskID: UUID?
+        let updatedAt: Date
+        let settledAt: Date?
+        let flags: [Bool]
+        let takenOut: BrowserAskTakenOut
+        let delegatedRole, delegatedWorktreePath, delegatedBranch: String?
+        let delegatedDepth, queueCount, turnCount, lastStepCount: Int
+        let delegatedTrustCeiling: TrustDialMode?
+        let lastTurnID: UUID?
+        let lastTurnState: BrowserAskTurnState?
+        let lastTurnApproval: BrowserAskApproval?
+        let lastProviderID: String?
+
+        init(_ thread: BrowserAskThread) {
+            let last = thread.turns.last
+            id = thread.id
+            title = thread.title
+            workspacePath = thread.workspacePath
+            providerID = thread.providerID
+            modelID = thread.modelID
+            effortID = thread.effortID
+            remoteVersion = thread.remoteVersion
+            hostDeviceID = thread.hostDeviceID
+            remoteSessionID = thread.remoteSessionID
+            boundTabID = thread.boundTabID
+            spaceID = thread.spaceID
+            parentThreadID = thread.parentThreadID
+            delegatedTaskID = thread.delegatedTaskID
+            updatedAt = thread.updatedAt
+            settledAt = thread.settledAt
+            flags = [
+                thread.takesUnlocking, thread.isFolderAgents, thread.isArchived, thread.isPinned,
+                thread.hasUnread, thread.leaseHeldByUser, thread.awaitsTitle, thread.omitsPage,
+                thread.isQueuePaused, thread.isCold, last?.isReconnecting ?? false,
+            ]
+            takenOut = thread.takenOut
+            delegatedRole = thread.delegatedRole
+            delegatedWorktreePath = thread.delegatedWorktreePath
+            delegatedBranch = thread.delegatedBranch
+            delegatedDepth = thread.delegatedDepth
+            queueCount = thread.queue.count
+            turnCount = thread.turnCount
+            lastStepCount = last?.steps.count ?? 0
+            delegatedTrustCeiling = thread.delegatedTrustCeiling
+            lastTurnID = last?.id
+            lastTurnState = last?.state
+            lastTurnApproval = last?.approval
+            lastProviderID = last?.providerID
+        }
+    }
+
+    private struct ConversationKey: Equatable {
+        let room: ConversationRoom
+        let thread: ThreadChromeKey?
+        let items: [ConversationItemKey]
+        let workingID: UUID?
+        let parentID: UUID?
+        let parentTitle: String?
+        let holdsWindowControls: Bool
+        let isDrawer: Bool
+        let usesWindowToolbar: Bool
+        let isComposerFocused: Bool
+        let focusRequest: Int
+        let scrollToBottomTrigger: Int
+        let hidesHistory: Bool
+        let hidesPages: Bool
+        let isDrawerPresented: Bool
     }
 
     /// The chat with all its words, looked up here so that they change nothing but the transcript.
@@ -263,7 +343,13 @@ private struct OrbitAskTabContent: View, Equatable {
     // MARK: - Actions - Comparing
 
     nonisolated static func == (one: Self, other: Self) -> Bool {
-        one.thread == other.thread && one.isDrawerPresented == other.isDrawerPresented
+        let sameThread =
+            switch (one.thread, other.thread) {
+            case (nil, nil): true
+            case (let lhs?, let rhs?): lhs.hasSameChrome(as: rhs)
+            default: false
+            }
+        return sameThread && one.isDrawerPresented == other.isDrawerPresented
             && one.externalFocusRequest == other.externalFocusRequest
             && one.usesWindowToolbar == other.usesWindowToolbar
     }
@@ -272,13 +358,22 @@ private struct OrbitAskTabContent: View, Equatable {
 
     var body: some View {
         let items = chatItems
-        let pass = UUID()
+        let itemKeys = items.map(Self.itemKey)
+        let threadKey = thread.map(ThreadChromeKey.init)
+        let parent = thread?.parentThreadID.flatMap(ask.visibleThread)
+        let workingID = thread.flatMap { ask.previewTabIDs[$0.id]?.first }
         GeometryReader { proxy in
             let canToggleHistory = !isDrawer && proxy.size.width >= 720
             let inlineHistory = canToggleHistory && !hidesHistory
             HStack(spacing: 0) {
                 let width = inlineHistory ? historyWidth(in: proxy.size.width) : nil
-                OrbitAskKept(key: OrbitAskSized(value: width, pass: pass)) {
+                let historyKey = HistoryKey(
+                    width: width,
+                    selectedThreadID: activeThreadID,
+                    isUndoOffered: header.recentlySettled != nil,
+                    holdsWindowControls: holdsWindowControls,
+                    spaceID: spaceID)
+                OrbitAskKept(key: historyKey) {
                     if let width { history(width: width) }
                 }
                 .equatable()
@@ -287,7 +382,14 @@ private struct OrbitAskTabContent: View, Equatable {
                     let room = room(
                         in: pane.size.width, canToggleHistory: canToggleHistory, inlineHistory: inlineHistory,
                         items: items)
-                    OrbitAskKept(key: OrbitAskSized(value: room, pass: pass)) { conversation(in: room, items: items) }
+                    let conversationKey = ConversationKey(
+                        room: room, thread: threadKey, items: itemKeys, workingID: workingID,
+                        parentID: parent?.id, parentTitle: parent?.title, holdsWindowControls: holdsWindowControls,
+                        isDrawer: isDrawer, usesWindowToolbar: usesWindowToolbar,
+                        isComposerFocused: isComposerFocused, focusRequest: focusRequest,
+                        scrollToBottomTrigger: scrollToBottomTrigger, hidesHistory: hidesHistory,
+                        hidesPages: hidesPages, isDrawerPresented: isDrawerPresented)
+                    OrbitAskKept(key: conversationKey) { conversation(in: room, items: items) }
                         .equatable()
                 }
             }
@@ -412,6 +514,9 @@ private struct OrbitAskTabContent: View, Equatable {
                 requestComposerFocus()
             }
         }
+        .sheet(item: $editedFolder) { folder in
+            OrbitAskFolderSettings(folder, ask: ask, openFile: model.map { model in { model.openFile($0) } })
+        }
         .confirmationDialog(
             "Delete Chat?",
             isPresented: Binding(
@@ -512,8 +617,18 @@ private struct OrbitAskTabContent: View, Equatable {
             composerID: { current?.id ?? spaceID },
             ensureActiveThread: { current ?? startFreshThread() }
         )
-        .sheet(item: $editedFolder) { folder in
-            OrbitAskFolderSettings(folder, ask: ask, openFile: model.map { model in { model.openFile($0) } })
+    }
+
+    private static func itemKey(_ item: OrbitAskPageCards.Item) -> ConversationItemKey {
+        switch item {
+        case .page(let page): ConversationItemKey(id: page.id.uuidString, isWorking: false, previewLength: 0)
+        case .app(let app):
+            ConversationItemKey(id: app.id, isWorking: app.phase == .working, previewLength: 0)
+        case .remote(let surface):
+            ConversationItemKey(
+                id: "remote-\(surface.id.uuidString)",
+                isWorking: surface.isWorking,
+                previewLength: surface.previewJPEG?.count ?? 0)
         }
     }
 
@@ -964,7 +1079,8 @@ private struct OrbitAskTabContent: View, Equatable {
             finder: finder,
             quoting: quoting,
             pace: pace,
-            onMove: isDrawer ? nil : { railPlace.move(to: $0) { places.tops } },
+            onMove: isDrawer
+                ? nil : { railPlace.move(to: $0, revision: places.topsRevision) { places.visibleTops() } },
             places: places
         ) {
             OrbitAskTurns(turns: thread.turns, places: places, spacing: 16) { index, turn in
