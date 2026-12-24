@@ -154,6 +154,8 @@ struct OrbitMobileShellView: View {
         case .adBlocker:
             OrbitMobileAdBlockerSheet(model: model, dismiss: dismiss)
                 .presentationDetents([.medium, .large])
+        case .customizeToolbar:
+            OrbitIPadToolbarSheet(model: model, arrangement: .shared, dismiss: dismiss)
         }
     }
 

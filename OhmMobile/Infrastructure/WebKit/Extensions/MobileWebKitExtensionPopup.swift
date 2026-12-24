@@ -16,33 +16,48 @@ final class WebKitExtensionPopup: NSObject, UIPopoverPresentationControllerDeleg
     func show(_ viewController: UIViewController, of extensionID: String, in window: UIWindow) {
         close()
         guard let presenter = Self.topViewController(in: window) else { return }
-        self.viewController = viewController
         self.extensionID = extensionID
         self.window = window
 
         let usesPopover =
             UIDevice.current.userInterfaceIdiom == .pad && presenter.traitCollection.horizontalSizeClass == .regular
+        let presented: UIViewController
         if usesPopover {
-            viewController.modalPresentationStyle = .popover
-            if let popover = viewController.popoverPresentationController {
-                let source = MobileExtensionAnchor.source(in: window)
+            presented = viewController
+            presented.modalPresentationStyle = .popover
+            if let popover = presented.popoverPresentationController {
+                let source = MobileExtensionAnchor.source(for: extensionID, in: window)
                 popover.sourceView = source.view
                 popover.sourceRect = source.rect
                 popover.permittedArrowDirections = [.up, .down]
                 popover.delegate = self
             }
         } else {
-            viewController.modalPresentationStyle = .pageSheet
-            if let sheet = viewController.sheetPresentationController {
+            // WebKit pre-configures its popup controller as a popover, so wrap it in a
+            // fresh controller to present a native sheet with medium and large detents.
+            let container = UIViewController()
+            container.view.backgroundColor = .systemBackground
+            container.addChild(viewController)
+            viewController.view.translatesAutoresizingMaskIntoConstraints = false
+            container.view.addSubview(viewController.view)
+            NSLayoutConstraint.activate([
+                viewController.view.topAnchor.constraint(equalTo: container.view.topAnchor),
+                viewController.view.bottomAnchor.constraint(equalTo: container.view.bottomAnchor),
+                viewController.view.leadingAnchor.constraint(equalTo: container.view.leadingAnchor),
+                viewController.view.trailingAnchor.constraint(equalTo: container.view.trailingAnchor),
+            ])
+            viewController.didMove(toParent: container)
+            container.modalPresentationStyle = .pageSheet
+            if let sheet = container.sheetPresentationController {
                 sheet.detents = [.medium(), .large()]
                 sheet.prefersGrabberVisible = true
             }
-            if let presentation = viewController.presentationController {
-                presentation.delegate = self
-            }
+            container.presentationController?.delegate = self
+            presented = container
         }
 
-        presenter.present(viewController, animated: true)
+        self.viewController = presented
+        presenter.present(presented, animated: true)
     }
 
     func closes(_ extensionID: String) -> Bool {

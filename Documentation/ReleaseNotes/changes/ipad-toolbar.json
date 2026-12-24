@@ -1,0 +1,16 @@
+{
+  "entries": [
+    {
+      "id": "ipad-toolbar-extensions-and-customization",
+      "category": "new",
+      "platforms": ["ios"],
+      "message": "Pinned extensions appear directly in the iPad toolbar with popovers anchored to their buttons, and the toolbar can be customized and overflows cleanly on narrow windows."
+    },
+    {
+      "id": "iphone-extension-install-notice-and-mark",
+      "category": "improved",
+      "platforms": ["ios"],
+      "message": "On iPhone, Ohm confirms where a newly installed extension lives and marks the page menu button while an extension is active or has a badge."
+    }
+  ]
+}

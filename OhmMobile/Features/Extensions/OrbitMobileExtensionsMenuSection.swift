@@ -58,7 +58,7 @@ struct OrbitMobileExtensionsMenuSection: View {
 
     /// Resizes an extension's artwork to standard menu icon dimensions so
     /// UIKit does not render it oversized in a pull-down menu.
-    private static func menuIcon(_ image: UIImage) -> UIImage {
+    static func menuIcon(_ image: UIImage) -> UIImage {
         let target = CGSize(width: 24, height: 24)
         let format = UIGraphicsImageRendererFormat()
         format.scale = image.scale

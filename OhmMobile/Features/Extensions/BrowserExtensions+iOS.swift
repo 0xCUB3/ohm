@@ -60,6 +60,31 @@ extension BrowserExtensions {
         }
     }
 
+    // MARK: - Actions - Notices
+
+    /// Tells the person on iPhone where a newly installed extension lives, since
+    /// iPhone has no customizable toolbar.
+    func announceInstall(_ extensionID: String, in spaceID: UUID) async {
+        guard let pool = windows().first,
+            UIDevice.current.userInterfaceIdiom == .phone
+                || pool.presentationWindow?.traitCollection.horizontalSizeClass != .regular,
+            let space = pool.browser.spaceModel(spaceID)
+        else { return }
+        // `ExtensionInstalled` arrives just before `ExtensionsListed`, so wait briefly for the name.
+        var name = installed(in: space).first { $0.id == extensionID }?.name
+        var attempts = 0
+        while name == nil && attempts < 10 {
+            attempts += 1
+            try? await Task.sleep(for: .milliseconds(100))
+            name = installed(in: space).first { $0.id == extensionID }?.name
+        }
+        guard let name, !name.isEmpty else { return }
+        BrowserNoticeCenter.shared.post(
+            BrowserNotice(
+                message: String(localized: "“\(name)” is in the page menu"),
+                systemImage: "puzzlepiece.extension"))
+    }
+
     // MARK: - Actions - Navigation
 
     func openInBrowser(_ url: URL) {

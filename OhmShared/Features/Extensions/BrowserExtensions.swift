@@ -215,8 +215,14 @@ final class BrowserExtensions: BrowserExtensionHosting {
         while let state = core?.state.extensionInstalls[installID], !state.stage.hasEnded {
             try? await Task.sleep(for: Self.installCheckInterval)
         }
-        guard let failure = core?.state.extensionInstalls[installID]?.failure, failure != .canceled else { return }
-        notify(String(localized: failure.message))
+        guard let state = core?.state.extensionInstalls[installID] else { return }
+        if let failure = state.failure {
+            if failure != .canceled { notify(String(localized: failure.message)) }
+            return
+        }
+        #if os(iOS)
+            if state.stage == .installed { await announceInstall(extensionID, in: spaceID) }
+        #endif
     }
 
     // MARK: - Actions - Copies
