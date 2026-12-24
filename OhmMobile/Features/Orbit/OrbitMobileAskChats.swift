@@ -59,11 +59,15 @@ struct OrbitMobileAskChatList: View {
                 } header: {
                     Text("Settled")
                 }
+                // Closed, it still shows the chat that is open.
+                if !showsSettled, query.isEmpty, let open = shelves.settled.first(where: { $0.id == model.shownChat?.id }) {
+                    row(open)
+                }
             }
         }
         .listStyle(.sidebar)
         .listSectionSpacing(.compact)
-        .contentMargins(.horizontal, isBeside ? nil : 0, for: .scrollContent)
+        .contentMargins(.horizontal, isBeside ? 12 : 0, for: .scrollContent)
         // What the person types filters at once. A chat that is settled, pinned or gone moves.
         .transaction(value: query) { $0.animation = nil }
         .animation(reduceMotion ? nil : .default, value: shelves.ids)

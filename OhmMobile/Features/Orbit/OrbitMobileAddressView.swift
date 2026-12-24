@@ -85,7 +85,6 @@ struct OrbitMobileAddressView: View {
     let windowWidth: CGFloat
     let toggleLayout: (() -> Void)?
     let togglePrivateBrowsing: () -> Void
-    let promoteToSplit: () -> Void
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var engine = OrbitPaletteSearchEngine()
@@ -328,9 +327,7 @@ struct OrbitMobileAddressView: View {
                         .clipShape(.rect(cornerRadius: bar.height / 2))
                         .glassEffect(.regular.interactive(), in: .rect(cornerRadius: bar.height / 2))
                     Group {
-                        if isAsking {
-                            regularConversation(height: min(520, proxy.size.height * 0.56)).padding(.top, 12)
-                        } else if !sections.isEmpty {
+                        if !sections.isEmpty {
                             suggestionList(sections)
                                 .padding(.top, 8)
                                 .frame(height: min(height(of: sections) + 8, proxy.size.height - bar.maxY - 20))
@@ -362,9 +359,7 @@ struct OrbitMobileAddressView: View {
                         .frame(minHeight: OrbitMobileTokens.ipadFieldHeight)
                         .padding(.horizontal, 12)
                         .padding(.vertical, 9)
-                    if isAsking {
-                        regularConversation(height: min(520, proxy.size.height * 0.56))
-                    } else if !sections.isEmpty {
+                    if !sections.isEmpty {
                         suggestionList(sections)
                             .frame(height: min(height(of: sections), proxy.size.height * 0.7))
                     }
@@ -376,34 +371,6 @@ struct OrbitMobileAddressView: View {
                 .opacity(isOpen ? 1 : 0)
                 .padding(.top, min(proxy.size.height * 0.22, 220))
             }
-        }
-    }
-
-    /// The chats, or the open one, under the field.
-    private func regularConversation(height: CGFloat) -> some View {
-        VStack(spacing: 8) {
-            OrbitMobileAskTabs(model: model).padding(.horizontal, 16)
-            if !model.pairedMacs.isEmpty {
-                HStack(spacing: 8) {
-                    OrbitMobilePromptOptions(model: model)
-                    Menu {
-                        Button("Open as Tab", systemImage: "arrow.up.left.and.arrow.down.right") { model.openAskTab() }
-                        Button("Open in Split", systemImage: "rectangle.split.2x1", action: promoteToSplit)
-                    } label: {
-                        Label("Open", systemImage: "arrow.up.left.and.arrow.down.right")
-                            .labelStyle(.iconOnly)
-                            .frame(width: 34, height: 34)
-                            .contentShape(.circle)
-                    }
-                    .buttonStyle(.plain)
-                    .glassEffect(.regular.interactive(), in: .circle)
-                }
-                .padding(.horizontal, 16)
-                OrbitMobileAskOfflineNotice(model: model).padding(.horizontal, 16)
-                queuedPrompts.padding(.horizontal, 16)
-            }
-            OrbitMobileAskPane(model: model)
-                .frame(height: model.canChat ? height : 240)
         }
     }
 

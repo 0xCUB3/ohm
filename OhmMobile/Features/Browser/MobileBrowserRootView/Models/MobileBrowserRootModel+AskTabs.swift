@@ -35,10 +35,16 @@ extension MobileBrowserRootModel {
 
     /// Attaches tab `id` in place of the mention being written.
     func attachMentionedTab(_ id: UUID) {
-        guard let askStore, let mention, attachableTab(id) != nil else { return }
+        guard let mention, attachableTab(id) != nil else { return }
         var draft = presentation.draft
         draft.removeSubrange(mention.range)
         send(.typedPrompt(draft))
+        attachTab(id)
+    }
+
+    /// Has tab `id` go with the next prompt.
+    func attachTab(_ id: UUID) {
+        guard let askStore, attachableTab(id) != nil else { return }
         let tabs = askStore.attachedTabs(for: composerID)
         if !tabs.contains(id) { askStore.setAttachedTabs(tabs + [id], for: composerID) }
     }

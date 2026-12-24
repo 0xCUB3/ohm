@@ -36,6 +36,7 @@ struct OrbitMobileShellView: View {
                     togglePrivateBrowsing: togglePrivateBrowsing, openInPrivateBrowsing: openInPrivateBrowsing)
             )
             .sheet(item: sheet) { sheetContent(for: $0) }
+            .onChange(of: isCompact, initial: true) { _, isCompact in model.isWide = !isCompact }
             .modifier(
                 MobileDownloadRiskConfirmationModifier(
                     confirmation: pages.downloadRiskConfirmation,
@@ -88,8 +89,7 @@ struct OrbitMobileShellView: View {
                     floatsOverPage: !isCompact && model.showsSidebar,
                     windowWidth: windowWidth,
                     toggleLayout: isCompact ? nil : { model.toggleSidebar() },
-                    togglePrivateBrowsing: togglePrivateBrowsing,
-                    promoteToSplit: promoteAskToSplit
+                    togglePrivateBrowsing: togglePrivateBrowsing
                 )
             }
             .zIndex(30)
@@ -158,26 +158,6 @@ struct OrbitMobileShellView: View {
     }
 
     // MARK: - Actions
-
-    private func promoteAskToSplit() {
-        guard !browser.isPrivateBrowsing, !model.selectedSpaceIsLocked else { return }
-        guard let space = browser.shownSpace else {
-            model.openAskTab()
-            return
-        }
-        let previousTabID = browser.shownTab?.id
-        model.send(.close)
-        guard let askTabID = browser.openAsk() else { return }
-        if let previousTabID, previousTabID != askTabID {
-            let assignment = BrowserSpaceRuntimeAssignment(space: space)
-            if browser.canSplitTabWithSelectedTab(previousTabID, matching: assignment) {
-                _ = browser.splitTabWithSelectedTab(previousTabID, matching: assignment)
-                model.prepareSplitCardPages()
-                return
-            }
-        }
-        pages.select()
-    }
 }
 
 private struct OrbitMobileShellObservers: ViewModifier {

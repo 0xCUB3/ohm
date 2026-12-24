@@ -28,6 +28,9 @@ final class MobileBrowserRootModel {
     let tabPictures = MobileTabPictures()
     let askFinder = OrbitAskFinder()
     let askQuoting = OrbitAskQuoting()
+    /// Whether the window has room for chats beside the one that is open, so Ask opens there and not in the address
+    /// field.
+    @ObservationIgnored var isWide = false
     /// What lies under the address in a wide window's toolbar, which the field opens out of. UIKit moves a toolbar
     /// without a word, so whoever needs the place asks for it then.
     @ObservationIgnored weak var barField: UIView?

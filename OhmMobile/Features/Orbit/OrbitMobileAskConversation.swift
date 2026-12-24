@@ -121,6 +121,8 @@ struct OrbitMobileAskConversation: View {
         }
         .onChange(of: model.askQuoting.sends) { model.sendPrompt() }
         .scrollDismissesKeyboard(.interactively)
+        // The chat's name stands over what scrolls under it.
+        .scrollEdgeEffectStyle(.hard, for: .top)
         .modifier(OrbitAskFinding(finder: model.askFinder, thread: chat, ask: ask))
     }
 }

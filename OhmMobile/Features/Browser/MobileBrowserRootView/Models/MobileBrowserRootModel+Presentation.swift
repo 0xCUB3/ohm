@@ -45,9 +45,14 @@ extension MobileBrowserRootModel {
         send(.switchToSearch(address: shownAddress, inNewTab: !opensInShownTab))
     }
 
-    /// Asks from the address field, about the page when there is one.
+    /// Asks about the page when there is one: from the address field, or in a wide window beside the chats, with one
+    /// tap to any of them.
     func startAsking() {
-        send(.ask(attachingPage: attachesPageByDefault))
+        let page = attachesPageByDefault ? browser.shownTab : nil
+        send(.ask(attachingPage: page != nil))
+        guard isWide else { return }
+        openAskTab()
+        if let page { attachTab(page.id) }
     }
 
     /// Asks `question` from the address field. With another prompt left unsent
