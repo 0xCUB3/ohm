@@ -1,5 +1,3 @@
-using System.Security.Cryptography;
-using System.Text;
 using System.Text.Json.Nodes;
 
 using OhmKernel.Contracts;
@@ -376,12 +374,7 @@ internal sealed partial class FilterLibrary {
 
     /// The key of the engine filter `inputs` compile to: it changes with any
     /// list's text, with the engine and with the conditions.
-    private string EngineKey(IReadOnlyList<Input> inputs) {
-        var description = new StringBuilder("engine:").Append(EngineRevision).Append(':').Append(BaselineDigest).Append('\n');
-        description.AppendJoin(',', engineConditions.Order(StringComparer.Ordinal)).Append('\n');
-        foreach (var input in inputs) description.Append(input).Append('\n');
-        return Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(description.ToString())));
-    }
+    private string EngineKey(IReadOnlyList<Input> inputs) => FilterKey("engine:" + EngineRevision, engineConditions, inputs);
 
     /// The engine filter an earlier compile saved for `key`, with `resources`,
     /// or null. A filter this library cannot read, such as one a previous

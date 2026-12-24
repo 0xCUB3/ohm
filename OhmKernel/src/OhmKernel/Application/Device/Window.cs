@@ -117,18 +117,15 @@ internal sealed class Window {
     /// What the window shows over `session`, as commands judge availability.
     public WindowCommandFacts CommandFacts(SessionState session, bool isPrivate) {
         ArgumentNullException.ThrowIfNull(session);
-        var space = Showable(session).FirstOrDefault(candidate => candidate.Id == ShownSpaceId);
-        var shown = space is not null && Tab(space.Id) is { } tabId ? space.Tabs.FirstOrDefault(tab => tab.Id == tabId) : null;
-        int shownCards = space is not null && shown is not null ? Cards(space, shown.Id).TabIds.Count : 0;
-        return new(space is not null, isPrivate, shown, space?.ArchivedTabs.Count > 0,
-            space is not null && shown is not null && space.SplitCandidate(shown.Id) is not null, shownCards,
-            space?.Folders.Any(folder => folder.CollapsesWithAll) == true);
+        return CommandFacts(session, isPrivate, cards: null);
     }
 
-    private WindowCommandFacts CommandFacts(SessionState session, bool isPrivate, IReadOnlyList<ShownCards> cards) {
+    private WindowCommandFacts CommandFacts(SessionState session, bool isPrivate, IReadOnlyList<ShownCards>? cards) {
         var space = Showable(session).FirstOrDefault(candidate => candidate.Id == ShownSpaceId);
         var shown = space is not null && Tab(space.Id) is { } tabId ? space.Tabs.FirstOrDefault(tab => tab.Id == tabId) : null;
-        int shownCards = shown is null ? 0 : cards.First(candidate => candidate.SpaceId == ShownSpaceId).TabIds.Count;
+        int shownCards = space is null || shown is null ? 0
+            : cards is not null ? cards.First(candidate => candidate.SpaceId == ShownSpaceId).TabIds.Count
+            : Cards(space, shown.Id).TabIds.Count;
         return new(space is not null, isPrivate, shown, space?.ArchivedTabs.Count > 0,
             space is not null && shown is not null && space.SplitCandidate(shown.Id) is not null, shownCards,
             space?.Folders.Any(folder => folder.CollapsesWithAll) == true);
@@ -243,9 +240,17 @@ internal sealed class Window {
         ArgumentNullException.ThrowIfNull(space);
         if (Tab(space.Id) is not { } shown) return null;
         var shownItem = Cards(space, shown).TabIds;
-        return space.Tabs.Where(tab => !tab.IsStartPage && !shownItem.Contains(tab.Id) && !departed.Contains((space.Id, tab.Id))
-                && !Cards(space, tab.Id).TabIds.Any(elsewhere.Contains) && Cards(space, tab.Id).TabIds.Any(loaded.Contains))
-            .MaxBy(tab => tab.LastActivatedAt) is { } last ? new(space.Id, Cards(space, last.Id).TabIds, last.Id) : null;
+        TabState? bestTab = null;
+        IReadOnlyList<Guid>? bestCards = null;
+        foreach (var tab in space.Tabs) {
+            if (tab.IsStartPage || shownItem.Contains(tab.Id) || departed.Contains((space.Id, tab.Id))) continue;
+            if (bestTab is not null && tab.LastActivatedAt <= bestTab.LastActivatedAt) continue;
+            var cards = Cards(space, tab.Id).TabIds;
+            if (cards.Any(elsewhere.Contains) || !cards.Any(loaded.Contains)) continue;
+            bestTab = tab;
+            bestCards = cards;
+        }
+        return bestTab is null ? null : new(space.Id, bestCards!, bestTab.Id);
     }
 
     /// Shows `space`, on the tab the window showed there while it still
@@ -501,10 +506,20 @@ internal sealed class Window {
     }
 
     private static IReadOnlyList<Guid> RenderedMembers(SpaceState space, Guid groupId) {
-        int start = space.Tabs.ToList().FindIndex(tab => tab.SplitGroupId == groupId);
+        var spaceTabs = space.Tabs;
+        int start = -1;
+        for (int index = 0; index < spaceTabs.Count; index++)
+            if (spaceTabs[index].SplitGroupId == groupId) {
+                start = index;
+                break;
+            }
         if (start < 0) return [];
-        Guid[] members = [.. space.Tabs.Skip(start).TakeWhile(tab => tab.SplitGroupId == groupId).Select(tab => tab.Id)];
-        return members.Length >= SplitGroupState.MinimumMembers ? members : [];
+        int end = start + 1;
+        while (end < spaceTabs.Count && spaceTabs[end].SplitGroupId == groupId) end++;
+        if (end - start < SplitGroupState.MinimumMembers) return [];
+        var members = new Guid[end - start];
+        for (int index = 0; index < members.Length; index++) members[index] = spaceTabs[start + index].Id;
+        return members;
     }
 
     #endregion

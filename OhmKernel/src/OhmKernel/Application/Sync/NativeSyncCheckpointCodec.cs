@@ -28,7 +28,12 @@ internal static class NativeSyncCheckpointCodec {
                 intent["profileID"] = original["profile"]!["id"]!.DeepClone();
             }
             var spaces = session["spaces"]!.AsArray();
-            int index = spaces.ToList().FindIndex(space => StoredSessionCodec.Identity(space!["id"]) == spaceId);
+            int index = -1;
+            for (int position = 0; position < spaces.Count; position++)
+                if (StoredSessionCodec.Identity(spaces[position]!["id"]) == spaceId) {
+                    index = position;
+                    break;
+                }
             spaces[index] = original.DeepClone();
         }
         return answer;

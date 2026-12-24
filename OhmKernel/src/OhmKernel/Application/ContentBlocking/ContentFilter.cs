@@ -248,23 +248,8 @@ internal sealed class ContentFilter : IDisposable {
     #region Actions - Matching
 
     /// Whether this filter blocks `request`.
-    public unsafe bool Blocks(Request request) {
-        ArgumentNullException.ThrowIfNull(request);
-        var url = Encoding.UTF8.GetBytes(request.Url);
-        var source = Encoding.UTF8.GetBytes(request.SourceUrl);
-        Decision decision = default;
-        fixed (byte* urlBytes = url)
-        fixed (byte* sourceBytes = source) {
-            var lent = new ContentFilterLibrary.Request {
-                Url = new Text { Bytes = urlBytes, Length = (nuint)url.Length },
-                SourceUrl = new Text { Bytes = sourceBytes, Length = (nuint)source.Length },
-                Kind = (byte)request.Kind,
-                Method = (byte)request.Method
-            };
-            Require(ohm_content_filter_check(Handle, &lent, &decision), "check a request");
-        }
-        return decision.Verdict != Allow;
-    }
+    public unsafe bool Blocks(Request request) =>
+        CheckRequest(request, (lent, decision) => ohm_content_filter_check(Handle, lent, decision));
 
     #endregion
 
@@ -358,11 +343,14 @@ internal sealed class ContentFilter : IDisposable {
             }
         }
         RequireEnd(ref reader);
-        return hide is not null && exceptions is not null && procedural is not null && genericHide is { } generic
-            && injected is not null
-            ? new(hide, exceptions, generic, [.. procedural.Where(action => StyleRule(action) is null)],
-                [.. procedural.Select(StyleRule).OfType<string>()], injected)
-            : throw new InvalidOperationException("The page's resources lack a member.");
+        if (hide is null || exceptions is null || procedural is null || genericHide is not { } generic || injected is null)
+            throw new InvalidOperationException("The page's resources lack a member.");
+        List<string> actions = [], styles = [];
+        foreach (var action in procedural) {
+            if (StyleRule(action) is { } style) styles.Add(style);
+            else actions.Add(action);
+        }
+        return new(hide, exceptions, generic, actions, styles, injected);
     }
 
     /// The generic hide selectors for a page that shows `classes` and `ids`,

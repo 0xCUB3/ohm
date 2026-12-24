@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Runtime.InteropServices;
 using System.Text;
 
@@ -99,8 +100,49 @@ internal static unsafe partial class ContentFilterLibrary {
 
     /// Lends `text` as UTF-8 to the call `use` makes, and answers what it answers.
     public static T LendText<T>(string text, LentText<T> use) {
-        var bytes = Encoding.UTF8.GetBytes(text);
-        fixed (byte* lent = bytes) return use(new Text { Bytes = lent, Length = (nuint)bytes.Length });
+        int maxBytes = Encoding.UTF8.GetMaxByteCount(text.Length);
+        byte[]? rented = maxBytes > 512 ? ArrayPool<byte>.Shared.Rent(maxBytes) : null;
+        Span<byte> buffer = rented is null ? stackalloc byte[512] : rented;
+        try {
+            int length = Encoding.UTF8.GetBytes(text, buffer);
+            fixed (byte* lent = buffer) return use(new Text { Bytes = lent, Length = (nuint)length });
+        } finally {
+            if (rented is not null) ArrayPool<byte>.Shared.Return(rented);
+        }
+    }
+
+    /// A call that checks one marshalled request.
+    public delegate int RequestCheck(Request* request, Decision* decision);
+
+    /// Checks `request` against a filter or slot using stack-allocated UTF-8
+    /// buffers for normal URLs, avoiding heap allocations on the hot path.
+    public static bool CheckRequest(ContentFilter.Request request, RequestCheck check) {
+        ArgumentNullException.ThrowIfNull(request);
+        int urlMax = Encoding.UTF8.GetMaxByteCount(request.Url.Length);
+        int sourceMax = Encoding.UTF8.GetMaxByteCount(request.SourceUrl.Length);
+        byte[]? rentedUrl = urlMax > 512 ? ArrayPool<byte>.Shared.Rent(urlMax) : null;
+        byte[]? rentedSource = sourceMax > 512 ? ArrayPool<byte>.Shared.Rent(sourceMax) : null;
+        Span<byte> urlBuffer = rentedUrl is null ? stackalloc byte[512] : rentedUrl;
+        Span<byte> sourceBuffer = rentedSource is null ? stackalloc byte[512] : rentedSource;
+        try {
+            int urlLength = Encoding.UTF8.GetBytes(request.Url, urlBuffer);
+            int sourceLength = Encoding.UTF8.GetBytes(request.SourceUrl, sourceBuffer);
+            Decision decision = default;
+            fixed (byte* urlBytes = urlBuffer)
+            fixed (byte* sourceBytes = sourceBuffer) {
+                var lent = new Request {
+                    Url = new Text { Bytes = urlBytes, Length = (nuint)urlLength },
+                    SourceUrl = new Text { Bytes = sourceBytes, Length = (nuint)sourceLength },
+                    Kind = (byte)request.Kind,
+                    Method = (byte)request.Method
+                };
+                Require(check(&lent, &decision), "check a request");
+            }
+            return decision.Verdict != Allow;
+        } finally {
+            if (rentedUrl is not null) ArrayPool<byte>.Shared.Return(rentedUrl);
+            if (rentedSource is not null) ArrayPool<byte>.Shared.Return(rentedSource);
+        }
     }
 
     #endregion

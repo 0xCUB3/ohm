@@ -40,22 +40,37 @@ internal sealed partial class FilterListText {
 
     #region Actions - Header
 
-    /// The list's lines as the engine reads them: split at line feeds alone,
-    /// with a carriage return before one dropped, so no other line separator
-    /// can start a rule the engine does not see as one.
-    private IEnumerable<string> Lines() {
-        foreach (var line in Text.Split('\n'))
-            yield return line.EndsWith('\r') ? line[..^1] : line;
+    /// Takes the next line from `remaining`: split at line feeds alone, with a
+    /// carriage return before one dropped, so no other line separator can start
+    /// a rule the engine does not see as one.
+    private static bool NextLine(ref ReadOnlySpan<char> remaining, out ReadOnlySpan<char> line, ref bool done) {
+        if (done) {
+            line = default;
+            return false;
+        }
+        int newline = remaining.IndexOf('\n');
+        if (newline < 0) {
+            line = remaining;
+            remaining = default;
+            done = true;
+        } else {
+            line = remaining[..newline];
+            remaining = remaining[(newline + 1)..];
+        }
+        if (line.EndsWith('\r')) line = line[..^1];
+        return true;
     }
 
     /// How long the list says a copy stays current, from its `! Expires:`
     /// header, or null when it says nothing the convention allows.
     public TimeSpan? Expiry() {
-        foreach (var line in Lines()) {
+        var remaining = Text.AsSpan();
+        bool done = false;
+        while (NextLine(ref remaining, out var line, ref done)) {
             if (line.Length == 0 || line[0] == '[') continue;
             if (line[0] != '!') break;
+            if (!ExpiresHeader().IsMatch(line)) continue;
             var match = ExpiresHeader().Match(line.ToString());
-            if (!match.Success) continue;
             if (!int.TryParse(match.Groups["amount"].Value, System.Globalization.NumberStyles.None,
                     System.Globalization.CultureInfo.InvariantCulture, out int amount))
                 return null;
@@ -72,7 +87,9 @@ internal sealed partial class FilterListText {
     /// comment, nor a section header.
     public int RuleCount() {
         int count = 0;
-        foreach (var line in Lines()) {
+        var remaining = Text.AsSpan();
+        bool done = false;
+        while (NextLine(ref remaining, out var line, ref done)) {
             var rule = line.Trim();
             if (rule.Length > 0 && rule[0] is not ('!' or '[') && !(rule[0] == '#' && rule is not ['#', '#' or '@' or '?' or '$', ..])) count++;
         }
@@ -80,21 +97,38 @@ internal sealed partial class FilterListText {
     }
 
     /// What the list calls itself, from its `! Title:` header, or null.
-    public string? Title() => Header("Title");
+    public string? Title() => Header(TitleHeader());
 
     /// What the list's header says of where it lives, its version and its
     /// license, or null for what it does not.
-    public string? Homepage() => Header("Homepage");
-    public string? Version() => Header("Version") ?? Header("Last modified");
-    public string? License() => Header("Licen[cs]e");
+    public string? Homepage() => Header(HomepageHeader());
+    public string? Version() => Header(VersionHeader()) ?? Header(LastModifiedHeader());
+    public string? License() => Header(LicenseHeader());
 
-    /// The value of the header line `name`, a pattern, names.
-    private string? Header(string name) {
-        var header = new Regex($@"^[!#]\s*{name}\s*:\s*(?<value>.+)$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
-        foreach (var line in Lines()) {
+    [GeneratedRegex(@"^[!#]\s*Title\s*:\s*(?<value>.+)$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    private static partial Regex TitleHeader();
+
+    [GeneratedRegex(@"^[!#]\s*Homepage\s*:\s*(?<value>.+)$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    private static partial Regex HomepageHeader();
+
+    [GeneratedRegex(@"^[!#]\s*Version\s*:\s*(?<value>.+)$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    private static partial Regex VersionHeader();
+
+    [GeneratedRegex(@"^[!#]\s*Last modified\s*:\s*(?<value>.+)$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    private static partial Regex LastModifiedHeader();
+
+    [GeneratedRegex(@"^[!#]\s*Licen[cs]e\s*:\s*(?<value>.+)$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    private static partial Regex LicenseHeader();
+
+    /// The value of the header line matching `header`.
+    private string? Header(Regex header) {
+        var remaining = Text.AsSpan();
+        bool done = false;
+        while (NextLine(ref remaining, out var line, ref done)) {
             if (line.Length == 0 || line[0] == '[') continue;
             if (line[0] is not ('!' or '#')) break;
-            if (header.Match(line) is { Success: true } match)
+            if (!header.IsMatch(line)) continue;
+            if (header.Match(line.ToString()) is { Success: true } match)
                 return match.Groups["value"].Value.Trim() is { Length: > 0 and <= 200 } value ? value : null;
         }
         return null;
@@ -116,10 +150,12 @@ internal sealed partial class FilterListText {
         // block around it does.
         var blocks = new Stack<(bool Holds, bool Enclosed)>();
         bool applies = true;
-        foreach (var line in Lines()) {
+        var remaining = Text.AsSpan();
+        bool done = false;
+        while (NextLine(ref remaining, out var line, ref done)) {
             var trimmed = line.Trim();
             if (trimmed.StartsWith("!#if", StringComparison.Ordinal)) {
-                bool holds = Condition.Holds(trimmed[4..].ToString(), conditions);
+                bool holds = Condition.Holds(trimmed[4..], conditions);
                 blocks.Push((holds, applies));
                 applies = applies && holds;
             } else if (trimmed.StartsWith("!#else", StringComparison.Ordinal)) {
@@ -130,7 +166,12 @@ internal sealed partial class FilterListText {
             } else if (trimmed.StartsWith("!#endif", StringComparison.Ordinal)) {
                 if (blocks.TryPop(out var block)) applies = block.Enclosed;
             } else if (applies && !trimmed.StartsWith("!#include", StringComparison.Ordinal)) {
-                if (scope.Scoped(HostsRule(trimmed) ?? line) is { } rule) resolved.Append(rule).Append('\n');
+                string? hosts = HostsRule(trimmed);
+                if (hosts is not null) {
+                    if (scope.Scoped(hosts) is { } hostRule) resolved.Append(hostRule).Append('\n');
+                } else if (scope.Scoped(line.ToString()) is { } rule) {
+                    resolved.Append(rule).Append('\n');
+                }
             }
         }
         return resolved.ToString();
@@ -138,8 +179,10 @@ internal sealed partial class FilterListText {
 
     /// The rule a line of a hosts file, `0.0.0.0 ads.example`, stands for, or
     /// null for any other line.
-    private static string? HostsRule(string line) {
-        if (line is not ['0' or '1', ..] || HostsLine().Match(line) is not { Success: true } match) return null;
+    private static string? HostsRule(ReadOnlySpan<char> line) {
+        if (line is not ['0' or '1', ..] || !HostsLine().IsMatch(line)) return null;
+        var match = HostsLine().Match(line.ToString());
+        if (!match.Success) return null;
         string host = match.Groups["host"].Value;
         return host.Contains('.') && !System.Net.IPAddress.TryParse(host, out _) && host != "localhost.localdomain" ? $"||{host}^" : "";
     }
@@ -161,8 +204,8 @@ internal sealed partial class FilterListText {
         }
 
         /// Whether `expression` holds; one that does not read never holds.
-        public static bool Holds(string expression, IReadOnlySet<string> conditions) {
-            var condition = new Condition(expression.AsSpan(), conditions);
+        public static bool Holds(ReadOnlySpan<char> expression, IReadOnlySet<string> conditions) {
+            var condition = new Condition(expression, conditions);
             bool holds = condition.Either(out bool valid);
             condition.SkipSpace();
             return valid && condition.position == condition.text.Length && holds;
