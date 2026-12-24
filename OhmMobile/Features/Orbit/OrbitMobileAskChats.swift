@@ -60,7 +60,9 @@ struct OrbitMobileAskChatList: View {
                     Text("Settled")
                 }
                 // Closed, it still shows the chat that is open.
-                if !showsSettled, query.isEmpty, let open = shelves.settled.first(where: { $0.id == model.shownChat?.id }) {
+                if !showsSettled, query.isEmpty,
+                    let open = shelves.settled.first(where: { $0.id == model.shownChat?.id })
+                {
                     row(open)
                 }
             }

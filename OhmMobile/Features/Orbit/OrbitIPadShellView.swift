@@ -363,7 +363,9 @@ struct OrbitIPadShellView: View {
                         .transition(.opacity)
                     }
                     // A Start Page of its own is no tab yet.
-                    if !pins.contains(where: { $0.id == shownID }), !entries.contains(where: { $0.containsTab(shownID) }) {
+                    if !pins.contains(where: { $0.id == shownID }),
+                        !entries.contains(where: { $0.containsTab(shownID) })
+                    {
                         locationField.frame(width: fieldWidth).id(Self.startFieldID)
                     }
                 }

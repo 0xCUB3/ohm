@@ -257,7 +257,9 @@ actor OhmMacComputer {
     func target(of action: BrowserComputerAction, arguments: [String: JSONValue]) throws -> ComputerTarget {
         if action == .open { return try installed(arguments).target }
         // Any action opens an app that isn't.
-        if action != .windows, running(arguments).isEmpty, let target = try? installed(arguments).target { return target }
+        if action != .windows, running(arguments).isEmpty, let target = try? installed(arguments).target {
+            return target
+        }
         let app = try resolve(arguments)
         let target = Self.target(bundleID: app.bundleIdentifier, names: Self.names(of: app))
         guard action != .windows else { return target }
@@ -403,7 +405,8 @@ actor OhmMacComputer {
         else { return }
         _ = try await open(arguments)
         for _ in 0..<50 {
-            if let app = running(arguments).first, (try? hand(for: app).read(refsExpireInSeconds: 0))?.hasWindow == true {
+            if let app = running(arguments).first, (try? hand(for: app).read(refsExpireInSeconds: 0))?.hasWindow == true
+            {
                 return
             }
             try await Task.sleep(for: .milliseconds(80))
