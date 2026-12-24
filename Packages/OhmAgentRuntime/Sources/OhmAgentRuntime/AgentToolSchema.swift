@@ -1074,7 +1074,7 @@ public actor AgentToolDispatcher {
                 output["markdown"] = try await Task.detached { try picture.save(in: folder) }.value
                 output["parts"] = nil
                 output["note"] =
-                    "The user sees nothing yet. They see this picture, all of it, once your reply has the line in `markdown` as it is."
+                    "The user sees nothing yet. They see this picture, all of it, once your reply has the line in `markdown` as it is. Its passwords and card numbers are covered already."
             }
             return encodeJSON(output)
 

@@ -2228,6 +2228,12 @@
       "category": "fixed",
       "message": "A page no longer keeps every frame whose field you used in memory.",
       "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "ask-page-pictures-in-replies",
+      "category": "new",
+      "message": "Ask can show you a page, all of it or just a part, as a picture in its reply. Click it to look closer, or its caption to open the page.",
+      "platforms": ["mac", "ios"]
     }
   ]
 }
