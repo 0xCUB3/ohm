@@ -215,6 +215,37 @@ final class OrbitMobilePageDrag {
         if start == nil { (settling, place) = (nil, Place()) }
     }
 
+    /// Computes the drawn frame of the shown page in window coordinates so the
+    /// UIKit zoom transition picks up seamlessly from where the finger released.
+    func drawnPageFrame() -> CGRect {
+        let size = window
+        guard size.width > 0, size.height > 0 else { return .zero }
+        let lift = max(0, drawn.place.lift)
+        let position = drawn.place.travel
+        let scale = OrbitMobilePagePlacement.scale(lift: lift, height: size.height)
+        let offsetX = position * (size.width + OrbitMobileTokens.pageGap) * scale
+        let originX = size.width * (1 - scale) / 2 + offsetX
+        let originY = size.height * (1 - scale) / 2 - lift * OrbitMobilePagePlacement.rise
+        return CGRect(x: originX, y: originY, width: size.width * scale, height: size.height * scale)
+    }
+
+    /// Fraction [0, 1] of upward lift/pinch progress for blurring in the overview backdrop.
+    var liftProgress: CGFloat {
+        guard window.height > 0 else { return 0 }
+        return min(1, max(0, place.lift / (window.height * Self.revealShare)))
+    }
+
+    /// Ends an interactive drag that opened the overview without double-animating SwiftUI state.
+    func finishIntoOverview() {
+        start = nil
+        generation += 1
+        phase = .resting
+        settling = nil
+        outgoing = nil
+        showsNewTab = false
+        place = Place()
+    }
+
     /// UIKit's rubber band: what is left of `distance` past an end.
     nonisolated static func band(_ distance: CGFloat, limit: CGFloat) -> CGFloat {
         let pull = abs(distance) * 0.55
@@ -232,7 +263,7 @@ struct OrbitMobilePagePlacement: GeometryEffect {
     private static let smallest: CGFloat = 0.62
     private static let resistance: CGFloat = 0.4
     /// The share of the finger's way up that the page's middle goes.
-    private static let rise: CGFloat = 0.34
+    static let rise: CGFloat = 0.34
     /// Where the pages beside begin to shrink at half the pace.
     private static let besideScale: CGFloat = 0.75
     private static let newTabScale: CGFloat = 0.8

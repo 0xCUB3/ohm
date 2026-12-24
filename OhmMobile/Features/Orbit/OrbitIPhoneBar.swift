@@ -24,6 +24,7 @@ struct OrbitIPhoneBar: View {
     let model: MobileBrowserRootModel
     let tabs: [TabStateModel]
     let drag: OrbitMobilePageDrag
+    let overviewTransition: OrbitMobileOverviewTransition
     let canAddTab: Bool
     let scroll: OrbitWebViewScrollObserver
     let bars: BrowserPresentation.Bars
@@ -170,7 +171,7 @@ struct OrbitIPhoneBar: View {
         let count = tabs.count
         return Button {
             guard !isSpaceLocked else { return }
-            model.send(.showOverview)
+            overviewTransition.open(model: model)
         } label: {
             Image(systemName: "square.on.square")
                 .font(.title2)
@@ -408,13 +409,34 @@ struct OrbitIPhoneBar: View {
 
     private func endDrag(velocity: CGSize = .zero) {
         let left = model.selectedPage
+        let predictedLift = drag.place.lift - velocity.height * 0.25
+        let opensTabs =
+            !isSpaceLocked && drag.window.height > 0
+            && (drag.phase == .overTabs
+                || predictedLift > drag.window.height / 6 && abs(velocity.height) >= abs(velocity.width))
+        if opensTabs {
+            let currentFrame = drag.drawnPageFrame()
+            let snapshot = overviewTransition.captureStageSnapshot(model: model)
+            let initialVelocity = CGVector(
+                dx: min(2.0, max(-2.0, velocity.width / max(1, drag.window.width))),
+                dy: min(2.0, max(-2.0, velocity.height / max(1, drag.window.height))))
+            drag.finishIntoOverview()
+            overviewTransition.open(
+                model: model,
+                startFrame: currentFrame.isEmpty ? nil : currentFrame,
+                startCornerRadius: OrbitMobileTokens.pageCornerRadius,
+                initialVelocity: initialVelocity,
+                fromSnapshot: snapshot)
+            return
+        }
         drag.end(
             velocity: velocity, shown: browser.shownTab, isAdding: canAddTab,
             animation: reduceMotion ? OrbitMobileTokens.contentMotion : OrbitMobileTokens.pageMotion,
-            show: showNeighbor, showTabs: { model.send(.showOverview) },
+            show: showNeighbor, showTabs: { overviewTransition.open(model: model) },
             // Picturing the page takes the main thread, so it waits for the end,
             // by when its Space may have locked.
             rested: {
+                overviewTransition.cancelInteractive()
                 guard let left, left !== model.selectedPage, !model.selectedSpaceIsLocked else { return }
                 model.tabPictures.capture(left)
             })
@@ -460,7 +482,7 @@ struct OrbitIPhoneBar: View {
             Button("Next Tab") {
                 if showNeighbor(1) { hapticCount += 1 }
             }
-            Button("Tab Overview") { model.send(.showOverview) }
+            Button("Tab Overview") { overviewTransition.open(model: model) }
         }
     }
 
