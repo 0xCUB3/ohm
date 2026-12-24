@@ -29,11 +29,16 @@ public actor LinkSession {
 
     public var isOpen: Bool { !isClosed }
     public var isPeerRevoked: Bool { gate.peerRevoked }
+    private var effectiveScope: DeviceLinkScope {
+        switch gate.grantedScope {
+        case 3: .fullControl
+        case 2: .approve
+        default: .tabsOnly
+        }
+    }
 
     public init(
-        channel: SecureChannel,
-        grantedScope: DeviceLinkScope,
-        onClosed: (@Sendable () async -> Void)? = nil
+        channel: SecureChannel, grantedScope: DeviceLinkScope, onClosed: (@Sendable () async -> Void)? = nil
     ) {
         self.channel = channel
         self.onClosed = onClosed
@@ -42,44 +47,30 @@ public actor LinkSession {
         self.gate = g
     }
 
-    public func register(_ capability: any LinkCapability) {
-        capabilities[capability.id] = capability
-    }
-
-    public func updateScope(_ newScope: DeviceLinkScope) {
-        gate.updateScope(newScope: newScope.rank)
-    }
+    public func register(_ capability: any LinkCapability) { capabilities[capability.id] = capability }
+    public func updateScope(_ newScope: DeviceLinkScope) { gate.updateScope(newScope: newScope.rank) }
 
     /// Starts the receive loop for incoming RPC calls and replies.
     public func start() {
         guard receiveTask == nil, !isClosed else { return }
-        receiveTask = Task { [weak self] in
-            await self?.runReceiveLoop()
-        }
+        receiveTask = Task { [weak self] in await self?.runReceiveLoop() }
+    }
+
+    private func requireOpen() throws {
+        guard !gate.peerRevoked else { throw DeviceLinkError.peerRevoked }
+        guard !isClosed else { throw DeviceLinkError.transportClosed }
     }
 
     /// Sends a typed RPC call to the remote peer and awaits its authenticated reply.
     public func invoke(
-        capability: String,
-        method: String,
-        payload: Data = Data(),
-        timeoutSeconds: Double = 10.0
+        capability: String, method: String, payload: Data = Data(), timeoutSeconds: Double = 10.0
     ) async throws -> LinkReply {
-        guard !gate.peerRevoked else {
-            throw DeviceLinkError.peerRevoked
-        }
-        guard !isClosed else {
-            throw DeviceLinkError.transportClosed
-        }
+        try requireOpen()
         let call = LinkCall(capability: capability, method: method, payload: payload)
         return try await withCheckedThrowingContinuation { cont in
             pendingReplies[call.callID] = cont
             pendingTimeouts[call.callID] = Task { [weak self] in
-                do {
-                    try await Task.sleep(for: .seconds(timeoutSeconds))
-                } catch {
-                    return
-                }
+                guard (try? await Task.sleep(for: .seconds(timeoutSeconds))) != nil else { return }
                 await self?.failPendingCall(id: call.callID, error: DeviceLinkError.timeout)
             }
             Task { [weak self] in
@@ -117,15 +108,8 @@ public actor LinkSession {
 
     /// Sends a live server-pushed streaming event frame to the remote peer when authorized by `DeviceLinkGate`.
     public func emit(event: LinkStreamEvent, requiredScope: DeviceLinkScope = .tabsOnly) async throws {
-        guard !gate.peerRevoked else {
-            throw DeviceLinkError.peerRevoked
-        }
-        guard !isClosed else {
-            throw DeviceLinkError.transportClosed
-        }
-        guard gate.authorizeCapability(requiredScope: requiredScope.rank, targetIsPrivate: false) else {
-            return
-        }
+        try requireOpen()
+        guard gate.authorizeCapability(requiredScope: requiredScope.rank, targetIsPrivate: false) else { return }
         try await channel.send(.event(event))
     }
 
@@ -133,7 +117,7 @@ public actor LinkSession {
     public func subscribeEvents(capability: String, sessionID: UUID? = nil) -> AsyncStream<LinkStreamEvent> {
         let subscriberID = UUID()
         return AsyncStream { continuation in
-            if isClosed || gate.peerRevoked {
+            guard !isClosed, !gate.peerRevoked else {
                 continuation.finish()
                 return
             }
@@ -144,9 +128,7 @@ public actor LinkSession {
         }
     }
 
-    private func removeSubscriber(id: UUID) {
-        eventSubscribers.removeValue(forKey: id)
-    }
+    private func removeSubscriber(id: UUID) { eventSubscribers.removeValue(forKey: id) }
 
     /// Instant one-click revoke: marks the gate revoked, notifies peer best-effort, cancels all pending calls, and closes the pipe.
     public func revokeAndClose(reason: String = "Revoked by host") async {
@@ -160,38 +142,26 @@ public actor LinkSession {
         isClosed = true
         receiveTask?.cancel()
         receiveTask = nil
-        for (_, task) in inFlightCallTasks {
-            task.cancel()
-        }
+        for task in inFlightCallTasks.values { task.cancel() }
         inFlightCallTasks.removeAll()
         regularInFlightCallIDs.removeAll()
         controlInFlightCallIDs.removeAll()
-        for (_, task) in pendingTimeouts {
-            task.cancel()
-        }
+        for task in pendingTimeouts.values { task.cancel() }
         pendingTimeouts.removeAll()
-        for (_, cont) in pendingReplies {
-            cont.resume(throwing: DeviceLinkError.transportClosed)
-        }
+        for cont in pendingReplies.values { cont.resume(throwing: DeviceLinkError.transportClosed) }
         pendingReplies.removeAll()
         for id in Array(signsOfLife.keys) { settleSignOfLife(id, isAlive: false) }
-        for (_, sub) in eventSubscribers {
-            sub.continuation.finish()
-        }
+        for sub in eventSubscribers.values { sub.continuation.finish() }
         eventSubscribers.removeAll()
         let closedCallback = onClosed
         onClosed = nil
         await channel.close()
-        if let closedCallback {
-            await closedCallback()
-        }
+        await closedCallback?()
     }
 
     private func failPendingCall(id: UUID, error: Error) {
         pendingTimeouts.removeValue(forKey: id)?.cancel()
-        if let cont = pendingReplies.removeValue(forKey: id) {
-            cont.resume(throwing: error)
-        }
+        pendingReplies.removeValue(forKey: id)?.resume(throwing: error)
     }
 
     private func runReceiveLoop() async {
@@ -204,11 +174,9 @@ public actor LinkSession {
                     await dispatchIncomingCall(call)
                 case .reply(let reply):
                     pendingTimeouts.removeValue(forKey: reply.callID)?.cancel()
-                    if let cont = pendingReplies.removeValue(forKey: reply.callID) {
-                        cont.resume(returning: reply)
-                    }
+                    pendingReplies.removeValue(forKey: reply.callID)?.resume(returning: reply)
                 case .event(let event):
-                    for (_, sub) in eventSubscribers
+                    for sub in eventSubscribers.values
                     where sub.capability == event.capability
                         && (sub.sessionID == nil || sub.sessionID == event.sessionID)
                     {
@@ -249,8 +217,8 @@ public actor LinkSession {
             ? controlInFlightCallIDs.count < Self.maxConcurrentControlCalls
             : regularInFlightCallIDs.count < Self.maxConcurrentCalls
         guard hasSlot else {
-            let reply = LinkReply.failure(callID: call.callID, message: "Too many concurrent requests.")
-            await sendReply(reply, forCallID: call.callID)
+            await sendReply(
+                .failure(callID: call.callID, message: "Too many concurrent requests."), forCallID: call.callID)
             return
         }
         if isControl {
@@ -258,9 +226,7 @@ public actor LinkSession {
         } else {
             regularInFlightCallIDs.insert(call.callID)
         }
-        inFlightCallTasks[call.callID] = Task { [weak self] in
-            await self?.serveAndReply(call)
-        }
+        inFlightCallTasks[call.callID] = Task { [weak self] in await self?.serveAndReply(call) }
     }
 
     private func serveAndReply(_ call: LinkCall) async {
@@ -279,12 +245,8 @@ public actor LinkSession {
         do {
             try await channel.send(.reply(reply))
         } catch DeviceLinkError.frameTooLarge {
-            do {
-                try await channel.send(
-                    .reply(.failure(callID: callID, message: "Response exceeded transport frame limit.")))
-            } catch {
-                await close()
-            }
+            let fallback = LinkReply.failure(callID: callID, message: "Response exceeded transport frame limit.")
+            if (try? await channel.send(.reply(fallback))) == nil { await close() }
         } catch {
             await close()
         }
@@ -297,31 +259,16 @@ public actor LinkSession {
                 callID: call.callID, message: DeviceLinkError.unknownCapability(call.capability).localizedDescription)
         }
         let required = handler.minimumScope(for: call.method)
-        let granted: DeviceLinkScope =
-            switch gate.grantedScope {
-            case 3: .fullControl
-            case 2: .approve
-            default: .tabsOnly
-            }
-        let allowed = gate.authorizeCapability(requiredScope: required.rank, targetIsPrivate: false)
-        guard allowed else {
-            if gate.peerRevoked || !gate.peerLinked {
-                return .failure(callID: call.callID, message: DeviceLinkError.peerRevoked.localizedDescription)
-            }
-            return .failure(
-                callID: call.callID,
-                message: DeviceLinkError.unauthorizedScope(required: required, granted: granted)
-                    .localizedDescription
-            )
+        let granted = effectiveScope
+        guard gate.authorizeCapability(requiredScope: required.rank, targetIsPrivate: false) else {
+            let error: DeviceLinkError =
+                gate.peerRevoked || !gate.peerLinked
+                ? .peerRevoked : .unauthorizedScope(required: required, granted: granted)
+            return .failure(callID: call.callID, message: error.localizedDescription)
         }
-
         let peerCtx = PeerContext(
-            peerID: channel.peer.deviceID,
-            peerName: channel.peer.name,
-            peerKind: channel.peer.kind,
-            publicKeyFingerprint: channel.peer.fingerprint,
-            effectiveScope: granted
-        )
+            peerID: channel.peer.deviceID, peerName: channel.peer.name, peerKind: channel.peer.kind,
+            publicKeyFingerprint: channel.peer.fingerprint, effectiveScope: granted)
         do {
             return try await handler.serve(call, peer: peerCtx)
         } catch {
@@ -397,17 +344,9 @@ public struct RemoteChatSessionSummary: Identifiable, Codable, Sendable, Equatab
     public var isWithheld: Bool?
 
     public init(
-        id: UUID,
-        title: String,
-        spaceName: String,
-        preview: String,
-        modelLabel: String? = nil,
-        workspaceName: String? = nil,
-        workspacePath: String? = nil,
-        updatedAt: Date = Date(),
-        isRunning: Bool = false,
-        messageCount: Int = 0,
-        spaceID: UUID? = nil
+        id: UUID, title: String, spaceName: String, preview: String, modelLabel: String? = nil,
+        workspaceName: String? = nil, workspacePath: String? = nil, updatedAt: Date = Date(),
+        isRunning: Bool = false, messageCount: Int = 0, spaceID: UUID? = nil
     ) {
         self.id = id
         self.title = title
@@ -563,16 +502,9 @@ public struct RemoteChatMessage: Identifiable, Codable, Sendable, Equatable, Has
     public var record: Data?
 
     public init(
-        id: UUID = UUID(),
-        role: String,
-        text: String,
-        timestamp: Date = Date(),
-        isStreaming: Bool = false,
-        routeLabel: String? = nil,
-        errorMessage: String? = nil,
-        wasStopped: Bool? = nil,
-        memoryReceipts: [RemoteChatMemoryReceipt]? = nil,
-        pendingApprovals: [RemoteChatApproval]? = nil,
+        id: UUID = UUID(), role: String, text: String, timestamp: Date = Date(), isStreaming: Bool = false,
+        routeLabel: String? = nil, errorMessage: String? = nil, wasStopped: Bool? = nil,
+        memoryReceipts: [RemoteChatMemoryReceipt]? = nil, pendingApprovals: [RemoteChatApproval]? = nil,
         actionReceipts: [RemoteChatActionReceipt]? = nil
     ) {
         self.id = id
@@ -607,41 +539,24 @@ public struct RemoteChatSessionDetail: Codable, Sendable, Equatable {
     /// and truncates `text` on Unicode scalar boundaries if a single message is still oversized.
     public func boundedForTransport(maxEncodedBytes: Int = defaultMaxEncodedBytes) -> RemoteChatSessionDetail {
         let encoder = DeviceLinkCodec.encoder
-        func encodedSize(_ value: RemoteChatSessionDetail) -> Int {
-            (try? encoder.encode(value).count) ?? Int.max
+        func fits(_ value: RemoteChatSessionDetail) -> Bool {
+            ((try? encoder.encode(value).count) ?? Int.max) <= maxEncodedBytes
         }
-        guard maxEncodedBytes > 0, encodedSize(self) > maxEncodedBytes else {
-            return self
-        }
+        guard maxEncodedBytes > 0, !fits(self) else { return self }
 
         var boundedSession = session
         boundedSession.preview = String(session.preview.prefix(160))
         var bareSession = session
         bareSession.preview = ""
         let clampedSelf = RemoteChatSessionDetail(session: boundedSession, messages: messages)
-        if encodedSize(clampedSelf) <= maxEncodedBytes {
-            return clampedSelf
-        }
+        if fits(clampedSelf) { return clampedSelf }
+        guard let last = messages.last else { return RemoteChatSessionDetail(session: bareSession, messages: []) }
 
-        guard let last = messages.last else {
-            return RemoteChatSessionDetail(session: bareSession, messages: [])
-        }
-
-        let singleLast = RemoteChatSessionDetail(session: boundedSession, messages: [last])
-        if encodedSize(singleLast) <= maxEncodedBytes {
-            var low = 1
-            var high = messages.count
-            while low < high {
-                let mid = (low + high + 1) / 2
-                let candidate = RemoteChatSessionDetail(
-                    session: boundedSession, messages: Array(messages.suffix(mid)))
-                if encodedSize(candidate) <= maxEncodedBytes {
-                    low = mid
-                } else {
-                    high = mid - 1
-                }
+        if fits(RemoteChatSessionDetail(session: boundedSession, messages: [last])) {
+            let count = Self.largestFit(in: 1...messages.count) {
+                fits(RemoteChatSessionDetail(session: boundedSession, messages: Array(messages.suffix($0))))
             }
-            return RemoteChatSessionDetail(session: boundedSession, messages: Array(messages.suffix(low)))
+            return RemoteChatSessionDetail(session: boundedSession, messages: Array(messages.suffix(count)))
         }
 
         let originalText = last.text
@@ -650,58 +565,33 @@ public struct RemoteChatSessionDetail: Codable, Sendable, Equatable {
         var actionReceipts = last.actionReceipts
         func build(
             session targetSession: RemoteChatSessionSummary = boundedSession,
-            text: String,
-            routeLabel: String? = last.routeLabel,
-            errorMessage: String? = last.errorMessage
+            text: String, routeLabel: String? = last.routeLabel, errorMessage: String? = last.errorMessage
         ) -> RemoteChatSessionDetail {
             RemoteChatSessionDetail(
                 session: targetSession,
                 messages: [
                     RemoteChatMessage(
-                        id: last.id,
-                        role: last.role,
-                        text: text,
-                        timestamp: last.timestamp,
-                        isStreaming: last.isStreaming,
-                        routeLabel: routeLabel,
-                        errorMessage: errorMessage,
-                        wasStopped: last.wasStopped,
-                        memoryReceipts: memoryReceipts,
-                        pendingApprovals: pendingApprovals,
-                        actionReceipts: actionReceipts
-                    )
-                ]
-            )
+                        id: last.id, role: last.role, text: text, timestamp: last.timestamp,
+                        isStreaming: last.isStreaming, routeLabel: routeLabel, errorMessage: errorMessage,
+                        wasStopped: last.wasStopped, memoryReceipts: memoryReceipts,
+                        pendingApprovals: pendingApprovals, actionReceipts: actionReceipts)
+                ])
         }
 
-        let marker = Self.truncationMarker
         func fittedTruncatedText() -> RemoteChatSessionDetail? {
             let full = build(text: originalText)
-            if encodedSize(full) <= maxEncodedBytes {
-                return full
-            }
-            if encodedSize(build(text: marker)) > maxEncodedBytes {
-                return nil
-            }
-            let utf8 = originalText.utf8
-            var low = 0
-            var high = utf8.count
-            while low < high {
-                let mid = (low + high + 1) / 2
+            if fits(full) { return full }
+            guard fits(build(text: Self.truncationMarker)) else { return nil }
+            let offset = Self.largestFit(in: 0...originalText.utf8.count) { mid in
                 let end = Self.unicodeScalarBoundary(in: originalText, utf8Offset: mid)
-                if encodedSize(build(text: String(originalText[..<end]) + marker)) <= maxEncodedBytes {
-                    low = mid
-                } else {
-                    high = mid - 1
-                }
+                return fits(build(text: String(originalText[..<end]) + Self.truncationMarker))
             }
-            let end = Self.unicodeScalarBoundary(in: originalText, utf8Offset: low)
-            return build(text: String(originalText[..<end]) + marker)
+            let end = Self.unicodeScalarBoundary(in: originalText, utf8Offset: offset)
+            return build(text: String(originalText[..<end]) + Self.truncationMarker)
         }
 
         // Truncate reply text first so pending approval details and diffs survive whenever possible.
         if let fitted = fittedTruncatedText() { return fitted }
-
         if memoryReceipts != nil {
             memoryReceipts = nil
             if let fitted = fittedTruncatedText() { return fitted }
@@ -710,8 +600,7 @@ public struct RemoteChatSessionDetail: Codable, Sendable, Equatable {
             actionReceipts = receipts.map {
                 RemoteChatActionReceipt(
                     id: $0.id, outcome: $0.outcome, summary: $0.summary,
-                    detail: nil, folderPath: $0.folderPath, timestamp: $0.timestamp
-                )
+                    detail: nil, folderPath: $0.folderPath, timestamp: $0.timestamp)
             }
             if let fitted = fittedTruncatedText() { return fitted }
         }
@@ -719,28 +608,29 @@ public struct RemoteChatSessionDetail: Codable, Sendable, Equatable {
             pendingApprovals = approvals.map {
                 RemoteChatApproval(
                     id: $0.id, summary: $0.summary, site: $0.site, toolName: $0.toolName,
-                    kind: $0.kind, candidatePath: $0.candidatePath, detail: nil,
-                    fieldDiffs: nil, actionVerb: $0.actionVerb, isUndoable: $0.isUndoable, reason: $0.reason,
-                    alwaysTitle: $0.alwaysTitle, signInNeed: $0.signInNeed, canTakeover: $0.canTakeover
-                )
+                    kind: $0.kind, candidatePath: $0.candidatePath, detail: nil, fieldDiffs: nil,
+                    actionVerb: $0.actionVerb, isUndoable: $0.isUndoable, reason: $0.reason,
+                    alwaysTitle: $0.alwaysTitle, signInNeed: $0.signInNeed, canTakeover: $0.canTakeover)
             }
             if let fitted = fittedTruncatedText() { return fitted }
         }
 
-        let emptyTextCandidate = build(text: "")
-        if encodedSize(emptyTextCandidate) <= maxEncodedBytes { return emptyTextCandidate }
-
+        let emptyText = build(text: "")
+        if fits(emptyText) { return emptyText }
         actionReceipts = nil
         pendingApprovals = nil
         let stripped = build(text: "", routeLabel: nil, errorMessage: nil)
-        if encodedSize(stripped) <= maxEncodedBytes { return stripped }
+        return fits(stripped) ? stripped : build(session: bareSession, text: "", routeLabel: nil, errorMessage: nil)
+    }
 
-        return build(
-            session: bareSession,
-            text: "",
-            routeLabel: nil,
-            errorMessage: nil
-        )
+    private static func largestFit(in range: ClosedRange<Int>, fits: (Int) -> Bool) -> Int {
+        var low = range.lowerBound
+        var high = range.upperBound
+        while low < high {
+            let mid = (low + high + 1) / 2
+            if fits(mid) { low = mid } else { high = mid - 1 }
+        }
+        return low
     }
 
     private static func unicodeScalarBoundary(in string: String, utf8Offset: Int) -> String.Index {
@@ -829,17 +719,8 @@ public struct RemoteChatAttachment: Codable, Sendable, Equatable {
     }
 
     public var hasValidContent: Bool {
-        guard !data.isEmpty, data.count <= Self.maxBytes, Self.allowedMimeTypes.contains(mimeType) else {
-            return false
-        }
-        switch mimeType {
-        case "image/png":
-            return data.starts(with: Self.pngSignature)
-        case "image/jpeg":
-            return data.starts(with: Self.jpegSignature)
-        default:
-            return false
-        }
+        guard !data.isEmpty, data.count <= Self.maxBytes, Self.allowedMimeTypes.contains(mimeType) else { return false }
+        return mimeType == "image/png" ? data.starts(with: Self.pngSignature) : data.starts(with: Self.jpegSignature)
     }
 
     public var sanitizedFilename: String {
@@ -894,22 +775,11 @@ public struct RemoteChatSendRequest: Codable, Sendable, Equatable {
     public let attachments: [RemoteChatAttachment]?
 
     public init(
-        sessionID: UUID? = nil,
-        prompt: String,
-        steer: Bool = false,
-        activeTabURL: String? = nil,
-        activeTabTitle: String? = nil,
-        workspacePath: String? = nil,
-        clearWorkspace: Bool = false,
-        turnID: String? = nil,
-        providerID: String? = nil,
-        modelID: String? = nil,
-        effortID: String? = nil,
-        takenOutPages: [String]? = nil,
-        spaceID: UUID? = nil,
-        quotes: [ChatQuote]? = nil,
-        supportsHandwriting: Bool? = nil,
-        attachments: [RemoteChatAttachment]? = nil
+        sessionID: UUID? = nil, prompt: String, steer: Bool = false, activeTabURL: String? = nil,
+        activeTabTitle: String? = nil, workspacePath: String? = nil, clearWorkspace: Bool = false,
+        turnID: String? = nil, providerID: String? = nil, modelID: String? = nil, effortID: String? = nil,
+        takenOutPages: [String]? = nil, spaceID: UUID? = nil, quotes: [ChatQuote]? = nil,
+        supportsHandwriting: Bool? = nil, attachments: [RemoteChatAttachment]? = nil
     ) {
         self.sessionID = sessionID
         self.prompt = prompt
@@ -987,10 +857,7 @@ public struct RemoteAgentStreamFrame: Sendable, Equatable {
     public let event: RemoteAgentStreamEvent
 
     public init(
-        sessionID: UUID,
-        turnID: String? = nil,
-        sequence: Int? = nil,
-        event: RemoteAgentStreamEvent
+        sessionID: UUID, turnID: String? = nil, sequence: Int? = nil, event: RemoteAgentStreamEvent
     ) {
         self.sessionID = sessionID
         self.turnID = turnID
@@ -1049,19 +916,10 @@ public enum RemoteAgentStreamEvent: Codable, Sendable, Equatable {
     public static let wireKind = "agent.stream"
     public static let chatsChangedKind = "chats.changed"
 
-    public func toLinkEvent(
-        sessionID: UUID,
-        turnID: String? = nil,
-        sequence: Int? = nil
-    ) throws -> LinkStreamEvent {
+    public func toLinkEvent(sessionID: UUID, turnID: String? = nil, sequence: Int? = nil) throws -> LinkStreamEvent {
         LinkStreamEvent(
-            capability: Self.capabilityID,
-            sessionID: sessionID,
-            kind: Self.wireKind,
-            payload: try DeviceLinkCodec.encode(self),
-            turnID: turnID,
-            sequence: sequence
-        )
+            capability: Self.capabilityID, sessionID: sessionID, kind: Self.wireKind,
+            payload: try DeviceLinkCodec.encode(self), turnID: turnID, sequence: sequence)
     }
 
     public static func decode(from event: LinkStreamEvent) -> RemoteAgentStreamEvent? {
@@ -1070,13 +928,10 @@ public enum RemoteAgentStreamEvent: Codable, Sendable, Equatable {
     }
 
     public static func decodeFrame(from event: LinkStreamEvent) -> RemoteAgentStreamFrame? {
-        guard let decoded = decode(from: event) else { return nil }
-        return RemoteAgentStreamFrame(
-            sessionID: event.sessionID,
-            turnID: event.turnID,
-            sequence: event.sequence,
-            event: decoded
-        )
+        decode(from: event).map {
+            RemoteAgentStreamFrame(
+                sessionID: event.sessionID, turnID: event.turnID, sequence: event.sequence, event: $0)
+        }
     }
 }
 
@@ -1084,13 +939,8 @@ public enum RemoteAgentStreamEvent: Codable, Sendable, Equatable {
 public struct DeviceLinkClient: Sendable {
     private let session: LinkSession
 
-    public init(session: LinkSession) {
-        self.session = session
-    }
-
-    public func close() async {
-        await session.close()
-    }
+    public init(session: LinkSession) { self.session = session }
+    public func close() async { await session.close() }
 
     private func invokeOK(
         _ capability: String, _ method: String, payload: Data = Data(), timeout: Double = 10.0
@@ -1110,14 +960,14 @@ public struct DeviceLinkClient: Sendable {
     func call<B: Encodable, R: Decodable>(
         _ capability: String, _ method: String, _ body: B, timeout: Double = 10.0
     ) async throws -> R {
-        let payload = try DeviceLinkCodec.encode(body)
-        return try DeviceLinkCodec.decode(
-            R.self, from: try await invokeOK(capability, method, payload: payload, timeout: timeout))
+        try DeviceLinkCodec.decode(
+            R.self,
+            from: try await invokeOK(capability, method, payload: try DeviceLinkCodec.encode(body), timeout: timeout))
     }
 
-    func send<B: Encodable>(_ capability: String, _ method: String, _ body: B, timeout: Double = 10.0)
-        async throws
-    {
+    func send<B: Encodable>(
+        _ capability: String, _ method: String, _ body: B, timeout: Double = 10.0
+    ) async throws {
         _ = try await invokeOK(capability, method, payload: try DeviceLinkCodec.encode(body), timeout: timeout)
     }
 
@@ -1129,8 +979,7 @@ public struct DeviceLinkClient: Sendable {
     }
 
     func mapEvents<T: Sendable>(
-        capability: String,
-        sessionID: UUID? = nil,
+        capability: String, sessionID: UUID? = nil,
         bufferingPolicy: AsyncStream<T>.Continuation.BufferingPolicy = .unbounded,
         transform: @escaping @Sendable (LinkStreamEvent) -> T?
     ) async -> AsyncStream<T> {
@@ -1163,22 +1012,14 @@ public struct DeviceLinkClient: Sendable {
         }
     }
 
-    public func listShareableTabs() async throws -> [ShareableTab] {
-        try await call("tabs", "list")
-    }
-
+    public func listShareableTabs() async throws -> [ShareableTab] { try await call("tabs", "list") }
     public func sendTab(urlString: String, title: String?) async throws {
         try await send("tabs", "send", SendTabRequest(urlString: urlString, title: title))
     }
-
     public func runRemoteAsk(_ req: RemoteAskRequest) async throws -> RemoteAskResponse {
         try await call("agents", "run", req)
     }
-
-    public func listChatSessions() async throws -> RemoteChatList {
-        try await call("agents", "sessions")
-    }
-
+    public func listChatSessions() async throws -> RemoteChatList { try await call("agents", "sessions") }
     public func fetchChatSession(_ sessionID: UUID) async throws -> RemoteChatSessionDetail {
         try await call("agents", "session", RemoteChatSessionRequest(sessionID: sessionID))
     }
@@ -1298,13 +1139,8 @@ public struct DeviceLinkClient: Sendable {
 
     // MARK: - Peer Browser-State Sync
 
-    public var isSessionOpen: Bool {
-        get async { await session.isOpen }
-    }
-
-    public var isPeerRevoked: Bool {
-        get async { await session.isPeerRevoked }
-    }
+    public var isSessionOpen: Bool { get async { await session.isOpen } }
+    public var isPeerRevoked: Bool { get async { await session.isPeerRevoked } }
 
     public func channelAuthState() async -> (authenticated: Bool, pinned: Bool) {
         let isOpen = await session.isOpen

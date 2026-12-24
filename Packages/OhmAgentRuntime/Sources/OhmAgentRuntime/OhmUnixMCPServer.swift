@@ -43,6 +43,9 @@ public enum MCPJSONRPCFraming {
     public static let maxHeaderBytes = 16 * 1024
     public static let maxBodyBytes = 4 * 1024 * 1024
     public static let maxBufferBytes = 4 * 1024 * 1024
+    private static let crlfcrlf = Data("\r\n\r\n".utf8)
+    private static let lflf = Data("\n\n".utf8)
+    private static let newline = Data([0x0A])
 
     public struct Frame: Sendable, Equatable {
         public let payload: Data
@@ -67,22 +70,15 @@ public enum MCPJSONRPCFraming {
 
             let headStr = String(decoding: buffer.prefix(32), as: UTF8.self).lowercased()
             if headStr.hasPrefix("content-length:") || headStr.hasPrefix("content-type:") {
-                let searchLimit = min(buffer.count, maxHeaderBytes)
-                let headerWindow = buffer[..<searchLimit]
-                let crlfcrlf = Data("\r\n\r\n".utf8)
-                let lflf = Data("\n\n".utf8)
+                let headerWindow = buffer[..<min(buffer.count, maxHeaderBytes)]
                 let headerEnd: Range<Data.Index>
                 let lineSeparator: String
                 if let r = headerWindow.range(of: crlfcrlf) {
-                    headerEnd = r
-                    lineSeparator = "\r\n"
+                    (headerEnd, lineSeparator) = (r, "\r\n")
                 } else if let r = headerWindow.range(of: lflf) {
-                    headerEnd = r
-                    lineSeparator = "\n"
+                    (headerEnd, lineSeparator) = (r, "\n")
                 } else {
-                    if buffer.count >= maxHeaderBytes {
-                        throw MCPFramingError.headerTooLarge
-                    }
+                    if buffer.count >= maxHeaderBytes { throw MCPFramingError.headerTooLarge }
                     return nil
                 }
 
@@ -99,9 +95,7 @@ public enum MCPJSONRPCFraming {
                     }
                 }
                 let bodyStart = headerEnd.upperBound
-                guard let length = contentLength else {
-                    throw MCPFramingError.invalidContentLength
-                }
+                guard let length = contentLength else { throw MCPFramingError.invalidContentLength }
                 if length == 0 {
                     buffer.removeSubrange(..<bodyStart)
                     continue
@@ -112,35 +106,26 @@ public enum MCPJSONRPCFraming {
                 return Frame(payload: payload, isContentLength: true)
             }
 
-            if let nl = buffer.firstRange(of: Data([0x0A])) {
-                guard nl.lowerBound <= maxBodyBytes else {
-                    throw MCPFramingError.bodyTooLarge
-                }
+            if let nl = buffer.firstRange(of: newline) {
+                guard nl.lowerBound <= maxBodyBytes else { throw MCPFramingError.bodyTooLarge }
                 let line = Data(buffer[..<nl.lowerBound])
                 buffer.removeSubrange(..<nl.upperBound)
                 let trimmed = String(decoding: line, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
-                if trimmed.isEmpty {
-                    continue
-                }
+                if trimmed.isEmpty { continue }
                 let payload = Data(trimmed.utf8)
-                guard payload.count <= maxBodyBytes else {
-                    throw MCPFramingError.bodyTooLarge
-                }
+                guard payload.count <= maxBodyBytes else { throw MCPFramingError.bodyTooLarge }
                 return Frame(payload: payload, isContentLength: false)
             }
 
-            if buffer.count > maxBodyBytes {
-                throw MCPFramingError.bodyTooLarge
-            }
+            if buffer.count > maxBodyBytes { throw MCPFramingError.bodyTooLarge }
             return nil
         }
     }
 
     public static func encodeFrame(payload: Data, useContentLength: Bool) -> Data {
-        var out = Data()
+        var out = Data(capacity: payload.count + (useContentLength ? 32 : 1))
         if useContentLength {
-            let header = "Content-Length: \(payload.count)\r\n\r\n"
-            out.append(Data(header.utf8))
+            out.append(contentsOf: "Content-Length: \(payload.count)\r\n\r\n".utf8)
             out.append(payload)
         } else {
             out.append(payload)
@@ -202,6 +187,33 @@ public actor OhmUnixMCPServer {
         defaultSocketURL.deletingLastPathComponent().appendingPathComponent("mcp.key", isDirectory: false)
     }
 
+    private static let hexDigits = Array("0123456789abcdef".utf8)
+
+    private init(
+        socketURL: URL, dispatcher: AgentToolDispatcher?, dispatcherSource: DispatcherSource,
+        sessionNonce: String, requireNonceHandshake: Bool, preAuthTimeoutSeconds: TimeInterval,
+        allowWorkspaceTools: Bool, excludedToolNamesProvider: @escaping @Sendable () async -> Set<String>,
+        policyContextProvider: @escaping @Sendable () async -> AgentPolicyContext,
+        targetTabPolicyContextProvider: (@Sendable (UUID?) async -> AgentPolicyContext)?,
+        clientAuthorizationHandler: (@Sendable (MCPClientIdentity) async -> MCPClientAuthDecision)?,
+        onClientConnectionsChanged: (@Sendable ([MCPConnectedClient]) -> Void)?,
+        onChatPages: (@Sendable (_ chatID: UUID, _ takenOut: [String]) async -> Void)?
+    ) {
+        self.socketURL = socketURL.standardizedFileURL
+        self.dispatcher = dispatcher
+        self.dispatcherSource = dispatcherSource
+        self.sessionNonce = sessionNonce
+        self.requireNonceHandshake = requireNonceHandshake
+        self.preAuthTimeoutSeconds = max(0.05, preAuthTimeoutSeconds)
+        self.allowWorkspaceTools = allowWorkspaceTools
+        self.excludedToolNamesProvider = excludedToolNamesProvider
+        self.policyContextProvider = policyContextProvider
+        self.targetTabPolicyContextProvider = targetTabPolicyContextProvider
+        self.clientAuthorizationHandler = clientAuthorizationHandler
+        self.onClientConnectionsChanged = onClientConnectionsChanged
+        self.onChatPages = onChatPages
+    }
+
     public init(
         socketURL: URL = OhmUnixMCPServer.defaultSocketURL,
         dispatcher: AgentToolDispatcher,
@@ -215,19 +227,14 @@ public actor OhmUnixMCPServer {
         allowWorkspaceTools: Bool = false,
         excludedToolNamesProvider: @escaping @Sendable () async -> Set<String> = { [] }
     ) {
-        self.socketURL = socketURL.standardizedFileURL
-        self.dispatcher = dispatcher
-        self.dispatcherSource = .shared(dispatcher)
-        self.allowWorkspaceTools = allowWorkspaceTools
-        self.excludedToolNamesProvider = excludedToolNamesProvider
-        self.sessionNonce = sessionNonce
-        self.requireNonceHandshake = requireNonceHandshake
-        self.preAuthTimeoutSeconds = max(0.05, preAuthTimeoutSeconds)
-        self.policyContextProvider = policyContextProvider
-        self.targetTabPolicyContextProvider = targetTabPolicyContextProvider
-        self.clientAuthorizationHandler = clientAuthorizationHandler
-        self.onClientConnectionsChanged = onClientConnectionsChanged
-        onChatPages = nil
+        self.init(
+            socketURL: socketURL, dispatcher: dispatcher, dispatcherSource: .shared(dispatcher),
+            sessionNonce: sessionNonce, requireNonceHandshake: requireNonceHandshake,
+            preAuthTimeoutSeconds: preAuthTimeoutSeconds, allowWorkspaceTools: allowWorkspaceTools,
+            excludedToolNamesProvider: excludedToolNamesProvider, policyContextProvider: policyContextProvider,
+            targetTabPolicyContextProvider: targetTabPolicyContextProvider,
+            clientAuthorizationHandler: clientAuthorizationHandler,
+            onClientConnectionsChanged: onClientConnectionsChanged, onChatPages: nil)
     }
 
     /// Per-client mode for external apps. Binding allocates no dispatcher, REPL, or memory state; `dispatcherFactory`
@@ -245,30 +252,27 @@ public actor OhmUnixMCPServer {
         policyContextProvider: @escaping @Sendable () async -> AgentPolicyContext = { AgentPolicyContext() },
         targetTabPolicyContextProvider: (@Sendable (UUID?) async -> AgentPolicyContext)? = nil
     ) {
-        self.socketURL = socketURL.standardizedFileURL
-        self.dispatcher = nil
-        self.dispatcherSource = .factory(dispatcherFactory)
-        self.allowWorkspaceTools = false
-        self.excludedToolNamesProvider = { [] }
-        self.sessionNonce = sessionNonce
-        self.requireNonceHandshake = requireNonceHandshake
-        self.preAuthTimeoutSeconds = max(0.05, preAuthTimeoutSeconds)
-        self.policyContextProvider = policyContextProvider
-        self.targetTabPolicyContextProvider = targetTabPolicyContextProvider
-        self.clientAuthorizationHandler = clientAuthorizationHandler
-        self.onClientConnectionsChanged = onClientConnectionsChanged
-        self.onChatPages = onChatPages
+        self.init(
+            socketURL: socketURL, dispatcher: nil, dispatcherSource: .factory(dispatcherFactory),
+            sessionNonce: sessionNonce, requireNonceHandshake: requireNonceHandshake,
+            preAuthTimeoutSeconds: preAuthTimeoutSeconds, allowWorkspaceTools: false,
+            excludedToolNamesProvider: { [] }, policyContextProvider: policyContextProvider,
+            targetTabPolicyContextProvider: targetTabPolicyContextProvider,
+            clientAuthorizationHandler: clientAuthorizationHandler,
+            onClientConnectionsChanged: onClientConnectionsChanged, onChatPages: onChatPages)
     }
 
     public static func generate256BitNonce() -> String {
         var bytes = [UInt8](repeating: 0, count: 32)
-        let status = SecRandomCopyBytes(kSecRandomDefault, bytes.count, &bytes)
-        if status != errSecSuccess {
-            for i in bytes.indices {
-                bytes[i] = UInt8.random(in: 0...255)
-            }
+        if SecRandomCopyBytes(kSecRandomDefault, bytes.count, &bytes) != errSecSuccess {
+            for i in bytes.indices { bytes[i] = UInt8.random(in: 0...255) }
         }
-        return bytes.map { String(format: "%02x", $0) }.joined()
+        var hex = [UInt8](repeating: 0, count: 64)
+        for i in bytes.indices {
+            hex[i * 2] = hexDigits[Int(bytes[i] >> 4)]
+            hex[i * 2 + 1] = hexDigits[Int(bytes[i] & 0x0F)]
+        }
+        return String(decoding: hex, as: UTF8.self)
     }
 
     public var isListening: Bool { serverFD >= 0 }
@@ -294,7 +298,8 @@ public actor OhmUnixMCPServer {
     /// Returns the persistent key, creating it atomically (`0600`, inside the private `0700` `run/` directory) when
     /// missing. A key with loose permissions is treated as leaked and replaced.
     public static func loadOrCreatePersistentKey(at url: URL = OhmUnixMCPServer.defaultKeyURL) throws -> String {
-        try ensurePrivateDirectory(url.deletingLastPathComponent())
+        let dir = url.deletingLastPathComponent()
+        try ensurePrivateDirectory(dir)
         if let existing = readPersistentKey(at: url) { return existing }
         var st = stat()
         if lstat(url.path, &st) == 0 {
@@ -302,22 +307,19 @@ public actor OhmUnixMCPServer {
             unlink(url.path)
         }
         let key = generate256BitNonce()
-        let tmp = url.deletingLastPathComponent().appendingPathComponent(
-            ".mcp.key.\(getpid()).\(UUID().uuidString.prefix(8))")
+        let tmp = dir.appendingPathComponent(".mcp.key.\(getpid()).\(UUID().uuidString.prefix(8))")
         let fd = open(tmp.path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0o600)
-        guard fd >= 0 else { throw OhmUnixMCPError.directoryPermissionFailed(url.deletingLastPathComponent().path) }
+        guard fd >= 0 else { throw OhmUnixMCPError.directoryPermissionFailed(dir.path) }
         let written = OhmMCPStdioBridge.writeAll(fd: fd, data: Data((key + "\n").utf8))
         fchmod(fd, 0o600)
         fsync(fd)
         close(fd)
         defer { unlink(tmp.path) }
-        guard written else { throw OhmUnixMCPError.directoryPermissionFailed(url.deletingLastPathComponent().path) }
+        guard written else { throw OhmUnixMCPError.directoryPermissionFailed(dir.path) }
         // `link` fails if another process created the key first; then that key wins.
-        if link(tmp.path, url.path) != 0, let winner = readPersistentKey(at: url) {
-            return winner
-        }
+        if link(tmp.path, url.path) != 0, let winner = readPersistentKey(at: url) { return winner }
         guard let stored = readPersistentKey(at: url) else {
-            throw OhmUnixMCPError.directoryPermissionFailed(url.deletingLastPathComponent().path)
+            throw OhmUnixMCPError.directoryPermissionFailed(dir.path)
         }
         return stored
     }
@@ -645,9 +647,8 @@ public actor OhmUnixMCPServer {
                 guard let frame else { break }
                 let useContentLength = frame.isContentLength
                 guard let req = try? JSONSerialization.jsonObject(with: frame.payload) as? [String: Any] else {
-                    session.send(
-                        OhmMCPProtocol.error(id: NSNull(), code: -32700, message: "Parse error"),
-                        useContentLength: useContentLength)
+                    session.sendError(
+                        id: NSNull(), code: -32700, message: "Parse error", useContentLength: useContentLength)
                     continue
                 }
 
@@ -666,11 +667,9 @@ public actor OhmUnixMCPServer {
                 if method == "ohm_auth" {
                     let provided = (params?["nonce"] as? String) ?? ""
                     guard constantTimeEquals(provided, context.expectedNonce) else {
-                        session.send(
-                            OhmMCPProtocol.error(
-                                id: rpcID.foundationValue, code: -32001, message: "Invalid session nonce"),
-                            useContentLength: useContentLength
-                        )
+                        session.sendError(
+                            id: rpcID.foundationValue, code: -32001, message: "Invalid session nonce",
+                            useContentLength: useContentLength)
                         return
                     }
                     let identity = MCPClientIdentity(
@@ -684,15 +683,13 @@ public actor OhmUnixMCPServer {
                         clientPID: (params?["clientPID"] as? NSNumber)?.int32Value,
                         peerPID: session.peerPID,
                         chatID: (params?["chatID"] as? String).flatMap(UUID.init(uuidString:)),
-                        spaceID: (params?["spaceID"] as? String).flatMap(UUID.init(uuidString:))
-                    )
+                        spaceID: (params?["spaceID"] as? String).flatMap(UUID.init(uuidString:)))
                     if let handler = context.clientAuthorizationHandler,
                         case .deny(let reason) = blockingAwait({ await handler(identity) })
                     {
-                        session.send(
-                            OhmMCPProtocol.error(id: rpcID.foundationValue, code: -32003, message: reason),
-                            useContentLength: useContentLength
-                        )
+                        session.sendError(
+                            id: rpcID.foundationValue, code: -32003, message: reason,
+                            useContentLength: useContentLength)
                         return
                     }
                     isAuthenticated = true
@@ -700,23 +697,15 @@ public actor OhmUnixMCPServer {
                     context.notifyClientsChanged()
                     session.send(
                         OhmMCPProtocol.result(
-                            id: rpcID.foundationValue,
-                            [
-                                "authenticated": true,
-                                "connectionID": session.id.uuidString,
-                            ]),
-                        useContentLength: useContentLength
-                    )
+                            id: rpcID.foundationValue, ["authenticated": true, "connectionID": session.id.uuidString]),
+                        useContentLength: useContentLength)
                     continue
                 }
 
                 if !isAuthenticated {
-                    session.send(
-                        OhmMCPProtocol.error(
-                            id: rpcID.foundationValue, code: -32001,
-                            message: "Unauthorized: ohm_auth nonce handshake required"),
-                        useContentLength: useContentLength
-                    )
+                    session.sendError(
+                        id: rpcID.foundationValue, code: -32001,
+                        message: "Unauthorized: ohm_auth nonce handshake required", useContentLength: useContentLength)
                     return
                 }
 
@@ -724,20 +713,15 @@ public actor OhmUnixMCPServer {
                 // assistant turn) take 1x, not Nx; JSON-RPC replies are matched by id, so order is free.
                 let boxedParams = SendableParams(params)
                 inFlight.enter()
-                let launchedToken = session.launch(
-                    id: rpcID, method: method, useContentLength: useContentLength
-                ) { token in
+                let launchedToken = session.launch(id: rpcID, method: method, useContentLength: useContentLength) {
+                    token in
                     defer {
                         _ = session.finish(rpcID, token: token)
                         inFlight.leave()
                     }
                     let response = await handleMCPMethod(
-                        method: method,
-                        id: rpcID.foundationValue,
-                        params: boxedParams.value,
-                        session: session,
-                        context: context
-                    )
+                        method: method, id: rpcID.foundationValue, params: boxedParams.value,
+                        session: session, context: context)
                     // A cancelled or revoked request was already settled; per MCP, cancelled ones get no reply.
                     if session.finish(rpcID, token: token) {
                         session.send(response, useContentLength: useContentLength)
@@ -745,9 +729,8 @@ public actor OhmUnixMCPServer {
                 }
                 if launchedToken == nil {
                     inFlight.leave()
-                    session.send(
-                        OhmMCPProtocol.error(
-                            id: rpcID.foundationValue, code: -32600, message: "Duplicate active request id"),
+                    session.sendError(
+                        id: rpcID.foundationValue, code: -32600, message: "Duplicate active request id",
                         useContentLength: useContentLength)
                 }
             }
@@ -871,13 +854,11 @@ public actor OhmUnixMCPServer {
     }
 
     public static func constantTimeEquals(_ lhs: String, _ rhs: String) -> Bool {
-        let a = Array(lhs.utf8)
-        let b = Array(rhs.utf8)
+        let a = lhs.utf8
+        let b = rhs.utf8
         guard a.count == b.count else { return false }
         var diff: UInt8 = 0
-        for i in a.indices {
-            diff |= (a[i] ^ b[i])
-        }
+        for (x, y) in zip(a, b) { diff |= x ^ y }
         return diff == 0
     }
 }
@@ -967,8 +948,11 @@ final class ClientSession: Sendable {
         guard let body = try? JSONSerialization.data(withJSONObject: object, options: [.withoutEscapingSlashes]) else {
             return
         }
-        let frame = MCPJSONRPCFraming.encodeFrame(payload: body, useContentLength: useContentLength)
-        socket.write(frame)
+        socket.write(MCPJSONRPCFraming.encodeFrame(payload: body, useContentLength: useContentLength))
+    }
+
+    func sendError(id: Any, code: Int, message: String, useContentLength: Bool) {
+        send(OhmMCPProtocol.error(id: id, code: code, message: message), useContentLength: useContentLength)
     }
 
     fileprivate func dispatcher(from source: DispatcherSource) async -> AgentToolDispatcher {
@@ -1020,22 +1004,21 @@ final class ClientSession: Sendable {
         state.withLock { $0.inFlight.removeValue(forKey: id) }?.task.cancel()
     }
 
-    /// Cancels every currently running request task without tearing down the persistent socket.
-    func cancelAllInFlight() {
-        let pending = state.withLock { s -> [MCPRequestID: InFlight] in
+    private func drainInFlight() -> [MCPRequestID: InFlight] {
+        state.withLock { s in
             defer { s.inFlight.removeAll() }
             return s.inFlight
         }
-        for (_, entry) in pending { entry.task.cancel() }
+    }
+
+    /// Cancels every currently running request task without tearing down the persistent socket.
+    func cancelAllInFlight() {
+        for (_, entry) in drainInFlight() { entry.task.cancel() }
     }
 
     /// Answers every in-flight request with the stop payload, cancels their work, and hangs up.
     func stop() {
-        let pending = state.withLock { s -> [MCPRequestID: InFlight] in
-            defer { s.inFlight.removeAll() }
-            return s.inFlight
-        }
-        for (requestID, entry) in pending {
+        for (requestID, entry) in drainInFlight() {
             entry.task.cancel()
             send(
                 OhmMCPProtocol.stoppedReply(id: requestID.foundationValue, method: entry.method),
@@ -1098,9 +1081,10 @@ private final class ClientRegistry: Sendable {
         }
     }
 
+    private var allSessions: [ClientSession] { state.withLock { Array($0.sessions.values) } }
+
     func cancelAllInFlight() {
-        let sessions = state.withLock { Array($0.sessions.values) }
-        for session in sessions { session.cancelAllInFlight() }
+        for session in allSessions { session.cancelAllInFlight() }
     }
 
     func stopEveryone() {
@@ -1124,17 +1108,10 @@ private final class ClientRegistry: Sendable {
     func resume() { state.withLock { $0.stopped = .peers([]) } }
 
     func connectedClients() -> [MCPConnectedClient] {
-        let sessions = state.withLock { Array($0.sessions.values) }
-        return
-            sessions
-            .compactMap { session in
-                session.identity.map { MCPConnectedClient(identity: $0, connectedAt: session.connectedAt) }
-            }
-            .sorted { $0.connectedAt < $1.connectedAt }
+        allSessions.compactMap { session in
+            session.identity.map { MCPConnectedClient(identity: $0, connectedAt: session.connectedAt) }
+        }.sorted { $0.connectedAt < $1.connectedAt }
     }
 
-    func hasActiveRequests() -> Bool {
-        let sessions = state.withLock { Array($0.sessions.values) }
-        return sessions.contains { $0.hasInFlightRequests }
-    }
+    func hasActiveRequests() -> Bool { allSessions.contains { $0.hasInFlightRequests } }
 }
