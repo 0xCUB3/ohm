@@ -4,7 +4,14 @@ import SwiftUI
 /// Renders zero pixels when idle (`running + blocked == 0`).
 struct OrbitMobileAgentBeadsPill: View {
     let model: MobileBrowserRootModel
-    let onPresentAgents: () -> Void
+
+    // Every view that reads an object from the environment is made again with
+    // what is around it, so the bar that moves has this one instead.
+    var body: some View { OrbitMobileAgentBeads(model: model) }
+}
+
+private struct OrbitMobileAgentBeads: View {
+    let model: MobileBrowserRootModel
 
     @Environment(OhmIntelligenceHost.self) private var ohm: OhmIntelligenceHost?
 
@@ -12,14 +19,12 @@ struct OrbitMobileAgentBeadsPill: View {
         model.browser.isPrivateBrowsing || model.selectedSpaceIsLocked
     }
 
-    private var liveThreads: [BrowserAskThread] {
-        Self.liveThreads(ohm: ohm, isBlocked: isBlocked)
-    }
-
     var body: some View {
-        let threads = liveThreads
+        let threads = Self.liveThreads(ohm: ohm, isBlocked: isBlocked)
         if !isBlocked, !threads.isEmpty {
-            Button(action: onPresentAgents) {
+            Button {
+                model.send(.present(.agents))
+            } label: {
                 HStack(spacing: 4) {
                     ForEach(Array(threads.prefix(4))) { thread in
                         if thread.pendingApproval != nil {
@@ -83,7 +88,7 @@ struct OrbitMobileAgentsSheet: View {
     }
 
     private var liveThreads: [BrowserAskThread] {
-        OrbitMobileAgentBeadsPill.liveThreads(
+        OrbitMobileAgentBeads.liveThreads(
             ohm: ohm, isBlocked: isBlocked)
     }
 

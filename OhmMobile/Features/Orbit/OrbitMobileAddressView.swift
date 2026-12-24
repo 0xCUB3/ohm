@@ -62,6 +62,12 @@ struct OrbitMobileAddressView: View {
         case archive
     }
 
+    /// What the field offers for the words in it, worked out once for all that shows it.
+    private struct Offer {
+        var completion: AddressCompletion?
+        var sections: [OrbitMobileAddressSuggestions.Section] = []
+    }
+
     // MARK: - Static Variables
 
     private static let rowIconSize: CGFloat = 30
@@ -113,11 +119,19 @@ struct OrbitMobileAddressView: View {
             togglePrivateBrowsing: togglePrivateBrowsing)
     }
 
+    private var offer: Offer {
+        guard !isAsking else { return Offer() }
+        let suggestions = suggestions
+        let completion = suggestions.completion
+        return Offer(completion: completion, sections: suggestions.sections(with: completion))
+    }
+
     // MARK: - Body
 
     var body: some View {
+        let offer = offer
         Group {
-            if isCompact { compactBody } else { regularBody }
+            if isCompact { compactBody(offer) } else { regularBody(offer) }
         }
         // One modal, rather than a trait on every part of it, which would
         // leave VoiceOver only the last one.
@@ -149,11 +163,11 @@ struct OrbitMobileAddressView: View {
 
     // MARK: - Actions - iPhone
 
-    private var compactBody: some View {
+    private func compactBody(_ offer: Offer) -> some View {
         ZStack(alignment: .bottom) {
-            compactStack
+            compactStack(offer)
             if !isFindingChat {
-                compactBar.onGeometryChange(for: CGFloat.self) {
+                compactBar(offer).onGeometryChange(for: CGFloat.self) {
                     $0.size.height
                 } action: {
                     compactBarHeight = $0
@@ -162,7 +176,7 @@ struct OrbitMobileAddressView: View {
         }
     }
 
-    private var compactStack: some View {
+    private func compactStack(_ offer: Offer) -> some View {
         ZStack {
             // The page would show through as one gives way to the other.
             Color(uiColor: .systemBackground)
@@ -172,13 +186,12 @@ struct OrbitMobileAddressView: View {
                     expand: model.openAskTab)
             } else {
                 NavigationStack {
-                    compactContent
+                    compactContent(offer)
                         .safeAreaBar(edge: .bottom, spacing: 0) { Color.clear.frame(height: compactBarHeight) }
                         .toolbar(showsLibrary ? .visible : .hidden, for: .navigationBar)
                         // Behind the content, which ends at the keyboard while it leaves.
                         .containerBackground(
-                            Color(
-                                uiColor: suggestions.sections.isEmpty ? .systemGroupedBackground : .systemBackground),
+                            Color(uiColor: offer.sections.isEmpty ? .systemGroupedBackground : .systemBackground),
                             for: .navigation
                         )
                         .navigationBarTitleDisplayMode(.inline)
@@ -196,14 +209,13 @@ struct OrbitMobileAddressView: View {
     }
 
     @ViewBuilder
-    private var compactContent: some View {
-        let sections = suggestions.sections
-        if sections.isEmpty {
+    private func compactContent(_ offer: Offer) -> some View {
+        if offer.sections.isEmpty {
             libraryContent
                 .scrollDismissesKeyboard(.interactively)
                 .background(Color(uiColor: .systemGroupedBackground))
         } else {
-            suggestionList(sections)
+            suggestionList(offer.sections)
                 .background(Color(uiColor: .systemBackground))
         }
     }
@@ -234,7 +246,7 @@ struct OrbitMobileAddressView: View {
         .frame(width: max(0, width - 32))
     }
 
-    private var compactBar: some View {
+    private func compactBar(_ offer: Offer) -> some View {
         let height = OrbitMobileTokens.iphoneCapsuleHeight
         let openWidth = presentation.isKeyboardShown ? windowWidth - 16 : OrbitMobileTokens.iphoneBarWidth
         let barWidth = min(OrbitMobileTokens.iphoneBarWidth, windowWidth - 32)
@@ -253,7 +265,7 @@ struct OrbitMobileAddressView: View {
                 HStack(alignment: .bottom, spacing: isExpanded ? 8 : 0) {
                     // The field is laid out at its full width throughout, so
                     // its text stays put while the glass opens around it.
-                    field
+                    field(offer)
                         .opacity(isOpen ? 1 : 0)
                         .overlay {
                             Text(verbatim: model.addressTitle)
@@ -291,14 +303,14 @@ struct OrbitMobileAddressView: View {
     // MARK: - Actions - iPad
 
     @ViewBuilder
-    private var regularBody: some View {
-        if floatsOverPage { floatingBody } else { barBody }
+    private func regularBody(_ offer: Offer) -> some View {
+        if floatsOverPage { floatingBody(offer) } else { barBody(offer) }
     }
 
     /// The toolbar's own field, open where it is, with what it offers in a panel under it.
-    private var barBody: some View {
+    private func barBody(_ offer: Offer) -> some View {
         GeometryReader { proxy in
-            let sections = suggestions.sections
+            let sections = offer.sections
             let origin = proxy.frame(in: .global).origin
             let bar = (model.barField.map { $0.convert($0.bounds, to: nil) } ?? .zero)
                 .offsetBy(dx: -origin.x, dy: -origin.y)
@@ -314,7 +326,7 @@ struct OrbitMobileAddressView: View {
                     .accessibilityHidden(true)
                 VStack(spacing: 8) {
                     // Laid out at its full width throughout, so its text stays put while the glass opens around it.
-                    field
+                    field(offer)
                         .frame(width: openWidth)
                         .frame(minHeight: bar.height)
                         .opacity(isOpen ? 1 : 0)
@@ -353,9 +365,9 @@ struct OrbitMobileAddressView: View {
     }
 
     /// The field over the page, in one card with what it offers, when the bar it belongs to is the sidebar.
-    private var floatingBody: some View {
+    private func floatingBody(_ offer: Offer) -> some View {
         GeometryReader { proxy in
-            let sections = suggestions.sections
+            let sections = offer.sections
             ZStack(alignment: .top) {
                 Color.black.opacity(isOpen ? 0.24 : 0)
                     .contentShape(.rect)
@@ -363,7 +375,7 @@ struct OrbitMobileAddressView: View {
                     .onTapGesture { model.send(.close) }
                     .accessibilityHidden(true)
                 VStack(spacing: 0) {
-                    field
+                    field(offer)
                         .frame(minHeight: OrbitMobileTokens.ipadFieldHeight)
                         .padding(.horizontal, 12)
                         .padding(.vertical, 9)
@@ -384,7 +396,7 @@ struct OrbitMobileAddressView: View {
 
     // MARK: - Actions - Field
 
-    private var field: some View {
+    private func field(_ offer: Offer) -> some View {
         HStack(alignment: .bottom, spacing: 8) {
             if !isCompact {
                 Image(systemName: isAsking ? "sparkles" : "magnifyingglass")
@@ -399,7 +411,7 @@ struct OrbitMobileAddressView: View {
             } else {
                 OrbitMobileSearchField(
                     model: model, completes: $completes,
-                    completion: selectedIndex ?? 0 == 0 ? suggestions.completion : nil
+                    completion: selectedIndex ?? 0 == 0 ? offer.completion : nil
                 ) { submitSelection() }
                 .frame(
                     height: isCompact ? OrbitMobileTokens.iphoneCapsuleHeight : OrbitMobileTokens.ipadFieldHeight)
@@ -522,11 +534,11 @@ struct OrbitMobileAddressView: View {
     }
 
     private func submitSelection() {
-        if let row = selectedRow(in: suggestions.sections) { row.action() } else { model.send(.submit) }
+        if let row = selectedRow(in: offer.sections) { row.action() } else { model.send(.submit) }
     }
 
     private func moveSelection(by step: Int) -> KeyPress.Result {
-        let count = suggestions.sections.reduce(0) { $0 + $1.rows.count }
+        let count = offer.sections.reduce(0) { $0 + $1.rows.count }
         guard !isAsking, count > 0 else { return .ignored }
         selectedIndex = ((selectedIndex ?? 0) + step + count) % count
         return .handled

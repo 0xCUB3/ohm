@@ -57,10 +57,12 @@ struct OrbitMobileAddressSuggestions {
             for: text, historyURLs: space.groupHistory.map(\.url), tabURLs: space.tabs.models.compactMap(\.url))
     }
 
-    var sections: [Section] {
+    /// What it offers, with `completion` first. Both are worked out from the
+    /// whole history, so a view asks for each once.
+    func sections(with completion: AddressCompletion?) -> [Section] {
         guard !model.selectedSpaceIsLocked, isSearching else { return [] }
         if trimmedText.hasPrefix("?"), canAsk { return [question] }
-        let sections = trimmedText.hasPrefix(">") ? [commands] : searchSections
+        let sections = trimmedText.hasPrefix(">") ? [commands] : searchSections(with: completion)
         return sections.filter { !$0.rows.isEmpty }
     }
 
@@ -86,7 +88,7 @@ struct OrbitMobileAddressSuggestions {
         }
     }
 
-    private var searchSections: [Section] {
+    private func searchSections(with completion: AddressCompletion?) -> [Section] {
         guard let origin else { return [] }
         let raw = trimmedText
         let items = engine.mappedNavigationItems(

@@ -1,54 +1,110 @@
 import SwiftUI
 import UIKit
 
+/// A window's way into Private Browsing and out of it, which its scene owns.
+///
+/// It stays one object while the window shows its browser, so views it is
+/// handed to compare equal, as ones with a closure never do, and aren't made
+/// again whenever the window is.
+@MainActor
+final class MobilePrivateBrowsingSwitch {
+    let toggle: () -> Void
+    /// Opens an address there, or nil inside Private Browsing itself.
+    let open: ((URL) -> Void)?
+
+    init(toggle: @escaping () -> Void, open: ((URL) -> Void)?) {
+        self.toggle = toggle
+        self.open = open
+    }
+}
+
 /// Top-level Orbit Browser mobile shell switching cleanly between `OrbitIPadShellView`
 /// (`.regular` width) and `OrbitIPhoneShellView` (`.compact` width) while preserving
 /// all Core lifecycle, content blocking, downloads, Settings, private browsing,
 /// onboarding handoff, and hardware keyboard command integration.
 struct OrbitMobileShellView: View {
+    // MARK: - Variables
+
     let model: MobileBrowserRootModel
     let dataDeleter: any BrowserSpaceDataDeleting
     let transientBrowsing: BrowserTransientBrowsingCoordinator
-    let togglePrivateBrowsing: () -> Void
 
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
-    @Environment(\.verticalSizeClass) private var verticalSizeClass
     @Environment(\.layoutDirection) private var layoutDirection
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Environment(\.mobileOpenInPrivateBrowsing) private var openInPrivateBrowsing
 
+    @State private var privateBrowsing: MobilePrivateBrowsingSwitch
     @State private var windowWidth: CGFloat = 0
 
     private var browser: BrowserStore { model.browser }
-    private var pages: MobileBrowserPageStore { model.pages }
-    private var spaceAccess: BrowserSpaceAccessController { model.spaceAccess }
-
     private var isCompact: Bool { horizontalSizeClass != .regular }
-    private var hasDownloads: Bool { !model.selectedUtilityDownloads.isEmpty }
 
-    var body: some View {
-        shellStack
-            .focusedSceneValue(
-                \.mobileBrowserCommandContext,
-                MobileBrowserCommandContext(
-                    model: model, transientBrowsing: transientBrowsing, layoutDirection: layoutDirection,
-                    toggleSidebar: { if !isCompact { model.toggleSidebar() } },
-                    togglePrivateBrowsing: togglePrivateBrowsing, openInPrivateBrowsing: openInPrivateBrowsing)
-            )
-            .sheet(item: sheet) { sheetContent(for: $0) }
-            .onChange(of: isCompact, initial: true) { _, isCompact in model.isWide = !isCompact }
-            .modifier(
-                MobileDownloadRiskConfirmationModifier(
-                    confirmation: pages.downloadRiskConfirmation,
-                    profileIDs: Set(browser.spaceModels.map(\.profileID)))
-            )
-            .modifier(MobileBrowserRootLifecycleModifier(model: model))
-            .modifier(
-                OrbitMobileShellObservers(
-                    model: model, transientBrowsing: transientBrowsing, windowWidth: $windowWidth))
+    // MARK: - Initializers
+
+    init(
+        model: MobileBrowserRootModel,
+        dataDeleter: any BrowserSpaceDataDeleting,
+        transientBrowsing: BrowserTransientBrowsingCoordinator,
+        togglePrivateBrowsing: @escaping () -> Void,
+        openInPrivateBrowsing: ((URL) -> Void)? = nil
+    ) {
+        self.model = model
+        self.dataDeleter = dataDeleter
+        self.transientBrowsing = transientBrowsing
+        _privateBrowsing = State(
+            initialValue: MobilePrivateBrowsingSwitch(toggle: togglePrivateBrowsing, open: openInPrivateBrowsing))
     }
 
-    private var shellStack: some View {
+    // MARK: - Body
+
+    var body: some View {
+        OrbitMobileShellStack(
+            model: model, transientBrowsing: transientBrowsing, isCompact: isCompact, windowWidth: windowWidth,
+            privateBrowsing: privateBrowsing
+        )
+        .focusedSceneValue(
+            \.mobileBrowserCommandContext,
+            MobileBrowserCommandContext(
+                model: model, transientBrowsing: transientBrowsing, layoutDirection: layoutDirection,
+                toggleSidebar: { if !isCompact { model.toggleSidebar() } },
+                togglePrivateBrowsing: privateBrowsing.toggle, openInPrivateBrowsing: privateBrowsing.open)
+        )
+        .modifier(OrbitMobileShellSheets(model: model, dataDeleter: dataDeleter))
+        .onChange(of: isCompact, initial: true) { _, isCompact in model.isWide = !isCompact }
+        .modifier(
+            MobileDownloadRiskConfirmationModifier(
+                confirmation: model.pages.downloadRiskConfirmation,
+                profileIDs: Set(browser.spaceModels.map(\.profileID)))
+        )
+        .modifier(MobileBrowserRootLifecycleModifier(model: model))
+        .modifier(
+            OrbitMobileShellObservers(
+                model: model, transientBrowsing: transientBrowsing, windowWidth: $windowWidth))
+    }
+}
+
+/// The window's browser and what lies over it. It reads the presentation,
+/// which changes with every letter typed, and hands the shells only the parts
+/// they show, so typing makes nothing under the field again.
+private struct OrbitMobileShellStack: View {
+    // MARK: - Variables
+
+    let model: MobileBrowserRootModel
+    let transientBrowsing: BrowserTransientBrowsingCoordinator
+    let isCompact: Bool
+    let windowWidth: CGFloat
+    let privateBrowsing: MobilePrivateBrowsingSwitch
+
+    @Environment(\.verticalSizeClass) private var verticalSizeClass
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private var pages: MobileBrowserPageStore { model.pages }
+
+    // MARK: - Body
+
+    var body: some View {
+        let presentation = model.presentation
+        let isComposing = presentation.isComposing
+        let hasDownloads = !model.selectedUtilityDownloads.isEmpty
         ZStack {
             Group {
                 if isCompact {
@@ -56,22 +112,28 @@ struct OrbitMobileShellView: View {
                         model: model,
                         transientBrowsing: transientBrowsing,
                         hasActiveDownloads: hasDownloads,
-                        onTogglePrivateBrowsing: togglePrivateBrowsing
+                        presentedBars: presentation.bars,
+                        isKeyboardShown: presentation.isKeyboardShown,
+                        canAsk: presentation.conversation != nil,
+                        privateBrowsing: privateBrowsing
                     )
+                    .equatable()
                 } else {
                     OrbitIPadShellView(
                         model: model,
                         transientBrowsing: transientBrowsing,
                         hasActiveDownloads: hasDownloads,
-                        onTogglePrivateBrowsing: togglePrivateBrowsing
+                        isComposing: isComposing,
+                        privateBrowsing: privateBrowsing
                     )
+                    .equatable()
                 }
             }
-            .accessibilityHidden(model.presentation.isComposing)
+            .accessibilityHidden(isComposing)
             // On iPad the toolbar and its tabs keep working around the field.
-            .allowsHitTesting(!model.presentation.isComposing || !isCompact && !model.showsSidebar)
+            .allowsHitTesting(!isComposing || !isCompact && !model.showsSidebar)
 
-            if !model.selectedSpaceIsLocked, !model.presentation.isComposing,
+            if !model.selectedSpaceIsLocked, !isComposing,
                 let picker = pages.activePage?.elementPicker, picker.isActive
             {
                 BrowserElementPickerBar(picker: picker)
@@ -81,7 +143,7 @@ struct OrbitMobileShellView: View {
                     .zIndex(20)
             }
 
-            OrbitMobileAddressPresenter(isPresented: model.presentation.isComposing) { isOpen in
+            OrbitMobileAddressPresenter(isPresented: isComposing) { isOpen in
                 OrbitMobileAddressView(
                     model: model,
                     isOpen: isOpen,
@@ -89,7 +151,7 @@ struct OrbitMobileShellView: View {
                     floatsOverPage: !isCompact && model.showsSidebar,
                     windowWidth: windowWidth,
                     toggleLayout: isCompact ? nil : { model.toggleSidebar() },
-                    togglePrivateBrowsing: togglePrivateBrowsing
+                    togglePrivateBrowsing: privateBrowsing.toggle
                 )
             }
             .zIndex(30)
@@ -112,7 +174,18 @@ struct OrbitMobileShellView: View {
         }
     }
 
-    // MARK: - Actions - Sheets
+}
+
+/// The window's one sheet.
+private struct OrbitMobileShellSheets: ViewModifier {
+    // MARK: - Variables
+
+    let model: MobileBrowserRootModel
+    let dataDeleter: any BrowserSpaceDataDeleting
+
+    private var browser: BrowserStore { model.browser }
+    private var pages: MobileBrowserPageStore { model.pages }
+    private var spaceAccess: BrowserSpaceAccessController { model.spaceAccess }
 
     /// The one sheet up. SwiftUI clears it when the person drags it away,
     /// which ends that sheet and never one that replaced it.
@@ -123,6 +196,14 @@ struct OrbitMobileShellView: View {
             set: { if $0 == nil, let shown { model.send(.dismissed(shown)) } }
         )
     }
+
+    // MARK: - Body
+
+    func body(content: Content) -> some View {
+        content.sheet(item: sheet) { sheetContent(for: $0) }
+    }
+
+    // MARK: - Actions - Sheets
 
     @ViewBuilder
     private func sheetContent(for sheet: BrowserPresentation.Sheet) -> some View {
@@ -158,8 +239,6 @@ struct OrbitMobileShellView: View {
             OrbitIPadToolbarSheet(model: model, arrangement: .shared, dismiss: dismiss)
         }
     }
-
-    // MARK: - Actions
 }
 
 private struct OrbitMobileShellObservers: ViewModifier {
@@ -196,10 +275,7 @@ private struct OrbitMobileShellObservers: ViewModifier {
             .onChange(of: model.selectedPage?.find.isPresented == true) { _, isPresented in
                 model.send(.findChanged(isPresented: isPresented))
             }
-            .onChange(of: model.askStore != nil && model.presentation.threadID != nil && model.shownChat == nil) {
-                model.reconcileChat()
-            }
-            .onChange(of: model.requestedChat, initial: true) { model.openRequestedChat() }
+            .modifier(OrbitMobileChatObservers(model: model))
             .onChange(of: scenePhase) { _, phase in if phase == .background { model.send(.sceneChanged) } }
             .onReceive(NotificationCenter.default.publisher(for: UIApplication.didReceiveMemoryWarningNotification)) {
                 _ in model.tabPictures.forgetAll()
@@ -222,6 +298,20 @@ private struct OrbitMobileShellObservers: ViewModifier {
                 windowWidth = size.width
                 if size.width > 0 { model.send(.sceneChanged) }
             }
+    }
+}
+
+/// Follows Ask's chats, which change with every word of a reply, apart from
+/// everything else the window follows.
+private struct OrbitMobileChatObservers: ViewModifier {
+    let model: MobileBrowserRootModel
+
+    func body(content: Content) -> some View {
+        content
+            .onChange(of: model.askStore != nil && model.presentation.threadID != nil && model.shownChat == nil) {
+                model.reconcileChat()
+            }
+            .onChange(of: model.requestedChat, initial: true) { model.openRequestedChat() }
     }
 }
 

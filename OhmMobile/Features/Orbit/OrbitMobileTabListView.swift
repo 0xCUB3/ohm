@@ -40,8 +40,11 @@ struct OrbitSpacePickerButton: View {
     // MARK: - Variables
 
     let model: MobileBrowserRootModel
-    let onTogglePrivateBrowsing: () -> Void
-    var onCustomizeToolbar: (() -> Void)? = nil
+    let privateBrowsing: MobilePrivateBrowsingSwitch
+    /// Whether it is in the iPad's toolbar, which its menu customizes.
+    var isInToolbar = false
+    /// Whether it is an item of another menu, where it is named for what it holds.
+    var isInMenu = false
 
     private var currentSpace: SpaceModel? { model.browser.shownSpace }
 
@@ -59,17 +62,15 @@ struct OrbitSpacePickerButton: View {
 
             Section {
                 OrbitMobilePrivateBrowsingButton(
-                    isPrivate: model.browser.isPrivateBrowsing, toggle: onTogglePrivateBrowsing)
+                    isPrivate: model.browser.isPrivateBrowsing, toggle: privateBrowsing.toggle)
                 Button("Settings", systemImage: "gearshape") { model.openSettings() }
                     .disabled(model.selectedSpaceIsLocked)
-                if let onCustomizeToolbar {
-                    Button("Customize Toolbar…", systemImage: "slider.horizontal.3", action: onCustomizeToolbar)
-                }
+                if isInToolbar { OrbitIPadCustomizeToolbarButton(model: model) }
             }
             .labelStyle(.titleAndIcon)
         } label: {
             Label(
-                currentSpace?.settings.name ?? String(localized: "Space"),
+                isInMenu ? String(localized: "Spaces") : currentSpace?.settings.name ?? String(localized: "Space"),
                 systemImage: model.browser.isPrivateBrowsing ? "hand.raised" : "square.grid.2x2"
             )
             .lineLimit(1)
@@ -80,6 +81,26 @@ struct OrbitSpacePickerButton: View {
                 ? Text("Private Browsing")
                 : Text(currentSpace?.settings.name ?? String(localized: "Space"))
         )
+    }
+}
+
+/// The pages behind the shown one, or those after it, as a menu's items.
+struct OrbitMobileHistoryItems: View {
+    let model: MobileBrowserRootModel
+    let page: MobileBrowserPage
+    let isForward: Bool
+
+    private var items: [BrowserNavigationHistoryItem] { isForward ? page.forwardHistory : page.backHistory }
+
+    var body: some View {
+        ForEach(items) { item in
+            Button {
+                guard model.selectedPage === page, items.contains(item) else { return }
+                page.goToHistory(item)
+            } label: {
+                Label(item.title, systemImage: "globe")
+            }
+        }
     }
 }
 
@@ -288,7 +309,6 @@ struct OrbitUnboxedTabListView: View {
 
     let model: MobileBrowserRootModel
     let space: SpaceModel
-    let onSelectTab: (UUID) -> Void
 
     // MARK: - Body
 
@@ -296,7 +316,7 @@ struct OrbitUnboxedTabListView: View {
         let savedEntries = Self.savedEntries(in: space)
         List {
             if !space.shownPins.isEmpty, !model.spaceAccess.isLocked(space) {
-                OrbitFavoritesGridView(model: model, onSelect: onSelectTab)
+                OrbitFavoritesGridView(model: model, onSelect: model.selectTab)
                     .modifier(OrbitMobileBareRow(top: 4, bottom: 6))
             }
             ForEach(savedEntries, content: row)
@@ -380,7 +400,7 @@ struct OrbitUnboxedTabListView: View {
     // MARK: - Subviews
 
     private func row(_ entry: OrbitMobileTabListRow.Entry) -> some View {
-        OrbitMobileTabListRow(entry: entry, model: model, space: space, onSelectTab: onSelectTab)
+        OrbitMobileTabListRow(entry: entry, model: model, space: space, onSelectTab: model.selectTab)
             .modifier(OrbitMobileBareRow())
     }
 

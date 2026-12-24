@@ -23,7 +23,7 @@ struct OrbitMobileExtensionsMenuSection: View {
             let enabled = extensions.installed(in: space).filter(\.enabled)
             Section("Extensions") {
                 ForEach(enabled) { item in
-                    extensionButton(item, extensions: extensions, space: space)
+                    OrbitMobileExtensionMenuButton(item: item, model: model, extensions: extensions, space: space)
                 }
                 Button("Manage Extensions…", systemImage: "puzzlepiece.extension") {
                     model.openSettings(section: .extensions)
@@ -32,12 +32,18 @@ struct OrbitMobileExtensionsMenuSection: View {
             .labelStyle(.titleAndIcon)
         }
     }
+}
 
-    private func extensionButton(
-        _ item: InstalledExtension, extensions: BrowserExtensions, space: SpaceModel
-    ) -> some View {
+/// An extension as an item of a menu, which runs it on the shown page.
+struct OrbitMobileExtensionMenuButton: View {
+    let item: InstalledExtension
+    let model: MobileBrowserRootModel
+    let extensions: BrowserExtensions
+    let space: SpaceModel
+
+    var body: some View {
         let action = extensions.action(of: item, in: model.pages, space: space)
-        return Button {
+        Button {
             extensions.perform(item, in: model.pages, space: space)
         } label: {
             Label {
@@ -58,7 +64,7 @@ struct OrbitMobileExtensionsMenuSection: View {
 
     /// Resizes an extension's artwork to standard menu icon dimensions so
     /// UIKit does not render it oversized in a pull-down menu.
-    static func menuIcon(_ image: UIImage) -> UIImage {
+    private static func menuIcon(_ image: UIImage) -> UIImage {
         let target = CGSize(width: 24, height: 24)
         let format = UIGraphicsImageRendererFormat()
         format.scale = image.scale

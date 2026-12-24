@@ -6,6 +6,9 @@ import SwiftUI
 /// It is one bar in every shape it takes. Scrolling narrows the address to its
 /// tucked pill, a swipe along it gives the address's room to the next tab's,
 /// and a swipe up takes the page into the tab overview.
+///
+/// It is drawn again for every point the finger moves, so it only places its
+/// parts. What they show, and what their menus hold, they read themselves.
 struct OrbitIPhoneBar: View {
     // MARK: - Static Variables
 
@@ -24,25 +27,20 @@ struct OrbitIPhoneBar: View {
     let model: MobileBrowserRootModel
     let tabs: [TabStateModel]
     let canAddTab: Bool
+    let canAsk: Bool
     let scroll: OrbitWebViewScrollObserver
     let bars: BrowserPresentation.Bars
     let isOnTop: Bool
-    let onTogglePrivateBrowsing: () -> Void
+    let privateBrowsing: MobilePrivateBrowsingSwitch
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var width = OrbitMobileTokens.iphoneBarWidth
     @State private var labelWidths: [UUID: CGFloat] = [:]
-    @State private var hapticCount = 0
     @GestureState private var isDragging = false
 
     private var browser: BrowserStore { model.browser }
     private var drag: OrbitMobilePageDrag { model.overview.drag }
     private var isSpaceLocked: Bool { model.selectedSpaceIsLocked }
-    private var canAsk: Bool { model.presentation.conversation != nil }
-    private var activePage: MobileBrowserPage? { isSpaceLocked ? nil : model.selectedPage }
-    private var isShowingAsk: Bool { canAsk && browser.shownTab?.nativeView == .ask }
-    private var isShowingEmptyState: Bool { browser.shownTab.map(OrbitMobileTokens.isStartSurface) ?? true }
-    private var hasPageControls: Bool { activePage != nil && !isShowingEmptyState && !isShowingAsk }
 
     /// How far the bar is tucked: with the finger while it scrolls the page,
     /// and where the presentation has it otherwise.
@@ -75,7 +73,6 @@ struct OrbitIPhoneBar: View {
             if isOnTop { GlassEffectContainer(spacing: Self.spacing) { topBar } } else { bottomBar }
         }
         .dynamicTypeSize(OrbitMobileTokens.barTextLimit)
-        .sensoryFeedback(.selection, trigger: hapticCount)
         .sensoryFeedback(.selection, trigger: browser.shownTab?.id) { _, _ in drag.isMoving }
         .animation(OrbitMobileTokens.contentMotion) { $0.opacity(drag.hidesBar ? 0 : 1) }
         // A finger that moves is never a tap on what is under it. The tucked
@@ -93,7 +90,7 @@ struct OrbitIPhoneBar: View {
     private var bottomBar: some View {
         ZStack(alignment: .bottom) {
             HStack {
-                sideButton(edge: 1) { backButton }
+                sideButton(edge: 1) { OrbitIPhoneBackButton(model: model, size: barHeight) }
                 Spacer(minLength: 0)
                 sideButton(edge: -1) { tabsButton.glassEffect(.regular.interactive(), in: .circle) }
             }
@@ -113,7 +110,7 @@ struct OrbitIPhoneBar: View {
     private var topBar: some View {
         ZStack {
             HStack {
-                backButton
+                OrbitIPhoneBackButton(model: model, size: barHeight)
                 Spacer()
                 HStack(spacing: 0) {
                     if canAsk {
@@ -148,48 +145,9 @@ struct OrbitIPhoneBar: View {
             .accessibilityHidden(tuck >= 0.5)
     }
 
-    private var backButton: some View {
-        Button {
-            activePage?.goBack()
-        } label: {
-            Image(systemName: "chevron.left")
-                .font(.title3.weight(.medium))
-                .frame(width: barHeight, height: barHeight)
-                .contentShape(.circle)
-        }
-        .buttonStyle(.plain)
-        .disabled(activePage?.live.canGoBack != true)
-        .glassEffect(.regular.interactive(), in: .circle)
-        .accessibilityLabel("Back")
-        .contextMenu {
-            if let page = activePage { historyItems(page, forward: false) }
-        }
-    }
-
     private var tabsButton: some View {
-        let count = tabs.count
-        return Button {
-            model.overview.open()
-        } label: {
-            Image(systemName: "square.on.square")
-                .font(.title2)
-                .foregroundStyle(.primary)
-                .frame(width: barHeight, height: barHeight)
-                .contentShape(.circle)
-        }
-        .buttonStyle(.plain)
-        .contextMenu {
-            Button("New Tab", systemImage: "plus", action: model.openNewTabAndSearch)
-                .disabled(isSpaceLocked)
-            OrbitMobilePrivateBrowsingButton(isPrivate: browser.isPrivateBrowsing, toggle: onTogglePrivateBrowsing)
-            closeItems
-            if !browser.spaceModels.isEmpty {
-                Section("Spaces") { OrbitSpacePicker(model: model) }
-            }
-        }
-        .accessibilityLabel(Text("Tab Overview"))
-        .accessibilityValue(
-            count > 0 && !isSpaceLocked ? (count == 1 ? Text("1 tab") : Text("\(count) tabs")) : Text(""))
+        OrbitIPhoneTabsButton(
+            model: model, count: tabs.count, size: barHeight, privateBrowsing: privateBrowsing)
     }
 
     // MARK: - Actions - Address
@@ -216,10 +174,11 @@ struct OrbitIPhoneBar: View {
             label(slot, width: width, away: away)
             if isShown {
                 HStack(spacing: 2) {
-                    leadingControl
+                    OrbitIPhonePageMenuButton(model: model, height: barHeight)
                     Spacer(minLength: 0)
-                    OrbitMobileAgentBeadsPill(model: model, onPresentAgents: { model.send(.present(.agents)) })
-                    trailingControl
+                    OrbitMobileAgentBeadsPill(model: model)
+                    // Along the top the bar has a button for Ask of its own.
+                    OrbitIPhoneReloadButton(model: model, canAsk: canAsk && !isOnTop, height: barHeight)
                 }
                 .padding(.horizontal, 2)
                 .opacity(Double(1 - min(1, max(tuck * 2, away * 8))))
@@ -228,7 +187,11 @@ struct OrbitIPhoneBar: View {
             }
         }
         .frame(width: width, height: barHeight + (OrbitMobileTokens.iphoneTuckedHeight - barHeight) * tuck)
-        .overlay { if isShown { loadingProgress } }
+        .overlay(alignment: .bottom) {
+            if isShown, tuck == 0, let page = model.selectedPage {
+                OrbitMobileLoadingProgress(page: page, height: 2.5)
+            }
+        }
         .clipShape(.capsule)
         .contentShape(.capsule.inset(by: -8 * tuck))
         .glassEffect(.regular.interactive(), in: .capsule)
@@ -260,36 +223,23 @@ struct OrbitIPhoneBar: View {
             .contentShape(.rect)
         }
         .buttonStyle(.plain)
-        .contextMenu { addressMenu }
-        .accessibilityLabel(Text(model.addressTitle))
-        .accessibilityHint(accessibilityHint)
-        .accessibilityActions { barAccessibilityActions }
+        .modifier(
+            OrbitIPhoneAddressControls(
+                model: model, canAsk: canAsk, isTucked: tuck >= 0.5)
+        )
         .accessibilityHidden(slot.side != 0)
     }
 
     private func slotLabel(_ slot: OrbitMobilePageDrag.Slot, width: CGFloat, away: CGFloat) -> some View {
-        let isShown = slot.side == 0
         let isPlaceholder = isSpaceLocked || (slot.tab.map(OrbitMobileTokens.isStartSurface) ?? true)
-        let title = slot.tab.map(model.addressTitle(for:)) ?? String(localized: "Search or Go")
-        return HStack(spacing: 10) {
-            if isSpaceLocked {
-                Image(systemName: "lock.fill").font(.footnote.weight(.medium))
-            } else if isPlaceholder {
-                Image(systemName: "magnifyingglass").font(.body.weight(.medium))
-            } else if browser.isPrivateBrowsing {
-                Image(systemName: "hand.raised.fill")
-                    .font(.system(size: 12, weight: .medium))
-                    .foregroundStyle(.secondary)
-            }
-            Text(verbatim: isShown ? model.addressTitle : title)
-                .font(isPlaceholder ? .subheadline : .body)
-                .foregroundStyle(isPlaceholder ? .secondary : .primary)
-                .lineLimit(1)
-        }
+        return OrbitIPhoneAddressLabel(
+            model: model, tab: slot.tab, isShown: slot.side == 0, isPlaceholder: isPlaceholder
+        )
         .onGeometryChange(for: CGFloat.self) {
             $0.size.width
         } action: {
-            labelWidths[slot.id] = $0
+            // Cut short by a tab sliding in, a name isn't as wide as it is.
+            if away == 0 { labelWidths[slot.id] = $0 }
         }
         // The buttons either side of the name leave as soon as it moves.
         .frame(
@@ -304,12 +254,230 @@ struct OrbitIPhoneBar: View {
         .scaleEffect(1 + (Self.tuckedLabelScale - 1) * tuck)
     }
 
-    private var hasExtensionMark: Bool {
-        guard !browser.isPrivateBrowsing, !isSpaceLocked,
-            let space = browser.shownSpace,
+    // MARK: - Actions - Gestures
+
+    private var dragGesture: some Gesture {
+        DragGesture(minimumDistance: 10)
+            .updating($isDragging) { _, state, _ in state = true }
+            .onChanged { value in
+                guard !isSpaceLocked else { return }
+                drag.move(by: value.translation, canLift: !isOnTop) {
+                    neighbor($0) != nil || $0 > 0 && canAddTab
+                }
+            }
+            .onEnded { endDrag(velocity: $0.velocity) }
+    }
+
+    private func endDrag(velocity: CGSize = .zero) {
+        let left = model.selectedPage
+        drag.end(
+            velocity: velocity, shown: browser.shownTab, isAdding: canAddTab,
+            show: model.showNeighbor,
+            rested: {
+                // Picturing the page takes the main thread, so it waits for the end,
+                // by when its Space may have locked.
+                guard let left, left !== model.selectedPage, !model.selectedSpaceIsLocked else { return }
+                model.tabPictures.capture(left)
+            })
+    }
+
+    private func neighbor(_ direction: Int) -> TabStateModel? {
+        OrbitMobilePageDrag.neighbor(direction, of: browser.shownTab, in: tabs)
+    }
+}
+
+// MARK: - Parts
+
+private struct OrbitIPhoneBackButton: View {
+    let model: MobileBrowserRootModel
+    let size: CGFloat
+
+    var body: some View {
+        let page = model.selectedPage
+        Button {
+            model.selectedPage?.goBack()
+        } label: {
+            Image(systemName: "chevron.left")
+                .font(.title3.weight(.medium))
+                .frame(width: size, height: size)
+                .contentShape(.circle)
+        }
+        .buttonStyle(.plain)
+        .disabled(page?.live.canGoBack != true)
+        .glassEffect(.regular.interactive(), in: .circle)
+        .accessibilityLabel("Back")
+        .contextMenu {
+            if let page { OrbitMobileHistoryItems(model: model, page: page, isForward: false) }
+        }
+    }
+}
+
+private struct OrbitIPhoneTabsButton: View {
+    let model: MobileBrowserRootModel
+    let count: Int
+    let size: CGFloat
+    let privateBrowsing: MobilePrivateBrowsingSwitch
+
+    var body: some View {
+        let isLocked = model.selectedSpaceIsLocked
+        Button {
+            model.overview.open()
+        } label: {
+            Image(systemName: "square.on.square")
+                .font(.title2)
+                .foregroundStyle(.primary)
+                .frame(width: size, height: size)
+                .contentShape(.circle)
+        }
+        .buttonStyle(.plain)
+        .contextMenu {
+            Button("New Tab", systemImage: "plus", action: model.openNewTabAndSearch)
+                .disabled(isLocked)
+            OrbitMobilePrivateBrowsingButton(
+                isPrivate: model.browser.isPrivateBrowsing, toggle: privateBrowsing.toggle)
+            OrbitIPhoneCloseItems(model: model)
+            OrbitIPhoneSpacesSection(model: model)
+        }
+        .accessibilityLabel(Text("Tab Overview"))
+        .accessibilityValue(
+            count > 0 && !isLocked ? (count == 1 ? Text("1 tab") : Text("\(count) tabs")) : Text(""))
+    }
+}
+
+/// The name in a tab's address, or what stands for one.
+private struct OrbitIPhoneAddressLabel: View {
+    let model: MobileBrowserRootModel
+    let tab: TabStateModel?
+    let isShown: Bool
+    let isPlaceholder: Bool
+
+    var body: some View {
+        HStack(spacing: 10) {
+            if model.selectedSpaceIsLocked {
+                Image(systemName: "lock.fill").font(.footnote.weight(.medium))
+            } else if isPlaceholder {
+                Image(systemName: "magnifyingglass").font(.body.weight(.medium))
+            } else if model.browser.isPrivateBrowsing {
+                Image(systemName: "hand.raised.fill")
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(.secondary)
+            }
+            Text(
+                verbatim: isShown
+                    ? model.addressTitle : tab.map(model.addressTitle(for:)) ?? String(localized: "Search or Go")
+            )
+            .font(isPlaceholder ? .subheadline : .body)
+            .foregroundStyle(isPlaceholder ? .secondary : .primary)
+            .lineLimit(1)
+        }
+    }
+}
+
+/// What the address answers to besides a tap: its menu, and VoiceOver.
+private struct OrbitIPhoneAddressControls: ViewModifier {
+    let model: MobileBrowserRootModel
+    let canAsk: Bool
+    let isTucked: Bool
+
+    @State private var hapticCount = 0
+
+    private var hint: Text {
+        if isTucked { return Text("Shows navigation bar") }
+        return model.selectedSpaceIsLocked ? Text("Unlocks Space") : Text("Opens search")
+    }
+
+    func body(content: Content) -> some View {
+        content
+            .contextMenu { OrbitIPhoneAddressMenu(model: model, canAsk: canAsk) }
+            .accessibilityLabel(Text(model.addressTitle))
+            .accessibilityHint(hint)
+            .accessibilityActions {
+                if canAsk {
+                    Button("Switch to Ask") {
+                        hapticCount += 1
+                        model.startAsking()
+                    }
+                }
+                if !model.selectedSpaceIsLocked {
+                    Button("Previous Tab") { step(-1) }
+                    Button("Next Tab") { step(1) }
+                    Button("Tab Overview") { model.overview.open() }
+                }
+            }
+            .sensoryFeedback(.selection, trigger: hapticCount)
+    }
+
+    private func step(_ direction: Int) {
+        if model.showNeighbor(direction) { hapticCount += 1 }
+    }
+}
+
+/// What Safari has on its address: the link to give away, the one to go to,
+/// and the tab. The rest of the page's menu is on the button beside it.
+///
+/// It asks the core for the link and the system for the clipboard, so it is a
+/// view of its own, made when the menu opens.
+private struct OrbitIPhoneAddressMenu: View {
+    let model: MobileBrowserRootModel
+    let canAsk: Bool
+
+    var body: some View {
+        if let page = model.selectedPage, let url = page.live.displayURL {
+            let copied = model.browser.core.linkToCopy(url, title: page.live.title)
+            if let cleanURL = copied.url {
+                ShareLink(item: cleanURL) { Label("Share", systemImage: "square.and.arrow.up") }
+                Button("Copy", systemImage: "doc.on.doc") { BrowserPageLinkClipboard.copy(copied) }
+            }
+        }
+        if !model.selectedSpaceIsLocked, UIPasteboard.general.hasStrings || UIPasteboard.general.hasURLs {
+            Button("Paste and Go", systemImage: "doc.on.clipboard") {
+                guard let text = UIPasteboard.general.string ?? UIPasteboard.general.url?.absoluteString else { return }
+                model.open(text, inNewTab: !model.opensInShownTab)
+            }
+        }
+        if canAsk { Button("Ask Ohm", systemImage: "sparkles", action: model.startAsking) }
+        OrbitIPhoneSpacesSection(model: model)
+        OrbitIPhoneCloseItems(model: model)
+    }
+}
+
+private struct OrbitIPhoneSpacesSection: View {
+    let model: MobileBrowserRootModel
+
+    var body: some View {
+        if !model.browser.spaceModels.isEmpty {
+            Section("Spaces") { OrbitSpacePicker(model: model) }
+        }
+    }
+}
+
+private struct OrbitIPhoneCloseItems: View {
+    let model: MobileBrowserRootModel
+
+    var body: some View {
+        if !model.selectedSpaceIsLocked, let tab = model.browser.shownTab {
+            Section {
+                if !tab.placement.isDurable {
+                    Button("Close This Tab", systemImage: "xmark", role: .destructive) { model.closeTab(tab.id) }
+                }
+                Button("Close All Tabs", systemImage: "xmark", role: .destructive, action: model.closeAllTabs)
+            }
+        }
+    }
+}
+
+/// The page's menu, at the start of its address.
+private struct OrbitIPhonePageMenuButton: View {
+    let model: MobileBrowserRootModel
+    let height: CGFloat
+
+    private var browser: BrowserStore { model.browser }
+
+    private func showsMark(over page: MobileBrowserPage) -> Bool {
+        guard !browser.isPrivateBrowsing, let space = browser.shownSpace,
             let extensions = browser.core.engines.browserExtensions
         else { return false }
-        _ = activePage?.live.displayURL
+        _ = page.live.displayURL
         return extensions.installed(in: space).contains { item in
             guard item.enabled else { return false }
             let action = extensions.action(of: item, in: model.pages, space: space)
@@ -317,14 +485,27 @@ struct OrbitIPhoneBar: View {
         }
     }
 
-    @ViewBuilder
-    private var leadingControl: some View {
-        if hasPageControls {
-            let showsMark = hasExtensionMark
+    var body: some View {
+        if let page = model.selectedPage, let tab = browser.shownTab, tab.surface == .webPage {
+            let showsMark = showsMark(over: page)
             Menu {
-                pageMenu
+                OrbitMobileExtensionsMenuSection(model: model)
+                if page.live.canGoForward {
+                    Menu {
+                        OrbitMobileHistoryItems(model: model, page: page, isForward: true)
+                    } label: {
+                        Label("Forward", systemImage: "arrow.right")
+                    } primaryAction: {
+                        if model.selectedPage === page { page.goForward() }
+                    }
+                }
+                OrbitMobileTabMenu(tab: tab, model: model, onAskAboutPage: model.startAsking)
+                OrbitIPhoneSpacesSection(model: model)
             } label: {
-                controlIcon(activePage?.readerModeState.canToggle == true ? "line.3.horizontal" : "text.page")
+                Image(systemName: page.readerModeState.canToggle ? "line.3.horizontal" : "text.page")
+                    .foregroundStyle(.primary)
+                    .frame(width: 44, height: height)
+                    .contentShape(.rect)
                     .font(.body)
                     .overlay {
                         if showsMark {
@@ -345,188 +526,64 @@ struct OrbitIPhoneBar: View {
             .accessibilityValue(showsMark ? Text("Extensions active") : Text(""))
         }
     }
+}
 
-    @ViewBuilder
-    private var trailingControl: some View {
-        if let page = activePage, hasPageControls {
-            Button {
-                page.reloadOrStop()
-            } label: {
-                controlIcon(page.live.isLoading ? "xmark" : "arrow.clockwise").font(.body.weight(.medium))
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel(page.live.isLoading ? "Stop" : "Reload")
-        } else if canAsk, !isOnTop {
-            // Along the top the bar has a button for Ask of its own.
-            Button {
-                hapticCount += 1
-                model.startAsking()
-            } label: {
-                controlIcon("sparkles").font(.body.weight(.medium))
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel(Text("Ask Ohm"))
-        }
-    }
+/// Reload or Stop at the end of a page's address, and Ask at the end of any other.
+private struct OrbitIPhoneReloadButton: View {
+    let model: MobileBrowserRootModel
+    let canAsk: Bool
+    let height: CGFloat
 
-    private func controlIcon(_ symbol: String) -> some View {
-        Image(systemName: symbol)
-            .foregroundStyle(.primary)
-            .frame(width: 44, height: barHeight)
-            .contentShape(.rect)
-    }
+    @State private var hapticCount = 0
 
-    @ViewBuilder
-    private var loadingProgress: some View {
-        if let page = activePage, page.live.isLoading, tuck == 0 {
-            GeometryReader { proxy in
-                let progress = min(1, max(0.08, page.estimatedProgress))
-                Rectangle()
-                    .fill(Color(uiColor: .systemBlue))
-                    .frame(width: min(proxy.size.width, max(24, proxy.size.width * progress)), height: 2.5)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
-                    .animation(reduceMotion ? nil : OrbitMobileTokens.contentMotion, value: progress)
-            }
-            .allowsHitTesting(false)
-        }
-    }
-
-    // MARK: - Actions - Gestures
-
-    private var dragGesture: some Gesture {
-        DragGesture(minimumDistance: 10)
-            .updating($isDragging) { _, state, _ in state = true }
-            .onChanged { value in
-                guard !isSpaceLocked else { return }
-                drag.move(by: value.translation, canLift: !isOnTop) {
-                    neighbor($0) != nil || $0 > 0 && canAddTab
+    var body: some View {
+        Group {
+            if let page = model.selectedPage, model.browser.shownTab?.surface == .webPage {
+                button(
+                    page.live.isLoading ? "Stop" : "Reload",
+                    symbol: page.live.isLoading ? "xmark" : "arrow.clockwise", action: page.reloadOrStop)
+            } else if canAsk {
+                button("Ask Ohm", symbol: "sparkles") {
+                    hapticCount += 1
+                    model.startAsking()
                 }
             }
-            .onEnded { endDrag(velocity: $0.velocity) }
+        }
+        .sensoryFeedback(.selection, trigger: hapticCount)
     }
 
-    private func endDrag(velocity: CGSize = .zero) {
-        let left = model.selectedPage
-        drag.end(velocity: velocity, shown: browser.shownTab, isAdding: canAddTab, show: showNeighbor) {
-            // Picturing the page takes the main thread, so it waits for the end,
-            // by when its Space may have locked.
-            guard let left, left !== model.selectedPage, !model.selectedSpaceIsLocked else { return }
-            model.tabPictures.capture(left)
+    private func button(_ title: LocalizedStringKey, symbol: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: symbol)
+                .foregroundStyle(.primary)
+                .frame(width: 44, height: height)
+                .contentShape(.rect)
+                .font(.body.weight(.medium))
         }
+        .buttonStyle(.plain)
+        .accessibilityLabel(title)
     }
+}
 
-    private func neighbor(_ direction: Int) -> TabStateModel? {
-        OrbitMobilePageDrag.neighbor(direction, of: browser.shownTab, in: tabs)
-    }
+/// How much of `page` has loaded, along the bottom of its address. It grows
+/// by a transform, which lays nothing out.
+struct OrbitMobileLoadingProgress: View {
+    let page: MobileBrowserPage
+    let height: CGFloat
 
-    /// Shows the tab beside, or a new one after the last, and answers whether
-    /// the window does. A Settings tab opens as a sheet over the shown one.
-    private func showNeighbor(_ direction: Int) -> Bool {
-        guard let target = neighbor(direction) else {
-            guard direction > 0, canAddTab else { return false }
-            model.openNewTab()
-            // Wherever new tabs go, this one is where the finger went for it.
-            return browser.shownTab.map { browser.moveTab($0.id, to: .current) } == true
-        }
-        model.showInPlace(target.id)
-        return browser.shownTab?.id == target.id
-    }
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.layoutDirection) private var layoutDirection
 
-    // MARK: - Actions - Accessibility
-
-    private var accessibilityHint: Text {
-        if tuck >= 0.5 { return Text("Shows navigation bar") }
-        if isSpaceLocked { return Text("Unlocks Space") }
-        return Text("Opens search")
-    }
-
-    @ViewBuilder
-    private var barAccessibilityActions: some View {
-        if canAsk {
-            Button("Switch to Ask") {
-                hapticCount += 1
-                model.startAsking()
-            }
-        }
-        if !isSpaceLocked {
-            Button("Previous Tab") {
-                if showNeighbor(-1) { hapticCount += 1 }
-            }
-            Button("Next Tab") {
-                if showNeighbor(1) { hapticCount += 1 }
-            }
-            Button("Tab Overview") { model.overview.open() }
-        }
-    }
-
-    // MARK: - Actions - Menus
-
-    private func historyItems(_ page: MobileBrowserPage, forward: Bool) -> some View {
-        ForEach(forward ? page.forwardHistory : page.backHistory) { item in
-            Button {
-                guard activePage === page, (forward ? page.forwardHistory : page.backHistory).contains(item) else {
-                    return
-                }
-                page.goToHistory(item)
-            } label: {
-                Label(item.title, systemImage: "globe")
-            }
-        }
-    }
-
-    /// What Safari has on its address: the link to give away, the one to go to,
-    /// and the tab. The rest of the page's menu is on the button beside it.
-    @ViewBuilder
-    private var addressMenu: some View {
-        if let page = activePage, let url = page.live.displayURL {
-            let copied = browser.core.linkToCopy(url, title: page.live.title)
-            if let cleanURL = copied.url {
-                ShareLink(item: cleanURL) { Label("Share", systemImage: "square.and.arrow.up") }
-                Button("Copy", systemImage: "doc.on.doc") { BrowserPageLinkClipboard.copy(copied) }
-            }
-        }
-        if !isSpaceLocked, UIPasteboard.general.hasStrings || UIPasteboard.general.hasURLs {
-            Button("Paste and Go", systemImage: "doc.on.clipboard") {
-                guard let text = UIPasteboard.general.string ?? UIPasteboard.general.url?.absoluteString else { return }
-                model.open(text, inNewTab: !model.opensInShownTab)
-            }
-        }
-        if canAsk { Button("Ask Ohm", systemImage: "sparkles", action: model.startAsking) }
-        if !browser.spaceModels.isEmpty {
-            Section("Spaces") { OrbitSpacePicker(model: model) }
-        }
-        closeItems
-    }
-
-    @ViewBuilder
-    private var closeItems: some View {
-        if !isSpaceLocked, let tab = browser.shownTab {
-            Section {
-                if !tab.placement.isDurable {
-                    Button("Close This Tab", systemImage: "xmark", role: .destructive) { model.closeTab(tab.id) }
-                }
-                Button("Close All Tabs", systemImage: "xmark", role: .destructive, action: model.closeAllTabs)
-            }
-        }
-    }
-
-    @ViewBuilder
-    private var pageMenu: some View {
-        OrbitMobileExtensionsMenuSection(model: model)
-        if let page = activePage, page.live.canGoForward {
-            Menu {
-                historyItems(page, forward: true)
-            } label: {
-                Label("Forward", systemImage: "arrow.right")
-            } primaryAction: {
-                if activePage === page { page.goForward() }
-            }
-        }
-        if !isSpaceLocked, let tab = browser.shownTab {
-            OrbitMobileTabMenu(tab: tab, model: model, onAskAboutPage: model.startAsking)
-        }
-        if !browser.spaceModels.isEmpty {
-            Section("Spaces") { OrbitSpacePicker(model: model) }
+    var body: some View {
+        if page.live.isLoading {
+            let progress = min(1, max(0.08, page.estimatedProgress))
+            Rectangle()
+                .fill(Color(uiColor: .systemBlue))
+                .frame(height: height)
+                .scaleEffect(x: progress, anchor: layoutDirection == .rightToLeft ? .trailing : .leading)
+                .animation(reduceMotion ? nil : OrbitMobileTokens.contentMotion, value: progress)
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
         }
     }
 }
