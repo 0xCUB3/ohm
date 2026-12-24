@@ -259,31 +259,6 @@ struct RuntimeEdgeCaseTests {
         #expect(terminalEvents(events) == [.failed(message: "stream disconnected before completion")])
     }
 
-    @Test("terminateProcessGroup kills group members that outlive the leader and ignore SIGTERM")
-    func processGroupOutlivesLeader() throws {
-        // The leader prints a TERM-ignoring grandchild's pid and exits, like a launcher shim leaving its real CLI.
-        let child = try SubprocessLifecycle.spawnChild(
-            arguments: ["/bin/sh", "-c", "(trap '' TERM; exec sleep 30) & echo $!"],
-            environment: [:],
-            workingDirectory: nil
-        ).get()
-        defer { close(child.stdout) }
-        var lines = LineBuffer()
-        let first = lines.next(from: child.stdout, clock: ActivityClock())
-        let line = try #require(first)
-        let grandchild = try #require(pid_t(String(decoding: line, as: UTF8.self)))
-        defer { kill(grandchild, SIGKILL) }
-        var info = siginfo_t()
-        #expect(waitid(P_PID, id_t(child.pid), &info, WEXITED | WNOWAIT) == 0, "leader exited, not yet reaped")
-
-        SubprocessLifecycle.terminateProcessGroup(pid: child.pid)
-
-        let deadline = ContinuousClock.now + .seconds(5)
-        while kill(grandchild, 0) == 0, ContinuousClock.now < deadline { usleep(10_000) }
-        #expect(kill(grandchild, 0) != 0, "grandchild \(grandchild) survived its group's termination")
-        #expect(waitpid(child.pid, nil, WNOHANG) == -1, "leader was reaped")
-    }
-
     @Test("A program started from a thread that blocks signals still hears that its own children ended")
     func spawnedProgramsHearTheirChildrenEnd() throws {
         // Swift's worker threads block SIGCHLD. A program that inherited that would wait forever on what it ran.

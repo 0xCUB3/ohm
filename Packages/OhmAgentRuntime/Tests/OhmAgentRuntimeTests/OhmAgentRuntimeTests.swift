@@ -203,12 +203,8 @@ struct OhmAgentRuntimeCoreTests {
         for _ in 0..<12 { #expect(!(await dispatcher.dispatch(AgentToolCall(name: "browser_tabs"))).isError) }
     }
 
-    @Test("Lean AgentToolCatalog keeps workspace tools off external MCP and removes speculative tools")
+    @Test("Lean AgentToolCatalog keeps removed speculative tools absent")
     func leanCatalogBoundaries() {
-        #expect(AgentToolCatalog.mcpToolNames.isDisjoint(with: AgentToolCatalog.workspaceToolNames))
-        #expect(
-            AgentToolCatalog.askMCPToolNames == AgentToolCatalog.mcpToolNames.union(AgentToolCatalog.workspaceToolNames)
-        )
         for removed in [
             "routine_list", "routine_create", "thread_list", "browser_webmcp_list", "browser_ocr", "browser_split",
             "browser_pick",

@@ -282,10 +282,7 @@ public struct ExternalAgentSetup: Sendable {
         }
         var root: [String: Any] = [:]
         setJSONEntry(&root, client: client, value: jsonEntry(for: client, binaryPath: binaryPath))
-        let data =
-            (try? JSONSerialization.data(
-                withJSONObject: root, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes])) ?? Data()
-        return String(decoding: data, as: UTF8.self)
+        return OhmJSON.prettyString(root, fallback: "")
     }
 
     public static func shellQuote(_ value: String) -> String {
@@ -418,6 +415,14 @@ public struct ExternalAgentSetup: Sendable {
         var skills: [String: Entry] = [:]
     }
 
+    private func skillStatuses(detected: Set<ExternalAgentClient>, manifest: SkillManifest)
+        -> [ManagedSkillTargetStatus]
+    {
+        Self.skillTargets.map { target in
+            skillStatus(for: target, isDetected: target.client.map(detected.contains) ?? true, manifest: manifest)
+        }
+    }
+
     /// Where each target's copy of the Ohm skill stands. Writes nothing.
     public static func skillsStatus(
         homeDirectory: URL = FileManager.default.homeDirectoryForCurrentUser,
@@ -427,10 +432,7 @@ public struct ExternalAgentSetup: Sendable {
         let setup = ExternalAgentSetup(homeDirectory: homeDirectory, searchPaths: [])
         let manifest = (try? setup.readSkillManifest(at: manifestURL)) ?? SkillManifest()
         let detected = detectedAgents ?? detectSkillAgents(homeDirectory: homeDirectory)
-        return skillTargets.map { target in
-            let isDetected = target.client.map { detected.contains($0) } ?? true
-            return setup.skillStatus(for: target, isDetected: isDetected, manifest: manifest)
-        }
+        return setup.skillStatuses(detected: detected, manifest: manifest)
     }
 
     /// Writes the Ohm skill to `~/.agents/skills/ohm/SKILL.md` and each detected agent's skills folder.
@@ -447,15 +449,13 @@ public struct ExternalAgentSetup: Sendable {
         let detected = detectedAgents ?? detectSkillAgents(homeDirectory: homeDirectory)
         let skill = Data(agentSkillFile.utf8)
         var failure: Error?
-        for target in skillTargets {
-            let isDetected = target.client.map { detected.contains($0) } ?? true
-            let status = setup.skillStatus(for: target, isDetected: isDetected, manifest: manifest)
+        for status in setup.skillStatuses(detected: detected, manifest: manifest) {
             guard [.notInstalled, .stale, .installed].contains(status.state) else { continue }
             do {
                 if status.state != .installed {
                     try setup.writeAtomically(skill, to: URL(fileURLWithPath: status.destinationPath), scope: .project)
                 }
-                manifest.skills[target.id] = .init(path: status.destinationPath, sha256: sha256(skill))
+                manifest.skills[status.id] = .init(path: status.destinationPath, sha256: sha256(skill))
             } catch {
                 failure = failure ?? error
             }
@@ -466,21 +466,15 @@ public struct ExternalAgentSetup: Sendable {
             try setup.writeAtomically(encoder.encode(manifest), to: setup.skillManifestURL(manifestURL), scope: .user)
         }
         if let failure { throw failure }
-        return skillTargets.map { target in
-            let isDetected = target.client.map { detected.contains($0) } ?? true
-            return setup.skillStatus(for: target, isDetected: isDetected, manifest: manifest)
-        }
+        return setup.skillStatuses(detected: detected, manifest: manifest)
     }
 
     private static func detectSkillAgents(homeDirectory: URL) -> Set<ExternalAgentClient> {
         let found = Set(
             HarnessDiscovery.scan(homeDirectory: homeDirectory, checkAuth: false).harnesses.map(\.providerID))
+        let setup = ExternalAgentSetup(homeDirectory: homeDirectory, searchPaths: [])
         let clients: [ExternalAgentClient] = [.claude, .codex, .antigravity]
-        return Set(
-            clients.filter { client in
-                found.contains(client.rawValue)
-                    || ExternalAgentSetup(homeDirectory: homeDirectory, searchPaths: []).markerExists(for: client)
-            })
+        return Set(clients.filter { found.contains($0.rawValue) || setup.markerExists(for: $0) })
     }
 
     private static func sha256(_ data: Data) -> String {
@@ -619,13 +613,10 @@ public struct ExternalAgentSetup: Sendable {
     {
         var root = FileManager.default.fileExists(atPath: url.path) ? try readJSONObject(url) : [:]
         edit(&root)
-        guard
-            let data = try? JSONSerialization.data(
-                withJSONObject: root, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes])
-        else {
+        guard JSONSerialization.isValidJSONObject(root) else {
             throw ExternalAgentSetupError.writeFailed(path: url.path, reason: "couldn't encode JSON")
         }
-        try writeAtomically(data + Data("\n".utf8), to: url, scope: scope)
+        try writeAtomically(Data((OhmJSON.prettyString(root) + "\n").utf8), to: url, scope: scope)
     }
 
     /// Atomic replace that keeps the file's permissions (new user-scope files are `0600`, project files `0644`).
