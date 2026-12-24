@@ -108,14 +108,11 @@ struct OrbitMacShellView: View {
         )
     }
 
-    private var eligibleDockWebTab: TabStateModel? {
-        guard !model.browser.isPrivateBrowsing,
-            !model.selectedSpaceIsLocked,
-            let space = model.browser.shownSpace
-        else { return nil }
-        return space.tabs.models
+    /// The pages a full Ask tab can move beside.
+    private var dockableTabs: some Collection<TabStateModel> {
+        let isOffered = !model.browser.isPrivateBrowsing && !model.selectedSpaceIsLocked
+        return (isOffered ? model.browser.shownSpace?.tabs.models ?? [] : []).lazy
             .filter { $0.nativeView != .ask && !$0.isStartPage && $0.placement.isPersons }
-            .max(by: { $0.lastActivatedAt < $1.lastActivatedAt })
     }
 
     private var isContentFullscreen: Bool {
@@ -652,7 +649,7 @@ struct OrbitMacShellView: View {
                     onAskAboutSelection: canShowAskDrawer ? { askAboutSelection($0) } : nil,
                     onOpenCommandPalette: { model.chrome.openLocation() },
                     onOpenSettings: openSettingsDestination,
-                    onDockAskToSidebar: eligibleDockWebTab != nil ? { dockAskTabToSidebar($0) } : nil
+                    onDockAskToSidebar: !dockableTabs.isEmpty ? { dockAskTabToSidebar($0) } : nil
                 )
                 .environment(\.browserPagePresentationWindowID, model.pages.windowID)
                 .modifier(OrbitShellPane())
@@ -922,7 +919,7 @@ struct OrbitMacShellView: View {
     }
 
     private func dockAskTabToSidebar(_ threadID: UUID) {
-        guard let webTab = eligibleDockWebTab else { return }
+        guard let webTab = dockableTabs.max(by: { $0.lastActivatedAt < $1.lastActivatedAt }) else { return }
         model.browser.selectTab(webTab.id)
         model.pages.select()
         openAskInDrawer(threadID)
