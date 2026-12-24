@@ -33,9 +33,8 @@ public struct PagePart: Decodable, Equatable, Sendable {
 
     // MARK: - Actions
 
-    /// Waits up to `seconds` for the pictures and fonts of the part `ref` or `selector` names, or of what is in view, and
-    /// answers where it is. It scrolls nothing and changes nothing.
-    public static func script(ref: String?, selector: String?, seconds: Double = 2.5) -> String {
+    /// Waits up to `seconds` for the page's pictures and fonts, and answers where the part `ref` or `selector` names is. It scrolls nothing and changes nothing.
+    public static func script(ref: String?, selector: String?, seconds: Double = 4) -> String {
         """
         (async () => {
           const REF = \(ProbeScript.encodeJSONString(ref ?? ""));
@@ -58,10 +57,16 @@ public struct PagePart: Decodable, Equatable, Sendable {
           const wait = (ms) => new Promise((done) => setTimeout(done, ms));
           const settle = async () => {
             await Promise.all([document.fonts?.ready, ...pictures.map((image) => image.decode().catch(() => {}))]);
-            // Pictures often fade in once they are there. What goes on for longer is meant to move.
-            await wait(60);
-            const fades = document.getAnimations().filter((one) => one.effect?.getComputedTiming().endTime < 1500);
-            await Promise.all(fades.map((one) => one.finished.catch(() => {})));
+            // Many pages bring their pictures in by script and fade them in, which no list of images tells. So it is
+            // ready once it has loaded, and nothing came or faded for a moment. What goes on for longer is meant to move.
+            for (let still = 0, had = -1; still < 3;) {
+              await wait(120);
+              const has = performance.getEntriesByType('resource').length;
+              const fades = document.getAnimations().some((one) => one.playState === 'running'
+                && one.effect?.getComputedTiming().endTime < 1500);
+              still = document.readyState === 'complete' && has === had && !fades ? still + 1 : 0;
+              had = has;
+            }
           };
           await Promise.race([wait(\(Int(seconds * 1000))), settle()]);
           const root = el ?? document.body ?? document.documentElement;
