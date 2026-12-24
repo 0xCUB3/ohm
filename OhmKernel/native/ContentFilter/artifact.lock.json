@@ -1,4 +1,16 @@
 {
   "key": "ab1bc5b51656027d313617d29e9ee4bf4ce6ccb0fe3694b8058ecca32d30b9b5",
-  "archives": {}
+  "archives": {
+    "apple": {
+      "archive": "Ohm-Content-Filter-ab1bc5b51656027d-apple.zip",
+      "sha256": "0d510a2a3dc0aa0c27eeebd71e273b71be5a4775003786895691922bfd30813b",
+      "files": {
+        "include/ohm_content_filter.h": "f8ce25ee360424f1f08dde902baccd19e4b49be86195c26aa47ad657547691f0",
+        "ios-arm64/libohm_content_filter.a": "e51ed0b7ca9b10c4567cabfadc15173506768b36c6b146a42c7f18904b1cc942",
+        "iossimulator-arm64/libohm_content_filter.a": "4d3f52b5cf9da20c88c7e9e2fed4418bfc18bbed20752fc4a0891cdf7866d4b3",
+        "osx-arm64/libohm_content_filter.a": "e580f76600cc589aa0d2170d579d3b133c838161f009ffa433af0e5f954a87d2",
+        "osx-x64/libohm_content_filter.a": "cf7ac209a399f08c65f6c92d32b245bee3a1ff54f99441288592d73eb0c1772e"
+      }
+    }
+  }
 }
