@@ -2233,7 +2233,7 @@
       "id": "mac-ask-tab-slides-with-the-sidebar",
       "category": "improved",
       "platforms": ["mac"],
-      "message": "Ask's tab moves smoothly as the sidebar opens and closes beside it, however long the chat."
+      "message": "Ask’s tab moves smoothly as the sidebar opens and closes beside it."
     },
     {
       "id": "mac-many-tabs-stay-quick",
@@ -2245,6 +2245,12 @@
       "id": "ad-list-updates-are-quiet",
       "category": "improved",
       "message": "Updating the ad blocker’s lists no longer holds up the window or leaves memory behind.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "ask-page-pictures-in-replies",
+      "category": "new",
+      "message": "Ask can show you a page, all of it or just a part, as a picture in its reply. Click it to look closer, or its caption to open the page.",
       "platforms": ["mac", "ios"]
     }
   ]

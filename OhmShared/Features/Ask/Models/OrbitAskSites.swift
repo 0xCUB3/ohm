@@ -4,7 +4,7 @@ import OhmCore
 import OhmPageProbe
 import SwiftUI
 
-/// What Ohm already knows of the sites replies link to: their icons, from open tabs and what earlier chats showed, and
+/// What Ohm already knows of the sites replies link to: their icons, from open tabs and what it kept of others, and
 /// what a page is called. It never asks a site for anything, since a model's link isn't the person's visit.
 @MainActor
 @Observable
@@ -60,7 +60,10 @@ final class OrbitAskSites {
                     try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
                     try? icon.data.write(to: file)
                 }
-                let icon = found[host] ?? (try? Data(contentsOf: file)).map(FaviconAssets.Image.init)
+                var icon = found[host] ?? (try? Data(contentsOf: file)).map(FaviconAssets.Image.init)
+                if icon == nil {
+                    icon = await BrowserSiteIconStore.shared.keptIcon(of: host).map(FaviconAssets.Image.init)
+                }
                 if icon != nil { wanted.remove(host) }
                 if icons[host] != .some(icon) { icons[host] = .some(icon) }
             }
@@ -197,4 +200,41 @@ extension AskSessionStore {
 extension EnvironmentValues {
     /// Nil where links are only links.
     @Entry var orbitAskLinks: OrbitAskLinks?
+}
+
+/// A site's icon as Ohm knows it, or a quiet globe.
+struct OrbitAskLinkIcon: View {
+    // MARK: - Variables
+
+    let site: String
+    let sites: OrbitAskSites
+    let size: CGFloat
+
+    @Environment(\.colorScheme) private var colorScheme
+
+    // MARK: - Body
+
+    var body: some View {
+        Group {
+            if let icon = sites.icons[site].flatMap(\.self),
+                let image = OrbitFaviconCache.shared.image(for: icon, targetPoints: size)
+            {
+                #if os(macOS)
+                    let picture = Image(nsImage: image)
+                #else
+                    let picture = Image(uiImage: image)
+                #endif
+                picture
+                    .resizable()
+                    .interpolation(.high)
+                    .aspectRatio(contentMode: .fit)
+                    .background { if colorScheme == .dark, OrbitFaviconCache.shared.isDarkMark(icon) { Color.white } }
+                    .clipShape(.rect(cornerRadius: size / 5, style: .continuous))
+            } else {
+                Image(systemName: "globe").font(.system(size: size * 0.85)).foregroundStyle(.secondary)
+            }
+        }
+        .frame(width: size, height: size)
+        .accessibilityHidden(true)
+    }
 }

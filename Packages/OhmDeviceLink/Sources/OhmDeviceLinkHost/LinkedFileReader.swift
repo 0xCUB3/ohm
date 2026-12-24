@@ -82,14 +82,20 @@ public enum LinkedFileReader {
         guard file.isPicture, file.size > pieceSize else { return nil }
         let key = "\(pixels) \(file.modified) \(path)" as NSString
         if let known = sized.object(forKey: key) { return known as Data }
+        let data = NSMutableData()
+        guard let whole = try? file.handle.readToEnd(), let source = CGImageSourceCreateWithData(whole as CFData, nil)
+        else { return nil }
+        let look = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any]
+        let (width, height) = (
+            look?[kCGImagePropertyPixelWidth] as? Double ?? 1, look?[kCGImagePropertyPixelHeight] as? Double ?? 1
+        )
+        // A whole page is as wide as any other picture, and as long as HEIC takes.
+        let longest = height > 2.6 * width ? min(Double(pixels) * height / width / 2, 16_000) : Double(pixels)
         let options: [CFString: Any] = [
             kCGImageSourceCreateThumbnailFromImageAlways: true, kCGImageSourceCreateThumbnailWithTransform: true,
-            kCGImageSourceThumbnailMaxPixelSize: pixels,
+            kCGImageSourceThumbnailMaxPixelSize: longest,
         ]
-        let data = NSMutableData()
-        guard let whole = try? file.handle.readToEnd(),
-            let source = CGImageSourceCreateWithData(whole as CFData, nil),
-            let picture = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary),
+        guard let picture = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary),
             let written = CGImageDestinationCreateWithData(data, UTType.heic.identifier as CFString, 1, nil)
         else { return nil }
         CGImageDestinationAddImage(

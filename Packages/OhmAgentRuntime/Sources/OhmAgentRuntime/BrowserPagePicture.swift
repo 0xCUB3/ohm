@@ -1,0 +1,67 @@
+import CryptoKit
+import Foundation
+import ImageIO
+import UniformTypeIdentifiers
+
+/// A picture of a page for the person to see, which a reply shows with the page it is of.
+public struct BrowserPagePicture: Sendable {
+    // MARK: - Variables
+
+    /// As sharp as the screen shows the page, as a PNG.
+    public let data: Data
+    public let title: String
+    /// Where the page is, down to the place shown.
+    public let address: String
+
+    // MARK: - Initializers
+
+    public init(data: Data, title: String, address: String) {
+        self.data = data
+        self.title = title
+        self.address = address
+    }
+
+    // MARK: - Actions
+
+    /// Keeps the picture in `folder`, once however often it is taken, and answers the Markdown that shows it.
+    func save(in folder: URL) throws -> String {
+        let hash = SHA256.hash(data: data).prefix(6).map { String(format: "%02x", $0) }.joined()
+        let (small, type) = compact()
+        let name = title.split { !$0.isLetter && !$0.isNumber }.prefix(8).joined(separator: " ")
+        let file = folder.appending(
+            path: "\(name.isEmpty ? "Page" : name) \(hash).\(type.preferredFilenameExtension ?? "png")")
+        if !FileManager.default.fileExists(atPath: file.path) {
+            try FileManager.default.createDirectory(
+                at: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+            try small.write(to: file, options: .atomic)
+        }
+        let path = file.path.addingPercentEncoding(withAllowedCharacters: Self.pathCharacters) ?? file.path
+        let caption = title.filter { !"[]\n".contains($0) }
+        return "[![\(caption)](\(path))](\(address.replacing("(", with: "%28").replacing(")", with: "%29")))"
+    }
+
+    private static let pathCharacters = CharacterSet.urlPathAllowed.subtracting(CharacterSet(charactersIn: "()"))
+
+    /// Flat pages stay exact as a PNG. One with photos is several times smaller as HEIC, or as JPEG when it is longer than
+    /// HEIC takes.
+    private func compact() -> (Data, UTType) {
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil),
+            let image = CGImageSourceCreateImageAtIndex(source, 0, nil)
+        else { return (data, .png) }
+        let type: UTType = max(image.width, image.height) > 16_000 ? .jpeg : .heic
+        let output = NSMutableData()
+        guard let written = CGImageDestinationCreateWithData(output, type.identifier as CFString, 1, nil) else {
+            return (data, .png)
+        }
+        let look = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any]
+        CGImageDestinationAddImage(
+            written, image,
+            [
+                kCGImageDestinationLossyCompressionQuality: 0.9,
+                kCGImagePropertyDPIWidth: look?[kCGImagePropertyDPIWidth] ?? 144,
+                kCGImagePropertyDPIHeight: look?[kCGImagePropertyDPIHeight] ?? 144,
+            ] as CFDictionary)
+        guard CGImageDestinationFinalize(written), output.length * 4 < data.count * 3 else { return (data, .png) }
+        return (output as Data, type)
+    }
+}

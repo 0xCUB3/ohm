@@ -1220,6 +1220,7 @@ final class AskSessionStore {
         onThreadOver?(id)
         let turns = thread(id)?.turns ?? []
         threads.removeAll { $0.id == id }
+        forgetPictures(of: id)
         forgetWorks(of: turns)
         composers[id] = nil
         offers[id] = nil
@@ -2317,6 +2318,7 @@ final class AskSessionStore {
         if completedImplicitly { endTurn(turnID, in: id, as: .done, steps: .completed) }
         let turnState = thread(id)?.turns.first { $0.id == turnID }?.state
         if turnState == .done { writeTitle(for: id, after: turnID) }
+        forgetPictures(of: id)
         if let currentThread = thread(id), currentThread.turns.last?.id == turnID, !currentThread.isRunning {
             if turnState != .done {
                 pauseQueue(in: id)
@@ -2449,6 +2451,26 @@ final class AskSessionStore {
         // The chat may have gone while the Mac answered.
         if self.thread(threadID) != nil { await works.write(work, as: id) }
         return work
+    }
+
+    /// Removes the pictures of pages that no reply shows any more: those taken in chat `id`, such as an agent's second
+    /// tries, and those of chats that are gone. A chat that branched off one of them may still show some.
+    private func forgetPictures(of id: UUID) {
+        let files = FileManager.default
+        func contents(_ folder: URL) -> [URL] {
+            (try? files.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? []
+        }
+        let folders = contents(archive.url.deletingLastPathComponent().appending(path: "Pictures")).filter { folder in
+            UUID(uuidString: folder.lastPathComponent).map { $0 == id || thread($0) == nil } ?? false
+        }
+        guard !folders.isEmpty else { return }
+        let shown = Set(threads.flatMap(\.shownFiles).map { ($0 as NSString).lastPathComponent })
+        for folder in folders {
+            let pictures = contents(folder)
+            let gone = pictures.filter { !shown.contains($0.lastPathComponent) }
+            for picture in gone { try? files.removeItem(at: picture) }
+            if gone.count == pictures.count { try? files.removeItem(at: folder) }
+        }
     }
 
     /// Removes what the steps of `turns`, which are gone, ran and changed, but what another chat still shows, and the

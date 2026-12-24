@@ -63,14 +63,14 @@ private struct OrbitAskLinkCardView: View {
     let sites: OrbitAskSites
     var width: CGFloat?
 
-    @Environment(\.colorScheme) private var colorScheme
-
     // MARK: - Body
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
             HStack(alignment: .firstTextBaseline, spacing: 7) {
-                icon.frame(width: 16, height: 16).alignmentGuide(.firstTextBaseline) { $0[.bottom] - 3 }
+                OrbitAskLinkIcon(site: site, sites: sites, size: 16).alignmentGuide(.firstTextBaseline) {
+                    $0[.bottom] - 3
+                }
                 Text(verbatim: about.title.isEmpty ? site : about.title)
                     .font(.system(size: 13, weight: .medium))
                     .lineLimit(2)
@@ -89,23 +89,5 @@ private struct OrbitAskLinkCardView: View {
         .fixedSize(horizontal: width == nil, vertical: true)
         // Under the arrow too. The reply's words would show through glass alone.
         .background { Color(nsColor: .windowBackgroundColor).ignoresSafeArea() }
-    }
-
-    // MARK: - Actions - Subviews
-
-    @ViewBuilder
-    private var icon: some View {
-        if let icon = sites.icons[site].flatMap(\.self),
-            let image = OrbitFaviconCache.shared.image(for: icon, targetPoints: 16)
-        {
-            Image(nsImage: image)
-                .resizable()
-                .interpolation(.high)
-                .aspectRatio(contentMode: .fit)
-                .background { if colorScheme == .dark, OrbitFaviconCache.shared.isDarkMark(icon) { Color.white } }
-                .clipShape(.rect(cornerRadius: 3, style: .continuous))
-        } else {
-            Image(systemName: "globe").foregroundStyle(.secondary)
-        }
     }
 }

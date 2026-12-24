@@ -182,7 +182,7 @@ public enum ProbeScript {
                   };
         """
 
-    private static let resolveProbeEntryJSHelper = """
+    static let resolveProbeEntryJSHelper = """
                   const resolveProbeEntry = (map, rawRef) => {
                     if (!(map instanceof Map) || typeof rawRef !== 'string' || !rawRef) return null;
                     if (map.has(rawRef)) return map.get(rawRef);
