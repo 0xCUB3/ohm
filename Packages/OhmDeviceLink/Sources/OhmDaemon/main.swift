@@ -317,19 +317,19 @@ private actor OhmDaemonState {
         }
     }
 
-    private static func readPaired(from url: URL) -> [LinkedDevice] {
-        guard let data = try? Data(contentsOf: url) else { return [] }
+    private static func makeDecoder() -> JSONDecoder {
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
-        return (try? decoder.decode([LinkedDevice].self, from: data)) ?? []
+        return decoder
+    }
+
+    private static func readPaired(from url: URL) -> [LinkedDevice] {
+        (try? readPairedOrThrowIfCorrupt(from: url)) ?? []
     }
 
     private static func readPairedOrThrowIfCorrupt(from url: URL) throws -> [LinkedDevice] {
         guard FileManager.default.fileExists(atPath: url.path) else { return [] }
-        let data = try Data(contentsOf: url)
-        let decoder = JSONDecoder()
-        decoder.dateDecodingStrategy = .iso8601
-        return try decoder.decode([LinkedDevice].self, from: data)
+        return try makeDecoder().decode([LinkedDevice].self, from: try Data(contentsOf: url))
     }
 }
 
@@ -449,6 +449,17 @@ private actor HeadlessAgentRunner {
         var providerID: String?
         var runtimeFingerprint: HarnessRuntimeFingerprint?
         var transport: (any HarnessTransport)?
+
+        mutating func refreshSummary(
+            preview: String, isRunning: Bool, modelLabel: String? = nil, workspacePath: String?? = nil
+        ) {
+            let wsPath = workspacePath ?? summary.workspacePath
+            summary = RemoteChatSessionSummary(
+                id: summary.id, title: summary.title, spaceName: summary.spaceName,
+                preview: String(preview.prefix(160)), modelLabel: modelLabel ?? summary.modelLabel,
+                workspaceName: wsPath.map { URL(fileURLWithPath: $0).lastPathComponent }, workspacePath: wsPath,
+                updatedAt: Date(), isRunning: isRunning, messageCount: messages.count)
+        }
     }
 
     private let server: DeviceLinkHostServer
@@ -672,18 +683,9 @@ private actor HeadlessAgentRunner {
                 id: assistantMessageID, role: "assistant", text: "", timestamp: now, isStreaming: true,
                 routeLabel: selected.displayName))
         Self.trimMessagesIfNeeded(in: &state)
-        state.summary = RemoteChatSessionSummary(
-            id: sessionID,
-            title: state.summary.title,
-            spaceName: state.summary.spaceName,
-            preview: String(state.summary.preview.prefix(160)),
-            modelLabel: selected.displayName,
-            workspaceName: validatedWorkspace.map { URL(fileURLWithPath: $0).lastPathComponent },
-            workspacePath: validatedWorkspace,
-            updatedAt: now,
-            isRunning: true,
-            messageCount: state.messages.count
-        )
+        state.refreshSummary(
+            preview: state.summary.preview, isRunning: true, modelLabel: selected.displayName,
+            workspacePath: .some(validatedWorkspace))
         state.activeTurnID = turnID
         state.activeTurnWireID = turnWireID
         Self.recordClientTurnID(clientTurnID, in: &state)
@@ -732,16 +734,9 @@ private actor HeadlessAgentRunner {
         state.transport = nil
         state.runtimeFingerprint = nil
         if let idx = state.messages.indices.last, state.messages[idx].role == "assistant" {
-            let cur = state.messages[idx]
-            state.messages[idx] = RemoteChatMessage(
-                id: cur.id, role: "assistant", text: cur.text, timestamp: cur.timestamp,
-                isStreaming: false, routeLabel: cur.routeLabel, wasStopped: true)
+            state.messages[idx] = state.messages[idx].replacing(isStreaming: false, wasStopped: true)
         }
-        state.summary = RemoteChatSessionSummary(
-            id: state.summary.id, title: state.summary.title, spaceName: state.summary.spaceName,
-            preview: String((state.messages.last?.text ?? "").prefix(160)), modelLabel: state.summary.modelLabel,
-            workspaceName: state.summary.workspaceName, workspacePath: state.summary.workspacePath,
-            updatedAt: Date(), isRunning: false, messageCount: state.messages.count)
+        state.refreshSummary(preview: state.messages.last?.text ?? "", isRunning: false)
         sessions[id] = state
         denyPendingApprovals(sessionID: id, turnID: stoppedTurnID)
         if let transport {
@@ -939,33 +934,27 @@ private actor HeadlessAgentRunner {
     }
 
     private func appendPendingApproval(_ approval: RemoteChatApproval, sessionID: UUID, messageID: UUID) {
-        guard var state = sessions[sessionID],
-            let idx = state.messages.firstIndex(where: { $0.id == messageID })
-        else { return }
-        let cur = state.messages[idx]
-        var list = cur.pendingApprovals ?? []
-        if !list.contains(where: { $0.id == approval.id }) {
-            list.append(approval)
+        updateMessage(sessionID: sessionID, messageID: messageID) { cur in
+            var list = cur.pendingApprovals ?? []
+            if !list.contains(where: { $0.id == approval.id }) { list.append(approval) }
+            return cur.replacing(pendingApprovals: list)
         }
-        state.messages[idx] = RemoteChatMessage(
-            id: cur.id, role: cur.role, text: cur.text, timestamp: cur.timestamp,
-            isStreaming: cur.isStreaming, routeLabel: cur.routeLabel, errorMessage: cur.errorMessage,
-            wasStopped: cur.wasStopped, memoryReceipts: cur.memoryReceipts,
-            pendingApprovals: list, actionReceipts: cur.actionReceipts)
-        sessions[sessionID] = state
     }
 
     private func removePendingApproval(approvalID: UUID, sessionID: UUID, messageID: UUID) {
-        guard var state = sessions[sessionID],
-            let idx = state.messages.firstIndex(where: { $0.id == messageID })
-        else { return }
-        let cur = state.messages[idx]
-        let remaining = (cur.pendingApprovals ?? []).filter { $0.id != approvalID }
-        state.messages[idx] = RemoteChatMessage(
-            id: cur.id, role: cur.role, text: cur.text, timestamp: cur.timestamp,
-            isStreaming: cur.isStreaming, routeLabel: cur.routeLabel, errorMessage: cur.errorMessage,
-            wasStopped: cur.wasStopped, memoryReceipts: cur.memoryReceipts,
-            pendingApprovals: remaining.isEmpty ? nil : remaining, actionReceipts: cur.actionReceipts)
+        updateMessage(sessionID: sessionID, messageID: messageID) { cur in
+            let remaining = (cur.pendingApprovals ?? []).filter { $0.id != approvalID }
+            return cur.replacing(pendingApprovals: remaining.isEmpty ? nil : remaining)
+        }
+    }
+
+    private func updateMessage(
+        sessionID: UUID, messageID: UUID, _ transform: (RemoteChatMessage) -> RemoteChatMessage
+    ) {
+        guard var state = sessions[sessionID], let idx = state.messages.firstIndex(where: { $0.id == messageID }) else {
+            return
+        }
+        state.messages[idx] = transform(state.messages[idx])
         sessions[sessionID] = state
     }
 
@@ -1004,11 +993,7 @@ private actor HeadlessAgentRunner {
                 id: cur.id, role: "assistant", text: text, timestamp: cur.timestamp,
                 isStreaming: isStreaming, routeLabel: cur.routeLabel, errorMessage: errorMessage)
         }
-        state.summary = RemoteChatSessionSummary(
-            id: state.summary.id, title: state.summary.title, spaceName: state.summary.spaceName,
-            preview: String(text.prefix(160)), modelLabel: state.summary.modelLabel,
-            workspaceName: state.summary.workspaceName, workspacePath: state.summary.workspacePath,
-            updatedAt: Date(), isRunning: isStreaming, messageCount: state.messages.count)
+        state.refreshSummary(preview: text, isRunning: isStreaming)
         sessions[sessionID] = state
     }
 
@@ -1206,5 +1191,19 @@ private struct DaemonLocalControl: Sendable {
         let session = LinkSession(channel: established.channel, grantedScope: device.grantedScope)
         await session.start()
         return DeviceLinkClient(session: session)
+    }
+}
+
+extension RemoteChatMessage {
+    fileprivate func replacing(
+        isStreaming: Bool? = nil,
+        wasStopped: Bool?? = nil,
+        pendingApprovals: [RemoteChatApproval]?? = nil
+    ) -> RemoteChatMessage {
+        RemoteChatMessage(
+            id: id, role: role, text: text, timestamp: timestamp,
+            isStreaming: isStreaming ?? self.isStreaming, routeLabel: routeLabel, errorMessage: errorMessage,
+            wasStopped: wasStopped ?? self.wasStopped, memoryReceipts: memoryReceipts,
+            pendingApprovals: pendingApprovals ?? self.pendingApprovals, actionReceipts: actionReceipts)
     }
 }

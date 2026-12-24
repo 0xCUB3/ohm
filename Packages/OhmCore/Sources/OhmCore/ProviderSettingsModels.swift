@@ -638,17 +638,18 @@ public struct RemoteProviderSettingsPatch: Codable, Sendable, Equatable {
 
     /// Host-local fields present in this patch that must never be modified over Device Link.
     public var localOnlyRemoteFields: [String] {
-        var fields: [String] = []
-        if customBinaryPath != nil { fields.append("customBinaryPath") }
-        if customArguments != nil { fields.append("customArguments") }
-        if homePath != nil { fields.append("homePath") }
-        if apiKey != nil { fields.append("apiKey") }
-        if addProviderKindID != nil { fields.append("addProviderKindID") }
-        if removeProvider != nil { fields.append("removeProvider") }
-        if authMethod != nil { fields.append("authMethod") }
-        if gcpProject != nil { fields.append("gcpProject") }
-        if gcpLocation != nil { fields.append("gcpLocation") }
-        if resetProvider == true { fields.append("resetProvider") }
-        return fields
+        [
+            ("customBinaryPath", customBinaryPath != nil),
+            ("customArguments", customArguments != nil),
+            ("homePath", homePath != nil),
+            ("apiKey", apiKey != nil),
+            ("addProviderKindID", addProviderKindID != nil),
+            ("removeProvider", removeProvider != nil),
+            ("authMethod", authMethod != nil),
+            ("gcpProject", gcpProject != nil),
+            ("gcpLocation", gcpLocation != nil),
+            ("resetProvider", resetProvider == true),
+        ]
+        .compactMap { $0.1 ? $0.0 : nil }
     }
 }

@@ -250,18 +250,6 @@ public struct LinkStreamEvent: Codable, Sendable, Equatable {
         self.turnID = turnID
         self.sequence = sequence
     }
-
-    public init(from decoder: Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        eventID = try c.decode(UUID.self, forKey: .eventID)
-        capability = try c.decode(String.self, forKey: .capability)
-        sessionID = try c.decode(UUID.self, forKey: .sessionID)
-        kind = try c.decode(String.self, forKey: .kind)
-        payload = try c.decode(Data.self, forKey: .payload)
-        timestamp = try c.decode(Date.self, forKey: .timestamp)
-        turnID = try c.decodeIfPresent(String.self, forKey: .turnID)
-        sequence = try c.decodeIfPresent(Int.self, forKey: .sequence)
-    }
 }
 
 /// Wire frame carried inside the encrypted `SecureChannel`.

@@ -52,11 +52,7 @@ public struct ChatFileLink: Sendable, Equatable, Hashable {
     public init?(url: URL) {
         if let scheme = url.scheme?.lowercased(), scheme != "file" { return nil }
         guard url.host == nil || url.host?.isEmpty == true || url.host?.lowercased() == "localhost" else { return nil }
-        let rawPath = url.path(percentEncoded: false)
-        let clean = Self.stripLineSuffix(rawPath)
-        guard !clean.isEmpty, !clean.hasSuffix("/") else { return nil }
-        guard clean.contains("/") || !(clean as NSString).pathExtension.isEmpty else { return nil }
-        self.init(path: clean, page: Self.pageNumber(from: url.fragment()))
+        self.init(rawPath: url.path(percentEncoded: false), fragment: url.fragment())
     }
 
     /// Parses a raw Markdown link target such as `pdfs/6s095/book.pdf#page=3`, `~/a.pdf`, `/abs/a.pdf`,
@@ -75,18 +71,18 @@ public struct ChatFileLink: Sendable, Equatable, Hashable {
             return nil
         }
         let parts = trimmed.split(separator: "#", maxSplits: 1, omittingEmptySubsequences: false)
-        let rawPath = String(parts[0]).removingPercentEncoding ?? String(parts[0])
-        let fragment = parts.count > 1 ? String(parts[1]) : nil
-        let clean = Self.stripLineSuffix(rawPath)
-        guard !clean.isEmpty, !clean.hasSuffix("/") else { return nil }
-        guard clean.contains("/") || !(clean as NSString).pathExtension.isEmpty else { return nil }
-        self.init(path: clean, page: Self.pageNumber(from: fragment))
+        self.init(
+            rawPath: String(parts[0]).removingPercentEncoding ?? String(parts[0]),
+            fragment: parts.count > 1 ? String(parts[1]) : nil)
     }
 
-    private init(path: String, page: Int?) {
-        self.path = path
-        self.page = page
-        self.filename = (path as NSString).lastPathComponent
+    private init?(rawPath: String, fragment: String?) {
+        let clean = Self.stripLineSuffix(rawPath)
+        guard !clean.isEmpty, !clean.hasSuffix("/"), clean.contains("/") || !(clean as NSString).pathExtension.isEmpty
+        else { return nil }
+        self.path = clean
+        self.page = Self.pageNumber(from: fragment)
+        self.filename = (clean as NSString).lastPathComponent
     }
 
     // MARK: - Actions

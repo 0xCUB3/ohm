@@ -287,39 +287,35 @@ public struct VaultTOTPConfiguration: Equatable, Sendable, CustomStringConvertib
         guard let components = URLComponents(string: otpauthURI),
             components.scheme?.lowercased() == "otpauth",
             components.host?.lowercased() == "totp",
-            let queryItems = components.queryItems,
-            let secretParam = queryItems.first(where: { $0.name.lowercased() == "secret" })?.value,
+            let queryItems = components.queryItems
+        else { return nil }
+        let query = Dictionary(
+            queryItems.map { ($0.name.lowercased(), $0.value) }, uniquingKeysWith: { first, _ in first })
+        guard let secretParam = query["secret"] ?? nil,
             let decodedSecret = Self.decodeBase32(secretParam),
             !decodedSecret.isEmpty
-        else {
-            return nil
-        }
+        else { return nil }
 
-        let algRaw = queryItems.first(where: { $0.name.lowercased() == "algorithm" })?.value?.uppercased() ?? "SHA1"
         let algorithm: Algorithm
-        switch algRaw {
+        switch (query["algorithm"] ?? nil)?.uppercased() ?? "SHA1" {
         case "SHA1", "SHA-1": algorithm = .sha1
         case "SHA256", "SHA-256": algorithm = .sha256
         case "SHA512", "SHA-512": algorithm = .sha512
         default: return nil
         }
 
-        let digits = queryItems.first(where: { $0.name.lowercased() == "digits" })?.value.flatMap(Int.init) ?? 6
-        let period = queryItems.first(where: { $0.name.lowercased() == "period" })?.value.flatMap(Int.init) ?? 30
+        let digits = (query["digits"] ?? nil).flatMap(Int.init) ?? 6
+        let period = (query["period"] ?? nil).flatMap(Int.init) ?? 30
         guard (6...8).contains(digits), (1...300).contains(period) else { return nil }
 
         let label = components.path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
         let labelParts = label.split(separator: ":", maxSplits: 1).map(String.init)
-        let queryIssuer = queryItems.first(where: { $0.name.lowercased() == "issuer" })?.value
-        let issuer = queryIssuer ?? (labelParts.count == 2 ? labelParts[0] : nil)
-        let accountName = labelParts.count == 2 ? labelParts[1] : (label.isEmpty ? nil : label)
-
         self.secret = decodedSecret
         self.algorithm = algorithm
         self.digits = digits
         self.period = period
-        self.issuer = issuer
-        self.accountName = accountName
+        self.issuer = (query["issuer"] ?? nil) ?? (labelParts.count == 2 ? labelParts[0] : nil)
+        self.accountName = labelParts.count == 2 ? labelParts[1] : (label.isEmpty ? nil : label)
     }
 
     /// Encodes as a canonical `otpauth://totp/...` URI for Keychain companion storage.
@@ -664,20 +660,19 @@ public struct VaultAuditEntry: Codable, Equatable, Hashable, Sendable, Identifia
     }
 
     public init(from decoder: Decoder) throws {
-        let container = try decoder.container(keyedBy: CodingKeys.self)
-        self.id = try container.decode(UUID.self, forKey: .id)
-        self.timestamp = try container.decode(Date.self, forKey: .timestamp)
-        self.spaceID = try container.decodeIfPresent(UUID.self, forKey: .spaceID)
-        let rawOrigin = try container.decode(String.self, forKey: .origin)
-        self.origin = SecretRedactor.redact(Self.sanitizeOrigin(rawOrigin))
-        self.rpId = try container.decodeIfPresent(String.self, forKey: .rpId).map { SecretRedactor.redact($0) }
-        self.credentialID = try container.decodeIfPresent(UUID.self, forKey: .credentialID)
-        self.actor = SecretRedactor.redact(try container.decode(String.self, forKey: .actor))
-        self.action = try container.decode(Action.self, forKey: .action)
-        self.outcome = try container.decode(Outcome.self, forKey: .outcome)
-        self.detail = try container.decodeIfPresent(String.self, forKey: .detail).map {
-            Self.cappedDetail(SecretRedactor.redact($0))
-        }
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.init(
+            id: try c.decode(UUID.self, forKey: .id),
+            timestamp: try c.decode(Date.self, forKey: .timestamp),
+            spaceID: try c.decodeIfPresent(UUID.self, forKey: .spaceID),
+            origin: try c.decode(String.self, forKey: .origin),
+            rpId: try c.decodeIfPresent(String.self, forKey: .rpId),
+            credentialID: try c.decodeIfPresent(UUID.self, forKey: .credentialID),
+            actor: try c.decode(String.self, forKey: .actor),
+            action: try c.decode(Action.self, forKey: .action),
+            outcome: try c.decode(Outcome.self, forKey: .outcome),
+            detail: try c.decodeIfPresent(String.self, forKey: .detail)
+        )
     }
 
     private static func cappedDetail(_ value: String) -> String {

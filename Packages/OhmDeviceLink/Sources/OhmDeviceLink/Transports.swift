@@ -113,7 +113,8 @@ public actor NWConnectionPipe: LinkPipe {
             throw DeviceLinkError.invalidFrame("frame exceeds max size")
         }
         var length = UInt32(data.count).bigEndian
-        var framed = Data(bytes: &length, count: 4)
+        var framed = Data(capacity: 4 + data.count)
+        withUnsafeBytes(of: &length) { framed.append(contentsOf: $0) }
         framed.append(data)
         try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
             connection.send(
@@ -142,13 +143,11 @@ public actor NWConnectionPipe: LinkPipe {
 
     private func receiveExact(_ count: Int) async throws -> Data {
         try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Data, Error>) in
-            connection.receive(minimumIncompleteLength: count, maximumLength: count) { data, _, isComplete, error in
+            connection.receive(minimumIncompleteLength: count, maximumLength: count) { data, _, _, error in
                 if let error {
                     cont.resume(throwing: error)
                 } else if let data, data.count == count {
                     cont.resume(returning: data)
-                } else if isComplete {
-                    cont.resume(throwing: DeviceLinkError.transportClosed)
                 } else {
                     cont.resume(throwing: DeviceLinkError.transportClosed)
                 }
@@ -320,17 +319,11 @@ public final class LANLinkTransport: LinkListenerTransport, @unchecked Sendable 
                     let actualPort = listener.port?.rawValue
                     let waiters = self.lock.withLock { () -> [CheckedContinuation<UInt16?, Never>] in
                         guard self.activeListener === listener, self.activeBuffer === buffer else { return [] }
-                        if let actualPort, actualPort > 0 {
-                            self.boundPort = actualPort
-                        }
-                        let pending = Array(self.portWaiters.values)
-                        self.portWaiters.removeAll()
-                        return pending
+                        if let actualPort, actualPort > 0 { self.boundPort = actualPort }
+                        return self.drainPortWaitersLocked()
                     }
                     let resolved = (actualPort ?? 0) > 0 ? actualPort : nil
-                    for waiter in waiters {
-                        waiter.resume(returning: resolved)
-                    }
+                    for waiter in waiters { waiter.resume(returning: resolved) }
                 case .failed(let err):
                     let isCurrent = self.lock.withLock {
                         self.activeListener === listener && self.activeBuffer === buffer
@@ -340,24 +333,15 @@ public final class LANLinkTransport: LinkListenerTransport, @unchecked Sendable 
                         // Preferred port (e.g. 48921) is busy; fall back to an OS-assigned port.
                         listener.cancel()
                         self.startListener(
-                            port: nil,
-                            allowEphemeralFallback: false,
-                            ownID: ownID,
-                            serviceName: serviceName,
-                            deviceKind: deviceKind,
-                            fingerprintPrefix: fingerprintPrefix,
-                            buffer: buffer,
-                            pendingAccepts: pendingAccepts
-                        )
+                            port: nil, allowEphemeralFallback: false, ownID: ownID, serviceName: serviceName,
+                            deviceKind: deviceKind, fingerprintPrefix: fingerprintPrefix, buffer: buffer,
+                            pendingAccepts: pendingAccepts)
                         return
                     }
                     self.resolvePortWaiters(with: nil)
                     Task { await buffer.finish(throwing: err) }
                 case .cancelled:
-                    let isCurrent = self.lock.withLock {
-                        self.activeListener === listener && self.activeBuffer === buffer
-                    }
-                    if isCurrent {
+                    if self.lock.withLock({ self.activeListener === listener && self.activeBuffer === buffer }) {
                         self.resolvePortWaiters(with: nil)
                     }
                 default:
@@ -402,13 +386,14 @@ public final class LANLinkTransport: LinkListenerTransport, @unchecked Sendable 
         }
     }
 
+    private func drainPortWaitersLocked() -> [CheckedContinuation<UInt16?, Never>] {
+        let pending = Array(portWaiters.values)
+        portWaiters.removeAll()
+        return pending
+    }
+
     private func resolvePortWaiters(with port: UInt16?) {
-        let waiters = lock.withLock { () -> [CheckedContinuation<UInt16?, Never>] in
-            let pending = Array(portWaiters.values)
-            portWaiters.removeAll()
-            return pending
-        }
-        for waiter in waiters {
+        for waiter in lock.withLock({ drainPortWaitersLocked() }) {
             waiter.resume(returning: port)
         }
     }
@@ -417,21 +402,15 @@ public final class LANLinkTransport: LinkListenerTransport, @unchecked Sendable 
     private func stopListeningSync(matching targetBuffer: BoundedAcceptBuffer?) -> BoundedAcceptBuffer? {
         let (buffer, waiters) = lock.withLock {
             () -> (BoundedAcceptBuffer?, [CheckedContinuation<UInt16?, Never>]) in
-            if let targetBuffer, activeBuffer !== targetBuffer {
-                return (nil, [])
-            }
+            if let targetBuffer, activeBuffer !== targetBuffer { return (nil, []) }
             activeListener?.cancel()
             activeListener = nil
             boundPort = nil
             let buffer = activeBuffer
             activeBuffer = nil
-            let pending = Array(portWaiters.values)
-            portWaiters.removeAll()
-            return (buffer, pending)
+            return (buffer, drainPortWaitersLocked())
         }
-        for waiter in waiters {
-            waiter.resume(returning: nil)
-        }
+        for waiter in waiters { waiter.resume(returning: nil) }
         return buffer
     }
 }

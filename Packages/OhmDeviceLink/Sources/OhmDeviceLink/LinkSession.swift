@@ -1080,21 +1080,58 @@ public struct DeviceLinkClient: Sendable {
         await session.close()
     }
 
-    /// Streams live `RemoteAgentStreamFrame` payloads (including optional `turnID` and `sequence`)
-    /// pushed from the host for `sessionID` (or all sessions if nil).
-    public func subscribeAgentFrames(sessionID: UUID? = nil) async -> AsyncStream<RemoteAgentStreamFrame> {
-        let rawStream = await session.subscribeEvents(
-            capability: RemoteAgentStreamEvent.capabilityID, sessionID: sessionID)
-        return AsyncStream { continuation in
+    private func invokeOK(
+        _ capability: String, _ method: String, payload: Data = Data(), timeout: Double = 10.0
+    ) async throws -> Data {
+        let reply = try await session.invoke(
+            capability: capability, method: method, payload: payload, timeoutSeconds: timeout)
+        guard reply.ok else {
+            throw DeviceLinkError.handshakeFailed(reply.errorMessage ?? "\(capability).\(method) failed")
+        }
+        return reply.payload
+    }
+
+    private func call<R: Decodable>(_ capability: String, _ method: String, timeout: Double = 10.0) async throws -> R {
+        try JSONDecoder().decode(R.self, from: try await invokeOK(capability, method, timeout: timeout))
+    }
+
+    private func call<B: Encodable, R: Decodable>(
+        _ capability: String, _ method: String, _ body: B, timeout: Double = 10.0
+    ) async throws -> R {
+        let payload = try JSONEncoder().encode(body)
+        return try JSONDecoder().decode(
+            R.self, from: try await invokeOK(capability, method, payload: payload, timeout: timeout))
+    }
+
+    private func send<B: Encodable>(_ capability: String, _ method: String, _ body: B, timeout: Double = 10.0)
+        async throws
+    {
+        _ = try await invokeOK(capability, method, payload: try JSONEncoder().encode(body), timeout: timeout)
+    }
+
+    private func mapEvents<T: Sendable>(
+        capability: String,
+        sessionID: UUID? = nil,
+        bufferingPolicy: AsyncStream<T>.Continuation.BufferingPolicy = .unbounded,
+        transform: @escaping @Sendable (LinkStreamEvent) -> T?
+    ) async -> AsyncStream<T> {
+        let raw = await session.subscribeEvents(capability: capability, sessionID: sessionID)
+        return AsyncStream(bufferingPolicy: bufferingPolicy) { continuation in
             let task = Task {
-                for await frame in rawStream {
-                    if let decoded = RemoteAgentStreamEvent.decodeFrame(from: frame) {
-                        continuation.yield(decoded)
-                    }
+                for await frame in raw {
+                    if let value = transform(frame) { continuation.yield(value) }
                 }
                 continuation.finish()
             }
             continuation.onTermination = { _ in task.cancel() }
+        }
+    }
+
+    /// Streams live `RemoteAgentStreamFrame` payloads (including optional `turnID` and `sequence`)
+    /// pushed from the host for `sessionID` (or all sessions if nil).
+    public func subscribeAgentFrames(sessionID: UUID? = nil) async -> AsyncStream<RemoteAgentStreamFrame> {
+        await mapEvents(capability: RemoteAgentStreamEvent.capabilityID, sessionID: sessionID) {
+            RemoteAgentStreamEvent.decodeFrame(from: $0)
         }
     }
 
@@ -1102,129 +1139,78 @@ public struct DeviceLinkClient: Sendable {
     public func subscribeAgentEvents(sessionID: UUID? = nil) async -> AsyncStream<
         (sessionID: UUID, event: RemoteAgentStreamEvent)
     > {
-        let frameStream = await subscribeAgentFrames(sessionID: sessionID)
-        return AsyncStream { continuation in
-            let task = Task {
-                for await frame in frameStream {
-                    continuation.yield((frame.sessionID, frame.event))
-                }
-                continuation.finish()
-            }
-            continuation.onTermination = { _ in task.cancel() }
+        await mapEvents(capability: RemoteAgentStreamEvent.capabilityID, sessionID: sessionID) {
+            RemoteAgentStreamEvent.decodeFrame(from: $0).map { ($0.sessionID, $0.event) }
         }
     }
 
     public func listShareableTabs() async throws -> [ShareableTab] {
-        let reply = try await session.invoke(capability: "tabs", method: "list")
-        guard reply.ok else { throw DeviceLinkError.handshakeFailed(reply.errorMessage ?? "tabs.list failed") }
-        return try JSONDecoder().decode([ShareableTab].self, from: reply.payload)
+        try await call("tabs", "list")
     }
 
     public func sendTab(urlString: String, title: String?) async throws {
-        let data = try JSONEncoder().encode(SendTabRequest(urlString: urlString, title: title))
-        let reply = try await session.invoke(capability: "tabs", method: "send", payload: data)
-        guard reply.ok else { throw DeviceLinkError.handshakeFailed(reply.errorMessage ?? "tabs.send failed") }
+        try await send("tabs", "send", SendTabRequest(urlString: urlString, title: title))
     }
 
     public func runRemoteAsk(_ req: RemoteAskRequest) async throws -> RemoteAskResponse {
-        let data = try JSONEncoder().encode(req)
-        let reply = try await session.invoke(capability: "agents", method: "run", payload: data)
-        guard reply.ok else { throw DeviceLinkError.handshakeFailed(reply.errorMessage ?? "agents.run failed") }
-        return try JSONDecoder().decode(RemoteAskResponse.self, from: reply.payload)
+        try await call("agents", "run", req)
     }
 
     public func listChatSessions() async throws -> RemoteChatList {
-        let reply = try await session.invoke(capability: "agents", method: "sessions")
-        guard reply.ok else { throw DeviceLinkError.handshakeFailed(reply.errorMessage ?? "agents.sessions failed") }
-        return try JSONDecoder().decode(RemoteChatList.self, from: reply.payload)
+        try await call("agents", "sessions")
     }
 
     public func fetchChatSession(_ sessionID: UUID) async throws -> RemoteChatSessionDetail {
-        let data = try JSONEncoder().encode(RemoteChatSessionRequest(sessionID: sessionID))
-        let reply = try await session.invoke(capability: "agents", method: "session", payload: data)
-        guard reply.ok else { throw DeviceLinkError.handshakeFailed(reply.errorMessage ?? "agents.session failed") }
-        return try JSONDecoder().decode(RemoteChatSessionDetail.self, from: reply.payload)
+        try await call("agents", "session", RemoteChatSessionRequest(sessionID: sessionID))
     }
 
     /// What step `workID` of chat `sessionID` ran, changed or found. A Mac that predates it refuses.
     public func fetchStepWork(_ workID: UUID, in sessionID: UUID) async throws -> AgentStepWork {
-        let data = try JSONEncoder().encode(RemoteStepWorkRequest(sessionID: sessionID, workID: workID))
-        let reply = try await session.invoke(capability: "agents", method: "work", payload: data)
-        guard reply.ok else { throw DeviceLinkError.handshakeFailed(reply.errorMessage ?? "agents.work failed") }
-        return try JSONDecoder().decode(AgentStepWork.self, from: reply.payload)
+        try await call("agents", "work", RemoteStepWorkRequest(sessionID: sessionID, workID: workID))
     }
 
     /// The piece of a file that `request` asks for. A Mac that predates it refuses.
     public func fetchFile(_ request: ChatFileRequest) async throws -> ChatFilePiece {
-        let data = try JSONEncoder().encode(request)
-        let reply = try await session.invoke(
-            capability: "agents", method: "file", payload: data, timeoutSeconds: 30.0)
-        guard reply.ok else { throw DeviceLinkError.handshakeFailed(reply.errorMessage ?? "agents.file failed") }
-        return try JSONDecoder().decode(ChatFilePiece.self, from: reply.payload)
+        try await call("agents", "file", request, timeout: 30.0)
     }
 
     public func sendChatMessage(_ req: RemoteChatSendRequest) async throws -> RemoteChatSessionDetail {
-        let data = try JSONEncoder().encode(req)
-        let reply = try await session.invoke(capability: "agents", method: "send", payload: data)
-        guard reply.ok else { throw DeviceLinkError.handshakeFailed(reply.errorMessage ?? "agents.send failed") }
-        return try JSONDecoder().decode(RemoteChatSessionDetail.self, from: reply.payload)
+        try await call("agents", "send", req)
     }
 
     /// Has the host do to a chat what the person did to it here.
     public func changeChat(_ sessionID: UUID, _ change: ChatChange) async throws {
-        let data = try JSONEncoder().encode(RemoteChatChangeRequest(sessionID: sessionID, change: change))
-        let reply = try await session.invoke(capability: "agents", method: "change", payload: data)
-        guard reply.ok else { throw DeviceLinkError.handshakeFailed(reply.errorMessage ?? "agents.change failed") }
+        try await send("agents", "change", RemoteChatChangeRequest(sessionID: sessionID, change: change))
     }
 
     /// Has the host keep `settings` for its folder `path`.
     public func changeFolder(_ path: String, _ settings: ChatFolderSettings) async throws {
-        let data = try JSONEncoder().encode(RemoteFolderChangeRequest(path: path, settings: settings))
-        let reply = try await session.invoke(capability: "agents", method: "changeFolder", payload: data)
-        guard reply.ok else {
-            throw DeviceLinkError.handshakeFailed(reply.errorMessage ?? "agents.changeFolder failed")
-        }
+        try await send("agents", "changeFolder", RemoteFolderChangeRequest(path: path, settings: settings))
     }
 
     /// Does what `request` asks in the host's folders. A Mac that predates it refuses. The first look in some folders
     /// waits for the person there to let Ohm in.
     public func browseFolders(_ request: FolderBrowseRequest) async throws -> FolderListing {
-        let reply = try await session.invoke(
-            capability: "agents", method: "browseFolders", payload: try JSONEncoder().encode(request),
-            timeoutSeconds: 20.0)
-        guard reply.ok else {
-            throw DeviceLinkError.handshakeFailed(reply.errorMessage ?? "agents.browseFolders failed")
-        }
-        return try JSONDecoder().decode(FolderListing.self, from: reply.payload)
+        try await call("agents", "browseFolders", request, timeout: 20.0)
     }
 
     /// Tells the host where this device can be reached, for when the host has something to ask of it.
     public func tellRoutes(_ routes: [LinkRoute]) async throws {
-        _ = try await session.invoke(
-            capability: "agents", method: "routes", payload: try JSONEncoder().encode(routes))
+        _ = try await session.invoke(capability: "agents", method: "routes", payload: try JSONEncoder().encode(routes))
     }
 
     /// Has the host move a chat of its own to another Mac, which takes as long as the chat's folder does.
     public func moveChat(_ request: ChatMoveRequest) async throws -> ChatMoveAnswer {
-        try await answer(to: "moveChat", request)
+        try await call("agents", "moveChat", request, timeout: 3_600)
     }
 
     /// Has the host take a chat whose files were sent before.
     public func takeChat(_ arrival: ChatMoveArrival) async throws -> ChatMoveAnswer {
-        try await answer(to: "takeChat", arrival)
-    }
-
-    private func answer(to method: String, _ request: some Encodable) async throws -> ChatMoveAnswer {
-        let reply = try await session.invoke(
-            capability: "agents", method: method, payload: try JSONEncoder().encode(request), timeoutSeconds: 3_600)
-        guard reply.ok else { throw DeviceLinkError.handshakeFailed(reply.errorMessage ?? "agents.\(method) failed") }
-        return try JSONDecoder().decode(ChatMoveAnswer.self, from: reply.payload)
+        try await call("agents", "takeChat", arrival, timeout: 3_600)
     }
 
     public func sendPiece(_ piece: ChatMovePiece) async throws {
-        let reply = try await session.invoke(
-            capability: "agents", method: "movePiece", payload: try JSONEncoder().encode(piece), timeoutSeconds: 60)
-        guard reply.ok else { throw DeviceLinkError.handshakeFailed(reply.errorMessage ?? "agents.movePiece failed") }
+        try await send("agents", "movePiece", piece, timeout: 60)
     }
 
     /// Tells the host which of its chats the person reads here, or that they read none.
@@ -1234,73 +1220,45 @@ public struct DeviceLinkClient: Sendable {
 
     /// Yields when the host's list of chats changed. Changes nobody has read yet count as one.
     public func subscribeChatsChanged() async -> AsyncStream<Void> {
-        let raw = await session.subscribeEvents(capability: RemoteAgentStreamEvent.capabilityID)
-        return AsyncStream(bufferingPolicy: .bufferingNewest(1)) { continuation in
-            let task = Task {
-                for await frame in raw where frame.kind == RemoteAgentStreamEvent.chatsChangedKind {
-                    continuation.yield()
-                }
-                continuation.finish()
-            }
-            continuation.onTermination = { _ in task.cancel() }
+        await mapEvents(capability: RemoteAgentStreamEvent.capabilityID, bufferingPolicy: .bufferingNewest(1)) {
+            $0.kind == RemoteAgentStreamEvent.chatsChangedKind ? () : nil
         }
     }
 
     public func stopChatSession(_ sessionID: UUID, turnID: String? = nil) async throws -> Bool {
-        let data = try JSONEncoder().encode(RemoteChatSessionRequest(sessionID: sessionID, turnID: turnID))
-        let reply = try await session.invoke(capability: "agents", method: "stop", payload: data)
-        guard reply.ok else { throw DeviceLinkError.handshakeFailed(reply.errorMessage ?? "agents.stop failed") }
-        return (try? JSONDecoder().decode(Bool.self, from: reply.payload)) ?? true
+        let payload = try await invokeOK(
+            "agents", "stop",
+            payload: try JSONEncoder().encode(RemoteChatSessionRequest(sessionID: sessionID, turnID: turnID)))
+        return (try? JSONDecoder().decode(Bool.self, from: payload)) ?? true
     }
 
     public func requestAskAccess(timeoutSeconds: Double = 65.0) async throws -> RemoteAccessUpgradeResponse {
-        let reply = try await session.invoke(
-            capability: "agents", method: "requestAccess", timeoutSeconds: timeoutSeconds)
-        guard reply.ok else {
-            throw DeviceLinkError.handshakeFailed(reply.errorMessage ?? "agents.requestAccess failed")
-        }
-        return try JSONDecoder().decode(RemoteAccessUpgradeResponse.self, from: reply.payload)
+        try await call("agents", "requestAccess", timeout: timeoutSeconds)
     }
 
     public func fetchProviderSettings(forceRefresh: Bool = false) async throws -> RemoteProviderSettingsSnapshot {
-        let data = try JSONEncoder().encode(RemoteProviderSettingsRequest(forceRefresh: forceRefresh))
-        let reply = try await session.invoke(
-            capability: "agents", method: "settings", payload: data, timeoutSeconds: 6.0)
-        guard reply.ok else { throw DeviceLinkError.handshakeFailed(reply.errorMessage ?? "agents.settings failed") }
-        return try JSONDecoder().decode(RemoteProviderSettingsSnapshot.self, from: reply.payload)
+        try await call("agents", "settings", RemoteProviderSettingsRequest(forceRefresh: forceRefresh), timeout: 6.0)
     }
 
     /// Asks the host to name a chat, waiting as long as the host's agent may take. Nil when it wrote no title.
     public func writeChatTitle(_ request: ChatTitleRequest) async throws -> String? {
-        let data = try JSONEncoder().encode(request)
-        let reply = try await session.invoke(
-            capability: "agents", method: "title", payload: data, timeoutSeconds: 40.0)
-        guard reply.ok else { throw DeviceLinkError.handshakeFailed(reply.errorMessage ?? "agents.title failed") }
-        return try JSONDecoder().decode(String?.self, from: reply.payload)
+        try await call("agents", "title", request, timeout: 40.0)
     }
 
     public func updateProviderSettings(_ patch: RemoteProviderSettingsPatch) async throws
         -> RemoteProviderSettingsSnapshot
     {
-        let data = try JSONEncoder().encode(patch)
         // A change to permissions may wait for the Mac's owner to allow it there.
-        let reply = try await session.invoke(
-            capability: "agents", method: "updateSettings", payload: data,
-            timeoutSeconds: patch == patch.withoutPermissions ? 10.0 : 65.0)
-        guard reply.ok else {
-            throw DeviceLinkError.handshakeFailed(reply.errorMessage ?? "agents.updateSettings failed")
-        }
-        return try JSONDecoder().decode(RemoteProviderSettingsSnapshot.self, from: reply.payload)
+        try await call("agents", "updateSettings", patch, timeout: patch == patch.withoutPermissions ? 10.0 : 65.0)
     }
 
     public func respondApproval(
         approvalID: UUID, approved: Bool, always: Bool = false, chosenWorkspacePath: String? = nil
     ) async throws {
-        let data = try JSONEncoder().encode(
+        try await send(
+            "approvals", "respond",
             RemoteApprovalDecisionRequest(
                 approvalID: approvalID, approved: approved, always: always, chosenWorkspacePath: chosenWorkspacePath))
-        let reply = try await session.invoke(capability: "approvals", method: "respond", payload: data)
-        guard reply.ok else { throw DeviceLinkError.handshakeFailed(reply.errorMessage ?? "approvals.respond failed") }
     }
 
     // MARK: - Peer Browser-State Sync
@@ -1318,8 +1276,7 @@ public struct DeviceLinkClient: Sendable {
         let isRevoked = await session.isPeerRevoked
         let peer = session.channel.peer
         let authenticated = isOpen && !isRevoked && !peer.fingerprint.isEmpty
-        let pinned = authenticated && !peer.publicKeyData.isEmpty
-        return (authenticated, pinned)
+        return (authenticated, authenticated && !peer.publicKeyData.isEmpty)
     }
 
     public func fetchSyncManifest(
@@ -1336,17 +1293,11 @@ public struct DeviceLinkClient: Sendable {
     }
 
     public func pullSyncRecords(keys: [PeerSyncRecordKey]) async throws -> PeerSyncPullResponse {
-        let data = try JSONEncoder().encode(PeerSyncPullRequest(keys: keys))
-        let reply = try await session.invoke(capability: "sync", method: "pull", payload: data, timeoutSeconds: 20.0)
-        guard reply.ok else { throw DeviceLinkError.handshakeFailed(reply.errorMessage ?? "sync.pull failed") }
-        return try JSONDecoder().decode(PeerSyncPullResponse.self, from: reply.payload)
+        try await call("sync", "pull", PeerSyncPullRequest(keys: keys), timeout: 20.0)
     }
 
     public func pushSyncRecords(_ records: [PeerSyncRecord]) async throws -> PeerSyncPushResponse {
-        let data = try JSONEncoder().encode(PeerSyncPushRequest(records: records))
-        let reply = try await session.invoke(capability: "sync", method: "push", payload: data, timeoutSeconds: 20.0)
-        guard reply.ok else { throw DeviceLinkError.handshakeFailed(reply.errorMessage ?? "sync.push failed") }
-        return try JSONDecoder().decode(PeerSyncPushResponse.self, from: reply.payload)
+        try await call("sync", "push", PeerSyncPushRequest(records: records), timeout: 20.0)
     }
 
     /// Tells the device that sync is off here now. An earlier Ohm doesn't know the word.
@@ -1355,15 +1306,6 @@ public struct DeviceLinkClient: Sendable {
     }
 
     public func subscribeSyncChanged() async -> AsyncStream<Void> {
-        let raw = await session.subscribeEvents(capability: "sync", sessionID: nil)
-        return AsyncStream { continuation in
-            let task = Task {
-                for await frame in raw where frame.kind == "sync.changed" {
-                    continuation.yield(())
-                }
-                continuation.finish()
-            }
-            continuation.onTermination = { _ in task.cancel() }
-        }
+        await mapEvents(capability: "sync") { $0.kind == "sync.changed" ? () : nil }
     }
 }
