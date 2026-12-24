@@ -33,6 +33,7 @@ final class WebKitExtensionProfile {
     @ObservationIgnored private(set) var tabs: [UUID: WebKitExtensionTab] = [:]
     @ObservationIgnored private var windows: [UUID: WebKitExtensionWindow] = [:]
     @ObservationIgnored private var activeTabs: [UUID: UUID] = [:]
+    @ObservationIgnored private var follows = 0
     /// When each extension started, other than one the person just added.
     @ObservationIgnored private var starts: [String: ContinuousClock.Instant] = [:]
     @ObservationIgnored private let store: WKWebsiteDataStore
@@ -311,8 +312,10 @@ final class WebKitExtensionProfile {
     // MARK: - Actions - Windows
 
     /// The windows extensions may see, the front one first.
-    var openWindows: [WebKitExtensionWindow] {
-        pools().map { pool in
+    var openWindows: [WebKitExtensionWindow] { windows(of: pools()) }
+
+    private func windows(of pools: [BrowserPagePool]) -> [WebKitExtensionWindow] {
+        pools.map { pool in
             if let window = windows[pool.windowID], window.pool === pool { return window }
             let window = WebKitExtensionWindow(pool: pool, profile: self)
             windows[pool.windowID] = window
@@ -330,16 +333,19 @@ final class WebKitExtensionProfile {
     }
 
     /// Tells the extensions which windows and tabs came forward, now and
-    /// each time that changes.
+    /// each time that changes. Every page that opens asks for it, and only the
+    /// latest call goes on following.
     func followWindows() {
-        let shown = withObservationTracking {
-            Dictionary(
-                pools().compactMap { pool in pool.activePage.map { (pool.windowID, $0.corePage.id) } },
-                uniquingKeysWith: { first, _ in first })
+        follows &+= 1
+        let follow = follows
+        let (pools, shown) = withObservationTracking {
+            let pools = pools()
+            let pages = pools.compactMap { pool in pool.activePage.map { (pool.windowID, $0.corePage.id) } }
+            return (pools, Dictionary(pages, uniquingKeysWith: { first, _ in first }))
         } onChange: { [weak self] in
-            Task { @MainActor in self?.followWindows() }
+            Task { @MainActor in if self?.follows == follow { self?.followWindows() } }
         }
-        let open = openWindows
+        let open = windows(of: pools)
         let ids = Set(open.compactMap(\.pool?.windowID))
         for (windowID, window) in windows where !ids.contains(windowID) {
             windows[windowID] = nil
