@@ -1,0 +1,46 @@
+{
+  "entries": [
+    {
+      "id": "agent-watchers-schedules-and-thread-tools",
+      "category": "new",
+      "message": "Agents can watch long-running jobs and pull requests, run scheduled checks, fork and merge chats, move work to git worktrees, and request secrets safely in the approval dock.",
+      "platforms": ["mac"]
+    },
+    {
+      "id": "headless-simulators-and-device-dock",
+      "category": "new",
+      "message": "Run headless iOS simulators and Android emulators directly from Ohm with a live Device Dock view and reliable handoff between the dock and agents.",
+      "platforms": ["mac"]
+    },
+    {
+      "id": "mobile-prompt-pill-reorder-and-live-activities",
+      "category": "improved",
+      "message": "Drag to reorder Ask prompt option pills on iPhone and iPad, reply to agents from Lock Screen notifications, and track running chats with live timers and per-agent links in Dynamic Island.",
+      "platforms": ["ios"]
+    },
+    {
+      "id": "faster-120hz-ask-scrolling-and-tab-overview",
+      "category": "improved",
+      "message": "Ask streaming no longer redraws the browser chrome, iPhone and iPad Tab Overview uses native collection cells, and long chats open, scroll, and search smoothly at 120 Hz.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "slimmer-agent-tool-catalog-and-faster-turns",
+      "category": "improved",
+      "message": "Agent sessions load a much smaller tool catalog, fetch visual guides on demand, cap large tool outputs cleanly, and start turns faster on tabs that do not need sign-in checks.",
+      "platforms": ["mac"]
+    },
+    {
+      "id": "webkit-back-swipe-and-youtube-download-fix",
+      "category": "fixed",
+      "message": "Trackpad back and forward swipes stay responsive on single-page apps, and YouTube pages no longer trigger stray HTML downloads.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "follow-up-queue-steer-and-password-imports",
+      "category": "improved",
+      "message": "Choose Queue or Steer as your default Ask follow-up action, purge Activity Watcher history by time window, attach read-only memory folders, and import CSV passwords from 1Password, Dashlane, LastPass, NordPass, and Bitwarden.",
+      "platforms": ["mac"]
+    }
+  ]
+}
