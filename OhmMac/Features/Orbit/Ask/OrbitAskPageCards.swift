@@ -151,23 +151,78 @@ private struct OrbitAskRemoteSurfaceCard: View {
 }
 
 private struct OrbitAskRemotePicture: View {
+    // MARK: - Static Variables
+
+    private static let previewCache: NSCache<NSString, CGImage> = {
+        let cache = NSCache<NSString, CGImage>()
+        cache.countLimit = 32
+        cache.totalCostLimit = 8 * 1024 * 1024
+        return cache
+    }()
+
+    // MARK: - Variables
+
     let surface: AskRemoteSurface
     let symbolSize: CGFloat
     @State private var picture: CGImage?
 
+    // MARK: - Body
+
     var body: some View {
+        let key = surface.previewJPEG.flatMap { data in
+            data.isEmpty ? nil : Self.previewCacheKey(surfaceID: surface.id, data: data)
+        }
+        let shown = key.flatMap { Self.previewCache.object(forKey: $0) ?? picture }
         Color.clear
-            .overlay(alignment: picture == nil ? .center : .top) {
-                if let picture {
-                    Image(decorative: picture, scale: 1).resizable().aspectRatio(contentMode: .fill)
+            .overlay(alignment: shown == nil ? .center : .top) {
+                if let shown {
+                    Image(decorative: shown, scale: 1).resizable().aspectRatio(contentMode: .fill)
                 } else {
                     Image(systemName: surface.kind == .app ? "macwindow" : "globe")
                         .font(.system(size: symbolSize)).foregroundStyle(.secondary).opacity(0.55)
                 }
             }
-            .onChange(of: surface.previewJPEG, initial: true) {
-                picture = surface.previewJPEG.flatMap(AskTakeoverDecoder.decodeJPEG)
+            .task(id: key) {
+                guard let key, let data = surface.previewJPEG, !data.isEmpty else {
+                    picture = nil
+                    return
+                }
+                if let cached = Self.previewCache.object(forKey: key) {
+                    picture = cached
+                    return
+                }
+                let decoded = await Task.detached(priority: .utility) {
+                    AskTakeoverDecoder.decodeJPEG(data)
+                }.value
+                guard !Task.isCancelled else { return }
+                if let decoded {
+                    let cost = max(data.count, decoded.bytesPerRow * decoded.height)
+                    Self.previewCache.setObject(decoded, forKey: key, cost: cost)
+                }
+                picture = decoded
             }
+    }
+
+    // MARK: - Actions
+
+    private static func previewCacheKey(surfaceID: UUID, data: Data) -> NSString {
+        var hash: UInt64 = 14_695_981_039_346_656_037
+        let prime: UInt64 = 1_099_511_628_211
+        data.withUnsafeBytes { buffer in
+            let count = buffer.count
+            let step = max(1, count / 64)
+            var index = 0
+            while index < count {
+                hash ^= UInt64(buffer[index])
+                hash &*= prime
+                index += step
+            }
+            if count > 1 {
+                hash ^= UInt64(buffer[count - 1])
+                hash &*= prime
+            }
+        }
+        return "\(surfaceID.uuidString)-\(data.count)-\(String(hash, radix: 16))" as NSString
     }
 }
 

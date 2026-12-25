@@ -265,7 +265,7 @@ private struct OrbitIPadSplitCard: View {
     }
 }
 
-/// Applies drag translation, lift, and reveal blur without rebuilding the inner page.
+/// Applies drag translation, lift, and reveal fade without rebuilding the inner page.
 struct OrbitMobileDraggedPage: ViewModifier {
     let drag: OrbitMobilePageDrag
     var side: CGFloat = 0
@@ -282,8 +282,8 @@ struct OrbitMobileDraggedPage: ViewModifier {
                     )
                     .ignoredByLayout()
                 )
-                .blur(radius: isNew ? OrbitMobileTokens.revealBlur * abs(position) : 0)
-                .opacity(isNew ? 1 - abs(position) : 1)
+                .scaleEffect(isNew ? 1 - 0.04 * min(1, abs(position)) : 1)
+                .opacity(isNew ? 1 - min(1, abs(position)) : 1)
             }
     }
 }

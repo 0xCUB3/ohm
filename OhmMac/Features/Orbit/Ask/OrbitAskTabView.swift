@@ -190,7 +190,8 @@ private struct OrbitAskTabContent: View, Equatable {
         let hostDeviceID, remoteSessionID, boundTabID, spaceID, parentThreadID, delegatedTaskID: UUID?
         let updatedAt: Date
         let settledAt: Date?
-        let flags: [Bool]
+        let takesUnlocking, isFolderAgents, isArchived, isPinned, hasUnread, leaseHeldByUser: Bool
+        let awaitsTitle, omitsPage, isQueuePaused, isCold, isLastTurnReconnecting: Bool
         let takenOut: BrowserAskTakenOut
         let delegatedRole, delegatedWorktreePath, delegatedBranch: String?
         let delegatedDepth, queueCount, turnCount, lastStepCount: Int
@@ -217,11 +218,17 @@ private struct OrbitAskTabContent: View, Equatable {
             delegatedTaskID = thread.delegatedTaskID
             updatedAt = thread.updatedAt
             settledAt = thread.settledAt
-            flags = [
-                thread.takesUnlocking, thread.isFolderAgents, thread.isArchived, thread.isPinned,
-                thread.hasUnread, thread.leaseHeldByUser, thread.awaitsTitle, thread.omitsPage,
-                thread.isQueuePaused, thread.isCold, last?.isReconnecting ?? false,
-            ]
+            takesUnlocking = thread.takesUnlocking
+            isFolderAgents = thread.isFolderAgents
+            isArchived = thread.isArchived
+            isPinned = thread.isPinned
+            hasUnread = thread.hasUnread
+            leaseHeldByUser = thread.leaseHeldByUser
+            awaitsTitle = thread.awaitsTitle
+            omitsPage = thread.omitsPage
+            isQueuePaused = thread.isQueuePaused
+            isCold = thread.isCold
+            isLastTurnReconnecting = last?.isReconnecting ?? false
             takenOut = thread.takenOut
             delegatedRole = thread.delegatedRole
             delegatedWorktreePath = thread.delegatedWorktreePath
@@ -637,7 +644,6 @@ private struct OrbitAskTabContent: View, Equatable {
         let hostID: UUID
         let sessionID: UUID?
         let isRunning: Bool
-        let stepCount: Int
     }
 
     /// What the pages of a chat on a paired Mac are read again for, or nil where none show.
@@ -646,8 +652,7 @@ private struct OrbitAskTabContent: View, Equatable {
             return nil
         }
         return RemoteSurfaceLoadKey(
-            threadID: thread.id, hostID: hostID, sessionID: thread.remoteSessionID, isRunning: thread.isRunning,
-            stepCount: thread.turns.last?.steps.count ?? 0)
+            threadID: thread.id, hostID: hostID, sessionID: thread.remoteSessionID, isRunning: thread.isRunning)
     }
 
     private func followRemoteSurfaces() async {

@@ -3,10 +3,15 @@ import SwiftUI
 /// A chat's turns, or why there can be none. The Ask tab and the address field
 /// both show this one.
 struct OrbitMobileAskConversation: View {
+    private struct RemoteSurfacePollKey: Equatable {
+        let chatID: UUID
+        let isRunning: Bool
+    }
+
     // MARK: - Static Variables
 
     static let readingWidth: CGFloat = 736
-    private static let previewCache: NSCache<NSString, UIImage> = {
+    fileprivate static let previewCache: NSCache<NSString, UIImage> = {
         let cache = NSCache<NSString, UIImage>()
         cache.countLimit = 32
         cache.totalCostLimit = 8 * 1024 * 1024
@@ -134,23 +139,14 @@ struct OrbitMobileAskConversation: View {
                                 ask.openRemoteTakeover(for: surface, in: chat)
                             } label: {
                                 VStack(alignment: .leading, spacing: 5) {
-                                    ZStack {
-                                        if let image = Self.previewImage(for: surface) {
-                                            Image(uiImage: image)
-                                                .resizable()
-                                                .aspectRatio(contentMode: .fill)
-                                        } else {
-                                            Image(systemName: surface.kind == .app ? "macwindow" : "globe")
-                                                .foregroundStyle(.secondary)
+                                    OrbitMobileRemoteSurfacePreview(surface: surface)
+                                        .frame(width: 148, height: 84)
+                                        .background(.fill.tertiary)
+                                        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                                        .overlay {
+                                            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                                .strokeBorder(.separator, lineWidth: 0.5)
                                         }
-                                    }
-                                    .frame(width: 148, height: 84)
-                                    .background(.fill.tertiary)
-                                    .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-                                    .overlay {
-                                        RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                            .strokeBorder(.separator, lineWidth: 0.5)
-                                    }
                                     HStack(spacing: 4) {
                                         if surface.isWorking {
                                             OrbitQuietProgressRing(size: 10)
@@ -233,7 +229,7 @@ struct OrbitMobileAskConversation: View {
                 model.pages.notices.show(.failure(message))
             }
         }
-        .task(id: "\(chat.id)-\(chat.isRunning)-\(chat.turns.last?.steps.count ?? 0)") {
+        .task(id: RemoteSurfacePollKey(chatID: chat.id, isRunning: chat.isRunning)) {
             guard viewedID == chat.id,
                 let hostID = chat.hostDeviceID,
                 let sessionID = chat.remoteSessionID
@@ -260,18 +256,7 @@ struct OrbitMobileAskConversation: View {
 
     // MARK: - Actions - Helpers
 
-    private static func previewImage(for surface: AskRemoteSurface) -> UIImage? {
-        guard let data = surface.previewJPEG, !data.isEmpty else { return nil }
-        let key = previewCacheKey(surfaceID: surface.id, data: data)
-        if let cached = previewCache.object(forKey: key) { return cached }
-        guard let cgImage = AskTakeoverDecoder.decodeJPEG(data) else { return nil }
-        let image = UIImage(cgImage: cgImage)
-        let cost = max(data.count, cgImage.bytesPerRow * cgImage.height)
-        previewCache.setObject(image, forKey: key, cost: cost)
-        return image
-    }
-
-    private static func previewCacheKey(surfaceID: UUID, data: Data) -> NSString {
+    fileprivate static func previewCacheKey(surfaceID: UUID, data: Data) -> NSString {
         var hash: UInt64 = 14_695_981_039_346_656_037
         let prime: UInt64 = 1_099_511_628_211
         data.withUnsafeBytes { buffer in
@@ -289,5 +274,49 @@ struct OrbitMobileAskConversation: View {
             }
         }
         return "\(surfaceID.uuidString)-\(data.count)-\(String(hash, radix: 16))" as NSString
+    }
+}
+
+private struct OrbitMobileRemoteSurfacePreview: View {
+    let surface: AskRemoteSurface
+    @State private var image: UIImage?
+
+    var body: some View {
+        let key = surface.previewJPEG.flatMap { data in
+            data.isEmpty ? nil : OrbitMobileAskConversation.previewCacheKey(surfaceID: surface.id, data: data)
+        }
+        let shown = key.flatMap { OrbitMobileAskConversation.previewCache.object(forKey: $0) ?? image }
+        ZStack {
+            if let shown {
+                Image(uiImage: shown)
+                    .resizable()
+                    .aspectRatio(contentMode: .fill)
+            } else {
+                Image(systemName: surface.kind == .app ? "macwindow" : "globe")
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .task(id: key) {
+            guard let key, let data = surface.previewJPEG, !data.isEmpty else {
+                image = nil
+                return
+            }
+            if let cached = OrbitMobileAskConversation.previewCache.object(forKey: key) {
+                image = cached
+                return
+            }
+            let decoded = await Task.detached(priority: .utility) {
+                AskTakeoverDecoder.decodeJPEG(data)
+            }.value
+            guard !Task.isCancelled else { return }
+            if let decoded {
+                let uiImage = UIImage(cgImage: decoded)
+                let cost = max(data.count, decoded.bytesPerRow * decoded.height)
+                OrbitMobileAskConversation.previewCache.setObject(uiImage, forKey: key, cost: cost)
+                image = uiImage
+            } else {
+                image = nil
+            }
+        }
     }
 }
