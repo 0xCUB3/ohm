@@ -62,6 +62,7 @@ final class OhmKernel {
     private let cloudDeliveryFollowers = Followers<Void>()
     private let sitePermissionFollowers = Followers<SitePermissionsChanged>()
     private let siteZoomFollowers = Followers<SiteZoomChanged>()
+    private let notificationAccessFollowers = Followers<Void>()
     private let promptFollowers = Followers<any CorePromptChange>()
     private let downloadFollowers = Followers<DownloadState>()
     private let downloadStartFollowers = Followers<DownloadStarted>()
@@ -273,6 +274,7 @@ final class OhmKernel {
         var batch = CoreChangeBatch()
         for change in changes { change.apply(to: self, in: &batch) }
         state.finishBatch()
+        if batch.notificationAccessChanged { notificationAccessFollowers.send([()]) }
         if !batch.pageRecords.isEmpty { engines.recordsApplied(batch.pageRecords) }
         sitePermissionFollowers.send(batch.permissionChanges)
         siteZoomFollowers.send(batch.siteZoomChanges)
@@ -306,6 +308,9 @@ final class OhmKernel {
     }
     func followSiteZoom(_ owner: AnyObject, _ handler: @escaping Handler<SiteZoomChanged>) {
         siteZoomFollowers.follow(owner, handler)
+    }
+    func followNotificationAccess(_ owner: AnyObject, _ handler: @escaping @MainActor () -> Void) {
+        notificationAccessFollowers.follow(owner) { _ in handler() }
     }
     func followPrompts(_ host: some CorePromptHost) {
         promptFollowers.follow(host) { [weak host] prompt in if let host { prompt.present(on: host) } }
