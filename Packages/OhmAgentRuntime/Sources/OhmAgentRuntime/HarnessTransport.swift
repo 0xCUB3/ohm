@@ -5,12 +5,158 @@ import Synchronization
 
 /// Shared process-group termination, reaping, pipe, path, and URL helpers for subprocess harness transports.
 public enum SubprocessLifecycle {
+    // MARK: - Types
+
+    struct SpawnedChild: Sendable {
+        let pid: pid_t
+        let stdout: Int32
+        let stdin: Int32?
+        let stderr: Int32?
+    }
+
+    struct SpawnError: Error {
+        let status: Int32
+        var reason: String {
+            status == ENOENT ? "the program it runs with is missing" : String(cString: strerror(status))
+        }
+    }
+
+    struct PersistentChild: Sendable {
+        let pid: pid_t
+        let inWriteFD: Int32
+        let outReadFD: Int32
+        let stderr: StderrTail
+    }
+
+    /// Drains and closes a pipe on a background thread using non-blocking `poll()`.
+    /// Without `headBytes`, keeps the first `cap` bytes; with `0 < headBytes < cap`, keeps a head + tail window.
+    final class CappedOutput: Sendable {
+        private struct State {
+            var head = Data()
+            var tail: [UInt8] = []
+            var tailWrite = 0
+            var dropped = 0
+            var truncated = false
+            var stop = false
+        }
+
+        private let headCap: Int
+        private let tailCap: Int
+        private let useHeadTail: Bool
+        private let state = Mutex(State())
+
+        init(fd: Int32, cap: Int, headBytes: Int? = nil, group: DispatchGroup) {
+            let safeCap = max(0, cap)
+            if let headBytes, headBytes > 0, headBytes < safeCap {
+                (headCap, tailCap, useHeadTail) = (headBytes, safeCap - headBytes, true)
+            } else {
+                (headCap, tailCap, useHeadTail) = (safeCap, 0, false)
+            }
+            _ = SubprocessLifecycle.setNonBlocking(fd: fd)
+            group.enter()
+            DispatchQueue.global(qos: .userInitiated).async { [self] in
+                var buffer = [UInt8](repeating: 0, count: 16 * 1024)
+                var pfd = pollfd(fd: fd, events: Int16(POLLIN), revents: 0)
+                readLoop: while true {
+                    let count = Darwin.read(fd, &buffer, buffer.count)
+                    switch count {
+                    case 1...: state.withLock { append(buffer[0..<count], to: &$0) }
+                    case ..<0 where errno == EINTR: continue
+                    case ..<0 where errno == EAGAIN || errno == EWOULDBLOCK:
+                        if state.withLock({ $0.stop }) { break readLoop }
+                        pfd.revents = 0
+                        _ = Darwin.poll(&pfd, 1, 50)
+                    default: break readLoop
+                    }
+                }
+                close(fd)
+                group.leave()
+            }
+        }
+
+        private func append(_ bytes: ArraySlice<UInt8>, to output: inout State) {
+            let taken = min(bytes.count, max(headCap - output.head.count, 0))
+            let split = bytes.index(bytes.startIndex, offsetBy: taken)
+            if taken > 0 { output.head.append(contentsOf: bytes[..<split]) }
+            guard taken < bytes.count else { return }
+            guard useHeadTail, tailCap > 0 else {
+                output.truncated = true
+                return
+            }
+            var rest = bytes[split...]
+            if output.tail.count < tailCap {
+                let end = rest.index(rest.startIndex, offsetBy: min(tailCap - output.tail.count, rest.count))
+                output.tail.append(contentsOf: rest[..<end])
+                rest = rest[end...]
+            }
+            guard !rest.isEmpty else { return }
+            output.truncated = true
+            output.dropped += rest.count
+            if rest.count >= tailCap {
+                output.tail.replaceSubrange(0..<tailCap, with: rest[rest.index(rest.endIndex, offsetBy: -tailCap)...])
+                output.tailWrite = 0
+                return
+            }
+            let first = min(tailCap - output.tailWrite, rest.count)
+            let mid = rest.index(rest.startIndex, offsetBy: first)
+            output.tail.replaceSubrange(output.tailWrite..<(output.tailWrite + first), with: rest[..<mid])
+            if rest.count > first {
+                output.tail.replaceSubrange(0..<(rest.count - first), with: rest[mid...])
+            }
+            output.tailWrite = (output.tailWrite + rest.count) % tailCap
+        }
+
+        func stopReading() { state.withLock { $0.stop = true } }
+
+        var data: Data {
+            state.withLock { output in
+                guard useHeadTail else { return output.head }
+                var combined = output.head
+                if output.truncated {
+                    combined.append(contentsOf: "\n...[truncated \(output.dropped) bytes]...\n".utf8)
+                    combined.append(contentsOf: output.tail[output.tailWrite...])
+                    combined.append(contentsOf: output.tail[..<output.tailWrite])
+                } else {
+                    combined.append(contentsOf: output.tail)
+                }
+                return combined
+            }
+        }
+
+        var text: String { String(decoding: data, as: UTF8.self) }
+        var truncated: Bool { state.withLock { $0.truncated } }
+    }
+
+    struct CapturedResult: Sendable {
+        let exitCode: Int32
+        let stdout: Data
+        let stderr: Data
+        let stdoutTruncated: Bool
+        let stderrTruncated: Bool
+        let timedOut: Bool
+        let cancelled: Bool
+        let spawnError: String?
+
+        var stdoutText: String { String(decoding: stdout, as: UTF8.self) }
+        var stderrText: String { String(decoding: stderr, as: UTF8.self) }
+
+        static func failure(cancelled: Bool = false, spawnError: String? = nil) -> CapturedResult {
+            CapturedResult(
+                exitCode: -1, stdout: Data(), stderr: Data(), stdoutTruncated: false, stderrTruncated: false,
+                timedOut: false, cancelled: cancelled, spawnError: spawnError)
+        }
+    }
+
+    // MARK: - Static Variables
+
     private static let trackedPIDs = Mutex<Set<pid_t>>([])
     private static let reapedPIDs = Mutex<Set<pid_t>>([])
     private static let trackedSocketDirs = Mutex<Set<URL>>([])
     private static let responsiblePIDLookup: (@convention(c) (pid_t) -> pid_t)? = dlsym(
         UnsafeMutableRawPointer(bitPattern: -2), "responsibility_get_pid_responsible_for_pid"
     ).map { unsafeBitCast($0, to: (@convention(c) (pid_t) -> pid_t).self) }
+
+    // MARK: - Actions
 
     static func registerTrackedPID(_ pid: pid_t) {
         guard pid > 0 else { return }
@@ -56,10 +202,7 @@ public enum SubprocessLifecycle {
 
     /// Returns the oldest idle thread IDs to hibernate so at most `maxIdle` non-active, non-protected warm transports remain.
     public static func idleIDsToHibernate(
-        lastUsed: [UUID: UInt64],
-        activeIDs: Set<UUID>,
-        protectedIDs: Set<UUID>,
-        maxIdle: Int
+        lastUsed: [UUID: UInt64], activeIDs: Set<UUID>, protectedIDs: Set<UUID>, maxIdle: Int
     ) -> [UUID] {
         let candidates =
             lastUsed
@@ -85,16 +228,12 @@ public enum SubprocessLifecycle {
     private static func waitPID(_ pid: pid_t, blocking: Bool) -> pid_t {
         var status: Int32 = 0
         var res: pid_t
-        repeat {
-            res = waitpid(pid, &status, blocking ? 0 : WNOHANG)
-        } while blocking && res < 0 && errno == EINTR
+        repeat { res = waitpid(pid, &status, blocking ? 0 : WNOHANG) } while blocking && res < 0 && errno == EINTR
         return res
     }
 
     /// SIGTERMs `pid`'s whole process group, then SIGKILLs whatever is left after ~100 ms.
-    static func terminateProcessGroup(pid: pid_t) {
-        terminateProcessGroups(pids: [pid])
-    }
+    static func terminateProcessGroup(pid: pid_t) { terminateProcessGroups(pids: [pid]) }
 
     /// SIGTERMs all `pids`' process groups together, waits up to ~100 ms total, then SIGKILLs survivors.
     static func terminateProcessGroups(pids: [pid_t]) {
@@ -137,16 +276,14 @@ public enum SubprocessLifecycle {
         if res == pid || (res < 0 && errno == ECHILD) { markExited(pid) }
     }
 
-    static func disableSigpipe(fd: Int32) {
-        if fd >= 0 { _ = fcntl(fd, F_SETNOSIGPIPE, 1) }
-    }
+    static func disableSigpipe(fd: Int32) { if fd >= 0 { _ = fcntl(fd, F_SETNOSIGPIPE, 1) } }
 
     static func configureBoundedSocket(fd: Int32, sendTimeoutSeconds: Int = 2) {
         guard fd >= 0 else { return }
         disableSigpipe(fd: fd)
         var one: Int32 = 1
-        _ = setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, socklen_t(MemoryLayout<Int32>.size))
         var timeout = timeval(tv_sec: max(1, sendTimeoutSeconds), tv_usec: 0)
+        _ = setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, socklen_t(MemoryLayout<Int32>.size))
         _ = setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size))
     }
 
@@ -160,30 +297,17 @@ public enum SubprocessLifecycle {
     }
 
     static func spawnJSONLChild(
-        arguments: [String],
-        environment: [String: String],
-        workingDirectory: URL?
+        arguments: [String], environment: [String: String], workingDirectory: URL?
     ) -> Result<(pid: pid_t, output: FileHandle), SpawnError> {
         spawnChild(arguments: arguments, environment: environment, workingDirectory: workingDirectory).map {
             ($0.pid, FileHandle(fileDescriptor: $0.stdout, closeOnDealloc: true))
         }
     }
 
-    struct SpawnedChild: Sendable {
-        let pid: pid_t
-        let stdout: Int32
-        let stdin: Int32?
-        let stderr: Int32?
-    }
-
     /// Spawns `arguments` in its own process group with close-on-exec pipes and default signal mask.
     static func spawnChild(
-        arguments: [String],
-        environment: [String: String],
-        workingDirectory: URL?,
-        pipeStdin: Bool = false,
-        separateStderr: Bool = false,
-        ownSession: Bool = false
+        arguments: [String], environment: [String: String], workingDirectory: URL?,
+        pipeStdin: Bool = false, separateStderr: Bool = false, ownSession: Bool = false
     ) -> Result<SpawnedChild, SpawnError> {
         guard let executable = arguments.first else { return .failure(SpawnError(status: EINVAL)) }
         let cwd = workingDirectory.map(\.path).flatMap { $0.isEmpty ? nil : $0 }
@@ -194,6 +318,7 @@ public enum SubprocessLifecycle {
             }
         }
         var opened: [Int32] = []
+        func closeAll(_ fds: [Int32]) { for fd in fds { close(fd) } }
         func makePipe() -> (read: Int32, write: Int32)? {
             var fds: [Int32] = [0, 0]
             guard pipe(&fds) == 0 else { return nil }
@@ -206,7 +331,7 @@ public enum SubprocessLifecycle {
         let err = separateStderr ? makePipe() : nil
         guard let out, input != nil || !pipeStdin, err != nil || !separateStderr else {
             let status = errno
-            for fd in opened { close(fd) }
+            closeAll(opened)
             return .failure(SpawnError(status: status))
         }
         let devNull = open("/dev/null", O_RDWR | O_CLOEXEC)
@@ -221,7 +346,7 @@ public enum SubprocessLifecycle {
         if let cwd {
             let status = posix_spawn_file_actions_addchdir_np(&fileActions, cwd)
             guard status == 0 else {
-                for fd in opened { close(fd) }
+                closeAll(opened)
                 return .failure(SpawnError(status: status))
             }
         }
@@ -229,11 +354,10 @@ public enum SubprocessLifecycle {
         var attr: posix_spawnattr_t?
         posix_spawnattr_init(&attr)
         defer { posix_spawnattr_destroy(&attr) }
-        posix_spawnattr_setflags(
-            &attr,
-            Int16(
-                (ownSession ? POSIX_SPAWN_SETSID : POSIX_SPAWN_SETPGROUP) | POSIX_SPAWN_CLOEXEC_DEFAULT
-                    | POSIX_SPAWN_SETSIGMASK | POSIX_SPAWN_SETSIGDEF))
+        let flag =
+            (ownSession ? POSIX_SPAWN_SETSID : POSIX_SPAWN_SETPGROUP) | POSIX_SPAWN_CLOEXEC_DEFAULT
+            | POSIX_SPAWN_SETSIGMASK | POSIX_SPAWN_SETSIGDEF
+        posix_spawnattr_setflags(&attr, Int16(flag))
         posix_spawnattr_setpgroup(&attr, 0)
         var noSignals = sigset_t()
         var allSignals = sigset_t()
@@ -249,29 +373,17 @@ public enum SubprocessLifecycle {
                 posix_spawn(&pid, executable, &fileActions, &attr, argv, envp)
             }
         }
-        close(out.write)
-        if let fd = input?.read { close(fd) }
-        if let fd = err?.write { close(fd) }
+        closeAll([out.write, input?.read, err?.write].compactMap { $0 })
         guard status == 0, pid > 0 else {
-            close(out.read)
-            if let fd = input?.write { close(fd) }
-            if let fd = err?.read { close(fd) }
+            closeAll([out.read, input?.write, err?.read].compactMap { $0 })
             return .failure(SpawnError(status: status))
         }
         registerTrackedPID(pid)
         return .success(SpawnedChild(pid: pid, stdout: out.read, stdin: input?.write, stderr: err?.read))
     }
 
-    struct SpawnError: Error {
-        let status: Int32
-        var reason: String {
-            status == ENOENT ? "the program it runs with is missing" : String(cString: strerror(status))
-        }
-    }
-
     static func withCStringArray<R>(
-        _ strings: [String],
-        body: (UnsafePointer<UnsafeMutablePointer<CChar>?>) -> R
+        _ strings: [String], body: (UnsafePointer<UnsafeMutablePointer<CChar>?>) -> R
     ) -> R {
         let cStrings: [UnsafeMutablePointer<CChar>?] = strings.map { strdup($0) } + [nil]
         defer { for ptr in cStrings where ptr != nil { free(ptr) } }
@@ -304,11 +416,8 @@ public enum SubprocessLifecycle {
 
     /// Reads newline-delimited output, touching `clock` per chunk. Returns `true` when `onLine` stopped early.
     static func pumpLines(
-        from output: FileHandle,
-        clock: ActivityClock,
-        maxLineBytes: Int = LineBuffer.maxIncompleteLineBytes,
-        onOverflow: ((Int) -> Void)? = nil,
-        onLine: (Data) -> Bool
+        from output: FileHandle, clock: ActivityClock, maxLineBytes: Int = LineBuffer.maxIncompleteLineBytes,
+        onOverflow: ((Int) -> Void)? = nil, onLine: (Data) -> Bool
     ) -> Bool {
         var lines = LineBuffer(maxLineBytes: maxLineBytes)
         while !Task.isCancelled {
@@ -325,24 +434,12 @@ public enum SubprocessLifecycle {
         return false
     }
 
-    struct PersistentChild: Sendable {
-        let pid: pid_t
-        let inWriteFD: Int32
-        let outReadFD: Int32
-        let stderr: StderrTail
-    }
-
     static func spawnPersistentChild(
-        arguments: [String],
-        environment: [String: String],
-        workingDirectory: URL?
+        arguments: [String], environment: [String: String], workingDirectory: URL?
     ) -> Result<PersistentChild, SpawnError> {
         spawnChild(
-            arguments: arguments,
-            environment: environment,
-            workingDirectory: workingDirectory,
-            pipeStdin: true,
-            separateStderr: true
+            arguments: arguments, environment: environment, workingDirectory: workingDirectory,
+            pipeStdin: true, separateStderr: true
         ).map { spawned in
             guard let inFD = spawned.stdin, let errFD = spawned.stderr else {
                 preconditionFailure("piped stdin/stderr")
@@ -405,24 +502,18 @@ public enum SubprocessLifecycle {
     }
 
     static func expandingTilde(
-        _ path: String,
-        home: String = FileManager.default.homeDirectoryForCurrentUser.path
-    ) -> String {
-        path == "~" ? home : path.hasPrefix("~/") ? home + path.dropFirst() : path
-    }
+        _ path: String, home: String = FileManager.default.homeDirectoryForCurrentUser.path
+    ) -> String { path == "~" ? home : path.hasPrefix("~/") ? home + path.dropFirst() : path }
 
     static func abbreviateHome(_ path: String, home: String) -> String {
         let prefix = home.hasSuffix("/") ? home : home + "/"
-        guard path == home || path.hasPrefix(prefix) else { return path }
-        return "~" + path.dropFirst(home.count)
+        return path == home || path.hasPrefix(prefix) ? "~" + path.dropFirst(home.count) : path
     }
 
     /// Strips embedded userinfo, query parameters, and fragments from URLs (and optionally non-`git@` SCP remotes).
     static func scrubURL(
-        _ raw: String,
-        allowedSchemes: Set<String> = ["http", "https"],
-        requireSchemePrefix: Bool = false,
-        preserveGitSCP: Bool = false
+        _ raw: String, allowedSchemes: Set<String> = ["http", "https"],
+        requireSchemePrefix: Bool = false, preserveGitSCP: Bool = false
     ) -> String {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return trimmed }
@@ -430,10 +521,8 @@ public enum SubprocessLifecycle {
             let lower = trimmed.lowercased()
             guard allowedSchemes.contains(where: { lower.hasPrefix("\($0)://") }) else { return trimmed }
         }
-        if trimmed.contains("://"),
-            var comps = URLComponents(string: trimmed),
-            let scheme = comps.scheme?.lowercased(),
-            allowedSchemes.contains(scheme),
+        if trimmed.contains("://"), var comps = URLComponents(string: trimmed),
+            let scheme = comps.scheme?.lowercased(), allowedSchemes.contains(scheme),
             !requireSchemePrefix || comps.host?.isEmpty == false
         {
             comps.user = nil
@@ -443,41 +532,29 @@ public enum SubprocessLifecycle {
             if let cleaned = comps.string { return cleaned }
         }
         var working = trimmed
-        if let idx = working.firstIndex(where: { $0 == "?" || $0 == "#" }) {
-            working = String(working[..<idx])
-        }
+        if let idx = working.firstIndex(where: { $0 == "?" || $0 == "#" }) { working = String(working[..<idx]) }
         if let schemeRange = working.range(of: "://") {
             let remainder = working[schemeRange.upperBound...]
             let authorityEnd = remainder.firstIndex(of: "/") ?? remainder.endIndex
             let authority = remainder[..<authorityEnd]
-            if let lastAt = authority.lastIndex(of: "@") {
-                return String(working[..<schemeRange.upperBound])
-                    + String(authority[authority.index(after: lastAt)...])
-                    + String(remainder[authorityEnd...])
-            }
-            return working
+            guard let lastAt = authority.lastIndex(of: "@") else { return working }
+            return String(working[..<schemeRange.upperBound]) + String(authority[authority.index(after: lastAt)...])
+                + String(remainder[authorityEnd...])
         }
         guard preserveGitSCP else { return working }
         let firstSlash = working.firstIndex(of: "/") ?? working.endIndex
-        if let lastAt = working[..<firstSlash].lastIndex(of: "@") {
-            let afterAt = working[working.index(after: lastAt)...]
-            let afterAtSlash = afterAt.firstIndex(of: "/") ?? afterAt.endIndex
-            if working[..<lastAt].lowercased() == "git",
-                let colon = afterAt.firstIndex(of: ":"), colon < afterAtSlash
-            {
-                return working
-            }
-            return String(afterAt)
+        guard let lastAt = working[..<firstSlash].lastIndex(of: "@") else { return working }
+        let afterAt = working[working.index(after: lastAt)...]
+        let afterAtSlash = afterAt.firstIndex(of: "/") ?? afterAt.endIndex
+        if working[..<lastAt].lowercased() == "git", let colon = afterAt.firstIndex(of: ":"), colon < afterAtSlash {
+            return working
         }
-        return working
+        return String(afterAt)
     }
 
     static func loginEnvironment(
-        base: [String: String]? = nil,
-        nonce: String? = nil,
-        extra: [String: String] = [:],
-        stripping: Set<String> = [],
-        caseInsensitiveStrip: Bool = false
+        base: [String: String]? = nil, nonce: String? = nil, extra: [String: String] = [:],
+        stripping: Set<String> = [], caseInsensitiveStrip: Bool = false
     ) -> [String: String] {
         var env = base ?? ProcessInfo.processInfo.environment
         if base == nil {
@@ -485,12 +562,8 @@ public enum SubprocessLifecycle {
             if !discoveryPath.isEmpty { env["PATH"] = discoveryPath.joined(separator: ":") }
         }
         if !stripping.isEmpty {
-            if caseInsensitiveStrip {
-                let lower = Set(stripping.map { $0.lowercased() })
-                env = env.filter { !lower.contains($0.key.lowercased()) }
-            } else {
-                for key in stripping { env.removeValue(forKey: key) }
-            }
+            let drop = caseInsensitiveStrip ? Set(stripping.map { $0.lowercased() }) : stripping
+            env = env.filter { !drop.contains(caseInsensitiveStrip ? $0.key.lowercased() : $0.key) }
         }
         for (key, value) in extra { env[key] = value }
         if let nonce, !nonce.isEmpty { env["OHM_MCP_NONCE"] = nonce }
@@ -504,168 +577,24 @@ public enum SubprocessLifecycle {
             var info = siginfo_t()
             let res = waitid(P_PID, id_t(pid), &info, WEXITED | WNOHANG | WNOWAIT)
             if res == 0 { return info.si_pid == 0 }
-            if errno == EINTR { continue }
-            return false
+            if errno != EINTR { return false }
         }
     }
 
     static func fileStatStamp(_ path: String) -> String? {
         var st = stat()
         guard stat(path, &st) == 0 else { return nil }
-        return
-            "\(path)|\(st.st_mtimespec.tv_sec).\(st.st_mtimespec.tv_nsec)|\(st.st_ctimespec.tv_sec).\(st.st_ctimespec.tv_nsec)|\(st.st_size)"
-    }
-
-    /// Drains and closes a pipe on a background thread using non-blocking `poll()`.
-    /// Without `headBytes`, keeps the first `cap` bytes; with `0 < headBytes < cap`, keeps a head + tail window.
-    final class CappedOutput: Sendable {
-        private struct State {
-            var head = Data()
-            var tail: [UInt8] = []
-            var tailWrite = 0
-            var dropped = 0
-            var truncated = false
-            var stop = false
-        }
-
-        private let headCap: Int
-        private let tailCap: Int
-        private let useHeadTail: Bool
-        private let state = Mutex(State())
-
-        init(fd: Int32, cap: Int, headBytes: Int? = nil, group: DispatchGroup) {
-            let safeCap = max(0, cap)
-            if let headBytes, headBytes > 0, headBytes < safeCap {
-                headCap = headBytes
-                tailCap = safeCap - headBytes
-                useHeadTail = true
-            } else {
-                headCap = safeCap
-                tailCap = 0
-                useHeadTail = false
-            }
-            _ = SubprocessLifecycle.setNonBlocking(fd: fd)
-            group.enter()
-            DispatchQueue.global(qos: .userInitiated).async { [self] in
-                var buffer = [UInt8](repeating: 0, count: 16 * 1024)
-                var pfd = pollfd(fd: fd, events: Int16(POLLIN), revents: 0)
-                while true {
-                    let count = Darwin.read(fd, &buffer, buffer.count)
-                    if count > 0 {
-                        state.withLock { output in
-                            append(buffer[0..<count], to: &output)
-                        }
-                    } else if count == 0 {
-                        break
-                    } else if errno == EINTR {
-                        continue
-                    } else if errno == EAGAIN || errno == EWOULDBLOCK {
-                        if state.withLock({ $0.stop }) { break }
-                        pfd.revents = 0
-                        _ = Darwin.poll(&pfd, 1, 50)
-                    } else {
-                        break
-                    }
-                }
-                close(fd)
-                group.leave()
-            }
-        }
-
-        private func append(_ bytes: ArraySlice<UInt8>, to output: inout State) {
-            let room = max(headCap - output.head.count, 0)
-            let taken = min(bytes.count, room)
-            if taken > 0 {
-                let end = bytes.index(bytes.startIndex, offsetBy: taken)
-                output.head.append(contentsOf: bytes[bytes.startIndex..<end])
-            }
-            guard taken < bytes.count else { return }
-            let overflow = bytes[bytes.index(bytes.startIndex, offsetBy: taken)...]
-            guard useHeadTail, tailCap > 0 else {
-                output.truncated = true
-                return
-            }
-            var rest = overflow
-            if output.tail.count < tailCap {
-                let fill = min(tailCap - output.tail.count, rest.count)
-                let end = rest.index(rest.startIndex, offsetBy: fill)
-                output.tail.append(contentsOf: rest[rest.startIndex..<end])
-                rest = rest[end...]
-            }
-            guard !rest.isEmpty else { return }
-            output.truncated = true
-            output.dropped += rest.count
-            if rest.count >= tailCap {
-                let start = rest.index(rest.endIndex, offsetBy: -tailCap)
-                output.tail.replaceSubrange(0..<tailCap, with: rest[start..<rest.endIndex])
-                output.tailWrite = 0
-                return
-            }
-            let firstCount = min(tailCap - output.tailWrite, rest.count)
-            let mid = rest.index(rest.startIndex, offsetBy: firstCount)
-            output.tail.replaceSubrange(output.tailWrite..<(output.tailWrite + firstCount), with: rest[..<mid])
-            let secondCount = rest.count - firstCount
-            if secondCount > 0 {
-                output.tail.replaceSubrange(0..<secondCount, with: rest[mid...])
-            }
-            output.tailWrite = (output.tailWrite + rest.count) % tailCap
-        }
-
-        func stopReading() { state.withLock { $0.stop = true } }
-
-        var data: Data {
-            state.withLock { output in
-                guard useHeadTail else { return output.head }
-                if !output.truncated {
-                    if output.tail.isEmpty { return output.head }
-                    var combined = output.head
-                    combined.append(contentsOf: output.tail)
-                    return combined
-                }
-                var combined = output.head
-                combined.append(contentsOf: "\n...[truncated \(output.dropped) bytes]...\n".utf8)
-                combined.append(contentsOf: output.tail[output.tailWrite..<output.tail.count])
-                combined.append(contentsOf: output.tail[0..<output.tailWrite])
-                return combined
-            }
-        }
-
-        var text: String { String(decoding: data, as: UTF8.self) }
-        var truncated: Bool { state.withLock { $0.truncated } }
-    }
-
-    struct CapturedResult: Sendable {
-        let exitCode: Int32
-        let stdout: Data
-        let stderr: Data
-        let stdoutTruncated: Bool
-        let stderrTruncated: Bool
-        let timedOut: Bool
-        let cancelled: Bool
-        let spawnError: String?
-
-        var stdoutText: String { String(decoding: stdout, as: UTF8.self) }
-        var stderrText: String { String(decoding: stderr, as: UTF8.self) }
-
-        static func failure(cancelled: Bool = false, spawnError: String? = nil) -> CapturedResult {
-            CapturedResult(
-                exitCode: -1, stdout: Data(), stderr: Data(), stdoutTruncated: false, stderrTruncated: false,
-                timedOut: false, cancelled: cancelled, spawnError: spawnError)
-        }
+        let m = "\(st.st_mtimespec.tv_sec).\(st.st_mtimespec.tv_nsec)"
+        let c = "\(st.st_ctimespec.tv_sec).\(st.st_ctimespec.tv_nsec)"
+        return "\(path)|\(m)|\(c)|\(st.st_size)"
     }
 
     /// Runs a subprocess in its own process group, draining stdout/stderr and writing stdin concurrently
     /// with deadline and task-cancellation teardown via `terminateProcessGroup`.
     static func runCaptured(
-        executable: String,
-        arguments: [String],
-        cwd: URL? = nil,
-        environment: [String: String]? = nil,
-        stdinData: Data? = nil,
-        timeoutSeconds: TimeInterval,
-        maxOutputBytes: Int = 64 * 1024,
-        headBytes: Int? = nil,
-        terminateProcessGroupOnExit: Bool = false
+        executable: String, arguments: [String], cwd: URL? = nil, environment: [String: String]? = nil,
+        stdinData: Data? = nil, timeoutSeconds: TimeInterval, maxOutputBytes: Int = 64 * 1024,
+        headBytes: Int? = nil, terminateProcessGroupOnExit: Bool = false
     ) async -> CapturedResult {
         if Task.isCancelled { return .failure(cancelled: true) }
         let pidBox = LivePIDBox()
@@ -681,9 +610,7 @@ public enum SubprocessLifecycle {
                     let spawned = spawnChild(
                         arguments: [executable] + arguments,
                         environment: environment ?? ProcessInfo.processInfo.environment,
-                        workingDirectory: cwd,
-                        pipeStdin: stdinData != nil,
-                        separateStderr: true)
+                        workingDirectory: cwd, pipeStdin: stdinData != nil, separateStderr: true)
                     guard case .success(let child) = spawned, let stderrFD = child.stderr else {
                         let reason = if case .failure(let err) = spawned { err.reason } else { "spawn failed" }
                         continuation.resume(returning: .failure(spawnError: reason))
@@ -693,8 +620,7 @@ public enum SubprocessLifecycle {
                     let readers = DispatchGroup()
                     let stdout = CappedOutput(
                         fd: child.stdout, cap: maxOutputBytes, headBytes: headBytes, group: readers)
-                    let stderr = CappedOutput(
-                        fd: stderrFD, cap: maxOutputBytes, headBytes: headBytes, group: readers)
+                    let stderr = CappedOutput(fd: stderrFD, cap: maxOutputBytes, headBytes: headBytes, group: readers)
                     if let stdinFD = child.stdin {
                         let payload = stdinData ?? Data()
                         DispatchQueue.global(qos: .utility).async {
@@ -718,7 +644,6 @@ public enum SubprocessLifecycle {
                                 break
                             }
                             if peeked < 0 && errno == ECHILD {
-                                status = 0
                                 markExited(child.pid)
                                 break
                             }
@@ -734,11 +659,10 @@ public enum SubprocessLifecycle {
                         }
                         if cancelledFlag.withLock({ $0 }) {
                             cancelled = true
-                            terminateProcessGroup(pid: child.pid)
-                            break
-                        }
-                        if ContinuousClock.now >= deadline {
+                        } else if ContinuousClock.now >= deadline {
                             timedOut = true
+                        }
+                        if cancelled || timedOut {
                             terminateProcessGroup(pid: child.pid)
                             break
                         }
@@ -750,14 +674,10 @@ public enum SubprocessLifecycle {
                         stderr.stopReading()
                     }
                     _ = readers.wait(timeout: .now() + 2)
-                    let exitCode: Int32 =
-                        if timedOut || cancelled {
-                            -1
-                        } else if (status & 0x7f) == 0 {
-                            (status >> 8) & 0xff
-                        } else {
-                            128 + (status & 0x7f)
-                        }
+                    var exitCode: Int32 = -1
+                    if !timedOut && !cancelled {
+                        exitCode = (status & 0x7f) == 0 ? (status >> 8) & 0xff : 128 + (status & 0x7f)
+                    }
                     continuation.resume(
                         returning: CapturedResult(
                             exitCode: exitCode, stdout: stdout.data, stderr: stderr.data,
@@ -774,13 +694,19 @@ public enum SubprocessLifecycle {
 
 /// Splits a child's stdout into `\n`-terminated lines, buffering raw bytes until a newline.
 struct LineBuffer: Sendable {
-    static let maxIncompleteLineBytes = 1 << 30
+    // MARK: - Types
 
     enum ReadResult: Sendable, Equatable {
         case line(Data)
         case eof
         case exceededLimit(Int)
     }
+
+    // MARK: - Static Variables
+
+    static let maxIncompleteLineBytes = 1 << 30
+
+    // MARK: - Variables
 
     let maxLineBytes: Int
     private var bytes: [UInt8] = []
@@ -789,9 +715,11 @@ struct LineBuffer: Sendable {
     private var incompleteLineBytes = 0
     private(set) var didExceedLimit = false
 
-    init(maxLineBytes: Int = LineBuffer.maxIncompleteLineBytes) {
-        self.maxLineBytes = max(1, maxLineBytes)
-    }
+    // MARK: - Initializers
+
+    init(maxLineBytes: Int = LineBuffer.maxIncompleteLineBytes) { self.maxLineBytes = max(1, maxLineBytes) }
+
+    // MARK: - Actions
 
     @discardableResult
     mutating func append(_ chunk: some Collection<UInt8>) -> Bool {
@@ -866,8 +794,7 @@ struct LineBuffer: Sendable {
 extension Array where Element: Sendable {
     /// Runs `transform` on every element concurrently and returns the results in input order.
     func concurrentMap<T: Sendable>(
-        maxConcurrency: Int? = nil,
-        _ transform: @escaping @Sendable (Element) async -> T
+        maxConcurrency: Int? = nil, _ transform: @escaping @Sendable (Element) async -> T
     ) async -> [T] {
         guard !isEmpty else { return [] }
         let limit = Swift.max(1, Swift.min(maxConcurrency ?? count, count))
@@ -876,13 +803,9 @@ extension Array where Element: Sendable {
             var results = [T?](repeating: nil, count: count)
             func enqueueNext() {
                 guard nextIndex < count else { return }
-                let index = nextIndex
-                let element = self[index]
+                let (index, element) = (nextIndex, self[nextIndex])
                 nextIndex += 1
-                group.addTask {
-                    let value = await transform(element)
-                    return (index, value)
-                }
+                group.addTask { (index, await transform(element)) }
             }
             for _ in 0..<limit { enqueueNext() }
             for await (index, value) in group {
@@ -902,17 +825,18 @@ final class LivePIDBox: Sendable {
     func clear(ifMatching pid: pid_t) { state.withLock { if $0 == pid { $0 = nil } } }
 
     func takeAndTerminate() {
-        if let pid = state.withLock({ value -> pid_t? in
+        let pid = state.withLock { value -> pid_t? in
             defer { value = nil }
             return value
-        }) {
-            SubprocessLifecycle.terminateProcessGroup(pid: pid)
         }
+        if let pid { SubprocessLifecycle.terminateProcessGroup(pid: pid) }
     }
 }
 
 /// Thread-safe timestamp tracker shared by subprocess harness watchdogs.
 final class ActivityClock: Sendable {
+    // MARK: - Types
+
     enum TimeoutReason: Sendable, Equatable {
         case idle
         case maxBusyDuration
@@ -925,7 +849,11 @@ final class ActivityClock: Sendable {
         var timeoutReason: TimeoutReason?
     }
 
+    // MARK: - Variables
+
     private let state = Mutex(State())
+
+    // MARK: - Actions
 
     var timeoutReason: TimeoutReason? { state.withLock { $0.timeoutReason } }
 
@@ -954,16 +882,12 @@ final class ActivityClock: Sendable {
         startWatchdog(
             timeoutSeconds: timeoutSeconds, isBusy: request.isToolCallBusy,
             isWaitingForPerson: request.isWaitingForPerson
-        ) {
-            SubprocessLifecycle.terminateProcessGroup(pid: pid)
-        }
+        ) { SubprocessLifecycle.terminateProcessGroup(pid: pid) }
     }
 
     func startWatchdog(
-        timeoutSeconds: TimeInterval,
-        maxBusyPauseSeconds: TimeInterval = 600.0,
-        isBusy: (@Sendable () -> Bool)? = nil,
-        isWaitingForPerson: (@Sendable () -> Bool)? = nil,
+        timeoutSeconds: TimeInterval, maxBusyPauseSeconds: TimeInterval = 600.0,
+        isBusy: (@Sendable () -> Bool)? = nil, isWaitingForPerson: (@Sendable () -> Bool)? = nil,
         onTimeout: @escaping @Sendable () -> Void
     ) -> Task<Void, Never> {
         let pollNanoseconds = UInt64(min(0.5, max(0.01, timeoutSeconds / 4)) * 1_000_000_000)
@@ -1057,6 +981,8 @@ public enum HarnessToolKind: String, Sendable, Codable, Equatable, Hashable {
     case mcp
     case other
 
+    // MARK: - Static Variables
+
     private static let ohmToolPrefixes = ["mcp__ohm__", "ohm/", "ohm__"]
     private static let knownOhmFamilies = [
         "browser_", "vault_", "memory_", "workspace_", "thread_", "orchestrator_", "device_", "activity_",
@@ -1069,6 +995,9 @@ public enum HarnessToolKind: String, Sendable, Codable, Equatable, Hashable {
     private static let agentRuntimePathFragments = [
         "/ohm/ask/providers/", "/antigravity-acp/", "/providers/antigravity/", "/.gemini/antigravity/",
     ]
+    private static let intentArgumentKeys = ["arguments", "input", "rawInput", "args", "Arguments", "tool_input"]
+
+    // MARK: - Actions
 
     public static func isAgentRuntimePath(_ rawPath: String) -> Bool {
         let normalized = rawPath.replacingOccurrences(of: "\\", with: "/").lowercased()
@@ -1122,40 +1051,31 @@ public enum HarnessToolKind: String, Sendable, Codable, Equatable, Hashable {
             var idx = 0
             while idx < tokens.count && isEnvAssignment(tokens[idx]) { idx += 1 }
             guard idx < tokens.count else { return nil }
-            let rawProg = tokens[idx]
-            let base = (rawProg as NSString).lastPathComponent
-            let progName = base.isEmpty ? rawProg : base
-
+            let base = (tokens[idx] as NSString).lastPathComponent
+            let progName = base.isEmpty ? tokens[idx] : base
             if progName == "env" {
                 idx += 1
-                while idx < tokens.count {
-                    let arg = tokens[idx]
-                    if arg == "--" {
+                envLoop: while idx < tokens.count {
+                    switch tokens[idx] {
+                    case "--":
                         idx += 1
-                        break
-                    }
-                    if arg == "-u" || arg == "-C" {
+                        break envLoop
+                    case "-u", "-C":
                         idx += 2
-                        continue
-                    }
-                    if arg == "-S", idx + 1 < tokens.count {
+                    case "-S" where idx + 1 < tokens.count:
                         tokens = shellTokens(from: tokens[idx + 1]) + Array(tokens.dropFirst(idx + 2))
                         idx = 0
-                        break
-                    }
-                    if arg.hasPrefix("-") {
+                        break envLoop
+                    case let arg where arg.hasPrefix("-"):
                         idx += 1
-                        continue
+                    default:
+                        break envLoop
                     }
-                    break
                 }
                 if idx > 0 { tokens = Array(tokens.dropFirst(min(idx, tokens.count))) }
                 continue
             }
-
-            if shellNames.contains(progName.lowercased()),
-                let inner = shellCommandArgument(in: tokens, from: idx + 1)
-            {
+            if shellNames.contains(progName.lowercased()), let inner = shellCommandArgument(in: tokens, from: idx + 1) {
                 tokens = shellTokens(from: inner.command)
                 continue
             }
@@ -1180,20 +1100,14 @@ public enum HarnessToolKind: String, Sendable, Codable, Equatable, Hashable {
         var idx = startIndex
         while idx < tokens.count {
             let arg = tokens[idx]
-            if arg == "--" { return nil }
-            if arg == "-o" || arg == "+o" {
-                idx += 2
-                continue
+            switch arg {
+            case "--": return nil
+            case "-o", "+o": idx += 2
+            case let a where a.hasPrefix("-") && !a.hasPrefix("--") && !a.contains("=") && a.dropFirst().contains("c"):
+                return idx + 1 < tokens.count ? (tokens[idx + 1], tokens[(idx + 1)...]) : nil
+            case _ where arg.hasPrefix("-") || arg.hasPrefix("+"): idx += 1
+            default: return nil
             }
-            if arg.hasPrefix("-"), !arg.hasPrefix("--"), !arg.contains("="), arg.dropFirst().contains("c") {
-                guard idx + 1 < tokens.count else { return nil }
-                return (tokens[idx + 1], tokens[(idx + 1)...])
-            }
-            if arg.hasPrefix("-") || arg.hasPrefix("+") {
-                idx += 1
-                continue
-            }
-            return nil
         }
         return nil
     }
@@ -1216,9 +1130,9 @@ public enum HarnessToolKind: String, Sendable, Codable, Equatable, Hashable {
             let line = raw.split(whereSeparator: \.isNewline).first.map(String.init) ?? ""
             return SubprocessLifecycle.sanitizedNonEmpty(ApprovalTextSanitizer.bounded(line, limit: 80))
         }
-        for key in ["arguments", "input", "rawInput", "args", "Arguments", "tool_input"] {
-            if let nested = call[key] as? [String: Any], let intent = intent(in: nested) { return intent }
-            if let json = call[key] as? String, let intent = intent(in: OhmJSON.parseObject(json)) { return intent }
+        for key in intentArgumentKeys {
+            if let nested = call[key] as? [String: Any], let found = intent(in: nested) { return found }
+            if let json = call[key] as? String, let found = intent(in: OhmJSON.parseObject(json)) { return found }
         }
         return nil
     }
@@ -1252,34 +1166,30 @@ public enum HarnessToolKind: String, Sendable, Codable, Equatable, Hashable {
         var inToken = false
         var quote: Character?
         var escaped = false
-
         for ch in command {
-            if escaped {
+            switch (escaped, quote, ch) {
+            case (true, _, _):
                 current.append(ch)
                 escaped = false
-                inToken = true
-            } else if quote == "'" {
-                if ch == "'" { quote = nil } else { current.append(ch) }
-                inToken = true
-            } else if quote == "\"" {
-                if ch == "\\" { escaped = true } else if ch == "\"" { quote = nil } else { current.append(ch) }
-                inToken = true
-            } else if ch == "\\" {
+            case (false, "'", "'"), (false, "\"", "\""):
+                quote = nil
+            case (false, "\"", "\\"), (false, nil, "\\"):
                 escaped = true
-                inToken = true
-            } else if ch == "'" || ch == "\"" {
+            case (false, "'", _), (false, "\"", _):
+                current.append(ch)
+            case (false, nil, "'"), (false, nil, "\""):
                 quote = ch
-                inToken = true
-            } else if ch.isWhitespace {
+            case (false, nil, let c) where c.isWhitespace:
                 if inToken {
                     tokens.append(current)
                     current = ""
                     inToken = false
                 }
-            } else {
+                continue
+            default:
                 current.append(ch)
-                inToken = true
             }
+            inToken = true
         }
         if inToken { tokens.append(current) }
         return tokens
@@ -1302,6 +1212,8 @@ public enum HarnessEvent: Sendable, Equatable {
 }
 
 extension HarnessEvent {
+    private static let failureKeys = ["text", "error", "content", "structured_content"]
+
     /// Returns a UTF-16-safe tail of at most `maxChars` code units without splitting surrogate pairs or leaving
     /// an orphaned trailing surrogate at the start of projected tool output.
     public static func truncateTail(_ text: String, maxChars: Int = 2_000) -> String {
@@ -1309,12 +1221,8 @@ extension HarnessEvent {
         let utf16 = text.utf16
         guard utf16.count > maxChars else { return text }
         var start = utf16.index(utf16.endIndex, offsetBy: -maxChars)
-        while start < utf16.endIndex && (0xDC00...0xDFFF).contains(utf16[start]) {
-            start = utf16.index(after: start)
-        }
-        while start < utf16.endIndex && start.samePosition(in: text) == nil {
-            start = utf16.index(after: start)
-        }
+        while start < utf16.endIndex && (0xDC00...0xDFFF).contains(utf16[start]) { start = utf16.index(after: start) }
+        while start < utf16.endIndex && start.samePosition(in: text) == nil { start = utf16.index(after: start) }
         guard start < utf16.endIndex, let scalarIndex = start.samePosition(in: text) else { return "" }
         return String(text[scalarIndex...])
     }
@@ -1326,8 +1234,7 @@ extension HarnessEvent {
             case let list as [Any]: list.lazy.compactMap { failureText($0) }.first
             case let object as [String: Any]:
                 (object["message"] as? String)
-                    ?? ["text", "error", "content", "structured_content"].lazy
-                    .compactMap { failureText(object[$0]) }.first
+                    ?? failureKeys.lazy.compactMap { failureText(object[$0]) }.first
             default: nil
             }
         guard let text = SubprocessLifecycle.sanitizedNonEmpty(raw) else { return nil }
@@ -1348,6 +1255,8 @@ public enum HarnessPermissionMode: String, Sendable, Codable, Equatable, CaseIte
 }
 
 public struct HarnessRequest: Sendable {
+    // MARK: - Variables
+
     public let sessionID: UUID
     public private(set) var prompt: String
     public let resumeFallbackPrompt: String?
@@ -1371,6 +1280,39 @@ public struct HarnessRequest: Sendable {
     public let pack: AskPack
     public let isToolCallBusy: (@Sendable () -> Bool)?
     public let isWaitingForPerson: (@Sendable () -> Bool)?
+
+    // MARK: - Initializers
+
+    public init(
+        sessionID: UUID = UUID(), prompt: String, resumeFallbackPrompt: String? = nil,
+        systemPrompt: String? = nil, dynamicContextPrompt: String? = nil, model: String? = nil,
+        reasoningEffort: HarnessReasoningEffort = .low, fastMode: Bool = false, fastTierID: String? = nil,
+        workingDirectory: URL? = nil, policyContext: AgentPolicyContext = AgentPolicyContext(),
+        permissionMode: HarnessPermissionMode = .guardMode, mcpSocketPath: String? = nil,
+        mcpNonce: String? = nil, resumeSessionID: String? = nil, persistSession: Bool = false,
+        command: (words: String, rest: String)? = nil, showsSuggestions: Bool = false,
+        forbidsTools: Bool = false, pack: AskPack = .current,
+        isToolCallBusy: (@Sendable () -> Bool)? = nil, isWaitingForPerson: (@Sendable () -> Bool)? = nil
+    ) {
+        let isPrivate = policyContext.isPrivateSpace
+        (self.sessionID, self.prompt, self.resumeFallbackPrompt, self.systemPrompt) = (
+            sessionID, prompt, isPrivate ? nil : resumeFallbackPrompt, systemPrompt
+        )
+        (self.dynamicContextPrompt, self.model, self.reasoningEffort, self.fastMode, self.fastTierID) = (
+            isPrivate ? nil : dynamicContextPrompt, model, reasoningEffort, fastMode, fastTierID
+        )
+        (self.workingDirectory, self.policyContext, self.permissionMode, self.mcpSocketPath, self.mcpNonce) = (
+            workingDirectory, policyContext, permissionMode, mcpSocketPath, mcpNonce
+        )
+        self.folderInstructions = forbidsTools ? nil : workingDirectory.map { FolderInstructions(of: $0) }
+        (self.resumeSessionID, self.persistSession, self.command, self.showsSuggestions, self.forbidsTools) = (
+            isPrivate ? nil : resumeSessionID, isPrivate ? false : persistSession, command, showsSuggestions,
+            forbidsTools
+        )
+        (self.pack, self.isToolCallBusy, self.isWaitingForPerson) = (pack, isToolCallBusy, isWaitingForPerson)
+    }
+
+    // MARK: - Actions
 
     public var effectivePermissionMode: HarnessPermissionMode {
         guard !policyContext.isPrivateSpace, workingDirectory != nil, permissionMode != .guardMode else {
@@ -1429,30 +1371,6 @@ public struct HarnessRequest: Sendable {
     var hasOhmMCP: Bool { mcpSocketPath?.isEmpty == false }
     var isGuardBrowserTurn: Bool { effectivePermissionMode == .guardMode && hasOhmMCP }
     var usesLeanProfile: Bool { isGuardBrowserTurn || forbidsTools }
-
-    public static func spawnDirectory(for folder: URL?, in mode: HarnessPermissionMode) -> URL {
-        folder.flatMap { mode == .guardMode ? nil : $0 } ?? FileManager.default.temporaryDirectory
-    }
-
-    /// Computes remaining token room for model switches and thread handoffs, clamped to `[minBudget, maxBudget]`.
-    public static func adaptiveHandoffTokenBudget(
-        modelWindow: Int,
-        maxTokens: Int? = nil,
-        compactThreshold: Int? = nil,
-        usedTokens: Int = 0,
-        userTextBytes: Int = 0,
-        attachmentBudget: Int = 0,
-        safetyReserve: Int = 4_000,
-        minBudget: Int = 16_000,
-        maxBudget: Int = 64_000
-    ) -> Int {
-        let ceiling = [modelWindow, maxTokens, compactThreshold].compactMap { $0 }.min() ?? modelWindow
-        let raw =
-            ceiling - max(0, usedTokens) - max(0, userTextBytes) / 4 - max(0, attachmentBudget) - max(0, safetyReserve)
-        let upper = max(minBudget, maxBudget)
-        return min(upper, max(minBudget, raw))
-    }
-
     var spawnDirectory: URL { Self.spawnDirectory(for: workingDirectory, in: effectivePermissionMode) }
     var combinedSystemPrompt: String? { SubprocessLifecycle.joinedNonEmpty([systemPrompt, dynamicContextPrompt]) }
 
@@ -1467,6 +1385,22 @@ public struct HarnessRequest: Sendable {
     var staticResolvedSystemInstructions: String? {
         withFolderBrief(ownInstructions(base: SubprocessLifecycle.sanitizedNonEmpty(systemPrompt)))
     }
+    var userMessageForPersistentTurn: String {
+        guard let dyn = SubprocessLifecycle.sanitizedNonEmpty(dynamicContextPrompt) else { return prompt }
+        return "\(dyn)\n\n## User Request\n\(prompt)"
+    }
+    var fallbackPrompt: String { resumeFallbackPrompt ?? prompt }
+    var commandParts: (words: String, context: String?)? {
+        guard let command, effectivePermissionMode == .fullAccess else { return nil }
+        return (command.words, SubprocessLifecycle.joinedNonEmpty([dynamicContextPrompt, command.rest]))
+    }
+    var asksForSuggestion: Bool { showsSuggestions && persistSession && !forbidsTools }
+
+    func withPrompt(_ newPrompt: String) -> HarnessRequest {
+        var request = self
+        request.prompt = newPrompt
+        return request
+    }
 
     private func withFolderBrief(_ instructions: String?) -> String? {
         SubprocessLifecycle.joinedNonEmpty([instructions, folderBrief])
@@ -1480,74 +1414,20 @@ public struct HarnessRequest: Sendable {
         return base.map { "\(prefix)\n\n\($0)" } ?? prefix
     }
 
-    var userMessageForPersistentTurn: String {
-        guard let dyn = SubprocessLifecycle.sanitizedNonEmpty(dynamicContextPrompt) else { return prompt }
-        return "\(dyn)\n\n## User Request\n\(prompt)"
+    public static func spawnDirectory(for folder: URL?, in mode: HarnessPermissionMode) -> URL {
+        folder.flatMap { mode == .guardMode ? nil : $0 } ?? FileManager.default.temporaryDirectory
     }
 
-    var fallbackPrompt: String { resumeFallbackPrompt ?? prompt }
-
-    var commandParts: (words: String, context: String?)? {
-        guard let command, effectivePermissionMode == .fullAccess else { return nil }
-        return (command.words, SubprocessLifecycle.joinedNonEmpty([dynamicContextPrompt, command.rest]))
-    }
-
-    var asksForSuggestion: Bool { showsSuggestions && persistSession && !forbidsTools }
-
-    func withPrompt(_ newPrompt: String) -> HarnessRequest {
-        var request = self
-        request.prompt = newPrompt
-        return request
-    }
-
-    public init(
-        sessionID: UUID = UUID(),
-        prompt: String,
-        resumeFallbackPrompt: String? = nil,
-        systemPrompt: String? = nil,
-        dynamicContextPrompt: String? = nil,
-        model: String? = nil,
-        reasoningEffort: HarnessReasoningEffort = .low,
-        fastMode: Bool = false,
-        fastTierID: String? = nil,
-        workingDirectory: URL? = nil,
-        policyContext: AgentPolicyContext = AgentPolicyContext(),
-        permissionMode: HarnessPermissionMode = .guardMode,
-        mcpSocketPath: String? = nil,
-        mcpNonce: String? = nil,
-        resumeSessionID: String? = nil,
-        persistSession: Bool = false,
-        command: (words: String, rest: String)? = nil,
-        showsSuggestions: Bool = false,
-        forbidsTools: Bool = false,
-        pack: AskPack = .current,
-        isToolCallBusy: (@Sendable () -> Bool)? = nil,
-        isWaitingForPerson: (@Sendable () -> Bool)? = nil
-    ) {
-        let isPrivate = policyContext.isPrivateSpace
-        self.sessionID = sessionID
-        self.prompt = prompt
-        self.resumeFallbackPrompt = isPrivate ? nil : resumeFallbackPrompt
-        self.systemPrompt = systemPrompt
-        self.dynamicContextPrompt = isPrivate ? nil : dynamicContextPrompt
-        self.model = model
-        self.reasoningEffort = reasoningEffort
-        self.fastMode = fastMode
-        self.fastTierID = fastTierID
-        self.workingDirectory = workingDirectory
-        folderInstructions = forbidsTools ? nil : workingDirectory.map { FolderInstructions(of: $0) }
-        self.policyContext = policyContext
-        self.permissionMode = permissionMode
-        self.mcpSocketPath = mcpSocketPath
-        self.mcpNonce = mcpNonce
-        self.resumeSessionID = isPrivate ? nil : resumeSessionID
-        self.persistSession = isPrivate ? false : persistSession
-        self.command = command
-        self.showsSuggestions = showsSuggestions
-        self.forbidsTools = forbidsTools
-        self.pack = pack
-        self.isToolCallBusy = isToolCallBusy
-        self.isWaitingForPerson = isWaitingForPerson
+    /// Computes remaining token room for model switches and thread handoffs, clamped to `[minBudget, maxBudget]`.
+    public static func adaptiveHandoffTokenBudget(
+        modelWindow: Int, maxTokens: Int? = nil, compactThreshold: Int? = nil, usedTokens: Int = 0,
+        userTextBytes: Int = 0, attachmentBudget: Int = 0, safetyReserve: Int = 4_000,
+        minBudget: Int = 16_000, maxBudget: Int = 64_000
+    ) -> Int {
+        let ceiling = [modelWindow, maxTokens, compactThreshold].compactMap { $0 }.min() ?? modelWindow
+        let raw =
+            ceiling - max(0, usedTokens) - max(0, userTextBytes) / 4 - max(0, attachmentBudget) - max(0, safetyReserve)
+        return min(max(minBudget, maxBudget), max(minBudget, raw))
     }
 }
 
@@ -1565,12 +1445,8 @@ public protocol HarnessTransport: AnyObject, Sendable {
 
 extension HarnessTransport {
     public var offers: HarnessOffers { HarnessOffers() }
-    public var hasWarmSession: Bool {
-        get async { false }
-    }
-    public var lastSessionID: String? {
-        get async { nil }
-    }
+    public var hasWarmSession: Bool { get async { false } }
+    public var lastSessionID: String? { get async { nil } }
     public func canResumeSession(sessionID: UUID) async -> Bool { false }
     public func prewarm(request: HarnessRequest) async {}
     public func interrupt() async -> Bool { false }
