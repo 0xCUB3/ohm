@@ -747,6 +747,8 @@ private struct OrbitAskTabContent: View, Equatable {
                     }
                     composerBar(presentsCommandListBelow: true).frame(width: width)
                 }
+                // Over the field rather than in the stack, so it stays where it is as they go.
+                .overlay(alignment: .topLeading) { starters.alignmentGuide(.top) { $0[.bottom] } }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 HStack(spacing: 0) {
@@ -1070,7 +1072,46 @@ private struct OrbitAskTabContent: View, Equatable {
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .overlay(alignment: .bottomLeading) { starters }
         }
+    }
+
+    /// Ways to begin a chat nothing was said in, over the message field's own words.
+    @ViewBuilder
+    private var starters: some View {
+        if let model, !model.browser.isPrivateBrowsing, !model.selectedSpaceIsLocked,
+            thread.map({ !$0.hasTurns && $0.remoteSessionID == nil }) ?? true
+        {
+            OrbitAskStarters(
+                ask: ask, composerID: thread?.id ?? spaceID, spaceID: spaceID,
+                hasPage: { hasPage(in: model) },
+                hasTabs: { model.askTabs(matching: "").count > 1 },
+                onWrite: {
+                    ask.setDraft($0, for: current?.id ?? spaceID)
+                    requestComposerFocus()
+                },
+                onOpenChat: {
+                    selectThread($0.id)
+                    requestComposerFocus()
+                }
+            )
+            // As wide as the field, and as far in as its words.
+            .padding(.horizontal, 12)
+            .frame(maxWidth: isDrawer ? .infinity : Self.readingWidth, alignment: .leading)
+            .padding(.horizontal, 12).padding(.bottom, 12)
+            .frame(maxWidth: .infinity)
+        }
+    }
+
+    /// Whether a web page goes with the first message, as the message field has it: one attached to it, or the one
+    /// beside the sidebar.
+    private func hasPage(in model: BrowserRootModel) -> Bool {
+        let id = thread?.id ?? spaceID
+        if ask.composers[id]?.page != nil { return ask.attachedPage(for: id)?.address != nil }
+        guard isDrawer, isDrawerPresented, !ask.omitsPage(for: id),
+            let tab = model.browser.shownTab.flatMap({ model.askTab($0.id) })
+        else { return false }
+        return !ask.takenOut(of: id).tabIDs.contains(tab.id)
     }
 
     private func transcript(

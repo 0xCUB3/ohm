@@ -75,8 +75,8 @@ struct OrbitMobileAskConversation: View {
                 ContentUnavailableView(
                     "Ask Unavailable", systemImage: "hand.raised",
                     description: Text("Ask isn’t available in Private Browsing."))
-            } else if ohm?.intelligence != nil, model.pairedMacs.isEmpty, !model.canAskLocally {
-                pairingPrompt
+            } else if let intelligence = ohm?.intelligence, model.pairedMacs.isEmpty, !model.canAskLocally {
+                OrbitMobileAskPairingPrompt(deviceLink: intelligence.deviceLink)
             } else if let ask, let chat = chatID.flatMap(ask.thread), !chat.turns.isEmpty {
                 VStack(spacing: 0) {
                     if horizontalSizeClass == .regular, let parent = chat.parentThreadID.flatMap(ask.visibleThread) {
@@ -102,6 +102,8 @@ struct OrbitMobileAskConversation: View {
                     }
                     transcript(of: chat, in: ask)
                 }
+            } else if let ask, model.canChat, !model.selectedSpaceIsLocked, isNewChat(in: ask) {
+                starters(in: ask)
             } else {
                 Color.clear
             }
@@ -133,17 +135,62 @@ struct OrbitMobileAskConversation: View {
         }
     }
 
+    // MARK: - Actions - Composer
+
+    /// Whether nothing was said in the chat yet, here or on the Mac that runs it.
+    private func isNewChat(in ask: AskSessionStore) -> Bool {
+        guard let chatID else { return true }
+        return ask.thread(chatID).map { !$0.hasTurns && $0.remoteSessionID == nil } ?? false
+    }
+
+    /// Puts `words` in the message field of `chat`, which an Undo may find left for another.
+    private func edit(_ words: String, in chat: BrowserAskThread) {
+        // A notice stays up after its action.
+        if let shown = model.pages.notices.shown { model.pages.notices.dismiss(shown) }
+        if model.shownChat?.id != chat.id { model.openChat(chat) }
+        guard model.shownChat?.id == chat.id else { return }
+        write(words)
+    }
+
+    private func write(_ words: String) {
+        model.send(.typedPrompt(words))
+        guard !model.presentation.isAsking else { return model.send(.focusChanged(true)) }
+        // An Ask tab's field keeps its focus to itself, so its window is asked for it, once a menu has closed over it.
+        Task {
+            try? await Task.sleep(for: .milliseconds(350))
+            Self.messageField?.becomeFirstResponder()
+        }
+    }
+
+    private static var messageField: UITextView? {
+        var views: [UIView] = UIApplication.shared.connectedScenes
+            .compactMap { ($0 as? UIWindowScene)?.keyWindow }
+            .filter { $0.windowScene?.activationState == .foregroundActive }
+        while let view = views.popLast() {
+            if let field = view as? UITextView, field.isEditable, !field.isHidden { return field }
+            views += view.subviews
+        }
+        return nil
+    }
+
     // MARK: - Actions - Subviews
 
-    private var pairingPrompt: some View {
-        ContentUnavailableView {
-            Label("Connect a Mac for Ask", systemImage: "desktopcomputer")
-        } description: {
-            Text("Pair a Mac running Ohm in Settings → Devices to ask about pages and projects.")
-        } actions: {
-            Button("Open Devices Settings") { model.openSettings(section: .devices) }
-                .buttonStyle(.glass)
-        }
+    /// Ways to begin, right above the message field and over its own words.
+    private func starters(in ask: AskSessionStore) -> some View {
+        OrbitAskStarters(
+            ask: ask, composerID: chatID ?? model.browser.shownSpace?.id, spaceID: model.browser.shownSpace?.id,
+            hasPage: { model.presentation.conversation?.attachesPage == true && model.askPageContext != nil },
+            hasTabs: {
+                model.browser.askTabs(matching: "", lockedSpaceIDs: model.spaceAccess.lockedSpaceIDs).count > 1
+            },
+            onWrite: write,
+            onOpenChat: model.openChat
+        )
+        .padding(.leading, 18)
+        .frame(maxWidth: Self.readingWidth, alignment: .leading)
+        .padding(.horizontal, 16)
+        .padding(.bottom, 12)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
     }
 
     private func transcript(of chat: BrowserAskThread, in ask: AskSessionStore) -> some View {
@@ -181,7 +228,7 @@ struct OrbitMobileAskConversation: View {
                         found: model.askFinder.found(in: turn),
                         isCompact: horizontalSizeClass != .regular,
                         bodyFontSize: bodySize,
-                        onEditAndResend: { model.send(.typedPrompt($0)) },
+                        onEditAndResend: { edit($0, in: chat) },
                         onOpenSettings: { model.openSettings(section: .devices) },
                         onOpenLink: { url, page in
                             if url.scheme == nil || url.isFileURL,
@@ -306,6 +353,41 @@ struct OrbitMobileAskConversation: View {
         // The chat's name stands over what scrolls under it.
         .scrollEdgeEffectStyle(.hard, for: .top)
         .modifier(OrbitAskFinding(finder: model.askFinder, thread: chat, ask: ask))
+    }
+}
+
+// MARK: - Pairing
+
+/// Says that Ask needs a Mac, and links one right there.
+private struct OrbitMobileAskPairingPrompt: View {
+    // MARK: - Variables
+
+    let deviceLink: DeviceLinkSessionStore
+    /// Whether linking began here. Settings shows its own when it begins there.
+    @State private var isPairing = false
+
+    private var isPresented: Binding<Bool> {
+        Binding(
+            get: { isPairing && deviceLink.linking != .idle },
+            set: { if !$0 { deviceLink.stopLinking() } })
+    }
+
+    // MARK: - Body
+
+    var body: some View {
+        ContentUnavailableView {
+            Label("Connect a Mac for Ask", systemImage: "desktopcomputer")
+        } description: {
+            Text("Ask about pages and projects with a Mac running Ohm.")
+        } actions: {
+            Button("Connect to a Mac") {
+                isPairing = true
+                deviceLink.startLinking()
+            }
+            .buttonStyle(.glass)
+        }
+        .sheet(isPresented: isPresented) { BrowserDeviceLinkingView(deviceLink: deviceLink) }
+        .onChange(of: deviceLink.linking == .idle) { _, isIdle in if isIdle { isPairing = false } }
     }
 }
 

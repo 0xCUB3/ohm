@@ -1,6 +1,7 @@
 import OhmCore
 import OhmDeviceLinkHost
 import OhmMemory
+import OhmPageProbe
 import XCTest
 
 @testable import Ohm
@@ -330,6 +331,67 @@ final class BrowserAskArchiveTests: XCTestCase {
             page: page, putBackTabs: [first])
         XCTAssertEqual(reopened.takenOut(of: id).tabIDs, [])
         reopened.stop(id)
+    }
+
+    func testEditingASentPromptPutsAllOfItBackAndTheDisplacedDraftCanBeHadAgain() throws {
+        let store = makeStore()
+        store.isSpaceLocked = { _ in false }
+        let spaceID = UUID()
+        let tab = BrowserAskPageContext.Source(
+            id: UUID(), address: "https://b.example/", title: "Two", spaceID: spaceID)
+        let quote = try XCTUnwrap(
+            ChatQuote(
+                "red pill", at: 9..<17, of: ChatQuote.folded("Take the red pill."), turnID: UUID(), place: .reply,
+                prompt: "Which pill?"))
+        let element = BrowserAskElement(
+            tabID: tab.id, spaceID: spaceID, address: tab.address,
+            inspection: PageDevToolsInspection(found: true, tag: "button", selector: "#buy"))
+        var page = makePage(selection: "Five rides", tabID: UUID(), spaceID: spaceID, sources: [tab])
+        page.quotes = [quote]
+        page.elements = [element]
+        let file = BrowserAskAttachment(fileURL: dir.appending(path: "notes.txt"))
+        let sent = makeTurn("Which one?", page: page, attachments: [file])
+        let other = makeTurn("And then?")
+        let chat = store.startThread(in: spaceID)
+
+        let ownPage = makePage(selection: "Mine", tabID: UUID(), spaceID: spaceID)
+        let ownFile = BrowserAskAttachment(fileURL: dir.appending(path: "own.txt"))
+        store.setDraft("Half a thought", for: chat.id)
+        store.setAttachedPage(ownPage, for: chat.id)
+        store.setAttachedTabs([tab.id], for: chat.id)
+        store.setQuotes([quote], for: chat.id)
+        store.setElements([element], for: chat.id)
+        store.setAttachments([ownFile], for: chat.id)
+
+        XCTAssertNotNil(store.restoreForEditing(sent, in: chat.id))
+        XCTAssertEqual(store.draft(for: chat.id), "Which one?")
+        XCTAssertEqual(store.quotes(for: chat.id), [quote])
+        XCTAssertEqual(store.elements(for: chat.id), [element])
+        XCTAssertEqual(store.attachments(for: chat.id), [file])
+        XCTAssertEqual(store.attachedTabs(for: chat.id), [tab.id])
+        let restored = try XCTUnwrap(store.attachedPage(for: chat.id))
+        XCTAssertEqual(restored.selection, "Five rides")
+        XCTAssertEqual(restored.tabID, page.tabID)
+        XCTAssertTrue(
+            restored.tabs.isEmpty && restored.quotes == nil && restored.elements == nil,
+            "What the person takes out of the message field must not be sent with its page.")
+
+        // Another prompt over an untouched one still leads back to the person's own words.
+        let backup = try XCTUnwrap(store.restoreForEditing(other, in: chat.id))
+        XCTAssertEqual(store.draft(for: chat.id), "And then?")
+        XCTAssertNil(store.attachedPage(for: chat.id))
+        XCTAssertTrue(store.attachments(for: chat.id).isEmpty)
+        store.restoreComposerBackup(backup, for: chat.id)
+        XCTAssertEqual(store.draft(for: chat.id), "Half a thought")
+        XCTAssertEqual(store.attachedPage(for: chat.id), ownPage)
+        XCTAssertEqual(store.attachedTabs(for: chat.id), [tab.id])
+        XCTAssertEqual(store.quotes(for: chat.id), [quote])
+        XCTAssertEqual(store.elements(for: chat.id), [element])
+        XCTAssertEqual(store.attachments(for: chat.id), [ownFile])
+
+        // An empty message field has nothing to give back.
+        let blank = store.startThread(in: spaceID)
+        XCTAssertNil(store.restoreForEditing(sent, in: blank.id))
     }
 
     func testAttachedTabsAreNamedToTheAgentAndGoWithOnePrompt() async throws {

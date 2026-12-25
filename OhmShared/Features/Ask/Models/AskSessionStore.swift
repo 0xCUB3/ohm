@@ -33,7 +33,7 @@ enum AskAnswerDelivery {
 }
 
 /// What a chat's next prompt carries, the same in every field that shows the chat. Never saved.
-struct AskComposer {
+struct AskComposer: Equatable {
     var draft = ""
     var page: BrowserAskPageContext?
     var tabs: [UUID] = []
@@ -42,6 +42,19 @@ struct AskComposer {
     var files: [BrowserAskAttachment] = []
     var omitsPage = false
     var takenOut = BrowserAskTakenOut()
+
+    /// Whether it holds nothing the person wrote or added.
+    var isEmpty: Bool {
+        draft.allSatisfy(\.isWhitespace) && page == nil && tabs.isEmpty && quotes.isEmpty && elements.isEmpty
+            && files.isEmpty
+    }
+}
+
+/// What a chat's message field held before a sent prompt took its place there.
+struct BrowserAskComposerBackup: Equatable {
+    fileprivate let composer: AskComposer
+
+    var draft: String { composer.draft }
 }
 
 struct AskOffer {
@@ -154,6 +167,8 @@ final class AskSessionStore {
     @ObservationIgnored var chatsBesideTabs: [UUID: UUID] = [:]
     var composers: [UUID?: AskComposer] = [:]
     private var offers: [UUID: AskOffer] = [:]
+    /// The message field a sent prompt was last put back in, as it was left then, and what the prompt took the place of.
+    @ObservationIgnored private var lastEdit: (id: UUID, composer: AskComposer, displaced: BrowserAskComposerBackup?)?
     private(set) var providers: [BrowserAskProvider] = []
     var macModels: [UUID: AskMacModels] = [:]
     private var remoteRefreshes: [UUID: (task: Task<Void, Never>, isForced: Bool)] = [:]
@@ -1146,6 +1161,53 @@ final class AskSessionStore {
                 || $0.inspection.selector != element.inspection.selector
         }
         setElements(others + [element], for: id)
+    }
+
+    /// Puts `turn`'s prompt back in its chat's message field with all that went along, and answers what the person had
+    /// there, if anything. A prompt put back before and left as it was isn't theirs, so what it displaced is answered.
+    @discardableResult
+    func restoreForEditing(_ turn: BrowserAskTurn, in threadID: UUID) -> BrowserAskComposerBackup? {
+        let previous = composers[threadID] ?? .init()
+        let displaced: BrowserAskComposerBackup? =
+            if let lastEdit, lastEdit.id == threadID, lastEdit.composer == previous {
+                lastEdit.displaced
+            } else {
+                previous.isEmpty ? nil : BrowserAskComposerBackup(composer: previous)
+            }
+        var composer = previous
+        composer.draft = turn.displayPrompt
+        composer.page = turn.attachedPage.flatMap(pageAlone)
+        composer.tabs = turn.attachedPage?.tabs.map(\.id) ?? []
+        composer.quotes = turn.quotes
+        composer.elements = turn.elements
+        composer.files = turn.attachments
+        #if os(iOS)
+            // The field there has no page of its own, and shows this one among the open tabs.
+            if let page = composer.page, page.selection == nil, let tabID = page.tabID {
+                composer.tabs.insert(tabID, at: 0)
+            }
+            composer.page = nil
+        #endif
+        composers[threadID] = composer
+        lastEdit = (threadID, composer, displaced)
+        saveDrafts()
+        return displaced
+    }
+
+    func restoreComposerBackup(_ backup: BrowserAskComposerBackup, for threadID: UUID) {
+        composers[threadID] = backup.composer
+        saveDrafts()
+    }
+
+    /// `page` without the tabs, quotes and elements that go with a prompt by themselves, which would otherwise be sent
+    /// even after the person removes them. Nil when nothing else is left or the page can't be shown.
+    private func pageAlone(_ page: BrowserAskPageContext) -> BrowserAskPageContext? {
+        var rest = page
+        rest.sources = page.excerpts.isEmpty ? nil : page.excerpts
+        rest.quotes = nil
+        rest.elements = nil
+        guard rest.address != nil || rest.selection != nil || rest.sources != nil else { return nil }
+        return hasAuthorizedPage(rest) ? rest : nil
     }
 
     /// The folder on this Mac that composer `id`, a chat or the Space of a new one, works in.

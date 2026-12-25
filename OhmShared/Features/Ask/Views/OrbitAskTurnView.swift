@@ -14,6 +14,7 @@ struct OrbitAskTurnView: View, Equatable {
     var found = OrbitAskFound()
     var isCompact = false
     var bodyFontSize: CGFloat = 14
+    /// Puts these words in the chat's message field, ready to be changed and sent.
     let onEditAndResend: (String) -> Void
     var onRevealPath: ((String) -> Void)?
     var onRevealMemoryPath: ((String) -> Void)?
@@ -60,6 +61,20 @@ struct OrbitAskTurnView: View, Equatable {
         ask.retry(turn.id, in: thread.id)
     }
 
+    /// Puts the prompt back in the message field. What the person was writing there can be had back.
+    private func editAndResend() {
+        let displaced = ask.restoreForEditing(turn, in: thread.id)
+        onEditAndResend(turn.displayPrompt)
+        guard let displaced else { return }
+        let undo = BrowserNoticeAction(title: String(localized: "Undo")) {
+            [ask, onEditAndResend, threadID = thread.id] in
+            ask.restoreComposerBackup(displaced, for: threadID)
+            onEditAndResend(displaced.draft)
+        }
+        BrowserNoticeCenter.shared.post(
+            BrowserNotice(message: String(localized: "Draft Replaced"), systemImage: "pencil", action: undo))
+    }
+
     // MARK: - Actions - Comparing
 
     /// What the closures do goes by the chat and the turn, which are the same where these are.
@@ -79,12 +94,8 @@ struct OrbitAskTurnView: View, Equatable {
                 OrbitAskSystemWakeRow(wake: wake, startedAt: turn.startedAt)
             } else {
                 OrbitAskPromptView(
-                    turn: turn, isRemote: isRemoteTurn, found: found, isCompact: isCompact, fontSize: bodyFontSize
-                ) {
-                    ask.setQuotes(turn.quotes, for: thread.id)
-                    ask.setElements(turn.elements, for: thread.id)
-                    onEditAndResend(turn.displayPrompt)
-                }
+                    turn: turn, isRemote: isRemoteTurn, found: found, isCompact: isCompact, fontSize: bodyFontSize,
+                    onResend: editAndResend)
             }
 
             if showsTimeline {
@@ -465,6 +476,9 @@ private struct OrbitAskPromptView: View, Equatable {
                     }
                 }
             }
+            ForEach(turn.elements) { element in
+                pill(element.title, symbol: "chevron.left.forwardslash.chevron.right").help(element.place)
+            }
             if !files.isEmpty {
                 Label(files.map(\.filename).joined(separator: ", "), systemImage: "paperclip")
                     .font(.orbitAsk(11.5, iOS: .caption))
@@ -535,7 +549,7 @@ private struct OrbitAskPromptView: View, Equatable {
 
     private var resend: OrbitAskTextAction {
         OrbitAskTextAction(
-            title: String(localized: "Edit & Resend"), symbol: "arrow.uturn.backward", perform: onResend)
+            title: String(localized: "Edit and Resend"), symbol: "pencil", perform: onResend)
     }
 
     #if os(macOS)
@@ -546,6 +560,7 @@ private struct OrbitAskPromptView: View, Equatable {
                     .font(.orbitAsk(11.5, iOS: .caption))
                     .foregroundStyle(.tertiary)
                     .monospacedDigit()
+                OrbitAskEditButton(action: resend)
                 OrbitCopyButton(text: turn.promptMarkdown) { isCopied = $0 }
             }
         }
@@ -558,9 +573,9 @@ private struct OrbitAskPromptView: View, Equatable {
             if let quote = page.selection {
                 sourceDisclosure(page.displayTitle, quote, page.address)
             } else if !page.displayTitle.isEmpty {
-                pagePill(page.displayTitle)
+                pill(page.displayTitle)
             }
-            ForEach(page.tabs) { pagePill($0.title) }
+            ForEach(page.tabs) { pill($0.title) }
         } else {
             let extra = page.selection != nil && !sources.contains(where: { $0.id == page.tabID })
             let count = sources.count + (extra ? 1 : 0)
@@ -577,9 +592,9 @@ private struct OrbitAskPromptView: View, Equatable {
         }
     }
 
-    private func pagePill(_ title: String) -> some View {
+    private func pill(_ title: String, symbol: String = "globe") -> some View {
         HStack(spacing: 4) {
-            Image(systemName: "globe")
+            Image(systemName: symbol)
                 .font(.orbitAsk(10, iOS: .caption2))
             Text(verbatim: title)
                 .font(.orbitAsk(11.5, iOS: .caption))
@@ -614,6 +629,102 @@ private struct OrbitAskPromptView: View, Equatable {
         .font(.caption)
         .foregroundStyle(.secondary)
     }
+}
+
+#if os(macOS)
+    /// Puts a prompt back in the message field, beside the button that copies it.
+    private struct OrbitAskEditButton: View {
+        let action: OrbitAskTextAction
+
+        @State private var isHovering = false
+
+        var body: some View {
+            Button(action: action.perform) {
+                Image(systemName: action.symbol)
+                    .font(.system(size: 10, weight: .medium))
+                    .foregroundStyle(isHovering ? .primary : .secondary)
+                    .padding(.horizontal, 4)
+                    .frame(minHeight: 18)
+                    .contentShape(Rectangle().inset(by: OrbitAskStepMetrics.touchInset))
+            }
+            .buttonStyle(.plain)
+            .help(action.title)
+            .accessibilityLabel(action.title)
+            .onHover { isHovering = $0 }
+        }
+    }
+#endif
+
+// MARK: - Starters
+
+/// A few quiet ways to begin, above the message field of a chat nothing was said in yet. They go as soon as the person
+/// writes or attaches anything.
+struct OrbitAskStarters: View {
+    // MARK: - Variables
+
+    let ask: AskSessionStore
+    /// The chat being written, or the Space of a new one.
+    let composerID: UUID?
+    let spaceID: UUID?
+    /// Whether a web page goes with the prompt. Asked here, as below, so that no view around this one follows it.
+    let hasPage: () -> Bool
+    /// Whether there are tabs to compare.
+    let hasTabs: () -> Bool
+    let onWrite: (String) -> Void
+    let onOpenChat: (BrowserAskThread) -> Void
+
+    private var isUntouched: Bool {
+        var composer = ask.composers[composerID] ?? .init()
+        guard composer.draft.isEmpty else { return false }
+        // A whole page is what the first of them is about.
+        if composer.page?.selection == nil { composer.page = nil }
+        return composer.isEmpty
+    }
+
+    // MARK: - Body
+
+    var body: some View {
+        if isUntouched {
+            VStack(alignment: .leading, spacing: 0) {
+                if hasPage() { starter(String(localized: "Summarize this page")) }
+                if hasTabs() { starter(String(localized: "Compare my open tabs")) }
+                if let chat = spaceID.flatMap(ask.chats)?.first(where: { $0.id != composerID }) {
+                    Button("Continue “\(chat.title)”") { onOpenChat(chat) }
+                }
+            }
+            .buttonStyle(OrbitAskStarterStyle())
+            .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    // MARK: - Actions - Subviews
+
+    private func starter(_ prompt: String) -> some View {
+        Button(prompt) { onWrite(prompt) }
+    }
+}
+
+/// Plain words that darken under the pointer.
+private struct OrbitAskStarterStyle: ButtonStyle {
+    private struct Row: View {
+        let configuration: Configuration
+
+        @State private var isHovered = false
+
+        var body: some View {
+            configuration.label
+                .font(.orbitAsk(13, iOS: .footnote))
+                .foregroundStyle(isHovered || configuration.isPressed ? .primary : .secondary)
+                .lineLimit(1)
+                .truncationMode(.tail)
+                .frame(minHeight: 32)
+                .contentShape(Rectangle())
+                .onHover { isHovered = $0 }
+                .animation(.easeOut(duration: 0.14), value: isHovered)
+        }
+    }
+
+    func makeBody(configuration: Configuration) -> some View { Row(configuration: configuration) }
 }
 
 // MARK: - Reply
