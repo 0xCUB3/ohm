@@ -723,9 +723,11 @@ public struct ExternalAgentSetup: Sendable {
 
     private static func detectSkillAgents(homeDirectory: URL) -> Set<ExternalAgentClient> {
         let found = Set(
-            HarnessDiscovery.scan(homeDirectory: homeDirectory, checkAuth: false).harnesses.map(\.providerID))
+            HarnessDiscovery.scan(homeDirectory: homeDirectory, checkAuth: false).harnesses.compactMap {
+                ExternalAgentClient(argument: $0.providerID)
+            })
         let setup = ExternalAgentSetup(homeDirectory: homeDirectory, searchPaths: [])
-        return Set(ExternalAgentClient.allCases.filter { found.contains($0.rawValue) || setup.markerExists(for: $0) })
+        return Set(ExternalAgentClient.allCases.filter { found.contains($0) || setup.markerExists(for: $0) })
     }
 
     private static func sha256(_ data: Data) -> String {

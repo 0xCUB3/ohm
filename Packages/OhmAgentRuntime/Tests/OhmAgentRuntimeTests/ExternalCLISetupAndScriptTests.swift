@@ -265,6 +265,26 @@ struct ExternalCLISetupAndScriptTests {
         #expect(try FileManager.default.contentsOfDirectory(atPath: home.path).isEmpty)
     }
 
+    @Test("Antigravity skill detects via .gemini/config or agy provider ID and installs under .gemini/config/skills")
+    func antigravitySkillDetectionAndInstall() throws {
+        let home = try temporaryHome()
+        defer { try? FileManager.default.removeItem(at: home) }
+        try FileManager.default.createDirectory(
+            at: home.appendingPathComponent(".gemini/config"), withIntermediateDirectories: true)
+        #expect(ExternalAgentClient(argument: "antigravity") == .antigravity)
+        #expect(ExternalAgentClient(argument: "agy") == .antigravity)
+
+        let before = ExternalAgentSetup.skillsStatus(homeDirectory: home, detectedAgents: [.antigravity])
+        let agyBefore = try #require(before.first { $0.id == "antigravity" })
+        #expect(agyBefore.state == .notInstalled)
+        #expect(agyBefore.destinationPath.hasSuffix("/.gemini/config/skills/ohm/SKILL.md"))
+
+        let after = try ExternalAgentSetup.installSkillsAuto(homeDirectory: home, detectedAgents: [.antigravity])
+        let agyAfter = try #require(after.first { $0.id == "antigravity" })
+        #expect(agyAfter.state == .installed)
+        #expect(FileManager.default.fileExists(atPath: agyAfter.destinationPath))
+    }
+
     @Test("All 8 harnesses install, detect legacy Antigravity and nested Zed, and uninstall cleanly")
     func allEightHarnesses() throws {
         let home = try temporaryHome()
