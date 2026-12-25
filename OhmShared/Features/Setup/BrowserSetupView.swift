@@ -92,6 +92,7 @@ struct BrowserSetupView: View {
     // MARK: - Static Variables
 
     private static let ohmMark = OhmIconBackground.ember.image(side: 192)
+    private static let inkColor = Color(red: BrandColor.ink.red, green: BrandColor.ink.green, blue: BrandColor.ink.blue)
     #if os(macOS)
         private static let cardWidth: CGFloat = 480
         private static let agenticSourceNames: Set<String> = ["aside", "dia", "comet"]
@@ -246,6 +247,8 @@ struct BrowserSetupView: View {
             VStack(spacing: 12) {
                 Button(action: beginFresh) {
                     Text("Start Fresh")
+                        .fontWeight(.semibold)
+                        .foregroundStyle(Self.inkColor)
                         .frame(maxWidth: .infinity)
                 }
                 .buttonStyle(.borderedProminent)
@@ -298,9 +301,11 @@ struct BrowserSetupView: View {
                 Button(action: retrySyncExchange) {
                     Group {
                         if isRetryingSync {
-                            ProgressView().controlSize(.small)
+                            ProgressView().controlSize(.small).tint(Self.inkColor)
                         } else {
                             Text("Retry")
+                                .fontWeight(.semibold)
+                                .foregroundStyle(Self.inkColor)
                         }
                     }
                     .frame(maxWidth: .infinity)
@@ -718,10 +723,14 @@ struct BrowserSetupView: View {
                             }
                             .textFieldStyle(.roundedBorder)
                             .onSubmit { submitAuthInput() }
-                            Button("Connect") { submitAuthInput() }
-                                .buttonStyle(.borderedProminent)
-                                .controlSize(.small)
-                                .disabled(authInputCode.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                            Button {
+                                submitAuthInput()
+                            } label: {
+                                Text("Connect").foregroundStyle(Self.inkColor)
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .controlSize(.small)
+                            .disabled(authInputCode.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                         }
                     }
                 } else if let error = authController.errorMessage {
@@ -936,10 +945,14 @@ struct BrowserSetupView: View {
             }
             .buttonStyle(.bordered)
             .controlSize(.large)
-            Button(primary, action: action)
-                .buttonStyle(.borderedProminent)
-                .controlSize(.large)
-                .frame(maxWidth: .infinity)
+            Button(action: action) {
+                Text(primary)
+                    .fontWeight(.semibold)
+                    .foregroundStyle(Self.inkColor)
+                    .frame(maxWidth: .infinity)
+            }
+            .buttonStyle(.borderedProminent)
+            .controlSize(.large)
         }
     }
 
