@@ -466,8 +466,9 @@ final class OhmRemoteAskBackend: BrowserAskBackend {
             spaceID: summary.spaceID, isPinned: summary.isPinned ?? false, settledAt: summary.settledAt,
             hasUnread: summary.isUnread ?? false)
         thread.takesUnlocking = summary.takesUnlocking ?? false
+        thread.hasPendingSecretPrompt = summary.hasPendingSecretPrompt ?? false
         thread.remoteVersion =
-            "\(summary.messageCount) \(summary.isRunning) \(summary.updatedAt.timeIntervalSinceReferenceDate) "
+            "\(summary.messageCount) \(summary.isRunning) \(thread.hasPendingSecretPrompt) \(summary.updatedAt.timeIntervalSinceReferenceDate) "
             + BrowserAskPageContext.fingerprint(of: summary.preview)
         return BrowserAskHostedChat(thread: thread, isWithheld: summary.isWithheld ?? false)
     }

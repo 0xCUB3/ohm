@@ -342,6 +342,8 @@ public struct RemoteChatSessionSummary: Identifiable, Codable, Sendable, Equatab
     public var takesUnlocking: Bool?
     /// Whether the chat is there and the host won't show it now, as in a locked Space. Nothing else about it is said.
     public var isWithheld: Bool?
+    /// Nonsecret indicator that the chat is currently waiting for a local private secret prompt on the host Mac.
+    public var hasPendingSecretPrompt: Bool?
 
     public init(
         id: UUID, title: String, spaceName: String, preview: String, modelLabel: String? = nil,

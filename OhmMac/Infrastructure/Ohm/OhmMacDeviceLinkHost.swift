@@ -743,6 +743,8 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
         summary.settledAt = thread.settledAt
         summary.isUnread = thread.hasUnread
         summary.takesUnlocking = Self.takesUnlocking(thread, in: application.browser.core)
+        let awaitingSecret = thread.hasPendingSecretPrompt || ask()?.pendingSecretPrompts[thread.id] != nil
+        summary.hasPendingSecretPrompt = awaitingSecret ? true : nil
         return summary
     }
 
