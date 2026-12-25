@@ -799,7 +799,7 @@ internal sealed partial class FilterLibrary {
                 }
             }
         }
-        if (critical) ManagedHeap.CollectSoon();
+        if (critical) ManagedHeap.CompactSoon();
     }
 
     #endregion

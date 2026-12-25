@@ -23,6 +23,7 @@ extension OhmIntelligenceHost {
                     return host
                 },
                 onMemoryPressure: {
+                    await MainActor.run { browser.reapIdleAgentTabs(aggressively: true) }
                     await localBackend?.relieveMemoryPressure()
                     await OhmMenuBarWatcher.shared.relieveMemoryPressure()
                 })
