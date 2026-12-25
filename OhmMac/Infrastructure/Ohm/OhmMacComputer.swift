@@ -151,26 +151,24 @@ final class OhmMacComputer: Sendable {
         attend(to: targetWindow, by: agentID)
 
         let key = HandKey(agentID: agentID, pid: pid, windowID: targetWindow?.id)
-        let foregroundOwner = foregroundOwner(for: key, pid: pid)
+        let isExplicitFront = changes && arguments["front"]?.boolValue == true
 
-        let perform: @Sendable (Bool, @escaping @Sendable () -> Bool) throws -> String = {
-            holdsOuterFront, isCancelled in
+        // Always enter the PID queue before acquiring ForegroundMutex so background escalation and explicit
+        // foreground actions follow one lock order (queue -> ForegroundMutex) and cannot deadlock.
+        return try await run(on: pid) { isCancelled in
             let hand = self.hand(for: key, app: app)
             hand.screen.setCancellationCheck(isCancelled)
             defer {
                 hand.screen.setCancellationCheck { false }
-                if !holdsOuterFront { hand.screen.releaseForeground() }
+                hand.screen.releaseForeground()
             }
-            if changes, arguments["front"]?.boolValue == true { hand.worksOnlyInFront() }
+            if isExplicitFront {
+                try ForegroundMutex.shared.acquireSync(
+                    owner: hand.screen.foregroundOwner, isCancelled: isCancelled)
+                hand.worksOnlyInFront()
+            }
             return try self.dispatch(action, arguments: arguments, hand: hand, stroke: resolvedStroke)
         }
-
-        if changes, arguments["front"]?.boolValue == true {
-            return try await ForegroundMutex.shared.withLock(owner: foregroundOwner) {
-                try await run(on: pid) { isCancelled in try perform(true, isCancelled) }
-            }
-        }
-        return try await run(on: pid) { isCancelled in try perform(false, isCancelled) }
     }
 
     private func dispatch(
@@ -241,20 +239,6 @@ final class OhmMacComputer: Sendable {
             return removed
         }
         for kept in removedHands { kept.hand.screen.describeBriefly() }
-    }
-
-    private func foregroundOwner(for key: HandKey, pid: pid_t) -> UUID {
-        state.withLock { state in
-            if let existing = state.hands[key] { return existing.hand.screen.foregroundOwner }
-            guard let app = NSRunningApplication(processIdentifier: pid) else { return UUID() }
-            let screen = OhmMacComputerScreen(app, targetWindowID: key.windowID, agentID: key.agentID)
-            let owner = screen.foregroundOwner
-            let hand = ComputerHand(screen: screen, name: app.localizedName ?? "", pid: pid) { [weak self] in
-                self?.newRef() ?? "c0"
-            }
-            state.hands[key] = Kept(hand: hand, lastUse: .now)
-            return owner
-        }
     }
 
     private func hand(for key: HandKey, app: NSRunningApplication) -> ComputerHand<OhmMacComputerScreen> {
@@ -572,10 +556,25 @@ final class OhmMacComputer: Sendable {
     }
 
     private func scroll(_ arguments: Arguments, hand: ComputerHand<OhmMacComputerScreen>) throws -> String {
-        try Self.json(
+        let target: OhmMacComputerScreen.Element?
+        if let ref = arguments["ref"]?.stringValue {
+            target = try hand.element(ref)
+        } else if arguments["x"] != nil || arguments["y"] != nil {
+            let point = try place(arguments, "ref", "x", "y", in: hand)
+            guard let hit = hand.screen.element(at: point) else {
+                let targetDesc = hand.screen.targetWindowID.map { "windowId \($0)" } ?? "that point"
+                let appName = hand.screen.app.localizedName ?? "the app"
+                throw BrowserBridgeError.scriptError(
+                    "\(Int(point.x)), \(Int(point.y)) is not reachable inside \(targetDesc) of \(appName).")
+            }
+            target = hit
+        } else {
+            _ = try hand.screen.requireLeasedWindow()
+            target = nil
+        }
+        return try Self.json(
             hand.scroll(
-                arguments["ref"]?.stringValue.map(hand.element) ?? Self.point(arguments).flatMap(hand.screen.element),
-                arguments["direction"]?.stringValue.flatMap(ComputerDirection.init),
+                target, arguments["direction"]?.stringValue.flatMap(ComputerDirection.init),
                 pages: arguments["pages"]?.intValue ?? 1))
     }
 
@@ -603,14 +602,28 @@ final class OhmMacComputer: Sendable {
         guard let point = Self.point(arguments, x, y) else {
             throw BrowserBridgeError.scriptError("That needs a `\(ref)`, or `\(x)` and `\(y)`.")
         }
-        let window = try window(arguments, of: hand.screen.app)
+        let appName = hand.screen.app.localizedName ?? "the app"
+        let leasedID = try window(arguments, of: hand.screen.app)?.id ?? hand.screen.targetWindowID
+        if let leasedID {
+            guard
+                let leased = OhmMacComputerWindow.all(of: hand.screen.app.processIdentifier)
+                    .first(where: { $0.id == leasedID })
+            else {
+                throw BrowserBridgeError.scriptError(
+                    "windowId \(leasedID) is no longer open for \(appName). Use computer windows.")
+            }
+            guard leased.isOnScreen, leased.bounds.contains(point) else {
+                throw BrowserBridgeError.scriptError(
+                    "\(Int(point.x)), \(Int(point.y)) is not inside windowId \(leasedID) of \(appName).")
+            }
+            return point
+        }
         let under = OhmMacComputerWindow.onScreen().contains {
             $0.pid == hand.screen.app.processIdentifier && $0.bounds.contains(point)
-                && (window == nil || $0.id == window?.id)
         }
         guard under else {
-            let place = "\(window == nil ? "a window" : "that window") of \(hand.screen.app.localizedName ?? "the app")"
-            throw BrowserBridgeError.scriptError("\(Int(point.x)), \(Int(point.y)) is not inside \(place).")
+            throw BrowserBridgeError.scriptError(
+                "\(Int(point.x)), \(Int(point.y)) is not inside a window of \(appName).")
         }
         return point
     }
@@ -660,7 +673,7 @@ final class OhmMacComputer: Sendable {
     private func element(
         of window: OhmMacComputerWindow, in hand: ComputerHand<OhmMacComputerScreen>
     ) throws -> OhmMacComputerScreen.Element {
-        guard let element = hand.screen.window(filling: window.bounds, title: window.title) else {
+        guard let element = hand.screen.window(id: window.id, filling: window.bounds, title: window.title) else {
             throw BrowserBridgeError.scriptError("windowId \(window.id) does not offer its controls.")
         }
         return element

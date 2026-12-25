@@ -63,6 +63,8 @@ struct OhmMacComputerScreen: ComputerScreen {
     private static let processID = symbol(
         "GetProcessPID",
         as: (@convention(c) (UnsafePointer<ProcessSerialNumber>, UnsafeMutablePointer<pid_t>) -> OSStatus).self)
+    private static let axWindowID = symbol(
+        "_AXUIElementGetWindow", as: (@convention(c) (AXUIElement, UnsafeMutablePointer<CGWindowID>) -> AXError).self)
 
     /// Window-server frontmost app (avoids main-thread lag and self-AX deadlocks).
     private static var frontApp: NSRunningApplication? {
@@ -76,7 +78,7 @@ struct OhmMacComputerScreen: ComputerScreen {
     // MARK: - Variables
 
     let app: NSRunningApplication
-    private let targetWindowID: CGWindowID?
+    let targetWindowID: CGWindowID?
     private let agentID: UUID?
     private let root: AXUIElement
     private let earlier = Earlier()
@@ -104,10 +106,8 @@ struct OhmMacComputerScreen: ComputerScreen {
         }
     }
     var workingWindow: OhmMacComputerWindow? {
-        if let targetWindowID,
-            let found = OhmMacComputerWindow.all(of: app.processIdentifier).first(where: { $0.id == targetWindowID })
-        {
-            return found
+        if let targetWindowID {
+            return OhmMacComputerWindow.all(of: app.processIdentifier).first(where: { $0.id == targetWindowID })
         }
         return activeWindow.flatMap(listed) ?? OhmMacComputerWindow.windows(of: app.processIdentifier).first
     }
@@ -142,6 +142,17 @@ struct OhmMacComputerScreen: ComputerScreen {
                 windows.append(child)
             }
         }
+        if let targetWindowID {
+            guard
+                let leased = OhmMacComputerWindow.all(of: app.processIdentifier)
+                    .first(where: { $0.id == targetWindowID }),
+                let axWindow = window(id: targetWindowID, filling: leased.bounds, title: leased.title)
+            else { return [] }
+            let extras = Self.element(root, kAXExtrasMenuBarAttribute).map {
+                Self.elements($0.native, kAXChildrenAttribute)
+            }
+            return [axWindow] + menuBars + (extras ?? [])
+        }
         if windows.isEmpty, let main = Self.element(root, kAXMainWindowAttribute) { windows.append(main) }
         let extras = Self.element(root, kAXExtrasMenuBarAttribute).map {
             Self.elements($0.native, kAXChildrenAttribute)
@@ -151,45 +162,90 @@ struct OhmMacComputerScreen: ComputerScreen {
         return ordered + menuBars + (extras ?? [])
     }
 
-    func window(filling bounds: CGRect, title: String?) -> Element? {
-        Self.pickWindow(
-            Self.elements(root, kAXWindowsAttribute), frame: { Self.frame($0.native) },
+    func window(id: CGWindowID? = nil, filling bounds: CGRect, title: String?) -> Element? {
+        guard let windows = Self.checkedElements(root, kAXWindowsAttribute) else { return nil }
+        var unmatched: [Element] = []
+        if let id, let getWindow = Self.axWindowID {
+            var matched: [Element] = []
+            for window in windows {
+                var windowID: CGWindowID = 0
+                if getWindow(window.native, &windowID) == .success {
+                    if windowID == id { matched.append(window) }
+                } else {
+                    unmatched.append(window)
+                }
+            }
+            if !matched.isEmpty { return matched.count == 1 ? matched[0] : nil }
+            if unmatched.isEmpty { return nil }
+        } else {
+            unmatched = windows
+        }
+        return Self.pickWindow(
+            unmatched, frame: { Self.frame($0.native) },
             title: { Self.string($0.native, kAXTitleAttribute) }, matching: bounds, title: title)
     }
 
+    func requireLeasedWindow() throws -> OhmMacComputerWindow? {
+        guard let targetWindowID else { return nil }
+        guard
+            let found = OhmMacComputerWindow.all(of: app.processIdentifier).first(where: { $0.id == targetWindowID })
+        else {
+            throw BrowserBridgeError.scriptError(
+                "windowId \(targetWindowID) is no longer open for \(name). Use computer windows.")
+        }
+        return found
+    }
+
     private func listed(_ window: Element) -> OhmMacComputerWindow? {
+        let all = OhmMacComputerWindow.all(of: app.processIdentifier)
+        if let getWindow = Self.axWindowID {
+            var windowID: CGWindowID = 0
+            if getWindow(window.native, &windowID) == .success {
+                return all.first { $0.id == windowID }
+            }
+        }
         guard let frame = Self.frame(window.native) else { return nil }
         return Self.pickWindow(
-            OhmMacComputerWindow.all(of: app.processIdentifier), frame: { $0.bounds }, title: { $0.title },
+            all, frame: { $0.bounds }, title: { $0.title },
             matching: frame, title: Self.string(window.native, kAXTitleAttribute))
     }
 
     func read(_ element: Element) -> ComputerReading<Element>? {
-        guard let values = Self.values(element.native, Self.readAttributes), let role = values[0] as? String else {
+        guard let values = Self.values(element.native, Self.readAttributes), let role = values[0] as? String,
+            Self.isAbsentOrValue(values[1]), Self.isTitleReadable(values[2]), Self.isTitleReadable(values[3]),
+            Self.isAbsentOrValue(values[7]), Self.isAbsentOrValue(values[8]),
+            let children = Self.decodeChildren(values[9])
+        else {
             return nil
         }
         let subrole = values[1] as? String
         let name = [values[2], values[3], role == kAXButtonRole ? values[1] : nil].lazy
             .compactMap { $0 as? String }.first { !$0.isEmpty }
-        var reading = ComputerReading(role: role, name: name, children: Self.asElements(values[9]))
+        var reading = ComputerReading(role: role, name: name, children: children)
         reading.isEnabled = values[4] as? Bool != false
         reading.isFocused = values[5] as? Bool == true
         reading.isOpen = values[6] as? Bool == true
         reading.isSecure = role == Self.secureField || subrole == Self.secureField
         reading.isWindowControl = subrole.map(Self.windowControls.contains) ?? false
         reading.frame = Self.frame(position: values[7], size: values[8])
-        if let attribute = Self.rowHolders[role] { keepRowsInView(&reading, of: element, attribute) }
+        if let attribute = Self.rowHolders[role], !keepRowsInView(&reading, of: element, attribute) { return nil }
         return reading
     }
 
-    private func keepRowsInView(_ reading: inout ComputerReading<Element>, of element: Element, _ attribute: String) {
-        let visible = Self.elements(element.native, attribute)
-        guard !visible.isEmpty else { return }
-        var excluded = Set(Self.elements(element.native, kAXRowsAttribute))
+    private func keepRowsInView(
+        _ reading: inout ComputerReading<Element>, of element: Element, _ attribute: String
+    ) -> Bool {
+        guard let visible = Self.checkedElements(element.native, attribute) else { return false }
+        guard !visible.isEmpty else { return true }
+        guard let rows = Self.checkedElements(element.native, kAXRowsAttribute),
+            let columns = Self.checkedElements(element.native, kAXColumnsAttribute)
+        else { return false }
+        var excluded = Set(rows)
         let rowCount = excluded.count
-        excluded.formUnion(Self.elements(element.native, kAXColumnsAttribute))
+        excluded.formUnion(columns)
         reading.children = reading.children.filter { !excluded.contains($0) } + visible
         reading.hiddenRows = max(0, rowCount - visible.count)
+        return true
     }
 
     func value(of element: Element) -> String? {
@@ -294,7 +350,17 @@ struct OhmMacComputerScreen: ComputerScreen {
                 scrollWheelEvent2Source: CGEventSource(stateID: .privateState), units: .pixel, wheelCount: 2,
                 wheel1: delta.dy, wheel2: delta.dx, wheel3: 0)
         else { return false }
-        if let frame {
+        if let targetWindowID {
+            guard
+                let leased = OhmMacComputerWindow.all(of: app.processIdentifier)
+                    .first(where: { $0.id == targetWindowID }),
+                let frame, leased.bounds.contains(CGPoint(x: frame.midX, y: frame.midY))
+            else { return false }
+            event.location = CGPoint(x: frame.midX, y: frame.midY)
+            event.setIntegerValueField(.mouseEventWindowUnderMousePointer, value: Int64(leased.id))
+            event.setIntegerValueField(
+                .mouseEventWindowUnderMousePointerThatCanHandleThisEvent, value: Int64(leased.id))
+        } else if let frame {
             event.location = CGPoint(x: frame.midX, y: frame.midY)
             if let window = Self.window(of: element).flatMap(listed) {
                 event.setIntegerValueField(.mouseEventWindowUnderMousePointer, value: Int64(window.id))
@@ -483,11 +549,21 @@ struct OhmMacComputerScreen: ComputerScreen {
 
     func post(_ click: ComputerClick, at point: CGPoint, on element: Element?) throws -> Bool {
         try Task.checkCancellation()
-        guard
-            let window = element.flatMap(Self.window(of:)).flatMap(listed).flatMap({
-                $0.bounds.contains(point) ? $0 : nil
-            }) ?? targetWindow(where: { $0.bounds.contains(point) })
-        else { return false }
+        let window: OhmMacComputerWindow?
+        if let targetWindowID {
+            guard let leased = try requireLeasedWindow() else { return false }
+            guard leased.bounds.contains(point) else {
+                throw BrowserBridgeError.scriptError(
+                    "\(Int(point.x)), \(Int(point.y)) is not inside windowId \(targetWindowID) of \(name).")
+            }
+            window = leased
+        } else {
+            window =
+                element.flatMap(Self.window(of:)).flatMap(listed).flatMap({
+                    $0.bounds.contains(point) ? $0 : nil
+                }) ?? targetWindow(where: { $0.bounds.contains(point) })
+        }
+        guard let window else { return false }
         post(click, at: CGPoint(x: point.x - window.bounds.minX, y: point.y - window.bounds.minY), in: window)
         return true
     }
@@ -501,10 +577,26 @@ struct OhmMacComputerScreen: ComputerScreen {
         return hypot(current.x - lastPosted.x, current.y - lastPosted.y) <= 8
     }
 
+    static func selectTargetWindow(
+        targetWindowID: CGWindowID?, pid: pid_t, onScreen: [OhmMacComputerWindow], allOfPID: [OhmMacComputerWindow],
+        where matches: (OhmMacComputerWindow) -> Bool
+    ) -> OhmMacComputerWindow? {
+        if let targetWindowID {
+            return allOfPID.first { $0.pid == pid && $0.id == targetWindowID && matches($0) }
+        }
+        return onScreen.first { $0.pid == pid && matches($0) }
+    }
+
     private func targetWindow(where matches: (OhmMacComputerWindow) -> Bool) -> OhmMacComputerWindow? {
-        if let hit = OhmMacComputerWindow.onScreen().first(where: { $0.pid == app.processIdentifier && matches($0) }) {
+        let allOfPID = targetWindowID == nil ? [] : OhmMacComputerWindow.all(of: app.processIdentifier)
+        let onScreen = targetWindowID == nil ? OhmMacComputerWindow.onScreen() : []
+        if let hit = Self.selectTargetWindow(
+            targetWindowID: targetWindowID, pid: app.processIdentifier, onScreen: onScreen, allOfPID: allOfPID,
+            where: matches)
+        {
             return hit
         }
+        guard targetWindowID == nil else { return nil }
         return workingWindow.flatMap { matches($0) ? $0 : nil }
     }
 
@@ -562,7 +654,7 @@ struct OhmMacComputerScreen: ComputerScreen {
     // MARK: - Actions - Coming Forward
 
     func raise(_ window: OhmMacComputerWindow) {
-        if let element = self.window(filling: window.bounds, title: window.title) {
+        if let element = self.window(id: window.id, filling: window.bounds, title: window.title) {
             AXUIElementPerformAction(element.native, kAXRaiseAction as CFString)
         }
     }
@@ -631,6 +723,10 @@ struct OhmMacComputerScreen: ComputerScreen {
     }
 
     func click(at point: CGPoint, _ click: ComputerClick) throws {
+        if let leased = try requireLeasedWindow(), !leased.bounds.contains(point) {
+            throw BrowserBridgeError.scriptError(
+                "\(Int(point.x)), \(Int(point.y)) is not inside windowId \(leased.id) of \(name).")
+        }
         try checkReach(point)
         let types: [CGEventType] = click.isRight ? [.rightMouseDown, .rightMouseUp] : [.leftMouseDown, .leftMouseUp]
         try withPointer(at: point, flags: click.flags) { post in
@@ -640,6 +736,10 @@ struct OhmMacComputerScreen: ComputerScreen {
 
     func drag(from start: CGPoint, to end: CGPoint, flags: UInt64) throws {
         try Task.checkCancellation()
+        if let leased = try requireLeasedWindow(), !leased.bounds.contains(start) || !leased.bounds.contains(end) {
+            throw BrowserBridgeError.scriptError(
+                "Drag coordinates must stay inside windowId \(leased.id) of \(name).")
+        }
         if try postDrag(from: start, to: end, flags: flags) { return }
         try checkReach(start)
         try checkReach(end)
@@ -740,6 +840,21 @@ struct OhmMacComputerScreen: ComputerScreen {
     }
 
     func element(at point: CGPoint) -> Element? {
+        if let targetWindowID {
+            guard
+                let leased = OhmMacComputerWindow.all(of: app.processIdentifier)
+                    .first(where: { $0.id == targetWindowID }),
+                leased.bounds.contains(point)
+            else { return nil }
+            var hit: AXUIElement?
+            guard AXUIElementCopyElementAtPosition(root, Float(point.x), Float(point.y), &hit) == .success, let hit
+            else { return nil }
+            let candidate = Element(native: hit)
+            guard let owner = Self.window(of: candidate).flatMap(listed), owner.id == targetWindowID else {
+                return nil
+            }
+            return candidate
+        }
         var hit: AXUIElement?
         return AXUIElementCopyElementAtPosition(root, Float(point.x), Float(point.y), &hit) == .success
             ? hit.map(Element.init) : nil
@@ -749,6 +864,15 @@ struct OhmMacComputerScreen: ComputerScreen {
         var hit: AXUIElement?
         var pid: pid_t = 0
         let windows = OhmMacComputerWindow.onScreen()
+        if let targetWindowID {
+            let passed = Set(
+                NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.dock")
+                    .map(\.processIdentifier))
+            return windows.first {
+                $0.bounds.contains(point) && !passed.contains($0.pid) && !$0.isPointer
+                    && ($0.pid == app.processIdentifier || NSRunningApplication(processIdentifier: $0.pid) != nil)
+            }?.id == targetWindowID
+        }
         if !windows.contains(where: { $0.pid == getpid() && $0.bounds.contains(point) }),
             AXUIElementCopyElementAtPosition(AXUIElementCreateSystemWide(), Float(point.x), Float(point.y), &hit)
                 == .success, let hit, AXUIElementGetPid(hit, &pid) == .success
@@ -784,11 +908,15 @@ struct OhmMacComputerScreen: ComputerScreen {
         let result = AXUIElementPerformAction(element.native, name as CFString)
         return result == .success || result == .cannotComplete
     }
-    private static func pickWindow<W>(
+    static func pickWindow<W>(
         _ windows: [W], frame: (W) -> CGRect?, title: (W) -> String?, matching bounds: CGRect, title wanted: String?
     ) -> W? {
         let same = windows.filter { frame($0).map { isSame($0, bounds) } == true }
-        return same.first { title($0) == wanted } ?? same.first
+        guard same.count == 1, let candidate = same.first else { return nil }
+        if let wanted {
+            guard title(candidate) == wanted else { return nil }
+        }
+        return candidate
     }
     private static func isSame(_ one: CGRect, _ other: CGRect) -> Bool {
         abs(one.minX - other.minX) < 2 && abs(one.minY - other.minY) < 2
@@ -818,11 +946,43 @@ struct OhmMacComputerScreen: ComputerScreen {
         guard let value = attribute(element, name), CFGetTypeID(value) == AXUIElementGetTypeID() else { return nil }
         return Element(native: value as! AXUIElement)
     }
+    static func axError(in value: AnyObject?) -> AXError? {
+        guard let value, CFGetTypeID(value) == AXValueGetTypeID() else { return nil }
+        var error: AXError = .success
+        guard AXValueGetType(value as! AXValue) == .axError, AXValueGetValue(value as! AXValue, .axError, &error)
+        else { return nil }
+        return error
+    }
+    static func isBenignAXError(_ error: AXError) -> Bool {
+        error == .noValue || error == .attributeUnsupported
+    }
+    static func isAbsentOrValue(_ value: AnyObject?) -> Bool {
+        guard let error = axError(in: value) else { return true }
+        return isBenignAXError(error)
+    }
+    private static func isTitleReadable(_ value: AnyObject?) -> Bool {
+        guard let error = axError(in: value) else { return true }
+        return isBenignAXError(error) || error == .notImplemented
+    }
+    static func decodeChildren(_ value: AnyObject?) -> [Element]? {
+        if let error = axError(in: value) {
+            return isBenignAXError(error) ? [] : nil
+        }
+        guard let elements = value as? [AXUIElement] else { return nil }
+        return elements.map(Element.init)
+    }
+    private static func checkedElements(_ element: AXUIElement, _ name: String) -> [Element]? {
+        var value: CFTypeRef?
+        let error = AXUIElementCopyAttributeValue(element, name as CFString, &value)
+        if isBenignAXError(error) { return [] }
+        guard error == .success, let elements = value as? [AXUIElement] else { return nil }
+        return elements.map(Element.init)
+    }
     private static func elements(_ element: AXUIElement, _ name: String) -> [Element] {
         asElements(attribute(element, name))
     }
     private static func asElements(_ value: AnyObject?) -> [Element] {
-        (value as? [AXUIElement] ?? []).map(Element.init)
+        decodeChildren(value) ?? []
     }
     private static func double(_ element: AXUIElement, _ name: String) -> Double? {
         (attribute(element, name) as? NSNumber)?.doubleValue
@@ -985,6 +1145,10 @@ final class ForegroundMutex: Sendable {
                 continuation.resume(throwing: CancellationError())
             }
         }
+        if cancelFlag.withLock({ $0 }) {
+            release(owner: owner)
+            throw CancellationError()
+        }
     }
 
     func acquireSync(owner: UUID, isCancelled: () -> Bool = { false }) throws {
@@ -1001,6 +1165,10 @@ final class ForegroundMutex: Sendable {
         while syncWaiter.semaphore.wait(timeout: .now() + .milliseconds(25)) == .timedOut {
             guard isCancelled() else { continue }
             if state.withLock({ removeWaiter(id: waiterID, from: &$0) }) == nil { release(owner: owner) }
+            throw CancellationError()
+        }
+        if isCancelled() {
+            release(owner: owner)
             throw CancellationError()
         }
     }

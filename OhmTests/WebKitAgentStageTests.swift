@@ -228,6 +228,141 @@ final class WebKitAgentStageTests: XCTestCase {
                 lastPosted: CGPoint(x: 100, y: 100), current: CGPoint(x: 100, y: 100), userInterrupted: true))
     }
 
+    func testPickWindowRequiresUniqueGeometryAndMatchingTitle() {
+        struct StubWindow: Equatable {
+            let id: Int
+            let frame: CGRect
+            let title: String?
+        }
+        let rect = CGRect(x: 10, y: 20, width: 400, height: 300)
+        let first = StubWindow(id: 1, frame: rect, title: "Secrets")
+        let second = StubWindow(id: 2, frame: rect, title: "Notes")
+
+        XCTAssertNil(
+            OhmMacComputerScreen.pickWindow(
+                [first, second], frame: \.frame, title: \.title, matching: rect, title: "Secrets"))
+        XCTAssertNil(
+            OhmMacComputerScreen.pickWindow(
+                [first], frame: \.frame, title: \.title, matching: rect, title: "Notes"))
+        XCTAssertNil(
+            OhmMacComputerScreen.pickWindow(
+                [StubWindow(id: 3, frame: rect, title: nil)], frame: \.frame, title: \.title,
+                matching: rect, title: "Secrets"))
+        XCTAssertEqual(
+            OhmMacComputerScreen.pickWindow(
+                [first], frame: \.frame, title: \.title, matching: rect, title: "Secrets"),
+            first)
+        XCTAssertEqual(
+            OhmMacComputerScreen.pickWindow(
+                [first], frame: \.frame, title: \.title, matching: rect, title: nil),
+            first)
+    }
+
+    func testDecodeChildrenDistinguishesEmptyFromAXErrors() {
+        func axErrorValue(_ error: AXError) -> AnyObject {
+            var code = error
+            return AXValueCreate(.axError, &code)!
+        }
+
+        XCTAssertEqual(OhmMacComputerScreen.decodeChildren(axErrorValue(.noValue)), [])
+        XCTAssertEqual(OhmMacComputerScreen.decodeChildren(axErrorValue(.attributeUnsupported)), [])
+        XCTAssertEqual(OhmMacComputerScreen.decodeChildren([] as [AXUIElement] as AnyObject), [])
+
+        for failure: AXError in [.apiDisabled, .cannotComplete, .failure, .notImplemented, .invalidUIElement] {
+            XCTAssertNil(OhmMacComputerScreen.decodeChildren(axErrorValue(failure)), "Expected nil for \(failure)")
+        }
+        XCTAssertNil(OhmMacComputerScreen.decodeChildren(NSNull()))
+    }
+
+    func testSelectTargetWindowRespectsWindowLease() {
+        let pid: pid_t = 42
+        let sharedPoint = CGPoint(x: 100, y: 100)
+        let outsidePoint = CGPoint(x: 500, y: 500)
+        let frontOther = OhmMacComputerWindow(
+            id: 2, pid: pid, layer: 0, bounds: CGRect(x: 0, y: 0, width: 600, height: 600),
+            title: "Other", isOnScreen: true)
+        let leased = OhmMacComputerWindow(
+            id: 1, pid: pid, layer: 0, bounds: CGRect(x: 0, y: 0, width: 200, height: 200),
+            title: "Leased", isOnScreen: true)
+
+        XCTAssertEqual(
+            OhmMacComputerScreen.selectTargetWindow(
+                targetWindowID: leased.id, pid: pid, onScreen: [frontOther, leased], allOfPID: [leased, frontOther],
+                where: { $0.bounds.contains(sharedPoint) }),
+            leased)
+        XCTAssertNil(
+            OhmMacComputerScreen.selectTargetWindow(
+                targetWindowID: leased.id, pid: pid, onScreen: [frontOther, leased], allOfPID: [leased, frontOther],
+                where: { $0.bounds.contains(outsidePoint) }))
+        XCTAssertNil(
+            OhmMacComputerScreen.selectTargetWindow(
+                targetWindowID: 99, pid: pid, onScreen: [frontOther, leased], allOfPID: [leased, frontOther],
+                where: { $0.bounds.contains(sharedPoint) }))
+        XCTAssertEqual(
+            OhmMacComputerScreen.selectTargetWindow(
+                targetWindowID: nil, pid: pid, onScreen: [frontOther, leased], allOfPID: [leased, frontOther],
+                where: { $0.bounds.contains(sharedPoint) }),
+            frontOther)
+    }
+
+    func testForegroundMutexCancellationAndQueueOrderAvoidDeadlock() async throws {
+        let mutex = ForegroundMutex()
+        let holder = UUID()
+        let cancelledOwner = UUID()
+        let nextOwner = UUID()
+        let computer = OhmMacComputer.shared
+        let pid: pid_t = 900_011
+        defer { computer.removeResources(for: pid) }
+
+        try mutex.acquireSync(owner: holder)
+        let cancelFlag = Mutex(false)
+        let waitTask = Task.detached {
+            do {
+                try mutex.acquireSync(owner: cancelledOwner, isCancelled: { cancelFlag.withLock { $0 } })
+                return false
+            } catch is CancellationError {
+                return true
+            }
+        }
+        try await Task.sleep(for: .milliseconds(20))
+        cancelFlag.withLock { $0 = true }
+        let wasCancelled = try await waitTask.value
+        XCTAssertTrue(wasCancelled)
+        mutex.release(owner: holder)
+
+        // Cancelled waiter must not leak the mutex.
+        try mutex.withSyncLock(owner: nextOwner) {}
+
+        // Queue-before-ForegroundMutex ordering avoids AB-BA deadlock between background escalation and front actions.
+        let entered = DispatchSemaphore(value: 0)
+        let proceed = DispatchSemaphore(value: 0)
+        let owner1 = UUID()
+        let owner2 = UUID()
+        let bgTask = Task.detached {
+            try await computer.run(on: pid) { isCancelled in
+                entered.signal()
+                _ = proceed.wait(timeout: .now() + .seconds(2))
+                defer { mutex.releaseAll(owner: owner1) }
+                try mutex.acquireSync(owner: owner1, isCancelled: isCancelled)
+                Thread.sleep(forTimeInterval: 0.02)
+                return "bg"
+            }
+        }
+        XCTAssertEqual(entered.wait(timeout: .now() + .seconds(2)), .success)
+        let fgTask = Task.detached {
+            try await computer.run(on: pid) { isCancelled in
+                defer { mutex.releaseAll(owner: owner2) }
+                try mutex.acquireSync(owner: owner2, isCancelled: isCancelled)
+                return "fg"
+            }
+        }
+        try await Task.sleep(for: .milliseconds(20))
+        proceed.signal()
+        let values = try await (bgTask.value, fgTask.value)
+        XCTAssertEqual(values.0, "bg")
+        XCTAssertEqual(values.1, "fg")
+    }
+
     func testPerPIDQueuesRunDistinctAppsConcurrently() async throws {
         let computer = OhmMacComputer.shared
         let pidA: pid_t = 900_001

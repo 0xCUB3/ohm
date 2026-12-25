@@ -95,7 +95,7 @@ struct OhmWindowPictures {
                     return continuation.resume(returning: nil)
                 }
                 continuation.resume(
-                    returning: screen.window(filling: bounds, title: window.title)
+                    returning: screen.window(id: window.id, filling: bounds, title: window.title)
                         .flatMap { screen.secretFrames(in: $0) }?
                         .map { frame in
                             CGRect(
