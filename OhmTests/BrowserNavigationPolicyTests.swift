@@ -154,6 +154,8 @@ final class BrowserNavigationPolicyTests: XCTestCase {
             ("https://a.blogspot.com/", "https://b.blogspot.com/"),
             ("https://a.blogspot.jp/", "https://b.blogspot.jp/"),
             ("https://a.blogspot.co.uk/", "https://b.blogspot.co.uk/"),
+            ("https://a.gitlab.io/", "https://b.gitlab.io/"),
+            ("https://a.storage.googleapis.com/", "https://b.storage.googleapis.com/"),
             ("https://a.wordpress.com/", "https://b.wordpress.com/"),
             ("https://a.azurestaticapps.net/", "https://b.azurestaticapps.net/"),
             ("https://a.s3.amazonaws.com/", "https://b.s3.amazonaws.com/"),

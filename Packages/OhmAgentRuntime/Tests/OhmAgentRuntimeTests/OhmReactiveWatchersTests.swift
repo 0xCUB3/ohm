@@ -247,6 +247,75 @@ struct OhmReactiveWatchersTests {
         }
     }
 
+    @Test("Rejects intermediate symlink directory and parent traversal inside workspace")
+    func processWatcherRejectsIntermediateSymlinkAndTraversal() async throws {
+        try await withTempDir { parent in
+            let ws = parent.appendingPathComponent("ws", isDirectory: true)
+            let outside = parent.appendingPathComponent("outside", isDirectory: true)
+            try FileManager.default.createDirectory(at: ws, withIntermediateDirectories: true)
+            try FileManager.default.createDirectory(at: outside, withIntermediateDirectories: true)
+            let secret = outside.appendingPathComponent("secret.log")
+            try "TOP_SECRET".write(to: secret, atomically: true, encoding: .utf8)
+            let linkDir = ws.appendingPathComponent("linkdir")
+            try FileManager.default.createSymbolicLink(atPath: linkDir.path, withDestinationPath: outside.path)
+
+            try await withProcessWatcher { watcher, captured in
+                watcher.watch(
+                    OhmWatchedJob(
+                        threadID: UUID(), pid: 999_999, label: "mid-symlink",
+                        logFilePath: linkDir.appendingPathComponent("secret.log").path,
+                        awaited: false, authorizedWorkspacePath: ws.path))
+                watcher.watch(
+                    OhmWatchedJob(
+                        threadID: UUID(), pid: 999_999, label: "dotdot",
+                        logFilePath: ws.path + "/../outside/secret.log",
+                        awaited: false, authorizedWorkspacePath: ws.path))
+                let events = captured.items
+                #expect(events.count == 2)
+                for event in events {
+                    if case .completed(_, _, let logTail, let note) = event {
+                        #expect(logTail == nil && note == "log path outside workspace")
+                    } else {
+                        Issue.record("Expected completed event rejecting escape path")
+                    }
+                }
+            }
+        }
+    }
+
+    @Test("AgentWorktreeManager refuses parent repo climb and removes cancelled worktrees cleanly")
+    func worktreeManagerBoundsAndCleanup() async throws {
+        try await withTempDir { root in
+            let repo = root.appendingPathComponent("repo", isDirectory: true)
+            let subdir = repo.appendingPathComponent("subdir", isDirectory: true)
+            let worktreesRoot = root.appendingPathComponent("worktrees", isDirectory: true)
+            try FileManager.default.createDirectory(at: subdir, withIntermediateDirectories: true)
+            let git = Git(repo.path)
+            _ = try await git.runAsync(["init"])
+            _ = try await git.runAsync(["config", "user.email", "test@example.com"])
+            _ = try await git.runAsync(["config", "user.name", "Test"])
+            try "hello".write(to: repo.appendingPathComponent("README.md"), atomically: true, encoding: .utf8)
+            _ = try await git.runAsync(["add", "."])
+            _ = try await git.runAsync(["commit", "-m", "init"])
+
+            do {
+                _ = try await AgentWorktreeManager.createWorktree(
+                    repoPath: subdir.path, taskID: UUID(), title: "escape", root: worktreesRoot)
+                Issue.record("Expected createWorktree to reject climbing above authorized workspace")
+            } catch AgentDelegationError.worktreeFailed(let message) {
+                #expect(message.contains("outside the authorized workspace"))
+            }
+
+            let created = try await AgentWorktreeManager.createWorktree(
+                repoPath: repo.path, taskID: UUID(), title: "cleanup", root: worktreesRoot)
+            #expect(FileManager.default.fileExists(atPath: created.path))
+            await AgentWorktreeManager.removeWorktree(at: created.path, repoRoot: repo.path, branch: created.branch)
+            #expect(!FileManager.default.fileExists(atPath: created.path))
+            let branches = try await git.runAsync(["branch", "--list", created.branch])
+            #expect(branches.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+        }
+    }
+
     // MARK: - PR Watcher Tests
 
     @Test("PR watcher primes immediately and wakes on already-completed terminal checks")

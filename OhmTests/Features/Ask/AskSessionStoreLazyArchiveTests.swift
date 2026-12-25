@@ -256,6 +256,44 @@ final class AskSessionStoreLazyArchiveTests: XCTestCase {
         XCTAssertFalse(savedIndex.threads.contains { $0.thread.id == threadB.id })
     }
 
+    func testBackToBackSavesCommitBothChatsToIndex() async throws {
+        let store = makeStore()
+        let spaceID = UUID()
+        let indexURL = dir.appending(path: "index.json")
+
+        let threadA = store.startThread(in: spaceID)
+        store.update(threadA.id, content: true) {
+            $0.title = "Thread A"
+            $0.turns = [BrowserAskTurn(id: UUID(), prompt: "A", reply: "Done A", state: .done)]
+        }
+        store.save()
+
+        let threadB = store.startThread(in: spaceID)
+        store.update(threadB.id, content: true) {
+            $0.title = "Thread B"
+            $0.turns = [BrowserAskTurn(id: UUID(), prompt: "B", reply: "Done B", state: .done)]
+        }
+        store.save()
+
+        let deadline = Date().addingTimeInterval(3)
+        while Date() < deadline {
+            if let data = try? Data(contentsOf: indexURL),
+                let saved = try? OhmLocalArchiveQueue.decoder.decode(AskThreadIndex.self, from: data),
+                Set(saved.threads.map(\.thread.id)) == [threadA.id, threadB.id]
+            {
+                break
+            }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+
+        let data = try Data(contentsOf: indexURL)
+        let saved = try OhmLocalArchiveQueue.decoder.decode(AskThreadIndex.self, from: data)
+        XCTAssertEqual(Set(saved.threads.map(\.thread.id)), [threadA.id, threadB.id])
+        XCTAssertFalse(store.isDirty(threadA.id))
+        XCTAssertFalse(store.isDirty(threadB.id))
+        XCTAssertNil(store.lastArchiveError)
+    }
+
     func testStopRejectsLateDelegatedChildWake() async throws {
         let backend = LazyArchiveStubBackend(ready: true)
         let store = makeStore(local: backend)

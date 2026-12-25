@@ -527,20 +527,37 @@ public enum AgentWorktreeManager {
         return out.isEmpty ? "task" : out
     }
 
+    private static func canonicalPath(_ path: String) -> String {
+        if let resolved = realpath(path, nil) {
+            defer { free(resolved) }
+            return String(cString: resolved)
+        }
+        return URL(fileURLWithPath: path).resolvingSymlinksInPath().standardizedFileURL.path
+    }
+
+    private static func isInsideOrEqual(_ path: String, root: String) -> Bool {
+        path == root || path.hasPrefix(root.hasSuffix("/") ? root : root + "/")
+    }
+
     public static func createWorktree(
         repoPath: String,
         taskID: UUID,
         title: String? = nil,
         root: URL = defaultRoot
     ) async throws -> (path: String, branch: String) {
-        let git = Git(repoPath)
+        let canonicalRepo = canonicalPath(repoPath)
+        let git = Git(canonicalRepo)
         let topLevel: String
         do {
             topLevel = try await git.runAsync(["rev-parse", "--show-toplevel"])
         } catch {
             throw AgentDelegationError.worktreeFailed("'\(repoPath)' is not inside a git repository.")
         }
-        let repoGit = Git(topLevel)
+        let canonicalTopLevel = canonicalPath(topLevel)
+        guard isInsideOrEqual(canonicalTopLevel, root: canonicalRepo) else {
+            throw AgentDelegationError.worktreeFailed("Repository root lies outside the authorized workspace.")
+        }
+        let repoGit = Git(canonicalTopLevel)
         let branch = "ohm/\(slug(from: title))-\(taskID.uuidString.prefix(8).lowercased())"
         let destination = root.appendingPathComponent(taskID.uuidString.lowercased(), isDirectory: true)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
@@ -550,5 +567,24 @@ public enum AgentWorktreeManager {
             throw AgentDelegationError.worktreeFailed(error.localizedDescription)
         }
         return (destination.path, branch)
+    }
+
+    public static func removeWorktree(at path: String, repoRoot: String, branch: String? = nil) async {
+        let canonicalRepo = canonicalPath(repoRoot)
+        let repoGit = Git(canonicalRepo)
+        if let topLevel = try? await repoGit.runAsync(["rev-parse", "--show-toplevel"]) {
+            let canonicalTopLevel = canonicalPath(topLevel)
+            if isInsideOrEqual(canonicalTopLevel, root: canonicalRepo) {
+                let rootGit = Git(canonicalTopLevel)
+                _ = try? await rootGit.runAsync(["worktree", "remove", "--force", path])
+                _ = try? await rootGit.runAsync(["worktree", "prune"])
+                if let branch, !branch.isEmpty {
+                    _ = try? await rootGit.runAsync(["branch", "-D", branch])
+                }
+            }
+        }
+        if FileManager.default.fileExists(atPath: path) {
+            try? FileManager.default.removeItem(atPath: path)
+        }
     }
 }

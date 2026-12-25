@@ -2814,6 +2814,11 @@ final class AskSessionStore {
             }
         }
         lastArchiveError = firstError
+        if indexDirty, outcome.failedWrites.isEmpty, outcome.indexError == nil,
+            queuedIndexVersion == nil, dirtyThreadIDs.isEmpty
+        {
+            save()
+        }
     }
 
     /// Writes only dirty per-thread files and the lightweight `index.json` asynchronously off the main thread.

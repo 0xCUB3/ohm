@@ -1,4 +1,5 @@
 import Foundation
+import OhmCore
 import WebKit
 
 /// What a WebKit page does with one navigation before the core judges its link.
@@ -21,41 +22,6 @@ struct BrowserNavigationDecision: Equatable, Sendable {
         _, _, _, decisionHandler in
         decisionHandler(.cancel)
     }
-    private static let multiPartTLDSuffixes: Set<String> = ["co", "com", "org", "net", "gov", "edu", "ac"]
-    private static let multiPartPublicSuffixes: Set<String> = [
-        "ne.jp", "co.jp", "or.jp", "go.jp", "ac.jp", "ed.jp", "gr.jp", "lg.jp",
-    ]
-    private static let sharedHostingSuffixes: Set<String> = [
-        "github.io",
-        "pages.dev",
-        "vercel.app",
-        "netlify.app",
-        "herokuapp.com",
-        "appspot.com",
-        "cloudfront.net",
-        "amazonaws.com",
-        "s3.amazonaws.com",
-        "firebaseapp.com",
-        "web.app",
-        "azurewebsites.net",
-        "azurestaticapps.net",
-        "fly.dev",
-        "onrender.com",
-        "workers.dev",
-        "blogspot.com",
-        "wordpress.com",
-        "tumblr.com",
-        "wixsite.com",
-        "webflow.io",
-        "squarespace.com",
-        "notion.site",
-        "myshopify.com",
-        "glitch.me",
-        "replit.app",
-        "repl.co",
-        "supabase.co",
-        "r2.dev",
-    ]
 
     // MARK: - Types
 
@@ -170,33 +136,12 @@ struct BrowserNavigationDecision: Equatable, Sendable {
             return host
         }
         let labels = host.split(separator: ".")
-        guard labels.count >= 2 else { return host }
-        // Require exact host equality for IPv4 literals (and all-numeric dotted hosts).
-        if labels.allSatisfy({ !$0.isEmpty && $0.utf8.allSatisfy { (48...57).contains($0) } }) {
-            return host
-        }
-        let baseDomain = labels.suffix(2).joined(separator: ".")
-        if sharedHostingSuffixes.contains(baseDomain)
-            || (labels.count >= 3
-                && sharedHostingSuffixes.contains(labels.suffix(3).joined(separator: ".")))
+        if (labels.count >= 3 && labels[labels.count - 2] == "blogspot")
+            || (labels.count >= 4 && labels[labels.count - 3] == "blogspot")
         {
             return host
         }
-        if labels.count >= 3 {
-            let secondLevel = String(labels[labels.count - 2])
-            if secondLevel == "blogspot" {
-                return host
-            }
-            if multiPartPublicSuffixes.contains(baseDomain)
-                || (labels.last?.count == 2 && multiPartTLDSuffixes.contains(secondLevel))
-            {
-                if labels.count >= 4, labels[labels.count - 3] == "blogspot" {
-                    return host
-                }
-                return labels.suffix(3).joined(separator: ".")
-            }
-        }
-        return baseDomain
+        return PublicSuffix.etldPlusOne(for: host)
     }
 
     /// Answers WebKit for `navigationAction` on `page`.

@@ -173,11 +173,16 @@ extension AskSessionStore {
             let created = try await AgentWorktreeManager.createWorktree(
                 repoPath: repo, taskID: taskID, title: title)
             guard currentCancellationGeneration(for: parent.id) == parentGeneration else {
-                try? FileManager.default.removeItem(atPath: created.path)
+                await AgentWorktreeManager.removeWorktree(at: created.path, repoRoot: repo, branch: created.branch)
                 throw AgentDelegationError.unavailable
             }
             guard let authorizedPath = await OhmWorkspaceService().approveUserSelectedFolder(created.path) else {
+                await AgentWorktreeManager.removeWorktree(at: created.path, repoRoot: repo, branch: created.branch)
                 throw AgentDelegationError.worktreeFailed("Created worktree path failed authorization.")
+            }
+            guard currentCancellationGeneration(for: parent.id) == parentGeneration else {
+                await AgentWorktreeManager.removeWorktree(at: created.path, repoRoot: repo, branch: created.branch)
+                throw AgentDelegationError.unavailable
             }
             workspacePath = authorizedPath
             worktreePath = authorizedPath
@@ -364,20 +369,30 @@ extension AskSessionStore {
         guard let repoPath = current.workspacePath, !repoPath.isEmpty else {
             throw AgentDelegationError.worktreeFailed("Thread has no workspace folder.")
         }
-        let generation = currentCancellationGeneration(for: threadID)
+        let initialGeneration = currentCancellationGeneration(for: threadID)
         let created = try await AgentWorktreeManager.createWorktree(
             repoPath: repoPath,
             taskID: UUID(),
             title: branch)
-        guard currentCancellationGeneration(for: threadID) == generation else {
-            try? FileManager.default.removeItem(atPath: created.path)
+        guard currentCancellationGeneration(for: threadID) == initialGeneration else {
+            await AgentWorktreeManager.removeWorktree(at: created.path, repoRoot: repoPath, branch: created.branch)
             throw AgentDelegationError.unavailable
         }
         guard let authorizedPath = await OhmWorkspaceService().approveUserSelectedFolder(created.path) else {
+            await AgentWorktreeManager.removeWorktree(at: created.path, repoRoot: repoPath, branch: created.branch)
             throw AgentDelegationError.worktreeFailed("Created worktree path failed authorization.")
         }
+        guard currentCancellationGeneration(for: threadID) == initialGeneration else {
+            await AgentWorktreeManager.removeWorktree(at: created.path, repoRoot: repoPath, branch: created.branch)
+            throw AgentDelegationError.unavailable
+        }
         let setupResult = await OhmHooksEngine().runWorktreeSetupScript(in: authorizedPath, repoRoot: repoPath)
+        guard currentCancellationGeneration(for: threadID) == initialGeneration else {
+            await AgentWorktreeManager.removeWorktree(at: created.path, repoRoot: repoPath, branch: created.branch)
+            throw AgentDelegationError.unavailable
+        }
         guard setupResult.succeeded else {
+            await AgentWorktreeManager.removeWorktree(at: created.path, repoRoot: repoPath, branch: created.branch)
             let detail = setupResult.output.trimmingCharacters(in: .whitespacesAndNewlines).prefix(240)
             throw AgentDelegationError.worktreeFailed(
                 "Worktree setup script exited \(setupResult.exitCode)" + (detail.isEmpty ? "." : ": \(detail)"))
@@ -591,11 +606,16 @@ extension AskSessionStore {
             let created = try await AgentWorktreeManager.createWorktree(
                 repoPath: repo, taskID: UUID(), title: request.title ?? request.message)
             guard currentCancellationGeneration(for: parentThreadID) == parentGeneration else {
-                try? FileManager.default.removeItem(atPath: created.path)
+                await AgentWorktreeManager.removeWorktree(at: created.path, repoRoot: repo, branch: created.branch)
                 throw AgentDelegationError.unavailable
             }
             guard let authorizedPath = await OhmWorkspaceService().approveUserSelectedFolder(created.path) else {
+                await AgentWorktreeManager.removeWorktree(at: created.path, repoRoot: repo, branch: created.branch)
                 throw AgentDelegationError.worktreeFailed("Created worktree path failed authorization.")
+            }
+            guard currentCancellationGeneration(for: parentThreadID) == parentGeneration else {
+                await AgentWorktreeManager.removeWorktree(at: created.path, repoRoot: repo, branch: created.branch)
+                throw AgentDelegationError.unavailable
             }
             folder = authorizedPath
             worktreePath = authorizedPath

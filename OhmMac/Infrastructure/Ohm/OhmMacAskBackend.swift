@@ -158,9 +158,7 @@ final class OhmMacAskBackend: BrowserAskBackend {
         self.maxWarmIdleTransports = max(0, maxWarmIdleTransports)
         self.savedSessions = sessionArchive.read() ?? [:]
         // Only allocate/arm persistent reactive stores when state already exists on disk.
-        if FileManager.default.fileExists(atPath: OhmPullRequestWatcher.defaultStoreURL.path) {
-            _ = pullRequestWatcher()
-        }
+        // PR watches are loaded after `installCancellationGenerationProvider` so restored watches pin cleanly.
         if FileManager.default.fileExists(atPath: OhmScheduledTaskStore.defaultStoreURL.path) {
             _ = scheduledTaskStore()
         }
@@ -907,10 +905,15 @@ final class OhmMacAskBackend: BrowserAskBackend {
         removeSavedSession(for: threadID)
         let evicted = removeTransport(for: threadID)
         let host = threadHosts.removeValue(forKey: threadID)
-        if evicted != nil || host != nil {
-            Task {
-                await evicted?.transport.stop()
-                if let host { await Self.close(host) }
+        let owner = "thread:\(threadID.uuidString)"
+        Task {
+            await evicted?.transport.stop()
+            if let host { await Self.close(host) }
+            let activeLeases = await OhmDeviceController.shared.listDevices(
+                forceRefresh: false, includePhysical: false
+            ).activeLeases
+            for (deviceID, owners) in activeLeases where owners.contains(owner) {
+                try? await OhmDeviceController.shared.closeDevice(id: deviceID, owner: owner, forceShutdown: false)
             }
         }
     }
@@ -1170,7 +1173,9 @@ final class OhmMacAskBackend: BrowserAskBackend {
                                 self.prWatchGenerations[existing.id] =
                                     self.prWatchGenerationByThread[threadID] ?? gen
                             }
-                            self.prWatchGenerationByThread[threadID] = gen
+                            if self.prWatchGenerationByThread[threadID] == nil {
+                                self.prWatchGenerationByThread[threadID] = gen
+                            }
                         }
                         return watcher
                     }
@@ -1287,21 +1292,33 @@ final class OhmMacAskBackend: BrowserAskBackend {
         return created
     }
 
+    func installCancellationGenerationProvider(_ provider: @escaping @MainActor (_ threadID: UUID) -> UInt64) {
+        currentCancellationGeneration = provider
+        if let existing = pullRequestWatcherStorage {
+            pinUnpinnedPRWatches(in: existing)
+        } else if FileManager.default.fileExists(atPath: OhmPullRequestWatcher.defaultStoreURL.path) {
+            _ = pullRequestWatcher()
+        }
+    }
+
+    private func pinUnpinnedPRWatches(in watcher: OhmPullRequestWatcher) {
+        for watch in watcher.watches() where prWatchGenerations[watch.id] == nil {
+            guard let gen = currentCancellationGeneration?(watch.threadID) else { continue }
+            prWatchGenerations[watch.id] = prWatchGenerationByThread[watch.threadID] ?? gen
+            if prWatchGenerationByThread[watch.threadID] == nil {
+                prWatchGenerationByThread[watch.threadID] = gen
+            }
+        }
+    }
+
     private func pullRequestWatcher() -> OhmPullRequestWatcher {
         if let existing = pullRequestWatcherStorage { return existing }
         let created = OhmPullRequestWatcher { [weak self] event in
             Task { @MainActor [weak self] in await self?.handlePRWatchEvent(event) }
         }
         created.loadIfNeeded()
-        for watch in created.watches() {
-            if let gen = currentCancellationGeneration?(watch.threadID) {
-                prWatchGenerations[watch.id] = gen
-                if prWatchGenerationByThread[watch.threadID] == nil {
-                    prWatchGenerationByThread[watch.threadID] = gen
-                }
-            }
-        }
         pullRequestWatcherStorage = created
+        pinUnpinnedPRWatches(in: created)
         return created
     }
 

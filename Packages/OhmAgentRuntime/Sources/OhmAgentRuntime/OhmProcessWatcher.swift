@@ -369,11 +369,55 @@ public final class OhmProcessWatcher: Sendable {
         return String(decoding: buffer.prefix { $0 != 0 }.map { UInt8(bitPattern: $0) }, as: UTF8.self)
     }
 
+    private static func isCanonicalPathInside(_ canonicalLog: String, root canonicalRoot: String) -> Bool {
+        let prefix = canonicalRoot.hasSuffix("/") ? canonicalRoot : canonicalRoot + "/"
+        return canonicalLog.hasPrefix(prefix)
+    }
+
+    private static func stripPrefix(_ path: String, prefix: String) -> Substring? {
+        let normalized = prefix.hasSuffix("/") ? prefix : prefix + "/"
+        guard path.hasPrefix(normalized) else { return nil }
+        return path.dropFirst(normalized.count)
+    }
+
+    private static func relativeComponents(
+        of rawPath: String,
+        within workspacePath: String,
+        canonicalRoot: String
+    ) -> [String]? {
+        let relative: Substring
+        if !rawPath.hasPrefix("/") {
+            relative = rawPath[...]
+        } else if let stripped = stripPrefix(rawPath, prefix: workspacePath) {
+            relative = stripped
+        } else if let stripped = stripPrefix(rawPath, prefix: canonicalRoot) {
+            relative = stripped
+        } else if rawPath.hasPrefix("/tmp/"),
+            let stripped = stripPrefix("/private" + rawPath, prefix: canonicalRoot)
+        {
+            relative = stripped
+        } else if rawPath.hasPrefix("/var/"),
+            let stripped = stripPrefix("/private" + rawPath, prefix: canonicalRoot)
+        {
+            relative = stripped
+        } else {
+            return nil
+        }
+        let parts = relative.split(separator: "/", omittingEmptySubsequences: true)
+        guard !parts.isEmpty else { return nil }
+        var result: [String] = []
+        result.reserveCapacity(parts.count)
+        for part in parts {
+            if part == "." { continue }
+            if part == ".." { return nil }
+            result.append(String(part))
+        }
+        return result.isEmpty ? nil : result
+    }
+
     private static func isCanonicalPathAuthorized(_ canonicalLog: String, workspacePath: String?) -> Bool {
         if let workspacePath, !workspacePath.isEmpty {
-            let canonicalWS = canonicalPath(workspacePath)
-            let prefix = canonicalWS.hasSuffix("/") ? canonicalWS : canonicalWS + "/"
-            return canonicalLog.hasPrefix(prefix)
+            return isCanonicalPathInside(canonicalLog, root: canonicalPath(workspacePath))
         }
         for tmpRoot in ["/private/tmp/", "/tmp/"] where canonicalLog.hasPrefix(tmpRoot) {
             let remainder = canonicalLog.dropFirst(tmpRoot.count)
@@ -400,24 +444,76 @@ public final class OhmProcessWatcher: Sendable {
         guard let rawPath = job.logFilePath, !rawPath.isEmpty else { return (nil, nil) }
         guard !rawPath.contains("\0") else { return (nil, Self.outsideWorkspaceNote) }
         if let workspacePath = job.authorizedWorkspacePath, !workspacePath.isEmpty {
-            guard let pinnedWorkspace, Self.realDirectoryIdentity(workspacePath) == pinnedWorkspace else {
-                return (nil, Self.workspaceRootChangedNote)
-            }
+            return readWorkspaceLogTail(
+                rawPath: rawPath, workspacePath: workspacePath, pinnedWorkspace: pinnedWorkspace)
         }
-        let fd = Darwin.open(rawPath, O_RDONLY | O_NOFOLLOW | O_CLOEXEC)
+        let fd = Darwin.open(rawPath, O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK)
         guard fd >= 0 else {
             let rejected =
                 errno == ELOOP
-                || !isCanonicalPathAuthorized(canonicalPath(rawPath), workspacePath: job.authorizedWorkspacePath)
+                || !isCanonicalPathAuthorized(canonicalPath(rawPath), workspacePath: nil)
             return (nil, rejected ? Self.outsideWorkspaceNote : nil)
         }
         defer { _ = Darwin.close(fd) }
         var info = stat()
         guard Darwin.fstat(fd, &info) == 0, (info.st_mode & S_IFMT) == S_IFREG,
             let fdPath = resolvedPath(forFD: fd),
-            isCanonicalPathAuthorized(fdPath, workspacePath: job.authorizedWorkspacePath)
+            isCanonicalPathAuthorized(fdPath, workspacePath: nil)
         else { return (nil, Self.outsideWorkspaceNote) }
         return (readLogTail(from: fd, fileSize: Int64(info.st_size)), nil)
+    }
+
+    private static func readWorkspaceLogTail(
+        rawPath: String,
+        workspacePath: String,
+        pinnedWorkspace: DirectoryIdentity?
+    ) -> (tail: String?, rejectionNote: String?) {
+        guard let pinnedWorkspace else { return (nil, Self.workspaceRootChangedNote) }
+        let rootFD = Darwin.open(workspacePath, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+        guard rootFD >= 0 else { return (nil, Self.workspaceRootChangedNote) }
+        defer { _ = Darwin.close(rootFD) }
+        var rootInfo = stat()
+        guard Darwin.fstat(rootFD, &rootInfo) == 0,
+            (rootInfo.st_mode & S_IFMT) == S_IFDIR,
+            DirectoryIdentity(dev: rootInfo.st_dev, ino: rootInfo.st_ino) == pinnedWorkspace,
+            let canonicalRoot = resolvedPath(forFD: rootFD)
+        else { return (nil, Self.workspaceRootChangedNote) }
+        guard let components = relativeComponents(of: rawPath, within: workspacePath, canonicalRoot: canonicalRoot)
+        else { return (nil, Self.outsideWorkspaceNote) }
+
+        var dirFD = rootFD
+        var ownsDirFD = false
+        for component in components.dropLast() {
+            let nextFD = Darwin.openat(dirFD, component, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+            if ownsDirFD { _ = Darwin.close(dirFD) }
+            ownsDirFD = false
+            guard nextFD >= 0 else {
+                let rejected = errno == ELOOP || errno == ENOTDIR
+                return (nil, rejected ? Self.outsideWorkspaceNote : nil)
+            }
+            dirFD = nextFD
+            ownsDirFD = true
+        }
+        let logFD = Darwin.openat(
+            dirFD, components[components.count - 1], O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK)
+        if ownsDirFD { _ = Darwin.close(dirFD) }
+        guard logFD >= 0 else {
+            return (nil, errno == ELOOP ? Self.outsideWorkspaceNote : nil)
+        }
+        defer { _ = Darwin.close(logFD) }
+
+        var logInfo = stat()
+        var rootInfoAfter = stat()
+        guard Darwin.fstat(logFD, &logInfo) == 0,
+            (logInfo.st_mode & S_IFMT) == S_IFREG,
+            Darwin.fstat(rootFD, &rootInfoAfter) == 0,
+            (rootInfoAfter.st_mode & S_IFMT) == S_IFDIR,
+            DirectoryIdentity(dev: rootInfoAfter.st_dev, ino: rootInfoAfter.st_ino) == pinnedWorkspace,
+            let fdPath = resolvedPath(forFD: logFD),
+            let rootPathAfter = resolvedPath(forFD: rootFD),
+            isCanonicalPathInside(fdPath, root: rootPathAfter)
+        else { return (nil, Self.outsideWorkspaceNote) }
+        return (readLogTail(from: logFD, fileSize: Int64(logInfo.st_size)), nil)
     }
 
     private static func readLogTail(from fd: Int32, fileSize size: Int64) -> String? {

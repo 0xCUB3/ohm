@@ -30,9 +30,6 @@ extension OhmIntelligenceHost {
             localBackend?.makeOrchestrationHost = { [weak ask = intelligence.ask] threadID, turnID in
                 ask?.orchestrationHost(for: threadID, turnID: turnID)
             }
-            localBackend?.currentCancellationGeneration = { [weak ask = intelligence.ask] threadID in
-                ask?.currentCancellationGeneration(for: threadID) ?? 1
-            }
             localBackend?.enqueueWakeHandler = {
                 [weak ask = intelligence.ask] threadID, source, outcome, summary, taskIDs, prompt, mode, generation in
                 guard let ask else { return }
@@ -50,6 +47,9 @@ extension OhmIntelligenceHost {
             localBackend?.scheduledTaskDeliverer = { [weak ask = intelligence.ask] task in
                 guard let ask else { return false }
                 return await ask.deliverScheduledTask(task)
+            }
+            localBackend?.installCancellationGenerationProvider { [weak ask = intelligence.ask] threadID in
+                ask?.currentCancellationGeneration(for: threadID) ?? 1
             }
             localBackend?.secretAttributionProvider = { [weak ask = intelligence.ask] threadID in
                 guard let thread = ask?.threadMetadata(threadID) else { return (nil, nil, nil) }

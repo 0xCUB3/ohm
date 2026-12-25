@@ -131,7 +131,7 @@ final class BrowserWindowToolbar: NSObject {
         let shouldDress =
             lastDressedAskState.map {
                 (nextDress.width > 0 && $0 != nextDress) || (nextDress.width == 0 && $0.width > 0)
-            } ?? false
+            } ?? (nextDress.width > 0)
         lastDressedAskState = nextDress
         if shouldDress { dressAskItems() }
         if let popover {
