@@ -24,6 +24,7 @@ struct OrbitMobileAddressSuggestions {
     // MARK: - Static Variables
 
     private static let sectionLimit = 4
+    private static let namedCommandLimit = 2
 
     // MARK: - Variables
 
@@ -110,8 +111,10 @@ struct OrbitMobileAddressSuggestions {
             suggestions.append(
                 Row(id: "ask", symbol: "sparkles", title: String(localized: "Ask “\(raw)”")) { model.ask(raw) })
         }
+        let namedCommands = isAddress || completion != nil ? [] : commandsNamed(by: raw)
         return [
             Section(title: String(localized: "Suggestions"), rows: suggestions),
+            Section(title: String(localized: "Commands"), rows: namedCommands),
             Section(
                 title: String(localized: "History and Tabs"),
                 rows: library.prefix(Self.sectionLimit).map(row(from:))),
@@ -120,9 +123,29 @@ struct OrbitMobileAddressSuggestions {
     }
 
     private var commands: Section {
-        let filter = trimmedText.dropFirst().trimmingCharacters(in: .whitespaces).lowercased()
-        let rows = commandRows.filter { filter.isEmpty || $0.title.lowercased().contains(filter) }
+        let filter = Self.words(in: trimmedText)
+        let rows = commandRows.filter { row in
+            let title = Self.words(in: row.title)
+            return filter.allSatisfy { word in title.contains { $0.contains(word) } }
+        }
         return Section(title: String(localized: "Commands"), rows: rows)
+    }
+
+    /// The commands whose title opens with `query`, though it may skip words, for a search that has no `>`.
+    /// The search already offers Ask and Find in rows of their own.
+    private func commandsNamed(by query: String) -> [Row] {
+        let words = Self.words(in: query)
+        guard query.count > 2, let first = words.first else { return [] }
+        let named = commandRows.filter { row in
+            let title = Self.words(in: row.title)
+            return row.id != "ask" && row.id != "find" && title.first?.hasPrefix(first) == true
+                && words.allSatisfy { word in title.contains { $0.hasPrefix(word) } }
+        }
+        return Array(named.prefix(Self.namedCommandLimit))
+    }
+
+    private static func words(in text: String) -> [String] {
+        text.lowercased().split { !$0.isLetter && !$0.isNumber }.map(String.init)
     }
 
     // MARK: - Actions - Search

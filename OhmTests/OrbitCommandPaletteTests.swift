@@ -373,6 +373,72 @@ final class OrbitCommandPaletteTests: XCTestCase {
         XCTAssertNotEqual(browser.shownTab?.id, activeTab.id)
     }
 
+    func testCommandsAreFoundByTheirSeparateWords() {
+        func command(_ title: String, _ keywords: [String] = []) -> OrbitPaletteBrowserCommand {
+            OrbitPaletteBrowserCommand(id: title, title: title, symbol: "circle", keywords: keywords, action: {})
+        }
+        let reload = command("Reload in Chromium", ["compatibility engine"])
+        XCTAssertEqual(reload.match(for: "reload chromium"), .opensTitle)
+        XCTAssertEqual(reload.match(for: "chromium reload"), .inTitle)
+        XCTAssertEqual(reload.match(for: "reload compatibility"), .inKeywords)
+        XCTAssertNil(reload.match(for: "reload firefox"))
+        XCTAssertNil(reload.match(for: " > "))
+
+        // Two letters begin a word; more may lie inside one.
+        XCTAssertNil(command("Hide Sidebar").match(for: "ba"))
+        XCTAssertEqual(command("Hide Sidebar").match(for: "bar"), .inTitle)
+
+        let page = TabState.Seed(title: "Example", url: URL(string: "https://example.com"), placement: .current)
+        let space = SpaceState.Seed(name: "Main", symbol: "circle", accent: .indigo, folders: [], tabs: [page])
+        let settings = OrbitPaletteBrowserCommands.matched(
+            query: "extensions preferences", allowAllWhenEmpty: false, model: makeModel([space]), activeWebPage: nil,
+            onOpenSettings: { _ in })
+        XCTAssertEqual(settings.map(\.id), ["cmd-settings"])
+    }
+
+    func testReturnModifiersOpenResultsBesideTheShownTabWhenTheCoreAllowsIt() throws {
+        XCTAssertEqual(PaletteOpening.chosen(by: [], opensInNewTab: false), .here)
+        XCTAssertEqual(PaletteOpening.chosen(by: [], opensInNewTab: true), .newTab)
+        XCTAssertEqual(PaletteOpening.chosen(by: .command, opensInNewTab: false), .newTab)
+        XCTAssertEqual(PaletteOpening.chosen(by: [.command, .shift], opensInNewTab: false), .newTab)
+        XCTAssertEqual(PaletteOpening.chosen(by: [.shift, .capsLock], opensInNewTab: true), .splitView)
+        XCTAssertEqual(PaletteOpening.chosen(by: .option, opensInNewTab: false), .quickWindow)
+
+        let tabs = ["one", "two"].map {
+            TabState.Seed(title: $0, url: URL(string: "https://\($0).example"), placement: .current)
+        }
+        let space = SpaceState.Seed(name: "Main", symbol: "circle", accent: .indigo, folders: [], tabs: tabs)
+        let model = makeModel([space])
+        let browser = model.browser
+        browser.selectTab(tabs[0].id)
+
+        // An open tab joins the one on show.
+        XCTAssertTrue(OrbitPaletteNavigationAction.switchToTab(tabs[1].id).execute(in: model, opening: .splitView))
+        XCTAssertEqual(browser.shownCards.map(\.id), tabs.map(\.id))
+
+        // An address opens beside them until the split is full, and then in a tab of its own.
+        let address = OrbitPaletteNavigationAction.openAddress("https://three.example")
+        while browser.shownCards.count < SplitGroupState.maximumMembers {
+            let count = browser.shownCards.count
+            XCTAssertTrue(address.canOpenInSplit(in: model))
+            XCTAssertTrue(address.execute(in: model, opening: .splitView))
+            guard browser.shownCards.count == count + 1 else { return XCTFail("The split didn't grow") }
+        }
+        let full = browser.shownCards.map(\.id)
+        XCTAssertFalse(address.canOpenInSplit(in: model))
+        XCTAssertTrue(address.execute(in: model, opening: .splitView))
+        XCTAssertEqual(browser.shownCards.count, 1)
+        XCTAssertFalse(full.contains(try XCTUnwrap(browser.shownTab?.id)))
+
+        // A Quick Window opens over the window and leaves its tabs alone.
+        var request: BrowserQuickWindowRequest?
+        model.pages.popupWindowPresenter = { request = $0 }
+        let shown = browser.shownTab?.id
+        XCTAssertTrue(address.execute(in: model, opening: .quickWindow))
+        XCTAssertEqual(request?.url.host(), "three.example")
+        XCTAssertEqual(browser.shownTab?.id, shown)
+    }
+
     func testComposerSuggestionsKeepTheirSelectionAcrossUpdates() {
         let rows = ["tab-a", "tab-b", "tab-c"].map {
             OrbitAskSuggestion(id: $0, title: $0, symbol: "globe", action: .attachTab(UUID()))

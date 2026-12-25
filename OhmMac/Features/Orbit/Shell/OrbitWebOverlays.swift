@@ -285,16 +285,14 @@ struct OrbitPeekOverlayView: View {
         _ = peekModel.promote(to: request.assignment)
     }
 
+    /// Keeps the live page as a tab, then puts that tab beside the one the Peek lay over.
     private func openInSplit() {
-        let targetURL = peekModel.page?.live.documentURL ?? request.url
-        if let sourceTabID = model.browser.shownTab?.id,
-            model.browser.openLinkInSplit(url: targetURL, joining: sourceTabID, matching: request.assignment) != nil
-        {
-            model.pages.select()
-            peekModel.dismiss()
-        } else {
-            expandToTab()
-        }
+        let (browser, assignment) = (model.browser, request.assignment)
+        guard let source = browser.shownTab?.id, browser.canOpenLinkInSplit(joining: source, matching: assignment)
+        else { return expandToTab() }
+        guard peekModel.promote(to: assignment), let kept = browser.shownTab?.id else { return }
+        let item = BrowserTabDragItem(tabID: kept, spaceID: assignment.spaceID, profileID: assignment.profileID)
+        if browser.addTabToSplit(item, joining: source, at: nil) { model.pages.select() }
     }
 }
 

@@ -557,14 +557,38 @@ struct OrbitMobilePeekOverlay: View {
 
     private func promote(_ request: BrowserPeekRequest, in space: SpaceModel, split: Bool, haptic: Bool = false) {
         if haptic { promoteHapticCount += 1 }
-        let targetURL = activeLease?.page?.live.displayURL ?? request.url
         let sourceTabID = browser.shownTab?.id ?? request.sourceTabID
-        coordinator.dismissPeek(request)
         let assignment = BrowserSpaceRuntimeAssignment(space: space)
-        if !split || browser.openLinkInSplit(url: targetURL, joining: sourceTabID, matching: assignment) == nil {
-            _ = browser.openNewTab(url: targetURL, in: space.id)
+        let joinsSplit = split && browser.canOpenLinkInSplit(joining: sourceTabID, matching: assignment)
+        if keepPage(of: request, matching: assignment) == nil {
+            // Memory pressure can take the Peek's page back. The tab then loads the link again.
+            _ = browser.openNewTab(url: request.url, in: space.id)
+        }
+        coordinator.dismissPeek(request)
+        if joinsSplit, let kept = browser.shownTab?.id, kept != sourceTabID {
+            _ = browser.addTabToSplit(
+                .init(tabID: kept, spaceID: assignment.spaceID, profileID: assignment.profileID),
+                joining: sourceTabID, at: nil)
         }
         pages.select()
         onPromoted()
+    }
+
+    /// Keeps the Peek's page as a tab, with its scroll position and whatever was typed into it.
+    private func keepPage(
+        of request: BrowserPeekRequest, matching assignment: BrowserSpaceRuntimeAssignment
+    ) -> BrowserTransientPagePromotion.Outcome? {
+        guard let lease = activeLease, let page = lease.page else { return nil }
+        return BrowserTransientPagePromotion(
+            page: page.corePage, url: page.live.documentURL ?? request.url, destinationAssignment: assignment
+        ).perform(in: browser, isLocked: spaceAccess.isLocked) { tabID, space in
+            guard let tab = space.shownTab(tabID),
+                let kept = pages.host.adoptTransientPage(
+                    lease, as: tabID, in: space, through: browser, prepare: { _ in true })
+            else { return false }
+            kept.adopt(tabID: tabID, tab: BrowserPageTab(tab, images: browser.core.state.favicons))
+            pages.host.retain(kept, for: tabID)
+            return true
+        }
     }
 }

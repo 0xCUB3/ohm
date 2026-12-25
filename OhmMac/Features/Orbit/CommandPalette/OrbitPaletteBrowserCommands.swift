@@ -12,6 +12,42 @@ struct OrbitPaletteBrowserCommand: Identifiable {
     var shortcut: String? = nil
     var isOn: Bool = false
     let action: @MainActor () -> Void
+
+    // MARK: - Actions - Matching
+
+    /// How plainly a query names a command, plainest first.
+    enum Match: Int, Comparable {
+        /// The query opens the title, though it may skip words: "reload chromium" for "Reload in Chromium".
+        case opensTitle
+        case inTitle
+        case inKeywords
+
+        static func < (lhs: Self, rhs: Self) -> Bool { lhs.rawValue < rhs.rawValue }
+    }
+
+    /// Finds each of the query's words by itself, so their order doesn't matter. Nil when one is missing.
+    func match(for query: String) -> Match? {
+        let queryWords = Self.words(in: query)
+        guard let first = queryWords.first else { return nil }
+        let titleWords = Self.words(in: title)
+        let isInTitle = queryWords.map { Self.finds($0, in: titleWords) }
+        if !isInTitle.contains(false) {
+            let begins = queryWords.allSatisfy { word in titleWords.contains { $0.hasPrefix(word) } }
+            return begins && titleWords.first?.hasPrefix(first) == true ? .opensTitle : .inTitle
+        }
+        let keywordWords = keywords.flatMap(Self.words(in:))
+        let isNamed = zip(queryWords, isInTitle).allSatisfy { $1 || Self.finds($0, in: keywordWords) }
+        return isNamed ? .inKeywords : nil
+    }
+
+    private static func words(in text: String) -> [String] {
+        text.lowercased().split { !$0.isLetter && !$0.isNumber }.map(String.init)
+    }
+
+    /// One or two letters only begin a word. More may lie inside one, as "bar" does in "sidebar".
+    private static func finds(_ word: String, in words: [String]) -> Bool {
+        words.contains { $0.hasPrefix(word) || (word.count > 2 && $0.contains(word)) }
+    }
 }
 
 /// Catalog of `>` browser commands derived from `ShortcutCommand.all` plus palette-only actions.
@@ -43,18 +79,12 @@ enum OrbitPaletteBrowserCommands {
             onToggleSidebar: onToggleSidebar,
             onOpenSettings: onOpenSettings
         )
-        let needle = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        guard !needle.isEmpty else { return allowAllWhenEmpty ? commands : [] }
-
-        return commands.compactMap { command -> (score: Int, command: OrbitPaletteBrowserCommand)? in
-            let titleLower = command.title.lowercased()
-            if titleLower.hasPrefix(needle) { return (0, command) }
-            if titleLower.contains(needle) { return (1, command) }
-            if command.keywords.contains(where: { $0.contains(needle) }) { return (2, command) }
-            return nil
+        guard !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            return allowAllWhenEmpty ? commands : []
         }
-        .sorted { $0.score < $1.score }
-        .map(\.command)
+        return commands.compactMap { command in command.match(for: query).map { (match: $0, command: command) } }
+            .sorted { $0.match < $1.match }
+            .map(\.command)
     }
 
     // MARK: - Actions - Catalog
@@ -134,13 +164,28 @@ enum OrbitPaletteBrowserCommands {
             )
         }
 
+        if OhmAIFeatures.shared.isEnabled, !model.browser.isPrivateBrowsing, let page = activeWebPage,
+            page.offersElements
+        {
+            appendUnique(
+                OrbitPaletteBrowserCommand(
+                    id: "cmd-pick-element",
+                    title: String(localized: "Pick Element"),
+                    symbol: "scope",
+                    keywords: ["ask about element", "inspect", "select element", "component", "selector"],
+                    action: { page.askAboutElement(at: nil) }
+                )
+            )
+        }
+
+        // The titles name the engines, so a page on Chromium doesn't offer "Reload in WebKit" for "reload chromium".
         for row in activeWebPage?.corePage.engineRows ?? [] {
             appendUnique(
                 OrbitPaletteBrowserCommand(
                     id: "cmd-engine-\(row.id)",
                     title: row.title,
                     symbol: row.symbol,
-                    keywords: ["engine", "switch engine", "default engine", "open page in", "webkit", "chromium"],
+                    keywords: ["compatibility engine", "switch engine", "default engine", "open page in"],
                     isOn: row.isOn == true,
                     action: { activeWebPage?.choose(row.choice) }
                 )

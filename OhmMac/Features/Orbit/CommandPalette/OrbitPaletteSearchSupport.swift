@@ -4,12 +4,40 @@ import SwiftUI
 
 // MARK: - macOS Navigation Execution
 
+extension PaletteOpening {
+    /// The opening a Return or click with `flags` held asks for. ⌘ shows the tab it opens, with or without ⇧.
+    static func chosen(by flags: NSEvent.ModifierFlags, opensInNewTab: Bool) -> PaletteOpening {
+        let keys = ShortcutModifiers(flags)
+        if let opening = [splitView, quickWindow].first(where: { $0.modifiers == keys }) { return opening }
+        return opensInNewTab || keys.contains(.command) ? newTab : here
+    }
+}
+
 extension OrbitPaletteNavigationAction {
     // MARK: - Actions
 
+    /// Whether the core would put this beside the tab on show.
+    @MainActor
+    func canOpenInSplit(in model: BrowserRootModel) -> Bool {
+        guard let space = model.browser.shownSpace, let shown = model.browser.shownTab, !shown.isStartPage else {
+            return false
+        }
+        let assignment = BrowserSpaceRuntimeAssignment(space: space)
+        switch self {
+        case .switchToTab(let tabID):
+            return model.browser.canSplitTabWithSelectedTab(tabID, matching: assignment)
+        case .commitPick, .openAddress:
+            return model.browser.canOpenLinkInSplit(joining: shown.id, matching: assignment)
+        case .copyText, .switchToSpace, .commitDirect:
+            return false
+        }
+    }
+
+    /// Runs the action. A split with no room for it opens a new tab, which keeps the page on show.
     @MainActor
     @discardableResult
-    func execute(in model: BrowserRootModel, openInNewTab: Bool) -> Bool {
+    func execute(in model: BrowserRootModel, opening requested: PaletteOpening = .here) -> Bool {
+        let opening = requested == .splitView && !canOpenInSplit(in: model) ? .newTab : requested
         switch self {
         case .copyText(let text):
             NSPasteboard.general.clearContents()
@@ -17,7 +45,11 @@ extension OrbitPaletteNavigationAction {
             model.chrome.showNotice(.init(message: String(localized: "Copied \(text)"), systemImage: "doc.on.doc"))
             return true
         case .switchToTab(let tabID):
-            model.browser.selectTab(tabID)
+            if opening == .splitView, let space = model.browser.shownSpace {
+                _ = model.browser.splitTabWithSelectedTab(tabID, matching: .init(space: space))
+            } else {
+                model.browser.selectTab(tabID)
+            }
             return Self.finish(in: model)
         case .switchToSpace(let spaceID, let commit):
             if (try? model.browser.core.send(commit)) == nil {
@@ -35,18 +67,23 @@ extension OrbitPaletteNavigationAction {
             }
             return Self.finish(in: model)
         case .commitPick(let commit, let fallback):
+            // The core leaves a Quick Window to the Mac, and learns of the pick once it opens.
+            if opening == .quickWindow, Self.navigateDirect(fallback, in: model, opening: opening) {
+                if let remember = commit.remember { _ = try? model.browser.core.send(remember) }
+                return true
+            }
             let effective =
-                openInNewTab
-                ? .init(
+                opening == .here
+                ? commit
+                : .init(
                     origin: commit.origin, text: commit.text, target: commit.target,
-                    opening: .newTab, remember: commit.remember)
-                : commit
-            if openInNewTab || model.browser.shownTab != nil, (try? model.browser.core.send(effective)) != nil {
+                    opening: opening, remember: commit.remember)
+            if opening != .here || model.browser.shownTab != nil, (try? model.browser.core.send(effective)) != nil {
                 return Self.finish(in: model)
             }
-            return Self.navigateDirect(fallback, in: model, openInNewTab: openInNewTab)
+            return Self.navigateDirect(fallback, in: model, opening: opening)
         case .openAddress(let input):
-            return Self.navigateDirect(input, in: model, openInNewTab: openInNewTab)
+            return Self.navigateDirect(input, in: model, opening: opening)
         }
     }
 
@@ -64,14 +101,30 @@ extension OrbitPaletteNavigationAction {
     }
 
     @MainActor
-    private static func navigateDirect(_ input: String, in model: BrowserRootModel, openInNewTab: Bool) -> Bool {
+    private static func openQuickWindow(_ url: URL, in model: BrowserRootModel) -> Bool {
+        guard ExternalWebLink.accepts(url), let space = model.browser.shownSpace,
+            let present = model.pages.popupWindowPresenter
+        else { return false }
+        present(.init(url: url, spaceAssignment: .init(space: space), targetWindowID: model.windowID))
+        return true
+    }
+
+    @MainActor
+    private static func navigateDirect(_ input: String, in model: BrowserRootModel, opening: PaletteOpening) -> Bool {
         let trimmed = input.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return false }
         let query = ResolveAddress(
             workspaceID: model.browser.family.workspaceID, spaceID: model.browser.shownSpace?.id, input: trimmed)
         let resolvedURL = (try? model.browser.core.query(query))?.url.flatMap(URL.init(string:))
 
-        if openInNewTab || model.browser.shownTab == nil {
+        if opening == .quickWindow, let resolvedURL, openQuickWindow(resolvedURL, in: model) { return true }
+        if opening == .splitView, let resolvedURL, let space = model.browser.shownSpace,
+            let shown = model.browser.shownTab,
+            model.browser.openLinkInSplit(url: resolvedURL, joining: shown.id, matching: .init(space: space)) != nil
+        {
+            return finish(in: model)
+        }
+        if opening != .here || model.browser.shownTab == nil {
             if let url = resolvedURL {
                 _ = model.browser.openNewTab(url: url)
             } else if model.browser.openNewTab() != nil {

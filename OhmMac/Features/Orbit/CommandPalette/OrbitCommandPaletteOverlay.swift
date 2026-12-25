@@ -85,6 +85,8 @@ struct OrbitCommandPaletteOverlay: View {
     @Environment(\.layoutDirection) private var layoutDirection
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    /// Whether the keys that open a result in Split View are held, and no others.
+    @State private var holdsSplitKeys = false
 
     private var paletteTransition: AnyTransition { reduceMotion ? .opacity : OhmMotion.inPlaceTransition }
     private var dropdownTransition: AnyTransition {
@@ -193,6 +195,7 @@ struct OrbitCommandPaletteOverlay: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                     .animation(OhmMotion.resolved(OhmMotion.morph, reduceMotion: reduceMotion), value: sections.isEmpty)
                     .orbitEscapeMonitor(isActive: controller.isPresented) { controller.dismiss() }
+                    .background { SplitKeysMonitor(isHeld: $holdsSplitKeys).accessibilityHidden(true) }
                 }
                 .transition(.opacity)
                 .onAppear { syncOnOpen(flatReset: true) }
@@ -206,7 +209,10 @@ struct OrbitCommandPaletteOverlay: View {
                 }
                 .onChange(of: controller.mode) { _, _ in syncOnOpen(flatReset: false) }
                 .onChange(of: controller.focusRevision) { _, _ in syncOnOpen(flatReset: false) }
-                .onDisappear { resetTransientState() }
+                .onDisappear {
+                    holdsSplitKeys = false
+                    resetTransientState()
+                }
                 .accessibilityIdentifier("orbit-command-palette")
             }
         }
@@ -440,16 +446,27 @@ struct OrbitCommandPaletteOverlay: View {
     }
 
     @ViewBuilder
-    private func rowTrailingMarks(_ row: DropdownRow, color: Color, monospaced: Bool, showsReturn: Bool) -> some View {
+    private func rowTrailingMarks(
+        _ row: DropdownRow, color: Color, monospaced: Bool, isSelected: Bool, showsReturn: Bool
+    ) -> some View {
         if row.isChecked {
             Image(systemName: "checkmark").font(.system(size: 11, weight: .semibold)).foregroundStyle(color)
         }
-        if let shortcut = row.shortcut, !shortcut.isEmpty {
+        if let splitTitle = splitTitle(for: row, isSelected: isSelected) {
+            Text(splitTitle).font(.system(size: 11)).foregroundStyle(color).lineLimit(1).fixedSize()
+        } else if let shortcut = row.shortcut, !shortcut.isEmpty {
             let label = Text(verbatim: shortcut).font(.system(size: 11)).foregroundStyle(color)
             if monospaced { label.monospacedDigit() } else { label }
         } else if showsReturn {
             Image(systemName: "return").font(.system(size: 12)).foregroundStyle(color).accessibilityHidden(true)
         }
+    }
+
+    /// What Return does to the selected row while the Split View keys are held, when the core would allow it.
+    private func splitTitle(for row: DropdownRow, isSelected: Bool) -> LocalizedStringResource? {
+        guard isSelected, holdsSplitKeys, case .navigation(let action) = row.action, action.canOpenInSplit(in: model)
+        else { return nil }
+        return PaletteOpening.splitView.title
     }
 
     private func floatingRowLabel(_ row: DropdownRow, showsReturn: Bool) -> some View {
@@ -461,7 +478,8 @@ struct OrbitCommandPaletteOverlay: View {
                     .lineLimit(1).truncationMode(.middle)
             }
             Spacer(minLength: 6)
-            rowTrailingMarks(row, color: .secondary, monospaced: false, showsReturn: showsReturn)
+            rowTrailingMarks(
+                row, color: .secondary, monospaced: false, isSelected: showsReturn, showsReturn: showsReturn)
         }
     }
 
@@ -498,7 +516,8 @@ struct OrbitCommandPaletteOverlay: View {
             }
             Spacer(minLength: 8)
             rowTrailingMarks(
-                row, color: isSelected ? .white.opacity(0.8) : .secondary, monospaced: true, showsReturn: false)
+                row, color: isSelected ? .white.opacity(0.8) : .secondary, monospaced: true, isSelected: isSelected,
+                showsReturn: false)
         }
     }
 
@@ -627,7 +646,7 @@ struct OrbitCommandPaletteOverlay: View {
 
     private func selectDisplayedRow(_ id: String) {
         guard let current = displayedRows().first(where: { $0.id == id }) else { return }
-        execute(current, openInNewTab: shouldOpenSearchInNewTab)
+        execute(current, opening: .chosen(by: NSEvent.modifierFlags, opensInNewTab: shouldOpenSearchInNewTab))
     }
 
     private func handleReturn(modifiers: NSEvent.ModifierFlags) {
@@ -636,18 +655,18 @@ struct OrbitCommandPaletteOverlay: View {
             guard let id = controller.selectedID, id != Self.askRowID else { return dispatchAsk(modifiers: modifiers) }
             // A highlighted chat can leave the list. Never send the prompt in its place.
             if let row = displayedRows().first(where: { $0.id == id }) {
-                execute(row, openInNewTab: false)
+                execute(row, opening: .here)
             } else {
                 controller.selectedID = nil
             }
             return
         }
         let rows = controller.revealsMatches ? displayedRows() : []
-        let openInNewTab = shouldOpenSearchInNewTab || modifiers.contains(.command)
+        let opening = PaletteOpening.chosen(by: modifiers, opensInNewTab: shouldOpenSearchInNewTab)
         if let id = resolvedSelectedID(in: rows), let row = rows.first(where: { $0.id == id }) {
-            execute(row, openInNewTab: openInNewTab)
+            execute(row, opening: opening)
         } else if !isCommandQuery, !trimmedQuery.isEmpty,
-            OrbitPaletteNavigationAction.openAddress(trimmedQuery).execute(in: model, openInNewTab: openInNewTab)
+            OrbitPaletteNavigationAction.openAddress(trimmedQuery).execute(in: model, opening: opening)
         {
             controller.dismiss(restoreFocus: false)
         }
@@ -672,10 +691,10 @@ struct OrbitCommandPaletteOverlay: View {
         }
     }
 
-    private func execute(_ row: DropdownRow, openInNewTab: Bool) {
+    private func execute(_ row: DropdownRow, opening: PaletteOpening) {
         let shouldDismiss: Bool
         switch row.action {
-        case .navigation(let action): shouldDismiss = action.execute(in: model, openInNewTab: openInNewTab)
+        case .navigation(let action): shouldDismiss = action.execute(in: model, opening: opening)
         case .command(let command):
             controller.dismiss(restoreFocus: false)
             command.action()
@@ -696,7 +715,7 @@ struct OrbitCommandPaletteOverlay: View {
             } else {
                 shouldDismiss =
                     fallbackURL.map {
-                        OrbitPaletteNavigationAction.openAddress($0).execute(in: model, openInNewTab: openInNewTab)
+                        OrbitPaletteNavigationAction.openAddress($0).execute(in: model, opening: opening)
                     } ?? false
             }
         }
@@ -862,15 +881,20 @@ struct OrbitCommandPaletteOverlay: View {
                     id: "direct-\(raw)", title: isURL ? raw : "Search for “\(raw)”",
                     symbol: isURL ? "globe" : "magnifyingglass", action: .navigation(.openAddress(raw))))
         }
-        let actionRow: [DropdownRow] =
-            raw.count >= 2 && !OrbitCommandPaletteController.looksLikeAddress(raw) && completion == nil
-            ? matchedCommands(raw, allowAll: false).first.map { [commandRow($0)] } ?? [] : []
-        return [
+        let commands =
+            raw.count >= 2 && !OrbitCommandPaletteController.looksLikeAddress(raw)
+            ? matchedCommands(raw, allowAll: false).prefix(3) : []
+        var sections = [
             ("top", nil, top), ("sug", floating ? nil : String(localized: "Search Suggestions"), suggestions),
             ("tabs", String(localized: "Open Tabs"), tabs), ("hist", String(localized: "History"), history),
             ("chats", String(localized: "Recent Chats"), chats), ("spaces", String(localized: "Spaces"), spaces),
-            ("closed", String(localized: "Closed"), closed), ("cmd", String(localized: "Actions"), actionRow),
-        ].compactMap { $2.isEmpty ? nil : DropdownSection(id: $0, title: $1, rows: $2) }
+            ("closed", String(localized: "Closed"), closed),
+        ]
+        // A command the query names goes right under the top hit, unless the query is completing a site's address.
+        let isNamed = completion == nil && commands.first?.match(for: raw) == .opensTitle
+        sections.insert(
+            ("cmd", String(localized: "Actions"), commands.map(commandRow)), at: isNamed ? 1 : sections.endIndex)
+        return sections.compactMap { $2.isEmpty ? nil : DropdownSection(id: $0, title: $1, rows: $2) }
     }
 
     private func historyRow(
@@ -1105,6 +1129,27 @@ private struct OrbitPaletteDropdownRow<Label: View>: View {
             }
         }
         .onHover { isHovered = $0 }.accessibilityAddTraits(isSelected ? .isSelected : [])
+    }
+}
+
+/// Watches for the Split View keys, which the field leaves out of the modifiers it reports.
+private struct SplitKeysMonitor: NSViewRepresentable {
+    @Binding var isHeld: Bool
+
+    func makeNSView(context: Context) -> MonitorView { MonitorView() }
+    func updateNSView(_ view: MonitorView, context: Context) { view.isHeld = $isHeld }
+    static func dismantleNSView(_ view: MonitorView, coordinator: ()) { view.stop() }
+
+    final class MonitorView: OrbitEventMonitorView {
+        var isHeld: Binding<Bool>?
+        override var events: NSEvent.EventTypeMask { .flagsChanged }
+
+        override func handle(_ event: NSEvent) -> Bool {
+            guard let window, event.window === window else { return false }
+            let holds = ShortcutModifiers(event.modifierFlags) == PaletteOpening.splitView.modifiers
+            if isHeld?.wrappedValue != holds { isHeld?.wrappedValue = holds }
+            return false
+        }
     }
 }
 

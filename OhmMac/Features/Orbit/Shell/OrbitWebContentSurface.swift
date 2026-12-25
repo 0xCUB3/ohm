@@ -156,6 +156,21 @@ private struct OrbitSplitPanesView: View {
         let panel: OrbitResizePhysics.PanelEvaluation
     }
 
+    /// A pane being dragged by its handle, and the pane it would land on.
+    private struct PaneDrag: Equatable {
+        let index: Int
+        let offset: CGFloat
+        let target: Int
+    }
+
+    // MARK: - Static Variables
+
+    /// What the page's card beside a vertical sidebar has, so a pane's ring follows its corners.
+    fileprivate static let paneCornerRadius: CGFloat = 10
+    private static let coordinateSpace = "orbit-split-panes"
+    /// Where the pointer brings out a pane's handle.
+    private static let handleArea = CGSize(width: 160, height: 24)
+
     // MARK: - Variables
 
     let cards: [TabStateModel]
@@ -169,6 +184,9 @@ private struct OrbitSplitPanesView: View {
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var liveSplitFractions: [CGFloat]?
+    @GestureState private var paneDrag: PaneDrag?
+
+    private var assignment: BrowserSpaceRuntimeAssignment { BrowserSpaceRuntimeAssignment(space: space) }
 
     // MARK: - Body
 
@@ -201,12 +219,68 @@ private struct OrbitSplitPanesView: View {
                         index: index, count: count, widths: widths, gap: gap,
                         savedFractions: savedFractions, usableWidth: usableWidth, height: proxy.size.height)
                 }
+                if let paneDrag, paneDrag.target != paneDrag.index, widths.indices.contains(paneDrag.target) {
+                    dropTarget
+                        .frame(width: widths[paneDrag.target], height: proxy.size.height)
+                        .position(
+                            x: paneCenter(paneDrag.target, widths: widths, gap: gap), y: proxy.size.height / 2)
+                }
+                if !isOverlayActive {
+                    ForEach(cards.indices, id: \.self) { index in
+                        paneHandle(index: index, widths: widths, gap: gap)
+                    }
+                }
             }
+            .coordinateSpace(.named(Self.coordinateSpace))
+            .animation(reduceMotion ? nil : OrbitTokens.hoverFade, value: paneDrag?.target)
         }
         .onChange(of: cardIDs) { liveSplitFractions = nil }
     }
 
     // MARK: - Actions - Subviews
+
+    private var dropTarget: some View {
+        let shape = RoundedRectangle(cornerRadius: Self.paneCornerRadius, style: .continuous)
+        return shape.fill(Color.accentColor.opacity(0.14)).allowsHitTesting(false).transition(.opacity)
+    }
+
+    private func paneHandle(index: Int, widths: [CGFloat], gap: CGFloat) -> some View {
+        OrbitSplitPaneHandle(
+            dragOffset: paneDrag?.index == index ? paneDrag?.offset : nil, area: Self.handleArea,
+            menu: { paneMenu(for: cards[index], at: index) }
+        )
+        .gesture(
+            DragGesture(minimumDistance: 4, coordinateSpace: .named(Self.coordinateSpace))
+                .updating($paneDrag) { value, state, _ in
+                    state = PaneDrag(
+                        index: index, offset: value.translation.width,
+                        target: paneIndex(at: value.location.x, widths: widths, gap: gap))
+                }
+                .onEnded { value in
+                    movePane(index, to: paneIndex(at: value.location.x, widths: widths, gap: gap))
+                }
+        )
+        .position(x: paneCenter(index, widths: widths, gap: gap), y: Self.handleArea.height / 2)
+    }
+
+    @ViewBuilder
+    private func paneMenu(for tab: TabStateModel, at index: Int) -> some View {
+        Group {
+            Button("Swap Panes", systemImage: "arrow.left.arrow.right") {
+                movePane(index, to: index + 1 < cards.count ? index + 1 : index - 1)
+            }
+            Button("Open as Tab", systemImage: "arrow.up.left.and.arrow.down.right") {
+                guard model.browser.removeTabFromSplit(tab.id, matching: assignment) else { return }
+                model.browser.selectTab(tab.id)
+                model.pages.select()
+            }
+            Divider()
+            Button("Close Split Pane", systemImage: "xmark") {
+                OrbitTabActions.close(tab: tab, in: space, model: model)
+            }
+        }
+        .labelStyle(.titleAndIcon)
+    }
 
     private func dividerSeam(
         index: Int, count: Int, widths: [CGFloat], gap: CGFloat, savedFractions: [CGFloat],
@@ -250,6 +324,28 @@ private struct OrbitSplitPanesView: View {
             }
         )
         .position(x: xOffset, y: height / 2)
+    }
+
+    // MARK: - Actions - Moving Panes
+
+    private func movePane(_ index: Int, to target: Int) {
+        guard target != index, cards.indices.contains(index), cards.indices.contains(target),
+            model.browser.moveSplitMember(cards[index].id, by: target - index, matching: assignment)
+        else { return }
+        OrbitHaptics.alignment()
+    }
+
+    private func paneCenter(_ index: Int, widths: [CGFloat], gap: CGFloat) -> CGFloat {
+        widths[..<index].reduce(0) { $0 + $1 + gap } + widths[index] / 2
+    }
+
+    private func paneIndex(at x: CGFloat, widths: [CGFloat], gap: CGFloat) -> Int {
+        var edge: CGFloat = 0
+        for (index, width) in widths.enumerated() {
+            edge += width + gap
+            if x < edge { return index }
+        }
+        return max(0, widths.count - 1)
     }
 
     // MARK: - Actions - Layout
@@ -310,6 +406,87 @@ private struct OrbitSplitPanesView: View {
         withAnimation(reduceMotion ? nil : OrbitTokens.morphSpring) {
             commitSplitFractions(Array(repeating: 1.0 / CGFloat(count), count: count))
         }
+    }
+}
+
+// MARK: - Split Pane Handle
+
+/// The capsule at the top of a split pane, there only while the pointer is near it. A click opens the pane's menu and
+/// a drag moves the pane. The pane itself offers the same actions to VoiceOver.
+private struct OrbitSplitPaneHandle<MenuContent: View>: View {
+    // MARK: - Variables
+
+    /// How far a drag has taken the capsule, or nil when none is under way.
+    let dragOffset: CGFloat?
+    let area: CGSize
+    @ViewBuilder let menu: () -> MenuContent
+
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var isNear = false
+    @State private var isHovered = false
+    @State private var isMenuOpen = false
+
+    private var isShown: Bool { isNear || dragOffset != nil || isMenuOpen }
+    private var isActive: Bool { isHovered || dragOffset != nil || isMenuOpen }
+
+    // MARK: - Body
+
+    var body: some View {
+        Capsule()
+            // Both show on a light and a dark page, whatever the window's own appearance.
+            .fill(isActive ? Color.accentColor : Color(nsColor: .systemGray))
+            .frame(width: 28, height: 5)
+            .padding(.horizontal, 10).padding(.vertical, 6)
+            .contentShape(Rectangle())
+            .onHover { isHovered = $0 }
+            .onTapGesture { openMenu() }
+            .pointerStyle(dragOffset == nil ? .grabIdle : .grabActive)
+            .offset(x: dragOffset ?? 0)
+            .opacity(isShown ? 1 : 0)
+            .allowsHitTesting(isShown)
+            .animation(reduceMotion ? nil : OrbitTokens.hoverFade, value: isShown)
+            .frame(width: area.width, height: area.height, alignment: .top)
+            // Stays put while the capsule is dragged, or it would never hear the pointer leave.
+            .background { OrbitPassiveHoverArea(isHovered: $isNear) }
+            .accessibilityHidden(true)
+    }
+
+    // MARK: - Actions
+
+    private func openMenu() {
+        isMenuOpen = true
+        // The menu tracks the mouse until it closes, so the tap finishes first.
+        Task {
+            NSHostingMenu(rootView: menu()).popUp(positioning: nil, at: NSEvent.mouseLocation, in: nil)
+            isMenuOpen = false
+        }
+    }
+}
+
+/// Follows the pointer over the page without taking its clicks or scrolls.
+private struct OrbitPassiveHoverArea: NSViewRepresentable {
+    @Binding var isHovered: Bool
+
+    func makeNSView(context: Context) -> AreaView { AreaView() }
+    func updateNSView(_ view: AreaView, context: Context) { view.isHovered = $isHovered }
+
+    final class AreaView: NSView {
+        var isHovered: Binding<Bool>?
+
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+        override func updateTrackingAreas() {
+            super.updateTrackingAreas()
+            for area in trackingAreas where area.owner === self { removeTrackingArea(area) }
+            addTrackingArea(
+                NSTrackingArea(
+                    rect: .zero,
+                    options: [.activeInKeyWindow, .mouseEnteredAndExited, .inVisibleRect, .enabledDuringMouseDrag],
+                    owner: self))
+        }
+
+        override func mouseEntered(with event: NSEvent) { isHovered?.wrappedValue = true }
+        override func mouseExited(with event: NSEvent) { isHovered?.wrappedValue = false }
     }
 }
 
@@ -409,11 +586,6 @@ private struct OrbitPaneCardContent: View, Equatable {
 // MARK: - Split Pane Card (Mouse-Down Focus + Accessibility Actions)
 
 private struct OrbitSplitPaneCard<Content: View>: View {
-    // MARK: - Static Variables
-
-    /// What the page's card beside a vertical sidebar has, so the ring follows its corners.
-    private static var splitCornerRadius: CGFloat { 10 }
-
     // MARK: - Variables
 
     let tab: TabStateModel
@@ -432,7 +604,8 @@ private struct OrbitSplitPaneCard<Content: View>: View {
     // MARK: - Body
 
     var body: some View {
-        let shape = RoundedRectangle(cornerRadius: isSplit ? Self.splitCornerRadius : 0, style: .continuous)
+        let shape = RoundedRectangle(
+            cornerRadius: isSplit ? OrbitSplitPanesView.paneCornerRadius : 0, style: .continuous)
         content
             .clipShape(shape)
             .simultaneousGesture(
@@ -446,7 +619,7 @@ private struct OrbitSplitPaneCard<Content: View>: View {
             }
             .overlay {
                 if isSplit && isFocused {
-                    shape.strokeBorder(Color.accentColor.opacity(0.42), lineWidth: 1.5).allowsHitTesting(false)
+                    shape.strokeBorder(Color.accentColor.opacity(0.25), lineWidth: 1).allowsHitTesting(false)
                 }
             }
             .accessibilityActions {
