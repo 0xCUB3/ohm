@@ -20,23 +20,46 @@ struct OrbitDeviceDockView: View {
     var openError: (deviceID: String, message: String)?
     var onRetryOpen: ((String) -> Void)?
     var onSendScreenshotToAsk: ((OhmDeviceScreenshotResult) async -> Bool)?
+    var onAgentLeaseChange: ((Bool) -> Void)?
+    var onCollapse: (() -> Void)?
     var onClose: (() -> Void)?
 
+    @Environment(\.colorScheme) private var colorScheme
     @State private var devices: [OhmDeviceInfo] = []
     @State private var activeLeases: [String: [String]] = [:]
     @State private var isRefreshing = false
+    @State private var isPickerHovered = false
     @State private var bootingName: String?
     @State private var isCapturing = false
     @State private var orientationIndex = 0
     @State private var appearance: OhmDeviceAppearance = .light
     @State private var appearanceByDevice: [String: OhmDeviceAppearance] = [:]
     @State private var orientationIndexByDevice: [String: Int] = [:]
+    @State private var contentSizeByDevice: [String: CGSize] = [:]
     @State private var status: (id: Int, text: String)?
     @State private var nextStatusID = 0
     @State private var canShutDown = false
     @State private var hasAgentLease = false
     @State private var lastLeaseRefreshID: String?
     private var hasBootedDevice: Bool { activeDevice?.isBooted == true }
+
+    /// Resolves a framebuffer aspect ratio from live content size, device metadata, or platform defaults.
+    static func aspectRatio(for device: OhmDeviceInfo?, contentSize: CGSize? = nil) -> CGFloat {
+        if let contentSize, contentSize.width > 0, contentSize.height > 0 {
+            return contentSize.width / contentSize.height
+        }
+        if let size = device?.screenSize, size.width > 0, size.height > 0 {
+            return size.width / size.height
+        }
+        guard let device else { return 9.0 / 19.5 }
+        return switch device.platform {
+        case .ios, .iosPhysical: device.name.localizedCaseInsensitiveContains("iPad") ? 3.0 / 4.0 : 9.0 / 19.5
+        case .android: 9.0 / 19.5
+        case .watchOS: 4.0 / 5.0
+        case .tvOS: 16.0 / 9.0
+        case .visionOS: 16.0 / 10.0
+        }
+    }
 
     // MARK: - Body
 
@@ -55,7 +78,9 @@ struct OrbitDeviceDockView: View {
                 return
             }
             canShutDown = await controller.canShutDown(deviceID: id, owner: Self.leaseOwner)
-            hasAgentLease = activeLeases[id]?.contains(where: { $0 != Self.leaseOwner }) == true
+            let agentHoldsLease = activeLeases[id]?.contains(where: { $0 != Self.leaseOwner }) == true
+            hasAgentLease = agentHoldsLease
+            onAgentLeaseChange?(agentHoldsLease)
             if lastLeaseRefreshID != id {
                 lastLeaseRefreshID = id
                 let report = await controller.listDevices(forceRefresh: true)
@@ -101,6 +126,9 @@ struct OrbitDeviceDockView: View {
                 runAction(.setAppearance(next))
             }
             dockButton("camera.viewfinder", "Send Screenshot to Ask", hasBootedDevice && !isCapturing, captureToAsk)
+            if let onCollapse {
+                dockButton("arrow.down.right.and.arrow.up.left", "Collapse to Chat", true, onCollapse)
+            }
             dockButton("xmark", "Close Device Dock", true, closeDock)
         }
         .padding(.horizontal, 6).frame(height: 34)
@@ -145,17 +173,40 @@ struct OrbitDeviceDockView: View {
             .labelStyle(.titleAndIcon)
         } label: {
             HStack(spacing: 5) {
-                Image(systemName: activeDevice.map(Self.symbolName(for:)) ?? "iphone")
-                    .font(.system(size: 11.5, weight: .medium))
-                if hasBootedDevice { Circle().fill(Color.green).frame(width: 6, height: 6) }
-                Text(activeDevice?.name ?? "Devices").lineLimit(1).truncationMode(.tail)
-                Image(systemName: "chevron.up.chevron.down")
-                    .font(.system(size: 8.5, weight: .semibold)).foregroundStyle(.secondary)
+                if hasBootedDevice {
+                    Circle()
+                        .fill(Color.green)
+                        .frame(width: 6, height: 6)
+                        .fixedSize()
+                } else {
+                    Image(systemName: activeDevice.map(Self.symbolName(for:)) ?? "iphone")
+                        .font(.system(size: 11.5, weight: .medium))
+                        .foregroundStyle(.secondary)
+                        .fixedSize()
+                }
+                Text(activeDevice?.name ?? "Devices")
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                Image(systemName: "chevron.down")
+                    .font(.system(size: 8.5, weight: .semibold))
+                    .foregroundStyle(.secondary)
+                    .fixedSize()
             }
             .font(.system(size: 12, weight: .medium))
-            .padding(.horizontal, 6).frame(height: 24).contentShape(OrbitSidebarMetrics.rowShape)
+            .foregroundStyle(.primary)
+            .padding(.horizontal, 7)
+            .frame(height: 24)
+            .background(
+                isPickerHovered ? OrbitTokens.hoverFill(for: colorScheme) : .clear,
+                in: OrbitSidebarMetrics.rowShape
+            )
+            .contentShape(OrbitSidebarMetrics.rowShape)
         }
-        .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize(horizontal: false, vertical: true)
+        .menuStyle(.button)
+        .buttonStyle(.plain)
+        .menuIndicator(.hidden)
+        .fixedSize(horizontal: false, vertical: true)
+        .onHover { hovering in withAnimation(OrbitTokens.hoverFade) { isPickerHovered = hovering } }
     }
 
     private func deviceRow(_ d: OhmDeviceInfo) -> some View {
@@ -186,11 +237,33 @@ struct OrbitDeviceDockView: View {
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if let device = activeDevice, device.isBooted, isVisible {
-                OrbitDeviceSurfaceView(
-                    controller: controller, device: device, isActive: isVisible,
-                    onInputFeedback: { if !$0.ok, let note = $0.note { showStatus(note) } }
+                let screenShape = RoundedRectangle(cornerRadius: 20, style: .continuous)
+                ZStack {
+                    Color.black
+                    OrbitDeviceSurfaceView(
+                        controller: controller, device: device, isActive: isVisible,
+                        onInputFeedback: { if !$0.ok, let note = $0.note { showStatus(note) } },
+                        onContentSizeChange: { size in
+                            guard contentSizeByDevice[device.id] != size else { return }
+                            contentSizeByDevice[device.id] = size
+                        }
+                    )
+                }
+                .aspectRatio(
+                    Self.aspectRatio(for: device, contentSize: contentSizeByDevice[device.id]),
+                    contentMode: .fit
                 )
-                .padding(OrbitTokens.bezel).frame(maxWidth: .infinity, maxHeight: .infinity)
+                .clipShape(screenShape)
+                .overlay {
+                    screenShape.strokeBorder(
+                        Color.primary.opacity(colorScheme == .dark ? 0.16 : 0.12), lineWidth: 0.75)
+                }
+                .shadow(
+                    color: .black.opacity(colorScheme == .dark ? 0.40 : 0.14),
+                    radius: colorScheme == .dark ? 12 : 8, y: 3
+                )
+                .padding(10)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .background(Color(nsColor: .underPageBackgroundColor))
             } else {
                 ContentUnavailableView(
@@ -242,7 +315,9 @@ struct OrbitDeviceDockView: View {
         if let id = activeDevice?.id, let updated = devices.first(where: { $0.id == id }) {
             activeDevice = updated
             canShutDown = await controller.canShutDown(deviceID: id, owner: Self.leaseOwner)
-            hasAgentLease = activeLeases[id]?.contains(where: { $0 != Self.leaseOwner }) == true
+            let agentHoldsLease = activeLeases[id]?.contains(where: { $0 != Self.leaseOwner }) == true
+            hasAgentLease = agentHoldsLease
+            onAgentLeaseChange?(agentHoldsLease)
         } else if allowAutoSelect, activeDevice == nil, pendingRequestedDeviceID == nil, openError == nil,
             let b = devices.first(where: { $0.isBooted && $0.platform != .iosPhysical })
         {
@@ -326,6 +401,174 @@ struct OrbitDeviceDockView: View {
         case .watchOS: "applewatch"
         case .tvOS: "appletv"
         case .visionOS: "visionpro"
+        }
+    }
+}
+
+/// Compact floating live preview card anchored on the bottom-right of Ask (or the window when Ask is closed).
+/// Renders the real zero-copy `IOSurface` framebuffer non-interactively; clicking the card or Expand promotes
+/// it into the full resizable interactive `OrbitDeviceDockView` side panel.
+struct OrbitDeviceCompactPreviewCard: View {
+    // MARK: - Static Variables
+
+    private static let cardCornerRadius: CGFloat = 16
+    private static let screenCornerRadius: CGFloat = 10
+    private static let headerHeight: CGFloat = 28
+    private static let screenPadding: CGFloat = 6
+    private static let minCardWidth: CGFloat = 156
+
+    // MARK: - Variables
+
+    let controller: OhmDeviceController
+    let activeDevice: OhmDeviceInfo?
+    let isVisible: Bool
+    let hasAgentLease: Bool
+    var pendingRequestedDeviceID: String?
+    var openError: (deviceID: String, message: String)?
+    var onRetryOpen: ((String) -> Void)?
+    let onExpand: () -> Void
+    let onClose: () -> Void
+
+    @Environment(\.colorScheme) private var colorScheme
+    @State private var isHovered = false
+    @State private var contentSizeByDevice: [String: CGSize] = [:]
+
+    private var hasBootedDevice: Bool { activeDevice?.isBooted == true }
+    private var displayName: String { activeDevice?.name ?? pendingRequestedDeviceID ?? String(localized: "Device") }
+
+    private var screenSize: CGSize {
+        let ratio = OrbitDeviceDockView.aspectRatio(
+            for: activeDevice, contentSize: activeDevice.flatMap { contentSizeByDevice[$0.id] })
+        let maxW: CGFloat = ratio > 1.1 ? 228 : 156
+        let maxH: CGFloat = ratio > 1.1 ? 140 : 252
+        let width = min(maxW, maxH * ratio)
+        let height = min(maxH, width / ratio)
+        return CGSize(width: max(88, width.rounded()), height: max(88, height.rounded()))
+    }
+
+    private var cardWidth: CGFloat {
+        max(Self.minCardWidth, screenSize.width + Self.screenPadding * 2)
+    }
+
+    // MARK: - Body
+
+    var body: some View {
+        let cardShape = RoundedRectangle(cornerRadius: Self.cardCornerRadius, style: .continuous)
+        let screenShape = RoundedRectangle(cornerRadius: Self.screenCornerRadius, style: .continuous)
+        let screen = screenSize
+        let isDark = colorScheme == .dark
+        let shadowOpacity = isHovered ? (isDark ? 0.44 : 0.18) : (isDark ? 0.34 : 0.12)
+        return VStack(spacing: 0) {
+            headerBar
+            previewBody(screen: screen, shape: screenShape)
+                .frame(width: screen.width, height: screen.height)
+                .frame(maxWidth: .infinity)
+                .padding(.horizontal, Self.screenPadding)
+                .padding(.bottom, Self.screenPadding)
+        }
+        .frame(width: cardWidth)
+        .background(Color(nsColor: .windowBackgroundColor))
+        .clipShape(cardShape)
+        .overlay {
+            cardShape.strokeBorder(
+                Color.primary.opacity(isHovered ? (isDark ? 0.24 : 0.20) : 0.12),
+                lineWidth: 0.75
+            )
+        }
+        .shadow(color: .black.opacity(shadowOpacity), radius: isHovered ? 18 : 12, y: isHovered ? 7 : 4)
+        .shadow(color: .black.opacity(isDark ? 0.24 : 0.06), radius: 3, y: 1)
+        .contentShape(cardShape)
+        .onHover { inside in withAnimation(OrbitTokens.hoverFade) { isHovered = inside } }
+        .onTapGesture(perform: onExpand)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("orbit-device-compact-preview")
+    }
+
+    // MARK: - Actions
+
+    private var headerBar: some View {
+        HStack(spacing: 4) {
+            if hasBootedDevice {
+                Circle()
+                    .fill(Color.green)
+                    .frame(width: 6, height: 6)
+                    .fixedSize()
+            } else if pendingRequestedDeviceID != nil {
+                ProgressView()
+                    .controlSize(.mini)
+                    .fixedSize()
+            } else {
+                Image(systemName: "iphone")
+                    .font(.system(size: 10, weight: .medium))
+                    .foregroundStyle(.secondary)
+                    .fixedSize()
+            }
+            Text(verbatim: displayName)
+                .font(.system(size: 10.5, weight: .medium))
+                .foregroundStyle(.primary)
+                .lineLimit(1)
+                .truncationMode(.tail)
+            if hasBootedDevice, hasAgentLease {
+                Text("Agent")
+                    .font(.system(size: 9, weight: .semibold))
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 4.5)
+                    .padding(.vertical, 1)
+                    .background(.quaternary, in: Capsule())
+                    .fixedSize()
+            }
+            Spacer(minLength: 2)
+            Button("Expand Device Simulator", systemImage: "arrow.up.left.and.arrow.down.right", action: onExpand)
+                .labelStyle(.iconOnly)
+                .buttonStyle(BrowserFieldButtonStyle(symbolSize: 9.5, size: CGSize(width: 20, height: 20)))
+                .help(Text("Expand Device Simulator"))
+                .accessibilityIdentifier("orbit-device-preview-expand")
+            Button("Close Device Simulator", systemImage: "xmark", action: onClose)
+                .labelStyle(.iconOnly)
+                .buttonStyle(BrowserFieldButtonStyle(symbolSize: 9.5, size: CGSize(width: 20, height: 20)))
+                .help(Text("Close Device Simulator"))
+                .accessibilityIdentifier("orbit-device-preview-close")
+        }
+        .padding(.leading, 8)
+        .padding(.trailing, 5)
+        .frame(height: Self.headerHeight)
+    }
+
+    @ViewBuilder
+    private func previewBody(screen: CGSize, shape: RoundedRectangle) -> some View {
+        ZStack {
+            Color.black
+            if let openError {
+                VStack(spacing: 6) {
+                    Image(systemName: "exclamationmark.triangle")
+                        .font(.system(size: 14, weight: .medium))
+                        .foregroundStyle(.secondary)
+                    if let onRetryOpen {
+                        Button("Retry") { onRetryOpen(openError.deviceID) }
+                            .buttonStyle(.borderless)
+                            .font(.system(size: 11, weight: .medium))
+                    }
+                }
+            } else if let device = activeDevice, device.isBooted, isVisible {
+                OrbitDeviceSurfaceView(
+                    controller: controller,
+                    device: device,
+                    isActive: isVisible,
+                    isInteractive: false,
+                    onContentSizeChange: { size in
+                        guard contentSizeByDevice[device.id] != size else { return }
+                        contentSizeByDevice[device.id] = size
+                    }
+                )
+            } else {
+                ProgressView()
+                    .controlSize(.small)
+                    .environment(\.colorScheme, .dark)
+            }
+        }
+        .clipShape(shape)
+        .overlay {
+            shape.strokeBorder(Color.white.opacity(0.08), lineWidth: 0.5)
         }
     }
 }

@@ -51,6 +51,7 @@ struct OrbitMacShellView: View {
     @State private var isReaderFocusMode = false
     @State private var deferredDownloadsTask: Task<Void, Never>?
     @State private var quickSwitcher = OrbitQuickTabSwitcherController()
+    @State private var deviceDock = OrbitDeviceDockState()
 
     /// Single source of truth for sidebar visibility derived from `chrome.columnVisibility`.
     private var showsSidebar: Bool {
@@ -303,6 +304,14 @@ struct OrbitMacShellView: View {
                 OrbitNoticeToastHost(notices: model.chrome.notices)
                     .zIndex(50)
 
+                // Compact live Device Simulator preview anchored bottom-right of Ask (or window when Ask is closed).
+                OrbitDevicePreviewOverlayHost(
+                    model: model,
+                    state: deviceDock,
+                    isAskDrawerVisible: isAskDrawerVisible && !isReaderFocusMode
+                )
+                .zIndex(60)
+
                 // Held ⌃Tab recent-tab switcher (commits when Control is released).
                 OrbitQuickTabSwitcherHost(model: model, controller: quickSwitcher)
                     .zIndex(110)
@@ -507,7 +516,8 @@ struct OrbitMacShellView: View {
                 .environment(\.askHoldsWindowControls, askHoldsWindowControls)
                 .modifier(OrbitShellPane())
                 BrowserExtensionSidePanelColumn(host: model.extensionSidePanel)
-                OrbitDeviceDockHost(model: model, onSendScreenshotToAsk: attachDeviceScreenshotToAsk)
+                OrbitDeviceDockHost(
+                    model: model, state: deviceDock, onSendScreenshotToAsk: attachDeviceScreenshotToAsk)
             }
             .modifier(SidebarPageCard(enabled: layout.showsSidebar && showsSidebar && !isReaderFocusMode))
             .frame(maxWidth: isReaderFocusMode ? 1120 : pageWidthOnArrival ?? .infinity)
@@ -1106,6 +1116,143 @@ private struct OrbitElementPickerBarHost: View {
     }
 }
 
+/// Single owner for Device Simulator presentation state (compact floating preview vs expanded trailing dock)
+/// so `OrbitMacShellView.body` never invalidates when opening, collapsing, expanding, resizing, or closing.
+@Observable
+@MainActor
+private final class OrbitDeviceDockState {
+    // MARK: - Types
+
+    enum Mode: Equatable {
+        case compact
+        case expanded
+    }
+
+    // MARK: - Variables
+
+    var isPresented = false
+    var mode: Mode = .compact
+    var activeDevice: OhmDeviceInfo?
+    var requestedDeviceID: String?
+    var openError: (deviceID: String, message: String)?
+    var hasAgentLease = false
+    private var openGeneration: UInt64 = 0
+
+    // MARK: - Actions
+
+    func open(deviceID: String?, mode targetMode: Mode, openedByAgent: Bool = false) {
+        let previousID = activeDevice?.id
+        openGeneration &+= 1
+        let generation = openGeneration
+        openError = nil
+        requestedDeviceID = deviceID?.isEmpty == false ? deviceID : nil
+        if openedByAgent { hasAgentLease = true }
+        mode = targetMode
+        isPresented = true
+        guard let deviceID = requestedDeviceID else { return }
+        let shared = OhmDeviceController.shared
+        Task {
+            if let previousID, previousID != deviceID {
+                await shared.releaseLease(deviceID: previousID, owner: OrbitDeviceDockView.leaseOwner)
+            }
+            do {
+                let result = try await shared.openOrAttach(
+                    id: deviceID, owner: OrbitDeviceDockView.leaseOwner, asViewer: true)
+                if isPresented, openGeneration == generation {
+                    activeDevice = result.device
+                    requestedDeviceID = nil
+                } else {
+                    await shared.releaseLease(deviceID: result.device.id, owner: OrbitDeviceDockView.leaseOwner)
+                }
+            } catch {
+                if isPresented, openGeneration == generation {
+                    requestedDeviceID = nil
+                    openError = (deviceID, error.localizedDescription)
+                }
+            }
+        }
+    }
+
+    func expand() {
+        guard isPresented else { return }
+        mode = .expanded
+    }
+
+    func collapse() {
+        guard isPresented else { return }
+        mode = .compact
+    }
+
+    func close() {
+        openGeneration &+= 1
+        let previousDeviceID = activeDevice?.id
+        isPresented = false
+        mode = .compact
+        activeDevice = nil
+        requestedDeviceID = nil
+        openError = nil
+        hasAgentLease = false
+        if let previousDeviceID {
+            Task {
+                await OhmDeviceController.shared.releaseLease(
+                    deviceID: previousDeviceID, owner: OrbitDeviceDockView.leaseOwner)
+            }
+        }
+    }
+
+    func refreshAgentLease() async {
+        guard isPresented, let id = activeDevice?.id else { return }
+        let report = await OhmDeviceController.shared.listDevices(forceRefresh: true)
+        guard !Task.isCancelled, isPresented, activeDevice?.id == id else { return }
+        hasAgentLease = report.activeLeases[id]?.contains(where: { $0 != OrbitDeviceDockView.leaseOwner }) == true
+    }
+}
+
+/// Floating bottom-right compact live preview card shown over Ask (or the browser window when Ask is closed).
+private struct OrbitDevicePreviewOverlayHost: View {
+    let model: BrowserRootModel
+    let state: OrbitDeviceDockState
+    let isAskDrawerVisible: Bool
+
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private var showsCompactCard: Bool {
+        state.isPresented && state.mode == .compact && !model.selectedSpaceIsLocked
+    }
+
+    var body: some View {
+        GeometryReader { proxy in
+            let clearsComposer = isAskDrawerVisible || (model.isShowingAskSurface && proxy.size.width < 1100)
+            ZStack(alignment: .bottomTrailing) {
+                Color.clear
+                if showsCompactCard {
+                    OrbitDeviceCompactPreviewCard(
+                        controller: OhmDeviceController.shared,
+                        activeDevice: state.activeDevice,
+                        isVisible: showsCompactCard,
+                        hasAgentLease: state.hasAgentLease,
+                        pendingRequestedDeviceID: state.requestedDeviceID,
+                        openError: state.openError,
+                        onRetryOpen: {
+                            state.open(deviceID: $0, mode: .compact, openedByAgent: state.hasAgentLease)
+                        },
+                        onExpand: { withAnimation(reduceMotion ? nil : OrbitTokens.morphSpring) { state.expand() } },
+                        onClose: { withAnimation(reduceMotion ? nil : OrbitTokens.morphSpring) { state.close() } }
+                    )
+                    .padding(.trailing, 14)
+                    .padding(.bottom, clearsComposer ? 104 : 16)
+                    .transition(reduceMotion ? .opacity : .orbitFluidPop(anchor: .bottomTrailing))
+                }
+            }
+            .animation(reduceMotion ? nil : OrbitTokens.morphSpring, value: showsCompactCard)
+        }
+        .allowsHitTesting(showsCompactCard)
+        .task(id: showsCompactCard ? state.activeDevice?.id : nil) {
+            if showsCompactCard { await state.refreshAgentLease() }
+        }
+    }
+}
+
 /// Hosts the trailing Device Simulator dock outside `OrbitMacShellView.body` so closing it keeps
 /// zero controllers, surface views, or timers allocated and never invalidates the shell.
 private struct OrbitDeviceDockHost: View {
@@ -1117,57 +1264,74 @@ private struct OrbitDeviceDockHost: View {
     // MARK: - Variables
 
     let model: BrowserRootModel
+    let state: OrbitDeviceDockState
     let onSendScreenshotToAsk: (OhmDeviceScreenshotResult) async -> Bool
 
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.browserMacWindows) private var windows
     @AppStorage("ohm.deviceDock.width") private var storedWidth = defaultDockWidth
     @State private var liveWidth: Double?
-    @State private var isPresented = false
-    @State private var activeDevice: OhmDeviceInfo?
-    @State private var requestedDeviceID: String?
-    @State private var openError: (deviceID: String, message: String)?
-    @State private var openGeneration: UInt64 = 0
 
     private var displayedWidth: CGFloat {
         let clamped = min(Self.dockWidths.upperBound, max(Self.dockWidths.lowerBound, storedWidth))
         return CGFloat(liveWidth ?? clamped)
     }
 
+    private var showsExpandedDock: Bool {
+        state.isPresented && state.mode == .expanded && !model.selectedSpaceIsLocked
+    }
+
     var body: some View {
         HStack(spacing: 0) {
-            if isPresented {
+            if showsExpandedDock {
                 Divider()
                     .overlay { dockResizeSeam }
                     .zIndex(1)
                 OrbitDeviceDockView(
                     controller: OhmDeviceController.shared,
-                    activeDevice: $activeDevice,
-                    isVisible: isPresented && !model.selectedSpaceIsLocked,
-                    pendingRequestedDeviceID: requestedDeviceID,
-                    openError: openError,
-                    onRetryOpen: { openDock(deviceID: $0) },
+                    activeDevice: Binding(get: { state.activeDevice }, set: { state.activeDevice = $0 }),
+                    isVisible: showsExpandedDock,
+                    pendingRequestedDeviceID: state.requestedDeviceID,
+                    openError: state.openError,
+                    onRetryOpen: {
+                        state.open(deviceID: $0, mode: .expanded, openedByAgent: state.hasAgentLease)
+                    },
                     onSendScreenshotToAsk: onSendScreenshotToAsk,
-                    onClose: closeDock
+                    onAgentLeaseChange: { state.hasAgentLease = $0 },
+                    onCollapse: { withAnimation(reduceMotion ? nil : OrbitTokens.morphSpring) { state.collapse() } },
+                    onClose: { withAnimation(reduceMotion ? nil : OrbitTokens.morphSpring) { state.close() } }
                 )
                 .frame(width: displayedWidth)
             }
         }
         .onReceive(NotificationCenter.default.publisher(for: .orbitDeviceDockToggle)) { note in
             guard matchesWindow(note.object as? UUID), !model.selectedSpaceIsLocked else { return }
-            if isPresented { closeDock() } else { openDock(deviceID: nil) }
+            withAnimation(reduceMotion ? nil : OrbitTokens.morphSpring) {
+                if !state.isPresented {
+                    state.open(deviceID: nil, mode: .expanded)
+                } else if state.mode == .compact {
+                    state.expand()
+                } else {
+                    state.close()
+                }
+            }
         }
         .onReceive(NotificationCenter.default.publisher(for: .orbitDeviceDockOpen)) { note in
             guard matchesWindow(note.userInfo?["windowID"] as? UUID), !model.selectedSpaceIsLocked else { return }
             let deviceID = (note.object as? String) ?? (note.userInfo?["deviceID"] as? String)
-            openDock(deviceID: deviceID)
+            let targetMode: OrbitDeviceDockState.Mode =
+                state.isPresented && state.mode == .expanded ? .expanded : .compact
+            withAnimation(reduceMotion ? nil : OrbitTokens.morphSpring) {
+                state.open(deviceID: deviceID, mode: targetMode, openedByAgent: true)
+            }
         }
-        .onChange(of: activeDevice?.id) { _, id in
-            if id != nil { openError = nil }
+        .onChange(of: state.activeDevice?.id) { _, id in
+            if id != nil { state.openError = nil }
         }
         .onChange(of: model.selectedSpaceIsLocked) { _, isLocked in
-            if isLocked, isPresented { closeDock() }
+            if isLocked, state.isPresented { state.close() }
         }
-        .onDisappear(perform: closeDock)
+        .onDisappear { state.close() }
     }
 
     // MARK: - Actions
@@ -1224,52 +1388,6 @@ private struct OrbitDeviceDockHost: View {
         if model.isWindowFocused { return true }
         guard let windows, let fallback = windows.activeBrowserWindow ?? NSApp.mainWindow else { return false }
         return windows.browserWindowID(of: fallback) == model.windowID
-    }
-
-    private func openDock(deviceID: String?) {
-        let previousID = activeDevice?.id
-        openGeneration &+= 1
-        let generation = openGeneration
-        openError = nil
-        requestedDeviceID = deviceID?.isEmpty == false ? deviceID : nil
-        isPresented = true
-        guard let deviceID = requestedDeviceID else { return }
-        let shared = OhmDeviceController.shared
-        Task {
-            if let previousID, previousID != deviceID {
-                await shared.releaseLease(deviceID: previousID, owner: OrbitDeviceDockView.leaseOwner)
-            }
-            do {
-                let result = try await shared.openOrAttach(
-                    id: deviceID, owner: OrbitDeviceDockView.leaseOwner, asViewer: true)
-                if isPresented, openGeneration == generation {
-                    activeDevice = result.device
-                    requestedDeviceID = nil
-                } else {
-                    await shared.releaseLease(deviceID: result.device.id, owner: OrbitDeviceDockView.leaseOwner)
-                }
-            } catch {
-                if isPresented, openGeneration == generation {
-                    requestedDeviceID = nil
-                    openError = (deviceID, error.localizedDescription)
-                }
-            }
-        }
-    }
-
-    private func closeDock() {
-        openGeneration &+= 1
-        let previousDeviceID = activeDevice?.id
-        isPresented = false
-        activeDevice = nil
-        requestedDeviceID = nil
-        openError = nil
-        if let previousDeviceID {
-            Task {
-                await OhmDeviceController.shared.releaseLease(
-                    deviceID: previousDeviceID, owner: OrbitDeviceDockView.leaseOwner)
-            }
-        }
     }
 }
 

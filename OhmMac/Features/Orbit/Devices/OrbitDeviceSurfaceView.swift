@@ -13,10 +13,14 @@ struct OrbitDeviceSurfaceView: NSViewRepresentable {
     let controller: OhmDeviceController
     let device: OhmDeviceInfo
     var isActive: Bool = true
+    var isInteractive: Bool = true
     var onInputFeedback: ((OhmDeviceActionResult) -> Void)?
+    var onContentSizeChange: ((CGSize) -> Void)?
     func makeNSView(context: Context) -> OrbitDeviceSurfaceHostView { OrbitDeviceSurfaceHostView(frame: .zero) }
     func updateNSView(_ view: OrbitDeviceSurfaceHostView, context: Context) {
-        view.configure(controller: controller, device: device, isActive: isActive, onInputFeedback: onInputFeedback)
+        view.configure(
+            controller: controller, device: device, isActive: isActive, isInteractive: isInteractive,
+            onInputFeedback: onInputFeedback, onContentSizeChange: onContentSizeChange)
     }
     static func dismantleNSView(_ view: OrbitDeviceSurfaceHostView, coordinator: ()) { view.tearDown() }
 }
@@ -46,13 +50,16 @@ final class OrbitDeviceSurfaceHostView: NSView {
     private var controller: OhmDeviceController?
     private var device: OhmDeviceInfo?
     private var isActive = false
+    private var isInteractive = true
     private var onInputFeedback: ((OhmDeviceActionResult) -> Void)?
+    private var onContentSizeChange: ((CGSize) -> Void)?
     #if canImport(IOSurface)
         private var currentSurface: IOSurfaceRef?
     #endif
     private var lastSurfaceSeed: UInt32 = 0
     private var lastFrameHash: UInt64 = 0
     private var lastContentSize: CGSize = .zero
+    private var lastReportedContentSize: CGSize = .zero
     private var lastInteractionAt, lastFrameChangeAt: ContinuousClock.Instant?
     private var surfaceTimer: DispatchSourceTimer?
     private var fallbackTask: Task<Void, Never>?
@@ -63,7 +70,7 @@ final class OrbitDeviceSurfaceHostView: NSView {
     private var scrollAccum: (anchor: CGPoint, dx: CGFloat, dy: CGFloat)?
     private var scrollFlushTask: Task<Void, Never>?
     private var currentIntervalNs: UInt64 = 0
-    override var acceptsFirstResponder: Bool { true }
+    override var acceptsFirstResponder: Bool { isInteractive }
     private var shouldRender: Bool {
         isActive && device?.isBooted == true && controller != nil && !isHiddenOrHasHiddenAncestor
             && window?.occlusionState.contains(.visible) == true
@@ -100,6 +107,9 @@ final class OrbitDeviceSurfaceHostView: NSView {
 
     // MARK: - Actions - Lifecycle & Visibility
 
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        isInteractive ? super.hitTest(point) : nil
+    }
     override func layout() {
         super.layout()
         surfaceLayer.frame = bounds
@@ -146,7 +156,7 @@ final class OrbitDeviceSurfaceHostView: NSView {
     func tearDown() {
         detachObservers()
         stopRendering(releaseSurface: true)
-        (controller, device, onInputFeedback) = (nil, nil, nil)
+        (controller, device, onInputFeedback, onContentSizeChange) = (nil, nil, nil, nil)
     }
 
     // MARK: - Actions - Rendering & Pacing
@@ -174,7 +184,7 @@ final class OrbitDeviceSurfaceHostView: NSView {
             let seed = IOSurfaceGetSeed(surface)
             if !same || seed != lastSurfaceSeed {
                 (currentSurface, lastSurfaceSeed) = (surface, seed)
-                lastContentSize = CGSize(width: IOSurfaceGetWidth(surface), height: IOSurfaceGetHeight(surface))
+                updateContentSize(CGSize(width: IOSurfaceGetWidth(surface), height: IOSurfaceGetHeight(surface)))
                 if same { lastFrameChangeAt = .now }
                 presentOnLayer(surface, forceRefresh: same)
             }
@@ -236,7 +246,8 @@ final class OrbitDeviceSurfaceHostView: NSView {
                     let (hash, size) = (Self.sampleHash(of: image), CGSize(width: image.width, height: image.height))
                     if hash != self.lastFrameHash || size != self.lastContentSize {
                         if self.lastFrameHash != 0 { self.lastFrameChangeAt = .now }
-                        (self.lastFrameHash, self.lastContentSize) = (hash, size)
+                        self.lastFrameHash = hash
+                        self.updateContentSize(size)
                         self.presentOnLayer(image, forceRefresh: false)
                     }
                 }
@@ -303,7 +314,17 @@ final class OrbitDeviceSurfaceHostView: NSView {
 
     // MARK: - Actions - Input Dispatch
 
+    private func updateContentSize(_ size: CGSize) {
+        guard size.width > 0, size.height > 0 else { return }
+        lastContentSize = size
+        if size != lastReportedContentSize {
+            lastReportedContentSize = size
+            onContentSizeChange?(size)
+        }
+    }
+
     override func mouseDown(with event: NSEvent) {
+        guard isInteractive else { return }
         window?.makeFirstResponder(self)
         let local = convert(event.locationInWindow, from: nil)
         guard deviceContentRect.contains(local) else { return }
@@ -425,15 +446,23 @@ final class OrbitDeviceSurfaceHostView: NSView {
     // MARK: - Mutators
 
     func configure(
-        controller: OhmDeviceController, device: OhmDeviceInfo, isActive: Bool,
-        onInputFeedback: ((OhmDeviceActionResult) -> Void)?
+        controller: OhmDeviceController, device: OhmDeviceInfo, isActive: Bool, isInteractive: Bool = true,
+        onInputFeedback: ((OhmDeviceActionResult) -> Void)?, onContentSizeChange: ((CGSize) -> Void)? = nil
     ) {
         let changed = self.device?.id != device.id || self.device?.isBooted != device.isBooted
-        (self.controller, self.device, self.isActive, self.onInputFeedback) = (
-            controller, device, isActive, onInputFeedback
-        )
+        self.controller = controller
+        self.device = device
+        self.isActive = isActive
+        self.isInteractive = isInteractive
+        self.onInputFeedback = onInputFeedback
+        self.onContentSizeChange = onContentSizeChange
+        if !isInteractive, window?.firstResponder === self {
+            window?.makeFirstResponder(nil)
+        }
         if changed {
-            (lastContentSize, lastInteractionAt, lastFrameChangeAt) = (device.screenSize ?? .zero, nil, nil)
+            (lastContentSize, lastReportedContentSize, lastInteractionAt, lastFrameChangeAt) = (
+                device.screenSize ?? .zero, .zero, nil, nil
+            )
             stopRendering(releaseSurface: true)
         }
         updateRenderLoop()
