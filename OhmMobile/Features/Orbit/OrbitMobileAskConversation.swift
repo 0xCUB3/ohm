@@ -1,3 +1,4 @@
+import OhmCore
 import SwiftUI
 
 /// A chat's turns, or why there can be none. The Ask tab and the address field
