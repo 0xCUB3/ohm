@@ -267,13 +267,12 @@ struct OrbitMobileChatReturnChip: View {
     let onDismiss: () -> Void
     @State private var hapticCount = 0
 
-    private var title: String {
+    private var namedTitle: String? {
         let trimmed = chat.title.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, trimmed != String(localized: "New Chat") else {
-            return String(localized: "Back to Chat")
-        }
-        return trimmed
+        return trimmed.isEmpty || trimmed == String(localized: "New Chat") ? nil : trimmed
     }
+
+    private var title: String { namedTitle ?? String(localized: "Back to Chat") }
 
     // MARK: - Body
 
@@ -304,10 +303,7 @@ struct OrbitMobileChatReturnChip: View {
             }
             .buttonStyle(.plain)
             .hoverEffect(.highlight)
-            .accessibilityLabel(
-                chatTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                    ? Text("Back to Chat") : Text("Back to \(title)")
-            )
+            .accessibilityLabel(namedTitle.map { Text("Back to \($0)") } ?? Text("Back to Chat"))
 
             Button("Dismiss", systemImage: "xmark") {
                 hapticCount += 1
