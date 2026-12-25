@@ -69,7 +69,8 @@ public struct AgentTabSummary: Sendable, Codable, Identifiable, Hashable {
         copiedURLString = try c.decodeIfPresent(String.self, forKey: .copiedURLString)
     }
 
-    /// Newer flags are written only when true so tab lists stay compact for models.
+    /// Default flags and engine are omitted so tab lists stay compact for models.
+    /// Keep `isPrivate`, `isActive`, and `copiedURLString` present for `OhmDaemon`'s `DaemonLiveTabSummary`.
     public func encode(to encoder: Encoder) throws {
         var c = encoder.container(keyedBy: CodingKeys.self)
         try c.encode(id, forKey: .id)
@@ -77,8 +78,7 @@ public struct AgentTabSummary: Sendable, Codable, Identifiable, Hashable {
         try c.encode(urlString, forKey: .urlString)
         try c.encode(isPrivate, forKey: .isPrivate)
         try c.encode(isActive, forKey: .isActive)
-        try c.encode(isBackground, forKey: .isBackground)
-        try c.encode(engine, forKey: .engine)
+        if engine != .webkit { try c.encode(engine, forKey: .engine) }
         try c.encodeIfPresent(spaceID, forKey: .spaceID)
         for (name, key) in [
             (spaceName, CodingKeys.spaceName), (splitSide, .splitSide), (customTitle, .customTitle),
@@ -87,8 +87,8 @@ public struct AgentTabSummary: Sendable, Codable, Identifiable, Hashable {
             try c.encodeIfPresent(name, forKey: key)
         }
         for (flag, key) in [
-            (isPinned, CodingKeys.isPinned), (isMuted, .isMuted), (isPlayingAudio, .isPlayingAudio),
-            (isAgentTab, .isAgentTab), (isHiddenCopy, .isHiddenCopy),
+            (isBackground, CodingKeys.isBackground), (isPinned, .isPinned), (isMuted, .isMuted),
+            (isPlayingAudio, .isPlayingAudio), (isAgentTab, .isAgentTab), (isHiddenCopy, .isHiddenCopy),
         ] where flag {
             try c.encode(true, forKey: key)
         }

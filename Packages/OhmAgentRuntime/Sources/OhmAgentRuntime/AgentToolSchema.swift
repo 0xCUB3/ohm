@@ -482,7 +482,7 @@ public enum AgentDispatchError: Error, Sendable, Equatable, CustomStringConverti
 public enum AgentToolCatalog {
     public static let requestSecretToolName = "request_secret"
 
-    private static let intentDescription = "Short user-visible step label; no secrets."
+    private static let intentDescription = "Step label"
 
     private static func prop(
         _ type: String, _ desc: String? = nil, default dflt: Any? = nil, min: Int? = nil, max: Int? = nil,
@@ -1375,7 +1375,7 @@ public actor AgentToolDispatcher {
         let requested =
             ((Self.str("format", args))?.lowercased()).flatMap {
                 $0 == "jpg" ? .jpeg : ScreenshotFormat(rawValue: $0)
-            } ?? .png
+            } ?? .jpeg
         let isFullPage = Self.flag("fullPage", args)
         let (ref, selector, shows) = (
             Self.str("ref", args), Self.str("selector", args), Self.flag("show", args)
@@ -1465,34 +1465,49 @@ public actor AgentToolDispatcher {
             throw Self.invalid("`level` must be all, log, info, warn, error, or debug")
         }
         let limit = Self.listLimit(args["limit"])
-        let entries = try await bridge.consoleEntries(
+        let entries: [[String: Any]] = try await bridge.consoleEntries(
             tabID: tabID, level: level, limit: limit, clear: Self.flag("clear", args)
-        ).filter { level == nil || $0.level == level }.suffix(limit).map {
-            AgentConsoleEntry(
-                level: $0.level, message: Self.redactTelemetry($0.message),
-                source: $0.source.map(Self.redactTelemetry), timestampMs: $0.timestampMs)
+        ).filter { level == nil || $0.level == level }.suffix(limit).map { entry in
+            var item: [String: Any] = [
+                "level": entry.level.rawValue,
+                "message": Self.redactTelemetry(entry.message),
+                "timestampMs": Self.integerMs(entry.timestampMs),
+            ]
+            if let source = entry.source { item["source"] = Self.redactTelemetry(source) }
+            return item
         }
-        return try await encodeTelemetry(Array(entries), tabID: tabID, bridge: bridge)
+        return try await encodeTelemetry(entries, tabID: tabID, bridge: bridge)
     }
     private func executeNetwork(args: [String: Any]) async throws -> String {
         let (bridge, tabID) = try await tabToUse(from: args)
         let statusMin = Self.intArg(args["statusMin"] ?? args["status"])
         let urlContains = (Self.str("urlContains", args)).flatMap { $0.isEmpty ? nil : $0 }
         let limit = Self.listLimit(args["limit"])
-        let entries = try await bridge.networkEntries(
+        // Pre-filter status before redaction, redact URL before urlContains to prevent secret-guessing oracles,
+        // and defer errorText redaction until after slicing to limit.
+        let entries: [[String: Any]] = try await bridge.networkEntries(
             tabID: tabID, statusMin: statusMin, urlContains: nil, limit: urlContains == nil ? limit : 500,
             clear: Self.flag("clear", args)
-        ).map {
-            AgentNetworkEntry(
-                method: $0.method, url: Self.redactTelemetry($0.url), status: $0.status,
-                resourceType: $0.resourceType, mimeType: $0.mimeType, durationMs: $0.durationMs,
-                transferSize: $0.transferSize, errorText: $0.errorText.map(Self.redactTelemetry),
-                timestampMs: $0.timestampMs)
-        }.filter { entry in
-            (statusMin.map { entry.errorText != nil || (entry.status ?? 0) >= $0 } ?? true)
-                && (urlContains.map { entry.url.localizedCaseInsensitiveContains($0) } ?? true)
-        }.suffix(limit)
-        return try await encodeTelemetry(Array(entries), tabID: tabID, bridge: bridge)
+        ).compactMap { entry -> (AgentNetworkEntry, String)? in
+            guard statusMin.map({ entry.errorText != nil || (entry.status ?? 0) >= $0 }) ?? true else { return nil }
+            let safeURL = Self.redactTelemetry(entry.url)
+            guard urlContains.map({ safeURL.localizedCaseInsensitiveContains($0) }) ?? true else { return nil }
+            return (entry, safeURL)
+        }.suffix(limit).map { entry, safeURL in
+            var item: [String: Any] = [
+                "method": entry.method,
+                "url": safeURL,
+                "timestampMs": Self.integerMs(entry.timestampMs),
+            ]
+            if let status = entry.status { item["status"] = status }
+            if let resourceType = entry.resourceType { item["resourceType"] = resourceType }
+            if let mimeType = entry.mimeType { item["mimeType"] = mimeType }
+            if let durationMs = entry.durationMs { item["durationMs"] = durationMs }
+            if let transferSize = entry.transferSize { item["transferSize"] = transferSize }
+            if let errorText = entry.errorText { item["errorText"] = Self.redactTelemetry(errorText) }
+            return item
+        }
+        return try await encodeTelemetry(entries, tabID: tabID, bridge: bridge)
     }
 
     // MARK: - Private Secrets
@@ -1750,19 +1765,29 @@ public actor AgentToolDispatcher {
             }
             return Self.json(payload)
         case "device_snapshot":
-            return try encodeCodable(
-                try await devices.snapshot(
-                    deviceID: id, interactiveOnly: Self.flag("interactiveOnly", args),
-                    diffFromPrevious: Self.flag("diff", args, true), maxDepth: Self.int("maxDepth", args)))
+            let snap = try await devices.snapshot(
+                deviceID: id, interactiveOnly: Self.flag("interactiveOnly", args),
+                diffFromPrevious: Self.flag("diff", args, true), maxDepth: Self.int("maxDepth", args))
+            var payload: [String: Any] = [
+                "deviceId": snap.deviceID, "text": snap.text,
+                "isDiff": snap.isDiff, "unchangedCount": snap.unchangedCount,
+            ]
+            if snap.truncated { payload["truncated"] = true }
+            if let reason = snap.fallbackReason { payload["fallbackReason"] = reason }
+            return Self.json(payload)
         case "device_act":
             return try encodeCodable(
                 try await devices.act(deviceID: id, action: try Self.parseDeviceAction(args), owner: owner))
         case "device_logs":
-            return try encodeCodable(
-                try await devices.logs(
-                    deviceID: id, lastSeconds: Self.int("lastSeconds", args) ?? 30,
-                    maxLines: Self.int("maxLines", args) ?? 120, maxChars: Self.int("maxChars", args) ?? 8_000,
-                    filter: Self.str("filter", args)))
+            let entries = try await devices.logs(
+                deviceID: id, lastSeconds: Self.int("lastSeconds", args) ?? 30,
+                maxLines: Self.int("maxLines", args) ?? 120, maxChars: Self.int("maxChars", args) ?? 8_000,
+                filter: Self.str("filter", args))
+            return Self.json([
+                "deviceId": id,
+                "text": entries.map(\.line).joined(separator: "\n"),
+                "lineCount": entries.count,
+            ])
         case "device_screenshot":
             let format: ScreenshotFormat = (Self.str("format", args))?.lowercased() == "png" ? .png : .jpeg
             let shot = try await devices.screenshot(
@@ -1876,24 +1901,24 @@ public actor AgentToolDispatcher {
                 expanded.formUnion(group.targets)
             }
         }
-        var scored: [(score: Int, def: AgentToolDefinition, summary: String)] = []
+        var scored: [(score: Int, def: AgentToolDefinition, description: String)] = []
         for def in candidates {
-            let summary = Self.oneLineSummary(pack.description(ofTool: def.name))
-            let (nameLower, summaryLower) = (def.name.lowercased(), summary.lowercased())
+            let description = pack.description(ofTool: def.name)
+            let (nameLower, descriptionLower) = (def.name.lowercased(), description.lowercased())
             let schemaLower = def.inputSchemaJSON.lowercased()
             var score = nameLower == lowerQuery ? 100 : (nameLower.contains(lowerQuery) ? 40 : 0)
             for term in terms {
                 score += nameLower == term ? 60 : (nameLower.contains(term) ? 20 : 0)
-                if summaryLower.contains(term) { score += 8 }
+                if descriptionLower.contains(term) { score += 8 }
                 score += schemaLower.contains("\"\(term)\"") ? 6 : (schemaLower.contains(term) ? 2 : 0)
             }
             for alias in expanded where nameLower.contains(alias) { score += 12 }
-            if score > 0 { scored.append((score, def, summary)) }
+            if score > 0 { scored.append((score, def, description)) }
         }
         scored.sort { $0.score != $1.score ? $0.score > $1.score : $0.def.name < $1.def.name }
         let top = scored.prefix(limit).map { entry -> [String: Any] in
             var item: [String: Any] = [
-                "name": entry.def.name, "summary": entry.summary,
+                "name": entry.def.name, "summary": entry.description,
                 "inputSchema": OhmJSON.parseObject(entry.def.inputSchemaJSON) ?? ["type": "object"],
             ]
             if entry.def.isReadOnly { item["readOnly"] = true }
@@ -2049,7 +2074,7 @@ public actor AgentToolDispatcher {
         let maxChars = max(Self.int("maxChars", args) ?? (fetchTop > 1 ? 3_800 : 10_000), 1)
         let allowedOrigins = await redirectOrigins(context: context)
         var responses = await BrowserFetchService.searchMany(
-            queries: queries, limit: max(Self.int("limit", args) ?? 8, 1), fetchTop: fetchTop,
+            queries: queries, limit: min(max(Self.int("limit", args) ?? 8, 1), 30), fetchTop: fetchTop,
             grep: Self.optionalTrimmed(Self.str("grep", args)), maxChars: maxChars)
         for index in responses.indices where responses[index].fetched != nil {
             await recoverBlockedPages(
@@ -2057,7 +2082,9 @@ public actor AgentToolDispatcher {
                 allowedOrigins: allowedOrigins)
         }
         finishUntrustedRead(responses.flatMap { $0.hits.map(\.url) }, context: context)
-        return args["queries"] != nil ? try encodeCodable(responses) : try encodeCodable(responses[0])
+        return args["queries"] != nil
+            ? OhmJSON.string(responses.map(Self.compactSearchResponse))
+            : Self.json(Self.compactSearchResponse(responses[0]))
     }
     private func executeFetch(args: [String: Any], context: AgentPolicyContext) async throws -> String {
         let rawURLs = try Self.stringListOrSingle(
@@ -2068,7 +2095,7 @@ public actor AgentToolDispatcher {
             }
         }
         let isBatch = rawURLs.count > 1
-        let maxChars = max(Self.int("maxChars", args) ?? (isBatch ? 4_500 : 12_000), 1)
+        let maxChars = min(max(Self.int("maxChars", args) ?? (isBatch ? 4_500 : 12_000), 1), 40_000)
         let maxLinks = max(Self.int("maxLinks", args) ?? (isBatch ? 12 : 40), 0)
         let allowedOrigins = await redirectOrigins(context: context)
         var pages = await BrowserFetchService.fetchMany(
@@ -2079,7 +2106,19 @@ public actor AgentToolDispatcher {
             in: &pages, context: context, maxChars: max(maxChars, 18_000), maxLinks: maxLinks,
             allowedOrigins: allowedOrigins)
         finishUntrustedRead(pages.map(\.finalURL), context: context)
-        return args["urls"] != nil ? try encodeCodable(pages) : try encodeCodable(pages[0])
+        return args["urls"] != nil
+            ? OhmJSON.string(pages.map(Self.compactFetchedPage))
+            : Self.json(Self.compactFetchedPage(pages[0]))
+    }
+    private static func compactFetchedPage(_ page: BrowserFetchService.FetchedPage) -> [String: Any] {
+        var obj = OhmJSON.object(page) as? [String: Any] ?? [:]
+        if page.finalURL == page.url { obj.removeValue(forKey: "finalURL") }
+        return obj
+    }
+    private static func compactSearchResponse(_ response: BrowserFetchService.SearchResponse) -> [String: Any] {
+        var obj = OhmJSON.object(response) as? [String: Any] ?? [:]
+        if let fetched = response.fetched { obj["fetched"] = fetched.map(compactFetchedPage) }
+        return obj
     }
 
     /// Marks the turn untrusted and puts the sites of `addresses` in scope, unless it already read a signed-in page.
@@ -2269,12 +2308,15 @@ public actor AgentToolDispatcher {
         output["signIn"] = await bridge.signInHint(tabID: tabID)
         return output
     }
-    private func encodeTelemetry<T: Encodable>(
-        _ entries: [T], tabID: UUID, bridge: any OhmBrowserBridge
+    private static func integerMs(_ value: Double) -> Int64 {
+        value.isFinite ? Int64(value.rounded()) : 0
+    }
+    private func encodeTelemetry(
+        _ entries: [[String: Any]], tabID: UUID, bridge: any OhmBrowserBridge
     ) async throws -> String {
         let tabURL = await resolveTabURLString(tabID: tabID, bridge: bridge)
         recordReadOrigin(Self.strictCanonicalOrigin(forURLString: tabURL))
-        return Self.json(["tabID": tabID.uuidString, "count": entries.count, "entries": OhmJSON.object(entries)])
+        return Self.json(["tabID": tabID.uuidString, "count": entries.count, "entries": entries])
     }
     private static func mayNavigate(action rawAction: String) -> Bool {
         let lower = rawAction.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
@@ -3024,10 +3066,10 @@ public actor AgentToolDispatcher {
     private static let readOnlyTools: Set<String> = [
         "browser_tabs", "browser_search", "browser_fetch", "browser_snapshot", "browser_read", "browser_transcript",
         "browser_screenshot", "browser_spaces", "browser_menu", "browser_repl", "browser_console",
-        "browser_network", "memory_recall", "memory_search", "memory_read",
+        "browser_network", "memory_recall", "memory_search", "memory_read", "activity_recent", "activity_search",
         "workspace_locate", "workspace_list", "workspace_read",
         "orchestrator_capabilities", "delegate_task", "task_status", "thread_list", "thread_read",
-        "device_list", "tool_search", "tool_call",
+        "device_list", "device_snapshot", "tool_search", "tool_call",
     ]
 
     private func configureScopeTaintGate(context: AgentPolicyContext) async {
@@ -4180,7 +4222,7 @@ public actor AgentToolDispatcher {
         return Int(d)
     }
     static func doubleArg(_ value: Any?) -> Double? { isBoolean(value) ? nil : finiteNumber(value) }
-    static func listLimit(_ value: Any?) -> Int { max(intArg(value) ?? 50, 1) }
+    static func listLimit(_ value: Any?) -> Int { min(max(intArg(value) ?? 50, 1), 200) }
     private func decodeArguments(_ raw: String) throws -> [String: Any] {
         let trimmed = Self.trimmed(raw)
         if trimmed.isEmpty { return [:] }

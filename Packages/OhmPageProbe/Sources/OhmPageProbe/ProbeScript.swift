@@ -975,7 +975,7 @@ public enum ProbeScript {
         el, fingerprint: fp, origin: docOrigin, frameID, frameChain,
         text: clean(el.textContent).slice(0, 160), docX: r.x + win.scrollX, docY: r.y + win.scrollY
         });
-        refs.push({
+        const refObj = {
         raw,
         generation: REF_GEN,
         frameID,
@@ -989,10 +989,11 @@ public enum ProbeScript {
         isSensitive: sensitive,
         isEditable: editable,
         isSubmitLike: submitLike,
-        href,
-        value: val,
         actions
-        });
+        };
+        if (href != null) refObj.href = href;
+        if (val != null) refObj.value = val;
+        refs.push(refObj);
         let line = '[' + shortRef + '] ' + role;
         if (name) line += ' "' + name.replace(/"/g, '\\\\"') + '"';
         if (stateEl.required || el.getAttribute('aria-required') === 'true') line += ' required';

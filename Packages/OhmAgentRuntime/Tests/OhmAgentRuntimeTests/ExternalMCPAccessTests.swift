@@ -603,7 +603,7 @@ struct NewMCPToolTests {
                 #expect((props?[kCGImagePropertyPixelWidth] as? Int) == 1280, "downscaled for context budgets")
             }
             let direct = await call(AgentToolDispatcher(bridge: browser), "browser_screenshot", [:])
-            #expect(OhmJSON.parseObject(direct.contentJSON)?["base64PNG"] is String)
+            #expect(OhmJSON.parseObject(direct.contentJSON)?["base64JPEG"] is String)
         }
     }
 
@@ -787,6 +787,57 @@ struct NewMCPToolTests {
             id: UUID(), title: "B", urlString: "https://b.example/", isMuted: true, customTitle: "Docs",
             isAgentTab: true)
         #expect(try JSONDecoder().decode(AgentTabSummary.self, from: JSONEncoder().encode(rich)) == rich)
+    }
+
+    @Test(
+        "Compact external MCP catalog serves core tools, omits false annotations, and supports tool_search + tool_call"
+    )
+    func compactExternalMCPCatalogAndAnnotations() async throws {
+        try await withTempDir("ext-compact") { dir in
+            let socketURL = dir.appendingPathComponent("mcp.sock")
+            let browser = DevToolsBridge()
+            let server = OhmUnixMCPServer(
+                socketURL: socketURL, dispatcher: AgentToolDispatcher(bridge: browser),
+                requireNonceHandshake: false, allowWorkspaceTools: false, useCompactToolCatalog: true)
+            try await server.start()
+            defer { Task { await server.stop() } }
+            let fd = try connectRaw(socketURL.path)
+            defer { close(fd) }
+
+            let listReply = try await rawRPC(fd, ["jsonrpc": "2.0", "id": 1, "method": "tools/list"])
+            let tools = try #require((listReply["result"] as? [String: Any])?["tools"] as? [[String: Any]])
+            let names = Set(tools.compactMap { $0["name"] as? String })
+            #expect(names == AgentToolCatalog.coreToolNames.intersection(AgentToolCatalog.mcpToolNames))
+            #expect(!names.contains("delegate_task") && !names.contains("browser_console"))
+            let openTool = try #require(tools.first { $0["name"] as? String == "browser_open" })
+            #expect(openTool["annotations"] == nil)
+            let tabsTool = try #require(tools.first { $0["name"] as? String == "browser_tabs" })
+            let tabsAnnotations = try #require(tabsTool["annotations"] as? [String: Any])
+            #expect(tabsAnnotations["readOnlyHint"] as? Bool == true)
+            #expect(tabsAnnotations["destructiveHint"] == nil && tabsAnnotations["openWorldHint"] == nil)
+
+            let searchReply = try await rawRPC(
+                fd,
+                [
+                    "jsonrpc": "2.0", "id": 2, "method": "tools/call",
+                    "params": ["name": "tool_search", "arguments": ["query": "device_act"]],
+                ])
+            let searchJSON = try #require(OhmJSON.parseObject(toolText(searchReply)))
+            let matches = try #require(searchJSON["matches"] as? [[String: Any]])
+            let deviceAct = try #require(matches.first { $0["name"] as? String == "device_act" })
+            #expect(deviceAct["summary"] as? String == AskPack.current.description(ofTool: "device_act"))
+
+            let callReply = try await rawRPC(
+                fd,
+                [
+                    "jsonrpc": "2.0", "id": 3, "method": "tools/call",
+                    "params": [
+                        "name": "tool_call",
+                        "arguments": ["name": "browser_console", "arguments": ["level": "error"]],
+                    ],
+                ])
+            #expect(!isToolError(callReply) && toolText(callReply).contains("Failed to load /api/user"))
+        }
     }
 
     @Test("OhmJSON escapes hostile strings instead of interpolating them")

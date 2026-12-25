@@ -214,17 +214,17 @@ public enum OhmMCPProtocol {
         let catalog = excludedTools.isEmpty ? baseCatalog : baseCatalog.filter { !excludedTools.contains($0.name) }
         let tools: [[String: Any]] = catalog.map { def in
             let schema = (try? JSONSerialization.jsonObject(with: Data(def.inputSchemaJSON.utf8))) ?? ["type": "object"]
-            return [
+            var tool: [String: Any] = [
                 "name": def.name,
                 "description": pack.description(ofTool: def.name),
                 "inputSchema": schema,
-                "annotations": [
-                    "readOnlyHint": def.isReadOnly,
-                    "destructiveHint": def.isDestructive,
-                    "idempotentHint": def.isIdempotent,
-                    "openWorldHint": false,
-                ],
             ]
+            var annotations: [String: Any] = [:]
+            if def.isReadOnly { annotations["readOnlyHint"] = true }
+            if def.isDestructive { annotations["destructiveHint"] = true }
+            if def.isIdempotent { annotations["idempotentHint"] = true }
+            if !annotations.isEmpty { tool["annotations"] = annotations }
+            return tool
         }
         return ["tools": tools]
     }

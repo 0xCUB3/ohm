@@ -394,7 +394,7 @@ public final class OhmJSREPL: @unchecked Sendable {
     // MARK: - Static Variables
 
     public static let defaultTimeoutSeconds: TimeInterval = 120
-    static let maxOutputCharacters = 256_000
+    static let maxOutputCharacters = 40_000
     static let maxJailedFileBytes = 16 * 1_024 * 1_024
 
     /// What a script that called something there isn't is told.

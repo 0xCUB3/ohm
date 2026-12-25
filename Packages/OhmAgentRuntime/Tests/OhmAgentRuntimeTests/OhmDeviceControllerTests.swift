@@ -1090,6 +1090,24 @@ struct OhmDeviceControllerTests {
             context: AgentPolicyContext(trustDialMode: .look))
         #expect(blockedAct.isError)
 
+        let lookSearch = await dispatcher.dispatch(
+            AgentToolCall(id: "d3", name: "tool_search", argumentsJSON: #"{"query":"*"}"#),
+            context: AgentPolicyContext(trustDialMode: .look))
+        for ro in ["device_snapshot", "activity_recent", "activity_search"] {
+            #expect(lookSearch.contentJSON.contains("\"\(ro)\""))
+        }
+        let privateCtx = AgentPolicyContext(isPrivateSpace: true)
+        #expect(
+            await dispatcher.dispatch(
+                AgentToolCall(id: "d4", name: "device_snapshot", argumentsJSON: #"{"deviceId":"X"}"#),
+                context: privateCtx
+            ).isError)
+        let privateSearch = await dispatcher.dispatch(
+            AgentToolCall(id: "d5", name: "tool_search", argumentsJSON: #"{"query":"*"}"#), context: privateCtx)
+        for ro in ["device_snapshot", "activity_recent", "activity_search"] {
+            #expect(!privateSearch.contentJSON.contains("\"\(ro)\""))
+        }
+
         for cmd in ["device", "schedule"] {
             #expect(OhmCLIArgParser.routeTopLevel([cmd, "list"]) == .subcommand(cmd, ["list"]))
         }

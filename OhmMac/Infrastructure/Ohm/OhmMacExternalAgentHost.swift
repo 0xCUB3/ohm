@@ -167,6 +167,7 @@ final class OhmMacExternalAgentHost {
             Darwin.close(markerFD)
             let server = OhmUnixMCPServer(
                 socketURL: socket, sessionNonce: key,
+                useCompactToolCatalog: true,
                 dispatcherFactory: { [weak self] in
                     await self?.dispatcher(for: $0, artifacts: artifacts) ?? AgentToolDispatcher()
                 },

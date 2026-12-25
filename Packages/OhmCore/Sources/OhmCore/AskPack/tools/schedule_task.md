@@ -1,1 +1,1 @@
-Manage scheduled tasks (`list`, `create`, `update`, `pause`, `resume`, `delete`, `run_now`) with `interval`, `fixed_time`, or `once`, optional `gateScript` (skip LLM on non-zero exit), and `sendMode` (`queue` or `auto`).
+Manage scheduled tasks (`list`, `create`, `update`, `pause`, `resume`, `delete`, `run_now`) with `interval`, `fixed_time`, or `once` and `sendMode` (`queue` or `auto`).

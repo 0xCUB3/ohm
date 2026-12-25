@@ -409,7 +409,7 @@ struct AgentToolSchemaHardeningTests {
         #expect(AgentToolDispatcher.listLimit(Double.nan) == 50)
         #expect(AgentToolDispatcher.listLimit(Double.infinity) == 50)
         #expect(AgentToolDispatcher.listLimit(1e30) == 50)
-        #expect(AgentToolDispatcher.listLimit(99_999) == 99_999)
+        #expect(AgentToolDispatcher.listLimit(99_999) == 200)
     }
 
     @Test("Approval requests carry canonical sourceOrigin preferring lastCredentialedOrigin")
