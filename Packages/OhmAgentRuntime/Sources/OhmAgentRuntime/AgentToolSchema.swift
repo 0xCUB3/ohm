@@ -574,8 +574,8 @@ public enum AgentToolCatalog {
         let watch = en(["watch", "unwatch", "list"])
         let iso = en(["shared", "worktree"], "shared")
         let act: [String: Any] = [
-            "ref": s, "text": s, "x": n, "y": n, "toRef": s, "toX": n, "toY": n, "paths": arr(s), "clearFirst": b,
-            "fileName": s, "contentBase64": s,
+            "ref": s, "selector": s, "role": s, "name": s, "text": s, "x": n, "y": n, "toRef": s, "toX": n, "toY": n,
+            "paths": arr(s), "clearFirst": b, "fileName": s, "contentBase64": s,
             "action": en([
                 "click", "doubleclick", "rightclick", "drag", "fill", "type", "press", "select", "hover", "focus",
                 "scroll", "upload", "accept", "dismiss",
@@ -630,6 +630,8 @@ public enum AgentToolCatalog {
                 "browser_screenshot",
                 [
                     "annotated": f, "fullPage": f, "ref": str("Target element"), "selector": s, "part": int(1),
+                    "width": int(min: 240, max: 3840, "Viewport width in CSS px (renders in a hidden copy)"),
+                    "colorScheme": en(["light", "dark"], nil, "Color scheme override (renders in a hidden copy)"),
                     "format": en(["jpeg", "png", "pdf"], "jpeg"),
                     "show": bool(false, "Save sharp image; include returned markdown"),
                 ], additional: false, tab: true),
@@ -1475,10 +1477,24 @@ public actor AgentToolDispatcher {
         let (ref, selector, shows) = (
             Self.str("ref", args), Self.str("selector", args), Self.flag("show", args)
         )
+        let viewportWidth = Self.int("width", args).map { min(max($0, 240), 3840) }
+        let colorScheme: String?
+        if let rawScheme = Self.optionalNonEmpty(Self.str("colorScheme", args)) {
+            let lower = rawScheme.lowercased()
+            guard lower == "light" || lower == "dark" else {
+                throw Self.invalid("`colorScheme` must be 'light' or 'dark'")
+            }
+            colorScheme = lower
+        } else {
+            colorScheme = nil
+        }
         let isPart = ref != nil || selector != nil
+        let needsCustomView = viewportWidth != nil || colorScheme != nil
         let picture =
-            shows || isPart
-            ? try await bridge.picture(tabID: tabID, fullPage: isFullPage, ref: ref, selector: selector) : nil
+            shows || isPart || needsCustomView
+            ? try await bridge.picture(
+                tabID: tabID, fullPage: isFullPage, ref: ref, selector: selector,
+                viewportWidth: viewportWidth, colorScheme: colorScheme) : nil
         var rawData =
             if let picture { picture.data } else {
                 try await bridge.screenshot(tabID: tabID, annotated: annotated, fullPage: isFullPage)
@@ -1488,6 +1504,9 @@ public actor AgentToolDispatcher {
         if isFullPage, !isPart {
             (rawData, parts) = await ScreenshotScaler.part(Self.int("part", args) ?? 1, of: rawData)
             side = 1_800
+        } else if let viewportWidth {
+            let height = viewportWidth <= 500 ? 844 : (viewportWidth <= 900 ? 1024 : 900)
+            side = max(viewportWidth, height)
         } else if let size = try? await bridge.evaluateReadOnly(tabID: tabID, expression: Self.viewportQuery),
             let longest = (try? Self.jsonDecoder.decode([Int].self, from: Data(size.utf8)))?.max(), longest > 0
         {
@@ -2619,21 +2638,33 @@ public actor AgentToolDispatcher {
         guard action != "drag" || place.to != nil || place.toRef != nil else {
             throw Self.invalid("drag needs `toRef`, or `toX` and `toY`")
         }
+        let selector = Self.optionalNonEmpty(Self.str("selector", args))
+        let role = Self.optionalNonEmpty(Self.str("role", args))
+        let name = Self.optionalNonEmpty(Self.str("name", args))
         let ref: String
+        var resolvedByQuery = false
+        var fallbackQuery: (selector: String?, role: String?, name: String?)?
         if let given = Self.optionalNonEmpty(Self.str("ref", args)) {
             ref = given
+            if selector != nil || role != nil || name != nil {
+                fallbackQuery = (selector, role, name)
+            }
+        } else if selector != nil || role != nil || name != nil {
+            ref = try await bridge.resolveRef(selector: selector, role: role, name: name, in: tabID)
+            resolvedByQuery = true
         } else if place.at != nil || action == "press" || action == "type" {
             let found = try await bridge.ref(at: place.at, tabID: tabID)
             place.found = found
             ref = found.raw
         } else {
-            throw Self.invalid("Give `ref`, or `x` and `y`")
+            throw Self.invalid("Give `ref`, `selector`, `role`/`name`, or `x` and `y`")
         }
         let text = try await resolveActionText(
             rawAction: rawAction, args: args, tabID: tabID, bridge: bridge, context: context)
         return try await performValidatedAction(
             toolName: toolName, tabID: tabID, ref: ref, rawAction: rawAction, text: text,
-            clearFirstOverride: args["clearFirst"] as? Bool, place: place, bridge: bridge, context: context)
+            clearFirstOverride: args["clearFirst"] as? Bool, place: place, bridge: bridge, context: context,
+            resolvedByQuery: resolvedByQuery, fallbackQuery: fallbackQuery)
     }
     private func answerDialog(
         _ action: String, text: String?, toolName: String, tabID: UUID, bridge: any OhmBrowserBridge,
@@ -3921,10 +3952,20 @@ public actor AgentToolDispatcher {
         "click", "doubleclick", "rightclick", "drag", "type", "press", "select", "hover", "focus", "scroll", "upload",
     ]
 
+    private static func isStaleRefMessage(_ message: String) -> Bool {
+        let lower = message.lowercased()
+        return lower.contains("ref not found or expired")
+            || lower.contains("disconnected from dom")
+            || lower.contains("fingerprint mutated")
+            || lower.contains("is stale")
+            || lower.contains("was not found in generation")
+    }
+
     private func performValidatedAction(
         toolName: String, tabID: UUID, ref: String, rawAction: String, text: String?,
         clearFirstOverride: Bool?, place: AgentActPlace = AgentActPlace(), bridge: any OhmBrowserBridge,
-        context: AgentPolicyContext
+        context: AgentPolicyContext, resolvedByQuery: Bool = false,
+        fallbackQuery: (selector: String?, role: String?, name: String?)? = nil
     ) async throws -> AgentActResult {
         let trimmed = rawAction.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         let action = trimmed == "fill" ? "type" : trimmed
@@ -3944,7 +3985,7 @@ public actor AgentToolDispatcher {
             refs?.first { $0.raw == ref } ?? refs?.first { Self.refMatches($0, target: ref) }
         }
         var matchedRef = findRef(in: latestRefsByTabID[tabID])
-        if matchedRef == nil, place.found == nil {
+        if matchedRef == nil, place.found == nil, !resolvedByQuery {
             for interactiveOnly in [true, false] where matchedRef == nil {
                 if let snap = try? await bridge.snapshot(
                     tabID: tabID, interactiveOnly: interactiveOnly, showHidden: false, selector: nil, rootRef: nil)
@@ -3954,7 +3995,8 @@ public actor AgentToolDispatcher {
                 }
             }
         }
-        let expectedGeneration = place.found != nil ? nil : latestGenerationByTabID[tabID]
+        let priorRef = matchedRef
+        let expectedGeneration = (place.found != nil || resolvedByQuery) ? nil : latestGenerationByTabID[tabID]
         let resolvedRef = matchedRef?.raw ?? ref
         let isClick = action == "click" || action == "doubleclick"
         let mutates = !["hover", "focus", "scroll", "rightclick"].contains(action)
@@ -4026,9 +4068,47 @@ public actor AgentToolDispatcher {
         if matchedRef?.isSensitive == true { markCredentialed(origin: targetOrigin) }
         try await checkStillAllowed(toolName, context: context)
         try await refuseTakenOut(tabID)
-        let result = try await bridge.act(
-            tabID: tabID, ref: resolvedRef, action: action, text: text,
-            clearFirst: clearFirstOverride ?? (trimmed == "fill"), expectedGeneration: expectedGeneration, place: place)
+        let clearFirst = clearFirstOverride ?? (trimmed == "fill")
+        let retryQuery: (selector: String?, role: String?, name: String?)? =
+            if let fallbackQuery {
+                fallbackQuery
+            } else if !resolvedByQuery, let priorRef, !priorRef.role.isEmpty, !priorRef.name.isEmpty {
+                (selector: nil, role: priorRef.role, name: priorRef.name)
+            } else {
+                nil
+            }
+        let result: AgentActResult
+        do {
+            result = try await bridge.act(
+                tabID: tabID, ref: resolvedRef, action: action, text: text,
+                clearFirst: clearFirst, expectedGeneration: expectedGeneration, place: place)
+        } catch {
+            if let query = retryQuery, Self.isStaleRefMessage("\(error)"),
+                let freshRef = try? await bridge.resolveRef(
+                    selector: query.selector, role: query.role, name: query.name, in: tabID)
+            {
+                try await checkStillAllowed(toolName, context: context)
+                try await refuseTakenOut(tabID)
+                let retried = try await bridge.act(
+                    tabID: tabID, ref: freshRef, action: action, text: text,
+                    clearFirst: clearFirst, expectedGeneration: nil, place: place)
+                if retried.ok { invalidatePendingGrantsOnMutation() }
+                return retried
+            }
+            throw error
+        }
+        if !result.ok, let query = retryQuery, Self.isStaleRefMessage(result.detail),
+            let freshRef = try? await bridge.resolveRef(
+                selector: query.selector, role: query.role, name: query.name, in: tabID)
+        {
+            try await checkStillAllowed(toolName, context: context)
+            try await refuseTakenOut(tabID)
+            let retried = try await bridge.act(
+                tabID: tabID, ref: freshRef, action: action, text: text,
+                clearFirst: clearFirst, expectedGeneration: nil, place: place)
+            if retried.ok { invalidatePendingGrantsOnMutation() }
+            return retried
+        }
         if result.ok { invalidatePendingGrantsOnMutation() }
         return result
     }
@@ -4114,7 +4194,8 @@ public actor AgentToolDispatcher {
     private func tabMeant(by args: [String: Any], bridge: any OhmBrowserBridge, acts: Bool) async -> UUID? {
         let tabs = await visibleTabs(on: bridge)
         let used = usedTab.flatMap { u in tabs.contains { $0.id == u.id } ? u : nil }
-        if args["ref"] != nil || args["actions"] != nil, let outlinedTabID,
+        if args["ref"] != nil || args["selector"] != nil || args["role"] != nil || args["name"] != nil
+            || args["actions"] != nil, let outlinedTabID,
             tabs.contains(where: { $0.id == outlinedTabID })
         {
             return outlinedTabID

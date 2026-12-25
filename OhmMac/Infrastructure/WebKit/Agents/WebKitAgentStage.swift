@@ -31,11 +31,15 @@ final class WebKitAgentStage {
     private static let occlusionSelector = NSSelectorFromString("_setWindowOcclusionDetectionEnabled:")
     private static let topChromeHeight: CGFloat = 52
     private static let defaultWindowInset = CGPoint(x: 40, y: 40)
+    private static let activeStages = NSMapTable<NSView, WebKitAgentStage>.weakToWeakObjects()
 
     // MARK: - Variables
 
     private weak var webView: WKWebView?
     private let size: CGSize
+    private var configuredSize: CGSize?
+    private var appearance: NSAppearance?
+    private let originalAppearance: NSAppearance?
     private var window: StageWindow?
     private var isHeld = true
 
@@ -44,6 +48,8 @@ final class WebKitAgentStage {
     init(for webView: WKWebView, size: CGSize) {
         self.webView = webView
         self.size = size
+        self.originalAppearance = webView.appearance
+        Self.activeStages.setObject(self, forKey: webView)
         Self.detectOcclusion(false, of: webView)
         (webView as? BrowserDesktopWebView)?.onWindowChange = { [weak self] in
             // The view has yet to finish moving when its window changes.
@@ -54,11 +60,45 @@ final class WebKitAgentStage {
 
     // MARK: - Actions
 
+    @discardableResult
+    static func configure(for view: NSView, size: CGSize?, appearance: NSAppearance?) -> Bool {
+        guard let stage = activeStages.object(forKey: view) else { return false }
+        stage.configure(size: size, appearance: appearance)
+        return true
+    }
+
+    /// Updates a staged page's viewport size and/or effective appearance without affecting other windows.
+    func configure(size: CGSize?, appearance: NSAppearance?) {
+        if let size, size.width >= 1, size.height >= 1 {
+            configuredSize = size
+        } else if size == nil {
+            configuredSize = nil
+        }
+        self.appearance = appearance
+        guard let webView else { return }
+        if let window {
+            if let targetSize = configuredSize ?? (size == nil ? self.size : nil) {
+                let referenceWindow = Self.activeReferenceWindow()
+                let screen = window.screen ?? referenceWindow?.screen ?? NSScreen.main ?? NSScreen.screens.first
+                let contentRect = Self.contentRect(size: targetSize, matching: referenceWindow, on: screen)
+                window.setFrame(window.frameRect(forContentRect: contentRect), display: false)
+                webView.frame = CGRect(origin: .zero, size: targetSize)
+            }
+            window.appearance = appearance
+        }
+        webView.appearance = appearance ?? originalAppearance
+        webView.layoutSubtreeIfNeeded()
+    }
+
     /// Lets the page go back to resting where it is, or in no window.
     func end() {
         isHeld = false
+        configuredSize = nil
+        appearance = nil
         guard let webView else { return close() }
+        Self.activeStages.removeObject(forKey: webView)
         (webView as? BrowserDesktopWebView)?.onWindowChange = nil
+        webView.appearance = originalAppearance
         Self.detectOcclusion(true, of: webView)
         if webView.window === window { webView.removeFromSuperview() }
         close()
@@ -80,7 +120,7 @@ final class WebKitAgentStage {
     private func stage(_ webView: WKWebView) {
         // A host that let the view go for a moment, as in a tab switch, may still hold it out of a window.
         guard webView.superview == nil || webView.superview?.window == nil else { return }
-        let contentSize = webView.frame.isEmpty ? size : webView.frame.size
+        let contentSize = configuredSize ?? (webView.frame.isEmpty ? size : webView.frame.size)
         let referenceWindow = Self.activeReferenceWindow()
         let screen = referenceWindow?.screen ?? NSScreen.main ?? NSScreen.screens.first
         let contentRect = Self.contentRect(size: contentSize, matching: referenceWindow, on: screen)
@@ -89,6 +129,8 @@ final class WebKitAgentStage {
         // Place the window at the target screen's global coordinates so backingScaleFactor, screenX/Y,
         // and outerHeight > innerHeight reflect the active browser display.
         window.setFrame(window.frameRect(forContentRect: contentRect), display: false)
+        window.appearance = appearance
+        webView.appearance = appearance ?? originalAppearance
         webView.translatesAutoresizingMaskIntoConstraints = true
         webView.frame = CGRect(origin: .zero, size: contentSize)
         webView.alphaValue = 1

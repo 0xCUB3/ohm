@@ -71,10 +71,10 @@ struct OhmCLI {
           ohm console [--tab <id>] [--level all|log|info|warn|error|debug] [--limit <n>] [--clear] [--json]
           ohm network [--tab <id>] [--status <min>] [--url-contains <s>] [--limit <n>] [--verbose] [--clear] [--json]
           ohm inspect [--tab <id>] [--ref <ref>] [--selector <css>] [--x <n> --y <n>] [--json]
-          ohm act <ref> <click|fill|type|press|select|hover|focus|scroll|upload> [text|path...] [--path <file>]... [--tab <id>] [--json]
+          ohm act (<ref> | --selector <css> | --role <role> [--name <text>] | --name <text>) <click|fill|type|press|select|hover|focus|scroll|upload> [text|path...] [--path <file>]... [--tab <id>] [--json]
           ohm repl <js-code>
           ohm browse script [-e <code> | --file <path>] [--close]
-          ohm screenshot [--tab <id>] [--annotated] [--format jpeg|png] [--out <path>] [--json]
+          ohm screenshot [--tab <id>] [--annotated] [--width <px>] [--color-scheme light|dark] [--format jpeg|png] [--out <path>] [--json]
           ohm devices [list | host --on|--off | pair [<invite-url>] | access <device> tabs|ask | revoke <device> | tabs <device> | open <device> <url> | send <device> <prompt> [--cwd <path>] [--session <id>] | steer <device> <session-id> <prompt> | stop <device> <session-id>] [--json]
           ohm sync [status | on | off] [--json]
           ohm adblock [status | lists | rules | on | off | update | add <url|file>... | enable <list>... | disable <list>...
@@ -658,16 +658,43 @@ struct OhmCLI {
         }
     }
 
+    private static let actVerbs: Set<String> = [
+        "click", "doubleclick", "rightclick", "drag", "fill", "type", "press", "select", "hover", "focus", "scroll",
+        "upload", "accept", "dismiss",
+    ]
+
     private static func handleAct(_ args: [String], target: OhmLiveTarget) {
         let usage =
-            "Usage: ohm act <ref> <click|fill|type|press|select|hover|focus|scroll|upload> [text|path...] [--path <file>]... [--tab <id>] [--json]"
+            "Usage: ohm act (<ref> | --selector <css> | --role <role> [--name <text>] | --name <text>) <click|fill|type|press|select|hover|focus|scroll|upload> [text|path...] [--path <file>]... [--tab <id>] [--json]"
         let parsed = parseFlags(
-            args, bools: ["--json"], valued: ["--tab", "--path", "--file"], aliases: ["--file": "--path"], usage: usage)
-        guard parsed.positional.count >= 2 else { fail(usage, code: 2) }
-        let action = parsed.positional[1]
-        let extra = Array(parsed.positional.dropFirst(2))
-        var arguments: [String: Any] = ["ref": parsed.positional[0], "action": action, "returnSnapshot": true]
-        parsed.copy(strings: ["--tab": "tabID"], to: &arguments)
+            args, bools: ["--json"], valued: ["--tab", "--path", "--file", "--selector", "--role", "--name"],
+            aliases: ["--file": "--path"], usage: usage)
+        let hasQuery =
+            parsed.value("--selector") != nil || parsed.value("--role") != nil || parsed.value("--name") != nil
+        let ref: String?
+        let action: String
+        let extra: [String]
+        if hasQuery {
+            guard !parsed.positional.isEmpty else { fail(usage, code: 2) }
+            if parsed.positional.count >= 2 && !actVerbs.contains(parsed.positional[0].lowercased()) {
+                ref = parsed.positional[0]
+                action = parsed.positional[1]
+                extra = Array(parsed.positional.dropFirst(2))
+            } else {
+                ref = nil
+                action = parsed.positional[0]
+                extra = Array(parsed.positional.dropFirst(1))
+            }
+        } else {
+            guard parsed.positional.count >= 2 else { fail(usage, code: 2) }
+            ref = parsed.positional[0]
+            action = parsed.positional[1]
+            extra = Array(parsed.positional.dropFirst(2))
+        }
+        var arguments: [String: Any] = ["action": action, "returnSnapshot": true]
+        if let ref { arguments["ref"] = ref }
+        parsed.copy(
+            strings: ["--tab": "tabID", "--selector": "selector", "--role": "role", "--name": "name"], to: &arguments)
         let text = extra.isEmpty ? nil : extra.joined(separator: " ")
         if action.lowercased() == "upload" {
             let explicit = parsed.all("--path").map { resolvedAbsolutePath($0, expandTilde: true) }
@@ -710,12 +737,27 @@ struct OhmCLI {
 
     private static func handleScreenshot(_ args: [String], target: OhmLiveTarget) {
         let parsed = parseFlags(
-            args, bools: ["--annotated", "--json"], valued: ["--tab", "--format", "--out"], strict: true,
-            usage: "Usage: ohm screenshot [--tab <id>] [--annotated] [--format jpeg|png] [--out <path>] [--json]")
+            args, bools: ["--annotated", "--json"],
+            valued: ["--tab", "--format", "--out", "--width", "--color-scheme"], strict: true,
+            usage:
+                "Usage: ohm screenshot [--tab <id>] [--annotated] [--width <px>] [--color-scheme light|dark] [--format jpeg|png] [--out <path>] [--json]"
+        )
         var arguments: [String: Any] = [
             "annotated": parsed.has("--annotated"), "format": parsed.value("--format")?.lowercased() ?? "png",
         ]
         parsed.copy(strings: ["--tab": "tabID"], to: &arguments)
+        if let rawWidth = parsed.value("--width") {
+            guard let width = Int(rawWidth), width >= 240, width <= 3840 else {
+                fail("ohm screenshot: --width must be an integer between 240 and 3840", code: 2)
+            }
+            arguments["width"] = width
+        }
+        if let rawScheme = parsed.value("--color-scheme")?.lowercased() {
+            guard rawScheme == "light" || rawScheme == "dark" else {
+                fail("ohm screenshot: --color-scheme must be 'light' or 'dark'", code: 2)
+            }
+            arguments["colorScheme"] = rawScheme
+        }
         if !parsed.has("--annotated") { arguments["show"] = true }
         let reply = callTool("browser_screenshot", command: "screenshot", arguments: arguments, target: target)
         guard let obj = OhmJSON.parseObject(reply),

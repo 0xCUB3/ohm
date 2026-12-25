@@ -331,4 +331,256 @@ struct ReadAndActToolTests {
         }
         #expect(await bridge.recordedActions.isEmpty)
     }
+
+    @Test("browser_screenshot forwards clamped width and colorScheme without disturbing live tab")
+    func responsiveScreenshotArgsAndBoundary() async throws {
+        let bridge = ResilientTestBridge()
+        let dispatcher = AgentToolDispatcher(bridge: bridge)
+        let context = AgentPolicyContext(trustDialMode: .look)
+
+        let mobile = await dispatcher.dispatch(
+            AgentToolCall(
+                name: "browser_screenshot",
+                argumentsJSON: OhmJSON.string(["width": 390, "colorScheme": "dark", "format": "png"])),
+            context: context)
+        #expect(!mobile.isError, "\(mobile.contentJSON)")
+        let first = try #require(await bridge.pictureRequests.last)
+        #expect(first.viewportWidth == 390)
+        #expect(first.colorScheme == "dark")
+
+        // Clamps width into 240...3840.
+        _ = await dispatcher.dispatch(
+            AgentToolCall(name: "browser_screenshot", argumentsJSON: OhmJSON.string(["width": 100])),
+            context: context)
+        #expect(await bridge.pictureRequests.last?.viewportWidth == 240)
+        _ = await dispatcher.dispatch(
+            AgentToolCall(name: "browser_screenshot", argumentsJSON: OhmJSON.string(["width": 9999])),
+            context: context)
+        #expect(await bridge.pictureRequests.last?.viewportWidth == 3840)
+
+        // Rejects invalid colorScheme cleanly.
+        let invalid = await dispatcher.dispatch(
+            AgentToolCall(name: "browser_screenshot", argumentsJSON: OhmJSON.string(["colorScheme": "sepia"])),
+            context: context)
+        #expect(invalid.isError)
+        #expect(await bridge.liveMutations.isEmpty)
+
+        // Stub bridges that do not support viewport/theme rendering fail closed instead of silently ignoring options.
+        let stub = PersonsTabBridge()
+        let stubDispatcher = AgentToolDispatcher(bridge: stub)
+        let unsupported = await stubDispatcher.dispatch(
+            AgentToolCall(name: "browser_screenshot", argumentsJSON: OhmJSON.string(["width": 390])),
+            context: context)
+        #expect(unsupported.isError)
+    }
+
+    @Test("browser_act resolves selector/role/name and recovers once on stale ref")
+    func resilientActResolutionAndRetry() async throws {
+        let bridge = ResilientTestBridge()
+        let dispatcher = AgentToolDispatcher(bridge: bridge)
+        let context = AgentPolicyContext(
+            trustDialMode: .ask, approvalHandler: { _ in true },
+            permissions: { AgentPermissions(mode: .handsFree) })
+
+        // Direct selector action without prior snapshot.
+        let bySelector = await dispatcher.dispatch(
+            AgentToolCall(
+                name: "browser_act",
+                argumentsJSON: OhmJSON.string(["selector": "#save", "action": "click", "returnSnapshot": false])),
+            context: context)
+        #expect(!bySelector.isError, "\(bySelector.contentJSON)")
+        #expect(await bridge.resolvedQueries.last?.selector == "#save")
+        #expect(await bridge.actedRefs.last == "g0-f0-e99")
+
+        // Role + name action.
+        let byRoleName = await dispatcher.dispatch(
+            AgentToolCall(
+                name: "browser_act",
+                argumentsJSON: OhmJSON.string([
+                    "role": "button", "name": "Save", "action": "click", "returnSnapshot": false,
+                ])),
+            context: context)
+        #expect(!byRoleName.isError, "\(byRoleName.contentJSON)")
+        #expect(await bridge.resolvedQueries.last?.role == "button")
+        #expect(await bridge.resolvedQueries.last?.name == "Save")
+
+        // Ambiguous resolution fails cleanly without acting.
+        await bridge.setResolveError("Ambiguous match: 2 visible elements match role=\"button\" name=\"Delete\"")
+        let beforeActCount = await bridge.actedRefs.count
+        let ambiguous = await dispatcher.dispatch(
+            AgentToolCall(
+                name: "browser_act",
+                argumentsJSON: OhmJSON.string([
+                    "role": "button", "name": "Delete", "action": "click", "returnSnapshot": false,
+                ])),
+            context: context)
+        #expect(ambiguous.isError)
+        #expect(ambiguous.contentJSON.contains("Ambiguous"))
+        #expect(await bridge.actedRefs.count == beforeActCount)
+
+        // Stale-ref auto-resilience using prior snapshot ref's exact role + name.
+        await bridge.setResolveError(nil)
+        _ = await dispatcher.dispatch(AgentToolCall(name: "browser_snapshot", argumentsJSON: "{}"), context: context)
+        await bridge.failNextActAsStale()
+        let recovered = await dispatcher.dispatch(
+            AgentToolCall(
+                name: "browser_act",
+                argumentsJSON: OhmJSON.string(["ref": "e1", "action": "click", "returnSnapshot": false])),
+            context: context)
+        #expect(!recovered.isError, "\(recovered.contentJSON)")
+        #expect(await bridge.resolvedQueries.last?.role == "button")
+        #expect(await bridge.resolvedQueries.last?.name == "Save")
+        #expect(await bridge.actedRefs.last == "g0-f0-e99")
+    }
+
+    @Test("ohm act and ohm screenshot CLI flags forward selector/role/name, width, and color-scheme over MCP")
+    func cliActAndScreenshotFlags() async throws {
+        let packageRoot = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+        let ohmBinary = packageRoot.appendingPathComponent(".build/debug/ohm")
+        guard FileManager.default.isExecutableFile(atPath: ohmBinary.path) else {
+            Issue.record("Expected built ohm CLI at \(ohmBinary.path)")
+            return
+        }
+
+        let bridge = ResilientTestBridge()
+        let dispatcher = AgentToolDispatcher(bridge: bridge)
+        let nonce = OhmUnixMCPServer.generate256BitNonce()
+        let socketDir = URL(fileURLWithPath: "/tmp/ohm-c-\(UUID().uuidString.prefix(8))", isDirectory: true)
+        try FileManager.default.createDirectory(
+            at: socketDir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        let socketURL = socketDir.appendingPathComponent("s.sock")
+        let server = OhmUnixMCPServer(
+            socketURL: socketURL,
+            dispatcher: dispatcher,
+            sessionNonce: nonce,
+            policyContextProvider: {
+                AgentPolicyContext(
+                    trustDialMode: .ask, approvalHandler: { _ in true },
+                    permissions: { AgentPermissions(mode: .handsFree) })
+            })
+        try await server.start()
+        defer {
+            try? FileManager.default.removeItem(at: socketDir)
+        }
+
+        func runCLI(_ args: [String]) async throws -> (status: Int32, stdout: String, stderr: String) {
+            try await withCheckedThrowingContinuation { continuation in
+                let process = Process()
+                let out = Pipe()
+                let err = Pipe()
+                process.executableURL = ohmBinary
+                process.arguments = ["--socket", socketURL.path, "--nonce", nonce] + args
+                process.standardOutput = out
+                process.standardError = err
+                process.terminationHandler = { finished in
+                    let stdout = String(decoding: out.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+                    let stderr = String(decoding: err.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+                    continuation.resume(returning: (finished.terminationStatus, stdout, stderr))
+                }
+                do {
+                    try process.run()
+                } catch {
+                    continuation.resume(throwing: error)
+                }
+            }
+        }
+
+        do {
+            let bySelector = try await runCLI(["act", "--selector", "#save", "click"])
+            #expect(bySelector.status == 0, "\(bySelector.stderr)\(bySelector.stdout)")
+            #expect(await bridge.resolvedQueries.last?.selector == "#save")
+
+            let byRoleName = try await runCLI(["act", "--role", "button", "--name", "Save", "click"])
+            #expect(byRoleName.status == 0, "\(byRoleName.stderr)\(byRoleName.stdout)")
+            #expect(await bridge.resolvedQueries.last?.role == "button")
+            #expect(await bridge.resolvedQueries.last?.name == "Save")
+
+            await bridge.failNextActAsStale()
+            let refWithFallback = try await runCLI(["act", "e1", "--role", "button", "--name", "Save", "click"])
+            #expect(refWithFallback.status == 0, "\(refWithFallback.stderr)\(refWithFallback.stdout)")
+            #expect(await bridge.actedRefs.last == "g0-f0-e99")
+
+            let outPath = "/tmp/ohm-shot-\(UUID().uuidString.prefix(8)).png"
+            defer { try? FileManager.default.removeItem(atPath: outPath) }
+            let shot = try await runCLI([
+                "screenshot", "--width", "390", "--color-scheme", "dark", "--format", "png", "--out", outPath, "--json",
+            ])
+            #expect(shot.status == 0, "\(shot.stderr)\(shot.stdout)")
+            let lastShot = try #require(await bridge.pictureRequests.last)
+            #expect(lastShot.viewportWidth == 390)
+            #expect(lastShot.colorScheme == "dark")
+
+            let badWidth = try await runCLI(["screenshot", "--width", "100"])
+            #expect(badWidth.status == 2)
+            let badScheme = try await runCLI(["screenshot", "--color-scheme", "sepia"])
+            #expect(badScheme.status == 2)
+            await server.stop()
+        } catch {
+            await server.stop()
+            throw error
+        }
+    }
+}
+
+private actor ResilientTestBridge: StubOhmBrowserBridge {
+    struct PictureRequest: Sendable {
+        let viewportWidth: Int?
+        let colorScheme: String?
+    }
+    struct ResolveQuery: Sendable {
+        let selector: String?
+        let role: String?
+        let name: String?
+    }
+
+    let tabID = UUID()
+    private(set) var pictureRequests: [PictureRequest] = []
+    private(set) var resolvedQueries: [ResolveQuery] = []
+    private(set) var actedRefs: [String] = []
+    private(set) var liveMutations: [String] = []
+    private var resolveError: String?
+    private var staleOnce = false
+
+    func setResolveError(_ message: String?) { resolveError = message }
+    func failNextActAsStale() { staleOnce = true }
+
+    func listTabs(includePrivate: Bool) async -> [AgentTabSummary] {
+        [AgentTabSummary(id: tabID, title: "Demo", urlString: "https://demo.test/", isActive: true)]
+    }
+    func activeTabID() async -> UUID? { tabID }
+    func snapshot(tabID: UUID, interactiveOnly: Bool, showHidden: Bool, selector: String?) async throws
+        -> AgentSnapshotResult
+    {
+        let ref = PageRef(
+            raw: "g1-f0-e1", generation: 1, frameID: 0, elementIndex: 1, role: "button", name: "Save",
+            tag: "button", rect: CGRect(x: 10, y: 10, width: 80, height: 32),
+            fingerprint: "button|button|save||0", origin: "https://demo.test",
+            isSensitive: false, isEditable: false, isSubmitLike: true, actions: ["click"])
+        return AgentSnapshotResult(
+            tree: "[e1] button \"Save\"", diff: "", generation: 1, url: "https://demo.test/", title: "Demo",
+            refsCount: 1, refs: [ref])
+    }
+    func resolveRef(selector: String?, role: String?, name: String?, in tabID: UUID?) async throws -> String {
+        resolvedQueries.append(ResolveQuery(selector: selector, role: role, name: name))
+        if let resolveError { throw BrowserBridgeError.scriptError(resolveError) }
+        return "g0-f0-e99"
+    }
+    func act(tabID: UUID, ref: String, action: String, text: String?) async throws -> AgentActResult {
+        if staleOnce {
+            staleOnce = false
+            return AgentActResult(ok: false, ref: ref, action: action, detail: "Element is disconnected from DOM")
+        }
+        actedRefs.append(ref)
+        liveMutations.append("act:\(ref)")
+        return AgentActResult(ok: true, ref: ref, action: action)
+    }
+    func picture(
+        tabID: UUID, fullPage: Bool, ref: String?, selector: String?, viewportWidth: Int?, colorScheme: String?
+    ) async throws -> BrowserPagePicture {
+        pictureRequests.append(PictureRequest(viewportWidth: viewportWidth, colorScheme: colorScheme))
+        return BrowserPagePicture(data: Data([0x89, 0x50, 0x4e, 0x47]), title: "Demo", address: "https://demo.test/")
+    }
 }

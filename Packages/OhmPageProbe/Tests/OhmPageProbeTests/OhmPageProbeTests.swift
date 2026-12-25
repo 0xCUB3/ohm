@@ -2018,6 +2018,97 @@ struct OhmPageProbeTests {
             #expect(!urls.contains { $0.lowercased().contains("otpauth") }, "\(urls)")
             #expect(!urls.contains { $0.lowercased().hasPrefix("javascript:") }, "\(urls)")
         }
+
+        @Test(
+            "refForSelectorScript resolves CSS selectors and unique role/name matches while rejecting ambiguity"
+        )
+        func refForSelectorAndRoleName() async throws {
+            let page = await LiveProbePage(
+                html: """
+                    <button id="save-btn">Save Changes</button>
+                    <button class="dup">Delete Item</button>
+                    <button class="dup">Delete Item</button>
+                    <button id="hidden-btn" style="display:none">Hidden Action</button>
+                    <input id="email" type="email" aria-label="Email address">
+                    <input id="secret" type="password" value="hunter2" name="pw">
+                    <a id="docs-link" href="https://example.com/docs">Developer Documentation</a>
+                    <div role="tab" aria-label="Billing Overview">Billing</div>
+                    """)
+            let snap = try #require(await page.capture(interactiveOnly: true))
+            let saveRef = try #require(snap.refs.first { $0.name == "Save Changes" })
+
+            // Reuses existing __ohmProbeMap ref for CSS selector.
+            let bySelector =
+                await page.run(ProbeScript.refForSelectorScript("#save-btn", role: nil, name: nil))
+                as? [String: Any]
+            #expect(bySelector?["known"] as? String == saveRef.raw, "\(String(describing: bySelector))")
+
+            // Invalid CSS selector fails cleanly.
+            let invalid =
+                await page.run(ProbeScript.refForSelectorScript(":::invalid", role: nil, name: nil))
+                as? [String: Any]
+            #expect(
+                (invalid?["error"] as? String)?.contains("Invalid CSS selector") == true,
+                "\(String(describing: invalid))")
+
+            // Missing selector fails cleanly.
+            let missing =
+                await page.run(ProbeScript.refForSelectorScript("#nope", role: nil, name: nil))
+                as? [String: Any]
+            #expect((missing?["error"] as? String)?.contains("No element matches selector") == true)
+
+            // Hidden element rejected cleanly.
+            let hidden =
+                await page.run(ProbeScript.refForSelectorScript("#hidden-btn", role: nil, name: nil))
+                as? [String: Any]
+            #expect((hidden?["error"] as? String)?.contains("not visible") == true)
+
+            // Exact case-insensitive role + name reuses known ref.
+            let exact =
+                await page.run(
+                    ProbeScript.refForSelectorScript(nil, role: "BUTTON", name: "save changes"))
+                as? [String: Any]
+            #expect(exact?["known"] as? String == saveRef.raw, "\(String(describing: exact))")
+
+            // Unambiguous single substring match succeeds.
+            let partial =
+                await page.run(
+                    ProbeScript.refForSelectorScript(nil, role: "link", name: "documentation"))
+                as? [String: Any]
+            let docsRef = try #require(snap.refs.first { $0.name == "Developer Documentation" })
+            #expect(partial?["known"] as? String == docsRef.raw, "\(String(describing: partial))")
+
+            // Ambiguous >1 match fails cleanly without guessing.
+            let ambiguous =
+                await page.run(
+                    ProbeScript.refForSelectorScript(nil, role: "button", name: "Delete Item"))
+                as? [String: Any]
+            #expect(
+                (ambiguous?["error"] as? String)?.contains("Ambiguous") == true,
+                "\(String(describing: ambiguous))")
+
+            // Zero matches fails cleanly.
+            let zero =
+                await page.run(
+                    ProbeScript.refForSelectorScript(nil, role: "button", name: "Nonexistent"))
+                as? [String: Any]
+            #expect((zero?["error"] as? String)?.contains("No visible element") == true)
+
+            // Newly minted ref works when no prior snapshot exists in __ohmProbeMap.
+            _ = await page.run(
+                "(() => { globalThis.__ohmProbeMap = new Map(); globalThis.__ohmLatestGen = 9; })()")
+            let fresh =
+                await page.run(
+                    ProbeScript.refForSelectorScript(nil, role: "tab", name: "billing overview"))
+                as? [String: Any]
+            #expect(ProbeScript.decodeRef(fresh)?.role == "tab")
+            let freshSecret =
+                await page.run(ProbeScript.refForSelectorScript("#secret", role: nil, name: nil))
+                as? [String: Any]
+            let secretDecoded = try #require(ProbeScript.decodeRef(freshSecret))
+            #expect(secretDecoded.isSensitive)
+            #expect(secretDecoded.name != "hunter2")
+        }
     }
 
     /// The short ref (`e3`) on the first snapshot line containing `needle`.

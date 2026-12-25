@@ -1008,6 +1008,37 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
         return made
     }
 
+    func resolveRef(selector: String?, role: String?, name: String?, in tabID: UUID?) async throws -> String {
+        let resolvedTabID: UUID
+        if let tabID {
+            resolvedTabID = tabID
+        } else if let active = await activeTabID() {
+            resolvedTabID = active
+        } else {
+            throw BrowserBridgeError.noActiveTab
+        }
+        let page = try page(resolvedTabID)
+        let script = ProbeScript.refForSelectorScript(selector, role: role, name: name)
+        guard let answer = try await probe(page).evaluateJSON(script) as? [String: Any] else {
+            throw BrowserBridgeError.scriptError("Could not resolve element on the page.")
+        }
+        if let error = answer["error"] as? String, !error.isEmpty {
+            throw BrowserBridgeError.scriptError(error)
+        }
+        if let known = answer["known"] as? String {
+            return known
+        }
+        guard let made = ProbeScript.decodeRef(answer) else {
+            throw BrowserBridgeError.scriptError("Could not resolve element on the page.")
+        }
+        if made.tag == "iframe", frames[resolvedTabID]?.isEmpty == false {
+            throw BrowserBridgeError.scriptError(
+                "That is inside another site's frame. Use the refs the snapshot lists under “frame from”.")
+        }
+        refs[resolvedTabID, default: []].append(made)
+        return made.raw
+    }
+
     func pageQuestion(tabID: UUID) async -> String? { desks[tabID]?.question?.message }
 
     func readPage(tabID: UUID) async throws -> AgentPageReadResult {
@@ -1786,7 +1817,7 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
 
     func hasRenderingHold(for tabID: UUID) -> Bool { held[tabID] != nil }
 
-    private func releaseRenderingHold(for tabID: UUID) {
+    func releaseRenderingHold(for tabID: UUID) {
         holdIdleTasks.removeValue(forKey: tabID)?.cancel()
         if let hold = held.removeValue(forKey: tabID), let page = agentEnginePage(tabID), page.id == hold.pageID {
             page.releaseRendering(hold)

@@ -807,6 +807,48 @@ final class WebKitAgentStageTests: XCTestCase {
         XCTAssertTrue(parsed["inf"] is NSNull)
     }
 
+    func testStageConfigureUpdatesSizeAndAppearanceAndResetsOnEnd() async throws {
+        let webView = BrowserDesktopWebView(frame: .zero, configuration: WKWebViewConfiguration())
+        let originalAppearance = webView.appearance
+        let stage = WebKitAgentStage(for: webView, size: CGSize(width: 1200, height: 800))
+        let loaded = NavigationWait()
+        webView.navigationDelegate = loaded
+        webView.loadHTMLString("<!doctype html><p>responsive</p>", baseURL: URL(string: "https://stage.example/"))
+        await loaded.value()
+
+        let dark = try XCTUnwrap(NSAppearance(named: .darkAqua))
+        XCTAssertTrue(
+            WebKitPageAgents.configureStage(for: webView, size: CGSize(width: 390, height: 844), appearance: dark))
+        XCTAssertEqual(webView.frame.size, CGSize(width: 390, height: 844))
+        XCTAssertEqual(webView.window?.contentLayoutRect.size, CGSize(width: 390, height: 844))
+        XCTAssertEqual(webView.appearance?.name, .darkAqua)
+        XCTAssertEqual(webView.window?.appearance?.name, .darkAqua)
+
+        let darkProbe =
+            try await webView.callAsyncJavaScript(
+                "await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))); return [innerWidth, innerHeight, matchMedia('(prefers-color-scheme: dark)').matches];",
+                contentWorld: .page) as? [Any]
+        XCTAssertEqual(darkProbe?[0] as? Int, 390)
+        XCTAssertEqual(darkProbe?[1] as? Int, 844)
+        XCTAssertEqual(darkProbe?[2] as? Bool, true)
+
+        let light = try XCTUnwrap(NSAppearance(named: .aqua))
+        stage.configure(size: nil, appearance: light)
+        XCTAssertEqual(webView.appearance?.name, .aqua)
+        XCTAssertEqual(webView.window?.appearance?.name, .aqua)
+        let lightMatches =
+            try await webView.callAsyncJavaScript(
+                "await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))); return matchMedia('(prefers-color-scheme: light)').matches;",
+                contentWorld: .page) as? Bool
+        XCTAssertEqual(lightMatches, true)
+
+        stage.end()
+        XCTAssertNil(webView.window)
+        XCTAssertEqual(webView.appearance?.name, originalAppearance?.name)
+        XCTAssertFalse(
+            WebKitPageAgents.configureStage(for: webView, size: CGSize(width: 500, height: 500), appearance: dark))
+    }
+
     private func answer(_ webView: WKWebView) async throws -> [Any] {
         let answer = try await webView.callAsyncJavaScript(Self.probe, contentWorld: .page)
         return try XCTUnwrap(answer as? [Any])

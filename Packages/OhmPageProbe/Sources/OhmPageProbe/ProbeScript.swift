@@ -1552,6 +1552,185 @@ public enum ProbeScript {
         """
     }
 
+    /// Resolves a visible element by CSS `selector`, or by unambiguous accessible `role` and/or `name`, reusing an
+    /// existing `globalThis.__ohmProbeMap` ref for the current generation or registering a new one.
+    public static func refForSelectorScript(_ selector: String?, role: String?, name: String?) -> String {
+        """
+            (() => {
+            const clean = (s) => (s ?? '').replace(/\\s+/g, ' ').trim();
+            const REDACTED = "\(redactedPlaceholder)";
+            const SELECTOR = \(encodeJSONString(selector));
+            const WANT_ROLE = clean(\(encodeJSONString(role))).toLowerCase();
+            const WANT_NAME = clean(\(encodeJSONString(name))).toLowerCase();
+            \(sensitiveElementJSHelper)
+            \(resolveProbeEntryJSHelper)
+            \(roleAndFingerprintJSHelper)
+            \(renderedVisibilityJSHelper)
+            \(PageEditors.listJSHelper)
+            const SKIP_TAGS = new Set(['script', 'style', 'noscript', 'template', 'head', 'meta', 'link', 'br', 'hr']);
+            const INTERACTIVE_TAGS = new Set(['a', 'button', 'input', 'textarea', 'select', 'option', 'summary']);
+            const INTERACTIVE_ROLES = new Set(['button', 'link', 'textbox', 'checkbox', 'radio', 'switch', 'tab', 'menuitem', 'combobox', 'option', 'searchbox', 'treeitem', 'slider', 'spinbutton']);
+            const isShown = (el) => {
+            if (!isElementLike(el)) return false;
+            const tag = el.tagName.toLowerCase();
+            if (SKIP_TAGS.has(tag)) return false;
+            if (tag === 'input' && inputType(el) === 'hidden') return false;
+            if (el.hidden || el.getAttribute('aria-hidden') === 'true' || el.hasAttribute('inert')) return false;
+            if (tag === 'option') { const sel = el.closest('select'); return Boolean(sel && isShown(sel)); }
+            if (!isRenderedVisible(el)) return false;
+            const r = el.getBoundingClientRect();
+            return r.width > 0 || r.height > 0;
+            };
+            const isInteractiveCandidate = (el) => {
+            const tag = el.tagName.toLowerCase();
+            if (INTERACTIVE_TAGS.has(tag)) {
+            if (tag === 'a' && !el.hasAttribute('href') && !el.hasAttributeNS?.('http://www.w3.org/1999/xlink', 'href')) return false;
+            return true;
+            }
+            if (INTERACTIVE_ROLES.has(clean(el.getAttribute('role')).toLowerCase())) return true;
+            if (el.isContentEditable && !el.parentElement?.isContentEditable) return true;
+            const ti = el.getAttribute('tabindex');
+            if (ti !== null && ti !== '-1') return true;
+            return el.hasAttribute('onclick');
+            };
+            const safeLabelText = (node) => {
+            if (!node) return '';
+            if (node.nodeType === 3) return node.textContent || '';
+            if (!isElementLike(node)) return '';
+            const tag = node.tagName.toLowerCase();
+            if (SKIP_TAGS.has(tag) || tag === 'input' || tag === 'textarea' || tag === 'select') return '';
+            if (isSensitiveElement(node)) return REDACTED;
+            let out = '';
+            for (const c of node.childNodes) {
+            const p = safeLabelText(c);
+            if (p) out += (out ? ' ' : '') + p;
+            }
+            return clean(out);
+            };
+            const accessibleNameFor = (el) => {
+            if (isSensitiveElement(el)) {
+            return clean(el.getAttribute('aria-label') || el.getAttribute('placeholder') || el.getAttribute('name') || 'Password');
+            }
+            const doc = el.ownerDocument || document;
+            const root = (typeof el.getRootNode === 'function' ? el.getRootNode() : doc) || doc;
+            const win = doc.defaultView || window;
+            const cssEsc = win.CSS?.escape || CSS.escape;
+            const aria = clean(el.getAttribute('aria-label'));
+            if (aria) return aria;
+            const labelledBy = clean(el.getAttribute('aria-labelledby'));
+            if (labelledBy) {
+            const t = clean(labelledBy.split(/\\s+/).map((id) => {
+            const ref = (root.getElementById && root.getElementById(id)) || doc.getElementById?.(id);
+            return ref && !isSensitiveElement(ref) ? safeLabelText(ref) : '';
+            }).join(' '));
+            if (t) return t;
+            }
+            const tag = el.tagName.toLowerCase();
+            if (el.id) {
+            const sel = 'label[for="' + cssEsc(el.id) + '"]';
+            const lbl = (root.querySelector && root.querySelector(sel)) || doc.querySelector?.(sel);
+            if (lbl) { const t = clean(lbl.textContent); if (t) return t; }
+            }
+            if (tag === 'input' || tag === 'select' || tag === 'textarea') {
+            const wrap = typeof el.closest === 'function' ? el.closest('label') : null;
+            if (wrap) {
+            const clone = wrap.cloneNode(true);
+            clone.querySelectorAll('input, select, textarea').forEach((n) => n.remove());
+            const t = clean(clone.textContent);
+            if (t) return t;
+            }
+            }
+            if (tag === 'input') {
+            const t = inputType(el);
+            if (t === 'submit' || t === 'button' || t === 'reset') return clean(el.value) || clean(el.getAttribute('placeholder')) || t;
+            return clean(el.getAttribute('placeholder') || el.getAttribute('aria-placeholder') || el.getAttribute('name') || el.id || el.getAttribute('title'));
+            }
+            if (tag === 'textarea' || tag === 'select') {
+            return clean(el.getAttribute('placeholder') || el.getAttribute('aria-placeholder') || el.getAttribute('name') || el.id || el.getAttribute('title'));
+            }
+            if (tag === 'img') return clean(el.getAttribute('alt') || el.getAttribute('title'));
+            const own = safeLabelText(el);
+            if (own) return own.slice(0, 120);
+            if (el.isContentEditable) return clean(el.getAttribute('data-placeholder') || el.getAttribute('title'));
+            return clean(el.getAttribute('title'));
+            };
+            const map = globalThis.__ohmProbeMap instanceof Map ? globalThis.__ohmProbeMap : (globalThis.__ohmProbeMap = new Map());
+            const gen = globalThis.__ohmLatestGen ??= 0;
+            let picked = null, chain = [];
+            if (SELECTOR && clean(SELECTOR)) {
+            let found;
+            try { found = document.querySelector(SELECTOR); }
+            catch (_) { return { error: 'Invalid CSS selector: ' + SELECTOR }; }
+            if (!found) return { error: 'No element matches selector: ' + SELECTOR };
+            found = editorOf(found) || found;
+            if (!isShown(found)) return { error: 'Element matching selector is not visible: ' + SELECTOR };
+            picked = found;
+            } else if (WANT_ROLE || WANT_NAME) {
+            const exact = [], partial = [];
+            const walk = (root, frameChain) => {
+            if (!root) return;
+            const els = root.querySelectorAll ? root.querySelectorAll('*') : [];
+            for (const el of els) {
+            const tag = el.tagName.toLowerCase();
+            if (tag === 'iframe') {
+            if (isShown(el)) {
+            let innerDoc = null;
+            try { innerDoc = el.contentDocument; if (innerDoc) void innerDoc.documentElement; } catch (_) { innerDoc = null; }
+            if (innerDoc) walk(innerDoc, [...frameChain, el]);
+            }
+            continue;
+            }
+            if (el.shadowRoot) walk(el.shadowRoot, frameChain);
+            if (!WANT_ROLE && !isInteractiveCandidate(el)) continue;
+            if (!isShown(el)) continue;
+            const r = roleOf(el).toLowerCase();
+            if (WANT_ROLE && r !== WANT_ROLE) continue;
+            const nm = clean(accessibleNameFor(el));
+            if (!WANT_NAME) {
+            exact.push({ el, frameChain });
+            } else {
+            const lower = nm.toLowerCase();
+            if (lower === WANT_NAME) exact.push({ el, frameChain });
+            else if (lower.includes(WANT_NAME)) partial.push({ el, frameChain });
+            }
+            }
+            };
+            walk(document, []);
+            const desc = (WANT_ROLE ? 'role="' + WANT_ROLE + '"' : '') + (WANT_ROLE && WANT_NAME ? ' ' : '') + (WANT_NAME ? 'name="' + clean(\(encodeJSONString(name))) + '"' : '');
+            if (exact.length === 1) { picked = exact[0].el; chain = exact[0].frameChain; }
+            else if (exact.length > 1) return { error: 'Ambiguous match: ' + exact.length + ' visible elements match ' + desc };
+            else if (WANT_NAME && partial.length === 1) { picked = partial[0].el; chain = partial[0].frameChain; }
+            else if (WANT_NAME && partial.length > 1) return { error: 'Ambiguous match: ' + partial.length + ' visible elements contain ' + desc };
+            else return { error: 'No visible element matches ' + desc };
+            } else {
+            return { error: 'Provide selector, role, or name.' };
+            }
+            const known = new Map(); let last = 0;
+            for (const [raw, entry] of map) {
+            const m = /^g(\\d+)-f(\\d+)-e(\\d+)$/.exec(raw);
+            if (!m || Number(m[1]) !== gen) continue;
+            if (entry?.el) known.set(entry.el, raw);
+            if (m[2] === '0') last = Math.max(last, Number(m[3]));
+            }
+            if (known.has(picked)) return { known: known.get(picked) };
+            const roleStr = roleOf(picked), tag = picked.tagName.toLowerCase(), raw = 'g' + gen + '-f0-e' + (last + 1);
+            const r = picked.getBoundingClientRect(), off = viewportOffsetForFrameChain(chain);
+            const origin = originForDocument(picked.ownerDocument, 'null'), fingerprint = fingerprintFor(picked, roleStr);
+            const sensitive = isSensitiveElement(picked);
+            const typeLower = tag === 'input' ? inputType(picked) : '';
+            const editable = !picked.disabled && !picked.readOnly && (tag === 'textarea' || picked.isContentEditable ||
+            (tag === 'input' && !['button', 'submit', 'reset', 'checkbox', 'radio', 'hidden', 'file', 'image'].includes(typeLower)));
+            const submitLike = (tag === 'button' && !!picked.form && (picked.getAttribute('type') || 'submit').toLowerCase() === 'submit') ||
+            (tag === 'input' && (typeLower === 'submit' || typeLower === 'image'));
+            map.set(raw, { el: picked, fingerprint, origin, frameID: 0, frameChain: chain, text: clean(picked.textContent).slice(0, 160) });
+            return { raw, generation: gen, frameID: 0, elementIndex: last + 1, role: roleStr, tag, origin, fingerprint,
+            name: clean(accessibleNameFor(picked)).slice(0, 80),
+            rect: { x: r.x + off.x, y: r.y + off.y, width: r.width, height: r.height },
+            isSensitive: sensitive, isEditable: editable, isSubmitLike: submitLike };
+            })()
+        """
+    }
+
     /// For the next second, remembers a file field created or clicked in the isolated agent world until it has files,
     /// and unless the chooser `opens` keeps it from opening. Never writes `globalThis.__ohm*` or `stand.__ohm` into
     /// the page's world.

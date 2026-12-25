@@ -695,6 +695,18 @@ final class WebKitPageAgents {
         return true
     }
 
+    @discardableResult
+    func configureStage(for pageID: UUID, size: CGSize?, appearance: NSAppearance?) -> Bool {
+        guard let stage = stages[pageID] else { return false }
+        stage.configure(size: size, appearance: appearance)
+        return true
+    }
+
+    @discardableResult
+    static func configureStage(for view: NSView, size: CGSize?, appearance: NSAppearance?) -> Bool {
+        WebKitAgentStage.configure(for: view, size: size, appearance: appearance)
+    }
+
     func hasStage(for pageID: UUID) -> Bool { stages[pageID] != nil }
 
     func leave(_ page: WebKitEnginePage) {

@@ -569,6 +569,7 @@ public protocol OhmBrowserBridge: Sendable {
         place: AgentActPlace
     ) async throws -> AgentActResult
     func ref(at point: CGPoint?, tabID: UUID) async throws -> PageRef
+    func resolveRef(selector: String?, role: String?, name: String?, in tabID: UUID?) async throws -> String
     func pageQuestion(tabID: UUID) async -> String?
     func menuCommands(tabID: UUID?) async throws -> [AgentMenuCommand]
     func runMenuCommand(_ name: String, tabID: UUID?) async throws
@@ -578,6 +579,9 @@ public protocol OhmBrowserBridge: Sendable {
     func screenshot(tabID: UUID, annotated: Bool) async throws -> Data
     func screenshot(tabID: UUID, annotated: Bool, fullPage: Bool) async throws -> Data
     func picture(tabID: UUID, fullPage: Bool, ref: String?, selector: String?) async throws -> BrowserPagePicture
+    func picture(
+        tabID: UUID, fullPage: Bool, ref: String?, selector: String?, viewportWidth: Int?, colorScheme: String?
+    ) async throws -> BrowserPagePicture
     func evaluateReadOnly(tabID: UUID, expression: String) async throws -> String
     func listSpaces() async -> [AgentSpaceSummary]
     var offersUndo: Bool { get async }
@@ -665,6 +669,15 @@ extension OhmBrowserBridge {
     {
         throw AgentDispatchError.invalidArguments("This browser makes no pictures to show.")
     }
+    public func picture(
+        tabID: UUID, fullPage: Bool, ref: String?, selector: String?, viewportWidth: Int?, colorScheme: String?
+    ) async throws -> BrowserPagePicture {
+        if viewportWidth != nil || colorScheme != nil {
+            throw BrowserBridgeError.unsupportedAction(
+                "Responsive or color-scheme screenshots are not supported by this bridge.")
+        }
+        return try await picture(tabID: tabID, fullPage: fullPage, ref: ref, selector: selector)
+    }
     public func consoleEntries(tabID: UUID, level: AgentConsoleLevel?, limit: Int, clear: Bool) async throws
         -> [AgentConsoleEntry]
     { throw BrowserBridgeError.unsupportedAction("consoleEntries") }
@@ -720,6 +733,10 @@ extension OhmBrowserBridge {
     }
     public func ref(at point: CGPoint?, tabID: UUID) async throws -> PageRef {
         throw BrowserBridgeError.unsupportedAction("act at a point")
+    }
+    public func resolveRef(selector: String?, role: String?, name: String?, in tabID: UUID?) async throws -> String {
+        throw BrowserBridgeError.unsupportedAction(
+            "Resolving elements by selector, role, or name is not supported here.")
     }
     public func pageQuestion(tabID: UUID) async -> String? { nil }
     public func menuCommands(tabID: UUID?) async throws -> [AgentMenuCommand] {

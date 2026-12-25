@@ -6,12 +6,98 @@ import OhmPageProbe
 extension OhmOhmBrowserBridge {
     // MARK: - Actions
 
+    static func screenshotHeight(forWidth width: Int) -> Int {
+        if width <= 500 { return 844 }
+        if width <= 900 { return 1024 }
+        return 900
+    }
+
     /// Takes the picture without moving or showing the page, once the pictures in it are there, and with every card
     /// number, security code and password in it painted over. A page that changes meanwhile is covered where it was and
     /// where it is.
     func picture(tabID: UUID, fullPage: Bool, ref: String?, selector: String?) async throws -> BrowserPagePicture {
-        let page = try page(tabID, reading: true)
-        await settle(page)
+        try await picture(
+            tabID: tabID, fullPage: fullPage, ref: ref, selector: selector, viewportWidth: nil, colorScheme: nil)
+    }
+
+    /// Takes a picture of `tabID`. When `viewportWidth` or `colorScheme` is given, renders a disposable hidden copy in
+    /// the same Space/profile at the requested size and appearance so the user's live visible tab is never disturbed.
+    func picture(
+        tabID: UUID, fullPage: Bool, ref: String?, selector: String?, viewportWidth: Int?, colorScheme: String?
+    ) async throws -> BrowserPagePicture {
+        let normalizedScheme: String?
+        if let rawScheme = colorScheme?.trimmingCharacters(in: .whitespacesAndNewlines), !rawScheme.isEmpty {
+            let lower = rawScheme.lowercased()
+            guard lower == "light" || lower == "dark" else {
+                throw AgentDispatchError.invalidArguments("`colorScheme` must be 'light' or 'dark'")
+            }
+            normalizedScheme = lower
+        } else {
+            normalizedScheme = nil
+        }
+        let clampedWidth = viewportWidth.map { min(max($0, 240), 3840) }
+        guard clampedWidth != nil || normalizedScheme != nil else {
+            let page = try page(tabID, reading: true)
+            await settle(page)
+            return try await capturePicture(
+                of: page, secretTabID: tabID, fullPage: fullPage, ref: ref, selector: selector)
+        }
+        if ref != nil {
+            throw AgentDispatchError.invalidArguments(
+                "Element `ref` screenshots cannot be combined with `width` or `colorScheme`; use `selector` instead.")
+        }
+        let source = try page(tabID, reading: true)
+        guard !source.isPrivateBrowsing, let space = locate(tabID)?.0, !application.spaceAccess.isLocked(space) else {
+            throw AgentDispatchError.privateSpaceReadBlocked
+        }
+        guard
+            let url = source.live.documentURL ?? source.live.url.flatMap(URL.init(string:)),
+            Self.isReadable(url)
+        else {
+            throw BrowserBridgeError.scriptError("This page cannot be captured in a resized or re-themed copy.")
+        }
+        let targetSize: CGSize
+        if let width = clampedWidth {
+            targetSize = CGSize(width: width, height: Self.screenshotHeight(forWidth: width))
+        } else {
+            targetSize =
+                normalWindowModels(over: space).first?.pages.presentationWindow?.contentLayoutRect.size
+                ?? NSApp.mainWindow?.contentLayoutRect.size ?? CGSize(width: 1280, height: 800)
+        }
+        let appearance: NSAppearance? =
+            switch normalizedScheme {
+            case "dark": NSAppearance(named: .darkAqua)
+            case "light": NSAppearance(named: .aqua)
+            default: nil
+            }
+        let pool = normalWindowModels(over: space).first?.pages ?? application.pages
+        guard let copyID = hiddenCopies.open(url, in: space, pool: pool, like: source) else {
+            throw BrowserBridgeError.navigationFailed(url.absoluteString)
+        }
+        defer {
+            releaseRenderingHold(for: copyID)
+            forget(copyID)
+            observed[copyID] = nil
+            hiddenCopies.close(copyID)
+        }
+        let copy = try page(copyID, reading: true)
+        if !WebKitPageAgents.configureStage(for: copy.nativeView, size: targetSize, appearance: appearance) {
+            copy.nativeView.frame = CGRect(origin: .zero, size: targetSize)
+            if let appearance { copy.nativeView.appearance = appearance }
+            copy.nativeView.layoutSubtreeIfNeeded()
+        }
+        await settle(copy)
+        _ = try? await probe(copy, timeout: .seconds(2)).evaluateJSON(PageMediaScript.silenceScript)
+        // Allow responsive breakpoints and prefers-color-scheme media queries to settle across two paint frames.
+        _ = try? await probe(copy, timeout: .seconds(2)).evaluate(
+            "new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve('ok'))))")
+        return try await capturePicture(
+            of: copy, secretTabID: tabID, fullPage: fullPage, ref: nil, selector: selector)
+    }
+
+    private func capturePicture(
+        of page: BrowserPage, secretTabID: UUID, fullPage: Bool, ref: String?, selector: String?
+    ) async throws -> BrowserPagePicture {
         let script = PagePart.script(ref: ref, selector: selector)
         guard let place = PagePart(answer: try? await probe(page, timeout: .seconds(6)).evaluate(script)) else {
             throw BrowserBridgeError.scriptError(
@@ -36,7 +122,7 @@ extension OhmOhmBrowserBridge {
             (data, origin, width) = (try? await page.enginePage.export(.png), .zero, document.width)
         }
         guard let data, let after = await page.secretFields(), visit == page.committedNavigationCount,
-            !(await showsFilledSecret(tabID, on: page))
+            !(await showsFilledSecret(secretTabID, on: page))
         else {
             throw BrowserBridgeError.scriptError("The page changed or shows a saved password, so it isn't captured.")
         }
