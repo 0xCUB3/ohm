@@ -18,8 +18,8 @@ import OSLog
 ///   differs from the last one reported, so a burst of engine callbacks costs
 ///   the core one report. The snapshot carries the address a navigation that
 ///   has not committed is heading to, which this tracks.
-/// - The page's back and forward history is read in the same turn and
-///   reported only when it differs from the last one reported.
+/// - Back and forward history is read only after its entries, address or
+///   title may have changed, independently of media and security updates.
 ///
 /// The core decides what each event records; this only decides when the
 /// engine's callbacks amount to one.
@@ -62,6 +62,7 @@ final class EnginePageReporter {
     private var reportedHistory: PageHistoryReported?
     /// The page changed since its last report, which is due when the turn ends.
     private var isReportDue = false
+    private var isHistoryDue = false
     /// Where a navigation that has not committed is heading.
     private(set) var pendingURL: URL?
     /// The document's address as last reported.
@@ -126,11 +127,19 @@ final class EnginePageReporter {
     private func reportState() {
         isReportDue = false
         let current = snapshot(pendingURL?.absoluteString)
+        let readsHistory = isHistoryDue || current.url != reported?.url || current.title != (reported?.title ?? "")
+        isHistoryDue = false
         if current != reported {
             reported = current
             report(PageStateChanged(pageID: pageID, snapshot: current), nil)
         }
-        reportHistory()
+        if readsHistory { reportHistory() }
+    }
+
+    /// A list change can move between distinct entries with the same address.
+    func historyChanged() {
+        isHistoryDue = true
+        stateChanged()
     }
 
     /// Reports the page's history at the end of this turn even when it
@@ -138,7 +147,7 @@ final class EnginePageReporter {
     /// engine no longer keeps.
     func reportHistoryAgain() {
         reportedHistory = nil
-        stateChanged()
+        historyChanged()
     }
 
     private func reportHistory() {
@@ -184,7 +193,7 @@ final class EnginePageReporter {
         documentURL = url
         pendingURL = nil
         icon = nil
-        stateChanged()
+        historyChanged()
         report(NavigationCommitted(pageID: pageID, url: url.absoluteString, sameDocument: false), nil)
     }
 
@@ -230,7 +239,7 @@ final class EnginePageReporter {
     func movedWithinDocument(to url: URL) {
         guard url != documentURL else { return }
         documentURL = url
-        stateChanged()
+        historyChanged()
         report(NavigationStarted(pageID: pageID, url: url.absoluteString, sameDocument: true), nil)
         report(NavigationCommitted(pageID: pageID, url: url.absoluteString, sameDocument: true), nil)
         guard !isLoadingDocument else { return }

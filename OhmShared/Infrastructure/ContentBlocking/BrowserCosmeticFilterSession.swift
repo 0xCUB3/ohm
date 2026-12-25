@@ -18,6 +18,8 @@ final class BrowserCosmeticFilterSession {
     /// hands over: a batch carries thousands of names, which a round trip
     /// through JSON would copy twice on the main thread.
     private struct WireMessage {
+        // MARK: - Variables
+
         let url: String
         let first: Bool
         let retry: Bool
@@ -30,6 +32,8 @@ final class BrowserCosmeticFilterSession {
 
         /// Whether the message asks about nothing a later batch could hide.
         var isEmptyBatch: Bool { !first && classes.isEmpty && ids.isEmpty && resources.isEmpty }
+
+        // MARK: - Initializers
 
         /// The message, or nil when a field holds a value of the wrong type,
         /// as JSON decoding would reject it.
@@ -54,6 +58,8 @@ final class BrowserCosmeticFilterSession {
             self.ids = ids ?? []
             self.resources = resources ?? []
         }
+
+        // MARK: - Actions - Decoding
 
         /// A field that may be absent or null, read as nil, or else must be
         /// what `read` reads; nil when it is not.
@@ -101,8 +107,12 @@ final class BrowserCosmeticFilterSession {
 
     /// Hashable identity for deduplicating `PageResource` entries in a batch.
     private struct ResourceKey: Hashable {
+        // MARK: - Variables
+
         let kind: Int
         let url: String
+
+        // MARK: - Initializers
 
         init(_ resource: PageResource) {
             kind = resource.kind.tag
@@ -110,8 +120,45 @@ final class BrowserCosmeticFilterSession {
         }
     }
 
+    /// Engine document names survive bridging. WebKit names no document, but
+    /// each generation has just one main frame. Unnamed subframes must stay
+    /// distinct even when they load the same URL and share an origin.
+    private struct FrameKey: Hashable {
+        // MARK: - Types
+
+        enum Identity: Hashable {
+            case document(String)
+            case main
+            case subframe(ObjectIdentifier)
+        }
+
+        // MARK: - Variables
+
+        let identity: Identity
+        let isMainFrame: Bool
+        let securityProtocol: String
+        let host: String
+        let port: Int
+        let siteURL: String
+
+        // MARK: - Initializers
+
+        init(_ frame: BrowserContentFrame, siteURL: String) {
+            identity =
+                frame.document.flatMap { $0.isEmpty ? nil : Identity.document($0) }
+                ?? (frame.isMainFrame ? .main : .subframe(ObjectIdentifier(frame.handle)))
+            isMainFrame = frame.isMainFrame
+            securityProtocol = frame.securityProtocol
+            host = frame.host
+            port = frame.port
+            self.siteURL = siteURL
+        }
+    }
+
     /// Pending non-first mutation batch accumulated while a frame query runs.
     private struct PendingBatch {
+        // MARK: - Variables
+
         let frame: BrowserContentFrame
         let siteURL: String
         var documentURL: String
@@ -123,6 +170,8 @@ final class BrowserCosmeticFilterSession {
         var seenResources: Set<ResourceKey> = []
 
         var isEmpty: Bool { classes.isEmpty && ids.isEmpty && resources.isEmpty }
+
+        // MARK: - Mutators
 
         mutating func merge(_ message: WireMessage) {
             documentURL = message.url
@@ -157,9 +206,9 @@ final class BrowserCosmeticFilterSession {
     /// off-main query results never inject CSS into the new document.
     private var documentGeneration: UInt64 = 0
     /// Frames with a non-first `DocumentCosmetics` query currently in flight.
-    private var inFlightFrames: Set<ObjectIdentifier> = []
+    private var inFlightFrames: Set<FrameKey> = []
     /// Coalesced non-first batches waiting behind an in-flight frame query.
-    private var pendingBatches: [ObjectIdentifier: PendingBatch] = [:]
+    private var pendingBatches: [FrameKey: PendingBatch] = [:]
 
     /// Whether Ohm blocks at all, so a rule the picker writes would apply.
     var blocksContent: Bool { core.state.filterLists.isOn }
@@ -238,7 +287,7 @@ final class BrowserCosmeticFilterSession {
             dispatchQuery(query, for: frame, siteURL: siteString, generation: generation)
             return
         }
-        let frameKey = ObjectIdentifier(frame.handle)
+        let frameKey = FrameKey(frame, siteURL: siteString)
         var batch =
             pendingBatches.removeValue(forKey: frameKey)
             ?? PendingBatch(frame: frame, siteURL: siteString, documentURL: message.url)
@@ -251,7 +300,7 @@ final class BrowserCosmeticFilterSession {
         flushBatch(batch, for: frameKey, generation: generation)
     }
 
-    private func flushBatch(_ batch: PendingBatch, for frameKey: ObjectIdentifier, generation: UInt64) {
+    private func flushBatch(_ batch: PendingBatch, for frameKey: FrameKey, generation: UInt64) {
         inFlightFrames.insert(frameKey)
         let query = DocumentCosmetics(
             spaceID: spaceID, siteURL: batch.siteURL, documentURL: batch.documentURL,
@@ -267,16 +316,16 @@ final class BrowserCosmeticFilterSession {
         for frame: BrowserContentFrame,
         siteURL expectedSite: String,
         generation: UInt64,
-        frameKey: ObjectIdentifier? = nil
+        frameKey: FrameKey? = nil
     ) {
         let core = core
         Task { [weak self] in
             let answer = await Task.detached(priority: .userInitiated) {
                 try? core.query(query)
             }.value
-            guard let self else { return }
-            let stillCurrent =
-                documentGeneration == generation && siteURL()?.absoluteString == expectedSite
+            // A later generation may already be using the same main-frame key.
+            guard let self, documentGeneration == generation else { return }
+            let stillCurrent = siteURL()?.absoluteString == expectedSite
             if let frameKey {
                 inFlightFrames.remove(frameKey)
                 if !stillCurrent {

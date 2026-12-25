@@ -39,7 +39,7 @@ struct BrowserPageReconciliation {
             }
             keptTabIDsByProfileID[space.profileID, default: []].formUnion(space.tabIDs)
         }
-        validAssignments = Set(tabsByID.values.map(\.assignment))
+        validAssignments = Set(tabsByID.values.lazy.map(\.assignment))
         retainedTabIDsByProfileID = keptTabIDsByProfileID
 
         var invalid: Set<UUID> = []
@@ -67,5 +67,35 @@ struct BrowserPageReconciliation {
         invalidTabIDs = invalid
         tabIDsToArchive = toArchive
         navigationContexts = contexts
+    }
+
+    // MARK: - Actions - Observation
+
+    /// Register the inputs to host reconciliation without reading the whole
+    /// tab record, which would also observe every activation timestamp.
+    static func observeInputs(of workspace: WorkspaceModel?, host: BrowserPageHost, images: FaviconAssets) {
+        _ = host.revision
+        _ = host.nativeTabs.residencyRevision
+        _ = workspace?.spaceDeletions
+        for space in workspace?.spaces.models ?? [] {
+            _ = space.profileID
+            _ = space.membership
+            _ = space.pinOwnerID
+            _ = space.splitGroups
+            _ = space.archive.entries
+            _ = space.requiresAuthentication
+            _ = space.settings.credentialPreferences
+            for tab in space.tabs.models {
+                _ = tab.nativeContent
+                _ = tab.placement
+                guard host.runtimes[tab.id] != nil else { continue }
+                _ = BrowserTabIconSessionItem(tab, images: images)
+                _ = tab.pageIconIsCurrent
+                _ = tab.displayTitle
+                _ = tab.customTitle
+                _ = tab.savedURL
+                _ = tab.keepsPageLoaded
+            }
+        }
     }
 }

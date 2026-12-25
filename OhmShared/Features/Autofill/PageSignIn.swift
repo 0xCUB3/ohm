@@ -19,17 +19,28 @@ final class PageSignIn {
 
     // MARK: - Variables
 
-    private unowned let autofill: any PageAutofilling
+    private weak var autofill: (any PageAutofilling)?
     private var stage = SignInStage.none
     private var looking: Task<Void, Never>?
 
-    private var page: BrowserPlatformPage? { autofill.page }
+    private var page: BrowserPlatformPage? { autofill?.page }
+
+    /// The page that is at the provider for the sign-in this page set out on: itself, or a window it opened.
+    var visitor: BrowserPlatformPage? {
+        guard let page, page.corePage.signInStage == .away else { return page }
+        guard let visitor = Self.visitors[page.spaceID]?(), !visitor.corePage.isReleased,
+            visitor.corePage.signInStage == .away
+        else { return page }
+        return visitor
+    }
 
     // MARK: - Initializers
 
     init(autofill: any PageAutofilling) {
         self.autofill = autofill
     }
+
+    deinit { looking?.cancel() }
 
     // MARK: - Actions - Following
 
@@ -57,22 +68,26 @@ final class PageSignIn {
         guard next != stage else { return }
         stage = next
         looking?.cancel()
+        looking = nil
         guard next == .away || next == .back else {
             if next == .none, let page { Self.chosen.removeAll { $0.spaceID == page.spaceID } }
             return
         }
         looking = Task { [weak self] in
-            while !Task.isCancelled {
+            while !Task.isCancelled, self?.page?.corePage.signInStage == next {
                 await self?.look()
-                try? await Task.sleep(for: Self.lookInterval)
+                guard self?.page?.corePage.signInStage == next else { return }
+                do { try await Task.sleep(for: Self.lookInterval) } catch { return }
             }
         }
     }
 
     private func look() async {
-        guard let page, let sight = await sight(), !Task.isCancelled else { return }
+        guard let page, let sight = await sight(), !Task.isCancelled, page.corePage.signInStage == stage else { return }
         page.corePage.saw(sight)
-        guard stage == .away, let host = page.live.documentURL?.host() else { return }
+        guard stage == .away, page.corePage.signInStage == stage, let host = page.live.documentURL?.host() else {
+            return
+        }
         Self.chosen.removeAll { $0.until < .now }
         guard let index = Self.chosen.firstIndex(where: { $0.spaceID == page.spaceID && $0.provider.signsIn(at: host) })
         else { return }
@@ -80,15 +95,6 @@ final class PageSignIn {
         let account = Self.chosen[index].account
         guard !account.isEmpty, await press("pressAccount(account, clicks)", ["account": account]) else { return }
         Self.chosen.removeAll { $0.spaceID == page.spaceID && $0.account == account }
-    }
-
-    /// The page that is at the provider for the sign-in this page set out on: itself, or a window it opened.
-    var visitor: BrowserPlatformPage? {
-        guard let page, page.corePage.signInStage == .away else { return page }
-        guard let visitor = Self.visitors[page.spaceID]?(), !visitor.corePage.isReleased,
-            visitor.corePage.signInStage == .away
-        else { return page }
-        return visitor
     }
 
     /// What the page shows about being signed in, or nil while it has no
@@ -106,7 +112,7 @@ final class PageSignIn {
 
     /// Keeps `signIn` with the Space's logins, where the page may save one.
     private func remember(_ signIn: ProviderSignIn) async {
-        guard let page, let browser = autofill.store(savingFor: signIn.site) else { return }
+        guard let page, let browser = autofill?.store(savingFor: signIn.site) else { return }
         _ = try? await browser.rememberProviderSignIn(signIn, in: page.spaceID)
     }
 

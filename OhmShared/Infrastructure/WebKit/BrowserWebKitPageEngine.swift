@@ -6,6 +6,20 @@ import WebKit
 /// history stays with its engine rather than leaking WKBackForwardListItem to UI.
 @Observable @MainActor
 final class BrowserWebKitPageEngine: BrowserPageEngine {
+    // MARK: - Static Variables
+
+    private static let appInitiatedRedirectWindow: TimeInterval = 5.0
+
+    // MARK: - Types
+
+    private struct AppInitiatedWebNavigation {
+        var url: URL
+        let recordedAt: TimeInterval
+        var navigationID: ObjectIdentifier?
+    }
+
+    // MARK: - Variables
+
     let registration = BrowserEngineRegistration.webKit
     let webView: WKWebView
     var history = BrowserPageNavigationHistory()
@@ -18,13 +32,6 @@ final class BrowserWebKitPageEngine: BrowserPageEngine {
     /// snapshot reports.
     @ObservationIgnored private(set) var knownMediaActivity: PageMediaActivity = []
     @ObservationIgnored private var stagedRequest: URLRequest?
-    private struct AppInitiatedWebNavigation {
-        var url: URL
-        let recordedAt: TimeInterval
-        var navigationID: ObjectIdentifier?
-    }
-
-    private static let appInitiatedRedirectWindow: TimeInterval = 5.0
     /// Whether the web view runs `WebKitRestoredTraversalBridge`, which it
     /// takes on the first restore of saved history and removes once it leaves.
     @ObservationIgnored private var runsRestoredTraversalBridge = false
@@ -45,11 +52,27 @@ final class BrowserWebKitPageEngine: BrowserPageEngine {
         @ObservationIgnored var finalPicture: Task<Void, Never>?
     #endif
 
-    init(webView: WKWebView) { self.webView = webView }
-
     /// The binding's page this port serves, which stages links through the
     /// core.
     @ObservationIgnored weak var enginePage: WebKitEnginePage?
+
+    @ObservationIgnored private weak var synchronizedItem: WKBackForwardListItem?
+
+    var currentURL: URL? { webView.url }
+
+    /// The page's history as the core keeps it, brought up to date with
+    /// WebKit's own list first.
+    var reportedHistory: (entries: [PageHistoryEntry], current: Int)? {
+        history.synchronize(with: webView.backForwardList)
+        synchronizedItem = webView.backForwardList.currentItem
+        return history.reported
+    }
+
+    // MARK: - Initializers
+
+    init(webView: WKWebView) { self.webView = webView }
+
+    // MARK: - Actions - Staging
 
     /// The link the core staged as the page's first load, through the
     /// binding, which its first load of that address replays.
@@ -64,6 +87,8 @@ final class BrowserWebKitPageEngine: BrowserPageEngine {
         stagedRequest = request
         return true
     }
+
+    // MARK: - Actions - Restoration
 
     /// WebKit's own history of the page, once a document committed; a web
     /// view that never loaded has nothing worth keeping.
@@ -92,6 +117,8 @@ final class BrowserWebKitPageEngine: BrowserPageEngine {
         restoredTraversalEntries = Set((list.backList + [current] + list.forwardList).map(ObjectIdentifier.init))
         // WebKit restores interactionState from cache and drops a reload asked
         // before the restored entry commits, so wait for commit to refresh it.
+        synchronizedItem = nil
+        synchronizeHistory()
         reloadsAfterRestore = true
         return true
     }
@@ -116,6 +143,8 @@ final class BrowserWebKitPageEngine: BrowserPageEngine {
         guard enginePage?.ownsUserContentController != false else { return }
         WebKitRestoredTraversalBridge.remove(from: webView.configuration.userContentController)
     }
+
+    // MARK: - Actions - Redirects
 
     /// Records a web-scheme app-initiated navigation for short-window redirect
     /// download protection. Non-web schemes such as `file:` are ignored.
@@ -173,6 +202,8 @@ final class BrowserWebKitPageEngine: BrowserPageEngine {
         appInitiatedWebNavigation = nil
     }
 
+    // MARK: - Actions - Restored requests
+
     /// Skips the post-restore reload when the restored entry would repost form
     /// data.
     func noteRestoredRequest(_ request: URLRequest) {
@@ -215,19 +246,23 @@ final class BrowserWebKitPageEngine: BrowserPageEngine {
         reloadsAfterRestore = false
     }
 
-    var currentURL: URL? { webView.url }
+    // MARK: - Actions - Navigation
 
+    /// Keep intermediate arrivals even when several occur in a single turn.
+    /// Only a changed list needs a new report at the end of that turn.
     @discardableResult
     func synchronizeHistory() -> URL? {
-        history.synchronize(with: webView.backForwardList)
-        return webView.backForwardList.currentItem?.url
-    }
-
-    /// The page's history as the core keeps it, brought up to date with
-    /// WebKit's own list first.
-    var reportedHistory: (entries: [PageHistoryEntry], current: Int)? {
-        history.synchronize(with: webView.backForwardList)
-        return history.reported
+        let list = webView.backForwardList
+        let back = history.backItems
+        let forward = history.forwardItems
+        history.synchronize(with: list)
+        if list.currentItem !== synchronizedItem || !back.elementsEqual(history.backItems, by: ===)
+            || !forward.elementsEqual(history.forwardItems, by: ===)
+        {
+            synchronizedItem = list.currentItem
+            (enginePage?.host as? BrowserPlatformPage)?.navigationReporter?.historyChanged()
+        }
+        return list.currentItem?.url
     }
 
     func load(_ request: URLRequest) {
@@ -262,6 +297,9 @@ final class BrowserWebKitPageEngine: BrowserPageEngine {
     func reload(bypassingCache: Bool) {
         if bypassingCache { webView.reloadFromOrigin() } else { webView.reload() }
     }
+
+    // MARK: - Actions - Media
+
     func mediaActivity() async -> PageMediaActivity? {
         let state = await withCheckedContinuation { continuation in
             webView.requestMediaPlaybackState { continuation.resume(returning: $0) }
@@ -283,6 +321,8 @@ final class BrowserWebKitPageEngine: BrowserPageEngine {
         return true
     }
     #if os(macOS)
+        // MARK: - Actions - Closing
+
         /// Asks the page's beforeunload handlers whether it may close. WebKit runs
         /// them for an embedder close only through `_tryClose`, which answers
         /// immediately when no document in the process needs the event, and

@@ -15,6 +15,8 @@ import Foundation
 /// tabs of a deleted Space or closed tabs leave the live set — which is what the
 /// sweep keys on.
 final class BrowserFaviconFileStore: BrowserFaviconStoring, @unchecked Sendable {
+    // MARK: - Static Variables
+
     /// The cap a capture already enforces, re-enforced here so a favicon that
     /// arrived some other way cannot grow the store without bound.
     static let defaultMaximumFaviconByteCount = BrowserFaviconCapture.maximumByteCount
@@ -23,6 +25,8 @@ final class BrowserFaviconFileStore: BrowserFaviconStoring, @unchecked Sendable 
     /// A saved page's image, with the address it came from, beside the tab's
     /// own.
     static let savedFileExtension = "savedfavicon"
+
+    // MARK: - Variables
 
     let rootDirectory: URL
 
@@ -36,6 +40,24 @@ final class BrowserFaviconFileStore: BrowserFaviconStoring, @unchecked Sendable 
         encoder.outputFormat = .binary
         return encoder
     }()
+
+    // MARK: - Initializers
+
+    init(
+        rootDirectory: URL,
+        maximumFaviconByteCount: Int = BrowserFaviconFileStore
+            .defaultMaximumFaviconByteCount
+    ) {
+        precondition(maximumFaviconByteCount > 0)
+        self.rootDirectory = rootDirectory
+        self.maximumFaviconByteCount = maximumFaviconByteCount
+        writeQueue = DispatchQueue(
+            label: "com.pauldavis.ohm.favicon-store",
+            qos: .utility
+        )
+    }
+
+    // MARK: - Actions - Storage
 
     /// The production store, or nil when this process has no usable Application
     /// Support directory. A nil store means favicons live only in memory for the
@@ -55,20 +77,6 @@ final class BrowserFaviconFileStore: BrowserFaviconStoring, @unchecked Sendable 
                     isDirectory: true
                 )
                 .appendingPathComponent(directoryName, isDirectory: true)
-        )
-    }
-
-    init(
-        rootDirectory: URL,
-        maximumFaviconByteCount: Int = BrowserFaviconFileStore
-            .defaultMaximumFaviconByteCount
-    ) {
-        precondition(maximumFaviconByteCount > 0)
-        self.rootDirectory = rootDirectory
-        self.maximumFaviconByteCount = maximumFaviconByteCount
-        writeQueue = DispatchQueue(
-            label: "com.pauldavis.ohm.favicon-store",
-            qos: .utility
         )
     }
 
@@ -93,6 +101,8 @@ final class BrowserFaviconFileStore: BrowserFaviconStoring, @unchecked Sendable 
             return data
         }
     }
+
+    // MARK: - Actions - Tab images
 
     func reconcile(_ faviconData: Data?, tabID: UUID) {
         let url = faviconFileURL(tabID: tabID)
@@ -120,6 +130,8 @@ final class BrowserFaviconFileStore: BrowserFaviconStoring, @unchecked Sendable 
         }
     }
 
+    // MARK: - Actions - Saved images
+
     func savedFavicon(tabID: UUID) -> BrowserSavedFavicon? {
         let url = savedFaviconFileURL(tabID: tabID)
         return writeQueue.sync {
@@ -145,6 +157,8 @@ final class BrowserFaviconFileStore: BrowserFaviconStoring, @unchecked Sendable 
             try? encoded.write(to: url, options: .atomic)
         }
     }
+
+    // MARK: - Actions - Maintenance
 
     func pruneFavicons(keeping tabIDs: Set<UUID>) {
         writeQueue.async { [self] in
@@ -172,5 +186,27 @@ final class BrowserFaviconFileStore: BrowserFaviconStoring, @unchecked Sendable 
                 options: [.skipsHiddenFiles]
             )) ?? []
         return contents.filter { $0.pathExtension == Self.fileExtension || $0.pathExtension == Self.savedFileExtension }
+    }
+}
+
+// MARK: - Actions - Restoration
+
+extension BrowserFaviconStoring {
+    /// Read and fingerprint one bounded batch away from the main actor. The
+    /// store serializes each read with captures and legacy-session writes.
+    @concurrent
+    func readFavicons(_ requests: [FaviconAssets.Restoration]) async -> [FaviconAssets.Restored] {
+        var images: [FaviconAssets.Restored] = []
+        for request in requests {
+            guard !Task.isCancelled else { break }
+            images.append(readFavicon(request))
+        }
+        return images
+    }
+
+    func readFavicon(_ request: FaviconAssets.Restoration) -> FaviconAssets.Restored {
+        FaviconAssets.Restored(
+            request: request, image: favicon(tabID: request.sourceID).map(FaviconAssets.Image.init),
+            saved: request.includesSaved ? savedFavicon(tabID: request.sourceID) : nil)
     }
 }
