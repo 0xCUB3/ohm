@@ -5,16 +5,11 @@ import SwiftUI
 
 extension BrowserRootModel {
     /// Tab `id` when Ask may name its page: a web page, and never a private or locked Space's.
-    func askTab(_ id: UUID) -> TabStateModel? {
-        guard !browser.isPrivateBrowsing, let space = askSpace(ofTab: id), let tab = space.shownTab(id),
-            tab.nativeView == nil, !tab.isStartPage, tab.address?.webScheme != nil
-        else { return nil }
-        return tab
-    }
+    func askTab(_ id: UUID) -> TabStateModel? { askSpaceAndTab(id)?.tab }
 
     /// Tab `id`'s page as a prompt carries it, loaded or not.
     func askPageContext(_ id: UUID) -> BrowserAskPageContext? {
-        guard let tab = askTab(id), let space = askSpace(ofTab: id) else { return nil }
+        guard let (space, tab) = askSpaceAndTab(id) else { return nil }
         if let context = BrowserAskPageContext(page: askPage(id)) { return context }
         guard let link = tab.address.map(browser.core.linkToCopy), link.url != nil else { return nil }
         return BrowserAskPageContext(link: link, title: tab.displayTitle, tabID: id, spaceID: space.id)
@@ -31,12 +26,14 @@ extension BrowserRootModel {
         }
     }
 
-    private func askSpace(ofTab id: UUID) -> SpaceModel? {
+    private func askSpaceAndTab(_ id: UUID) -> (space: SpaceModel, tab: TabStateModel)? {
+        guard !browser.isPrivateBrowsing else { return nil }
         let shown = browser.shownSpace.flatMap { $0.shownTab(id) == nil ? nil : $0 }
         guard let space = shown ?? browser.spaceModels.first(where: { $0.shownTab(id) != nil }),
-            !lockedSpaceIDs.contains(space.id)
+            !lockedSpaceIDs.contains(space.id), let tab = space.shownTab(id),
+            tab.nativeView == nil, !tab.isStartPage, tab.address?.webScheme != nil
         else { return nil }
-        return space
+        return (space, tab)
     }
 
     func askPage(_ id: UUID) -> BrowserPage? {
@@ -85,17 +82,10 @@ struct OrbitAskTabView: View {
         Group {
             if let ask = ohm?.intelligence?.ask {
                 OrbitAskTabContent(
-                    header: header ?? ownHeader,
-                    ask: ask,
-                    thread: ask.current(in: model?.browser.shownSpace?.id),
-                    ohm: ohm,
-                    isDrawerPresented: isDrawerPresented,
-                    externalFocusRequest: focusRequest,
-                    usesWindowToolbar: usesWindowToolbar,
-                    onOpenSettings: onOpenSettings,
-                    onDockToSidebar: onDockToSidebar,
-                    onCloseDrawer: onCloseDrawer
-                )
+                    header: header ?? ownHeader, ask: ask, thread: ask.current(in: model?.browser.shownSpace?.id),
+                    ohm: ohm, isDrawerPresented: isDrawerPresented, externalFocusRequest: focusRequest,
+                    usesWindowToolbar: usesWindowToolbar, onOpenSettings: onOpenSettings,
+                    onDockToSidebar: onDockToSidebar, onCloseDrawer: onCloseDrawer)
             } else {
                 ContentUnavailableView(
                     "Ask Unavailable", systemImage: "sparkles",
@@ -130,8 +120,7 @@ extension BrowserAskThread {
     /// Compares header fields and last-turn chrome metadata without copying or walking historical turns.
     fileprivate nonisolated func hasSameChrome(as other: Self) -> Bool {
         guard hasSameHeader(as: other), turnCount == other.turnCount else { return false }
-        let lhs = turns.last
-        let rhs = other.turns.last
+        let (lhs, rhs) = (turns.last, other.turns.last)
         return lhs?.id == rhs?.id && lhs?.state == rhs?.state && lhs?.approval == rhs?.approval
             && lhs?.steps.count == rhs?.steps.count && lhs?.isReconnecting == rhs?.isReconnecting
             && lhs?.providerID == rhs?.providerID
@@ -148,6 +137,8 @@ private struct OrbitAskTabContent: View, Equatable {
     private static let historyWidths = 200.0...480.0
     private static let defaultHistoryWidth = 270.0
     static let readingWidth: CGFloat = 736
+    private static let dockTransition: AnyTransition =
+        .scale(scale: CGFloat(DesignMotion.entranceScale), anchor: .bottom).combined(with: .opacity)
 
     // MARK: - Types
 
@@ -185,63 +176,34 @@ private struct OrbitAskTabContent: View, Equatable {
     }
 
     private struct ThreadChromeKey: Equatable {
-        let id: UUID
-        let title, workspacePath, providerID, modelID, effortID, remoteVersion: String?
-        let hostDeviceID, remoteSessionID, boundTabID, spaceID, parentThreadID, delegatedTaskID: UUID?
-        let updatedAt: Date
-        let settledAt: Date?
-        let takesUnlocking, isFolderAgents, isArchived, isPinned, hasUnread, leaseHeldByUser: Bool
-        let awaitsTitle, omitsPage, isQueuePaused, isCold, isLastTurnReconnecting: Bool
-        let takenOut: BrowserAskTakenOut
-        let delegatedRole, delegatedWorktreePath, delegatedBranch: String?
-        let delegatedDepth, queueCount, turnCount, lastStepCount: Int
-        let delegatedTrustCeiling: TrustDialMode?
+        let header: BrowserAskThread
+        let queueCount: Int
+        let turnCount: Int
+        let lastStepCount: Int
+        let isLastTurnReconnecting: Bool
         let lastTurnID: UUID?
         let lastTurnState: BrowserAskTurnState?
         let lastTurnApproval: BrowserAskApproval?
         let lastProviderID: String?
 
-        init(_ thread: BrowserAskThread) {
-            let last = thread.turns.last
-            id = thread.id
-            title = thread.title
-            workspacePath = thread.workspacePath
-            providerID = thread.providerID
-            modelID = thread.modelID
-            effortID = thread.effortID
-            remoteVersion = thread.remoteVersion
-            hostDeviceID = thread.hostDeviceID
-            remoteSessionID = thread.remoteSessionID
-            boundTabID = thread.boundTabID
-            spaceID = thread.spaceID
-            parentThreadID = thread.parentThreadID
-            delegatedTaskID = thread.delegatedTaskID
-            updatedAt = thread.updatedAt
-            settledAt = thread.settledAt
-            takesUnlocking = thread.takesUnlocking
-            isFolderAgents = thread.isFolderAgents
-            isArchived = thread.isArchived
-            isPinned = thread.isPinned
-            hasUnread = thread.hasUnread
-            leaseHeldByUser = thread.leaseHeldByUser
-            awaitsTitle = thread.awaitsTitle
-            omitsPage = thread.omitsPage
-            isQueuePaused = thread.isQueuePaused
-            isCold = thread.isCold
-            isLastTurnReconnecting = last?.isReconnecting ?? false
-            takenOut = thread.takenOut
-            delegatedRole = thread.delegatedRole
-            delegatedWorktreePath = thread.delegatedWorktreePath
-            delegatedBranch = thread.delegatedBranch
-            delegatedDepth = thread.delegatedDepth
-            queueCount = thread.queue.count
-            turnCount = thread.turnCount
-            lastStepCount = last?.steps.count ?? 0
-            delegatedTrustCeiling = thread.delegatedTrustCeiling
-            lastTurnID = last?.id
-            lastTurnState = last?.state
-            lastTurnApproval = last?.approval
-            lastProviderID = last?.providerID
+        init(_ t: BrowserAskThread) {
+            let last = t.turns.last
+            var copy = t
+            // Drop CoW buffer references immediately so kept keys never retain turn or queue history.
+            copy.turns = []
+            copy.queue = []
+            header = copy
+            (queueCount, turnCount, lastStepCount) = (t.queue.count, t.turnCount, last?.steps.count ?? 0)
+            (isLastTurnReconnecting, lastTurnID, lastTurnState) = (last?.isReconnecting ?? false, last?.id, last?.state)
+            (lastTurnApproval, lastProviderID) = (last?.approval, last?.providerID)
+        }
+
+        nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
+            lhs.header.hasSameHeader(as: rhs.header) && lhs.queueCount == rhs.queueCount
+                && lhs.turnCount == rhs.turnCount && lhs.lastStepCount == rhs.lastStepCount
+                && lhs.isLastTurnReconnecting == rhs.isLastTurnReconnecting && lhs.lastTurnID == rhs.lastTurnID
+                && lhs.lastTurnState == rhs.lastTurnState && lhs.lastTurnApproval == rhs.lastTurnApproval
+                && lhs.lastProviderID == rhs.lastProviderID
         }
     }
 
@@ -285,6 +247,13 @@ private struct OrbitAskTabContent: View, Equatable {
         let hasRoom: Bool
         let showsPages: Bool
         let width: CGFloat
+    }
+
+    private struct RemoteSurfaceLoadKey: Equatable {
+        let threadID: UUID
+        let hostID: UUID
+        let sessionID: UUID?
+        let isRunning: Bool
     }
 
     // MARK: - Variables
@@ -337,10 +306,7 @@ private struct OrbitAskTabContent: View, Equatable {
     }
     /// The same by now, for what outlives a look at the tab.
     private var current: BrowserAskThread? { ask.current(in: spaceID) }
-
-    private var visualTabs: OrbitAskVisualTabs {
-        OrbitAskVisualTabs(open: model.map { model in { model.openFile($0) } })
-    }
+    private var visualTabs: OrbitAskVisualTabs { OrbitAskVisualTabs(open: model.map { m in { m.openFile($0) } }) }
 
     /// The chat list as wide as the person made it, with room left to read a chat.
     private func historyWidth(in width: CGFloat) -> CGFloat {
@@ -365,8 +331,7 @@ private struct OrbitAskTabContent: View, Equatable {
 
     var body: some View {
         let items = chatItems
-        let itemKeys = items.map(Self.itemKey)
-        let threadKey = thread.map(ThreadChromeKey.init)
+        let (itemKeys, threadKey) = (items.map(Self.itemKey), thread.map(ThreadChromeKey.init))
         let parent = thread?.parentThreadID.flatMap(ask.visibleThread)
         let workingID = thread.flatMap { ask.previewTabIDs[$0.id]?.first }
         GeometryReader { proxy in
@@ -375,16 +340,9 @@ private struct OrbitAskTabContent: View, Equatable {
             HStack(spacing: 0) {
                 let width = inlineHistory ? historyWidth(in: proxy.size.width) : nil
                 let historyKey = HistoryKey(
-                    width: width,
-                    selectedThreadID: activeThreadID,
-                    isUndoOffered: header.recentlySettled != nil,
-                    holdsWindowControls: holdsWindowControls,
-                    spaceID: spaceID)
-                OrbitAskKept(key: historyKey) {
-                    if let width { history(width: width) }
-                }
-                .equatable()
-                .zIndex(1)
+                    width: width, selectedThreadID: activeThreadID, isUndoOffered: header.recentlySettled != nil,
+                    holdsWindowControls: holdsWindowControls, spaceID: spaceID)
+                OrbitAskKept(key: historyKey) { if let width { history(width: width) } }.equatable().zIndex(1)
                 GeometryReader { pane in
                     let room = room(
                         in: pane.size.width, canToggleHistory: canToggleHistory, inlineHistory: inlineHistory,
@@ -396,69 +354,54 @@ private struct OrbitAskTabContent: View, Equatable {
                         isComposerFocused: isComposerFocused, focusRequest: focusRequest,
                         scrollToBottomTrigger: scrollToBottomTrigger, hidesHistory: hidesHistory,
                         hidesPages: hidesPages, isDrawerPresented: isDrawerPresented)
-                    OrbitAskKept(key: conversationKey) { conversation(in: room, items: items) }
-                        .equatable()
+                    OrbitAskKept(key: conversationKey) { conversation(in: room, items: items) }.equatable()
                 }
             }
             .animation(reduceMotion ? nil : .snappy(duration: 0.22), value: inlineHistory)
             .onChange(of: inlineHistory) { _, _ in header.showsThreadList = false }
         }
-        .environment(\.orbitAskVisualTabs, visualTabs)
-        .environment(\.orbitAskFileOpener, fileOpener)
-        .overlay(alignment: .bottom) {
-            OrbitAskFileProgressBar(opener: fileOpener)
-        }
+        .environment(\.orbitAskVisualTabs, visualTabs).environment(\.orbitAskFileOpener, fileOpener)
+        .overlay(alignment: .bottom) { OrbitAskFileProgressBar(opener: fileOpener) }
         .overlay {
             if let takeoverRequest = ask.activeTakeover {
+                let shape = RoundedRectangle(cornerRadius: 14, style: .continuous)
                 ZStack {
-                    Color.black.opacity(0.28)
-                        .contentShape(Rectangle())
+                    Color.black.opacity(0.28).contentShape(Rectangle())
                         .onTapGesture { ask.dismissRemoteTakeover() }
                     OrbitAskTakeoverView(
-                        request: takeoverRequest,
-                        controller: ask.takeover,
-                        ask: ask,
+                        request: takeoverRequest, controller: ask.takeover, ask: ask,
                         onDismiss: { ask.dismissRemoteTakeover() }
                     )
-                    .frame(maxWidth: 1080, maxHeight: 780)
-                    .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-                    .overlay {
-                        RoundedRectangle(cornerRadius: 14, style: .continuous)
-                            .strokeBorder(Color(nsColor: .separatorColor).opacity(0.6), lineWidth: 0.5)
-                    }
-                    .shadow(color: .black.opacity(0.36), radius: 36, y: 14)
-                    .padding(28)
+                    .frame(maxWidth: 1080, maxHeight: 780).clipShape(shape)
+                    .overlay { shape.strokeBorder(Color(nsColor: .separatorColor).opacity(0.6), lineWidth: 0.5) }
+                    .shadow(color: .black.opacity(0.36), radius: 36, y: 14).padding(28)
                 }
-                .transition(
-                    .scale(scale: CGFloat(DesignMotion.entranceScale)).combined(with: .opacity)
-                )
-                .zIndex(20)
+                .transition(.scale(scale: CGFloat(DesignMotion.entranceScale)).combined(with: .opacity)).zIndex(20)
             }
         }
         .animation(reduceMotion ? nil : .snappy(duration: 0.24), value: ask.activeTakeover?.id)
-        .task(id: remoteSurfaceLoadKey) {
-            await followRemoteSurfaces()
-        }
+        .task(id: remoteSurfaceLoadKey) { await followRemoteSurfaces() }
         .onAppear {
             fileOpener.present = { [model] url, link in
                 Self.openLocalFile(url, fragment: link.page.map { "page=\($0)" }, in: model)
             }
-            fileOpener.onFailure = { message in
-                BrowserNoticeCenter.shared.post(.failure(message))
-            }
+            fileOpener.onFailure = { BrowserNoticeCenter.shared.post(.failure($0)) }
             header.content = OrbitAskHeader.Content(
                 history: { BrowserToolbarHost(rootView: part { historyButton }) },
                 threads: { NSHostingController(rootView: part { threadPopover(selected: current?.id) }) },
                 newThread: { newThread() },
                 actions: { NSHostingMenu(rootView: part { threadActions(for: current) }) })
         }
-        // The header holds this view, which holds the header.
-        .onDisappear { header.content = nil }
+        .onDisappear {
+            header.content = nil
+            ask.setViewedThread(nil, forSurface: surfaceID)
+            if let activeThreadID { ask.discardIfBlank(activeThreadID, leaving: surfaceID) }
+            header.reset()
+        }
         .onChange(of: quoting.writes) { requestComposerFocus() }
         .onChange(of: quoting.losses) {
             model?.chrome.showNotice(
-                BrowserNotice(
-                    message: String(localized: "The quoted words have changed"), systemImage: "text.quote"))
+                BrowserNotice(message: String(localized: "The quoted words have changed"), systemImage: "text.quote"))
         }
         .onChange(of: [spaceID, thread?.id], initial: true) { ask.settleOnCurrent(in: spaceID) }
         .onChange(of: thread?.id, initial: true) { _, id in quoting.open(id, in: ask) }
@@ -491,60 +434,36 @@ private struct OrbitAskTabContent: View, Equatable {
             lastObservedTurnState = next
         }
         .onChange(of: model?.lockedSpaceIDs) {
-            if let settled = header.recentlySettled,
-                ask.visibleThread(settled.chat.id) == nil
-            {
+            if let settled = header.recentlySettled, ask.visibleThread(settled.chat.id) == nil {
                 undoClearTask?.cancel()
                 header.recentlySettled = nil
             }
-            if let pending = threadPendingDeletion,
-                !ask.isVisible(pending)
-            {
-                threadPendingDeletion = nil
-            }
+            if let pending = threadPendingDeletion, !ask.isVisible(pending) { threadPendingDeletion = nil }
         }
-        .onDisappear {
-            ask.setViewedThread(nil, forSurface: surfaceID)
-            if let activeThreadID { ask.discardIfBlank(activeThreadID, leaving: surfaceID) }
-            header.reset()
-        }
-        .task(id: thread?.id) {
-            if let id = thread?.id { await ask.refreshMemoryReceipts(in: id) }
-        }
+        .task(id: thread?.id) { if let id = thread?.id { await ask.refreshMemoryReceipts(in: id) } }
         .task(id: isDrawer ? isDrawerPresented : true) {
             guard !isDrawer || isDrawerPresented else {
                 isComposerFocused = false
                 return
             }
             try? await Task.sleep(for: .milliseconds(80))
-            if !Task.isCancelled && (!isDrawer || isDrawerPresented) {
-                requestComposerFocus()
-            }
+            if !Task.isCancelled && (!isDrawer || isDrawerPresented) { requestComposerFocus() }
         }
         .sheet(item: $editedFolder) { folder in
-            OrbitAskFolderSettings(folder, ask: ask, openFile: model.map { model in { model.openFile($0) } })
+            OrbitAskFolderSettings(folder, ask: ask, openFile: model.map { m in { m.openFile($0) } })
         }
         .confirmationDialog(
-            "Delete Chat?",
-            isPresented: Binding(
-                get: { threadPendingDeletion != nil },
-                set: { if !$0 { threadPendingDeletion = nil } }
-            ),
-            titleVisibility: .visible,
+            "Delete Chat?", isPresented: .isPresent($threadPendingDeletion), titleVisibility: .visible,
             presenting: threadPendingDeletion
         ) { thread in
             Button("Delete", role: .destructive) {
                 if ask.isVisible(thread) {
                     ask.deleteThread(thread.id)
-                    if activeThreadID == thread.id {
-                        header.showsThreadList = false
-                    }
+                    if activeThreadID == thread.id { header.showsThreadList = false }
                 }
                 threadPendingDeletion = nil
             }
-            Button("Cancel", role: .cancel) {
-                threadPendingDeletion = nil
-            }
+            Button("Cancel", role: .cancel) { threadPendingDeletion = nil }
         } message: { thread in
             Text("“\(thread.title)” will be permanently deleted.")
         }
@@ -606,24 +525,12 @@ private struct OrbitAskTabContent: View, Equatable {
 
     private func composerBar(presentsCommandListBelow: Bool = false) -> some View {
         OrbitAskComposerView(
-            ask: ask,
-            quoting: quoting,
-            model: model,
-            thread: thread,
-            host: ask.host(of: thread),
-            isFullTab: !isDrawer,
-            isVisible: !isDrawer || isDrawerPresented,
-            readingWidth: isDrawer ? .infinity : Self.readingWidth,
-            presentsCommandListBelow: presentsCommandListBelow,
-            focusRequest: focusRequest,
-            isComposerFocused: $isComposerFocused,
-            onEditFolder: { editedFolder = $0 },
-            onOpenSettings: onOpenSettings,
-            onCloseDrawer: onCloseDrawer,
-            chatID: thread?.id ?? spaceID,
-            composerID: { current?.id ?? spaceID },
-            ensureActiveThread: { current ?? startFreshThread() }
-        )
+            ask: ask, quoting: quoting, model: model, thread: thread, host: ask.host(of: thread), isFullTab: !isDrawer,
+            isVisible: !isDrawer || isDrawerPresented, readingWidth: isDrawer ? .infinity : Self.readingWidth,
+            presentsCommandListBelow: presentsCommandListBelow, focusRequest: focusRequest,
+            isComposerFocused: $isComposerFocused, onEditFolder: { editedFolder = $0 },
+            onOpenSettings: onOpenSettings, onCloseDrawer: onCloseDrawer, chatID: thread?.id ?? spaceID,
+            composerID: { current?.id ?? spaceID }, ensureActiveThread: { current ?? startFreshThread() })
     }
 
     private static func itemKey(_ item: OrbitAskPageCards.Item) -> ConversationItemKey {
@@ -633,17 +540,9 @@ private struct OrbitAskTabContent: View, Equatable {
             ConversationItemKey(id: app.id, isWorking: app.phase == .working, previewLength: 0)
         case .remote(let surface):
             ConversationItemKey(
-                id: "remote-\(surface.id.uuidString)",
-                isWorking: surface.isWorking,
+                id: "remote-\(surface.id.uuidString)", isWorking: surface.isWorking,
                 previewLength: surface.previewJPEG?.count ?? 0)
         }
-    }
-
-    private struct RemoteSurfaceLoadKey: Equatable {
-        let threadID: UUID
-        let hostID: UUID
-        let sessionID: UUID?
-        let isRunning: Bool
     }
 
     /// What the pages of a chat on a paired Mac are read again for, or nil where none show.
@@ -701,16 +600,14 @@ private struct OrbitAskTabContent: View, Equatable {
     private func history(width: CGFloat) -> some View {
         HStack(spacing: 0) {
             threadList(inline: true, selected: activeThreadID)
-                .padding(.top, holdsWindowControls ? OrbitTokens.titlebarHeight : 0)
-                .frame(width: width)
-            Divider()
-                .overlay {
-                    OrbitResizeSeam(
-                        width: $storedHistoryWidth, currentWidth: storedHistoryWidth,
-                        range: Self.historyWidths, defaultWidth: Self.defaultHistoryWidth,
-                        liveWidth: $liveHistoryWidth, accessibilityLabel: "Resize Chat List",
-                        accessibilityIdentifier: "orbit-ask-history-seam")
-                }
+                .padding(.top, holdsWindowControls ? OrbitTokens.titlebarHeight : 0).frame(width: width)
+            Divider().overlay {
+                OrbitResizeSeam(
+                    width: $storedHistoryWidth, currentWidth: storedHistoryWidth,
+                    range: Self.historyWidths, defaultWidth: Self.defaultHistoryWidth,
+                    liveWidth: $liveHistoryWidth, accessibilityLabel: "Resize Chat List",
+                    accessibilityIdentifier: "orbit-ask-history-seam")
+            }
         }
     }
 
@@ -723,8 +620,7 @@ private struct OrbitAskTabContent: View, Equatable {
         let room = showsPages ? width - OrbitAskPageCards.width : width
         return ConversationRoom(
             canToggleHistory: canToggleHistory, inlineHistory: inlineHistory, hasRoom: hasRoom,
-            showsPages: showsPages,
-            width: isDrawer ? width : min(room, Self.readingWidth + 2 * OrbitTokens.inset))
+            showsPages: showsPages, width: isDrawer ? width : min(room, Self.readingWidth + 2 * OrbitTokens.inset))
     }
 
     private func conversation(in room: ConversationRoom, items: [OrbitAskPageCards.Item]) -> some View {
@@ -735,50 +631,14 @@ private struct OrbitAskTabContent: View, Equatable {
             if let onCloseDrawer, !usesWindowToolbar {
                 drawerHeader(close: onCloseDrawer).zIndex(1)
             } else if !isDrawer {
-                HStack(spacing: 6) {
-                    if room.canToggleHistory {
-                        Button(
-                            hidesHistory ? "Show Chat List" : "Hide Chat List",
-                            systemImage: "bubble.left.and.bubble.right"
-                        ) { hidesHistory.toggle() }
-                        .help(hidesHistory ? "Show Chat List" : "Hide Chat List")
-                        .accessibilityIdentifier("orbit-ask-toggle-history")
-                    } else {
-                        historyButton
-                    }
-                    if let thread, !thread.turns.isEmpty {
-                        Text(verbatim: thread.title).lineLimit(1).font(.body.weight(.medium))
-                    }
-                    Spacer(minLength: 8)
-                    if !room.inlineHistory { newThreadButton }
-                    if room.hasRoom, !items.isEmpty {
-                        Button(
-                            hidesPages ? "Show Pages" : "Hide Pages",
-                            systemImage: hidesPages ? "rectangle.stack" : "rectangle.stack.fill"
-                        ) { hidesPages.toggle() }
-                        .help(hidesPages ? "Show this chat's pages" : "Hide this chat's pages")
-                    }
-                    if let onDockToSidebar, let thread {
-                        Button("Open in Sidebar", systemImage: "sidebar.right") { onDockToSidebar(thread.id) }
-                            .help("Open in Sidebar")
-                            .accessibilityIdentifier("orbit-ask-dock-sidebar")
-                    }
-                    if thread != nil { overflowMenu }
-                }
-                .buttonStyle(.borderless)
-                .labelStyle(.iconOnly)
-                .padding(.trailing, OrbitTokens.inset)
-                .padding(.leading, clearsControls ? OrbitTokens.windowControlsWidth : OrbitTokens.inset)
-                .frame(height: holdsWindowControls ? OrbitTokens.titlebarHeight : 36)
-                .zIndex(1)
+                fullTabHeader(in: room, items: items, clearsControls: clearsControls).zIndex(1)
             }
             if !isDrawer && (thread?.turns.isEmpty ?? true) {
                 VStack(spacing: 12) {
                     if let contextLabel = thread?.workspaceName {
                         Label(contextLabel, systemImage: "folder").foregroundStyle(.secondary)
                     }
-                    composerBar(presentsCommandListBelow: true)
-                        .frame(width: width)
+                    composerBar(presentsCommandListBelow: true).frame(width: width)
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
@@ -787,26 +647,18 @@ private struct OrbitAskTabContent: View, Equatable {
                         if let thread, let parent = thread.parentThreadID.flatMap(ask.visibleThread) {
                             OrbitAskParentBar(ask: ask, chat: thread, parent: parent) { selectThread(parent.id) }
                         }
-                        transcriptArea(contentWidth: width)
-                            .frame(maxWidth: .infinity, maxHeight: .infinity)
-                            // Under a titlebar it reaches up behind the header, which lies over it to take its clicks.
-                            .clipped()
+                        transcriptArea(contentWidth: width).frame(maxWidth: .infinity, maxHeight: .infinity).clipped()
                         Group {
                             if let working, let model, let thread, thread.pendingApproval == nil {
-                                OrbitAskWorkingCard(model: model, thread: thread, ask: ask, item: working)
-                                    .id(working.id)
-                                    .padding(.horizontal, OrbitTokens.inset)
-                                    .padding(.bottom, 8)
-                                    .transition(
-                                        .scale(scale: CGFloat(DesignMotion.entranceScale), anchor: .bottom)
-                                            .combined(with: .opacity))
+                                dockCard(
+                                    OrbitAskWorkingCard(model: model, thread: thread, ask: ask, item: working),
+                                    id: working.id)
                             }
                             approvalDock
                         }
                         .frame(maxWidth: isDrawer ? .infinity : width)
                         .animation(.spring(duration: 0.3, bounce: 0.1), value: working?.id)
-                        composerBar()
-                            .frame(maxWidth: isDrawer ? .infinity : width)
+                        composerBar().frame(maxWidth: isDrawer ? .infinity : width)
                     }
                     // The chat slides over as one piece, laid out for the room it ends up with.
                     .geometryGroup()
@@ -815,13 +667,50 @@ private struct OrbitAskTabContent: View, Equatable {
                             model: model, thread: thread, ask: ask, items: items,
                             workingID: ask.previewTabIDs[thread.id]?.first
                         )
-                        .id(thread.id)
-                        .transition(.move(edge: .trailing).combined(with: .opacity))
+                        .id(thread.id).transition(.move(edge: .trailing).combined(with: .opacity))
                     }
                 }
                 .animation(.spring(duration: 0.35, bounce: 0.1), value: room.showsPages)
             }
         }
+    }
+
+    private func fullTabHeader(in room: ConversationRoom, items: [OrbitAskPageCards.Item], clearsControls: Bool)
+        -> some View
+    {
+        HStack(spacing: 6) {
+            if room.canToggleHistory {
+                Button(
+                    hidesHistory ? "Show Chat List" : "Hide Chat List",
+                    systemImage: "bubble.left.and.bubble.right"
+                ) { hidesHistory.toggle() }
+                .help(hidesHistory ? "Show Chat List" : "Hide Chat List")
+                .accessibilityIdentifier("orbit-ask-toggle-history")
+            } else {
+                historyButton
+            }
+            if let thread, !thread.turns.isEmpty {
+                Text(verbatim: thread.title).lineLimit(1).font(.body.weight(.medium))
+            }
+            Spacer(minLength: 8)
+            if !room.inlineHistory { newThreadButton }
+            if room.hasRoom, !items.isEmpty {
+                Button(
+                    hidesPages ? "Show Pages" : "Hide Pages",
+                    systemImage: hidesPages ? "rectangle.stack" : "rectangle.stack.fill"
+                ) { hidesPages.toggle() }
+                .help(hidesPages ? "Show this chat's pages" : "Hide this chat's pages")
+            }
+            if let onDockToSidebar, let thread {
+                Button("Open in Sidebar", systemImage: "sidebar.right") { onDockToSidebar(thread.id) }
+                    .help("Open in Sidebar").accessibilityIdentifier("orbit-ask-dock-sidebar")
+            }
+            if thread != nil { overflowMenu }
+        }
+        .buttonStyle(.borderless).labelStyle(.iconOnly)
+        .padding(.trailing, OrbitTokens.inset)
+        .padding(.leading, clearsControls ? OrbitTokens.windowControlsWidth : OrbitTokens.inset)
+        .frame(height: holdsWindowControls ? OrbitTokens.titlebarHeight : 36)
     }
 
     /// The header where no toolbar reaches above the chat: what the toolbar shows there, in the same groups.
@@ -836,46 +725,35 @@ private struct OrbitAskTabContent: View, Equatable {
             .modifier(OrbitTabStripSurface(isShown: true))
             Spacer(minLength: 8)
             Button("Ask", systemImage: "sidebar.right", action: close)
-                .help("Toggle Ask Sidebar (⌥⌘A)")
-                .accessibilityIdentifier("orbit-ask-drawer-close")
+                .help("Toggle Ask Sidebar (⌥⌘A)").accessibilityIdentifier("orbit-ask-drawer-close")
                 .modifier(OrbitTabStripSurface(isShown: true))
         }
-        .buttonStyle(.borderless)
-        .labelStyle(OrbitToolbarIconStyle())
-        .padding(.horizontal, 8)
-        .frame(height: OrbitTokens.titlebarHeight)
+        .buttonStyle(.borderless).labelStyle(OrbitToolbarIconStyle())
+        .padding(.horizontal, 8).frame(height: OrbitTokens.titlebarHeight)
+    }
+
+    private func dockCard<Content: View, ID: Hashable>(_ content: Content, id: ID) -> some View {
+        content.id(id).padding(.horizontal, OrbitTokens.inset).padding(.bottom, 8).transition(Self.dockTransition)
     }
 
     /// The chat's waiting approval or private secret prompt, above the message field.
     @ViewBuilder
     private var approvalDock: some View {
         if let thread, let secret = ask.pendingSecretPrompts[thread.id] {
-            OrbitSecretRequestCard(
-                label: secret.label,
-                reason: secret.reason,
-                fields: secret.fields.map {
-                    OrbitSecretRequestCard.Field(
-                        name: $0.name, label: $0.label, placeholder: $0.placeholder, secret: $0.secret,
-                        isOptional: $0.isOptional)
-                },
-                threadTitle: secret.threadTitle,
-                providerName: secret.providerName,
-                workspaceName: secret.workspaceName,
-                deliveryDescription: secret.deliveryDescription,
-                ttlSeconds: secret.ttlSeconds,
-                url: secret.url,
-                onSubmit: { values in
-                    ask.respondToSecretPrompt(secret.id, for: thread.id, values: values, approved: true)
-                },
-                onCancel: {
-                    ask.respondToSecretPrompt(secret.id, for: thread.id, values: [:], approved: false)
-                }
-            )
-            .id(secret.id)
-            .padding(.horizontal, OrbitTokens.inset)
-            .padding(.bottom, 8)
-            .transition(
-                .scale(scale: CGFloat(DesignMotion.entranceScale), anchor: .bottom).combined(with: .opacity))
+            dockCard(
+                OrbitSecretRequestCard(
+                    label: secret.label, reason: secret.reason,
+                    fields: secret.fields.map {
+                        .init(
+                            name: $0.name, label: $0.label, placeholder: $0.placeholder, secret: $0.secret,
+                            isOptional: $0.isOptional)
+                    },
+                    threadTitle: secret.threadTitle, providerName: secret.providerName,
+                    workspaceName: secret.workspaceName, deliveryDescription: secret.deliveryDescription,
+                    ttlSeconds: secret.ttlSeconds, url: secret.url,
+                    onSubmit: { ask.respondToSecretPrompt(secret.id, for: thread.id, values: $0, approved: true) },
+                    onCancel: { ask.respondToSecretPrompt(secret.id, for: thread.id, values: [:], approved: false) }),
+                id: secret.id)
         }
         if let thread, let approval = thread.pendingApproval {
             if let model, let page = approvalPage(of: thread) {
@@ -887,35 +765,26 @@ private struct OrbitAskTabContent: View, Equatable {
                     OrbitAskPagePicture(
                         picture: $approvalPicture, model: model, entry: page, isLive: true, width: 1200
                     )
-                    .frame(maxWidth: height * 1.6, maxHeight: height)
-                    .clipShape(.rect(cornerRadius: 8))
+                    .frame(maxWidth: height * 1.6, maxHeight: height).clipShape(.rect(cornerRadius: 8))
                     .overlay { RoundedRectangle(cornerRadius: 8).strokeBorder(.separator, lineWidth: 0.5) }
-                    .frame(maxWidth: .infinity)
-                    .id(page.tab.id)
+                    .frame(maxWidth: .infinity).id(page.tab.id)
                     .onChange(of: page.tab.id, initial: true) { approvalPicture = nil }
                 }
-                .buttonStyle(.plain)
-                .help("Go to This Tab")
-                .accessibilityLabel("The page this is about")
-                .padding(.horizontal, OrbitTokens.inset)
-                .padding(.bottom, 8)
+                .buttonStyle(.plain).help("Go to This Tab").accessibilityLabel("The page this is about")
+                .padding(.horizontal, OrbitTokens.inset).padding(.bottom, 8)
             }
-            OrbitApprovalCard(
-                approval: approval, thread: thread, ask: ask,
-                onOpenLocalTab: model.map { model in
-                    { tabID in
-                        if let page = approvalPage(of: thread), model.browser.shownSpace?.id != page.space.id {
-                            model.browser.selectSpace(page.space.id)
+            dockCard(
+                OrbitApprovalCard(
+                    approval: approval, thread: thread, ask: ask,
+                    onOpenLocalTab: model.map { model in
+                        { tabID in
+                            if let page = approvalPage(of: thread), model.browser.shownSpace?.id != page.space.id {
+                                model.browser.selectSpace(page.space.id)
+                            }
+                            model.showAgentTab(tabID)
                         }
-                        model.showAgentTab(tabID)
-                    }
-                }
-            )
-            .id(approval.id)
-            .padding(.horizontal, OrbitTokens.inset)
-            .padding(.bottom, 8)
-            .transition(
-                .scale(scale: CGFloat(DesignMotion.entranceScale), anchor: .bottom).combined(with: .opacity))
+                    }),
+                id: approval.id)
         }
     }
 
@@ -939,19 +808,15 @@ private struct OrbitAskTabContent: View, Equatable {
 
     private var newThreadButton: some View {
         Button("New Chat", systemImage: "square.and.pencil") { newThread() }
-            .help("New Chat")
-            .accessibilityIdentifier("orbit-ask-new-thread")
+            .help("New Chat").accessibilityIdentifier("orbit-ask-new-thread")
     }
 
     private var historyButton: some View {
-        Button("Recent Chats", systemImage: "clock.arrow.circlepath") {
-            header.showsThreadList.toggle()
-        }
-        .help("Recent Chats")
-        .accessibilityIdentifier("orbit-ask-drawer-threads")
-        .popover(isPresented: Bindable(header).showsThreadList, arrowEdge: .bottom) {
-            threadPopover(selected: activeThreadID)
-        }
+        Button("Recent Chats", systemImage: "clock.arrow.circlepath") { header.showsThreadList.toggle() }
+            .help("Recent Chats").accessibilityIdentifier("orbit-ask-drawer-threads")
+            .popover(isPresented: Bindable(header).showsThreadList, arrowEdge: .bottom) {
+                threadPopover(selected: activeThreadID)
+            }
     }
 
     /// A part of the header the window's toolbar shows, outside this view's environment.
@@ -965,34 +830,23 @@ private struct OrbitAskTabContent: View, Equatable {
 
     private func threadList(inline: Bool, selected: UUID?) -> some View {
         OrbitAskThreadSidebar(
-            ask: ask,
-            selectedThreadID: selected,
-            isUndoOffered: header.recentlySettled != nil,
+            ask: ask, selectedThreadID: selected, isUndoOffered: header.recentlySettled != nil,
             onSelect: { id in
                 selectThread(id)
                 requestComposerFocus()
             },
-            onUndoSettle: undoSettle,
-            perform: perform,
-            browser: model?.browser,
-            onNewThread: newThread,
-            onEditFolder: { editedFolder = $0 },
-            showsNewThread: inline,
+            onUndoSettle: undoSettle, perform: perform, browser: model?.browser, onNewThread: newThread,
+            onEditFolder: { editedFolder = $0 }, showsNewThread: inline,
             onExitSearch: {
                 header.showsThreadList = false
                 requestComposerFocus()
             },
-            onPrefetch: { ask.prefetchThread($0) }
-        )
+            onPrefetch: { ask.prefetchThread($0) })
     }
 
     private var overflowMenu: some View {
-        Menu("More actions", systemImage: "ellipsis") {
-            threadActions(for: thread)
-        }
-        .menuIndicator(.hidden)
-        .help("More actions")
-        .accessibilityIdentifier("orbit-ask-overflow-menu")
+        Menu("More actions", systemImage: "ellipsis") { threadActions(for: thread) }
+            .menuIndicator(.hidden).help("More actions").accessibilityIdentifier("orbit-ask-overflow-menu")
     }
 
     private func threadActions(for thread: BrowserAskThread?) -> some View {
@@ -1051,8 +905,7 @@ private struct OrbitAskTabContent: View, Equatable {
         case .copy:
             OrbitAskMarkdownView.copyString(chat.transcript)
             model?.chrome.showNotice(.copied)
-        case .fork:
-            if let forked = ask.forkThread(chat.id) { selectThread(forked.id) }
+        case .fork: if let forked = ask.forkThread(chat.id) { selectThread(forked.id) }
         case .markUnread: ask.markUnread(chat.id)
         case .delete: threadPendingDeletion = chat
         }
@@ -1074,8 +927,7 @@ private struct OrbitAskTabContent: View, Equatable {
     }
 
     private func undoSettle() {
-        guard let settled = header.recentlySettled, ask.visibleThread(settled.chat.id) != nil
-        else { return }
+        guard let settled = header.recentlySettled, ask.visibleThread(settled.chat.id) != nil else { return }
         undoClearTask?.cancel()
         ask.undoSettle(of: settled.chat)
         if settled.wasOpen { ask.show(settled.chat.id) }
@@ -1109,13 +961,8 @@ private struct OrbitAskTabContent: View, Equatable {
     private func transcript(of thread: BrowserAskThread, width contentWidth: CGFloat) -> some View {
         let bodySize: CGFloat = 14
         return OrbitAskTranscriptScrollView(
-            scrollIdentity: thread.id,
-            isRunning: thread.isRunning,
-            bottomInset: isDrawer ? 12 : 16,
-            scrollToBottomTrigger: scrollToBottomTrigger,
-            finder: finder,
-            quoting: quoting,
-            pace: pace,
+            scrollIdentity: thread.id, isRunning: thread.isRunning, bottomInset: isDrawer ? 12 : 16,
+            scrollToBottomTrigger: scrollToBottomTrigger, finder: finder, quoting: quoting, pace: pace,
             onMove: isDrawer
                 ? nil : { railPlace.move(to: $0, revision: places.topsRevision) { places.visibleTops() } },
             places: places
@@ -1124,38 +971,25 @@ private struct OrbitAskTabContent: View, Equatable {
                 VStack(alignment: .leading, spacing: isDrawer ? 14 : 18) {
                     if index > 0,
                         let handoff = OrbitAskHandoffRow.transition(
-                            from: thread.turns[index - 1],
-                            to: turn,
-                            fallbackProviderID: thread.providerID ?? ask.defaultProviderID,
-                            ask: ask
-                        )
+                            from: thread.turns[index - 1], to: turn,
+                            fallbackProviderID: thread.providerID ?? ask.defaultProviderID, ask: ask)
                     {
                         handoff
                     }
                     OrbitAskTurnView(
-                        latest: turn,
-                        thread: thread,
-                        ask: ask,
-                        found: finder.found(in: turn),
-                        isCompact: isDrawer,
+                        latest: turn, thread: thread, ask: ask, found: finder.found(in: turn), isCompact: isDrawer,
                         bodyFontSize: bodySize,
-                        onEditAndResend: { prompt in
-                            ask.setDraft(prompt, for: thread.id)
+                        onEditAndResend: {
+                            ask.setDraft($0, for: thread.id)
                             requestComposerFocus()
                         },
-                        onRevealPath: { path in
-                            if path.hasPrefix("/") { Self.reveal(URL(fileURLWithPath: path)) }
-                        },
+                        onRevealPath: { if $0.hasPrefix("/") { Self.reveal(URL(fileURLWithPath: $0)) } },
                         onRevealMemoryPath: { relativePath in
                             let root = MemoryVault.defaultRootDirectory
                             let trimmed = relativePath.trimmingCharacters(in: .whitespacesAndNewlines)
-                            guard !trimmed.isEmpty, !trimmed.hasPrefix("/"), !trimmed.contains("\0") else {
-                                return
-                            }
+                            guard !trimmed.isEmpty, !trimmed.hasPrefix("/"), !trimmed.contains("\0") else { return }
                             let url = root.appending(path: trimmed).standardizedFileURL
-                            guard (try? MemoryVault.assertNoSymlinks(under: root, to: url)) != nil else {
-                                return
-                            }
+                            guard (try? MemoryVault.assertNoSymlinks(under: root, to: url)) != nil else { return }
                             Self.reveal(url)
                         },
                         onForgetMemory: turn.spaceID.map { spaceID in
@@ -1164,21 +998,18 @@ private struct OrbitAskTabContent: View, Equatable {
                         onOpenSettings: onOpenSettings.map { open in
                             {
                                 OrbitSettingsWindowController.shared.focusProvider(
-                                    turn.providerID ?? thread.providerID ?? ask.defaultProviderID
-                                )
+                                    turn.providerID ?? thread.providerID ?? ask.defaultProviderID)
                                 open(.ask)
                             }
                         },
                         onOpenLink: { openLink($0, from: $1, in: thread) },
-                        onOpenChat: selectThread
-                    )
+                        onOpenChat: selectThread)
                 }
             } footer: {
                 OrbitAskHandoffRow.pendingTransition(for: thread, ask: ask)
             }
             .frame(width: max(0, contentWidth - 2 * OrbitTokens.inset), alignment: .leading)
-            .padding(.horizontal, OrbitTokens.inset)
-            .padding(.vertical, isDrawer ? OrbitTokens.inset : 22)
+            .padding(.horizontal, OrbitTokens.inset).padding(.vertical, isDrawer ? OrbitTokens.inset : 22)
             .frame(maxWidth: .infinity, alignment: .center)
             .background { OrbitAskSpace(quoting: quoting).accessibilityHidden(true) }
             .overlay {
