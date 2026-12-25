@@ -30,7 +30,6 @@ final class BrowserWindowToolbar: NSObject {
     private var popover: BrowserToolbarPopover?
     private weak var sidebarSplit: NSSplitView?
     private weak var askSplit: NSSplitView?
-    private var settling: Task<Void, Never>?
     private var isArranging = true
     private var isUnkept = false
     private var isFollowing = false
@@ -38,8 +37,6 @@ final class BrowserWindowToolbar: NSObject {
     private var flips = 0
     private var lastAskArrangementState: (besideAsk: Bool, showsAskItems: Bool)?
     private var lastDressedAskState: (width: CGFloat, appearance: NSAppearance.Name?)?
-
-    var needsSplits: Bool { state.style == .items && (askSplit?.window == nil || sidebarSplit?.window == nil) }
 
     /// Yields 4 pt after repeated overflow oscillations at one width so AppKit settles.
     private var locationWidths: ClosedRange<CGFloat> {
@@ -52,17 +49,13 @@ final class BrowserWindowToolbar: NSObject {
         return pane.frame.width
     }
 
-    private var page: ClosedRange<CGFloat>? {
-        guard let split = sidebarSplit, split.window != nil, let pane = split.arrangedSubviews.first else { return nil }
+    private var page: ClosedRange<CGFloat> {
+        guard let split = sidebarSplit, split.window != nil, let pane = split.arrangedSubviews.first else {
+            let width = window?.contentLayoutRect.width ?? BrowserMacWindowKind.browserContentSize.width
+            return 0...(width > 0 ? width : BrowserMacWindowKind.browserContentSize.width)
+        }
         let start = pane.isHidden ? 0 : max(0, pane.frame.maxX)
         return start...max(start, split.bounds.width - askWidth)
-    }
-
-    private var hasSidebar: Bool {
-        guard let pane = sidebarSplit?.arrangedSubviews.first, sidebarSplit?.window != nil, !pane.isHidden else {
-            return false
-        }
-        return pane.frame.minX > -4
     }
 
     private var shownExtensions: [String] { state.extensions.items.filter(\.isPinned).map(\.id) }
@@ -96,7 +89,31 @@ final class BrowserWindowToolbar: NSObject {
             window.observe(\.effectiveAppearance) { [weak self] _, _ in
                 MainActor.assumeIsolated { self?.dressAskItems() }
             })
+        measure(force: true)
         follow()
+    }
+
+    func attachSplits(from anchor: NSView) {
+        guard anchor.window != nil else { return }
+        var splits: [NSSplitView] = []
+        var current = anchor.superview
+        while let view = current, splits.count < 2 {
+            if let split = view as? NSSplitView { splits.append(split) }
+            current = view.superview
+        }
+        guard splits.count == 2 else { return }
+        let (newAskSplit, newSidebarSplit) = (splits[0], splits[1])
+        if newAskSplit !== askSplit || newSidebarSplit !== sidebarSplit {
+            let center = NotificationCenter.default
+            center.removeObserver(self, name: NSSplitView.didResizeSubviewsNotification, object: nil)
+            (askSplit, sidebarSplit) = (newAskSplit, newSidebarSplit)
+            for split in [newSidebarSplit, newAskSplit] {
+                center.addObserver(
+                    self, selector: #selector(paneMoved), name: NSSplitView.didResizeSubviewsNotification, object: split
+                )
+            }
+        }
+        measure(force: true)
     }
 
     private func follow() {
@@ -118,7 +135,6 @@ final class BrowserWindowToolbar: NSObject {
         let shown: NSToolbar? = state.style == .items ? toolbar : state.style == .titleBar ? titleBar : nil
         if window?.toolbar !== shown { window?.toolbar = shown }
         if state.style == .items {
-            if needsSplits { findSplits() }
             arrange(arrangement.items(showing: shownExtensions))
         }
         let items = toolbar.items
@@ -126,7 +142,7 @@ final class BrowserWindowToolbar: NSObject {
         if window?.isVisible == true, items.contains(where: { !$0.isVisible && !$0.isHidden }) {
             Task { items.forEach(fillOverflow) }
         }
-        limitPage()
+        measure()
         let currentAskWidth = askWidth
         let roundedAskWidth = currentAskWidth > 0 ? max(1, currentAskWidth.rounded()) : 0
         let nextDress = (width: roundedAskWidth, appearance: window?.effectiveAppearance.name)
@@ -157,8 +173,8 @@ final class BrowserWindowToolbar: NSObject {
 
     /// Keeps items above Ask in the window's appearance while the rest follow the page color.
     private func dressAskItems() {
-        guard let page, let window, let bar = window.standardWindowButton(.closeButton)?.superview?.superview
-        else { return }
+        guard let window, let bar = window.standardWindowButton(.closeButton)?.superview?.superview else { return }
+        let page = page
         let shouldReset = askWidth == 0
         func dress(_ view: NSView) {
             for part in view.subviews {
@@ -216,55 +232,36 @@ final class BrowserWindowToolbar: NSObject {
         isArranging = wasArranging
     }
 
-    /// Suppresses AppKit's insertion animations while panes slide.
+    /// Suppresses AppKit's insertion animations while panes slide without touching hosted SwiftUI views.
     private func withoutAnimation(_ change: () -> Void) {
         change()
         guard let bar = window?.standardWindowButton(.closeButton)?.superview?.superview else { return }
         bar.layoutSubtreeIfNeeded()
         func settle(_ view: NSView) {
+            if view is any BrowserToolbarHostedView { return }
             view.layer?.removeAllAnimations()
             view.subviews.forEach(settle)
         }
         settle(bar)
     }
 
-    func findSplits() {
-        guard state.style == .items, askSplit?.window == nil || sidebarSplit?.window == nil,
-            let content = window?.contentView
-        else { return }
-        var views = [content]
-        var splits: [NSSplitView] = []
-        while let view = views.first, splits.count < 2 {
-            views.removeFirst()
-            if let split = view as? NSSplitView { splits.append(split) }
-            views += view.subviews
-        }
-        guard splits.count == 2 else { return }
-        let center = NotificationCenter.default
-        center.removeObserver(self, name: NSSplitView.didResizeSubviewsNotification, object: nil)
-        (sidebarSplit, askSplit) = (splits[0], splits[1])
-        fitLocation(force: true)
-        state.set(\.hasSidebar, hasSidebar)
-        for split in splits {
-            center.addObserver(
-                self, selector: #selector(paneMoved), name: NSSplitView.didResizeSubviewsNotification, object: split)
-        }
-    }
-
-    private func fitLocation(force: Bool = false) {
-        guard let page else { return }
-        let lower = page.lowerBound.rounded()
-        let upper = max(lower, page.upperBound.rounded())
+    private func measure(force: Bool = false) {
+        let current = page
+        let lower = current.lowerBound.rounded()
+        let upper = max(lower, current.upperBound.rounded())
         let rounded = lower...upper
         let didChange =
             abs(state.page.lowerBound - rounded.lowerBound) >= 1
             || abs(state.page.upperBound - rounded.upperBound) >= 1
-        guard force || didChange else { return }
         if didChange {
             flips = 0
             state.set(\.page, rounded)
         }
-        for item in toolbar.items { (item.view as? BrowserToolbarLocationHost)?.fit(locationWidths) }
+        if force || didChange {
+            let widths = locationWidths
+            for item in toolbar.items { (item.view as? BrowserToolbarLocationHost)?.fit(widths) }
+        }
+        limitPage()
     }
 
     private func fillOverflow(_ item: NSToolbarItem) {
@@ -276,27 +273,18 @@ final class BrowserWindowToolbar: NSObject {
     private func itemFlipped(_ item: NSToolbarItem) {
         flips += 1
         Task { fillOverflow(item) }
-        if settling != nil { Task { withoutAnimation {} } }
-        if flips == Self.restlessFlips { Task { fitLocation(force: true) } }
+        if flips == Self.restlessFlips { Task { measure(force: true) } }
     }
 
     @objc private func paneMoved() {
-        if state.style == .items {
-            fitLocation()
-            let width = askWidth
-            let items = arrangement.items(showing: shownExtensions)
-            let nextState = (width >= BrowserToolbarArrangement.dividingWidth(for: items), width >= Self.askItemsWidth)
-            if lastAskArrangementState.map({ $0 != nextState }) ?? true {
-                lastAskArrangementState = nextState
-                Task { if state.style == .items { arrange(items) } }
-            }
-        }
-        settling?.cancel()
-        settling = Task {
-            try? await Task.sleep(for: .milliseconds(60))
-            guard !Task.isCancelled else { return }
-            settling = nil
-            state.set(\.hasSidebar, hasSidebar)
+        guard state.style == .items else { return }
+        measure()
+        let width = askWidth
+        let items = arrangement.items(showing: shownExtensions)
+        let nextState = (width >= BrowserToolbarArrangement.dividingWidth(for: items), width >= Self.askItemsWidth)
+        if lastAskArrangementState.map({ $0 != nextState }) ?? true {
+            lastAskArrangementState = nextState
+            Task { if state.style == .items { arrange(items) } }
         }
     }
 

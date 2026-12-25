@@ -40,6 +40,7 @@ struct OrbitMacShellView: View {
     @State private var arrivalWidth: CGFloat?
     @State private var askDrawerAnchor = OrbitShellDrawerAnchor()
     @State private var sidebarAnchor = OrbitShellDrawerAnchor()
+    @State private var toolbarSplitAnchor = BrowserToolbarSplitAnchor.Handle()
     /// Whether the sidebar opens again once it has closed. AppKit turns one around that is opening, but has one that is
     /// closing jump open.
     @State private var reopensSidebar = false
@@ -180,9 +181,7 @@ struct OrbitMacShellView: View {
     var body: some View {
         shellWithCoreModifiers
             .onChange(of: layout) { _, newLayout in
-                withAnimation(paneAnimation) {
-                    model.chrome.columnVisibility = newLayout.initialColumns
-                }
+                model.chrome.columnVisibility = newLayout.initialColumns
             }
             .onChange(of: layout.newTabPosition, initial: true) { _, position in
                 let preferences = BrowserAppPreferenceStore.shared
@@ -219,7 +218,8 @@ struct OrbitMacShellView: View {
                 OrbitToolbarAccentTitlebar(model: model, enabled: usesToolbar && layout.inline)
                 if stylesWindow {
                     BrowserToolbarBridge(
-                        model: model, agentBeads: agentBeads, askHeader: askHeader, update: updateToolbar)
+                        model: model, agentBeads: agentBeads, askHeader: askHeader,
+                        splitAnchor: toolbarSplitAnchor, update: updateToolbar)
                 }
             }
             .orbitOptionDoubleTap {
@@ -402,9 +402,7 @@ struct OrbitMacShellView: View {
             NavigationSplitView(columnVisibility: columns) {
                 VStack(spacing: 0) {
                     if layout.showsSidebar { sidebarNavigation }
-                    if layout.showsSidebar || showsSidebar {
-                        OrbitSidebarView(model: model, paletteController: paletteController)
-                    }
+                    OrbitSidebarView(model: model, paletteController: paletteController)
                     if layout.showsSidebar { sidebarActions }
                 }
                 .ignoresSafeArea(.container, edges: layout.showsSidebar ? .top : [])
@@ -561,6 +559,10 @@ struct OrbitMacShellView: View {
                 enabled: usesToolbar && layout.inline,
                 reduceMotion: reduceMotion
             )
+            BrowserToolbarSplitAnchor(handle: toolbarSplitAnchor)
+                .frame(width: 0, height: 0)
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
         }
         .onChange(of: isAskDrawerVisible, initial: true) { _, isVisible in
             if isVisible { hasAskDrawer = true }

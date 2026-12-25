@@ -164,6 +164,14 @@ struct OrbitSidebarView: View {
 
     private var activeID: UUID? { model.browser.shownSpace?.id }
 
+    // MARK: - Initializers
+
+    init(model: BrowserRootModel, paletteController: OrbitCommandPaletteController? = nil) {
+        self.model = model
+        self.paletteController = paletteController
+        _pageID = State(initialValue: model.browser.shownSpace?.id)
+    }
+
     // MARK: - Body
 
     var body: some View {

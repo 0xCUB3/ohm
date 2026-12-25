@@ -298,7 +298,6 @@ final class BrowserMacWindows {
                 window.title = Self.quickWindowTitle(for: page, fallbackURL: request.url)
                 window.subtitle = Self.quickWindowSubtitle(for: page, fallbackURL: request.url)
                 if page.isPrivateBrowsing { window.appearance = NSAppearance(named: .darkAqua) }
-                window.contentView?.layoutSubtreeIfNeeded()
             },
             activation: .key,
             content: { BrowserQuickWindowView(page: page, fallbackURL: request.url, window: $0) },
@@ -437,6 +436,7 @@ final class BrowserMacWindows {
         controllers.append(controller)
         controller.place(cascadingFrom: source)
         place?(controller.window)
+        controller.window.contentView?.layoutSubtreeIfNeeded()
         controller.present(activation)
     }
 

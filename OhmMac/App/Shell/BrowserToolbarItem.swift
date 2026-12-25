@@ -22,7 +22,7 @@ struct BrowserToolbarItem {
         view: { $0.host(BrowserToolbarSidebarButton(state: $0)) }, perform: { $0.actions?.toggleSidebar() })
     static let spaces = BrowserToolbarItem(
         name: "spaces", title: String(localized: "Spaces"), symbol: "circle.grid.2x2", showsViewInPalette: true,
-        isShown: { $0.model.browser.spaceModels.count > 1 && !($0.showsSidebar && $0.hasSidebar) },
+        isShown: { $0.model.browser.spaceModels.count > 1 && !$0.showsSidebar },
         view: { $0.host(OrbitSpacePickerView(model: $0.model)) },
         menu: { $0.menu(OrbitSpacePickerMenu(model: $0.model)) })
     static let history = BrowserToolbarItem(

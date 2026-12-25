@@ -33,12 +33,13 @@ final class BrowserToolbarState {
     var layout = BrowserTabLayout.standard
     var showsSidebar = false
     var isEditing = false
-    var hasSidebar = false
     var hasAsk = false
     var canShowAsk = false
     var activeDrawerThreadID: UUID?
-    var page: ClosedRange<CGFloat> = 0...0 { didSet { pageWidth = page.upperBound - page.lowerBound } }
-    @ObservationIgnored private var pageWidth: CGFloat = 0
+    var page: ClosedRange<CGFloat> = 0...BrowserMacWindowKind.browserContentSize.width {
+        didSet { pageWidth = page.upperBound - page.lowerBound }
+    }
+    @ObservationIgnored private var pageWidth: CGFloat = BrowserMacWindowKind.browserContentSize.width
 
     var isLocked: Bool { model.selectedSpaceIsLocked }
     var extensions: WebKitExtensionActions { WebKitExtensionActions(model: model) }
@@ -106,10 +107,51 @@ final class BrowserToolbarState {
     }
 }
 
+/// Marks hosted SwiftUI toolbar views so toolbar settling never cancels their in-flight transitions.
+protocol BrowserToolbarHostedView: AnyObject {}
+
 /// Hosts a view in a toolbar item, out of VoiceOver's way so the toolbar doesn't double-wrap its label.
-class BrowserToolbarHost<Content: View>: NSHostingView<Content> {
+class BrowserToolbarHost<Content: View>: NSHostingView<Content>, BrowserToolbarHostedView {
     override func isAccessibilityElement() -> Bool { false }
     override func setAccessibilityLabel(_ label: String?) {}
+}
+
+/// Zero-size anchor placed inside the detail pane before `.inspector` so split views are discovered by walking up.
+struct BrowserToolbarSplitAnchor: NSViewRepresentable {
+    // MARK: - Types
+
+    @MainActor
+    final class Handle {
+        weak var view: NSView?
+        var onWindowChange: (@MainActor (NSView) -> Void)?
+    }
+
+    final class Anchor: NSView {
+        var handle: Handle?
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            handle?.view = self
+            handle?.onWindowChange?(self)
+        }
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+    }
+
+    // MARK: - Variables
+
+    let handle: Handle
+
+    // MARK: - Actions - View
+
+    func makeNSView(context: Context) -> Anchor {
+        let anchor = Anchor()
+        anchor.handle = handle
+        handle.view = anchor
+        return anchor
+    }
+    func updateNSView(_ anchor: Anchor, context: Context) {
+        anchor.handle = handle
+        handle.view = anchor
+    }
 }
 
 struct BrowserToolbarBridge: NSViewRepresentable {
@@ -129,6 +171,7 @@ struct BrowserToolbarBridge: NSViewRepresentable {
     let model: BrowserRootModel
     let agentBeads: OrbitAgentBeadsController
     let askHeader: OrbitAskHeader
+    let splitAnchor: BrowserToolbarSplitAnchor.Handle
     let update: @MainActor (BrowserToolbarState, BrowserToolbarState.Actions) -> Void
 
     // MARK: - Actions - View
@@ -138,13 +181,15 @@ struct BrowserToolbarBridge: NSViewRepresentable {
     }
     func makeNSView(context: Context) -> Anchor {
         let anchor = Anchor()
-        anchor.toolbar = context.coordinator
-        context.coordinator.state.actions = anchor.actions
+        let toolbar = context.coordinator
+        anchor.toolbar = toolbar
+        toolbar.state.actions = anchor.actions
+        splitAnchor.onWindowChange = { [weak toolbar] in toolbar?.attachSplits(from: $0) }
+        if let view = splitAnchor.view, view.window != nil { toolbar.attachSplits(from: view) }
         return anchor
     }
     func updateNSView(_ anchor: Anchor, context: Context) {
         update(context.coordinator.state, anchor.actions)
-        if context.coordinator.needsSplits { Task { [toolbar = context.coordinator] in toolbar.findSplits() } }
     }
 }
 
@@ -180,7 +225,6 @@ struct BrowserToolbarHistory: View {
             BrowserHistoryMenu(model: model, direction: .forward)
         }
         .controlGroupStyle(.navigation).menuIndicator(.hidden)
-        .id([model.pages.canGoBack, model.pages.canGoForward, model.selectedSpaceIsLocked])
     }
 }
 
