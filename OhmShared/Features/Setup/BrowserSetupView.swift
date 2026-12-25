@@ -347,6 +347,7 @@ struct BrowserSetupView: View {
                 }
             }
             OrbitSymbolGrid(selection: $spaceSymbol)
+                .tint(Self.swatchColor(for: spaceAccent))
             stepButtons(back: .welcome, primary: "Continue") {
                 withAnimation(stepAnimation) { step = .importData }
             }
@@ -417,6 +418,7 @@ struct BrowserSetupView: View {
                     Button("Import from Browser…") { showsBrowserImport = true }
                         .buttonStyle(.bordered)
                         .controlSize(.regular)
+                        .fixedSize()
                 }
                 if !detectedImportSources.isEmpty {
                     let previewSources = Array(detectedImportSources.prefix(5))
@@ -468,9 +470,10 @@ struct BrowserSetupView: View {
                         .foregroundStyle(.secondary)
                 }
                 Spacer(minLength: 8)
-                Button("Import Passwords…", action: openPasswordsImport)
+                Button("Import…", action: openPasswordsImport)
                     .buttonStyle(.bordered)
                     .controlSize(.regular)
+                    .fixedSize()
             }
         }
     }
