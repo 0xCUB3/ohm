@@ -56,7 +56,6 @@ final class OhmAgentVaultController {
     private static let secretTTL: TimeInterval = 600
     private static let armedPasskeyTTL: TimeInterval = 45
     private static let allowanceLifetime: TimeInterval = 600
-
     static weak var active: OhmAgentVaultController?
 
     // MARK: - Variables
@@ -66,36 +65,30 @@ final class OhmAgentVaultController {
     @ObservationIgnored let auditLog: VaultAuditLog
     @ObservationIgnored private let defaults: UserDefaults?
     @ObservationIgnored private let deviceAuthenticator: any BrowserDeviceAuthenticating
+    @ObservationIgnored private let approvalStore: any CredentialKeychainStoring
     @ObservationIgnored var spaceLockChecker: (@MainActor (UUID) -> Bool)?
     @ObservationIgnored private var agentTabs: [UUID: AgentTab] = [:]
     @ObservationIgnored private var allowed: [UUID: Date] = [:]
     private var policyChanges = 0
     @ObservationIgnored private var awaitsSpacePolicies = false
-
+    @ObservationIgnored var isDeviceUnlocked: @Sendable () -> Bool = { OhmAgentVaultController.isSessionUnlocked() }
+    @ObservationIgnored var isInFullAccess: @MainActor () -> Bool = { OhmAskTrust.saved.dial == .handsFree }
     @ObservationIgnored private(set) lazy var imports = VaultImport(
         passkeyStore: passkeyStore, auditLog: auditLog,
         isLocked: { [weak self] in self?.spaceLockChecker?($0) ?? true })
     @ObservationIgnored private(set) lazy var exports = VaultExport(
         passkeyStore: passkeyStore, auditLog: auditLog, authenticator: deviceAuthenticator)
-
-    @ObservationIgnored var isDeviceUnlocked: @Sendable () -> Bool = { OhmAgentVaultController.isSessionUnlocked() }
-    @ObservationIgnored var isInFullAccess: @MainActor () -> Bool = { OhmAskTrust.saved.dial == .handsFree }
     @ObservationIgnored private(set) lazy var fullAccess = VaultFullAccess(
         store: approvalStore, authenticator: deviceAuthenticator, defaults: defaults,
         isOn: { [weak self] in self?.isInFullAccess() ?? false })
-    @ObservationIgnored private let approvalStore: any CredentialKeychainStoring
-
     @ObservationIgnored private(set) lazy var secrets = VaultSecrets(
         passkeyStore: passkeyStore, authenticator: deviceAuthenticator)
 
     // MARK: - Initializers
 
     init(
-        isolated: Bool = false,
-        locks: @escaping CredentialSpaceLocks = { _ in [:] },
-        passkeyStore: (any VaultPasskeyStoring)? = nil,
-        auditLog: VaultAuditLog? = nil,
-        defaults: UserDefaults? = nil,
+        isolated: Bool = false, locks: @escaping CredentialSpaceLocks = { _ in [:] },
+        passkeyStore: (any VaultPasskeyStoring)? = nil, auditLog: VaultAuditLog? = nil, defaults: UserDefaults? = nil,
         deviceAuthenticator: (any BrowserDeviceAuthenticating)? = nil,
         approvalStore: (any CredentialKeychainStoring)? = nil
     ) {
@@ -135,18 +128,18 @@ final class OhmAgentVaultController {
         set { setPolicy(newValue, at: Self.policyKey) }
     }
 
+    private func loginPolicyKey(_ id: UUID) -> String { Self.loginPolicyPrefix + id.uuidString.lowercased() }
     private func policy(at key: String) -> VaultAgentPolicy? {
         _ = policyChanges
         return defaults?.string(forKey: key).flatMap(VaultAgentPolicy.init(rawValue:))
     }
-
     private func setPolicy(_ policy: VaultAgentPolicy?, at key: String) {
         defaults?.set(policy?.rawValue, forKey: key)
         policyChanges += 1
     }
 
+    /// Until every login has what its Space chose for it, agents get none.
     func policyChoice(for id: UUID, kept: VaultAgentPolicy? = nil) -> VaultAgentPolicy? {
-        // Until every login has what its Space chose for it, agents get none.
         awaitsSpacePolicies ? .never : ownPolicy(of: id) ?? kept ?? defaultPolicy
     }
 
@@ -185,11 +178,8 @@ final class OhmAgentVaultController {
         }
     }
 
-    func ownPolicy(of id: UUID) -> VaultAgentPolicy? { policy(at: Self.loginPolicyPrefix + id.uuidString.lowercased()) }
-
-    func setOwnPolicy(_ policy: VaultAgentPolicy?, of id: UUID) {
-        setPolicy(policy, at: Self.loginPolicyPrefix + id.uuidString.lowercased())
-    }
+    func ownPolicy(of id: UUID) -> VaultAgentPolicy? { policy(at: loginPolicyKey(id)) }
+    func setOwnPolicy(_ policy: VaultAgentPolicy?, of id: UUID) { setPolicy(policy, at: loginPolicyKey(id)) }
 
     /// Migrates legacy per-Space policies to per-login and default policies once.
     func adoptSpacePolicies(of vault: any CredentialVault, spaces: [UUID]) async {
@@ -216,24 +206,27 @@ final class OhmAgentVaultController {
 
     // MARK: - Actions - Ephemeral Read-Back Redaction Tracking
 
+    private func pruneSecrets(in tab: inout AgentTab, now: Date) {
+        tab.secrets.removeAll { now.timeIntervalSince($0.recordedAt) >= Self.secretTTL }
+    }
+
     func trackFilledSecret(_ value: String, forTab tabID: UUID) {
         guard value.count >= 4 else { return }
-        var secrets = unexpiredSecrets(forTab: tabID)
-        if !secrets.contains(where: { $0.value == value }) {
-            secrets.append(TrackedSecret(value: value, recordedAt: Date()))
+        let now = Date()
+        var tab = agentTabs[tabID] ?? AgentTab()
+        pruneSecrets(in: &tab, now: now)
+        if !tab.secrets.contains(where: { $0.value == value }) {
+            tab.secrets.append(.init(value: value, recordedAt: now))
         }
-        agentTabs[tabID, default: AgentTab()].secrets = secrets.suffix(32)
+        if tab.secrets.count > 32 { tab.secrets.removeFirst(tab.secrets.count - 32) }
+        agentTabs[tabID] = tab
     }
 
     func recentSecrets(forTab tabID: UUID) -> [String] {
-        let secrets = unexpiredSecrets(forTab: tabID)
-        agentTabs[tabID]?.secrets = secrets
-        return secrets.map(\.value)
-    }
-
-    private func unexpiredSecrets(forTab tabID: UUID) -> [TrackedSecret] {
-        let now = Date()
-        return (agentTabs[tabID]?.secrets ?? []).filter { now.timeIntervalSince($0.recordedAt) < Self.secretTTL }
+        guard var tab = agentTabs[tabID], !tab.secrets.isEmpty else { return [] }
+        pruneSecrets(in: &tab, now: Date())
+        agentTabs[tabID] = tab
+        return tab.secrets.map(\.value)
     }
 
     func hasTrackedSecrets(forTab tabID: UUID) -> Bool { !recentSecrets(forTab: tabID).isEmpty }
@@ -251,11 +244,8 @@ final class OhmAgentVaultController {
 
     /// Fails closed by tainting the tab if post-eval stamping failed or the document token changed.
     func finalizePageWorldEvaluation(
-        forTab tabID: UUID,
-        expectedDocumentToken: Int,
-        postEvalDocumentToken: Int,
-        postStampDocumentToken: Int,
-        postStampSucceeded: Bool
+        forTab tabID: UUID, expectedDocumentToken: Int, postEvalDocumentToken: Int,
+        postStampDocumentToken: Int, postStampSucceeded: Bool
     ) {
         recordCustomEvaluationDocument(forTab: tabID, documentToken: postEvalDocumentToken)
         recordCustomEvaluationDocument(forTab: tabID, documentToken: postStampDocumentToken)
@@ -292,14 +282,8 @@ final class OhmAgentVaultController {
 
     @discardableResult
     func armPasskeyAssertion(
-        tabID: UUID,
-        credentialID: UUID,
-        rpId: String,
-        origin: String,
-        preAuthorized: Bool = true,
-        preAuthorizedUserVerified: Bool = false,
-        asker: VaultAsker = .agent,
-        under policy: VaultAgentPolicy = .ask
+        tabID: UUID, credentialID: UUID, rpId: String, origin: String, preAuthorized: Bool = true,
+        preAuthorizedUserVerified: Bool = false, asker: VaultAsker = .agent, under policy: VaultAgentPolicy = .ask
     ) -> Bool {
         guard let canonicalOrigin = Self.canonicalOriginString(from: origin), !canonicalOrigin.isEmpty else {
             return false
@@ -336,13 +320,8 @@ final class OhmAgentVaultController {
 
     @discardableResult
     func enforceAgentPolicy(
-        credentialID: UUID,
-        in spaceID: UUID,
-        origin: String,
-        actionDescription: String,
-        actor: String,
-        action: VaultAuditEntry.Action,
-        asker: VaultAsker = .agent,
+        credentialID: UUID, in spaceID: UUID, origin: String, actionDescription: String, actor: String,
+        action: VaultAuditEntry.Action, asker: VaultAsker = .agent,
         askApproval: (@MainActor () async -> Bool)? = nil
     ) async throws -> VaultAgentPolicy {
         let policy = await agentPolicy(for: credentialID, asker: asker)
@@ -376,8 +355,8 @@ final class OhmAgentVaultController {
     ) async {
         await auditLog.record(
             VaultAuditEntry(
-                spaceID: spaceID, origin: origin, rpId: rpId, credentialID: credentialID, actor: actor, action: action,
-                outcome: .denied, detail: detail))
+                spaceID: spaceID, origin: origin, rpId: rpId, credentialID: credentialID, actor: actor,
+                action: action, outcome: .denied, detail: detail))
     }
 
     // MARK: - Actions - Inventory
@@ -390,8 +369,8 @@ final class OhmAgentVaultController {
             login.scope == .webForm ? .login(login) : login.scope.provider == nil ? nil : .provider(login)
         }
         let usable = ((try await passkeyStore.passkeys()).map(SavedSignIn.passkey) + logins).filter {
-            guard $0.signsIn(toSiteOf: page) else { return false }
-            return policyChoice(for: $0.id, kept: $0.keptPolicy).map { $0 != .never } ?? (asker != .agent)
+            $0.signsIn(toSiteOf: page)
+                && (policyChoice(for: $0.id, kept: $0.keptPolicy).map { $0 != .never } ?? (asker != .agent))
         }
         guard !usable.isEmpty else { return [] }
         let first = try await choice(of: usable, named: account)
@@ -400,12 +379,15 @@ final class OhmAgentVaultController {
     }
 
     private func choice(of signIns: [SavedSignIn], named account: String?) async throws -> SavedSignIn {
-        let uses = await auditLog.recent(limit: 500).filter { $0.outcome == .allowed && $0.action != .list }
+        var latestUses: [UUID: Date] = [:]
+        for entry in await auditLog.recent(limit: 500) where entry.outcome == .allowed && entry.action != .list {
+            if let id = entry.credentialID, latestUses[id] == nil { latestUses[id] = entry.timestamp }
+        }
         let candidates = signIns.map { signIn in
-            VaultAccountCandidate(
-                id: signIn.id, account: signIn.account,
-                lastUsedAt: [signIn.lastUsedAt, uses.first { $0.credentialID == signIn.id }?.timestamp]
-                    .compactMap { $0 }.max())
+            let lastUsed =
+                latestUses[signIn.id].flatMap { used in signIn.lastUsedAt.map { max($0, used) } ?? used }
+                ?? signIn.lastUsedAt
+            return VaultAccountCandidate(id: signIn.id, account: signIn.account, lastUsedAt: lastUsed)
         }
         let chosen = try VaultAccountCandidate.choice(from: candidates, named: account)
         guard let signIn = signIns.first(where: { $0.id == chosen.id }) else {
@@ -419,7 +401,6 @@ final class OhmAgentVaultController {
     }
 
     func allow(_ id: UUID) { allowed[id] = Date().addingTimeInterval(Self.allowanceLifetime) }
-
     private func isAllowed(_ id: UUID) -> Bool { allowed[id].map { $0 > Date() } ?? false }
 
     func lastAgentUse(of credentialID: UUID) async -> Date? {
@@ -454,16 +435,11 @@ final class OhmAgentVaultController {
 
     /// Handles a forwarded `navigator.credentials.get` or `.create` request, or returns `["fallback": true]`.
     func handleWebAuthnMessage(
-        _ body: Any,
-        tabID: UUID?,
-        tabOrigin: String?,
-        spaceID: UUID,
-        isPrivate: Bool,
-        isLocked: Bool,
-        isMainFrame: Bool = true,
-        isPersonsOwn: Bool = false,
-        answersAlone: Bool = false
+        _ body: Any, tabID: UUID?, tabOrigin: String?, spaceID: UUID, isPrivate: Bool, isLocked: Bool,
+        isMainFrame: Bool = true, isPersonsOwn: Bool = false, answersAlone: Bool = false
     ) async -> [String: Any] {
+        let fallback = ["fallback": true]
+        let refused = ["refused": "NotAllowedError"]
         if !isMainFrame {
             if !isPrivate {
                 let rpId = ((body as? [String: Any])?["rpId"] as? String)?
@@ -472,41 +448,35 @@ final class OhmAgentVaultController {
                     of: .signPasskey, in: spaceID, at: tabOrigin ?? "", rpId: rpId?.nilIfEmpty,
                     actor: "webauthn-bridge", detail: "Subframe WebAuthn blocked")
             }
-            return ["fallback": true]
+            return fallback
         }
-
-        let effectiveLocked = isLocked || (spaceLockChecker?(spaceID) ?? false)
+        let effectiveLocked = isLocked || isSpaceLocked(spaceID)
         guard let dict = body as? [String: Any], let kind = dict["kind"] as? String,
             let rpId = (dict["rpId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !rpId.isEmpty,
             let challengeB64 = dict["challenge"] as? String, let challenge = VaultBase64URL.decode(challengeB64),
             let verifiedOrigin = tabOrigin
-        else { return ["fallback": true] }
-
+        else { return fallback }
         func denyLocked() async {
             await recordDenial(
                 of: .signPasskey, in: spaceID, at: verifiedOrigin, rpId: rpId, actor: "webauthn-bridge",
                 detail: "Locked Space blocked")
         }
-
         if isPrivate || effectiveLocked {
             if !isPrivate { await denyLocked() }
-            return ["fallback": true]
+            return fallback
         }
-
         if kind == "get" {
             let allowIDs = ((dict["allowCredentials"] as? [String]) ?? []).compactMap(VaultBase64URL.decode)
             let armed = tabID.flatMap { consumeArmedPasskey(tabID: $0, rpId: rpId, origin: verifiedOrigin) }
-            if (dict["mediation"] as? String)?.lowercased() == "conditional", armed == nil {
-                return ["fallback": true]
-            }
+            if (dict["mediation"] as? String)?.lowercased() == "conditional", armed == nil { return fallback }
             let candidates = (try? await passkeyStore.passkeys(matchingRPID: rpId)) ?? []
-            guard !candidates.isEmpty else { return ["fallback": true] }
-            if spaceLockChecker?(spaceID) ?? false {
+            guard !candidates.isEmpty else { return fallback }
+            if isSpaceLocked(spaceID) {
                 await denyLocked()
-                return ["fallback": true]
+                return fallback
             }
-            var overrides = Dictionary(
-                uniqueKeysWithValues: candidates.compactMap { pk in ownPolicy(of: pk.id).map { (pk.id, $0) } })
+            var overrides: [UUID: VaultAgentPolicy] = [:]
+            for pk in candidates { if let policy = ownPolicy(of: pk.id) { overrides[pk.id] = policy } }
             // Re-check what let the agent through right as the page asks.
             if let armed, let passkey = candidates.first(where: { $0.id == armed.credentialID }),
                 !stillAllows(passkey.id, under: armed.policy, asker: armed.asker, kept: passkey.agentPolicy)
@@ -520,17 +490,13 @@ final class OhmAgentVaultController {
             let context = VirtualAuthenticatorContext(
                 spaceID: spaceID, isPrivateSpace: false, isSpaceLocked: false,
                 spaceDefaultPolicy: defaultPolicy ?? .never,
-                policyOverride: { isPerson ? .ask : policies[$0] },
-                actor: isPerson ? "person" : "webauthn-bridge",
+                policyOverride: { isPerson ? .ask : policies[$0] }, actor: isPerson ? "person" : "webauthn-bridge",
                 isAgentInitiated: armed != nil, isDeviceUnlocked: isDeviceUnlocked,
-                isSpaceLockedCheck: { [weak self] in
-                    await MainActor.run { self?.spaceLockChecker?(spaceID) ?? false }
-                },
+                isSpaceLockedCheck: { [weak self] in await MainActor.run { self?.isSpaceLocked(spaceID) ?? false } },
                 requestConfirmation: { [weak self] requestedRPID, userName in
-                    guard let self, await self.confirmPasskeyRequest(rpId: requestedRPID, userName: userName) else {
-                        return false
-                    }
-                    return await MainActor.run { !(self.spaceLockChecker?(spaceID) ?? false) }
+                    await self?.confirmWhileUnlocked(
+                        String(localized: "sign in to \(requestedRPID) as \(userName) with a passkey"), in: spaceID)
+                        ?? false
                 })
             do {
                 let response = try await authenticator.assert(
@@ -546,14 +512,13 @@ final class OhmAgentVaultController {
                     "clientDataJSON": response.clientDataJSONBase64URL, "userHandle": response.userHandleBase64URL,
                 ]
             } catch OhmVaultError.credentialNotFound {
-                return ["fallback": true]
+                return fallback
             } catch {
-                return answersAlone ? ["refused": "NotAllowedError"] : ["fallback": true]
+                return answersAlone ? refused : fallback
             }
         }
-
-        guard kind == "create", answersAlone else { return ["fallback": true] }
-        guard isPersonsOwn else { return ["refused": "NotAllowedError"] }
+        guard kind == "create", answersAlone else { return fallback }
+        guard isPersonsOwn else { return refused }
         return await createPasskey(dict, site: rpId, origin: verifiedOrigin, challenge: challenge, in: spaceID)
     }
 
@@ -570,11 +535,7 @@ final class OhmAgentVaultController {
         let reason = String(localized: "save a passkey for \(site) as \(userName)")
         let context = VirtualAuthenticatorContext(
             spaceID: spaceID, spaceDefaultPolicy: .ask, actor: "person",
-            requestConfirmation: { [weak self] _, _ in
-                guard let self else { return false }
-                let approved = await self.verifyOwner(reason)
-                return await MainActor.run { approved && !(self.spaceLockChecker?(spaceID) ?? false) }
-            })
+            requestConfirmation: { [weak self] _, _ in await self?.confirmWhileUnlocked(reason, in: spaceID) ?? false })
         do {
             try VaultOriginMatcher.validateRPID(site, forTabOrigin: origin)
             let matches = try await passkeyStore.passkeys(matchingRPID: site)
@@ -594,8 +555,11 @@ final class OhmAgentVaultController {
         } catch { return refused }
     }
 
-    private func confirmPasskeyRequest(rpId: String, userName: String) async -> Bool {
-        await verifyOwner(String(localized: "sign in to \(rpId) as \(userName) with a passkey"))
+    private func isSpaceLocked(_ spaceID: UUID) -> Bool { spaceLockChecker?(spaceID) ?? false }
+
+    private func confirmWhileUnlocked(_ reason: String, in spaceID: UUID) async -> Bool {
+        guard await verifyOwner(reason) else { return false }
+        return await MainActor.run { !isSpaceLocked(spaceID) }
     }
 
     private func verifyOwner(_ reason: String) async -> Bool {

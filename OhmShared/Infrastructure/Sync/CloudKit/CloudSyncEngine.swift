@@ -3,12 +3,15 @@ import Foundation
 
 /// Runs CloudKit's `CKSyncEngine` over the core's sync journal and transport state, off the main thread.
 actor BrowserCloudSyncEngine {
+    typealias StatusHandler = @Sendable (BrowserCloudSyncStatus) async -> Void
+    typealias ActivityHandler = @Sendable (BrowserCloudSyncActivity) async -> Void
+
     private let database: @Sendable () -> CKDatabase
     private let core: OhmKernel
     private let codec: BrowserCloudRecordCodec
     private let automaticallySync: Bool
-    private let statusHandler: (@Sendable (BrowserCloudSyncStatus) async -> Void)?
-    private let activityHandler: (@Sendable (BrowserCloudSyncActivity) async -> Void)?
+    private let statusHandler: StatusHandler?
+    private let activityHandler: ActivityHandler?
     private let encoder = JSONEncoder()
     private let decoder = JSONDecoder()
     private var transport: CloudTransportState
@@ -24,8 +27,7 @@ actor BrowserCloudSyncEngine {
 
     init(
         database: @autoclosure @escaping @Sendable () -> CKDatabase, core: OhmKernel, automaticallySync: Bool = true,
-        statusHandler: (@Sendable (BrowserCloudSyncStatus) async -> Void)? = nil,
-        activityHandler: (@Sendable (BrowserCloudSyncActivity) async -> Void)? = nil
+        statusHandler: StatusHandler? = nil, activityHandler: ActivityHandler? = nil
     ) throws {
         try self.init(
             database: database, codec: BrowserCloudRecordCodec(), core: core,
@@ -34,8 +36,7 @@ actor BrowserCloudSyncEngine {
 
     init(
         configuration: BrowserCloudSyncConfiguration, core: OhmKernel, automaticallySync: Bool = true,
-        statusHandler: (@Sendable (BrowserCloudSyncStatus) async -> Void)? = nil,
-        activityHandler: (@Sendable (BrowserCloudSyncActivity) async -> Void)? = nil
+        statusHandler: StatusHandler? = nil, activityHandler: ActivityHandler? = nil
     ) throws {
         try self.init(
             database: { CKContainer(identifier: configuration.containerIdentifier).privateCloudDatabase },
@@ -45,8 +46,7 @@ actor BrowserCloudSyncEngine {
 
     private init(
         database: @escaping @Sendable () -> CKDatabase, codec: BrowserCloudRecordCodec, core: OhmKernel,
-        automaticallySync: Bool, statusHandler: (@Sendable (BrowserCloudSyncStatus) async -> Void)?,
-        activityHandler: (@Sendable (BrowserCloudSyncActivity) async -> Void)?
+        automaticallySync: Bool, statusHandler: StatusHandler?, activityHandler: ActivityHandler?
     ) throws {
         (self.codec, self.database, self.core, self.automaticallySync) = (codec, database, core, automaticallySync)
         (self.statusHandler, self.activityHandler) = (statusHandler, activityHandler)
@@ -200,7 +200,7 @@ actor BrowserCloudSyncEngine {
         _ context: CKSyncEngine.FetchChangesContext, syncEngine: CKSyncEngine
     ) async -> CKSyncEngine.FetchChangesOptions {
         var options = context.options
-        options.scope = .zoneIDs(codec.zoneIDs.filter(context.options.scope.contains))
+        options.scope = .zoneIDs(codec.zoneIDs.filter(options.scope.contains))
         return options
     }
 
@@ -216,10 +216,7 @@ actor BrowserCloudSyncEngine {
             }
         }
         await core.settleSync()
-        let saves = changes.compactMap { change -> CKRecord.ID? in
-            if case .saveRecord(let id) = change { return id }
-            return nil
-        }
+        let saves = changes.compactMap { if case .saveRecord(let id) = $0 { id } else { nil } }
         let source = BrowserCloudUploadSource(core: core, codec: codec, saves: saves)
         do { try await source.prepare() } catch { return nil }
         guard canMakeUploadBatch, let kept = try? core.query(CloudFieldsOf(recordNames: saves.map(\.recordName))) else {
@@ -249,9 +246,11 @@ actor BrowserCloudSyncEngine {
 
     private func enqueueLocalChanges(on syncEngine: CKSyncEngine) async {
         guard let pending = try? await pendingUploads(), !isStopped, !transport.awaitsAccountDecision else { return }
-        syncEngine.state.add(
-            pendingRecordZoneChanges: pending.records.map { .saveRecord(codec.recordID(for: $0)) }
-                + pending.removals.map { .deleteRecord(codec.recordID(for: $0)) })
+        var changes: [CKSyncEngine.PendingRecordZoneChange] = []
+        changes.reserveCapacity(pending.records.count + pending.removals.count)
+        for record in pending.records { changes.append(.saveRecord(codec.recordID(for: record))) }
+        for removal in pending.removals { changes.append(.deleteRecord(codec.recordID(for: removal))) }
+        syncEngine.state.add(pendingRecordZoneChanges: changes)
     }
 
     private func pendingUploads() async throws -> PendingUploadList {
@@ -288,10 +287,7 @@ actor BrowserCloudSyncEngine {
     }
 
     private func remoteError(_ message: String) -> BrowserCloudSyncError { .remoteChangeNotApplied(message) }
-
-    private func throwIfEventFailed() throws {
-        if let failure = eventFailureDescription { throw remoteError(failure) }
-    }
+    private func throwIfEventFailed() throws { if let failure = eventFailureDescription { throw remoteError(failure) } }
 
     private static func describe(_ error: any Error) -> String {
         (error as? Rejection)?.explanation ?? error.localizedDescription
@@ -395,7 +391,9 @@ actor BrowserCloudSyncEngine {
                 let merged = codec.syncRecord(from: serverRecord)
                 try await record(&fields)
                 let skipped: SyncRecordsSkipped? =
-                    if let merged { try await mergeDownloadedRecords([merged]) } else {
+                    if let merged {
+                        try await mergeDownloadedRecords([merged])
+                    } else {
                         SyncRecordsSkipped(unreadable: 1, fromNewerBuild: 0)
                     }
                 if let skipped, skipped.unreadable + skipped.fromNewerBuild > 0 {

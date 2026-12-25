@@ -8,8 +8,8 @@ struct OrbitCommandLineSettings: View {
     // MARK: - Types
 
     private enum Sheet: Identifiable {
-        case commandLine, apps
-
+        case commandLine
+        case apps
         var id: Self { self }
     }
 
@@ -17,7 +17,6 @@ struct OrbitCommandLineSettings: View {
 
     /// Why the running Ohm can't listen for the tool, if it can't.
     let failure: String?
-
     @AppStorage(OhmMacExternalAgentHost.enabledKey) private var isEnabled = true
     @AppStorage(OhmMacComputer.askEnabledKey) private var askUsesComputer = true
     @AppStorage(OhmMacComputer.commandLineEnabledKey) private var agentsUseComputer = false
@@ -31,10 +30,8 @@ struct OrbitCommandLineSettings: View {
     @State private var controlsApps = false
     @State private var recordsScreen = false
     @State private var appAnswers: [ComputerAppGrants.Entry] = []
-
     private let tool = Bundle.main.bundleURL.appending(path: "Contents/Helpers/ohm").path
-    /// A test launch shares the person's preferences and home folder, so
-    /// it never changes them.
+    /// A test launch shares the person's preferences and home folder, so it never changes them.
     private let isIsolated = BrowserLaunchEnvironment.current.requiresIsolation
 
     // MARK: - Body
@@ -57,17 +54,11 @@ struct OrbitCommandLineSettings: View {
         // The person comes back from System Settings with the answer changed.
         .onReceive(
             NotificationCenter.default.publisher(for: OrbitSettingsPlatform.applicationDidBecomeActiveNotification)
-        ) { _ in
-            refresh()
-        }
-        .sheet(item: $sheet) { sheet in
-            switch sheet {
-            case .commandLine: commandLineSheet
-            case .apps: appsSheet
-            }
+        ) { _ in refresh() }
+        .sheet(item: $sheet) {
+            if $0 == .commandLine { commandLineSheet } else { appsSheet }
         }
         OrbitSettingsCaption(failure: failure ?? linkFailure)
-
         OrbitSettingsRow("Computer use") {
             VStack(alignment: .leading, spacing: 6) {
                 HStack {
@@ -120,9 +111,7 @@ struct OrbitCommandLineSettings: View {
                         Text("Always Allow").tag(ComputerAppGrants.Answer?.some(.always))
                         Text("Never").tag(ComputerAppGrants.Answer?.some(.never))
                     }
-                    .labelsHidden()
-                    .orbitSettingsPopUpWidth(130)
-                    .disabled(isIsolated)
+                    .labelsHidden().orbitSettingsPopUpWidth(130).disabled(isIsolated)
                 }
             }
             .orbitSettingsList(empty: appAnswers.isEmpty ? "No Apps" : nil)
@@ -137,16 +126,16 @@ struct OrbitCommandLineSettings: View {
             ComputerAppGrants.saved.entries.first { $0.app == app }?.answer
         } set: { answer in
             ComputerAppGrants.saved.set(answer, for: app)
-            appAnswers = appAnswers.map { $0.app == app ? .init(app: app, answer: answer ?? $0.answer) : $0 }
+            if let index = appAnswers.firstIndex(where: { $0.app == app }) {
+                appAnswers[index] = .init(app: app, answer: answer ?? appAnswers[index].answer)
+            }
         }
     }
 
     private func permissionRow(
         _ title: LocalizedStringResource, _ permission: BrowserPermissionGuide.Permission
     ) -> some View {
-        OrbitSettingsRow(title) {
-            Button("Allow…") { BrowserPermissionGuide.shared.show(permission) }
-        }
+        OrbitSettingsRow(title) { Button("Allow…") { BrowserPermissionGuide.shared.show(permission) } }
     }
 
     private var linkSummary: String {
@@ -186,16 +175,10 @@ struct OrbitCommandLineSettings: View {
         linkFailure = nil
         let setup = ExternalAgentSetup()
         do {
-            if enabled {
-                try setup.installCLISymlink(from: tool)
-            } else {
-                try setup.removeCLISymlink(from: tool)
-            }
+            if enabled { try setup.installCLISymlink(from: tool) } else { try setup.removeCLISymlink(from: tool) }
         } catch ExternalAgentSetupError.pathOccupied {
             // The toggle's own summary says what is there.
-        } catch {
-            linkFailure = error.localizedDescription
-        }
+        } catch { linkFailure = error.localizedDescription }
         refresh()
     }
 
@@ -210,8 +193,6 @@ struct OrbitCommandLineSettings: View {
                 return (ExternalAgentSetup.skillsStatus(), error.localizedDescription)
             }
         }.value
-        skills = found
-        skillFailure = failure
-        isUpdatingSkills = false
+        (skills, skillFailure, isUpdatingSkills) = (found, failure, false)
     }
 }
