@@ -1,4 +1,5 @@
 import AppKit
+import Dispatch
 import Foundation
 import Observation
 import OhmPageProbe
@@ -16,15 +17,20 @@ final class BrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
     @ObservationIgnored private static let firstPaintWaitLimit: Duration = .milliseconds(800)
     @ObservationIgnored private static let loadingPatience: Duration = .milliseconds(150)
     @ObservationIgnored private static var spacesToldOfPasswordExtension: Set<UUID> = []
-    /// Fetches a main-frame PDF from cache (or returns `{ isPDF: true }` without data for files/oversized docs).
+    @ObservationIgnored private static let pdfMagic = Data("%PDF-".utf8)
+    @ObservationIgnored private static let livePages = NSHashTable<BrowserPage>.weakObjects()
+    @ObservationIgnored private static var pressureSource: (any DispatchSourceMemoryPressure)?
+    /// Fetches a main-frame PDF from cache (or returns `{ isPDF: true, tooLarge: true }` for oversized docs).
     @ObservationIgnored private static let shownPDFDocumentScript = """
-        const limit = 268435456;
+        const limit = 25165824;
         if (document.contentType !== "application/pdf") return { isPDF: false };
         try {
           const response = await fetch(location.href, { cache: "force-cache", credentials: "include" });
           if (!response.ok) return { isPDF: true };
+          const length = Number(response.headers.get("content-length") || "0");
+          if (length > limit) return { isPDF: true, tooLarge: true };
           const bytes = new Uint8Array(await response.arrayBuffer());
-          if (bytes.length > limit) return { isPDF: true };
+          if (bytes.length > limit) return { isPDF: true, tooLarge: true };
           let binary = "";
           for (let start = 0; start < bytes.length; start += 0x8000) {
             binary += String.fromCharCode.apply(null, bytes.subarray(start, start + 0x8000));
@@ -277,6 +283,29 @@ final class BrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
         installEngine()
         followLoading()
         autofill?.start()
+        Self.livePages.add(self)
+        Self.startPressureMonitorIfNeeded()
+    }
+
+    private static func startPressureMonitorIfNeeded() {
+        guard pressureSource == nil else { return }
+        let source = DispatchSource.makeMemoryPressureSource(eventMask: [.warning, .critical], queue: .main)
+        source.setEventHandler {
+            MainActor.assumeIsolated {
+                guard let source = Self.pressureSource,
+                    source.data.contains(.warning) || source.data.contains(.critical)
+                else { return }
+                for page in livePages.allObjects {
+                    if !page.isRegionCapturePresented || page.nativeView.window?.isVisible != true
+                        || page.nativeView.isHiddenOrHasHiddenAncestor
+                    {
+                        page.failureCapture = nil
+                    }
+                }
+            }
+        }
+        pressureSource = source
+        source.resume()
     }
 
     private func followLoading() {
@@ -668,6 +697,7 @@ final class BrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
         guard let answer = try await run(Self.shownPDFDocumentScript) as? [String: Any],
             answer["isPDF"] as? Bool == true
         else { return nil }
+        if answer["tooLarge"] as? Bool == true { return nil }
         var document: Data?
         if live.documentURL == documentURL {
             if let encoded = answer["data"] as? String {
@@ -677,7 +707,7 @@ final class BrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
                     .value
             }
         }
-        guard let document, PDFDocument(data: document) != nil else {
+        guard let document, document.count >= Self.pdfMagic.count, document.starts(with: Self.pdfMagic) else {
             throw BrowserPageExportError.renderingFailed("The PDF couldn’t be read.")
         }
         return document

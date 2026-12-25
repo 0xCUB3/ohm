@@ -85,15 +85,21 @@ struct OrbitAskPictureView: View {
     fileprivate static let cutMask = LinearGradient(
         stops: [.init(color: .black, location: 0.86), .init(color: .black.opacity(0.25), location: 1)],
         startPoint: .top, endPoint: .bottom)
+    nonisolated private static let maxWholePixels = 4_096
     nonisolated(unsafe) private static let kept: NSCache<NSString, Shown> = {
         let cache = NSCache<NSString, Shown>()
-        cache.totalCostLimit = 32 << 20
+        #if os(macOS)
+            cache.totalCostLimit = 24 << 20
+        #else
+            cache.totalCostLimit = 12 << 20
+        #endif
         return cache
     }()
     nonisolated(unsafe) private static let wholeOptions: CFDictionary =
         [
             kCGImageSourceCreateThumbnailFromImageAlways: true,
             kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceThumbnailMaxPixelSize: maxWholePixels,
         ] as CFDictionary
     nonisolated private static let remoteSession = URLSession(configuration: .ephemeral)
     nonisolated private static let rgbSpace = CGColorSpaceCreateDeviceRGB()
@@ -157,7 +163,12 @@ struct OrbitAskPictureView: View {
                     if hasCaption, let page { caption(of: page) }
                 }
             case .video(let player, let size): video(player, size: size)
-            case .sound(let player, let seconds): OrbitAskSoundView(player: player, seconds: seconds, title: title)
+            case .sound(let player, let seconds):
+                OrbitAskSoundView(player: player, seconds: seconds, title: title) {
+                    player.pause()
+                    player.replaceCurrentItem(with: nil)
+                    load = .waiting
+                }
             case .waiting where isRemote:
                 let host = url?.host() ?? ""
                 Button(isPlayable ? "Load \(title) from \(host)" : "Load Image from \(host)", systemImage: symbol) {
@@ -182,6 +193,11 @@ struct OrbitAskPictureView: View {
     }
 
     // MARK: - Actions - Subviews
+
+    /// Drops decoded Ask pictures on warning or critical memory pressure.
+    static func relieveMemoryPressure() {
+        kept.removeAllObjects()
+    }
 
     private func caption(of page: URL) -> some View {
         let site = OrbitAskSites.host(of: page) ?? ""
@@ -259,7 +275,13 @@ struct OrbitAskPictureView: View {
                 }
             }
             .onReceive(player.publisher(for: \.timeControlStatus)) { if $0 != .paused { hasStarted = true } }
-            .pictureEdge().accessibilityLabel(Text(verbatim: title)).onDisappear { player.pause() }
+            .pictureEdge().accessibilityLabel(Text(verbatim: title))
+            .onDisappear {
+                player.pause()
+                player.replaceCurrentItem(with: nil)
+                hasStarted = false
+                load = .waiting
+            }
     }
 
     // MARK: - Actions - Loading
@@ -358,7 +380,7 @@ struct OrbitAskPictureView: View {
                 in: CGImageSourceCreateWithURL(file as CFURL, nil), sourcePath: filePath, changed: changed,
                 room: { size in
                     let room = tallest.map { CGSize(width: $0 * size.width / size.height, height: $0) } ?? tile
-                    return max(room.width * scale / size.width, room.height * scale / size.height)
+                    return min(room.width * scale / size.width, room.height * scale / size.height)
                 })
         else { return nil }
         kept.setObject(shown, forKey: key as NSString, cost: shown.image.bytesPerRow * shown.image.height)
@@ -514,13 +536,14 @@ private struct OrbitAskSoundView: View {
     let player: AVPlayer
     let seconds: Double
     let title: String
+    let onRelease: () -> Void
     @State private var isPlaying = false
 
     var body: some View {
         #if os(macOS)
             VideoPlayer(player: player).frame(maxWidth: 420).frame(height: 44)
                 .clipShape(.rect(cornerRadius: 10, style: .continuous))
-                .accessibilityLabel(Text(verbatim: title)).onDisappear { player.pause() }
+                .accessibilityLabel(Text(verbatim: title)).onDisappear(perform: onRelease)
         #else
             TimelineView(.animation(minimumInterval: 0.2, paused: !isPlaying)) { _ in
                 let currentTime = min(player.currentTime().seconds, seconds)
@@ -544,7 +567,7 @@ private struct OrbitAskSoundView: View {
             }
             .padding(.horizontal, 14).background(.fill.tertiary, in: .rect(cornerRadius: 14, style: .continuous))
             .onReceive(player.publisher(for: \.timeControlStatus)) { isPlaying = $0 != .paused }
-            .onDisappear { player.pause() }
+            .onDisappear(perform: onRelease)
         #endif
     }
 }

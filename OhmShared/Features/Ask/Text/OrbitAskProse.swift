@@ -53,9 +53,13 @@ struct OrbitAskProse {
     private static let chip = OrbitPlatformColor.orbit(light: 0, dark: 0xFFFFFF, alpha: 0.08)
     private static let cache: NSCache<Key, NSAttributedString> = {
         let cache = NSCache<Key, NSAttributedString>()
-        // In letters, which is several long chats, plus a hard entry cap for many tiny table cells.
-        cache.totalCostLimit = 1_000_000
-        cache.countLimit = 4_000
+        // Estimated bytes, plus a hard entry cap for many tiny table cells.
+        cache.totalCostLimit = 2_000_000
+        #if os(macOS)
+            cache.countLimit = 4_000
+        #else
+            cache.countLimit = 2_000
+        #endif
         return cache
     }()
 
@@ -137,6 +141,24 @@ struct OrbitAskProse {
 
     // MARK: - Actions
 
+    /// Drops cached attributed prose runs under memory pressure.
+    static func relieveMemoryPressure() {
+        cache.removeAllObjects()
+    }
+
+    private static func estimatedCost(of text: NSAttributedString) -> Int {
+        let length = text.length
+        var runs = 0
+        var attachments = 0
+        text.enumerateAttributes(
+            in: NSRange(location: 0, length: length), options: .longestEffectiveRangeNotRequired
+        ) { attributes, _, _ in
+            runs += 1
+            if attributes[.attachment] != nil { attachments += 1 }
+        }
+        return max(1, length * 2 + runs * 128 + attachments * 16_384 + 256)
+    }
+
     /// The texts Find in Chat looks through in `section`, in the order they are marked.
     func findable(in section: Section) -> [String] {
         switch section {
@@ -181,7 +203,7 @@ struct OrbitAskProse {
         let text = NSMutableAttributedString(attributedString: string(words, font(metrics.size)))
         text.addAttribute(
             .paragraphStyle, value: paragraph(isFirst: true), range: NSRange(location: 0, length: text.length))
-        Self.cache.setObject(text, forKey: key, cost: max(1, text.length))
+        Self.cache.setObject(text, forKey: key, cost: Self.estimatedCost(of: text))
         return text
     }
 
@@ -194,7 +216,7 @@ struct OrbitAskProse {
         let style = paragraph(isFirst: true)
         style.alignment = alignment
         text.addAttribute(.paragraphStyle, value: style, range: NSRange(location: 0, length: text.length))
-        Self.cache.setObject(text, forKey: key, cost: max(1, text.length))
+        Self.cache.setObject(text, forKey: key, cost: Self.estimatedCost(of: text))
         return text
     }
 
@@ -241,7 +263,7 @@ struct OrbitAskProse {
         default: break
         }
         if !isFirst { text.insert(NSAttributedString(string: "\n"), at: 0) }
-        Self.cache.setObject(text, forKey: key, cost: text.length)
+        Self.cache.setObject(text, forKey: key, cost: Self.estimatedCost(of: text))
         return text
     }
 

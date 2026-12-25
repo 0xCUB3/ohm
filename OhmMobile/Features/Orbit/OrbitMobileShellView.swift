@@ -284,9 +284,14 @@ private struct OrbitMobileShellObservers: ViewModifier {
                 model.send(.findChanged(isPresented: isPresented))
             }
             .modifier(OrbitMobileChatObservers(model: model))
-            .onChange(of: scenePhase) { _, phase in if phase == .background { model.send(.sceneChanged) } }
+            .onChange(of: scenePhase) { _, phase in
+                if phase == .background {
+                    model.tabPictures.dropDecoded()
+                    model.send(.sceneChanged)
+                }
+            }
             .onReceive(NotificationCenter.default.publisher(for: UIApplication.didReceiveMemoryWarningNotification)) {
-                _ in model.tabPictures.forgetAll()
+                _ in model.tabPictures.dropDecoded()
             }
             .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in
                 model.send(.keyboardChanged(isShown: true))

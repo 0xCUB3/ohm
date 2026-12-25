@@ -1,3 +1,4 @@
+import Dispatch
 import ImageIO
 import SwiftUI
 
@@ -43,6 +44,7 @@ final class OrbitFaviconCache {
     private static let rgbColorSpace = CGColorSpaceCreateDeviceRGB()
     private static let decodedCostLimit = 8 << 20
     private static let rawCostLimit = 4 << 20
+    private static let rawThumbnailPixelSize = 128
     private static let darkMarkLimit = 256
     private static let darkMarkThumbnailSize = 32
     #if os(macOS)
@@ -51,6 +53,7 @@ final class OrbitFaviconCache {
         private static let defaultScale: CGFloat = 3
     #endif
     private static var isLoaded = false
+    private static var pressureSource: (any DispatchSourceMemoryPressure)?
 
     // MARK: - Variables
 
@@ -68,11 +71,22 @@ final class OrbitFaviconCache {
         rawCache.countLimit = 256
         rawCache.totalCostLimit = Self.rawCostLimit
         Self.isLoaded = true
+        let source = DispatchSource.makeMemoryPressureSource(eventMask: [.warning, .critical], queue: .main)
+        source.setEventHandler {
+            MainActor.assumeIsolated {
+                guard let source = Self.pressureSource,
+                    source.data.contains(.warning) || source.data.contains(.critical)
+                else { return }
+                Self.relieveMemoryPressureIfLoaded()
+            }
+        }
+        Self.pressureSource = source
+        source.resume()
     }
 
     // MARK: - Actions
 
-    /// Drops decoded favicons and lightness cache under critical memory pressure.
+    /// Drops decoded favicons and lightness cache under warning or critical memory pressure.
     func relieveMemoryPressure() {
         cache.removeAllObjects()
         rawCache.removeAllObjects()
@@ -169,8 +183,11 @@ final class OrbitFaviconCache {
         if let cached = rawCache.object(forKey: key) {
             return cached
         }
-        guard let decoded = OrbitPlatformImage(data: data) else { return nil }
-        rawCache.setObject(decoded, forKey: key, cost: data.count + Self.imageCost(decoded))
+        guard let (decoded, cgImage) = decodeImage(data: data, targetPixelSize: Self.rawThumbnailPixelSize) else {
+            return nil
+        }
+        let cost = cgImage.map { $0.bytesPerRow * $0.height } ?? Self.imageCost(decoded)
+        rawCache.setObject(decoded, forKey: key, cost: cost)
         return decoded
     }
 

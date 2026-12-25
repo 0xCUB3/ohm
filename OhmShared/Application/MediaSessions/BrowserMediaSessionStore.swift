@@ -1,3 +1,4 @@
+import Dispatch
 import Foundation
 import Observation
 
@@ -32,6 +33,9 @@ enum BrowserMediaSessionPageEventDecoder {
     static let maximumArtworkDataURLCharacters = 5_600_128
     static let maximumArtworkSourceCharacters = 11_200_256
     static let maximumOversizeArtworkPixelSize = 2_048
+    static let maximumStoredArtworkBytes = 64 * 1_024
+    /// Optional platform downsampler hook (e.g., ImageIO thumbnailing to <= 256 px) registered outside Application.
+    nonisolated(unsafe) static var artworkDownsampler: (@Sendable (Data) -> Data?)?
 
     static func decode(_ body: Any) -> BrowserMediaSessionPageEvent? {
         guard let body = body as? [String: Any], (body["version"] as? Int) == 1,
@@ -61,7 +65,15 @@ enum BrowserMediaSessionPageEventDecoder {
             let data = Data(base64Encoded: String(dataURL[dataURL.index(after: comma)...])),
             data.count <= maximumArtworkBytes
         else { return nil }
-        return data
+        return boundedArtwork(data)
+    }
+
+    private static func boundedArtwork(_ data: Data) -> Data? {
+        if data.count <= maximumStoredArtworkBytes { return data }
+        guard let downsampled = artworkDownsampler?(data), downsampled.count <= maximumStoredArtworkBytes else {
+            return nil
+        }
+        return downsampled
     }
 
     fileprivate static func boundedString(_ value: Any?, maximum: Int) -> String? {
@@ -96,10 +108,21 @@ struct BrowserMediaSessionSnapshot: Equatable, Identifiable, Sendable {
 @Observable
 @MainActor
 final class BrowserMediaSessionStore {
+    // MARK: - Static Variables
+
+    private static let maximumOwnerSlots = 256
+    private static let maximumHeardTabIDs = 256
+    private static let liveStores = NSHashTable<BrowserMediaSessionStore>.weakObjects()
+    private static var pressureSource: (any DispatchSourceMemoryPressure)?
+
+    // MARK: - Types
+
     private final class WeakEndpoint {
         weak var value: (any BrowserMediaSessionCommandEndpoint)?
         init(_ value: any BrowserMediaSessionCommandEndpoint) { self.value = value }
     }
+
+    // MARK: - Variables
 
     /// Published sessions in the core's display order.
     private(set) var sessions: [BrowserMediaSessionSnapshot] = []
@@ -119,6 +142,60 @@ final class BrowserMediaSessionStore {
     /// Whether a tab plays muted until the person hears it, such as one an agent opened.
     @ObservationIgnored var silences: ((UUID) -> Bool)?
     @ObservationIgnored private var heardTabIDs: Set<UUID> = []
+
+    // MARK: - Initializers
+
+    init() {
+        Self.liveStores.add(self)
+        Self.startPressureMonitorIfNeeded()
+    }
+
+    private static func startPressureMonitorIfNeeded() {
+        guard pressureSource == nil else { return }
+        let source = DispatchSource.makeMemoryPressureSource(eventMask: [.warning, .critical], queue: .main)
+        source.setEventHandler {
+            MainActor.assumeIsolated {
+                guard let source = Self.pressureSource,
+                    source.data.contains(.warning) || source.data.contains(.critical)
+                else { return }
+                for store in liveStores.allObjects { store.relieveMemoryPressure() }
+            }
+        }
+        pressureSource = source
+        source.resume()
+    }
+
+    // MARK: - Actions - Eviction
+
+    /// Drops retained artwork bytes and prunes inactive per-tab tracking under memory pressure.
+    func relieveMemoryPressure() {
+        var changed = false
+        for (id, snapshot) in snapshotsByID where snapshot.artworkData != nil {
+            snapshotsByID[id] = BrowserMediaSessionSnapshot(
+                id: snapshot.id, owner: snapshot.owner, ownerTitle: snapshot.ownerTitle,
+                title: snapshot.title, artist: snapshot.artist, album: snapshot.album, artworkData: nil,
+                playbackState: snapshot.playbackState, isAudible: snapshot.isAudible, isMuted: snapshot.isMuted,
+                availableActions: snapshot.availableActions, orderingOrdinal: snapshot.orderingOrdinal)
+            changed = true
+        }
+        pruneInactiveTracking()
+        if changed { publishIfChanged() }
+    }
+
+    /// Removes closed tabs from per-tab observation slots and audible-permission tracking.
+    func reconcile(liveTabIDs: Set<UUID>) {
+        ownerSlots = ownerSlots.filter { liveTabIDs.contains($0.key.tabID) }
+        heardTabIDs.formIntersection(liveTabIDs)
+    }
+
+    private func pruneInactiveTracking() {
+        let activeOwners = publishedOwners.union(ownersByID.values)
+        ownerSlots = ownerSlots.filter { activeOwners.contains($0.key) }
+        let activeTabIDs = Set(activeOwners.map(\.tabID))
+        if heardTabIDs.count > Self.maximumHeardTabIDs {
+            heardTabIDs.formIntersection(activeTabIDs)
+        }
+    }
 
     /// Applies one page report under the core's `media.session_event` rule; rejected reports change nothing.
     func receive(
@@ -165,6 +242,10 @@ final class BrowserMediaSessionStore {
             guard let existing = weakEndpoint.value, ObjectIdentifier(existing) == endpointID else { return nil }
             return id
         }
+        if let owner, !publishedOwners.contains(owner), !ownersByID.values.contains(owner) {
+            ownerSlots[owner] = nil
+        }
+        if heardTabIDs.count > Self.maximumHeardTabIDs { pruneInactiveTracking() }
         guard !matching.isEmpty else { return }
         for id in matching { retire(id) }
         publishIfChanged()
@@ -183,6 +264,7 @@ final class BrowserMediaSessionStore {
 
     private func slot(for owner: BrowserTabRuntimeAssignment) -> ObservedSlot {
         if let existing = ownerSlots[owner] { return existing }
+        if ownerSlots.count >= Self.maximumOwnerSlots { pruneInactiveTracking() }
         let created = ObservedSlot()
         ownerSlots[owner] = created
         return created
@@ -249,6 +331,7 @@ final class BrowserMediaSessionStore {
 
     /// Lets tab `tabID` play with sound, now that the person has it.
     func hear(_ tabID: UUID) {
+        if heardTabIDs.count >= Self.maximumHeardTabIDs { pruneInactiveTracking() }
         guard silences?(tabID) == true, heardTabIDs.insert(tabID).inserted else { return }
         for session in sessions where session.owner.tabID == tabID { setMuted(false, session) }
     }
@@ -280,9 +363,10 @@ extension BrowserMediaSessionStore: BrowserMediaSessionDispositionPerformer {
         if decision.clearsDismissal { dismissedIDs.remove(id) }
         let ownerTitle = BrowserMediaSessionPageEventDecoder.boundedString(
             report.fallbackTitle, maximum: BrowserMediaSessionPageEventDecoder.maximumTextLength)
+        let artwork = event.playbackState == .playing ? event.artworkData : nil
         snapshotsByID[id] = BrowserMediaSessionSnapshot(
             id: id, owner: report.owner, ownerTitle: ownerTitle,
-            title: event.title, artist: event.artist, album: event.album, artworkData: event.artworkData,
+            title: event.title, artist: event.artist, album: event.album, artworkData: artwork,
             playbackState: event.playbackState, isAudible: event.isAudible, isMuted: event.isMuted,
             availableActions: event.availableActions, orderingOrdinal: ordinal)
         publishIfChanged()

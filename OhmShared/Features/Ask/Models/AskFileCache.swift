@@ -38,6 +38,10 @@ actor AskFileCache {
     /// Asks the Mac for a piece. Nil when it says no; throws when it can't be reached.
     typealias Fetch = @MainActor @Sendable (ChatFileRequest, UUID) async throws -> ChatFilePiece?
 
+    // MARK: - Static Variables
+
+    private static let knownKeptLimit = 256
+
     // MARK: - Variables
 
     private let folder: URL
@@ -52,6 +56,11 @@ actor AskFileCache {
 
     // MARK: - Actions
 
+    /// Drops the in-memory file path lookup map under memory pressure; disk copies stay intact.
+    func relieveMemoryPressure() {
+        knownKept.removeAll()
+    }
+
     /// The copy kept of a file, which may be an older version of it.
     func kept(_ path: String, of chat: Chat, pixels: Int?) -> URL? {
         let target = place(path, of: chat, pixels: pixels)
@@ -61,6 +70,7 @@ actor AskFileCache {
         }
         let file = target.newest(isWhole: true)?.appending(path: Self.safeFilename(for: path))
         guard let file, file.size != nil else { return nil }
+        if knownKept.count >= Self.knownKeptLimit { knownKept.removeAll() }
         knownKept[target] = file
         return file
     }

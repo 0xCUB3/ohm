@@ -32,7 +32,8 @@ final class OhmIntelligence {
         askStore = ask
         (self.ask, self.memory, self.deviceLink) = (ask, memory, deviceLink)
     }
-    func relieveMemoryPressure() async {
+    func relieveMemoryPressure(_ level: MemoryPressureLevel = .warning) async {
+        ask.relieveMemoryPressure(level)
         await memory.relieveMemoryPressure()
         await onMemoryPressure()
     }

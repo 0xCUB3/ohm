@@ -1,3 +1,4 @@
+import Dispatch
 import Foundation
 import WebKit
 
@@ -24,6 +25,7 @@ final class BrowserContentRuleListProvider: BrowserContentRuleListProviding {
     /// This process's isolated store, which goes when the process exits.
     nonisolated(unsafe) private static var isolatedStore: URL?
     private static let liveProviders = NSHashTable<BrowserContentRuleListProvider>.weakObjects()
+    private static var pressureSource: (any DispatchSourceMemoryPressure)?
 
     // MARK: - Variables
 
@@ -51,9 +53,25 @@ final class BrowserContentRuleListProvider: BrowserContentRuleListProviding {
         self.core = core
         self.ruleListStore = ruleListStore
         Self.liveProviders.add(self)
+        Self.startPressureMonitorIfNeeded()
     }
 
-    /// Drops retained fallback rule sets on critical memory pressure.
+    private static func startPressureMonitorIfNeeded() {
+        guard pressureSource == nil else { return }
+        let source = DispatchSource.makeMemoryPressureSource(eventMask: [.warning, .critical], queue: .main)
+        source.setEventHandler {
+            MainActor.assumeIsolated {
+                guard let source = Self.pressureSource,
+                    source.data.contains(.warning) || source.data.contains(.critical)
+                else { return }
+                Self.relieveMemoryPressure()
+            }
+        }
+        pressureSource = source
+        source.resume()
+    }
+
+    /// Drops retained fallback rule sets on warning or critical memory pressure.
     static func relieveMemoryPressure() {
         for provider in liveProviders.allObjects {
             provider.previous = nil

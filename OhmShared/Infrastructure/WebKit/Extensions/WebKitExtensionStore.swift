@@ -33,6 +33,7 @@ final class WebKitExtensionStore: NSObject, WebKitExtensionHosting {
     private let windows: @MainActor () -> [BrowserPlatformPagePool]
     private let isLocked: @MainActor (SpaceModel) -> Bool
     private var profiles: [UUID: WebKitExtensionProfile] = [:]
+    private var profilesWithExtensions: [UUID: Bool] = [:]
     private var installs: [UUID: Install] = [:]
     private var questions: [UUID: Question] = [:]
     private var icons: [String: BrowserExtensionImage] = [:]
@@ -61,12 +62,27 @@ final class WebKitExtensionStore: NSObject, WebKitExtensionHosting {
 
     // MARK: - Actions - Profiles
 
+    private func hasInstalledExtensions(_ profileID: UUID) -> Bool {
+        if let profile = profiles[profileID] { return !profile.records.isEmpty }
+        if let cached = profilesWithExtensions[profileID] { return cached }
+        let manifestURL = folder.appendingPathComponent(profileID.uuidString).appendingPathComponent("extensions.json")
+        let hasAny: Bool = {
+            guard let data = try? Data(contentsOf: manifestURL), !data.isEmpty,
+                let records = try? JSONDecoder().decode([WebKitExtensionRecord].self, from: data)
+            else { return false }
+            return !records.isEmpty
+        }()
+        profilesWithExtensions[profileID] = hasAny
+        return hasAny
+    }
+
     private func profile(_ profileID: UUID, store: WKWebsiteDataStore) -> WebKitExtensionProfile {
         if let profile = profiles[profileID] { return profile }
         let profile = WebKitExtensionProfile(
             id: profileID, folder: folder.appendingPathComponent(profileID.uuidString), packages: packages,
             store: store, delegate: self, pools: { [weak self] in self?.pools(showing: profileID) ?? [] })
         profiles[profileID] = profile
+        profilesWithExtensions[profileID] = !profile.records.isEmpty
         return profile
     }
 
@@ -79,7 +95,7 @@ final class WebKitExtensionStore: NSObject, WebKitExtensionHosting {
         guard !profile.isStarted else { return profile }
         await profile.start()
         report(profile.id)
-        checkForUpdates()
+        if !profile.records.isEmpty { checkForUpdates() }
         return profile
     }
 
@@ -110,6 +126,8 @@ final class WebKitExtensionStore: NSObject, WebKitExtensionHosting {
     // MARK: - Actions - Pages
 
     func prepare(_ configuration: WKWebViewConfiguration, for profileID: UUID, store: WKWebsiteDataStore) {
+        // Avoid allocating a WKWebExtensionController when this profile has no installed extensions on disk.
+        guard hasInstalledExtensions(profileID) else { return }
         let profile = profile(profileID, store: store)
         configuration.webExtensionController = profile.controller
         // Avoid allocating the extension scripts world when no extension is enabled.
@@ -139,6 +157,10 @@ final class WebKitExtensionStore: NSObject, WebKitExtensionHosting {
     // MARK: - Actions - Commands
 
     func list(_ command: ListEngineExtensions) {
+        guard hasInstalledExtensions(command.profileID) else {
+            binding?.report(ExtensionsListed(profileID: command.profileID, extensions: []))
+            return
+        }
         guard opened(command.profileID) != nil else { return }
         report(command.profileID)
     }
@@ -153,6 +175,7 @@ final class WebKitExtensionStore: NSObject, WebKitExtensionHosting {
             case .pin: profile.setPinned(true, command.extensionID)
             case .unpin: profile.setPinned(false, command.extensionID)
             }
+            profilesWithExtensions[command.profileID] = !profile.records.isEmpty
             report(command.profileID)
             if command.change == .remove { prunePackages() }
         }
@@ -167,6 +190,7 @@ final class WebKitExtensionStore: NSObject, WebKitExtensionHosting {
     }
 
     func erase(_ profileID: UUID) {
+        profilesWithExtensions[profileID] = false
         if let profile = profiles.removeValue(forKey: profileID) {
             profile.erase()
         } else {
@@ -242,9 +266,11 @@ final class WebKitExtensionStore: NSObject, WebKitExtensionHosting {
                     WebKitExtensionRecord(
                         id: question.extensionID, granting: question.web, onlyOnSites: command.withholdsSiteAccess,
                         package: package), isAdded: isAdded)
+                self?.profilesWithExtensions[question.profileID] = true
                 self?.icons[question.extensionID] = nil
                 self?.held[question.profileID]?.remove(question.extensionID)
                 self?.binding?.report(ExtensionInstalled(installID: question.installID, profileID: question.profileID))
+                self?.checkForUpdates()
             } catch {
                 DiagnosticLog.pages.error("WebKit refused extension \(question.extensionID): \(error)")
                 self?.fail(question.installID, in: question.profileID, for: .refused)

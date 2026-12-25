@@ -1,3 +1,4 @@
+import Dispatch
 import Observation
 import UIKit
 import WebKit
@@ -20,9 +21,33 @@ final class MobileTabPictures {
     /// Both on a wide window, whose cards are twice as large.
     private nonisolated static let wideWidth: CGFloat = 960
     private static let capacity = 120
-    private static let hotCapacity = 6
+    private static let hotCapacity = 2
     private nonisolated static let jpegQuality: CGFloat = 0.82
-    private static let decodedCostLimit = 96 * 1024 * 1024
+    private static let decodedCostLimit = 24 * 1024 * 1024
+    private static let liveInstances = NSHashTable<MobileTabPictures>.weakObjects()
+    private static var pressureSource: (any DispatchSourceMemoryPressure)?
+
+    // MARK: - Types
+
+    private final class DecodedEntry {
+        let tabID: UUID
+        let image: UIImage
+        let cost: Int
+
+        init(tabID: UUID, image: UIImage, cost: Int) {
+            self.tabID = tabID
+            self.image = image
+            self.cost = cost
+        }
+    }
+
+    private final class DecodedCacheDelegate: NSObject, NSCacheDelegate {
+        var onEvict: ((DecodedEntry) -> Void)?
+
+        func cache(_ cache: NSCache<AnyObject, AnyObject>, willEvictObject obj: Any) {
+            if let entry = obj as? DecodedEntry { onEvict?(entry) }
+        }
+    }
 
     // MARK: - Variables
 
@@ -33,9 +58,12 @@ final class MobileTabPictures {
 
     /// The last pictures taken, whole and ready to draw.
     @ObservationIgnored private var livePictures: [UUID: UIImage] = [:]
+    @ObservationIgnored private var livePictureCosts: [UUID: Int] = [:]
+    @ObservationIgnored private var decodedCosts: [UUID: Int] = [:]
     @ObservationIgnored private var encodedPictures: [UUID: Data] = [:]
-    @ObservationIgnored private let decodedPictures: NSCache<NSUUID, UIImage> = {
-        let cache = NSCache<NSUUID, UIImage>()
+    @ObservationIgnored private let decodedDelegate = DecodedCacheDelegate()
+    @ObservationIgnored private let decodedPictures: NSCache<NSUUID, DecodedEntry> = {
+        let cache = NSCache<NSUUID, DecodedEntry>()
         cache.totalCostLimit = decodedCostLimit
         return cache
     }()
@@ -49,12 +77,44 @@ final class MobileTabPictures {
     /// Counts the times pictures were dropped, so none on its way then is kept.
     @ObservationIgnored private var generation = 0
 
+    private var liveCost: Int { livePictureCosts.values.reduce(0, +) }
+    private var decodedCost: Int { decodedCosts.values.reduce(0, +) }
+
+    // MARK: - Initializers
+
+    init() {
+        decodedDelegate.onEvict = { [weak self] entry in
+            MainActor.assumeIsolated { self?.decodedCosts[entry.tabID] = nil }
+        }
+        decodedPictures.delegate = decodedDelegate
+        Self.liveInstances.add(self)
+        Self.startPressureMonitorIfNeeded()
+    }
+
+    private static func startPressureMonitorIfNeeded() {
+        guard pressureSource == nil else { return }
+        let source = DispatchSource.makeMemoryPressureSource(eventMask: [.warning, .critical], queue: .main)
+        source.setEventHandler {
+            MainActor.assumeIsolated {
+                guard let source = Self.pressureSource else { return }
+                let event = source.data
+                if event.contains(.critical) {
+                    for instance in liveInstances.allObjects { instance.forgetAll() }
+                } else if event.contains(.warning) {
+                    for instance in liveInstances.allObjects { instance.dropDecoded() }
+                }
+            }
+        }
+        pressureSource = source
+        source.resume()
+    }
+
     // MARK: - Actions - Reading
 
     /// The tab's picture, when it can be drawn at once.
     subscript(tabID: UUID) -> UIImage? {
         _ = revision
-        return livePictures[tabID] ?? decodedPictures.object(forKey: tabID as NSUUID)
+        return livePictures[tabID] ?? decodedPictures.object(forKey: tabID as NSUUID)?.image
     }
 
     /// The blank band along the top of the tab's picture, as a share of its width, which its card leaves out.
@@ -118,6 +178,7 @@ final class MobileTabPictures {
         guard !spaceIDs.isEmpty else { return }
         generation &+= 1
         for (tabID, spaceID) in spaceByTab where spaceIDs.contains(spaceID) { forget(tab: tabID) }
+        Self.rebalanceBudget()
         revision &+= 1
     }
 
@@ -126,26 +187,54 @@ final class MobileTabPictures {
         decodeTasks.removeValue(forKey: tabID)?.cancel()
         compressionTasks.removeValue(forKey: tabID)?.cancel()
         livePictures[tabID] = nil
+        livePictureCosts[tabID] = nil
         encodedPictures[tabID] = nil
         decodedPictures.removeObject(forKey: tabID as NSUUID)
+        decodedCosts[tabID] = nil
         spaceByTab[tabID] = nil
         bands[tabID] = nil
         order.removeAll { $0 == tabID }
     }
 
-    /// Drops every cached picture on memory pressure.
-    func forgetAll() {
+    /// Drops live and decoded images while keeping compact JPEGs for backgrounding or warning pressure.
+    func dropDecoded() {
         generation &+= 1
+        pendingTabID = nil
         for task in decodeTasks.values { task.cancel() }
         decodeTasks.removeAll()
         for task in compressionTasks.values { task.cancel() }
         compressionTasks.removeAll()
         livePictures.removeAll()
+        livePictureCosts.removeAll()
+        decodedPictures.removeAllObjects()
+        decodedCosts.removeAll()
+        let kept = Set(encodedPictures.keys)
+        if kept.count != spaceByTab.count {
+            spaceByTab = spaceByTab.filter { kept.contains($0.key) }
+            bands = bands.filter { kept.contains($0.key) }
+            order.removeAll { !kept.contains($0) }
+        }
+        Self.rebalanceBudget()
+        revision &+= 1
+    }
+
+    /// Drops every cached picture on critical memory pressure.
+    func forgetAll() {
+        generation &+= 1
+        pendingTabID = nil
+        for task in decodeTasks.values { task.cancel() }
+        decodeTasks.removeAll()
+        for task in compressionTasks.values { task.cancel() }
+        compressionTasks.removeAll()
+        livePictures.removeAll()
+        livePictureCosts.removeAll()
         encodedPictures.removeAll()
         decodedPictures.removeAllObjects()
+        decodedCosts.removeAll()
         spaceByTab.removeAll()
         bands.removeAll()
         order.removeAll()
+        Self.rebalanceBudget()
         revision &+= 1
     }
 
@@ -156,20 +245,56 @@ final class MobileTabPictures {
         spaceByTab[tabID] = spaceID
         bands[tabID] = band
         livePictures[tabID] = image
+        livePictureCosts[tabID] = Self.imageCost(image)
         order.append(tabID)
         if order.count > Self.capacity { forget(tab: order[0]) }
         for cooled in order.dropLast(Self.hotCapacity) { compress(cooled) }
+        Self.rebalanceBudget(protecting: tabID)
         revision &+= 1
     }
 
     private func keepDecoded(_ image: UIImage, for tabID: UUID) {
-        let cost = image.cgImage.map { $0.bytesPerRow * $0.height } ?? 0
-        decodedPictures.setObject(image, forKey: tabID as NSUUID, cost: cost)
+        let cost = Self.imageCost(image)
+        decodedCosts[tabID] = cost
+        decodedPictures.setObject(
+            DecodedEntry(tabID: tabID, image: image, cost: cost), forKey: tabID as NSUUID, cost: cost)
+        Self.rebalanceBudget()
+    }
+
+    private static func imageCost(_ image: UIImage) -> Int {
+        image.cgImage.map { $0.bytesPerRow * $0.height }
+            ?? Int(image.size.width * image.scale * image.size.height * image.scale * 4)
+    }
+
+    /// Coordinates the 24 MB decoded + live budget across all open scene instances.
+    private static func rebalanceBudget(protecting protectedTabID: UUID? = nil) {
+        let instances = liveInstances.allObjects
+        guard !instances.isEmpty else { return }
+        var totalLive = instances.reduce(0) { $0 + $1.liveCost }
+        if totalLive > decodedCostLimit {
+            for instance in instances {
+                for tabID in instance.order where tabID != protectedTabID && instance.livePictures[tabID] != nil {
+                    guard totalLive > decodedCostLimit else { break }
+                    totalLive -= instance.livePictureCosts[tabID] ?? 0
+                    instance.compress(tabID)
+                }
+            }
+        }
+        let decodedBudget = max(0, decodedCostLimit - totalLive)
+        let perInstance = decodedBudget / max(1, instances.count)
+        for instance in instances {
+            instance.decodedPictures.totalCostLimit = perInstance
+            if perInstance == 0 {
+                instance.decodedPictures.removeAllObjects()
+                instance.decodedCosts.removeAll()
+            }
+        }
     }
 
     /// Keeps the tab's picture as a card needs it, now that newer ones are hot.
     private func compress(_ tabID: UUID) {
         guard let image = livePictures.removeValue(forKey: tabID) else { return }
+        livePictureCosts[tabID] = nil
         keepDecoded(image, for: tabID)
         compressionTasks.removeValue(forKey: tabID)?.cancel()
         let started = generation

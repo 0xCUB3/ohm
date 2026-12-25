@@ -33,6 +33,11 @@ enum OrbitAskMarkdown {
     private static let cache: NSCache<NSString, Pieces> = {
         let cache = NSCache<NSString, Pieces>()
         cache.countLimit = 2_000
+        #if os(macOS)
+            cache.totalCostLimit = 4 << 20
+        #else
+            cache.totalCostLimit = 2 << 20
+        #endif
         return cache
     }()
     private static var frozenEntries: [FrozenPrefix] = []
@@ -42,6 +47,24 @@ enum OrbitAskMarkdown {
     ].map { (Array($0.0.utf8), Array($0.1.utf8)) }
 
     // MARK: - Actions
+
+    /// Drops parsed Markdown blocks and frozen streaming prefixes under memory pressure.
+    static func relieveMemoryPressure() {
+        cache.removeAllObjects()
+        frozenEntries.removeAll()
+    }
+
+    /// Drops frozen prefixes that do not match any currently streaming reply.
+    static func pruneFrozenEntries(keeping activeTexts: [String]) {
+        guard !frozenEntries.isEmpty else { return }
+        if activeTexts.isEmpty {
+            frozenEntries.removeAll()
+            return
+        }
+        frozenEntries.removeAll { entry in
+            !activeTexts.contains { $0.utf8.starts(with: entry.text.utf8) }
+        }
+    }
 
     /// What `text` says, with its places in `page` as whole links.
     static func pieces(of text: String, about page: BrowserAskReadPage? = nil) -> [Piece] {
@@ -228,7 +251,8 @@ enum OrbitAskMarkdown {
             case .visual(let block): .visual(block)
             }
         }
-        cache.setObject(Pieces(pieces), forKey: key)
+        let cost = max(64, key.length * 2 + raw.utf8.count * 4 + pieces.count * 256)
+        cache.setObject(Pieces(pieces), forKey: key, cost: cost)
         return pieces
     }
 

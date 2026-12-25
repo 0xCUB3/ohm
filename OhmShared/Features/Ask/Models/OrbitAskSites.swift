@@ -9,6 +9,11 @@ import SwiftUI
 @MainActor
 @Observable
 final class OrbitAskSites {
+    // MARK: - Static Variables
+
+    private static let iconLimit = 256
+    private static let nameLimit = 512
+
     // MARK: - Variables
 
     /// The icon of each site looked for, by host, and nil for one Ohm has none of.
@@ -27,6 +32,17 @@ final class OrbitAskSites {
         self.core = core
         self.isLocked = isLocked
         folder = OhmLocalArchive<Data>("Ask", "Sites").cachesURL
+    }
+
+    // MARK: - Actions - Eviction
+
+    /// Drops cached site icons and resolved page titles under memory pressure.
+    func relieveMemoryPressure() {
+        search?.cancel()
+        search = nil
+        wanted.removeAll()
+        icons.removeAll()
+        names.removeAll()
     }
 
     // MARK: - Actions - Icons
@@ -65,6 +81,7 @@ final class OrbitAskSites {
                     icon = await BrowserSiteIconStore.shared.keptIcon(of: host).map(FaviconAssets.Image.init)
                 }
                 if icon != nil { wanted.remove(host) }
+                if icons[host] == nil, icons.count >= Self.iconLimit { icons.removeAll() }
                 if icons[host] != .some(icon) { icons[host] = .some(icon) }
             }
         }
@@ -105,6 +122,7 @@ final class OrbitAskSites {
         let key = "\(turnID) \(url.absoluteString)"
         if let known = names[key] { return known }
         let name = make()
+        if names.count >= Self.nameLimit { names.removeAll() }
         names[key] = name
         return name
     }

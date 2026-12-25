@@ -94,7 +94,11 @@ struct AskShellThreadSummary: Identifiable, Equatable, Sendable {
 final class AskSessionStore {
     // MARK: - Static Variables
 
-    private static let maxHydratedThreads = 8
+    #if os(macOS)
+        private static let maxHydratedThreads = 8
+    #else
+        private static let maxHydratedThreads = 3
+    #endif
     private static let deltaBatchInterval: Duration = .milliseconds(16)
     private static let agentTabLife: Duration = .seconds(15 * 60)
     private static let stepsSaveDelay: Duration = .seconds(1)
@@ -2765,6 +2769,8 @@ final class AskSessionStore {
         }
         if completedImplicitly, markUnreadIfUnseen(id) { return }
         save()
+        let activeReplies = _threads.lazy.filter(\.isRunning).compactMap { $0.turns.last?.reply }.filter { !$0.isEmpty }
+        OrbitAskMarkdown.pruneFrozenEntries(keeping: Array(activeReplies))
         evictColdThreadsIfNeeded()
     }
 
@@ -2936,11 +2942,7 @@ final class AskSessionStore {
     private func cacheColdTurns(_ turns: [BrowserAskTurn], for id: UUID) {
         coldReadCache[id] = turns
         touchHydrated(id)
-        while coldReadCache.count > Self.maxHydratedThreads,
-            let oldest = hydratedOrder.first(where: { coldReadCache[$0] != nil && $0 != id })
-        {
-            coldReadCache.removeValue(forKey: oldest)
-        }
+        evictColdThreadsIfNeeded()
     }
 
     private func loadColdTurns(for id: UUID, waitForPendingWrite: Bool = false) -> [BrowserAskTurn]? {
@@ -2989,25 +2991,43 @@ final class AskSessionStore {
         if evict { evictColdThreadsIfNeeded() }
     }
 
-    private func evictColdThreadsIfNeeded() {
+    /// Releases cached turns, non-pinned hydrated threads, and Ask rendering caches under memory pressure.
+    func relieveMemoryPressure(_ level: MemoryPressureLevel) {
+        hoverPrefetchTask?.cancel()
+        hoverPrefetchTask = nil
+        coldReadCache.removeAll()
+        evictColdThreadsIfNeeded(limit: 0)
+        OrbitAskPictureView.relieveMemoryPressure()
+        OrbitCodeText.relieveMemoryPressure()
+        OrbitAskProse.relieveMemoryPressure()
+        OrbitAskMarkdown.relieveMemoryPressure()
+        sites?.relieveMemoryPressure()
+        Task { await files.relieveMemoryPressure() }
+    }
+
+    private func evictColdThreadsIfNeeded(limit: Int = AskSessionStore.maxHydratedThreads) {
         let pinned = Set(viewedThreadBySurface.values).union(
             viewedThreadsByDevice.values.filter { $0.expires > .now }.flatMap(\.sessions))
-        var nonPinnedHydrated = 0
+        var nonPinnedResident = 0
         var evicted = false
         for id in hydratedOrder.reversed() {
-            guard let index = threadIndex(id), !_threads[index].isCold else { continue }
+            guard let index = threadIndex(id) else { continue }
             let thread = _threads[index]
-            if pinned.contains(id) || thread.isRunning || thread.pendingApproval != nil || dirtyThreadIDs.contains(id) {
-                continue
+            let isHydrated = !thread.isCold
+            let hasColdCache = coldReadCache[id] != nil
+            guard isHydrated || hasColdCache else { continue }
+            let isProtected =
+                pinned.contains(id) || thread.isRunning || thread.pendingApproval != nil || dirtyThreadIDs.contains(id)
+            if isProtected { continue }
+            nonPinnedResident += 1
+            if nonPinnedResident <= limit { continue }
+            if hasColdCache { coldReadCache.removeValue(forKey: id) }
+            if isHydrated, persistedThreadIDs.contains(id) {
+                withMutation(keyPath: \.threads) {
+                    _threads[index] = AskThreadSummary(of: thread).stub
+                }
+                evicted = true
             }
-            nonPinnedHydrated += 1
-            if nonPinnedHydrated <= Self.maxHydratedThreads { continue }
-            guard persistedThreadIDs.contains(id) else { continue }
-            withMutation(keyPath: \.threads) {
-                _threads[index] = AskThreadSummary(of: thread).stub
-            }
-            coldReadCache.removeValue(forKey: id)
-            evicted = true
         }
         hydratedOrder.removeAll { id in
             guard let index = threadIndex(id) else { return true }
