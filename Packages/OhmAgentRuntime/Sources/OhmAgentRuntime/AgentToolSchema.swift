@@ -166,22 +166,25 @@ public actor EphemeralSecretVault {
     public static func clampedTTL(_ raw: Int?) -> Int {
         min(max(raw ?? defaultTTLSeconds, minTTLSeconds), maxTTLSeconds)
     }
+    public static func validateFieldName(_ name: String) throws {
+        let valid =
+            (1...64).contains(name.count)
+            && name.unicodeScalars.allSatisfy {
+                ("a"..."z").contains($0) || ("A"..."Z").contains($0) || ("0"..."9").contains($0)
+                    || $0 == "_" || $0 == "-"
+            }
+        guard valid else {
+            throw AgentDispatchError.invalidArguments(
+                "Invalid secret field name '\(name)': use 1-64 ASCII letters, digits, '_' or '-'.")
+        }
+    }
     public static func validateFields(_ fields: [SecretRequestField]) throws {
         guard !fields.isEmpty, fields.count <= maxFields else {
             throw AgentDispatchError.invalidArguments("request_secret requires 1 to \(maxFields) fields")
         }
         var seen: Set<String> = []
         for field in fields {
-            let valid =
-                (1...64).contains(field.name.count)
-                && field.name.unicodeScalars.allSatisfy {
-                    ("a"..."z").contains($0) || ("A"..."Z").contains($0) || ("0"..."9").contains($0)
-                        || $0 == "_" || $0 == "-"
-                }
-            guard valid else {
-                throw AgentDispatchError.invalidArguments(
-                    "Invalid secret field name '\(field.name)': use 1-64 ASCII letters, digits, '_' or '-'.")
-            }
+            try validateFieldName(field.name)
             guard seen.insert(field.name).inserted else {
                 throw AgentDispatchError.invalidArguments("Duplicate secret field name '\(field.name)'.")
             }
@@ -200,6 +203,7 @@ public actor EphemeralSecretVault {
     /// Rolls back all created files if any write or permission verification fails.
     // gdp: law secret_file_mode_0600: true
     public func writeFiles(values: [String: String], ttlSeconds: Int = defaultTTLSeconds) throws -> [String: String] {
+        for name in values.keys { try Self.validateFieldName(name) }
         sweepExpired()
         let dir = try ensureSessionDirectory()
         var (paths, created) = ([String: String](), [String]())
@@ -433,6 +437,7 @@ public enum AgentDispatchError: Error, Sendable, Equatable, CustomStringConverti
     case privateSpaceReadBlocked
     /// The tab was closed, or its Space locked, since the agent learned of it, with the page it last read there.
     case tabClosed(address: String?)
+    case tabOwnedByAnotherAgent(tabID: UUID)
     case tabOutOfScope(tabID: UUID)
     case tabTakenOut
     case blockedByPolicy(String)
@@ -455,6 +460,8 @@ public enum AgentDispatchError: Error, Sendable, Equatable, CustomStringConverti
         case .privateSpaceReadBlocked: "Private Space tabs and data cannot be read or modified by agents."
         case .tabClosed(let address):
             "That tab isn't open any more, or its Space is locked.\(address.map { " It showed \($0)." } ?? "") Open the page again with browser_open, which shares the user's sign-ins."
+        case .tabOwnedByAnotherAgent(let tabID):
+            "Tab \(tabID.uuidString) belongs to another agent session. Call browser_tabs to list tabs this session can access, or open the page with browser_open."
         case .tabOutOfScope(let tabID):
             "Tab \(tabID.uuidString) is outside this turn's attached tab scope. Attach it or call browser_tabs to pick an attached tab."
         case .tabTakenOut:
@@ -581,7 +588,8 @@ public enum AgentToolCatalog {
             ro("browser_tabs", additional: false),
             schema(
                 "browser_open",
-                openCopy.merging(["urls": arr(s), "background": bool(true, "false shows tab when user asks")]) { $1 }),
+                openCopy.merging(["urls": arr(s), "background": bool(true, "false shows tab when user asks")]) { $1 },
+                additional: false),
             schema("browser_close", additional: false, tab: true, destructive: true),
             schema("browser_focus", required: ["tabID"], additional: false, tab: true, idempotent: true),
             schema("browser_sign_in", ["account": str("Named user/email")], additional: false, tab: true),
@@ -590,40 +598,54 @@ public enum AgentToolCatalog {
                 [
                     "action": en(["goto", "back", "forward", "reload"], "goto"), "url": s,
                     "engine": en(["compatibility", "default"]),
-                ], tab: true),
+                ], additional: false, tab: true),
             ro(
                 "browser_snapshot", ["interactiveOnly": t, "showHidden": f, "selector": s, "ref": s, "offset": z],
-                tab: true),
+                additional: false, tab: true),
             ro(
                 "browser_read",
-                ["tabIDs": arr(s), "offset": z, "maxChars": int(min: 1_000), "hidden": f, "fromTop": f], tab: true),
-            ro("browser_transcript", ["language": s, "offset": z, "maxChars": int(min: 1_000)], tab: true),
-            schema("browser_copy", openCopy, tab: true),
-            schema("browser_show", ["place": s, "ref": s, "to": en(["top", "bottom"])], tab: true, idempotent: true),
-            schema("browser_act", actShot, required: ["action"], tab: true),
-            schema("browser_batch", ["actions": arr(obj(act, required: ["action"]))], required: ["actions"], tab: true),
+                ["tabIDs": arr(s), "offset": z, "maxChars": int(min: 1_000), "hidden": f, "fromTop": f],
+                additional: false, tab: true),
+            ro(
+                "browser_transcript", ["language": s, "offset": z, "maxChars": int(min: 1_000)],
+                additional: false, tab: true),
+            schema("browser_copy", openCopy, additional: false, tab: true),
+            schema(
+                "browser_show", ["place": s, "ref": s, "to": en(["top", "bottom"])],
+                additional: false, tab: true, idempotent: true),
+            schema("browser_act", actShot, required: ["action"], additional: false, tab: true),
+            schema(
+                "browser_batch", ["actions": arr(obj(act, required: ["action"]))], required: ["actions"],
+                additional: false, tab: true),
             schema(
                 "browser_menu",
                 [
                     "do": str("Command name"), "times": int(1), "query": s, "offset": i, "limit": int(50),
                     "list": en(["commands", "downloads", "history", "saved"]),
-                ], tab: true),
+                ], additional: false, tab: true),
             ro(
                 "browser_screenshot",
                 [
                     "annotated": f, "fullPage": f, "ref": str("Target element"), "selector": s, "part": int(1),
                     "format": en(["jpeg", "png", "pdf"], "jpeg"),
                     "show": bool(false, "Save sharp image; include returned markdown"),
-                ], tab: true),
+                ], additional: false, tab: true),
             schema(
-                "browser_evaluate", ["query": s, "expression": s, "world": en(["agent", "page"], "agent")], tab: true),
-            schema("browser_repl", ["code": s], required: ["code"]),
-            ro("browser_fetch", ["url": s, "urls": arr(s), "grep": s, "offset": z, "maxChars": i, "maxLinks": i]),
+                "browser_evaluate", ["query": s, "expression": s, "world": en(["agent", "page"], "agent")],
+                additional: false, tab: true),
+            schema("browser_repl", ["code": s], required: ["code"], additional: false),
+            ro(
+                "browser_fetch", ["url": s, "urls": arr(s), "grep": s, "offset": z, "maxChars": i, "maxLinks": i],
+                additional: false),
             ro(
                 "browser_search",
-                ["query": s, "queries": arr(s), "limit": int(8), "fetchTop": i, "grep": s, "maxChars": i]),
-            ro("browser_console", ["level": s, "limit": int(50)], tab: true),
-            ro("browser_network", ["urlContains": s, "status": i, "limit": int(50)], tab: true),
+                ["query": s, "queries": arr(s), "limit": int(8), "fetchTop": i, "grep": s, "maxChars": i],
+                additional: false),
+            ro("browser_console", ["level": s, "limit": int(50)], additional: false, tab: true),
+            ro(
+                "browser_network",
+                ["urlContains": s, "status": i, "limit": int(20), "verbose": bool(false)],
+                additional: false, tab: true),
             schema(
                 "browser_spaces",
                 [
@@ -794,10 +816,27 @@ public enum AgentToolCatalog {
     public static let mcpTools: [AgentToolDefinition] = allTools.filter { mcpToolNames.contains($0.name) }
     public static let workspaceTools: [AgentToolDefinition] = allTools.filter { workspaceToolNames.contains($0.name) }
     public static let coreToolNames: Set<String> = [
-        "browser_tabs", "browser_open", "browser_close", "browser_snapshot", "browser_act", "browser_batch",
-        "browser_read", "browser_screenshot", "browser_navigate", "browser_sign_in", "browser_fetch",
+        "browser_tabs", "browser_open", "browser_close", "browser_copy", "browser_snapshot", "browser_act",
+        "browser_batch", "browser_read", "browser_screenshot", "browser_navigate", "browser_sign_in", "browser_fetch",
         "browser_search", "browser_repl", "delegate_task", "task_status", "thread_read", "tool_search", "tool_call",
     ]
+    /// Accepted keys for strict `browser_*` argument validation (including internal/legacy aliases).
+    fileprivate static let validBrowserArguments: [String: Set<String>] = {
+        var map: [String: Set<String>] = [:]
+        for def in allTools where def.name.hasPrefix("browser_") {
+            guard let schema = OhmJSON.parseObject(def.inputSchemaJSON),
+                let props = schema["properties"] as? [String: Any]
+            else { continue }
+            var keys = Set(props.keys)
+            if keys.contains("tabID") { keys.formUnion(["tabId", "tab_id"]) }
+            map[def.name] = keys
+        }
+        map["browser_snapshot", default: []].insert("includeRefs")
+        map["browser_act", default: []].formUnion(["path", "mimeType"])
+        map["browser_console", default: []].insert("clear")
+        map["browser_network", default: []].formUnion(["statusMin", "clear"])
+        return map
+    }()
     public static let coreTools: [AgentToolDefinition] = allTools.filter { coreToolNames.contains($0.name) }
     public static let compactTools: [AgentToolDefinition] = coreTools
     public static func compactTools(from tools: [AgentToolDefinition]) -> [AgentToolDefinition] {
@@ -871,6 +910,8 @@ public actor AgentToolDispatcher {
     private var onWatchedJobRegistered: (@Sendable (OhmWatchedJob) async -> Void)?
     private var onWatchedJobUnwatched: (@Sendable (UUID) async -> Void)?
     private var onDeviceOpened: (@Sendable (String) async -> Void)?
+    private var isTabOwnedByOtherAgent: (@Sendable (UUID) async -> Bool)?
+    private var allowsUnthreadedScheduleAccess = false
     public private(set) var drivingSession = DrivingSession()
     public private(set) var scopeTaintGate = ScopeTaintGate()
     public private(set) var dispatchGrantGate = DispatchGrantGate()
@@ -912,6 +953,8 @@ public actor AgentToolDispatcher {
     }
     public func setDeviceController(_ controller: OhmDeviceController?) { ownedDeviceController = controller }
     public func setOnDeviceOpened(_ handler: (@Sendable (String) async -> Void)?) { onDeviceOpened = handler }
+    public func setOtherAgentTabCheck(_ check: (@Sendable (UUID) async -> Bool)?) { isTabOwnedByOtherAgent = check }
+    public func setAllowsUnthreadedScheduleAccess(_ allowed: Bool) { allowsUnthreadedScheduleAccess = allowed }
     public func setScheduledTaskStore(_ store: OhmScheduledTaskStore?) { ownedScheduledTaskStore = store }
     public func setScheduledTaskStoreProvider(_ provider: (@Sendable () async -> OhmScheduledTaskStore?)?) {
         scheduledTaskStoreProvider = provider
@@ -1049,6 +1092,7 @@ public actor AgentToolDispatcher {
                 }
                 effectiveName = targetName
             }
+            try Self.validateBrowserArguments(toolName: effectiveName, args: args)
             try enforceTrustDial(toolName: effectiveName, mode: await context.currentPermissions().mode, args: args)
             await configureScopeTaintGate(context: context)
             try enforcePrivateSpaceReadGate(for: effectiveName, context: context)
@@ -1185,6 +1229,12 @@ public actor AgentToolDispatcher {
             return await sayingSignIn(OhmJSON.object(result) as? [String: Any] ?? [:], tabID: tabID, bridge: bridge)
         case "browser_snapshot":
             let (bridge, tabID) = try await tabToUse(from: args)
+            let targetTab = await visibleTabs(on: bridge).first(where: { $0.id == tabID })
+            if let targetTab, Self.isEmptyStartPage(targetTab.urlString) {
+                throw Self.invalid(
+                    "Tab \(tabID.uuidString) is on an empty Start Page (\(targetTab.urlString.isEmpty ? "about:blank" : targetTab.urlString)) with no loaded web document. Navigate with browser_navigate or open a URL with browser_open first."
+                )
+            }
             let snap = try await captureAndRecordSnapshot(
                 tabID: tabID, interactiveOnly: Self.flag("interactiveOnly", args, true),
                 showHidden: Self.flag("showHidden", args), selector: Self.str("selector", args),
@@ -1474,7 +1524,8 @@ public actor AgentToolDispatcher {
         let (bridge, tabID) = try await tabToUse(from: args)
         let statusMin = Self.intArg(args["statusMin"] ?? args["status"])
         let urlContains = (Self.str("urlContains", args)).flatMap { $0.isEmpty ? nil : $0 }
-        let limit = Self.listLimit(args["limit"])
+        let verbose = Self.flag("verbose", args)
+        let limit = Self.listLimit(args["limit"], defaultLimit: 20)
         // Pre-filter status before redaction, redact URL before urlContains to prevent secret-guessing oracles,
         // and defer errorText redaction until after slicing to limit.
         let entries: [[String: Any]] = try await bridge.networkEntries(
@@ -1486,16 +1537,17 @@ public actor AgentToolDispatcher {
             guard urlContains.map({ safeURL.localizedCaseInsensitiveContains($0) }) ?? true else { return nil }
             return (entry, safeURL)
         }.suffix(limit).map { entry, safeURL in
-            var item: [String: Any] = [
-                "method": entry.method,
-                "url": safeURL,
-                "timestampMs": Self.integerMs(entry.timestampMs),
-            ]
+            var item: [String: Any] = ["url": safeURL, "method": entry.method]
             if let status = entry.status { item["status"] = status }
-            if let resourceType = entry.resourceType { item["resourceType"] = resourceType }
-            if let mimeType = entry.mimeType { item["mimeType"] = mimeType }
+            if let resourceType = entry.resourceType {
+                item[verbose ? "resourceType" : "type"] = resourceType
+            }
             if let durationMs = entry.durationMs { item["durationMs"] = durationMs }
-            if let transferSize = entry.transferSize { item["transferSize"] = transferSize }
+            if verbose {
+                item["timestampMs"] = Self.integerMs(entry.timestampMs)
+                if let mimeType = entry.mimeType { item["mimeType"] = mimeType }
+                if let transferSize = entry.transferSize { item["transferSize"] = transferSize }
+            }
             if let errorText = entry.errorText { item["errorText"] = Self.redactTelemetry(errorText) }
             return item
         }
@@ -1772,8 +1824,19 @@ public actor AgentToolDispatcher {
             if let reason = snap.fallbackReason { payload["fallbackReason"] = reason }
             return Self.json(payload)
         case "device_act":
-            return try encodeCodable(
-                try await devices.act(deviceID: id, action: try Self.parseDeviceAction(args), owner: owner))
+            let action = try Self.parseDeviceAction(args)
+            if let device = await devices.listDevices(forceRefresh: false, includePhysical: true).devices.first(
+                where: { $0.id == id || $0.udid == id || $0.serial == id || $0.name == id }),
+                device.isPhysical
+            {
+                try await authorize(
+                    AgentApprovalRequest(
+                        toolName: "device_act", domain: device.name,
+                        actionSummary: "Control physical device “\(device.name)” (\(action.actionName))",
+                        reversibility: .irreversible, kind: .command),
+                    asksAlways: true, context: context)
+            }
+            return try encodeCodable(try await devices.act(deviceID: id, action: action, owner: owner))
         case "device_logs":
             let entries = try await devices.logs(
                 deviceID: id, lastSeconds: Self.int("lastSeconds", args) ?? 30,
@@ -1966,9 +2029,8 @@ public actor AgentToolDispatcher {
     }
     private func executeScheduleTask(args: [String: Any], context: AgentPolicyContext) async throws -> String {
         try requireNonPrivate(context)
-        guard let threadID = watcherThreadID else {
-            throw Self.blocked("schedule_task requires an active thread.")
-        }
+        let store = await resolvedScheduledTaskStore()
+        let action = try Self.req("action", args)
         let spaceID: UUID?
         if let rawSpace = context.memoryAccess?.spaceID, !rawSpace.isEmpty {
             guard let parsed = UUID(uuidString: rawSpace) else {
@@ -1978,20 +2040,64 @@ public actor AgentToolDispatcher {
         } else {
             spaceID = nil
         }
-        let store = await resolvedScheduledTaskStore()
-        let action = try Self.req("action", args)
+        guard let threadID = watcherThreadID else {
+            guard allowsUnthreadedScheduleAccess else {
+                throw Self.blocked("schedule_task requires an active thread.")
+            }
+            switch action {
+            case "list":
+                return try encodeCodable(store.allTasks())
+            case "pause", "resume", "delete", "run_now":
+                let id = try Self.uuid("id", args)
+                guard let existing = store.allTasks().first(where: { $0.id == id }) else {
+                    throw Self.blocked("Scheduled task not found.")
+                }
+                let (ownerThread, ownerSpace) = (existing.ownerThreadID, existing.ownerSpaceID)
+                switch action {
+                case "pause":
+                    return try encodeCodable(
+                        try store.pause(id: id, ownerThreadID: ownerThread, ownerSpaceID: ownerSpace))
+                case "resume":
+                    return try encodeCodable(
+                        try store.resume(id: id, ownerThreadID: ownerThread, ownerSpaceID: ownerSpace))
+                case "delete":
+                    try store.delete(id: id, ownerThreadID: ownerThread, ownerSpaceID: ownerSpace)
+                    return Self.json(["ok": true, "deleted": id.uuidString])
+                case "run_now":
+                    let status = try await store.runNow(id: id, ownerThreadID: ownerThread, ownerSpaceID: ownerSpace)
+                    return Self.json(["ok": true, "status": status.rawValue])
+                default:
+                    throw Self.invalid("Unknown schedule_task action '\(action)'")
+                }
+            default:
+                throw Self.blocked("schedule_task requires an active thread.")
+            }
+        }
         switch action {
         case "list":
             return try encodeCodable(store.list(ownerThreadID: threadID, ownerSpaceID: spaceID))
         case "create":
             let schedule = try Self.parseTaskSchedule(args)
+            let title = try Self.req("title", args)
+            let prompt = try Self.req("prompt", args)
+            if !schedule.isOnce {
+                let permissions = await context.currentPermissions()
+                if permissions.mode == .ask {
+                    try await authorize(
+                        AgentApprovalRequest(
+                            toolName: "schedule_task", domain: "",
+                            actionSummary: "Create recurring scheduled task “\(title)”",
+                            reversibility: .ohmCanUndo, detail: prompt, kind: .command),
+                        asksAlways: true, context: context)
+                }
+            }
             let sendMode: OhmScheduledTaskSendMode =
                 try Self.optionalEnumArg("sendMode", in: args, error: "sendMode must be 'queue' or 'auto'") ?? .queue
             let defaultWorkspace = await workspaceService.boundWorkspaceURL?.path
             let workspacePath = try await validatedTaskWorkspace(Self.str("workspacePath", args)) ?? defaultWorkspace
             return try encodeCodable(
                 try store.create(
-                    title: try Self.req("title", args), prompt: try Self.req("prompt", args),
+                    title: title, prompt: prompt,
                     schedule: schedule, enabled: Self.flag("enabled", args, true), boundThreadID: threadID,
                     ownerThreadID: threadID, ownerSpaceID: spaceID,
                     freshSession: Self.flag("freshSession", args, true), sendMode: sendMode,
@@ -2660,14 +2766,27 @@ public actor AgentToolDispatcher {
         let sourceRef =
             Self.optionalNonEmpty(Self.str("sourceURL", args))
             ?? access.turnID.map { "turn/\($0.uuidString.lowercased())" }
+        let explicitUserRequest = Self.isExplicitRememberRequest(personRequest)
+        let riskFree = kind != .rule && MemoryRiskScanner.scan(text).isEmpty
+        let shouldSaveImmediately = context.isHumanDirectAction || (explicitUserRequest && riskFree)
         let record =
-            context.isHumanDirectAction
+            shouldSaveImmediately
             ? try await memoryVault.rememberNote(text, kind: kind, scope: scope, context: access, sourceRef: sourceRef)
             : try await memoryVault.proposeNote(text, kind: kind, scope: scope, context: access, sourceRef: sourceRef)
         guard let record else { throw AgentDispatchError.privateSpaceMemoryBlocked }
+        var undoable = false
+        if shouldSaveImmediately, record.isApproved, await bridge?.offersUndo == true {
+            let noteID = record.metadata.id
+            let noteTitle = record.title
+            undoable = true
+            await bridge?.offerUndo(ofForgetting: noteTitle) {
+                _ = try await memoryVault.forgetNote(blockID: noteID, context: access, allowUnjournaledOversize: true)
+            }
+        }
         return Self.json([
             "id": record.metadata.id, "path": record.relativePath, "approved": record.isApproved,
             "pendingReview": !record.isApproved, "approvalDigest": record.approvalDigest,
+            "undoable": undoable,
         ])
     }
     private func executeMemoryForget(args: [String: Any], context: AgentPolicyContext) async throws -> String {
@@ -3845,6 +3964,9 @@ public actor AgentToolDispatcher {
     func readableTab(_ id: UUID, bridge: any OhmBrowserBridge) async throws -> AgentTabSummary {
         try await refuseTakenOut(id)
         guard let tab = await bridge.listTabs(includePrivate: true).first(where: { $0.id == id }) else {
+            if await isTabOwnedByOtherAgent?(id) == true {
+                throw AgentDispatchError.tabOwnedByAnotherAgent(tabID: id)
+            }
             throw AgentDispatchError.tabClosed(address: readAddresses[id])
         }
         guard !tab.isPrivate else { throw AgentDispatchError.privateSpaceReadBlocked }
@@ -4199,7 +4321,31 @@ public actor AgentToolDispatcher {
         return Int(d)
     }
     static func doubleArg(_ value: Any?) -> Double? { isBoolean(value) ? nil : finiteNumber(value) }
-    static func listLimit(_ value: Any?) -> Int { min(max(intArg(value) ?? 50, 1), 200) }
+    private static func validateBrowserArguments(toolName: String, args: [String: Any]) throws {
+        guard let valid = AgentToolCatalog.validBrowserArguments[toolName] else { return }
+        let unknown = args.keys.filter { !valid.contains($0) }.sorted()
+        guard !unknown.isEmpty else { return }
+        let hint =
+            unknown.contains("tab") && valid.contains("tabID") ? " Did you mean 'tabID'?" : ""
+        let expected = valid.filter { $0 != "tabId" && $0 != "tab_id" && $0 != "includeRefs" }.sorted()
+            .joined(separator: ", ")
+        throw Self.invalid(
+            "Unknown argument(s) for \(toolName): \(unknown.joined(separator: ", ")).\(hint) Valid arguments: \(expected)."
+        )
+    }
+    static func isEmptyStartPage(_ rawURL: String) -> Bool {
+        let lower = trimmed(rawURL).lowercased()
+        return lower.isEmpty || lower == "about:blank" || lower == "ohm://start" || lower == "ohm://newtab"
+    }
+    static func isExplicitRememberRequest(_ rawRequest: String?) -> Bool {
+        guard let rawRequest else { return false }
+        let lower = rawRequest.lowercased()
+        return ["remember", "don't forget", "dont forget", "keep in mind", "save to memory", "note that"]
+            .contains { lower.contains($0) }
+    }
+    static func listLimit(_ value: Any?, defaultLimit: Int = 50) -> Int {
+        min(max(intArg(value) ?? defaultLimit, 1), 200)
+    }
     private func decodeArguments(_ raw: String) throws -> [String: Any] {
         let trimmed = Self.trimmed(raw)
         if trimmed.isEmpty { return [:] }

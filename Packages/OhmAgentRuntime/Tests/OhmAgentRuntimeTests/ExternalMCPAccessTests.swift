@@ -758,6 +758,91 @@ struct NewMCPToolTests {
             await !call(dispatcher, "browser_open", ["url": "https://example.com/", "returnSnapshot": false]).isError)
     }
 
+    @Test("Dogfooding guards: strict schemas, compact network, vault key check, JS parity, and CLI flags")
+    func dogfoodingSeamGuards() async throws {
+        // EphemeralSecretVault rejects path traversal and separators when called directly.
+        let vault = EphemeralSecretVault()
+        await #expect(throws: AgentDispatchError.self) { _ = try await vault.writeFiles(values: ["../evil": "x"]) }
+        await #expect(throws: AgentDispatchError.self) { _ = try await vault.writeFiles(values: ["a/b": "x"]) }
+        await #expect(throws: AgentDispatchError.self) { _ = try await vault.writeFiles(values: ["": "x"]) }
+
+        // browser_copy is promoted into coreToolNames.
+        #expect(AgentToolCatalog.coreToolNames.contains("browser_copy"))
+
+        // browser_snapshot rejects typo {"tab": ...} immediately and fast-fails on empty Start Page.
+        let browser = DevToolsBridge()
+        let dispatcher = AgentToolDispatcher(bridge: browser)
+        let typo = await call(dispatcher, "browser_snapshot", ["tab": UUID().uuidString])
+        #expect(typo.isError && typo.contentJSON.contains("Did you mean 'tabID'?"))
+        #expect(
+            AgentToolDispatcher.isEmptyStartPage("") && AgentToolDispatcher.isEmptyStartPage("about:blank")
+                && AgentToolDispatcher.isEmptyStartPage("ohm://start")
+                && !AgentToolDispatcher.isEmptyStartPage("https://example.com"))
+        #expect(
+            AgentToolDispatcher.isExplicitRememberRequest("Please remember I prefer dark mode")
+                && !AgentToolDispatcher.isExplicitRememberRequest("Summarize this page"))
+        await dispatcher.setOtherAgentTabCheck { _ in true }
+        let otherAgentTab = await call(dispatcher, "browser_snapshot", ["tabID": UUID().uuidString])
+        #expect(otherAgentTab.isError && otherAgentTab.contentJSON.contains("belongs to another agent session"))
+
+        // Unthreaded schedule_task permits inspection/pause/resume/delete when enabled, while create stays fail-closed.
+        let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("ohm-w33-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        let schedStore = OhmScheduledTaskStore(storeURL: tempDir.appendingPathComponent("schedules.json"))
+        let seededTask = try schedStore.create(
+            title: "Ping", prompt: "hi", schedule: .interval(everySeconds: 120))
+        let cliDispatcher = AgentToolDispatcher(artifactsDirectory: tempDir, scheduledTaskStore: schedStore)
+        await cliDispatcher.setAllowsUnthreadedScheduleAccess(true)
+        let listed = await call(cliDispatcher, "schedule_task", ["action": "list"])
+        #expect(!listed.isError && listed.contentJSON.contains(seededTask.id.uuidString))
+        #expect(
+            await call(
+                cliDispatcher, "schedule_task",
+                [
+                    "action": "create", "title": "NoThread", "prompt": "x",
+                    "scheduleType": "interval", "everySeconds": 60,
+                ]
+            ).isError)
+
+        // OhmJSREPL makePage exposes eval/text parity and compacts TypeError without dumping the script body.
+        let repl = OhmJSREPL(dispatcher: dispatcher, artifactsDirectory: tempDir)
+        let parity = try await repl.evaluate(
+            "({ hasEval: typeof page.eval === 'function', hasText: typeof page.text === 'function' })")
+        #expect(parity.valueJSON.contains("\"hasEval\":true") && parity.valueJSON.contains("\"hasText\":true"))
+        let bigComment = String(repeating: "a", count: 1_900)
+        do {
+            _ = try await repl.evaluate("/* \(bigComment) */\nconst x = null; x.boom();")
+            Issue.record("Expected TypeError from null dereference")
+        } catch {
+            #expect("\(error)".contains("TypeError") && "\(error)".count < 400 && !"\(error)".contains(bigComment))
+        }
+
+        // browser_network defaults to 20 entries and compact projection unless verbose: true.
+        let many = (0..<25).map {
+            AgentNetworkEntry(
+                method: "GET", url: "https://example.com/\($0)", status: 200, resourceType: "fetch",
+                mimeType: "application/json", durationMs: 12, transferSize: 512, timestampMs: Double($0))
+        }
+        await browser.setTelemetry(console: [], network: many)
+        let compact = OhmJSON.parseObject(await call(dispatcher, "browser_network", [:]).contentJSON)
+        let compactEntries = try #require(compact?["entries"] as? [[String: Any]])
+        #expect(compactEntries.count == 20 && compactEntries[0]["type"] as? String == "fetch")
+        #expect(compactEntries[0]["timestampMs"] == nil && compactEntries[0]["transferSize"] == nil)
+        let verbose = OhmJSON.parseObject(await call(dispatcher, "browser_network", ["verbose": true]).contentJSON)
+        let verboseEntries = try #require(verbose?["entries"] as? [[String: Any]])
+        #expect(verboseEntries[0]["timestampMs"] != nil && verboseEntries[0]["resourceType"] as? String == "fetch")
+
+        // Unknown CLI exec flags fail before creating a session record.
+        #expect(throws: AgentSessionRegistryError.self) { try OhmCLIArgParser.parseExec(["--bogus", "hi"]) }
+        #expect(
+            OhmCLIArgParser.knownSubcommands.isSuperset(of: ["close", "eval", "read", "navigate", "ask", "thread"]))
+        #expect(
+            try OhmCLIArgParser.parseSkills(["install", "--target", "claude", "--force"])
+                == .install(target: "claude", force: true))
+        #expect(try OhmCLIArgParser.parseSkills(["uninstall", "--target", "codex"]) == .uninstall(target: "codex"))
+    }
+
     @Test("resources/read serves tabs, spaces and tab text, and never a Private Space tab")
     func resourcesRead() async throws {
         try await withRawServer(tag: "res") { fd, browser in
@@ -965,9 +1050,10 @@ struct ExternalAgentSetupTests {
             #expect(throws: ExternalAgentSetupError.unsupported(.codex, .project)) {
                 try setup.install(client: .codex, scope: .project, binaryPath: binary)
             }
-            #expect(throws: ExternalAgentSetupError.self) {
-                try setup.install(client: .antigravity, binaryPath: binary)
+            #expect(throws: ExternalAgentSetupError.unsupported(.antigravity, .project)) {
+                try setup.install(client: .antigravity, scope: .project, binaryPath: binary)
             }
+            #expect(try setup.install(client: .antigravity, scope: .user, binaryPath: binary) == .installed)
         }
     }
 
@@ -1058,7 +1144,9 @@ struct ExternalAgentSetupTests {
                 byClient[.codex]?.isDetected == true
                     && byClient[.codex]?.executablePath?.hasSuffix("/bin/codex") == true)
             #expect(byClient[.opencode]?.isDetected == true && byClient[.opencode]?.executablePath == nil)
-            #expect(byClient[.claude]?.isDetected == false && byClient[.antigravity]?.configPath == nil)
+            #expect(
+                byClient[.claude]?.isDetected == false
+                    && byClient[.antigravity]?.configPath?.hasSuffix("/.gemini/config/mcp_config.json") == true)
             #expect(
                 ExternalAgentClient(argument: "claude-code") == .claude
                     && ExternalAgentClient(argument: "cursor-agent") == .cursor

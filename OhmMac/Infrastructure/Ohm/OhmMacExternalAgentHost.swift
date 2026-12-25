@@ -40,7 +40,6 @@ final class OhmMacExternalAgentHost {
         func end() {
             bridge.release()
             if bridge.keepsBackgroundAgentTabs { return bridge.reapIdleAgentTabs() }
-            bridge.keepOwnTabs(except: repl?.borrowedTabs ?? [])
             bridge.closeOwnTabs()
         }
     }
@@ -145,10 +144,13 @@ final class OhmMacExternalAgentHost {
                     Bundle.main.url(forResource: "ohm", withExtension: nil, subdirectory: "Helpers")?.path
                     ?? Bundle.main.bundleURL.appending(path: "Contents/Helpers/ohm").path
                 let setup = ExternalAgentSetup()
-                if FileManager.default.isExecutableFile(atPath: bundled),
-                    setup.cliSymlinkStatus(expectedTarget: bundled) == .missing
-                {
-                    _ = try? setup.installCLISymlink(from: bundled)
+                if FileManager.default.isExecutableFile(atPath: bundled) {
+                    switch setup.cliSymlinkHealth(expectedTarget: bundled) {
+                    case .missing, .linked(_, true), .linkedElsewhere(_, true):
+                        _ = try? setup.installCLISymlink(from: bundled)
+                    case .linked(_, false), .linkedElsewhere(_, false), .foreign, .occupied:
+                        break
+                    }
                 }
             }
             let key = try OhmUnixMCPServer.loadOrCreatePersistentKey(at: folder.appending(path: "mcp.key"))
@@ -262,6 +264,8 @@ final class OhmMacExternalAgentHost {
 
     var isListening: Bool { server != nil }
     var isStopped: Bool { server?.isStopped ?? false }
+    var connectedClients: [MCPConnectedClient] { server?.connectedClients ?? [] }
+    var connectedClientCount: Int { server?.connectedClients.count ?? 0 }
 
     func stopAgents() {
         guard let server, !server.isStopped else { return }
@@ -290,9 +294,10 @@ final class OhmMacExternalAgentHost {
 
     private func dispatcher(for identity: MCPClientIdentity, artifacts: URL) async -> AgentToolDispatcher {
         let connectionID = identity.connectionID
+        let ownAgentID = identity.isOneCommand ? Self.sharedCLIAgentID : UUID()
         let bridge = OhmOhmBrowserBridge(
             application: application, agentName: String(localized: "Command Line"), agentClient: "ohm-cli",
-            agentID: identity.isOneCommand ? Self.sharedCLIAgentID : UUID(),
+            agentID: ownAgentID,
             opensForPerson: identity.isOneCommand, keepsBackgroundAgentTabs: identity.isOneCommand)
         bridge.homeSpaceID = identity.spaceID
         if let chatID = identity.chatID {
@@ -314,6 +319,21 @@ final class OhmMacExternalAgentHost {
         await client.dispatcher.setOnComputerStopped { [weak self] in
             await MainActor.run { _ = self?.server?.disconnectClient(id: connectionID) }
         }
+        await client.dispatcher.setOtherAgentTabCheck { [weak self] tabID in
+            await MainActor.run {
+                guard let self else { return false }
+                let inspector = OhmOhmBrowserBridge(application: self.application)
+                for space in inspector.spaces() {
+                    if let tab = space.tabs.models.first(where: { $0.id == tabID }),
+                        !tab.placement.isPersons, tab.agentID != ownAgentID
+                    {
+                        return true
+                    }
+                }
+                return false
+            }
+        }
+        await client.dispatcher.setAllowsUnthreadedScheduleAccess(true)
         await client.dispatcher.setREPLEvaluator { [weak client] code, policy in
             guard let client else { throw AgentDispatchError.replUnavailable }
             return try await client.run(code, policy, isOneCommand: identity.isOneCommand)
@@ -411,7 +431,165 @@ final class OhmMacExternalAgentHost {
         guard !isStopped else { return OhmJSON.string(["ok": false, "error": OhmMCPProtocol.stoppedByUserMessage]) }
         let params = OhmJSON.parseObject(rawJSON) ?? [:]
         if action == "adblock" { return OhmJSON.string(await controlAdBlocker(params)) }
+        if action == "schedule" { return OhmJSON.string(await controlSchedule(params)) }
+        if action == "thread" { return OhmJSON.string(await controlThread(params)) }
         return OhmJSON.string(await dispatchDeviceControl(action: action, params: params))
+    }
+
+    private func controlSchedule(_ params: [String: Any]) async -> [String: Any] {
+        func fail(_ error: String) -> [String: Any] { ["ok": false, "error": error] }
+        let verb = (params["verb"] as? String) ?? "list"
+        let visibleSpaceIDs = Set(OhmOhmBrowserBridge(application: application).spaces().map(\.id))
+        let isVisible: (OhmScheduledTask) -> Bool = { task in
+            task.ownerSpaceID.map(visibleSpaceIDs.contains) ?? true
+        }
+        let store = OhmScheduledTaskStore(delivering: { [weak self] task in
+            await MainActor.run {
+                guard let self, let ask = self.application.intelligence?.ask,
+                    let threadID = task.boundThreadID, ask.visibleThread(threadID) != nil
+                else { return false }
+                return ask.deliverScheduledWake(
+                    taskID: task.id.uuidString, title: task.title, prompt: task.prompt, in: threadID,
+                    steerIfRunning: task.sendMode == .auto)
+            }
+        })
+        store.loadIfNeeded()
+        switch verb {
+        case "list":
+            let visible = store.allTasks().filter(isVisible)
+            return ["ok": true, "tasks": OhmJSON.object(visible)]
+        case "create":
+            guard let title = params["title"] as? String, !title.isEmpty,
+                let prompt = params["prompt"] as? String, !prompt.isEmpty
+            else { return fail("schedule create requires title and prompt.") }
+            let scheduleType = (params["scheduleType"] as? String) ?? ""
+            let schedule: OhmTaskSchedule
+            switch scheduleType {
+            case "interval":
+                guard let secs = params["everySeconds"] as? Int else {
+                    return fail("interval requires everySeconds.")
+                }
+                schedule = .interval(everySeconds: secs)
+            case "fixed_time":
+                guard let hour = params["hour"] as? Int, let minute = params["minute"] as? Int else {
+                    return fail("fixed_time requires hour and minute.")
+                }
+                schedule = .fixedTime(hour: hour, minute: minute, weekdays: params["weekdays"] as? [Int])
+            case "once":
+                guard let raw = params["runAt"] as? String,
+                    let date = Self.isoFormatter.date(from: raw)
+                else { return fail("once requires ISO-8601 runAt.") }
+                schedule = .once(runAt: date)
+            default:
+                return fail("scheduleType must be interval, fixed_time, or once.")
+            }
+            if !schedule.isOnce, OhmAskTrust.saved.dial == .ask {
+                let ok = await confirmDeviceControl(
+                    summary: "Create recurring scheduled task “\(title)”",
+                    site: String(localized: "Scheduled Tasks"), isUndoable: true)
+                guard ok else { return fail("Cancelled in Ohm.") }
+            }
+            let spaceID = OhmOhmBrowserBridge(application: application).activeBrowser?.shownSpace.flatMap {
+                visibleSpaceIDs.contains($0.id) ? $0.id : nil
+            }
+            do {
+                let created = try store.create(
+                    title: title, prompt: prompt, schedule: schedule, enabled: (params["enabled"] as? Bool) ?? true,
+                    ownerSpaceID: spaceID, freshSession: (params["freshSession"] as? Bool) ?? true,
+                    workspacePath: params["workspacePath"] as? String)
+                return ["ok": true, "task": OhmJSON.object(created), "id": created.id.uuidString]
+            } catch { return fail(error.localizedDescription) }
+        case "pause", "resume", "delete", "run_now":
+            guard let rawID = params["id"] as? String, let id = UUID(uuidString: rawID) else {
+                return fail("Missing or invalid task UUID.")
+            }
+            guard let existing = store.allTasks().first(where: { $0.id == id }), isVisible(existing) else {
+                return fail("Scheduled task not found.")
+            }
+            do {
+                switch verb {
+                case "pause":
+                    let updated = try store.pause(
+                        id: id, ownerThreadID: existing.ownerThreadID, ownerSpaceID: existing.ownerSpaceID)
+                    return ["ok": true, "task": OhmJSON.object(updated)]
+                case "resume":
+                    let updated = try store.resume(
+                        id: id, ownerThreadID: existing.ownerThreadID, ownerSpaceID: existing.ownerSpaceID)
+                    return ["ok": true, "task": OhmJSON.object(updated)]
+                case "delete":
+                    try store.delete(
+                        id: id, ownerThreadID: existing.ownerThreadID, ownerSpaceID: existing.ownerSpaceID)
+                    return ["ok": true, "deleted": id.uuidString]
+                case "run_now":
+                    let status = try await store.runNow(
+                        id: id, ownerThreadID: existing.ownerThreadID, ownerSpaceID: existing.ownerSpaceID)
+                    return ["ok": true, "status": status.rawValue]
+                default:
+                    return fail("Unknown schedule action '\(verb)'.")
+                }
+            } catch { return fail(error.localizedDescription) }
+        default:
+            return fail("Unknown schedule action '\(verb)'.")
+        }
+    }
+
+    private func controlThread(_ params: [String: Any]) async -> [String: Any] {
+        func fail(_ error: String) -> [String: Any] { ["ok": false, "error": error] }
+        let verb = (params["verb"] as? String) ?? "list"
+        switch verb {
+        case "list":
+            guard let ask = application.intelligence?.ask else { return ["ok": true, "threads": [] as [Any]] }
+            do {
+                let req = AgentThreadListRequest(
+                    mac: params["mac"] as? String, query: params["query"] as? String,
+                    includeSubagents: (params["includeSubagents"] as? Bool) ?? false,
+                    limit: (params["limit"] as? Int) ?? 25)
+                let res = try ask.orchestratorThreadList(req)
+                return ["ok": true, "threads": OhmJSON.object(res.threads)]
+            } catch { return fail(error.localizedDescription) }
+        case "read":
+            guard let rawID = params["threadId"] as? String, let threadID = UUID(uuidString: rawID) else {
+                return fail("Missing or invalid threadId.")
+            }
+            guard let ask = application.intelligence?.ask else { return fail("Ask is unavailable.") }
+            do {
+                let res = try ask.orchestratorThreadRead(threadID: threadID, maxTurns: params["maxTurns"] as? Int)
+                return ["ok": true, "thread": OhmJSON.object(res)]
+            } catch { return fail(error.localizedDescription) }
+        case "send":
+            guard let rawID = params["threadId"] as? String, let threadID = UUID(uuidString: rawID) else {
+                return fail("Missing or invalid threadId.")
+            }
+            guard let message = params["message"] as? String,
+                !message.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            else { return fail("Message cannot be empty.") }
+            guard let ask = application.intelligence?.ask else { return fail("Ask is unavailable.") }
+            let mode = (params["mode"] as? String).flatMap(AgentThreadSendMode.init(rawValue:)) ?? .auto
+            do {
+                let res = try ask.orchestratorThreadSend(
+                    AgentThreadSendRequest(threadId: threadID, message: message, mode: mode))
+                return ["ok": true, "result": OhmJSON.object(res)]
+            } catch { return fail(error.localizedDescription) }
+        case "launch":
+            guard let message = params["message"] as? String,
+                !message.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            else { return fail("Message cannot be empty.") }
+            let ask = application.ohm.activate().ask
+            let bridge = OhmOhmBrowserBridge(application: application)
+            let visibleSpaces = Set(bridge.spaces().map(\.id))
+            let spaceID = bridge.activeBrowser?.shownSpace.flatMap {
+                visibleSpaces.contains($0.id) ? $0.id : nil
+            }
+            let workspacePath = (params["folder"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let thread = ask.startThread(
+                in: spaceID, workspacePath: (workspacePath?.isEmpty == false) ? workspacePath : nil, select: false)
+            ask.send(message, in: thread.id, clearsPendingAttachments: false)
+            return [
+                "ok": true, "threadId": thread.id.uuidString, "title": thread.title, "status": "running",
+            ]
+        default:
+            return fail("Unknown thread action '\(verb)'.")
+        }
     }
 
     /// Asks before the command line changes sync or linked devices; `opensMac` always prompts.

@@ -352,6 +352,8 @@ public struct OhmCLIExecOptions: Sendable, Equatable {
 
 public enum OhmCLISkillsCommand: Sendable, Equatable {
     case installAuto
+    case install(target: String?, force: Bool)
+    case uninstall(target: String?)
     case status(asJSON: Bool)
 }
 
@@ -400,8 +402,8 @@ public enum OhmCLIArgParser {
     private static let jsonDecoder = JSONDecoder()
     public static let knownSubcommands: Set<String> = [
         "guide", "skills", "memory", "activity", "doctor", "session", "repl", "mcp", "connect", "exec", "status",
-        "tabs", "open", "browse", "snapshot", "act", "screenshot", "devices", "sync", "adblock", "service", "computer",
-        "sign-in", "space", "device", "schedule",
+        "tabs", "open", "close", "eval", "read", "navigate", "ask", "thread", "browse", "snapshot", "act", "screenshot",
+        "devices", "sync", "adblock", "service", "computer", "sign-in", "space", "device", "schedule",
     ]
     private static let execValueFlags: Set<String> = [
         "--model", "--harness", "--effort", "--speed", "--timeout", "--permission", "--cwd", "--folder", "--space",
@@ -489,11 +491,45 @@ public enum OhmCLIArgParser {
     }
 
     public static func parseSkills(_ args: [String]) throws -> OhmCLISkillsCommand {
-        switch (args.first, Array(args.dropFirst())) {
-        case ("install", []), ("install", ["--auto"]): return .installAuto
-        case ("status", []): return .status(asJSON: false)
-        case ("status", ["--json"]): return .status(asJSON: true)
-        default: throw invalid("Usage: ohm skills install [--auto] | status [--json]")
+        let usage = invalid(
+            "Usage: ohm skills install [--auto] [--target <name>] [--force] | uninstall [--target <name>] | status [--json]"
+        )
+        guard let sub = args.first else { throw usage }
+        let rest = Array(args.dropFirst())
+        switch sub {
+        case "install":
+            if rest.isEmpty || rest == ["--auto"] { return .installAuto }
+            var target: String?
+            var force = false
+            var i = 0
+            while i < rest.count {
+                switch rest[i] {
+                case "--auto":
+                    i += 1
+                case "--force":
+                    force = true
+                    i += 1
+                case "--target":
+                    guard i + 1 < rest.count, !rest[i + 1].hasPrefix("-") else { throw usage }
+                    target = rest[i + 1]
+                    i += 2
+                default:
+                    throw usage
+                }
+            }
+            return .install(target: target, force: force)
+        case "uninstall":
+            if rest.isEmpty { return .uninstall(target: nil) }
+            if rest.count == 2, rest[0] == "--target", !rest[1].hasPrefix("-") {
+                return .uninstall(target: rest[1])
+            }
+            throw usage
+        case "status":
+            if rest.isEmpty { return .status(asJSON: false) }
+            if rest == ["--json"] { return .status(asJSON: true) }
+            throw usage
+        default:
+            throw usage
         }
     }
 
@@ -614,6 +650,7 @@ public enum OhmCLIArgParser {
         var opts = OhmCLIExecOptions()
         var promptParts: [String] = []
         var usesCurrentFolder = false
+        var endOfFlags = false
         var i = 0
         func requireValue(_ flag: String) throws -> String {
             guard i + 1 < args.count else { throw invalid("Missing value for \(flag)") }
@@ -622,7 +659,15 @@ public enum OhmCLIArgParser {
         }
         while i < args.count {
             let arg = args[i]
+            if endOfFlags {
+                promptParts.append(arg)
+                i += 1
+                continue
+            }
             switch arg {
+            case "--":
+                endOfFlags = true
+                i += 1
             case "--model": opts.model = try requireValue(arg)
             case "--harness": opts.harness = try harnessKind(forFlag: try requireValue(arg))
             case "--effort":
@@ -664,6 +709,9 @@ public enum OhmCLIArgParser {
                 opts.isPrivate = true
                 i += 1
             default:
+                if arg.hasPrefix("-"), arg != "-" {
+                    throw invalid("Unknown option '\(arg)'")
+                }
                 promptParts.append(arg)
                 i += 1
             }

@@ -639,8 +639,7 @@ public final class OhmJSREPL: @unchecked Sendable {
                         }
                         let onReject: @convention(block) (JSValue) -> Void = { errValue in
                             settle({
-                                SecretRedactor.redact(
-                                    Self.truncatedString(errValue, limit: REPLEvaluationToken.maxLogLineCharacters))
+                                Self.formatException(errValue, in: jsCtx)
                             }) {
                                 controller.complete(.failure(token.failed($0)))
                             }
@@ -1051,17 +1050,26 @@ public final class OhmJSREPL: @unchecked Sendable {
               const makePage = (tabID, metadata) => {
                 const id = tabID ?? metadata?.id ?? null;
                 const scoped = (extra) => ({ ...(tabID ? { tabID } : {}), ...(extra || {}) });
+                const evaluateFn = async (expression, arg, options) => {
+                  const opts = options ?? (arg?.world === 'page' ? arg : undefined);
+                  const passed = arg === undefined || arg === opts ? '' : JSON.stringify(arg);
+                  const source = typeof expression === 'function' ? `(${expression.toString()})(${passed})` : String(expression ?? '');
+                  const out = (await __ohmDispatch('browser_evaluate', scoped({ expression: source, ...(opts?.world === 'page' ? { world: 'page' } : {}) })))?.result;
+                  if (typeof out !== 'string') return out;
+                  try { return JSON.parse(out); } catch { return out; }
+                };
                 return {
                   __isOhmPage: true, ...(metadata && typeof metadata === 'object' ? metadata : {}), id, tabID: id, targetId: id,
                   url: async () => (await __ohmDispatch('browser_evaluate', scoped({ query: 'url' })))?.result ?? '',
                   title: async () => (await __ohmDispatch('browser_evaluate', scoped({ query: 'title' })))?.result ?? '',
-                  evaluate: async (expression, arg, options) => {
-                    const opts = options ?? (arg?.world === 'page' ? arg : undefined);
-                    const passed = arg === undefined || arg === opts ? '' : JSON.stringify(arg);
-                    const source = typeof expression === 'function' ? `(${expression.toString()})(${passed})` : String(expression ?? '');
-                    const out = (await __ohmDispatch('browser_evaluate', scoped({ expression: source, ...(opts?.world === 'page' ? { world: 'page' } : {}) })))?.result;
-                    if (typeof out !== 'string') return out;
-                    try { return JSON.parse(out); } catch { return out; }
+                  evaluate: evaluateFn,
+                  eval: evaluateFn,
+                  text: async () => {
+                    const read = await __ohmDispatch('browser_read', scoped());
+                    const body = (Array.isArray(read?.paragraphs) ? read.paragraphs : []).join('\\n\\n');
+                    if (body) return body;
+                    const visible = await __ohmDispatch('browser_evaluate', scoped({ query: 'visible_text' }));
+                    return visible?.result ?? '';
                   },
                   waitForTimeout: (ms) => sleep(ms),
                   console: (opts) => __ohmDispatch('browser_console', scoped(opts)),
@@ -1108,14 +1116,6 @@ public final class OhmJSREPL: @unchecked Sendable {
               const ownedPage = (tabID) => {
                 const p = makePage(tabID);
                 p.fill = (ref, value) => act(tabID, ref, 'fill', text(value));
-                p.eval = p.evaluate;
-                p.text = async () => {
-                  const read = await p.read();
-                  const body = (Array.isArray(read?.paragraphs) ? read.paragraphs : []).join('\\n\\n');
-                  if (body) return body;
-                  const visible = await __ohmDispatch('browser_evaluate', { tabID, query: 'visible_text' });
-                  return visible?.result ?? '';
-                };
                 return p;
               };
               const needsFunction = (name, fn) => {
@@ -1233,13 +1233,52 @@ public final class OhmJSREPL: @unchecked Sendable {
         pollLimit: Double
     ) -> String {
         let raw = runWithExecutionLimit(in: jsCtx, terminateFlag: terminateFlag, pollLimit: pollLimit) {
-            exception.toString() ?? "Unknown JS exception"
+            Self.formatException(exception, in: jsCtx)
         }
         if jsCtx.exception != nil {
             jsCtx.exception = nil
             return terminateFlag.shouldStop() ? Self.terminationMessage : "Unknown JS exception"
         }
-        return SecretRedactor.redact(raw)
+        return raw
+    }
+
+    private static func formatException(_ exception: JSValue, in _: JSContext) -> String {
+        let name = exception.isObject ? exception.objectForKeyedSubscript("name")?.toString() : nil
+        let msg = exception.isObject ? exception.objectForKeyedSubscript("message")?.toString() : nil
+        let line = exception.isObject ? exception.objectForKeyedSubscript("line")?.toInt32() : nil
+        let base: String
+        let wasCompacted: Bool
+        if let msg, !msg.isEmpty {
+            let prefix = (name.flatMap { $0.isEmpty ? nil : $0 }).map { "\($0): " } ?? ""
+            wasCompacted = msg.count > 240
+            base = prefix + compactErrorMessage(msg)
+        } else {
+            let fallback = exception.toString() ?? "Unknown JS exception"
+            wasCompacted = fallback.count > 240
+            base = compactErrorMessage(fallback)
+        }
+        let withLine: String
+        if wasCompacted || name == "TypeError", let line, line > 0, !base.contains("(line ") {
+            withLine = "\(base) (line \(line))"
+        } else {
+            withLine = base
+        }
+        return SecretRedactor.redact(withLine)
+    }
+
+    /// Prevents JSC from echoing a multi-hundred-byte user script body inside TypeError messages.
+    private static func compactErrorMessage(_ message: String) -> String {
+        let normalized = message.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard normalized.count > 240 else { return normalized }
+        if normalized.contains("is not a function") {
+            let suffix = normalized.components(separatedBy: " is not a function").last ?? ""
+            return "Expression is not a function" + (suffix.isEmpty ? "" : suffix.prefix(80))
+        }
+        if let newline = normalized.firstIndex(of: "\n") {
+            let firstLine = String(normalized[..<newline]).trimmingCharacters(in: .whitespacesAndNewlines)
+            if !firstLine.isEmpty && firstLine.count <= 240 { return firstLine }
+        }
+        return String(normalized.prefix(240)) + "…"
     }
 
     private func runWithExecutionLimit<T>(

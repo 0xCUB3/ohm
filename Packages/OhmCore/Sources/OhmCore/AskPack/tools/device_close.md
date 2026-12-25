@@ -1,1 +1,1 @@
-Release `owner` lease; shuts down only if Ohm booted it with no remaining owners, or `shutdown: true`.
+Release `owner` lease. Always pass `shutdown: true` when finishing work on a simulator/emulator that Ohm booted (`bootedByOhm: true`) so no orphaned simulator stays running; leave user-booted simulators (`wasAlreadyBooted: true`) running unless explicitly asked to shut them down.

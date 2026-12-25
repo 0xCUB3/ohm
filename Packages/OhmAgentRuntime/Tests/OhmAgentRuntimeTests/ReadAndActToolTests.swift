@@ -169,10 +169,12 @@ struct ReadAndActToolTests {
             await dispatcher.startDriving(attachedTabs: 1)
             await bridge.takeOutDuringNextStep()
             let step: [String: Any] = ["ref": "e1", "action": "hover"]
+            let args: [String: Any] =
+                name == "browser_batch"
+                ? ["tabID": tabID.uuidString, "actions": [step, step]]
+                : ["tabID": tabID.uuidString]
             let result = await dispatcher.dispatch(
-                AgentToolCall(
-                    name: name,
-                    argumentsJSON: OhmJSON.string(["tabID": tabID.uuidString, "actions": [step, step]])),
+                AgentToolCall(name: name, argumentsJSON: OhmJSON.string(args)),
                 context: context)
             #expect(result.isError)
             #expect(result.contentJSON.contains("You took this page out of the chat."), "\(name)")

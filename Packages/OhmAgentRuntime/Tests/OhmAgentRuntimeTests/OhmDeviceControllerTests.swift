@@ -1167,12 +1167,20 @@ struct OhmDeviceControllerTests {
         let devList = await dispatcher.dispatch(AgentToolCall(id: "d1", name: "device_list", argumentsJSON: "{}"))
         #expect(!devList.isError && devList.contentJSON.contains("\"devices\""))
 
+        let needsApproval = await dispatcher.dispatch(
+            AgentToolCall(
+                id: "s0", name: "schedule_task",
+                argumentsJSON:
+                    #"{"action":"create","title":"Check","prompt":"ping","scheduleType":"interval","everySeconds":60}"#
+            ))
+        #expect(needsApproval.isError)
         let created = await dispatcher.dispatch(
             AgentToolCall(
                 id: "s1", name: "schedule_task",
                 argumentsJSON:
                     #"{"action":"create","title":"Check","prompt":"ping","scheduleType":"interval","everySeconds":60}"#
-            ))
+            ),
+            context: AgentPolicyContext(trustDialMode: .handsFree))
         #expect(!created.isError)
         let listed = await dispatcher.dispatch(
             AgentToolCall(id: "s2", name: "schedule_task", argumentsJSON: #"{"action":"list"}"#))
