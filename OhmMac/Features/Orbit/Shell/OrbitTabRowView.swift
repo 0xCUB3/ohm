@@ -32,18 +32,14 @@ final class OrbitTabDragTracker {
     static func decodeItem(from pasteboard: NSPasteboard) -> BrowserTabDragItem? {
         let jsonType = UTType.json.identifier
         guard pasteboard.canReadItem(withDataConformingToTypes: [jsonType]) else { return nil }
-        if let data = pasteboard.data(forType: NSPasteboard.PasteboardType(jsonType)),
-            let item = try? JSONDecoder().decode(BrowserTabDragItem.self, from: data)
-        {
-            return item
+        let decoder = JSONDecoder()
+        func decode(_ data: Data?) -> BrowserTabDragItem? {
+            data.flatMap { try? decoder.decode(BrowserTabDragItem.self, from: $0) }
         }
+        if let item = decode(pasteboard.data(forType: NSPasteboard.PasteboardType(jsonType))) { return item }
         for pasteboardItem in pasteboard.pasteboardItems ?? [] {
-            for type in pasteboardItem.types {
-                guard let utType = UTType(type.rawValue), utType.conforms(to: .json),
-                    let data = pasteboardItem.data(forType: type),
-                    let item = try? JSONDecoder().decode(BrowserTabDragItem.self, from: data)
-                else { continue }
-                return item
+            for type in pasteboardItem.types where UTType(type.rawValue)?.conforms(to: .json) == true {
+                if let item = decode(pasteboardItem.data(forType: type)) { return item }
             }
         }
         return nil
@@ -56,16 +52,14 @@ final class OrbitTabDragTracker {
             localMonitor = NSEvent.addLocalMonitorForEvents(
                 matching: [.leftMouseUp, .leftMouseDown, .rightMouseDown, .keyDown, .mouseMoved]
             ) { [weak self] event in
-                let shouldEnd: Bool =
+                let shouldEnd =
                     switch event.type {
                     case .leftMouseUp, .leftMouseDown, .rightMouseDown: true
                     case .keyDown: event.keyCode == 53
                     case .mouseMoved: NSEvent.pressedMouseButtons & 1 == 0
                     default: false
                     }
-                if shouldEnd {
-                    MainActor.assumeIsolated { self?.endDrag() }
-                }
+                if shouldEnd { MainActor.assumeIsolated { self?.endDrag() } }
                 return event
             }
         }
@@ -76,26 +70,17 @@ final class OrbitTabDragTracker {
         }
         if resignObserver == nil {
             resignObserver = NotificationCenter.default.addObserver(
-                forName: NSApplication.didResignActiveNotification,
-                object: nil,
-                queue: .main
-            ) { [weak self] _ in
-                MainActor.assumeIsolated { self?.endDrag() }
-            }
+                forName: NSApplication.didResignActiveNotification, object: nil, queue: .main
+            ) { [weak self] _ in MainActor.assumeIsolated { self?.endDrag() } }
         }
         return item
     }
 
     func endDrag() {
         activeItem = nil
-        if let localMonitor {
-            NSEvent.removeMonitor(localMonitor)
-            self.localMonitor = nil
-        }
-        if let globalMonitor {
-            NSEvent.removeMonitor(globalMonitor)
-            self.globalMonitor = nil
-        }
+        for monitor in [localMonitor, globalMonitor].compactMap(\.self) { NSEvent.removeMonitor(monitor) }
+        localMonitor = nil
+        globalMonitor = nil
         if let resignObserver {
             NotificationCenter.default.removeObserver(resignObserver)
             self.resignObserver = nil
@@ -108,11 +93,7 @@ final class OrbitTabDragTracker {
 extension View {
     @ViewBuilder
     fileprivate func orbitOptionalHelp(_ text: String?) -> some View {
-        if let text {
-            help(text)
-        } else {
-            self
-        }
+        if let text { help(text) } else { self }
     }
 }
 
@@ -122,20 +103,14 @@ private struct OrbitTabAudioButton: View {
     let isMuted: Bool
     let action: () -> Void
 
-    static func label(isMuted: Bool) -> LocalizedStringKey {
-        isMuted ? "Unmute Tab" : "Mute Tab"
-    }
-
+    static func label(isMuted: Bool) -> LocalizedStringKey { isMuted ? "Unmute Tab" : "Mute Tab" }
     var body: some View {
         Button(action: action) {
             Image(systemName: isMuted ? "speaker.slash.fill" : "speaker.wave.2.fill")
-                .font(.system(size: 10, weight: .semibold))
-                .foregroundStyle(.secondary)
-                .frame(width: 18, height: 18)
+                .font(.system(size: 10, weight: .semibold)).foregroundStyle(.secondary).frame(width: 18, height: 18)
         }
         .buttonStyle(OrbitPressButtonStyle(pressedScale: 0.92, cornerRadius: 4, showsHoverFill: true))
-        .help(Self.label(isMuted: isMuted))
-        .accessibilityLabel(Self.label(isMuted: isMuted))
+        .help(Self.label(isMuted: isMuted)).accessibilityLabel(Self.label(isMuted: isMuted))
     }
 }
 
@@ -143,18 +118,10 @@ private struct OrbitTabAudioButton: View {
 
 private struct OrbitTabCellContent: View, Equatable {
     nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
-        lhs.tabID == rhs.tabID
-            && lhs.title == rhs.title
-            && lhs.faviconIdentity == rhs.faviconIdentity
-            && lhs.symbol == rhs.symbol
-            && lhs.emojiIcon == rhs.emojiIcon
-            && lhs.nativeView == rhs.nativeView
-            && lhs.isStartPage == rhs.isStartPage
-            && lhs.address == rhs.address
-            && lhs.centered == rhs.centered
-            && lhs.isLoading == rhs.isLoading
-            && lhs.hasAudio == rhs.hasAudio
-            && lhs.isHovered == rhs.isHovered
+        lhs.tabID == rhs.tabID && lhs.title == rhs.title && lhs.faviconIdentity == rhs.faviconIdentity
+            && lhs.symbol == rhs.symbol && lhs.emojiIcon == rhs.emojiIcon && lhs.nativeView == rhs.nativeView
+            && lhs.isStartPage == rhs.isStartPage && lhs.address == rhs.address && lhs.centered == rhs.centered
+            && lhs.isLoading == rhs.isLoading && lhs.hasAudio == rhs.hasAudio && lhs.isHovered == rhs.isHovered
             && lhs.knownTitleWidth == rhs.knownTitleWidth
     }
 
@@ -180,18 +147,10 @@ private struct OrbitTabCellContent: View, Equatable {
             if nativeView == .ask {
                 Image(systemName: "sparkles").frame(width: iconSize)
             } else {
-                OrbitTabFaviconView(
-                    tab: tab,
-                    favicons: favicons,
-                    size: iconSize,
-                    cornerRadius: 4,
-                    isLoading: isLoading
-                )
+                OrbitTabFaviconView(tab: tab, favicons: favicons, size: iconSize, cornerRadius: 4, isLoading: isLoading)
             }
             OrbitFadingTitle(
-                text: title,
-                fadesForCloseButton: !centered && isHovered && !hasAudio,
-                knownWidth: knownTitleWidth
+                text: title, fadesForCloseButton: !centered && isHovered && !hasAudio, knownWidth: knownTitleWidth
             )
             .foregroundStyle(.primary)
         }
@@ -204,8 +163,6 @@ private struct OrbitTabCellContent: View, Equatable {
 }
 
 private struct OrbitTabCellView: View {
-    // MARK: - Variables
-
     let tab: TabStateModel
     let space: SpaceModel
     let model: BrowserRootModel
@@ -217,38 +174,15 @@ private struct OrbitTabCellView: View {
     var maxWidth: CGFloat? = .infinity
     var maxHeight: CGFloat? = nil
 
-    private var assignment: BrowserTabRuntimeAssignment {
-        BrowserTabRuntimeAssignment(tabID: tab.id, spaceID: space.id, profileID: space.profileID)
-    }
-
-    private var isLoading: Bool {
-        model.pages.residentPage(matching: assignment)?.showsLoading == true
-    }
-
-    private var engineBadge: EngineKind? {
-        model.browser.core.state.engineBadge(forTab: tab.id)
-    }
-
-    private var audioSession: BrowserMediaSessionSnapshot? {
-        guard let session = model.pages.mediaSession(matching: assignment),
-            session.isAudible || session.isMuted
-        else { return nil }
-        return session
-    }
-
-    private var displayTitle: String {
-        let resolved = tab.shownTitle(in: model.browser.core.state)
-        return resolved.isEmpty ? String(localized: "Untitled") : resolved
-    }
-
-    // MARK: - Body
-
     var body: some View {
+        let assignment = BrowserTabRuntimeAssignment(tabID: tab.id, spaceID: space.id, profileID: space.profileID)
         let state = model.browser.core.state
         let favicons = state.favicons
-        let audio = audioSession
-        let title = displayTitle
-        let badge = engineBadge
+        let audio = model.pages.mediaSession(matching: assignment).flatMap { $0.isAudible || $0.isMuted ? $0 : nil }
+        let isLoading = model.pages.residentPage(matching: assignment)?.showsLoading == true
+        let resolvedTitle = tab.shownTitle(in: state)
+        let title = resolvedTitle.isEmpty ? String(localized: "Untitled") : resolvedTitle
+        let badge = state.engineBadge(forTab: tab.id)
         let hasAudio = audio != nil
         let knownTitleWidth: CGFloat? = rowWidth.map {
             max(
@@ -258,25 +192,13 @@ private struct OrbitTabCellView: View {
                     - (centered ? 22 : OrbitSidebarMetrics.iconSize + OrbitSidebarMetrics.iconSpacing))
         }
         Button {
-            model.browser.selectTab(tab.id)
-            model.pages.select()
+            OrbitTabActions.select(tab: tab, model: model)
         } label: {
             OrbitTabCellContent(
-                tabID: tab.id,
-                tab: tab,
-                favicons: favicons,
-                title: title,
-                faviconIdentity: favicons.icon(of: tab.id)?.identity,
-                symbol: tab.symbol,
-                emojiIcon: tab.emojiIcon,
-                nativeView: tab.nativeView,
-                isStartPage: tab.isStartPage,
-                address: tab.address,
-                centered: centered,
-                isLoading: isLoading,
-                hasAudio: hasAudio,
-                isHovered: isHovered,
-                knownTitleWidth: knownTitleWidth
+                tabID: tab.id, tab: tab, favicons: favicons, title: title,
+                faviconIdentity: favicons.icon(of: tab.id)?.identity, symbol: tab.symbol, emojiIcon: tab.emojiIcon,
+                nativeView: tab.nativeView, isStartPage: tab.isStartPage, address: tab.address, centered: centered,
+                isLoading: isLoading, hasAudio: hasAudio, isHovered: isHovered, knownTitleWidth: knownTitleWidth
             )
             .equatable()
             .frame(
@@ -297,14 +219,11 @@ private struct OrbitTabCellView: View {
                     model.pages.setMuted(!audio.isMuted, matching: assignment)
                 }
             }
-            Button("Close Tab") {
-                OrbitTabActions.close(tab: tab, in: space, model: model)
-            }
+            Button("Close Tab") { OrbitTabActions.close(tab: tab, in: space, model: model) }
         }
         .draggable(
             OrbitTabDragTracker.shared.beginDrag(
-                BrowserTabDragItem(tabID: tab.id, spaceID: space.id, profileID: space.profileID)
-            )
+                BrowserTabDragItem(tabID: tab.id, spaceID: space.id, profileID: space.profileID))
         )
         .overlay(alignment: .trailing) {
             if let audio {
@@ -316,8 +235,7 @@ private struct OrbitTabCellView: View {
         }
         .overlay(alignment: centered ? .leading : .trailing) {
             if isHovered {
-                BrowserTabCloseButton(tab: tab, space: space, model: model, isShown: true)
-                    .transition(.opacity)
+                BrowserTabCloseButton(tab: tab, space: space, model: model, isShown: true).transition(.opacity)
             }
         }
         .contextMenu {
@@ -336,33 +254,24 @@ struct BrowserTabCloseButton: View {
     let space: SpaceModel
     let model: BrowserRootModel
     let isShown: Bool
-
     @State private var isHovered = false
 
     var body: some View {
         Button {
             OrbitTabActions.close(tab: tab, in: space, model: model)
         } label: {
-            Image(systemName: "xmark")
-                .font(.system(size: 9.5, weight: .semibold))
-                .frame(width: 18, height: 18)
+            Image(systemName: "xmark").font(.system(size: 9.5, weight: .semibold)).frame(width: 18, height: 18)
         }
         .buttonStyle(Style(isHovered: isHovered))
         .onHover { hovering in withAnimation(OrbitTokens.hoverFade) { isHovered = hovering } }
-        .help("Close Tab")
-        .accessibilityLabel("Close Tab")
-        .padding(.horizontal, 5)
-        .opacity(isShown ? 1 : 0)
-        .allowsHitTesting(isShown)
-        .accessibilityHidden(!isShown)
+        .help("Close Tab").accessibilityLabel("Close Tab").padding(.horizontal, 5)
+        .opacity(isShown ? 1 : 0).allowsHitTesting(isShown).accessibilityHidden(!isShown)
     }
 
     private struct Style: ButtonStyle {
         let isHovered: Bool
-
         func makeBody(configuration: Configuration) -> some View {
-            configuration.label
-                .foregroundStyle(isHovered ? .primary : .secondary)
+            configuration.label.foregroundStyle(isHovered ? .primary : .secondary)
                 .background(.primary.opacity(configuration.isPressed ? 0.2 : isHovered ? 0.1 : 0), in: Circle())
                 .contentShape(Circle().inset(by: -3))
         }
@@ -372,9 +281,7 @@ struct BrowserTabCloseButton: View {
 // MARK: - Unified Orbit Tab Row (Topbar & Sidebar)
 
 /// Unified `30 pt` tab pill shared by Topbar and Sidebar.
-///
-/// Transparent when idle, soft translucent pill when active or hovered,
-/// with close button revealed on hover.
+/// Transparent when idle, soft translucent pill when active or hovered, with close button revealed on hover.
 struct OrbitTabRowView: View {
     // MARK: - Types
 
@@ -398,7 +305,7 @@ struct OrbitTabRowView: View {
     let model: BrowserRootModel
     let layoutMode: LayoutMode
     let isActive: Bool
-    var isPartOfActiveSplit: Bool = false
+    var isPartOfActiveSplit = false
     /// Known width from the horizontal strip, eliminating per-row GeometryReader / onGeometryChange callbacks.
     var rowWidth: CGFloat? = nil
 
@@ -406,60 +313,33 @@ struct OrbitTabRowView: View {
     @State private var isHovered = false
     @State private var dropEdge: OrbitTabDropEdge?
 
-    private var spaceAssignment: BrowserSpaceRuntimeAssignment {
-        BrowserSpaceRuntimeAssignment(space: space)
-    }
-
-    private var dropSize: CGSize {
-        if layoutMode == .topbar {
-            return CGSize(width: rowWidth ?? 120, height: OrbitTokens.controlHeight)
-        }
-        return CGSize(width: 240, height: OrbitSidebarMetrics.rowHeight)
-    }
+    private var spaceAssignment: BrowserSpaceRuntimeAssignment { BrowserSpaceRuntimeAssignment(space: space) }
 
     // MARK: - Body
 
     var body: some View {
+        let dropSize =
+            layoutMode == .topbar
+            ? CGSize(width: rowWidth ?? 120, height: OrbitTokens.controlHeight)
+            : CGSize(width: 240, height: OrbitSidebarMetrics.rowHeight)
         OrbitTabCellView(
-            tab: tab,
-            space: space,
-            model: model,
-            centered: layoutMode == .topbar,
-            isActive: isActive,
-            isHovered: isHovered,
-            rowWidth: rowWidth,
-            maxWidth: .infinity
+            tab: tab, space: space, model: model, centered: layoutMode == .topbar,
+            isActive: isActive, isHovered: isHovered, rowWidth: rowWidth, maxWidth: .infinity
         )
         .background {
             if isActive || isPartOfActiveSplit {
                 // It shows and goes at once. Fading, it would stay behind as its row moves on.
                 OrbitSelectedTabGround(layoutMode: layoutMode)
-                    .transition(
-                        .asymmetric(insertion: .identity, removal: .opacity.animation(.linear(duration: 0.01))))
+                    .transition(.asymmetric(insertion: .identity, removal: .opacity.animation(.linear(duration: 0.01))))
             } else if layoutMode == .sidebar && isHovered {
                 OrbitSidebarMetrics.rowShape.fill(.primary.opacity(0.07))
             }
         }
-        .modifier(OrbitTabInsertionLine(axis: layoutMode.axis, edge: dropEdge))
-        .onHover { hovering in
-            withAnimation(OrbitTokens.hoverFade) { isHovered = hovering }
-        }
-        .onDrop(
-            of: [.json],
-            delegate: OrbitTabReorderDropDelegate(
-                resolveEdge: { layoutMode.dropEdge(for: $0, in: dropSize) },
-                canAccept: { $0.tabID != tab.id },
-                activeEdge: $dropEdge,
-                onDropItem: { item, edge in
-                    guard item.tabID != tab.id else { return false }
-                    let moved = withAnimation(reduceMotion ? nil : OrbitTokens.microSpring) {
-                        commitDrop(of: item, edge: edge)
-                    }
-                    if moved { OrbitHaptics.alignment() }
-                    return moved
-                }
-            )
-        )
+        .onHover { hovering in withAnimation(OrbitTokens.hoverFade) { isHovered = hovering } }
+        .orbitTabReorderDrop(
+            axis: layoutMode.axis, edge: $dropEdge, reduceMotion: reduceMotion,
+            resolveEdge: { layoutMode.dropEdge(for: $0, in: dropSize) }, canAccept: { $0.tabID != tab.id },
+            onDropItem: { item, edge in item.tabID != tab.id && commitDrop(of: item, edge: edge) })
     }
 
     // MARK: - Actions - Drop Ordering
@@ -467,24 +347,15 @@ struct OrbitTabRowView: View {
     @MainActor
     private func commitDrop(of item: BrowserTabDragItem, edge: OrbitTabDropEdge) -> Bool {
         if layoutMode == .sidebar, item.spaceAssignment == spaceAssignment, tab.placement.holdsFolders {
-            let location: BrowserFolderLocation = tab.placement == .saved ? .saved : .current
             let anchor = sidebarAnchor(for: edge, dragging: item.tabID)
             return model.browser.fileTabs(
-                [item.tabID],
-                matching: spaceAssignment,
-                into: tab.folderID,
-                location: location,
-                before: anchor.beforeTab,
-                beforeFolderID: anchor.beforeFolder
-            )
+                [item.tabID], matching: spaceAssignment, into: tab.folderID,
+                location: tab.placement == .saved ? .saved : .current,
+                before: anchor.beforeTab, beforeFolderID: anchor.beforeFolder)
         }
         return model.browser.moveTab(
-            item,
-            to: tab.placement,
-            folderID: tab.folderID,
-            before: flatBeforeTabID(for: edge, dragging: item.tabID),
-            matching: spaceAssignment
-        )
+            item, to: tab.placement, folderID: tab.folderID,
+            before: flatBeforeTabID(for: edge, dragging: item.tabID), matching: spaceAssignment)
     }
 
     @MainActor
@@ -492,14 +363,10 @@ struct OrbitTabRowView: View {
         beforeTab: UUID?, beforeFolder: UUID?
     ) {
         guard edge == .after else { return (tab.id, nil) }
-        let list = tab.folderID.map(space.sidebar.inside) ?? space.sidebar.section(tab.placement)
-        let rows = list.rows
-        guard let index = rows.firstIndex(where: { $0.id == tab.id || $0.members.contains(tab.id) }) else {
-            return (nil, nil)
-        }
-        guard
-            let next = rows[(index + 1)...].first(where: { row in
-                row.kind.opensList || (row.id != draggedTabID && !row.members.contains(draggedTabID))
+        let rows = (tab.folderID.map(space.sidebar.inside) ?? space.sidebar.section(tab.placement)).rows
+        guard let index = rows.firstIndex(where: { $0.id == tab.id || $0.members.contains(tab.id) }),
+            let next = rows[(index + 1)...].first(where: {
+                $0.kind.opensList || ($0.id != draggedTabID && !$0.members.contains(draggedTabID))
             })
         else { return (nil, nil) }
         return next.kind.opensList ? (nil, next.id) : (next.members.first ?? next.id, nil)
@@ -516,7 +383,6 @@ struct OrbitTabRowView: View {
 
 private struct OrbitSelectedTabGround: View {
     let layoutMode: OrbitTabRowView.LayoutMode
-
     @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
@@ -556,19 +422,40 @@ struct OrbitTabInsertionLine: ViewModifier {
             alignment: isHorizontal ? (edge == .after ? .trailing : .leading) : (edge == .after ? .bottom : .top)
         ) {
             if edge != nil {
-                Capsule(style: .continuous)
-                    .fill(Color.accentColor)
+                Capsule(style: .continuous).fill(Color.accentColor)
                     .frame(width: isHorizontal ? 2 : nil, height: isHorizontal ? nil : 2)
                     .offset(x: isHorizontal ? offset : 0, y: isHorizontal ? 0 : offset)
-                    .allowsHitTesting(false)
-                    .accessibilityHidden(true)
+                    .allowsHitTesting(false).accessibilityHidden(true)
             }
         }
     }
 }
 
-/// Invisible trailing append drop target after the last tab in a Sidebar section
-/// or Topbar strip.
+extension View {
+    fileprivate func orbitTabReorderDrop(
+        axis: Axis, edge: Binding<OrbitTabDropEdge?>, gap: CGFloat = 2, showsTrailingEdge: Bool = false,
+        reduceMotion: Bool? = nil, resolveEdge: @escaping (CGPoint) -> OrbitTabDropEdge?,
+        canAccept: @escaping @MainActor (BrowserTabDragItem) -> Bool,
+        onDropItem: @escaping @MainActor (BrowserTabDragItem, OrbitTabDropEdge) -> Bool
+    ) -> some View {
+        let insertionEdge = showsTrailingEdge ? (edge.wrappedValue == nil ? nil : .before) : edge.wrappedValue
+        return modifier(OrbitTabInsertionLine(axis: axis, edge: insertionEdge, gap: gap))
+            .onDrop(
+                of: [.json],
+                delegate: OrbitTabReorderDropDelegate(
+                    resolveEdge: resolveEdge, canAccept: canAccept, activeEdge: edge,
+                    onDropItem: { item, target in
+                        guard let reduceMotion else { return onDropItem(item, target) }
+                        let moved = withAnimation(reduceMotion ? nil : OrbitTokens.microSpring) {
+                            onDropItem(item, target)
+                        }
+                        if moved { OrbitHaptics.alignment() }
+                        return moved
+                    }))
+    }
+}
+
+/// Invisible trailing append drop target after the last tab in a Sidebar section or Topbar strip.
 struct OrbitTabTrailingDropZone: View {
     let axis: Axis
     let placement: TabPlacement
@@ -586,23 +473,13 @@ struct OrbitTabTrailingDropZone: View {
                 height: axis == .horizontal ? OrbitTokens.controlHeight : length
             )
             .contentShape(Rectangle())
-            .modifier(OrbitTabInsertionLine(axis: axis, edge: dropEdge == nil ? nil : .before))
-            .onDrop(
-                of: [.json],
-                delegate: OrbitTabReorderDropDelegate(
-                    resolveEdge: { _ in .after },
-                    canAccept: { _ in true },
-                    activeEdge: $dropEdge,
-                    onDropItem: { item, _ in
-                        let moved = withAnimation(reduceMotion ? nil : OrbitTokens.microSpring) {
-                            model.browser.moveTab(
-                                item, to: placement, before: nil,
-                                matching: BrowserSpaceRuntimeAssignment(space: space))
-                        }
-                        if moved { OrbitHaptics.alignment() }
-                        return moved
-                    }
-                )
+            .orbitTabReorderDrop(
+                axis: axis, edge: $dropEdge, showsTrailingEdge: true, reduceMotion: reduceMotion,
+                resolveEdge: { _ in .after }, canAccept: { _ in true },
+                onDropItem: { item, _ in
+                    model.browser.moveTab(
+                        item, to: placement, before: nil, matching: BrowserSpaceRuntimeAssignment(space: space))
+                }
             )
             .accessibilityHidden(true)
     }
@@ -621,8 +498,7 @@ struct OrbitPinnedTab: View {
     var body: some View {
         let title = tab.shownTitle(in: model.browser.core.state)
         Button {
-            model.browser.selectTab(tab.id)
-            model.pages.select()
+            OrbitTabActions.select(tab: tab, model: model)
         } label: {
             OrbitTabFaviconView(tab: tab, favicons: model.browser.core.state.favicons, size: 16, cornerRadius: 4)
                 .frame(width: 34, height: 30)
@@ -635,34 +511,24 @@ struct OrbitPinnedTab: View {
                 }
                 .contentShape(Rectangle())
         }
-        .frame(width: 37)
-        .buttonStyle(.plain)
-        .onHover { hovered = $0 }
-        .help(title)
-        .accessibilityLabel(title)
-        .accessibilityAddTraits(selected ? .isSelected : [])
+        .frame(width: 37).buttonStyle(.plain).onHover { hovered = $0 }
+        .help(title).accessibilityLabel(title).accessibilityAddTraits(selected ? .isSelected : [])
         .draggable(
             OrbitTabDragTracker.shared.beginDrag(
                 BrowserTabDragItem(tabID: tab.id, spaceID: space.id, profileID: space.profileID))
         )
-        .contextMenu {
-            OrbitTabContextMenuContent(tab: tab, space: space, model: model, isInStrip: true)
-        }
-        .modifier(OrbitTabInsertionLine(axis: .horizontal, edge: dropEdge, gap: 0))
-        .onDrop(
-            of: [.json],
-            delegate: OrbitTabReorderDropDelegate(
-                resolveEdge: { $0.x < 18.5 ? .before : .after },
-                canAccept: { $0.tabID != tab.id },
-                activeEdge: $dropEdge,
-                onDropItem: { item, edge in
-                    guard !model.spaceAccess.isLocked(space), item.tabID != tab.id else { return false }
-                    let pins = space.shownPins.filter { $0.id != item.tabID }
-                    guard let index = pins.firstIndex(where: { $0.id == tab.id }) else { return false }
-                    let before = edge == .before ? tab.id : pins.dropFirst(index + 1).first?.id
-                    return model.browser.moveTab(
-                        item, to: .pinned, before: before, matching: BrowserSpaceRuntimeAssignment(space: space))
-                }))
+        .contextMenu { OrbitTabContextMenuContent(tab: tab, space: space, model: model, isInStrip: true) }
+        .orbitTabReorderDrop(
+            axis: .horizontal, edge: $dropEdge, gap: 0, resolveEdge: { $0.x < 18.5 ? .before : .after },
+            canAccept: { $0.tabID != tab.id },
+            onDropItem: { item, edge in
+                guard !model.spaceAccess.isLocked(space), item.tabID != tab.id else { return false }
+                let pins = space.shownPins.filter { $0.id != item.tabID }
+                guard let index = pins.firstIndex(where: { $0.id == tab.id }) else { return false }
+                let before = edge == .before ? tab.id : pins.dropFirst(index + 1).first?.id
+                return model.browser.moveTab(
+                    item, to: .pinned, before: before, matching: BrowserSpaceRuntimeAssignment(space: space))
+            })
     }
 }
 
@@ -683,8 +549,7 @@ private struct OrbitTabReorderDropDelegate: DropDelegate {
     }
 
     func validateDrop(info: DropInfo) -> Bool {
-        guard info.hasItemsConforming(to: [.json]) else { return false }
-        return MainActor.assumeIsolated { validatedDragItem() != nil }
+        info.hasItemsConforming(to: [.json]) && MainActor.assumeIsolated { validatedDragItem() != nil }
     }
 
     func dropUpdated(info: DropInfo) -> DropProposal? {
@@ -694,17 +559,14 @@ private struct OrbitTabReorderDropDelegate: DropDelegate {
         return DropProposal(operation: nextEdge != nil ? .move : .cancel)
     }
 
-    func dropExited(info: DropInfo) {
-        activeEdge = nil
-    }
+    func dropExited(info: DropInfo) { activeEdge = nil }
 
     func performDrop(info: DropInfo) -> Bool {
         let cachedEdge = activeEdge
         activeEdge = nil
         return MainActor.assumeIsolated {
             defer { OrbitTabDragTracker.shared.endDrag() }
-            guard info.hasItemsConforming(to: [.json]),
-                let item = validatedDragItem(),
+            guard info.hasItemsConforming(to: [.json]), let item = validatedDragItem(),
                 let targetEdge = resolveEdge(info.location) ?? cachedEdge
             else { return false }
             return onDropItem(item, targetEdge)
@@ -722,43 +584,28 @@ struct OrbitInlineSplitTabRowView: View {
     let layoutMode: OrbitTabRowView.LayoutMode
     let selectedTabID: UUID?
 
-    private var containsSelected: Bool {
-        guard let selectedTabID else { return false }
-        return members.contains { $0.id == selectedTabID }
-    }
-
     var body: some View {
         let shape =
             layoutMode == .sidebar
             ? OrbitSidebarMetrics.rowShape
             : RoundedRectangle(cornerRadius: OrbitTokens.controlHeight / 2, style: .continuous)
+        let firstID = members.first?.id
         HStack(spacing: 0) {
-            ForEach(Array(members.enumerated()), id: \.element.id) { index, member in
-                if index > 0 {
-                    Divider()
-                        .frame(height: 14)
-                }
-
+            ForEach(members) { member in
+                if member.id != firstID { Divider().frame(height: 14) }
                 OrbitSplitMemberCell(
-                    tab: member,
-                    space: space,
-                    model: model,
-                    layoutMode: layoutMode,
-                    isActive: member.id == selectedTabID
-                )
+                    tab: member, space: space, model: model, layoutMode: layoutMode,
+                    isActive: member.id == selectedTabID)
             }
         }
         .frame(height: layoutMode == .sidebar ? OrbitSidebarMetrics.rowHeight : OrbitTokens.controlHeight)
         .clipShape(shape)
         .background {
-            if containsSelected {
+            if let selectedTabID, members.contains(where: { $0.id == selectedTabID }) {
                 OrbitSelectedTabGround(layoutMode: layoutMode)
             } else if layoutMode == .topbar {
-                shape
-                    .fill(Color.primary.opacity(0.04))
-                    .overlay {
-                        shape.strokeBorder(Color(nsColor: .separatorColor).opacity(0.55), lineWidth: 0.5)
-                    }
+                shape.fill(Color.primary.opacity(0.04))
+                    .overlay { shape.strokeBorder(Color(nsColor: .separatorColor).opacity(0.55), lineWidth: 0.5) }
             }
         }
     }
@@ -776,15 +623,9 @@ private struct OrbitSplitMemberCell: View {
 
     var body: some View {
         OrbitTabCellView(
-            tab: tab,
-            space: space,
-            model: model,
-            centered: layoutMode == .topbar,
-            isActive: isActive,
-            isHovered: isHovered,
-            minWidth: layoutMode == .topbar ? 76 : nil,
-            maxWidth: layoutMode == .topbar ? 132 : .infinity,
-            maxHeight: .infinity
+            tab: tab, space: space, model: model, centered: layoutMode == .topbar, isActive: isActive,
+            isHovered: isHovered, minWidth: layoutMode == .topbar ? 76 : nil,
+            maxWidth: layoutMode == .topbar ? 132 : .infinity, maxHeight: .infinity
         )
         .background {
             if isHovered {
@@ -797,9 +638,7 @@ private struct OrbitSplitMemberCell: View {
                         : Color.primary.opacity(0.06))
             }
         }
-        .onHover { hovering in
-            withAnimation(OrbitTokens.hoverFade) { isHovered = hovering }
-        }
+        .onHover { hovering in withAnimation(OrbitTokens.hoverFade) { isHovered = hovering } }
     }
 }
 
@@ -814,117 +653,63 @@ struct OrbitTabContextMenuContent: View {
 
     @Environment(\.browserMacWindows) private var windows
 
-    private var isSpaceLocked: Bool {
-        model.spaceAccess.isLocked(space)
-    }
-
-    private var spaceAssignment: BrowserSpaceRuntimeAssignment {
-        BrowserSpaceRuntimeAssignment(space: space)
-    }
-
-    private var tabAssignment: BrowserTabRuntimeAssignment {
-        BrowserTabRuntimeAssignment(tabID: tab.id, spaceID: space.id, profileID: space.profileID)
-    }
-
-    private var residentPage: BrowserPage? {
-        model.pages.residentPage(matching: tabAssignment)
-    }
-
-    private var audioSession: BrowserMediaSessionSnapshot? {
-        guard let session = model.pages.mediaSession(matching: tabAssignment),
-            session.isAudible || session.isMuted
-        else { return nil }
-        return session
-    }
-
-    private var tabURL: URL? {
-        residentPage?.live.documentURL ?? tab.address
-    }
-
-    private var copiedLink: BrowserCopiedLink? {
-        guard let url = tabURL else { return nil }
-        let link = model.browser.core.linkToCopy(url, title: tab.displayTitle)
-        return link.url == nil ? nil : link
-    }
-
-    private var moveDestinationSpaces: [SpaceModel] {
-        guard !model.browser.isPrivateBrowsing else { return [] }
-        return model.browser.spaceModels.filter { otherSpace in
-            otherSpace.id != space.id
-                && !model.browser.isDeleting(otherSpace.id)
-                && !model.spaceAccess.isLocked(otherSpace)
-                && model.browser.canMoveTab(
-                    tab.id,
-                    matching: spaceAssignment,
-                    into: BrowserSpaceRuntimeAssignment(space: otherSpace)
-                )
-        }
-    }
-
-    private var canUnloadTab: Bool {
-        tab.placement == .current
-            && residentPage != nil
-            && tab.id != model.browser.shownTab?.id
-            && !model.browser.shownCards.contains(where: { $0.id == tab.id })
-            && !model.pages.presentedTabIDsAcrossWindows.contains(tab.id)
-    }
-
-    private var adBlockAction: OrbitAdBlockAction? {
-        OrbitAdBlockAction(core: model.browser.core, spaceID: space.id, url: tabURL)
-    }
+    private var isSpaceLocked: Bool { model.spaceAccess.isLocked(space) }
+    private var spaceAssignment: BrowserSpaceRuntimeAssignment { BrowserSpaceRuntimeAssignment(space: space) }
 
     var body: some View {
         if !isSpaceLocked {
+            let tabAssignment = BrowserTabRuntimeAssignment(
+                tabID: tab.id, spaceID: space.id, profileID: space.profileID)
+            let residentPage = model.pages.residentPage(matching: tabAssignment)
+            let audioSession = model.pages.mediaSession(matching: tabAssignment)
+                .flatMap { $0.isAudible || $0.isMuted ? $0 : nil }
+            let tabURL = residentPage?.live.documentURL ?? tab.address
+            let copiedLink = tabURL.flatMap { url -> BrowserCopiedLink? in
+                let link = model.browser.core.linkToCopy(url, title: tab.displayTitle)
+                return link.url == nil ? nil : link
+            }
+            let canUnloadTab =
+                tab.placement == .current && residentPage != nil && tab.id != model.browser.shownTab?.id
+                && !model.browser.shownCards.contains(where: { $0.id == tab.id })
+                && !model.pages.presentedTabIDsAcrossWindows.contains(tab.id)
+            let adBlockAction = OrbitAdBlockAction(core: model.browser.core, spaceID: space.id, url: tabURL)
             let openTabs = OrbitTabActions.openTabs(in: space, model: model)
             Group {
                 item("Reload", symbol: "arrow.clockwise") {
                     if let page = residentPage {
                         page.performReload(.standard)
                     } else {
-                        model.browser.selectTab(tab.id)
-                        model.pages.select()
+                        OrbitTabActions.select(tab: tab, model: model)
                         model.pages.reload(.standard)
                     }
                 }
-
                 if let residentPage { BrowserEngineMenuRows(page: residentPage) }
-
                 if let audioSession {
                     item(
                         OrbitTabAudioButton.label(isMuted: audioSession.isMuted),
                         symbol: audioSession.isMuted ? "speaker.wave.2" : "speaker.slash"
                     ) { model.pages.setMuted(!audioSession.isMuted, matching: tabAssignment) }
                 }
-
                 if let link = copiedLink {
                     item("Copy Link", symbol: "link") {
                         if BrowserPageLinkClipboard.copy(link) { model.chrome.showURLCopiedFeedback() }
                     }
                 }
-
                 Divider()
-
                 splitMenuSection
-
                 item("Duplicate", symbol: "plus.square.on.square") {
-                    if model.browser.duplicateTab(tab.id, matching: spaceAssignment) != nil {
-                        model.pages.reconcile()
-                        model.pages.select()
-                    }
+                    if model.browser.duplicateTab(tab.id, matching: spaceAssignment) != nil { reconcileAndSelect() }
                 }
-
                 if tab.placement != .pinned, !tab.isStartPage {
                     let isSaved = tab.placement == .saved
                     item(
-                        isSaved ? "Move to Current Tabs" : "Save Tab",
-                        symbol: isSaved ? "rectangle.stack" : "bookmark"
+                        isSaved ? "Move to Current Tabs" : "Save Tab", symbol: isSaved ? "rectangle.stack" : "bookmark"
                     ) {
                         if model.browser.moveTab(tab.id, matching: spaceAssignment, to: isSaved ? .current : .saved) {
                             model.pages.select()
                         }
                     }
                 }
-
                 item(
                     tab.placement == .pinned ? "Unpin Tab" : "Pin Tab",
                     symbol: tab.placement == .pinned ? "pin.slash" : "pin"
@@ -936,11 +721,9 @@ struct OrbitTabContextMenuContent: View {
                         BrowserNoticeCenter.shared.post(.failure(error.localizedDescription))
                     }
                 }
-
                 moveToSpaceMenu
                 moveToWindowButton(openTabs: openTabs)
                 arrangeMenu(openTabs: openTabs)
-
                 if let adBlockAction {
                     Divider()
                     Button(adBlockAction.title, systemImage: adBlockAction.systemImage) {
@@ -948,29 +731,31 @@ struct OrbitTabContextMenuContent: View {
                         adBlockAction.perform(core: model.browser.core, pages: model.pages, targetPage: residentPage)
                     }
                 }
-
                 Divider()
-
                 if canUnloadTab {
                     item("Unload Tab", symbol: "minus") {
                         if canUnloadTab { _ = model.pages.unloadPage(for: tab.id, matching: spaceAssignment) }
                     }
                 }
-
                 item("Close Tab", symbol: "xmark", role: .destructive) {
                     OrbitTabActions.close(tab: tab, in: space, model: model)
                 }
                 closeButton(
-                    "Close Other Tabs", systemImage: "xmark.square",
-                    tabs: OrbitTabActions.otherTabs(than: tab, in: openTabs))
+                    "Close Other Tabs", symbol: "xmark.square", tabs: OrbitTabActions.otherTabs(than: tab, in: openTabs)
+                )
                 closeButton(
                     isInStrip ? "Close Tabs to the Right" : "Close Tabs Below",
-                    systemImage: isInStrip
+                    symbol: isInStrip
                         ? "rectangle.trailinghalf.inset.filled.arrow.trailing" : "rectangle.bottomhalf.inset.filled",
                     tabs: OrbitTabActions.tabs(after: tab, in: openTabs))
             }
             .labelStyle(.titleAndIcon)
         }
+    }
+
+    private func reconcileAndSelect() {
+        model.pages.reconcile()
+        model.pages.select()
     }
 
     /// An item that does nothing once its Space locks, as the menu may still be open.
@@ -980,10 +765,8 @@ struct OrbitTabContextMenuContent: View {
         Button(title, systemImage: symbol, role: role) { if !isSpaceLocked { action() } }
     }
 
-    private func closeButton(
-        _ title: LocalizedStringKey, systemImage: String, tabs: [TabStateModel]
-    ) -> some View {
-        item(title, symbol: systemImage, role: .destructive) {
+    private func closeButton(_ title: LocalizedStringKey, symbol: String, tabs: [TabStateModel]) -> some View {
+        item(title, symbol: symbol, role: .destructive) {
             OrbitTabActions.close(tabs, keeping: tab, in: space, model: model)
         }
         .disabled(tabs.isEmpty)
@@ -996,10 +779,7 @@ struct OrbitTabContextMenuContent: View {
             item("Move Tab to New Window", symbol: "macwindow.badge.plus") {
                 guard let neighbor else { return }
                 // The window the tab leaves goes on with the one beside it.
-                if tab.id == model.browser.shownTab?.id {
-                    model.browser.selectTab(neighbor.id)
-                    model.pages.select()
-                }
+                if tab.id == model.browser.shownTab?.id { OrbitTabActions.select(tab: neighbor, model: model) }
                 windows.openNewWindow(
                     moving: BrowserTabDragItem(tabID: tab.id, spaceID: space.id, profileID: space.profileID),
                     from: model.browser.windowID)
@@ -1045,17 +825,24 @@ struct OrbitTabContextMenuContent: View {
 
     @ViewBuilder
     private var moveToSpaceMenu: some View {
-        let destinations = moveDestinationSpaces
+        let destinations =
+            model.browser.isPrivateBrowsing
+            ? []
+            : model.browser.spaceModels.filter { other in
+                other.id != space.id && !model.browser.isDeleting(other.id) && !model.spaceAccess.isLocked(other)
+                    && model.browser.canMoveTab(
+                        tab.id, matching: spaceAssignment, into: BrowserSpaceRuntimeAssignment(space: other))
+            }
         if !destinations.isEmpty {
             Menu("Move to Space", systemImage: "arrow.right.square") {
                 ForEach(destinations) { otherSpace in
                     let symbol = otherSpace.settings.symbol
                     Button(otherSpace.settings.name, systemImage: symbol.isEmpty ? "circle.grid.2x2" : symbol) {
                         guard !isSpaceLocked, !model.spaceAccess.isLocked(otherSpace) else { return }
-                        let destination = BrowserSpaceRuntimeAssignment(space: otherSpace)
-                        if model.browser.moveTab(tab.id, matching: spaceAssignment, into: destination) {
-                            model.pages.reconcile()
-                            model.pages.select()
+                        if model.browser.moveTab(
+                            tab.id, matching: spaceAssignment, into: BrowserSpaceRuntimeAssignment(space: otherSpace))
+                        {
+                            reconcileAndSelect()
                         }
                     }
                 }
@@ -1067,14 +854,17 @@ struct OrbitTabContextMenuContent: View {
 
 @MainActor
 enum OrbitTabActions {
+    static func select(tab: TabStateModel, model: BrowserRootModel) {
+        model.browser.selectTab(tab.id)
+        model.pages.select()
+    }
+
     static func accessibilityLabel(title: String, engineBadge: EngineKind?) -> String {
-        guard let engineBadge else { return title }
-        return String(localized: "\(title), \(String(localized: engineBadge.title))")
+        engineBadge.map { String(localized: "\(title), \(String(localized: $0.title))") } ?? title
     }
 
     static func engineHelp(title: String, engineBadge: EngineKind?) -> String? {
-        guard let engineBadge else { return nil }
-        return String(localized: "\(title) (\(String(localized: engineBadge.title)))")
+        engineBadge.map { String(localized: "\(title) (\(String(localized: $0.title)))") }
     }
 
     /// The Space's open tabs in the order the strip and the sidebar list them, folders taken apart. A Start Page
@@ -1108,8 +898,8 @@ enum OrbitTabActions {
         return index + 1 < open.count ? open[index + 1] : index > 0 ? open[index - 1] : nil
     }
 
-    private static func isTogether(_ tab: TabStateModel, _ other: TabStateModel) -> Bool {
-        tab.id == other.id || (other.splitGroupID != nil && tab.splitGroupID == other.splitGroupID)
+    private static let isTogether: (TabStateModel, TabStateModel) -> Bool = {
+        $0.id == $1.id || ($1.splitGroupID != nil && $0.splitGroupID == $1.splitGroupID)
     }
 
     /// Closes `tabs` together, showing `kept` in place of one of them. A Start Page among them goes with that.
@@ -1130,18 +920,17 @@ enum OrbitTabActions {
             if tab.nativeContent != nil {
                 model.browser.dismissNativeTab(tab.id, matching: BrowserSpaceRuntimeAssignment(space: space))
                 model.pages.select()
-            } else if BrowserDurableTabCloseAction(browser: model.browser, spaceAccess: model.spaceAccess)
-                .perform(assignment)
+            } else if BrowserDurableTabCloseAction(browser: model.browser, spaceAccess: model.spaceAccess).perform(
+                assignment)
             {
                 model.pages.select()
             }
-        } else {
-            let hadResidentPage = model.pages.residentPage(matching: assignment) != nil
-            let closed = model.browser.closeTab(tab.id, in: space.id)
-            if closed && !hadResidentPage {
-                model.pages.reconcile()
-                model.pages.select()
-            }
+            return
+        }
+        let hadResidentPage = model.pages.residentPage(matching: assignment) != nil
+        if model.browser.closeTab(tab.id, in: space.id) && !hadResidentPage {
+            model.pages.reconcile()
+            model.pages.select()
         }
     }
 }

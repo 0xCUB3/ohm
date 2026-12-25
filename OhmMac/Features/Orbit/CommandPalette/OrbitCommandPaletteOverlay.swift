@@ -45,7 +45,7 @@ private struct DropdownRow: Identifiable {
     let symbol: String
     var faviconData: Data? = nil
     var shortcut: String? = nil
-    var isChecked: Bool = false
+    var isChecked = false
     let action: Action
 }
 
@@ -54,12 +54,9 @@ private struct DropdownRow: Identifiable {
 struct OrbitCommandPaletteOverlay: View {
     // MARK: - Static Variables
 
-    private static let dropdownWidth: CGFloat = 784
-    private static let maxDropdownHeight: CGFloat = 494
     private static let margin: CGFloat = 10
     private static let dropdownCornerRadius: CGFloat = 21
     private static let panelPadding: CGFloat = 10
-    private static let rowHorizontalPadding: CGFloat = 6
     private static let rowHeight: CGFloat = 40
     private static let headerTextHeight: CGFloat = 18
     private static let headerTopFirst: CGFloat = 2
@@ -87,20 +84,20 @@ struct OrbitCommandPaletteOverlay: View {
     var usesToolbar = true
     var verticalPage: OrbitShellDetail?
 
-    private var floating: Bool { verticalPage != nil }
-    private var showingHistory: Bool { model.chrome.commandPaletteMode == .history && activeMode == .search }
-
     @Environment(OhmIntelligenceHost.self) private var ohm: OhmIntelligenceHost?
     @Environment(\.browserMacWindows) private var windows
     @Environment(\.layoutDirection) private var layoutDirection
     @Environment(\.colorScheme) private var colorScheme
 
-    private var canUseAsk: Bool {
-        !model.browser.isPrivateBrowsing && !model.selectedSpaceIsLocked && ohm != nil
-    }
+    private var floating: Bool { verticalPage != nil }
+    private var showingHistory: Bool { model.chrome.commandPaletteMode == .history && activeMode == .search }
+    private var canUseAsk: Bool { !model.browser.isPrivateBrowsing && !model.selectedSpaceIsLocked && ohm != nil }
     private var activeMode: OrbitCommandBarMode { (controller.mode == .ask && canUseAsk) ? .ask : .search }
     private var trimmedQuery: String { controller.query.trimmingCharacters(in: .whitespacesAndNewlines) }
     private var isCommandQuery: Bool { activeMode == .search && trimmedQuery.hasPrefix(">") }
+    private var unlockedSpace: SpaceModel? {
+        model.browser.shownSpace.flatMap { model.spaceAccess.isLocked($0) ? nil : $0 }
+    }
     private var activeWebPage: BrowserPage? {
         guard !model.selectedSpaceIsLocked, let a = model.browser.shownTabAssignment else { return nil }
         return model.pages.activePage(matching: a)
@@ -116,32 +113,21 @@ struct OrbitCommandPaletteOverlay: View {
         controller.opensInNewTab && model.browser.shownTab.map { $0.surface != .startPage } == true
     }
     private var askHosts: [BrowserAskHost] { ohm?.intelligence?.ask.hosts ?? [] }
-    private var showsAskFooter: Bool {
-        activeMode == .ask && (currentPageContext != nil || askHosts.count > 1)
-    }
-    private var activeInlineCompletion: AddressCompletion? {
-        let query = controller.query
-        guard activeMode == .search, controller.allowsInlineCompletion, !showingHistory, !isCommandQuery,
-            !query.isEmpty, !model.selectedSpaceIsLocked
-        else { return nil }
-        if let completion = controller.searchEngine.inlineCompletion, !completion.suffix.isEmpty,
-            completion.typed.lowercased() == query.lowercased()
-        {
-            return completion
-        }
-        let space = model.browser.shownSpace.flatMap { model.spaceAccess.isLocked($0) ? nil : $0 }
-        return OrbitPaletteCompletionHelper.inlineCompletion(
-            for: query, historyURLs: space?.groupHistory.map(\.url) ?? [],
-            tabURLs: space?.tabs.models.compactMap(\.url) ?? [])
-    }
+    private var showsAskFooter: Bool { activeMode == .ask && (currentPageContext != nil || askHosts.count > 1) }
 
     // MARK: - Body
 
     var body: some View {
         if fieldOnly {
-            let rows =
-                activeMode == .search && !floating ? inlineCompletionTopRow() : []
-            addressField(flatRows: rows)
+            let space = unlockedSpace
+            let completion = resolveInlineCompletion(in: space)
+            let rows: [DropdownRow] =
+                activeMode == .search && !floating
+                ? completion.map {
+                    let meta = space.map { controller.historyMetadata(for: $0.groupHistory, spaceID: $0.id) } ?? [:]
+                    return [inlineCompletionRow($0, historyMeta: meta, favByHost: controller.hostFavicons(in: model))]
+                } ?? [] : []
+            addressField(flatRows: rows, completion: completion)
                 .background {
                     ToolbarFieldAnchor(controller: controller, isPresented: controller.isPresented)
                         .allowsHitTesting(false)
@@ -151,60 +137,52 @@ struct OrbitCommandPaletteOverlay: View {
         }
     }
 
-    private func inlineCompletionTopRow() -> [DropdownRow] {
-        guard let c = activeInlineCompletion else { return [] }
-        let display = c.typed + c.suffix
-        let key = OrbitPaletteCompletionHelper.historyDedupKey(for: c.accepted)
-        let host = OrbitPaletteCompletionHelper.normalizedHost(for: c.accepted) ?? display
-        let space = model.browser.shownSpace.flatMap { model.spaceAccess.isLocked($0) ? nil : $0 }
-        let meta = space.map { controller.historyMetadata(for: $0.groupHistory, spaceID: $0.id) } ?? [:]
-        let resolvedTitle = meta[key]?.title ?? display
-        let faviconData = controller.hostFavicons(in: model)[host]
-        return [
-            DropdownRow(
-                id: "top-\(c.accepted)",
-                title: resolvedTitle,
-                subtitle: host,
-                symbol: "globe",
-                faviconData: faviconData,
-                action: .navigation(.openAddress(c.accepted))
-            )
-        ]
+    private func resolveInlineCompletion(in space: SpaceModel?) -> AddressCompletion? {
+        let query = controller.query
+        guard activeMode == .search, controller.allowsInlineCompletion, !showingHistory, !isCommandQuery,
+            !query.isEmpty, !model.selectedSpaceIsLocked
+        else { return nil }
+        if let completion = controller.searchEngine.inlineCompletion, !completion.suffix.isEmpty,
+            completion.typed.lowercased() == query.lowercased()
+        {
+            return completion
+        }
+        return OrbitPaletteCompletionHelper.inlineCompletion(
+            for: query, historyURLs: space?.groupHistory.map(\.url) ?? [],
+            tabURLs: space?.tabs.models.compactMap(\.url) ?? [])
     }
 
     private var resultOverlay: some View {
         ZStack(alignment: .topLeading) {
             if controller.isPresented && !model.selectedSpaceIsLocked {
                 GeometryReader { proxy in
+                    let space = unlockedSpace
+                    let completion = resolveInlineCompletion(in: space)
                     let field = usesToolbar ? controller.toolbarField : fieldFrame(in: proxy.size)
                     let drop = dropdownFrame(for: field ?? .zero, in: proxy.size)
                     let sections =
-                        activeMode == .ask || controller.revealsMatches ? buildSections(forDisplay: true) : []
+                        activeMode == .ask || controller.revealsMatches
+                        ? buildSections(forDisplay: true, space: space, completion: completion) : []
                     let flatRows = sections.flatMap(\.rows)
-                    let maxH = max(120, min(Self.maxDropdownHeight, proxy.size.height - drop.minY - Self.margin))
-
+                    let maxH = max(120, min(494, proxy.size.height - drop.minY - Self.margin))
                     ZStack(alignment: .topLeading) {
                         if !usesToolbar {
-                            Color.clear
-                                .ignoresSafeArea().contentShape(Rectangle())
-                                .onTapGesture { controller.dismiss() }
-                                .accessibilityHidden(true)
+                            Color.clear.ignoresSafeArea().contentShape(Rectangle())
+                                .onTapGesture { controller.dismiss() }.accessibilityHidden(true)
                         }
-
                         if let verticalPage {
                             floatingEditor(
-                                in: verticalPage.frame, window: proxy.size, sections: sections, rows: flatRows)
+                                in: verticalPage.frame, window: proxy.size,
+                                sections: sections, rows: flatRows, completion: completion)
                         } else if let field {
                             if !usesToolbar {
-                                addressField(flatRows: flatRows)
-                                    .frame(width: field.width, height: field.height)
-                                    .offset(x: field.minX, y: field.minY)
+                                addressField(flatRows: flatRows, completion: completion)
+                                    .frame(width: field.width, height: field.height).offset(
+                                        x: field.minX, y: field.minY)
                             }
-
                             if !sections.isEmpty {
                                 suggestionList(sections: sections, flatRows: flatRows, maxHeight: maxH)
-                                    .frame(width: drop.width)
-                                    .offset(x: drop.minX, y: drop.minY)
+                                    .frame(width: drop.width).offset(x: drop.minX, y: drop.minY)
                             }
                         }
                     }
@@ -213,10 +191,9 @@ struct OrbitCommandPaletteOverlay: View {
                 }
                 .onAppear { syncOnOpen(flatReset: true) }
                 .onChange(of: controller.query) { _, newValue in
-                    let nextAllows = newValue.count > controller.lastObservedQuery.count && !newValue.isEmpty
-                    if controller.allowsInlineCompletion != nextAllows {
-                        controller.allowsInlineCompletion = nextAllows
-                    }
+                    setFlag(
+                        \.allowsInlineCompletion,
+                        newValue.count > controller.lastObservedQuery.count && !newValue.isEmpty)
                     controller.lastObservedQuery = newValue
                     if controller.selectedID != nil { controller.selectedID = nil }
                     scheduleSearchRefresh(for: newValue)
@@ -227,45 +204,42 @@ struct OrbitCommandPaletteOverlay: View {
                 .accessibilityIdentifier("orbit-command-palette")
             }
         }
-        .onChange(of: model.browser.shownSpace?.id) { _, _ in
-            resetTransientState()
-            controller.resetForSpaceChange()
-            if controller.isPresented { scheduleSearchRefresh(for: controller.query) }
-        }
-        .onChange(of: model.selectedSpaceIsLocked, initial: true) { _, locked in
-            if locked { clearAndDismissForLock() }
+        .onChange(of: model.browser.shownSpace?.id) { _, _ in refreshForSpaceChange() }
+        .onChange(of: model.selectedSpaceIsLocked, initial: true) { _, locked in if locked { clearAndDismissForLock() }
         }
         .onChange(of: model.lockedSpaceIDs) { _, lockedIDs in
             guard let id = model.browser.shownSpace?.id, !lockedIDs.contains(id) else {
-                clearAndDismissForLock()
-                return
+                return clearAndDismissForLock()
             }
-            resetTransientState()
-            if controller.isPresented { scheduleSearchRefresh(for: controller.query) }
+            refreshForSpaceChange(resetController: false)
         }
+    }
+
+    private func refreshForSpaceChange(resetController: Bool = true) {
+        resetTransientState()
+        if resetController { controller.resetForSpaceChange() }
+        if controller.isPresented { scheduleSearchRefresh(for: controller.query) }
     }
 
     // MARK: - Actions - Layout & Chrome
 
     private func fieldFrame(in size: CGSize) -> CGRect {
-        let maxW = max(120, size.width - Self.margin * 2)
-        let w = min(min(640, max(320, size.width * 0.54)), maxW)
+        let w = min(min(640, max(320, size.width * 0.54)), max(120, size.width - Self.margin * 2))
         return CGRect(x: (size.width - w) / 2, y: OrbitTokens.bezel, width: w, height: OrbitTokens.controlHeight)
     }
 
     /// Anchor the field to the page, keeping it stationary as the results change below it.
-    private func floatingEditor(in page: CGRect, window: CGSize, sections: [DropdownSection], rows: [DropdownRow])
-        -> some View
-    {
-        let bounds = CGRect(origin: .zero, size: window)
-        let visible = page.intersection(bounds)
-        let area = visible.width >= 320 ? visible : bounds
-        let width = min(760, max(0, area.width - 48))
+    private func floatingEditor(
+        in page: CGRect, window: CGSize, sections: [DropdownSection],
+        rows: [DropdownRow], completion: AddressCompletion?
+    ) -> some View {
+        let visible = page.intersection(CGRect(origin: .zero, size: window))
+        let area = visible.width >= 320 ? visible : CGRect(origin: .zero, size: window)
         let top = max(12, area.minY + area.height * 0.4 - 28)
         let shape = RoundedRectangle(cornerRadius: 28, style: .continuous)
         let available = max(0, min(420, window.height - top - 80))
         return VStack(spacing: 0) {
-            addressField(flatRows: rows)
+            addressField(flatRows: rows, completion: completion)
             if !sections.isEmpty {
                 floatingMatches(
                     sections, selected: resolvedSelectedID(in: rows),
@@ -273,12 +247,12 @@ struct OrbitCommandPaletteOverlay: View {
             }
             if showsAskFooter { askFooter }
         }
-        .frame(width: width)
+        .frame(width: min(760, max(0, area.width - 48)))
         .background(Color(nsColor: .windowBackgroundColor).opacity(0.82), in: shape)
         .background(.regularMaterial, in: shape)
         .overlay {
-            shape.strokeBorder(.white.opacity(colorScheme == .dark ? 0.16 : 0.7), lineWidth: 0.75).allowsHitTesting(
-                false)
+            shape.strokeBorder(.white.opacity(colorScheme == .dark ? 0.16 : 0.7), lineWidth: 0.75)
+                .allowsHitTesting(false)
         }
         .shadow(color: .black.opacity(colorScheme == .dark ? 0.32 : 0.15), radius: 18, y: 6)
         .frame(width: window.width, alignment: .center)
@@ -288,46 +262,57 @@ struct OrbitCommandPaletteOverlay: View {
     private func floatingMatches(_ sections: [DropdownSection], selected: String?, available: CGFloat) -> some View {
         let rowHeight: CGFloat = 36
         let headingHeight: CGFloat = 30
-        let contentHeight = sections.reduce(CGFloat.zero) { total, section in
-            total + CGFloat(section.rows.count) * rowHeight + (section.title == nil ? 0 : headingHeight)
+        let contentHeight = sections.reduce(CGFloat.zero) {
+            $0 + CGFloat($1.rows.count) * rowHeight + ($1.title == nil ? 0 : headingHeight)
         }
-        return ScrollViewReader { reader in
-            ScrollView {
-                VStack(spacing: 0) {
-                    ForEach(sections) { section in
-                        if let title = section.title {
-                            Text(verbatim: title)
-                                .font(.system(size: 12, weight: .medium))
-                                .foregroundStyle(.secondary)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                .padding(.horizontal, 10)
-                                .frame(height: headingHeight)
-                                .accessibilityAddTraits(.isHeader)
-                        }
-                        ForEach(section.rows) { row in
-                            Button {
-                                selectDisplayedRow(row.id)
-                            } label: {
-                                floatingRowLabel(row, showsReturn: selected == row.id)
-                                    .frame(height: rowHeight)
-                                    .padding(.horizontal, 10)
-                                    .contentShape(Rectangle())
-                            }
-                            .buttonStyle(.plain)
-                            .background(
-                                .primary.opacity(selected == row.id ? 0.1 : 0), in: RoundedRectangle(cornerRadius: 12)
-                            )
-                            .accessibilityAddTraits(selected == row.id ? .isSelected : [])
-                            .id(row.id)
-                        }
-                    }
-                }
+        return scrollingSectionList(
+            sections: sections, activeID: selected, contentHeight: contentHeight, maxHeight: available,
+            showsIndicators: true, alwaysScroll: true, headingHeight: headingHeight
+        ) { _, row in
+            let isSelected = selected == row.id
+            Button {
+                selectDisplayedRow(row.id)
+            } label: {
+                floatingRowLabel(row, showsReturn: isSelected)
+                    .frame(height: rowHeight).padding(.horizontal, 10).contentShape(Rectangle())
             }
-            .scrollBounceBehavior(.basedOnSize)
-            .frame(height: min(available, contentHeight))
-            .onChange(of: selected, initial: true) { _, id in if let id { reader.scrollTo(id) } }
+            .buttonStyle(.plain)
+            .background(.primary.opacity(isSelected ? 0.1 : 0), in: RoundedRectangle(cornerRadius: 12))
+            .accessibilityAddTraits(isSelected ? .isSelected : [])
+            .id(row.id)
         }
         .padding([.horizontal, .bottom], 10)
+    }
+
+    private func scrollingSectionList<Row: View>(
+        sections: [DropdownSection], activeID: String?, contentHeight: CGFloat, maxHeight: CGFloat,
+        showsIndicators: Bool, alwaysScroll: Bool, headingHeight: CGFloat,
+        headingInsets: (first: CGFloat, other: CGFloat, bottom: CGFloat) = (0, 0, 0), contentPadding: CGFloat = 0,
+        @ViewBuilder rowContent: @escaping (DropdownSection, DropdownRow) -> Row
+    ) -> some View {
+        let firstSectionID = sections.first?.id
+        return ScrollViewReader { proxy in
+            ScrollView(.vertical, showsIndicators: showsIndicators) {
+                VStack(alignment: .leading, spacing: 0) {
+                    ForEach(sections) { section in
+                        if let title = section.title {
+                            Text(verbatim: title).font(.system(size: 12, weight: .medium)).foregroundStyle(.secondary)
+                                .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 10)
+                                .frame(height: headingHeight, alignment: .leading).accessibilityAddTraits(.isHeader)
+                                .padding(.top, section.id == firstSectionID ? headingInsets.first : headingInsets.other)
+                                .padding(.bottom, headingInsets.bottom)
+                        }
+                        ForEach(section.rows) { row in rowContent(section, row) }
+                    }
+                }
+                .padding(contentPadding)
+            }
+            .scrollBounceBehavior(.basedOnSize)
+            .frame(height: min(maxHeight, contentHeight))
+            .onChange(of: activeID, initial: true) { _, id in
+                if alwaysScroll || showsIndicators, let id { proxy.scrollTo(id) }
+            }
+        }
     }
 
     private func dropdownFrame(for field: CGRect, in size: CGSize) -> CGRect {
@@ -335,63 +320,48 @@ struct OrbitCommandPaletteOverlay: View {
         // before shifting it away from the field to keep results readable.
         let available = max(0, size.width - Self.margin * 2)
         let center = layoutDirection == .rightToLeft ? size.width - field.midX : field.midX
-        let centeredWidth = 2 * (min(center, size.width - center) - Self.margin)
-        let width = min(Self.dropdownWidth, available, max(480, centeredWidth))
+        let width = min(784, available, max(480, 2 * (min(center, size.width - center) - Self.margin)))
         let x = Self.margin + min(max(0, center - Self.margin - width / 2), available - width)
         return CGRect(x: x, y: usesToolbar ? 0 : field.maxY + 4, width: width, height: 0)
     }
 
-    private var dropdownChrome: some View {
-        let shape = RoundedRectangle(cornerRadius: Self.dropdownCornerRadius, style: .continuous)
-        return Color.clear.orbitFloatingSurface(in: shape, prominence: nil)
-            .background { ResultsPanelAnchor(controller: controller).allowsHitTesting(false) }
-    }
-
     // MARK: - Actions - Views
 
-    private func addressField(flatRows: [DropdownRow]) -> some View {
+    private func addressField(flatRows: [DropdownRow], completion: AddressCompletion?) -> some View {
         let isAsk = activeMode == .ask
-        let shape = Capsule(style: .continuous)
-        let completion = activeInlineCompletion
+        let completedAddress = completion.map { $0.typed + $0.suffix }
         let hit =
             !floating && completion != nil && resolvedSelectedID(in: flatRows) == flatRows.first?.id
             ? flatRows.first : nil
         return HStack(spacing: floating ? 15 : 5) {
             if let hit {
-                OrbitPaletteItemIcon(symbol: "globe", faviconData: hit.faviconData)
-                    .frame(width: 16, height: 16)
+                OrbitPaletteItemIcon(symbol: "globe", faviconData: hit.faviconData).frame(width: 16, height: 16)
             } else {
                 Image(systemName: isAsk ? "sparkles" : (isCommandQuery ? "chevron.right" : "magnifyingglass"))
                     .font(.system(size: floating ? 16 : 12, weight: .medium))
-                    .foregroundStyle(floating ? .primary : .secondary)
-                    .frame(width: 16)
+                    .foregroundStyle(floating ? .primary : .secondary).frame(width: 16)
             }
             OrbitPaletteTextField(
                 text: Binding(
                     get: { controller.query },
                     set: {
-                        let nextReveals =
+                        setFlag(
+                            \.revealsMatches,
                             activeMode == .ask || showingHistory
-                            || !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                        if controller.revealsMatches != nextReveals { controller.revealsMatches = nextReveals }
+                                || !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                         if controller.selectedID != nil { controller.selectedID = nil }
                         if controller.query != $0 { controller.query = $0 }
                     }),
                 placeholder: isAsk
                     ? String(localized: "Ask anything…")
-                    : (showingHistory
-                        ? String(localized: "Search History") : String(localized: "Search or enter website name")),
-                inlineSuffix: completion?.suffix ?? "",
-                focusRevision: controller.focusRevision,
+                    : String(localized: showingHistory ? "Search History" : "Search or enter website name"),
+                inlineSuffix: completion?.suffix ?? "", focusRevision: controller.focusRevision,
                 selectAllOnFocus: controller.selectAllOnFocus,
-                onMoveUp: { moveSelection(by: -1) },
-                onMoveDown: { moveSelection(by: 1) },
-                onOptionMove: { moveAskHost(by: $0) },
-                onReturn: { handleReturn(modifiers: $0) },
-                onEscape: { controller.dismiss() },
-                onTab: { controller.toggleMode(canUseAsk: canUseAsk) },
+                onMoveUp: { moveSelection(by: -1) }, onMoveDown: { moveSelection(by: 1) },
+                onOptionMove: { moveAskHost(by: $0) }, onReturn: { handleReturn(modifiers: $0) },
+                onEscape: { controller.dismiss() }, onTab: { controller.toggleMode(canUseAsk: canUseAsk) },
                 onAcceptInlineCompletion: {
-                    if let c = activeInlineCompletion {
+                    if let c = resolveInlineCompletion(in: unlockedSpace) {
                         controller.allowsInlineCompletion = false
                         controller.lastObservedQuery = c.typed + c.suffix
                         controller.query = controller.lastObservedQuery
@@ -399,141 +369,108 @@ struct OrbitCommandPaletteOverlay: View {
                 },
                 onDeleteInlineCompletion: { controller.allowsInlineCompletion = false },
                 onFieldChange: { controller.setPaletteTextField($0) },
-                onModifiersChange: { controller.heldModifiers = $0 },
-                fontSize: floating ? 17 : 13
+                onModifiersChange: { controller.heldModifiers = $0 }, fontSize: floating ? 17 : 13
             )
             .frame(maxWidth: .infinity)
             .overlay(alignment: .leading) {
-                if let hit, let completion, hit.title != completion.typed + completion.suffix, hit.title != hit.subtitle
-                {
-                    let address = completion.typed + completion.suffix
-                    let width = OrbitFadingTitle.measuredWidth(of: address, font: .systemFont(ofSize: 13))
+                if let hit, let address = completedAddress, hit.title != address, hit.title != hit.subtitle {
+                    let leading = ceil(OrbitFadingTitle.measuredWidth(of: address, font: .systemFont(ofSize: 13))) + 3
                     GeometryReader { proxy in
-                        let leading = ceil(width) + 3
                         if proxy.size.width >= leading + 48 {
-                            Text(verbatim: " – " + hit.title)
-                                .font(.system(size: 13))
-                                .lineLimit(1)
-                                .foregroundStyle(.secondary)
-                                .background(Color(nsColor: .selectedTextBackgroundColor))
-                                .padding(.leading, leading)
-                                .frame(height: proxy.size.height)
+                            Text(verbatim: " – " + hit.title).font(.system(size: 13)).lineLimit(1)
+                                .foregroundStyle(.secondary).background(Color(nsColor: .selectedTextBackgroundColor))
+                                .padding(.leading, leading).frame(height: proxy.size.height)
                         }
                     }
-                    .allowsHitTesting(false)
-                    .accessibilityHidden(true)
+                    .allowsHitTesting(false).accessibilityHidden(true)
                 }
             }
-
-            if canUseAsk {
-                Button {
-                    controller.toggleMode(canUseAsk: canUseAsk)
-                } label: {
-                    if floating || (usesToolbar && (controller.toolbarField?.width ?? 0) < 260) {
-                        Image(systemName: isAsk ? "magnifyingglass" : "sparkles")
-                            .font(.system(size: floating ? 16 : 12, weight: .medium))
-                            .frame(width: floating ? 32 : 22, height: floating ? 32 : 22)
-                            .contentShape(Circle())
-                            .accessibilityLabel(isAsk ? "Search" : "Ask")
-                    } else {
-                        HStack(spacing: 3) {
-                            Image(systemName: isAsk ? "magnifyingglass" : "sparkles").font(.system(size: 10.5))
-                            Text(isAsk ? "Search" : "Ask").font(.system(size: 11, weight: .medium))
-                            Text("⇥").font(.system(size: 10)).foregroundStyle(.tertiary)
-                        }
-                        .foregroundStyle(.secondary)
-                        .padding(.horizontal, 6)
-                        .frame(height: 20)
-                    }
-                }
-                .buttonStyle(.plain)
-                // The toolbar's field says how wide it is a moment after it opens.
-                .opacity(usesToolbar && controller.toolbarField == nil ? 0 : 1)
-                .help(isAsk ? "Switch to Search (Tab)" : "Switch to Ask (Tab)")
-                .accessibilityIdentifier("orbit-omnibox-mode-switch")
-            }
+            if canUseAsk { modeSwitchButton(isAsk: isAsk) }
         }
-        .padding(.leading, floating ? 20 : 8)
-        .padding(.trailing, floating ? 12 : 8)
-        .frame(height: floating ? 56 : 32)
+        .padding(.leading, floating ? 20 : 8).padding(.trailing, floating ? 12 : 8).frame(height: floating ? 56 : 32)
         .background {
-            if !floating && !usesToolbar {
-                shape.fill(Color(nsColor: .textBackgroundColor))
-            }
+            if !floating && !usesToolbar { Capsule(style: .continuous).fill(Color(nsColor: .textBackgroundColor)) }
         }
     }
 
-    private func suggestionList(
-        sections: [DropdownSection],
-        flatRows: [DropdownRow],
-        maxHeight: CGFloat
-    ) -> some View {
+    private func modeSwitchButton(isAsk: Bool) -> some View {
+        Button {
+            controller.toggleMode(canUseAsk: canUseAsk)
+        } label: {
+            if floating || (usesToolbar && (controller.toolbarField?.width ?? 0) < 260) {
+                Image(systemName: isAsk ? "magnifyingglass" : "sparkles")
+                    .font(.system(size: floating ? 16 : 12, weight: .medium))
+                    .frame(width: floating ? 32 : 22, height: floating ? 32 : 22)
+                    .contentShape(Circle())
+                    .accessibilityLabel(isAsk ? "Search" : "Ask")
+            } else {
+                HStack(spacing: 3) {
+                    Image(systemName: isAsk ? "magnifyingglass" : "sparkles").font(.system(size: 10.5))
+                    Text(isAsk ? "Search" : "Ask").font(.system(size: 11, weight: .medium))
+                    Text("⇥").font(.system(size: 10)).foregroundStyle(.tertiary)
+                }
+                .foregroundStyle(.secondary).padding(.horizontal, 6).frame(height: 20)
+            }
+        }
+        .buttonStyle(.plain)
+        // The toolbar's field says how wide it is a moment after it opens.
+        .opacity(usesToolbar && controller.toolbarField == nil ? 0 : 1)
+        .help(isAsk ? "Switch to Search (Tab)" : "Switch to Ask (Tab)")
+        .accessibilityIdentifier("orbit-omnibox-mode-switch")
+    }
+
+    private func suggestionList(sections: [DropdownSection], flatRows: [DropdownRow], maxHeight: CGFloat) -> some View {
         let activeID = resolvedSelectedID(in: flatRows)
         let contentHeight = estimatedListHeight(for: sections)
-        let maxHeight = maxHeight - (showsAskFooter ? Self.askFooterHeight : 0)
-        let needsScroll = contentHeight > maxHeight
+        let available = maxHeight - (showsAskFooter ? Self.askFooterHeight : 0)
         let shape = RoundedRectangle(cornerRadius: Self.dropdownCornerRadius, style: .continuous)
-
         return VStack(spacing: 0) {
-            ScrollViewReader { proxy in
-                ScrollView(.vertical, showsIndicators: needsScroll) {
-                    VStack(alignment: .leading, spacing: 0) {
-                        ForEach(Array(sections.enumerated()), id: \.element.id) { index, section in
-                            let isTop = section.id == "top"
-                            if let title = section.title {
-                                Text(verbatim: title)
-                                    .font(.system(size: 12, weight: .medium))
-                                    .foregroundStyle(.secondary)
-                                    .frame(maxWidth: .infinity, alignment: .leading)
-                                    .padding(.horizontal, 10)
-                                    .frame(height: Self.headerTextHeight, alignment: .leading)
-                                    .padding(.top, index == 0 ? Self.headerTopFirst : Self.headerTopOther)
-                                    .padding(.bottom, Self.headerBottom)
-                                    .accessibilityAddTraits(.isHeader)
-                            }
-                            VStack(spacing: 0) {
-                                ForEach(section.rows) { row in
-                                    dropdownRow(row, isSelected: row.id == activeID, isTop: isTop)
-                                }
-                            }
-                        }
-                    }
-                    .padding(Self.panelPadding)
-                }
-                .scrollBounceBehavior(.basedOnSize)
-                .frame(height: min(maxHeight, contentHeight))
-                .onChange(of: activeID, initial: true) { _, id in
-                    if needsScroll, let id { proxy.scrollTo(id) }
-                }
+            scrollingSectionList(
+                sections: sections, activeID: activeID, contentHeight: contentHeight, maxHeight: available,
+                showsIndicators: contentHeight > available, alwaysScroll: false, headingHeight: Self.headerTextHeight,
+                headingInsets: (Self.headerTopFirst, Self.headerTopOther, Self.headerBottom),
+                contentPadding: Self.panelPadding
+            ) { section, row in
+                let isSelected = row.id == activeID
+                OrbitPaletteDropdownRow(
+                    isSelected: isSelected, colorScheme: colorScheme, onSelect: { selectDisplayedRow(row.id) }
+                ) { dropdownRowLabel(row, isSelected: isSelected, isTop: section.id == "top") }
+                .id(row.id)
             }
             if showsAskFooter { askFooter }
         }
         .clipShape(shape)
-        .background(dropdownChrome)
+        .background {
+            Color.clear.orbitFloatingSurface(in: shape, prominence: nil)
+                .background { ResultsPanelAnchor(controller: controller).allowsHitTesting(false) }
+        }
+    }
+
+    @ViewBuilder
+    private func rowTrailingMarks(
+        _ row: DropdownRow, color: Color, monospaced: Bool, showsReturn: Bool
+    ) -> some View {
+        if row.isChecked {
+            Image(systemName: "checkmark").font(.system(size: 11, weight: .semibold)).foregroundStyle(color)
+        }
+        if let shortcut = row.shortcut, !shortcut.isEmpty {
+            let label = Text(verbatim: shortcut).font(.system(size: 11)).foregroundStyle(color)
+            if monospaced { label.monospacedDigit() } else { label }
+        } else if showsReturn {
+            Image(systemName: "return").font(.system(size: 12)).foregroundStyle(color).accessibilityHidden(true)
+        }
     }
 
     private func floatingRowLabel(_ row: DropdownRow, showsReturn: Bool) -> some View {
         HStack(spacing: 16) {
-            OrbitPaletteItemIcon(symbol: row.symbol, faviconData: row.faviconData)
-                .frame(width: 16, height: 16)
-            Text(verbatim: row.title).font(.system(size: 14))
-                .lineLimit(1).truncationMode(.tail)
-                .layoutPriority(1)
+            OrbitPaletteItemIcon(symbol: row.symbol, faviconData: row.faviconData).frame(width: 16, height: 16)
+            Text(verbatim: row.title).font(.system(size: 14)).lineLimit(1).truncationMode(.tail).layoutPriority(1)
             if let subtitle = row.subtitle, !subtitle.isEmpty {
-                Text(verbatim: subtitle).font(.system(size: 12))
-                    .foregroundStyle(.secondary)
+                Text(verbatim: subtitle).font(.system(size: 12)).foregroundStyle(.secondary)
                     .lineLimit(1).truncationMode(.middle)
             }
             Spacer(minLength: 6)
-            Group {
-                if row.isChecked { Image(systemName: "checkmark").font(.system(size: 11, weight: .semibold)) }
-                if let shortcut = row.shortcut, !shortcut.isEmpty {
-                    Text(verbatim: shortcut).font(.system(size: 11))
-                } else if showsReturn {
-                    Image(systemName: "return").font(.system(size: 12)).accessibilityHidden(true)
-                }
-            }
-            .foregroundStyle(.secondary)
+            rowTrailingMarks(row, color: .secondary, monospaced: false, showsReturn: showsReturn)
         }
     }
 
@@ -563,48 +500,22 @@ struct OrbitCommandPaletteOverlay: View {
                 suggestionTitle(row)
                     .font(.system(size: 13, weight: isTop ? .semibold : .regular))
                     .foregroundStyle(isSelected ? Color.white : .primary)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
+                    .lineLimit(1).truncationMode(.tail)
                 if showsSubtitle, let subtitle = row.subtitle {
-                    Text(verbatim: subtitle)
-                        .font(.system(size: 11))
+                    Text(verbatim: subtitle).font(.system(size: 11))
                         .foregroundStyle(isSelected ? Color.white.opacity(0.8) : .secondary)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
+                        .lineLimit(1).truncationMode(.middle)
                 }
             }
             Spacer(minLength: 8)
             if showingHistory, let trailingText = row.trailingText, !trailingText.isEmpty {
-                Text(verbatim: trailingText)
-                    .font(.system(size: 11.5))
-                    .monospacedDigit()
+                Text(verbatim: trailingText).font(.system(size: 11.5)).monospacedDigit()
                     .foregroundStyle(isSelected ? Color.white.opacity(0.78) : Color(nsColor: .tertiaryLabelColor))
-                    .lineLimit(1)
-                    .fixedSize(horizontal: true, vertical: false)
+                    .lineLimit(1).fixedSize(horizontal: true, vertical: false)
             }
-            if row.isChecked {
-                Image(systemName: "checkmark")
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(isSelected ? Color.white : .secondary)
-            }
-            if let shortcut = row.shortcut, !shortcut.isEmpty {
-                Text(verbatim: shortcut)
-                    .font(.system(size: 11))
-                    .monospacedDigit()
-                    .foregroundStyle(isSelected ? Color.white.opacity(0.8) : .secondary)
-            }
+            rowTrailingMarks(
+                row, color: isSelected ? .white.opacity(0.8) : .secondary, monospaced: true, showsReturn: false)
         }
-    }
-
-    private func dropdownRow(_ row: DropdownRow, isSelected: Bool, isTop: Bool) -> some View {
-        OrbitPaletteDropdownRow(
-            isSelected: isSelected,
-            colorScheme: colorScheme,
-            onSelect: { selectDisplayedRow(row.id) }
-        ) {
-            dropdownRowLabel(row, isSelected: isSelected, isTop: isTop)
-        }
-        .id(row.id)
     }
 
     private var askFooter: some View {
@@ -612,21 +523,17 @@ struct OrbitCommandPaletteOverlay: View {
             if let page = currentPageContext {
                 Toggle(
                     page.displayTitle,
-                    isOn: Binding(
-                        get: { controller.attachesActivePage }, set: { controller.attachesActivePage = $0 })
+                    isOn: Binding(get: { controller.attachesActivePage }, set: { controller.attachesActivePage = $0 })
                 )
-                .toggleStyle(.checkbox)
-                .lineLimit(1)
+                .toggleStyle(.checkbox).lineLimit(1)
                 .frame(minWidth: 120, maxWidth: 260, alignment: .leading)
                 .help("Include this page")
             }
             Spacer(minLength: 0)
-            if let ask = ohm?.intelligence?.ask, askHosts.count > 1 {
-                askHostPicker(ask).layoutPriority(1)
-            }
+            if let ask = ohm?.intelligence?.ask, askHosts.count > 1 { askHostPicker(ask).layoutPriority(1) }
         }
         .controlSize(.small)
-        .padding(.horizontal, Self.panelPadding + Self.rowHorizontalPadding)
+        .padding(.horizontal, Self.panelPadding + 6)
         .frame(height: Self.askFooterHeight)
         .overlay(alignment: .top) { Divider().padding(.horizontal, Self.panelPadding) }
     }
@@ -638,7 +545,15 @@ struct OrbitCommandPaletteOverlay: View {
         return ViewThatFits(in: .horizontal) {
             HStack(spacing: 2) {
                 ForEach(hosts) { host in
-                    askHostToggle(host, isSelected: host.id == selected?.id)
+                    let isSelected = host.id == selected?.id
+                    Toggle(
+                        host.name, systemImage: host.isReachable ? host.symbol : "wifi.slash",
+                        isOn: Binding(get: { isSelected }, set: { _ in controller.selectedAskHostID = host.id })
+                    )
+                    .toggleStyle(.button).buttonStyle(.accessoryBar).labelStyle(.titleAndIcon)
+                    .disabled(!host.isReachable)
+                    .help(host.isReachable ? Text("Run on \(host.name) (⌥↑ or ⌥↓)") : Text("\(host.name) is offline."))
+                    .accessibilityLabel(host.isReachable ? Text(verbatim: host.name) : Text("\(host.name) is offline."))
                 }
             }
             .fixedSize()
@@ -648,58 +563,44 @@ struct OrbitCommandPaletteOverlay: View {
         .accessibilityLabel("Run on")
     }
 
-    private func askHostToggle(_ host: BrowserAskHost, isSelected: Bool) -> some View {
-        Toggle(
-            host.name, systemImage: host.isReachable ? host.symbol : "wifi.slash",
-            isOn: Binding(get: { isSelected }, set: { _ in controller.selectedAskHostID = host.id })
-        )
-        .toggleStyle(.button)
-        .buttonStyle(.accessoryBar)
-        .labelStyle(.titleAndIcon)
-        .disabled(!host.isReachable)
-        .help(host.isReachable ? Text("Run on \(host.name) (⌥↑ or ⌥↓)") : Text("\(host.name) is offline."))
-        .accessibilityLabel(host.isReachable ? Text(verbatim: host.name) : Text("\(host.name) is offline."))
-    }
-
     // MARK: - Actions - State & Keyboard
 
+    private func setFlag(_ keyPath: ReferenceWritableKeyPath<OrbitCommandPaletteController, Bool>, _ value: Bool) {
+        if controller[keyPath: keyPath] != value { controller[keyPath: keyPath] = value }
+    }
+
     private func estimatedListHeight(for sections: [DropdownSection]) -> CGFloat {
-        var total = Self.panelPadding * 2
-        for (index, section) in sections.enumerated() {
-            if section.title != nil {
-                total +=
-                    (index == 0 ? Self.headerTopFirst : Self.headerTopOther)
-                    + Self.headerTextHeight
-                    + Self.headerBottom
-            }
-            total += CGFloat(section.rows.count) * Self.rowHeight
+        sections.enumerated().reduce(Self.panelPadding * 2) { total, item in
+            let top = item.offset == 0 ? Self.headerTopFirst : Self.headerTopOther
+            let header = item.element.title == nil ? 0 : top + Self.headerTextHeight + Self.headerBottom
+            return total + header + CGFloat(item.element.rows.count) * Self.rowHeight
         }
-        return total
+    }
+
+    private func resetInputFlags(revealsMatches: Bool, clearModifiers: Bool) {
+        setFlag(\.revealsMatches, revealsMatches)
+        if controller.selectedID != nil { controller.selectedID = nil }
+        setFlag(\.allowsInlineCompletion, false)
+        if clearModifiers {
+            if !controller.heldModifiers.isEmpty { controller.heldModifiers = [] }
+            controller.invalidateResultCaches()
+        }
     }
 
     private func syncOnOpen(flatReset: Bool) {
         if activeMode == .ask { ohm?.activate().ask.refreshHosts() }
-        let nextReveals =
-            activeMode == .ask || showingHistory || (!controller.selectAllOnFocus && !trimmedQuery.isEmpty)
-        if controller.revealsMatches != nextReveals { controller.revealsMatches = nextReveals }
-        if controller.selectedID != nil { controller.selectedID = nil }
-        if controller.allowsInlineCompletion { controller.allowsInlineCompletion = false }
-        if flatReset {
-            if !controller.heldModifiers.isEmpty { controller.heldModifiers = [] }
-            controller.invalidateResultCaches()
-        }
+        resetInputFlags(
+            revealsMatches: activeMode == .ask || showingHistory
+                || (!controller.selectAllOnFocus && !trimmedQuery.isEmpty),
+            clearModifiers: flatReset)
         controller.lastObservedQuery = controller.query
         scheduleSearchRefresh(for: controller.query)
     }
 
     private func resetTransientState() {
-        if controller.revealsMatches { controller.revealsMatches = false }
-        if controller.selectedID != nil { controller.selectedID = nil }
-        if controller.allowsInlineCompletion { controller.allowsInlineCompletion = false }
-        if !controller.heldModifiers.isEmpty { controller.heldModifiers = [] }
+        resetInputFlags(revealsMatches: false, clearModifiers: true)
         controller.lastObservedQuery = ""
         controller.searchEngine.clear()
-        controller.invalidateResultCaches()
     }
 
     private func clearAndDismissForLock() {
@@ -714,13 +615,14 @@ struct OrbitCommandPaletteOverlay: View {
 
     private func moveSelection(by delta: Int) {
         let rows = buildSections().flatMap(\.rows)
-        if !controller.revealsMatches || resolvedSelectedID(in: rows) == nil {
+        let current = resolvedSelectedID(in: rows)
+        if !controller.revealsMatches || current == nil {
             controller.revealsMatches = true
             controller.selectedID = delta < 0 ? rows.last?.id : rows.first?.id
             return
         }
         guard !rows.isEmpty else { return }
-        let idx = resolvedSelectedID(in: rows).flatMap { id in rows.firstIndex { $0.id == id } } ?? 0
+        let idx = current.flatMap { id in rows.firstIndex { $0.id == id } } ?? 0
         controller.selectedID = rows[(idx + delta + rows.count) % rows.count].id
     }
 
@@ -747,10 +649,7 @@ struct OrbitCommandPaletteOverlay: View {
     private func handleReturn(modifiers: NSEvent.ModifierFlags) {
         guard !model.selectedSpaceIsLocked else { return }
         if activeMode == .ask {
-            guard let id = controller.selectedID, id != Self.askRowID else {
-                dispatchAsk(modifiers: modifiers)
-                return
-            }
+            guard let id = controller.selectedID, id != Self.askRowID else { return dispatchAsk(modifiers: modifiers) }
             // A highlighted chat can leave the list. Never send the prompt in its place.
             if let row = buildSections().flatMap(\.rows).first(where: { $0.id == id }) {
                 execute(row, openInNewTab: false)
@@ -777,15 +676,11 @@ struct OrbitCommandPaletteOverlay: View {
         guard !prompt.isEmpty, canUseAsk, let ask = ohm?.activate().ask,
             let target = askHost(in: ask.hosts), target.isReachable
         else { return }
-        let destination = OrbitAskDispatchDestination.resolve(
-            modifiers: modifiers, hasAttachedPage: hasAttachedWebPage)
-        let host = target.id
+        let destination = OrbitAskDispatchDestination.resolve(modifiers: modifiers, hasAttachedPage: hasAttachedWebPage)
         let page = controller.attachesActivePage ? currentPageContext : nil
         let thread = ask.startTask(
-            prompt: prompt, page: page,
-            tabID: page != nil && host == nil ? model.browser.shownTab?.id : nil,
-            spaceID: model.browser.shownSpace?.id, hostDeviceID: host, select: destination == .fullTab
-        )
+            prompt: prompt, page: page, tabID: page != nil && target.id == nil ? model.browser.shownTab?.id : nil,
+            spaceID: model.browser.shownSpace?.id, hostDeviceID: target.id, select: destination == .fullTab)
         controller.clearAskDraft()
         controller.dismiss(restoreFocus: destination == .background)
         switch destination {
@@ -802,16 +697,14 @@ struct OrbitCommandPaletteOverlay: View {
         case .command(let command):
             controller.dismiss(restoreFocus: false)
             command.action()
-        case .ask:
-            dispatchAsk(modifiers: NSEvent.modifierFlags)
+        case .ask: dispatchAsk(modifiers: NSEvent.modifierFlags)
         case .openChat(let threadID):
             controller.dismiss(restoreFocus: false)
             onOpenInTab(threadID)
         case .restoreClosed(let tabID, let spaceID, let fallbackURL):
             let intent = RestoreArchivedTab(
                 workspaceID: model.browser.family.workspaceID, windowID: model.browser.windowID,
-                spaceID: spaceID, tabID: tabID
-            )
+                spaceID: spaceID, tabID: tabID)
             if (try? model.browser.core.send(intent)) != nil {
                 model.pages.select()
                 model.paletteDidCommit()
@@ -828,9 +721,7 @@ struct OrbitCommandPaletteOverlay: View {
 
     private func scheduleSearchRefresh(for text: String) {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard activeMode == .search, !showingHistory, !trimmed.hasPrefix(">"), !model.selectedSpaceIsLocked,
-            let space = model.browser.shownSpace, !model.spaceAccess.isLocked(space)
-        else {
+        guard activeMode == .search, !showingHistory, !trimmed.hasPrefix(">"), let space = unlockedSpace else {
             controller.searchEngine.clear()
             return
         }
@@ -839,16 +730,14 @@ struct OrbitCommandPaletteOverlay: View {
             pageID: activeWebPage?.corePage.id, core: model.browser.core,
             allowsCompletion: controller.allowsInlineCompletion,
             allowsRemoteSuggestions: OrbitCommandPaletteController.allowsSuggestions(
-                text, isPrivate: model.browser.isPrivateBrowsing)
-        )
+                text, isPrivate: model.browser.isPrivateBrowsing))
     }
 
     private func matchedCommands(_ filter: String, allowAll: Bool) -> [OrbitPaletteBrowserCommand] {
         OrbitPaletteBrowserCommands.matched(
             query: filter, allowAllWhenEmpty: allowAll, model: model, activeWebPage: activeWebPage,
             windows: windows, layoutDirection: layoutDirection,
-            onToggleSidebar: onToggleSidebar, onOpenSettings: onOpenSettings
-        )
+            onToggleSidebar: onToggleSidebar, onOpenSettings: onOpenSettings)
     }
 
     static func isNavigationItemAllowed(_ item: OrbitPaletteNavigationItem, in model: BrowserRootModel) -> Bool {
@@ -857,9 +746,24 @@ struct OrbitCommandPaletteOverlay: View {
             isSpaceLocked: model.spaceAccess.isLocked)
     }
 
-    private func buildSections(forDisplay: Bool = false) -> [DropdownSection] {
+    private func inlineCompletionRow(
+        _ c: AddressCompletion, historyMeta: [String: OrbitPaletteHistoryMetadata], favByHost: [String: Data]
+    ) -> DropdownRow {
+        let display = c.typed + c.suffix
+        let key = OrbitPaletteCompletionHelper.historyDedupKey(for: c.accepted)
+        let host = OrbitPaletteCompletionHelper.normalizedHost(for: c.accepted) ?? display
+        return DropdownRow(
+            id: "top-\(c.accepted)", title: historyMeta[key]?.title ?? display, subtitle: host,
+            symbol: "globe", faviconData: favByHost[host], action: .navigation(.openAddress(c.accepted)))
+    }
+
+    private func buildSections(
+        forDisplay: Bool = false, space providedSpace: SpaceModel? = nil,
+        completion providedCompletion: AddressCompletion? = nil
+    ) -> [DropdownSection] {
         guard !model.selectedSpaceIsLocked else { return [] }
-        if activeMode == .ask { return askSections() }
+        let now = Date()
+        if activeMode == .ask { return askSections(now: now) }
         let raw = trimmedQuery
         if !showingHistory && isCommandQuery {
             let rows = matchedCommands(String(raw.dropFirst()), allowAll: true).map(commandRow)
@@ -867,7 +771,8 @@ struct OrbitCommandPaletteOverlay: View {
         }
 
         // An open palette can stay mounted across keystrokes; avoid re-running host icon map scans when nothing needs it.
-        let space = model.browser.shownSpace.flatMap { model.spaceAccess.isLocked($0) ? nil : $0 }
+        let space = providedSpace ?? unlockedSpace
+        let completion = providedCompletion ?? resolveInlineCompletion(in: space)
         let favicons = model.browser.core.state.favicons
         let historyEntries = space?.groupHistory ?? []
         let historyMeta = controller.historyMetadata(for: historyEntries, spaceID: space?.id)
@@ -884,9 +789,8 @@ struct OrbitCommandPaletteOverlay: View {
         } else {
             ranked = controller.searchEngine.rows(for: controller.query)
         }
-        let allowed = ranked.compactMap {
-            OrbitPaletteNavigationItem.map($0, favicons: favicons, includeFolders: true)
-        }.filter { Self.isNavigationItemAllowed($0, in: model) }
+        let allowed = ranked.compactMap { OrbitPaletteNavigationItem.map($0, favicons: favicons, includeFolders: true) }
+            .filter { Self.isNavigationItemAllowed($0, in: model) }
 
         var top: [DropdownRow] = []
         var suggestions: [DropdownRow] = []
@@ -897,77 +801,49 @@ struct OrbitCommandPaletteOverlay: View {
         var excludedHistoryKeys = Set<String>()
         var seenClosed = Set<UUID>()
         var topID: String?
-
-        if let c = activeInlineCompletion {
-            let display = c.typed + c.suffix
+        if let c = completion {
             let key = OrbitPaletteCompletionHelper.historyDedupKey(for: c.accepted)
             if !key.isEmpty { excludedHistoryKeys.insert(key) }
-            let host = OrbitPaletteCompletionHelper.normalizedHost(for: c.accepted) ?? display
-            top.append(
-                DropdownRow(
-                    id: "top-\(c.accepted)",
-                    title: historyMeta[key]?.title ?? display,
-                    subtitle: host,
-                    symbol: "globe",
-                    faviconData: favByHost[host],
-                    action: .navigation(.openAddress(c.accepted))
-                ))
+            top.append(inlineCompletionRow(c, historyMeta: historyMeta, favByHost: favByHost))
         } else if let first = allowed.first,
             [.openAddress, .calculation, .tab, .pinnedTab, .savedTab].contains(first.kind)
                 || (!raw.isEmpty && first.kind == .search)
         {
             topID = first.id
-            if let topURL = OrbitPaletteCompletionHelper.targetURL(of: first.action) {
-                let key = OrbitPaletteCompletionHelper.historyDedupKey(for: topURL)
-                if !key.isEmpty { excludedHistoryKeys.insert(key) }
+            if let key = OrbitPaletteCompletionHelper.targetURL(of: first.action).map(
+                OrbitPaletteCompletionHelper.historyDedupKey), !key.isEmpty
+            {
+                excludedHistoryKeys.insert(key)
             }
             top.append(navRow(first, favicons: favByHost))
         }
-
         for item in allowed where item.id != topID {
             switch item.kind {
             case .search, .searchSuggestion:
                 if suggestions.count < 5 {
-                    suggestions.append(
-                        navRow(item, favicons: favByHost, symbol: "magnifyingglass"))
+                    suggestions.append(navRow(item, favicons: favByHost, symbol: "magnifyingglass"))
                 }
             case .tab, .pinnedTab, .savedTab, .folder, .openAddress, .calculation:
                 if tabs.count < 4 { tabs.append(navRow(item, favicons: favByHost)) }
-            case .history:
-                historyCandidates.append(item)
+            case .history: historyCandidates.append(item)
             case .archivedTab:
                 guard closed.count < 3 else { continue }
-                if case .commitDirect(let commit) = item.action,
-                    case .paletteArchiveTarget(let target) = commit.target
-                {
-                    seenClosed.insert(target.tabID)
+                if case .commitDirect(let c) = item.action, case .paletteArchiveTarget(let t) = c.target {
+                    seenClosed.insert(t.tabID)
                 }
                 closed.append(navRow(item, favicons: favByHost, symbol: "clock.arrow.circlepath"))
-            case .space:
-                spaces.append(navRow(item, favicons: favByHost))
-            default:
-                break
+            case .space: spaces.append(navRow(item, favicons: favByHost))
+            default: break
             }
         }
 
         let groupedHistory = OrbitPaletteCompletionHelper.groupedHistoryItems(
-            from: historyCandidates,
-            excludedKeys: excludedHistoryKeys,
-            metadataByKey: historyMeta,
-            faviconByHost: favByHost,
-            limit: 6
-        )
-        var history: [DropdownRow] = groupedHistory.map { entry in
-            let title = entry.title.isEmpty ? (entry.host ?? entry.key) : entry.title
-            return DropdownRow(
-                id: entry.id,
-                title: title,
-                subtitle: entry.host,
-                trailingText: showingHistory ? historyDateLabel(entry.lastVisitedAt) : nil,
-                symbol: "clock",
-                faviconData: entry.faviconData,
-                action: .navigation(entry.action)
-            )
+            from: historyCandidates, excludedKeys: excludedHistoryKeys,
+            metadataByKey: historyMeta, faviconByHost: favByHost, limit: 6)
+        var history = groupedHistory.map { entry in
+            historyRow(
+                id: entry.id, title: entry.title.isEmpty ? (entry.host ?? entry.key) : entry.title,
+                host: entry.host, date: entry.lastVisitedAt, now: now, favicon: entry.faviconData, action: entry.action)
         }
         var seenHistory = excludedHistoryKeys.union(groupedHistory.map(\.key))
 
@@ -984,31 +860,21 @@ struct OrbitCommandPaletteOverlay: View {
                 guard !key.isEmpty, seenHistory.insert(key).inserted else { continue }
                 let host = OrbitPaletteCompletionHelper.normalizedHost(for: entry.url)
                 let meta = historyMeta[key]
-                let title = meta?.title ?? host ?? entry.url
                 history.append(
-                    DropdownRow(
-                        id: "hist-url-\(key)",
-                        title: title,
-                        subtitle: host,
-                        trailingText: showingHistory
-                            ? historyDateLabel(meta?.lastVisitedAt ?? entry.lastVisitedAt) : nil,
-                        symbol: "clock",
-                        faviconData: host.flatMap { favByHost[$0] },
-                        action: .navigation(.openAddress(entry.url))
-                    ))
+                    historyRow(
+                        id: "hist-url-\(key)", title: meta?.title ?? host ?? entry.url, host: host,
+                        date: meta?.lastVisitedAt ?? entry.lastVisitedAt, now: now,
+                        favicon: host.flatMap { favByHost[$0] }, action: .openAddress(entry.url)))
             }
             if showingHistory {
                 return [
                     DropdownSection(
-                        id: "hist",
-                        title: history.isEmpty ? String(localized: "No History") : String(localized: "History"),
-                        rows: history)
+                        id: "hist", title: String(localized: history.isEmpty ? "No History" : "History"), rows: history)
                 ]
             }
             for entry in space.archive.entries.sorted(by: { $0.archivedAt > $1.archivedAt }) where closed.count < 3 {
                 guard seenClosed.insert(entry.tab.id).inserted else { continue }
-                let url = entry.tab.url
-                let host = url.flatMap(OrbitPaletteCompletionHelper.normalizedHost(for:))
+                let host = entry.tab.url.flatMap(OrbitPaletteCompletionHelper.normalizedHost(for:))
                 let title = entry.tab.title.trimmingCharacters(in: .whitespacesAndNewlines)
                 closed.append(
                     DropdownRow(
@@ -1016,80 +882,79 @@ struct OrbitCommandPaletteOverlay: View {
                         title: title.isEmpty ? (host ?? String(localized: "Closed Tab")) : title,
                         subtitle: host, symbol: "clock.arrow.circlepath",
                         faviconData: favicons.icon(of: entry.tab.id)?.data ?? host.flatMap { favByHost[$0] },
-                        action: .restoreClosed(tabID: entry.tab.id, spaceID: space.id, fallbackURL: url)
-                    ))
+                        action: .restoreClosed(tabID: entry.tab.id, spaceID: space.id, fallbackURL: entry.tab.url)))
             }
         }
 
-        let chats = askChats(matching: raw).prefix(3).map(chatRow)
-
+        let chats = askChats(matching: raw).prefix(3).map { chatRow($0, now: now) }
         if top.isEmpty && !raw.isEmpty {
             let isURL = OrbitCommandPaletteController.looksLikeAddress(raw)
             top.append(
                 DropdownRow(
                     id: "direct-\(raw)", title: isURL ? raw : "Search for “\(raw)”",
-                    symbol: isURL ? "globe" : "magnifyingglass", action: .navigation(.openAddress(raw))
-                ))
+                    symbol: isURL ? "globe" : "magnifyingglass", action: .navigation(.openAddress(raw))))
         }
 
-        var sections: [DropdownSection] = []
-        func add(_ id: String, _ title: String?, _ rows: [DropdownRow]) {
-            if !rows.isEmpty { sections.append(DropdownSection(id: id, title: title, rows: rows)) }
-        }
-        add("top", nil, top)
-        add("sug", floating ? nil : String(localized: "Search Suggestions"), suggestions)
-        add("tabs", String(localized: "Open Tabs"), tabs)
-        add("hist", String(localized: "History"), history)
-        add("chats", String(localized: "Recent Chats"), chats)
-        add("spaces", String(localized: "Spaces"), spaces)
-        add("closed", String(localized: "Closed"), closed)
-        if raw.count >= 2 && !OrbitCommandPaletteController.looksLikeAddress(raw) && activeInlineCompletion == nil,
-            let cmd = matchedCommands(raw, allowAll: false).first
-        {
-            add("cmd", String(localized: "Actions"), [commandRow(cmd)])
-        }
-        return sections
+        let actionRow: [DropdownRow] =
+            raw.count >= 2 && !OrbitCommandPaletteController.looksLikeAddress(raw) && completion == nil
+            ? matchedCommands(raw, allowAll: false).first.map { [commandRow($0)] } ?? [] : []
+        let specs: [(String, String?, [DropdownRow])] = [
+            ("top", nil, top), ("sug", floating ? nil : String(localized: "Search Suggestions"), suggestions),
+            ("tabs", String(localized: "Open Tabs"), tabs), ("hist", String(localized: "History"), history),
+            ("chats", String(localized: "Recent Chats"), chats), ("spaces", String(localized: "Spaces"), spaces),
+            ("closed", String(localized: "Closed"), closed), ("cmd", String(localized: "Actions"), actionRow),
+        ]
+        return specs.compactMap { $2.isEmpty ? nil : DropdownSection(id: $0, title: $1, rows: $2) }
     }
 
-    private func askSections() -> [DropdownSection] {
+    private func historyRow(
+        id: String, title: String, host: String?, date: Date?, now: Date, favicon: Data?,
+        action: OrbitPaletteNavigationAction
+    ) -> DropdownRow {
+        DropdownRow(
+            id: id, title: title, subtitle: host, trailingText: showingHistory ? historyDateLabel(date, now: now) : nil,
+            symbol: "clock", faviconData: favicon, action: .navigation(action))
+    }
+
+    private func askSections(now: Date) -> [DropdownSection] {
         let prompt = trimmedQuery
-        var sections: [DropdownSection] = []
-        if !prompt.isEmpty {
-            let offline = askHost(in: askHosts).flatMap {
-                $0.isReachable ? nil : String(localized: "\($0.name) is offline.")
-            }
-            let destination = OrbitAskDispatchDestination.resolve(
-                modifiers: controller.heldModifiers, hasAttachedPage: hasAttachedWebPage)
-            sections.append(
+        guard !prompt.isEmpty else {
+            let chats = askChats().prefix(5)
+            return [
                 DropdownSection(
-                    id: "top", title: nil,
-                    rows: [
-                        DropdownRow(
-                            id: Self.askRowID, title: String(localized: "Ask “\(prompt)”"),
-                            subtitle: offline ?? destination.title,
-                            symbol: offline == nil ? "sparkles" : "wifi.slash", action: .ask)
-                    ]))
+                    id: "chats", title: String(localized: chats.isEmpty ? "No Recent Chats" : "Recent Chats"),
+                    rows: chats.map { chatRow($0, now: now) })
+            ]
         }
-        // A prompt rarely names an old chat, so keep a few recent ones in reach.
-        let matches = prompt.isEmpty ? [] : askChats(matching: prompt)
-        let chats = matches.isEmpty ? askChats().prefix(prompt.isEmpty ? 5 : 3) : matches.prefix(5)
+        let offline = askHost(in: askHosts).flatMap {
+            $0.isReachable ? nil : String(localized: "\($0.name) is offline.")
+        }
+        let destination = OrbitAskDispatchDestination.resolve(
+            modifiers: controller.heldModifiers, hasAttachedPage: hasAttachedWebPage)
+        var sections = [
+            DropdownSection(
+                id: "top", title: nil,
+                rows: [
+                    DropdownRow(
+                        id: Self.askRowID, title: String(localized: "Ask “\(prompt)”"),
+                        subtitle: offline ?? destination.title,
+                        symbol: offline == nil ? "sparkles" : "wifi.slash", action: .ask)
+                ])
+        ]
+        let matches = askChats(matching: prompt)
+        let chats = matches.isEmpty ? askChats().prefix(3) : matches.prefix(5)
         if !chats.isEmpty {
             sections.append(
                 DropdownSection(
-                    id: "chats",
-                    title: matches.isEmpty ? String(localized: "Recent Chats") : String(localized: "Matching Chats"),
-                    rows: chats.map(chatRow)))
-        } else if prompt.isEmpty {
-            sections.append(DropdownSection(id: "chats", title: String(localized: "No Recent Chats"), rows: []))
+                    id: "chats", title: String(localized: matches.isEmpty ? "Recent Chats" : "Matching Chats"),
+                    rows: chats.map { chatRow($0, now: now) }))
         }
         return sections
     }
 
     /// Every Space's chats whose title or site contains `text`, or this one's when it is empty.
     private func askChats(matching text: String = "") -> [BrowserAskThread] {
-        guard canUseAsk, let ask = ohm?.intelligence?.ask, let space = model.browser.shownSpace,
-            !model.spaceAccess.isLocked(space)
-        else { return [] }
+        guard canUseAsk, let ask = ohm?.intelligence?.ask, let space = unlockedSpace else { return [] }
         guard !text.isEmpty else { return ask.chats(in: space.id) }
         return ask.visibleThreads.filter {
             !$0.turns.isEmpty && $0.title.localizedCaseInsensitiveContains(text)
@@ -1097,32 +962,28 @@ struct OrbitCommandPaletteOverlay: View {
         }
     }
 
-    private func chatRow(_ thread: BrowserAskThread) -> DropdownRow {
+    private func chatRow(_ thread: BrowserAskThread, now: Date) -> DropdownRow {
         let status = thread.lifecycleState
         let details = [
             activeMode == .ask && status.surfacesInShellStatus ? status.title : nil,
             (ohm?.intelligence?.ask).flatMap { model.browser.otherSpace(of: thread, in: $0)?.settings.name },
             thread.contextLabel,
-            historyDateLabel(thread.updatedAt),
+            historyDateLabel(thread.updatedAt, now: now),
         ].compactMap { $0 }.filter { !$0.isEmpty }
         return DropdownRow(
             id: "chat-\(thread.id.uuidString)",
             title: thread.title.isEmpty ? String(localized: "Chat") : thread.title,
-            subtitle: details.joined(separator: " • "),
-            symbol: "bubble.left.and.text.bubble.right",
-            action: .openChat(thread.id)
-        )
+            subtitle: details.joined(separator: " • "), symbol: "bubble.left.and.text.bubble.right",
+            action: .openChat(thread.id))
     }
 
-    private func navRow(
-        _ item: OrbitPaletteNavigationItem, favicons: [String: Data], symbol: String? = nil
-    ) -> DropdownRow {
+    private func navRow(_ item: OrbitPaletteNavigationItem, favicons: [String: Data], symbol: String? = nil)
+        -> DropdownRow
+    {
         let host: String? =
             if item.kind == .search || item.kind == .searchSuggestion {
                 nil
-            } else if item.subtitle == nil, case .switchToTab(let tabID) = item.action,
-                let space = model.browser.shownSpace, !model.spaceAccess.isLocked(space)
-            {
+            } else if item.subtitle == nil, case .switchToTab(let tabID) = item.action, let space = unlockedSpace {
                 space.shownTab(tabID)?.url.flatMap(OrbitPaletteCompletionHelper.normalizedHost(for:))
             } else {
                 item.subtitle.flatMap { $0.isEmpty ? nil : OrbitPaletteNavigationItem.stripWWW($0.lowercased()) }
@@ -1130,25 +991,19 @@ struct OrbitCommandPaletteOverlay: View {
                         OrbitPaletteCompletionHelper.normalizedHost(for:))
             }
         return DropdownRow(
-            id: item.id,
-            title: item.title,
-            subtitle: item.subtitle ?? (floating ? nil : host),
-            symbol: symbol ?? item.symbol,
-            faviconData: item.faviconData ?? host.flatMap { favicons[$0] },
-            action: .navigation(item.action)
-        )
+            id: item.id, title: item.title, subtitle: item.subtitle ?? (floating ? nil : host),
+            symbol: symbol ?? item.symbol, faviconData: item.faviconData ?? host.flatMap { favicons[$0] },
+            action: .navigation(item.action))
     }
 
     private func commandRow(_ cmd: OrbitPaletteBrowserCommand) -> DropdownRow {
         DropdownRow(
-            id: cmd.id, title: cmd.title, symbol: cmd.symbol,
-            shortcut: cmd.shortcut, isChecked: cmd.isOn, action: .command(cmd)
-        )
+            id: cmd.id, title: cmd.title, symbol: cmd.symbol, shortcut: cmd.shortcut, isChecked: cmd.isOn,
+            action: .command(cmd))
     }
 
-    private func historyDateLabel(_ date: Date?) -> String? {
-        guard let date else { return nil }
-        return Self.relativeTime.localizedString(for: date, relativeTo: Date())
+    private func historyDateLabel(_ date: Date?, now: Date) -> String? {
+        date.map { Self.relativeTime.localizedString(for: $0, relativeTo: now) }
     }
 }
 
@@ -1175,12 +1030,8 @@ private struct ToolbarFieldAnchor: NSViewRepresentable {
     final class AnchorView: OrbitEventMonitorView {
         weak var controller: OrbitCommandPaletteController?
         var isActive = false {
-            didSet {
-                guard isActive != oldValue else { return }
-                updateObservation()
-            }
+            didSet { if isActive != oldValue { updateObservation() } }
         }
-        private var observedWindow: NSWindow?
 
         override var events: NSEvent.EventTypeMask { [.leftMouseDown, .rightMouseDown, .otherMouseDown] }
 
@@ -1199,36 +1050,23 @@ private struct ToolbarFieldAnchor: NSViewRepresentable {
             return false
         }
 
-        override func viewDidMoveToWindow() {
-            updateObservation()
-        }
+        override func viewDidMoveToWindow() { updateObservation() }
 
         func stopObserving() {
             stop()
-            let center = NotificationCenter.default
-            if let observedWindow {
-                center.removeObserver(self, name: NSWindow.didResizeNotification, object: observedWindow)
-                self.observedWindow = nil
-            }
-            center.removeObserver(self, name: NSView.frameDidChangeNotification, object: self)
+            NotificationCenter.default.removeObserver(self)
         }
 
         private func updateObservation() {
             stopObserving()
             guard isActive, let window else { return }
             super.viewDidMoveToWindow()
-            observedWindow = window
             postsFrameChangedNotifications = true
             let center = NotificationCenter.default
-            center.addObserver(
-                self, selector: #selector(measure), name: NSWindow.didResizeNotification, object: window)
+            center.addObserver(self, selector: #selector(measure), name: NSWindow.didResizeNotification, object: window)
             center.addObserver(
                 self, selector: #selector(measure), name: NSView.frameDidChangeNotification, object: self)
-            if bounds.width > 0 {
-                measure()
-            } else {
-                DispatchQueue.main.async { [weak self] in self?.measure() }
-            }
+            if bounds.width > 0 { measure() } else { DispatchQueue.main.async { [weak self] in self?.measure() } }
         }
 
         override func layout() {
@@ -1250,24 +1088,20 @@ private struct OrbitPaletteDropdownRow<Label: View>: View {
     let colorScheme: ColorScheme
     let onSelect: () -> Void
     @ViewBuilder let label: () -> Label
-
     @State private var isHovered = false
 
     var body: some View {
-        let rowShape = RoundedRectangle(cornerRadius: 11, style: .continuous)
+        let shape = RoundedRectangle(cornerRadius: 11, style: .continuous)
         Button(action: onSelect) {
-            label()
-                .padding(.horizontal, 6)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .frame(height: 40)
-                .contentShape(rowShape)
+            label().padding(.horizontal, 6).frame(maxWidth: .infinity, alignment: .leading).frame(height: 40)
+                .contentShape(shape)
         }
         .buttonStyle(.plain)
         .background {
             if isSelected {
-                rowShape.fill(Color.accentColor)
+                shape.fill(Color.accentColor)
             } else if isHovered {
-                rowShape.fill(Color.primary.opacity(colorScheme == .dark ? 0.08 : 0.05))
+                shape.fill(Color.primary.opacity(colorScheme == .dark ? 0.08 : 0.05))
             }
         }
         .onHover { isHovered = $0 }
@@ -1277,12 +1111,10 @@ private struct OrbitPaletteDropdownRow<Label: View>: View {
 
 private struct ResultsPanelAnchor: NSViewRepresentable {
     let controller: OrbitCommandPaletteController
-
     func makeNSView(context: Context) -> NSView {
         let view = NSView()
         controller.resultsPanel = view
         return view
     }
-
     func updateNSView(_ view: NSView, context: Context) {}
 }

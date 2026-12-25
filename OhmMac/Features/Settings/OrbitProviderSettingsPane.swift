@@ -17,28 +17,24 @@ private enum ProviderField: Hashable {
     func patch(from raw: String, provider: RemoteProviderStatus) -> RemoteProviderSettingsPatch? {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         var patch = RemoteProviderSettingsPatch(providerID: provider.id)
+        func set(_ current: String?, _ target: WritableKeyPath<RemoteProviderSettingsPatch, String?>) -> Bool {
+            guard trimmed != (current ?? "") else { return false }
+            patch[keyPath: target] = trimmed
+            return true
+        }
         switch self {
         case .displayName:
             guard trimmed != (provider.displayNameOverride ?? provider.title) else { return nil }
             patch.displayNameOverride = (trimmed.isEmpty || trimmed == provider.title) ? "" : trimmed
-        case .customPath:
-            guard trimmed != (provider.customBinaryPath ?? "") else { return nil }
-            patch.customBinaryPath = trimmed
+        case .customPath: guard set(provider.customBinaryPath, \.customBinaryPath) else { return nil }
         case .customArgs:
             let parsed = ProviderDraft.parseArguments(raw)
             guard parsed != (provider.customArguments ?? []) else { return nil }
             patch.customArguments = parsed
-        case .homePath:
-            guard trimmed != (provider.homePath ?? "") else { return nil }
-            patch.homePath = trimmed
-        case .gcpProject:
-            guard trimmed != (provider.gcpProject ?? "") else { return nil }
-            patch.gcpProject = trimmed
-        case .gcpLocation:
-            guard trimmed != (provider.gcpLocation ?? "") else { return nil }
-            patch.gcpLocation = trimmed
-        case .apiKey:
-            return nil
+        case .homePath: guard set(provider.homePath, \.homePath) else { return nil }
+        case .gcpProject: guard set(provider.gcpProject, \.gcpProject) else { return nil }
+        case .gcpLocation: guard set(provider.gcpLocation, \.gcpLocation) else { return nil }
+        case .apiKey: return nil
         }
         return patch
     }
@@ -47,11 +43,11 @@ private enum ProviderField: Hashable {
 extension RemoteProviderStatus {
     fileprivate var dotColor: Color {
         if isInstalled, !isEnabled { return .secondary.opacity(0.55) }
-        switch state {
-        case .authenticated: return OhmStatusTone.success.color
-        case .configured, .unauthenticated: return OhmStatusTone.warning.color
-        case .unavailable, .broken: return OhmStatusTone.danger.color.opacity(0.85)
-        case .unknown, .timedOut: return .secondary.opacity(0.65)
+        return switch state {
+        case .authenticated: OhmStatusTone.success.color
+        case .configured, .unauthenticated: OhmStatusTone.warning.color
+        case .unavailable, .broken: OhmStatusTone.danger.color.opacity(0.85)
+        case .unknown, .timedOut: .secondary.opacity(0.65)
         }
     }
 }
@@ -157,25 +153,11 @@ struct OrbitProviderSettingsPane<General: View>: View {
 
     /// Whether accounts, paths and added providers show, which belong to the one Mac they are on.
     private var isThisMac: Bool { settingsScope == .thisMac }
-
     private var isAuthBusy: Bool { authController.isBusy || isPreparingAuth }
-
     private var providers: [RemoteProviderStatus] { providerSnapshot?.providers ?? [] }
-
-    private var catalog: [RemoteProviderCatalogEntry] {
-        providerSnapshot?.catalog ?? LocalProviderSettingsService.catalogEntries
-    }
-
-    private var selectedProvider: RemoteProviderStatus? {
-        selectedProviderID.flatMap { id in providers.first { $0.id == id } }
-    }
-
-    private var questionTitle: Text {
-        switch question {
-        case .signOut(let provider): Text("Sign out of \(provider.title)?")
-        case .remove(let provider): Text("Remove \(provider.title)?")
-        case nil: Text(verbatim: "")
-        }
+    private var selectedProvider: RemoteProviderStatus? { providers.first { $0.id == selectedProviderID } }
+    private func supportsInAppAuth(_ kindID: String) -> Bool {
+        kindID == "antigravity" || kindID == "codex" || kindID == "claude"
     }
 
     // MARK: - Body
@@ -185,11 +167,7 @@ struct OrbitProviderSettingsPane<General: View>: View {
             providerList
         } detail: {
             ScrollView {
-                if let selectedProvider {
-                    providerDetail(selectedProvider)
-                } else {
-                    OrbitSettingsForm { general }
-                }
+                if let selectedProvider { providerDetail(selectedProvider) } else { OrbitSettingsForm { general } }
             }
             .scrollBounceBehavior(.basedOnSize)
         } footer: {
@@ -210,26 +188,30 @@ struct OrbitProviderSettingsPane<General: View>: View {
                 commitFocusedField(previous, for: selected)
             }
         }
-        .sheet(isPresented: $showsDetails) {
-            if let selectedProvider { detailsSheet(selectedProvider) }
-        }
+        .sheet(isPresented: $showsDetails) { if let selectedProvider { detailsSheet(selectedProvider) } }
         .sheet(isPresented: $addsCustomProvider) { CustomProviderSheet { addProvider($0) } }
-        .confirmationDialog(questionTitle, isPresented: .isPresent($question), titleVisibility: .visible) {
+        .confirmationDialog(
+            question.map {
+                switch $0 {
+                case .signOut(let p): Text("Sign out of \(p.title)?")
+                case .remove(let p): Text("Remove \(p.title)?")
+                }
+            } ?? Text(verbatim: ""),
+            isPresented: .isPresent($question), titleVisibility: .visible
+        ) {
             switch question {
-            case .signOut(let provider):
-                Button("Sign out", role: .destructive) { performSignOut(for: provider) }
-            case .remove(let provider):
-                Button("Remove", role: .destructive) { remove(provider) }
+            case .signOut(let p): Button("Sign out", role: .destructive) { performSignOut(for: p) }
+            case .remove(let p): Button("Remove", role: .destructive) { remove(p) }
             case nil: EmptyView()
             }
             Button("Cancel", role: .cancel) {}
         } message: {
             switch question {
-            case .signOut(let provider):
+            case .signOut(let p):
                 Text(
-                    "Sign out of \(provider.title)? This signs out of the \(provider.title) CLI everywhere on this Mac unless a separate config directory is set."
+                    "Sign out of \(p.title)? This signs out of the \(p.title) CLI everywhere on this Mac unless a separate config directory is set."
                 )
-            case .remove(let provider): Text("This removes \(provider.title) from your Ohm provider list.")
+            case .remove(let p): Text("This removes \(p.title) from your Ohm provider list.")
             case nil: EmptyView()
             }
         }
@@ -248,15 +230,10 @@ struct OrbitProviderSettingsPane<General: View>: View {
         List(
             selection: Binding(
                 get: { selectedProvider?.id ?? "" },
-                set: { id in
-                    if id != selectedProviderID { select(providers.first { $0.id == id }) }
-                })
+                set: { id in if id != selectedProviderID { select(providers.first { $0.id == id }) } })
         ) {
             Label("General", systemImage: "gearshape")
-                .listItemTint(.monochrome)
-                .frame(height: 32)
-                .listRowSeparator(.hidden)
-                .tag("")
+                .listItemTint(.monochrome).frame(height: 32).listRowSeparator(.hidden).tag("")
             Section("Providers") {
                 ForEach(providers) { row($0) }
                 if providers.isEmpty, !isCheckingProviders {
@@ -273,37 +250,46 @@ struct OrbitProviderSettingsPane<General: View>: View {
                 "Enable \(provider.title)",
                 isOn: Binding(
                     get: { isOn },
-                    set: { sendPatch(RemoteProviderSettingsPatch(providerID: provider.id, isEnabled: $0)) }
-                )
+                    set: { sendPatch(RemoteProviderSettingsPatch(providerID: provider.id, isEnabled: $0)) })
             )
             .labelsHidden()
             .disabled(!provider.isInstalled && provider.customBinaryPath == nil)
-            OrbitProviderIcon(
-                providerID: provider.baseKindID, fallbackSymbol: provider.symbol, size: 20, muted: !isOn
-            )
-            .frame(width: 24)
+            OrbitProviderIcon(providerID: provider.baseKindID, fallbackSymbol: provider.symbol, size: 20, muted: !isOn)
+                .frame(width: 24)
             Text(verbatim: provider.title).lineLimit(1)
         }
-        .frame(height: 32)
-        .listRowSeparator(.hidden)
+        .frame(height: 32).listRowSeparator(.hidden)
     }
 
     @ViewBuilder
     private var listControls: some View {
-        Menu("Add Provider", systemImage: "plus") { addProviderMenuItems }
-            .orbitSettingsListButton()
-            .menuIndicator(.hidden)
-            .fixedSize()
-            .help("Add Provider")
-            .disabled(!isThisMac)
+        Menu("Add Provider", systemImage: "plus") {
+            Group {
+                ForEach(providerSnapshot?.catalog ?? LocalProviderSettingsService.catalogEntries) { entry in
+                    Button {
+                        addProvider(RemoteProviderSettingsPatch(addProviderKindID: entry.id), fallbackID: entry.id)
+                    } label: {
+                        Label(entry.title, systemImage: entry.symbol)
+                    }
+                }
+                Divider()
+                Button("Custom Agent…", systemImage: "terminal") { addsCustomProvider = true }
+            }
+            .labelStyle(.titleAndIcon)
+        }
+        .orbitSettingsListButton().menuIndicator(.hidden).fixedSize().help("Add Provider").disabled(!isThisMac)
         Button("Remove Provider", systemImage: "minus") { question = selectedProvider.map(Question.remove) }
-            .orbitSettingsListButton()
-            .help("Remove Provider")
+            .orbitSettingsListButton().help("Remove Provider")
             .disabled(!isThisMac || selectedProvider?.isRemovable != true)
         Button("Check Again", systemImage: "arrow.clockwise") { requestRefresh() }
-            .orbitSettingsListButton()
-            .help(checkedCaption)
-            .disabled(isCheckingProviders)
+            .orbitSettingsListButton().disabled(isCheckingProviders)
+            .help(
+                providerSnapshot.map {
+                    String(
+                        localized:
+                            "Recheck providers. Last checked \($0.checkedAt.formatted(date: .omitted, time: .shortened))."
+                    )
+                } ?? String(localized: "Recheck providers"))
         if isCheckingProviders { ProgressView().controlSize(.small) }
         OrbitSettingsCaption(failure: scopeNotice)
     }
@@ -315,10 +301,10 @@ struct OrbitProviderSettingsPane<General: View>: View {
                     providerID: provider.baseKindID, fallbackSymbol: provider.symbol, size: 48,
                     muted: !(provider.isEnabled && provider.isInstalled))
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(verbatim: [provider.title, provider.version].compactMap(\.self).joined(separator: " "))
-                        .font(.headline)
+                    Text(verbatim: [provider.title, provider.version].compactMap(\.self).joined(separator: " ")).font(
+                        .headline)
                     HStack(spacing: 5) {
-                        statusDot(for: provider, size: 6)
+                        Circle().fill(provider.dotColor).frame(width: 6, height: 6)
                         Text(verbatim: provider.compactStatusLine).foregroundStyle(.secondary)
                     }
                 }
@@ -333,19 +319,17 @@ struct OrbitProviderSettingsPane<General: View>: View {
         let activeModel =
             provider.models.first { $0.id == provider.defaultModelID }
             ?? provider.models.first(where: \.isDefault) ?? provider.models.first
-        let supportsInAppAuth = isThisMac && ["antigravity", "codex", "claude"].contains(provider.baseKindID)
 
         if provider.state == .unavailable,
             let descriptor = HarnessProviderDescriptor.descriptor(forIDOrBinary: provider.baseKindID)
         {
             Text(verbatim: descriptor.installHint).foregroundStyle(.secondary).textSelection(.enabled)
         }
-        if supportsInAppAuth {
+        if isThisMac && supportsInAppAuth(provider.baseKindID) {
             providerAuthRows(provider)
         } else if provider.state == .unauthenticated, let command = provider.signInHint {
             Text("To sign in, run “\(command)” in Terminal.").foregroundStyle(.secondary)
         }
-
         if !provider.models.isEmpty {
             OrbitSettingsPopUp(
                 "Default model",
@@ -358,12 +342,9 @@ struct OrbitProviderSettingsPane<General: View>: View {
                                 defaultEffortID: provider.models.first { $0.id == nextID }?.defaultEffortID))
                     }),
                 width: OrbitSettingsMetrics.fieldWidth
-            ) {
-                ForEach(provider.models) { Text($0.title).tag($0.id) }
-            }
+            ) { ForEach(provider.models) { Text($0.title).tag($0.id) } }
             .orbitSettingsGroup()
         }
-
         if let activeModel, activeModel.efforts.count > 1 {
             OrbitSettingsPopUp(
                 "Effort",
@@ -371,25 +352,20 @@ struct OrbitProviderSettingsPane<General: View>: View {
                     get: { provider.defaultEffortID ?? activeModel.defaultEffortID ?? "" },
                     set: { sendPatch(RemoteProviderSettingsPatch(providerID: provider.id, defaultEffortID: $0)) }),
                 width: OrbitSettingsMetrics.fieldWidth
-            ) {
-                ForEach(activeModel.efforts) { Text($0.title).tag($0.id) }
-            }
+            ) { ForEach(activeModel.efforts) { Text($0.title).tag($0.id) } }
         }
-
         Button("Details…") { showsDetails = true }.orbitSettingsGroup()
     }
 
     /// The provider's name in Ohm, and what few people change.
     private func detailsSheet(_ provider: RemoteProviderStatus) -> some View {
         let hasOverrides =
-            [provider.displayNameOverride, provider.defaultModelID, provider.defaultEffortID]
-            .contains { $0 != nil }
+            [provider.displayNameOverride, provider.defaultModelID, provider.defaultEffortID].contains { $0 != nil }
             || [provider.customBinaryPath, provider.homePath, provider.gcpProject, provider.gcpLocation]
                 .contains { $0?.isEmpty == false }
             || provider.customArguments?.isEmpty == false
             || (provider.authMethod?.isEmpty == false && provider.baseKindID != "antigravity")
             || provider.hasAPIKey
-
         return OrbitSettingsSheet(height: nil) {
             OrbitSettingsForm(margin: 0) {
                 fieldRow(.displayName, title: "Display name", placeholder: provider.title, provider: provider)
@@ -414,51 +390,25 @@ struct OrbitProviderSettingsPane<General: View>: View {
     @ViewBuilder
     private func localRows(_ provider: RemoteProviderStatus) -> some View {
         if provider.baseKindID == "codex" || provider.baseKindID == "claude" {
-            pathFieldRow(
+            fieldRow(
                 .homePath, title: "Config directory",
-                placeholder: provider.baseKindID == "codex" ? "~/.codex" : "~/.claude",
-                directories: true, resetHelp: "Use default config directory",
-                savedValue: provider.homePath, helpText: HarnessDiscovery.expandTildePath(draft[.homePath]) ?? "",
-                provider: provider)
+                placeholder: provider.baseKindID == "codex" ? "~/.codex" : "~/.claude", provider: provider,
+                resetHelp: "Use default config directory",
+                showsReset: !draft[.homePath].isEmpty || provider.homePath != nil,
+                helpText: HarnessDiscovery.expandTildePath(draft[.homePath]) ?? "", directories: true)
         }
-        pathFieldRow(
+        fieldRow(
             .customPath, title: "CLI path", placeholder: provider.detectedBinaryPath ?? "Auto-detected from PATH",
-            directories: false, resetHelp: "Use auto-detected CLI path", savedValue: provider.customBinaryPath,
+            provider: provider, resetHelp: "Use auto-detected CLI path",
+            showsReset: !draft[.customPath].isEmpty || provider.customBinaryPath != nil,
             helpText: HarnessDiscovery.expandTildePath(draft[.customPath]) ?? provider.detectedBinaryPath ?? "",
-            provider: provider)
+            directories: false)
         if provider.supportsCustomArguments {
             fieldRow(
                 .customArgs, title: "Arguments",
                 placeholder: provider.defaultArguments.isEmpty
-                    ? "None" : provider.defaultArguments.joined(separator: " "),
-                provider: provider)
+                    ? "None" : provider.defaultArguments.joined(separator: " "), provider: provider)
         }
-    }
-
-    private func pathFieldRow(
-        _ field: ProviderField, title: LocalizedStringResource, placeholder: String, directories: Bool,
-        resetHelp: LocalizedStringKey, savedValue: String?, helpText: String, provider: RemoteProviderStatus
-    ) -> some View {
-        fieldRow(
-            field, title: title, placeholder: placeholder, provider: provider, resetHelp: resetHelp,
-            showsReset: !draft[field].isEmpty || savedValue != nil, helpText: helpText,
-            onChoose: { choosePath(for: field, directories: directories, provider: provider) },
-            onReset: { resetField(field, for: provider) })
-    }
-
-    private var addProviderMenuItems: some View {
-        Group {
-            ForEach(catalog) { entry in
-                Button {
-                    addProvider(RemoteProviderSettingsPatch(addProviderKindID: entry.id), fallbackID: entry.id)
-                } label: {
-                    Label(entry.title, systemImage: entry.symbol)
-                }
-            }
-            Divider()
-            Button("Custom Agent…", systemImage: "terminal") { addsCustomProvider = true }
-        }
-        .labelStyle(.titleAndIcon)
     }
 
     private func addProvider(_ patch: RemoteProviderSettingsPatch, fallbackID: String? = nil) {
@@ -466,8 +416,8 @@ struct OrbitProviderSettingsPane<General: View>: View {
             let beforeIDs = Set(providers.map(\.id))
             await applyPatch(patch)
             let target =
-                providers.first(where: { !beforeIDs.contains($0.id) })
-                ?? fallbackID.flatMap { id in providers.first(where: { $0.id == id }) }
+                providers.first { !beforeIDs.contains($0.id) }
+                ?? fallbackID.flatMap { id in providers.first { $0.id == id } }
             if let target { select(target) }
         }
     }
@@ -493,12 +443,6 @@ struct OrbitProviderSettingsPane<General: View>: View {
         authController.resetIfIdle(for: provider.id)
     }
 
-    private func statusDot(for provider: RemoteProviderStatus, size: CGFloat) -> some View {
-        Circle()
-            .fill(provider.dotColor)
-            .frame(width: size, height: size)
-    }
-
     // MARK: - Actions - Auth
 
     @ViewBuilder
@@ -515,32 +459,26 @@ struct OrbitProviderSettingsPane<General: View>: View {
             OrbitSettingsRow("API key") {
                 HStack(spacing: 8) {
                     if provider.hasAPIKey && draft[.apiKey].isEmpty {
-                        Button("Clear") {
-                            sendPatch(RemoteProviderSettingsPatch(providerID: provider.id, apiKey: ""))
-                        }
-                        .disabled(isAuthBusy)
+                        Button("Clear") { sendPatch(RemoteProviderSettingsPatch(providerID: provider.id, apiKey: "")) }
+                            .disabled(isAuthBusy)
                     }
                     SecureField(
                         "API key", text: draftBinding(.apiKey),
                         prompt: Text(provider.hasAPIKey ? "Saved" : "Enter API key")
                     )
-                    .labelsHidden()
-                    .frame(width: OrbitSettingsMetrics.fieldWidth)
+                    .labelsHidden().frame(width: OrbitSettingsMetrics.fieldWidth)
                     .focused($focusedField, equals: .apiKey)
                     .onSubmit { commitAPIKey(for: provider) }
                     if !draft.trimmed(.apiKey).isEmpty {
-                        Button("Save") { commitAPIKey(for: provider) }
-                            .disabled(isAuthBusy)
+                        Button("Save") { commitAPIKey(for: provider) }.disabled(isAuthBusy)
                     }
                 }
             }
         }
-
         if provider.baseKindID == "antigravity" && agyMethod.supportsGCP {
             fieldRow(.gcpProject, title: "GCP project", placeholder: "my-gcp-project", provider: provider)
             fieldRow(.gcpLocation, title: "GCP location", placeholder: "us-central1", provider: provider)
         }
-
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 8) {
                 if isBusyHere {
@@ -562,8 +500,8 @@ struct OrbitProviderSettingsPane<General: View>: View {
                 } else {
                     let primaryTitle =
                         (provider.baseKindID == "antigravity" && !agyMethod.usesBrowser)
-                        ? (hasCredential ? String(localized: "Reconnect") : String(localized: "Connect"))
-                        : (isSignedIn ? String(localized: "Change account") : String(localized: "Sign in"))
+                        ? String(localized: hasCredential ? "Reconnect" : "Connect")
+                        : String(localized: isSignedIn ? "Change account" : "Sign in")
                     Button(primaryTitle) { startSignIn(for: provider) }
                         .disabled(!provider.isInstalled || !provider.isEnabled || isAuthBusy)
                     if hasCredential {
@@ -575,35 +513,31 @@ struct OrbitProviderSettingsPane<General: View>: View {
                     Spacer(minLength: 0)
                 }
             }
-
             if isBusyHere && authController.acceptsInput {
                 HStack(spacing: 8) {
+                    let placeholder =
+                        authController.inputPrompt
+                        ?? String(localized: authController.inputKind == .apiKey ? "API key" : "Paste code")
                     Group {
-                        let placeholder =
-                            authController.inputPrompt
-                            ?? (authController.inputKind == .apiKey
-                                ? String(localized: "API key") : String(localized: "Paste code"))
                         if authController.inputKind == .apiKey {
                             SecureField(placeholder, text: $draft.authCode, prompt: Text(placeholder))
                         } else {
                             TextField(placeholder, text: $draft.authCode, prompt: Text(placeholder))
                         }
                     }
-                    .labelsHidden()
-                    .frame(width: OrbitSettingsMetrics.fieldWidth)
+                    .labelsHidden().frame(width: OrbitSettingsMetrics.fieldWidth)
                     .onSubmit { authController.submitInput(draft.takeAuthCode()) }
                     Button("Connect") { authController.submitInput(draft.takeAuthCode()) }
                         .disabled(draft.authCode.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }
             }
-
             authFeedback(isActiveHere: isActiveHere, isBusyHere: isBusyHere)
         }
     }
 
     @ViewBuilder
     private func authMethodPicker(for provider: RemoteProviderStatus, disabled: Bool) -> some View {
-        if ["antigravity", "codex", "claude"].contains(provider.baseKindID) {
+        if supportsInAppAuth(provider.baseKindID) {
             OrbitSettingsPopUp(
                 "Account",
                 selection: Binding(
@@ -611,13 +545,11 @@ struct OrbitProviderSettingsPane<General: View>: View {
                     set: { next in
                         draft.authMethod = next
                         sendPatch(RemoteProviderSettingsPatch(providerID: provider.id, authMethod: next))
-                    }
-                ),
+                    }),
                 width: OrbitSettingsMetrics.fieldWidth
             ) {
                 switch provider.baseKindID {
-                case "antigravity":
-                    ForEach(AntigravityAuthMethod.allCases) { Text($0.title).tag($0.rawValue) }
+                case "antigravity": ForEach(AntigravityAuthMethod.allCases) { Text($0.title).tag($0.rawValue) }
                 case "codex":
                     ForEach(ProviderAuthController.CodexAuthMethod.allCases, id: \.rawValue) {
                         Text($0.title).tag($0.rawValue)
@@ -636,15 +568,12 @@ struct OrbitProviderSettingsPane<General: View>: View {
     private func authFeedback(isActiveHere: Bool, isBusyHere: Bool) -> some View {
         if let message = credentialSaveError ?? (isActiveHere ? authController.errorMessage : nil) {
             Label(message, systemImage: "exclamationmark.triangle.fill")
-                .font(.callout)
-                .foregroundStyle(OhmStatusTone.danger.color)
-        } else if isActiveHere, !isBusyHere, authController.phase == .succeeded,
-            let msg = authController.statusMessage
+                .font(.callout).foregroundStyle(OhmStatusTone.danger.color)
+        } else if isActiveHere, !isBusyHere, authController.phase == .succeeded, let msg = authController.statusMessage
         {
             HStack(spacing: 6) {
-                Image(systemName: "checkmark.circle.fill")
-                    .font(.system(size: 11))
-                    .foregroundStyle(OhmStatusTone.success.color)
+                Image(systemName: "checkmark.circle.fill").font(.system(size: 11)).foregroundStyle(
+                    OhmStatusTone.success.color)
                 Text(msg).font(.callout).foregroundStyle(.secondary)
             }
         }
@@ -665,9 +594,7 @@ struct OrbitProviderSettingsPane<General: View>: View {
     private func performSignOut(for provider: RemoteProviderStatus) {
         guard !isAuthBusy else { return }
         let method = draft.authMethod
-        if provider.baseKindID == "antigravity",
-            AntigravityAuthMethod(rawValue: method)?.supportsAPIKey == true
-        {
+        if provider.baseKindID == "antigravity", AntigravityAuthMethod(rawValue: method)?.supportsAPIKey == true {
             updateAPIKey("", for: provider, failureMessage: String(localized: "Couldn’t sign out. Try again."))
             return
         }
@@ -724,11 +651,9 @@ struct OrbitProviderSettingsPane<General: View>: View {
         Binding(get: { draft[field] }, set: { draft[field] = $0 })
     }
 
-    private func resetField(_ field: ProviderField, for provider: RemoteProviderStatus) {
-        draft[field] = ""
-        if let patch = field.patch(from: "", provider: provider) {
-            sendPatch(patch)
-        }
+    private func setField(_ field: ProviderField, to value: String, for provider: RemoteProviderStatus) {
+        draft[field] = value
+        if let patch = field.patch(from: value, provider: provider) { sendPatch(patch) }
     }
 
     private func choosePath(for field: ProviderField, directories: Bool, provider: RemoteProviderStatus) {
@@ -742,46 +667,28 @@ struct OrbitProviderSettingsPane<General: View>: View {
             panel.directoryURL = URL(fileURLWithPath: current).deletingLastPathComponent()
         }
         guard panel.runModal() == .OK, let url = panel.url else { return }
-        draft[field] = url.path
-        if let patch = field.patch(from: url.path, provider: provider) {
-            sendPatch(patch)
-        }
+        setField(field, to: url.path, for: provider)
     }
 
     private func fieldRow(
-        _ field: ProviderField,
-        title: LocalizedStringResource,
-        placeholder: String,
-        provider: RemoteProviderStatus,
-        resetHelp: LocalizedStringKey? = nil,
-        showsReset: Bool = false,
-        helpText: String = "",
-        onChoose: (() -> Void)? = nil,
-        onReset: (() -> Void)? = nil
+        _ field: ProviderField, title: LocalizedStringResource, placeholder: String, provider: RemoteProviderStatus,
+        resetHelp: LocalizedStringKey? = nil, showsReset: Bool = false, helpText: String = "", directories: Bool? = nil
     ) -> some View {
         OrbitSettingsRow(title) {
             HStack {
                 TextField(text: draftBinding(field), prompt: Text(verbatim: placeholder)) { Text(title) }
-                    .labelsHidden()
-                    .frame(width: OrbitSettingsMetrics.fieldWidth)
-                    .focused($focusedField, equals: field)
-                    .help(helpText)
+                    .labelsHidden().frame(width: OrbitSettingsMetrics.fieldWidth)
+                    .focused($focusedField, equals: field).help(helpText)
                     .onSubmit { commitFocusedField(field, for: provider) }
-                if let onChoose { Button("Choose…", action: onChoose) }
-                if showsReset, let resetHelp, let onReset {
-                    Button(resetHelp, systemImage: "arrow.uturn.backward", action: onReset)
-                        .labelStyle(.iconOnly)
-                        .buttonStyle(.borderless)
-                        .help(resetHelp)
+                if let directories {
+                    Button("Choose…") { choosePath(for: field, directories: directories, provider: provider) }
+                }
+                if showsReset, let resetHelp {
+                    Button(resetHelp, systemImage: "arrow.uturn.backward") { setField(field, to: "", for: provider) }
+                        .labelStyle(.iconOnly).buttonStyle(.borderless).help(resetHelp)
                 }
             }
         }
-    }
-
-    private var checkedCaption: String {
-        guard let checkedAt = providerSnapshot?.checkedAt else { return String(localized: "Recheck providers") }
-        return String(
-            localized: "Recheck providers. Last checked \(checkedAt.formatted(date: .omitted, time: .shortened)).")
     }
 
     // MARK: - Actions - Data
@@ -798,10 +705,11 @@ struct OrbitProviderSettingsPane<General: View>: View {
     }
 
     private func commitAPIKey(for provider: RemoteProviderStatus) {
-        guard isActiveProvider(provider) else { return }
         let trimmed = draft.trimmed(.apiKey)
-        guard !trimmed.isEmpty else { return }
-        updateAPIKey(trimmed, for: provider, failureMessage: String(localized: "Could not save API key. Try again."))
+        if isActiveProvider(provider), !trimmed.isEmpty {
+            updateAPIKey(
+                trimmed, for: provider, failureMessage: String(localized: "Could not save API key. Try again."))
+        }
     }
 
     private func updateAPIKey(_ value: String, for provider: RemoteProviderStatus, failureMessage: String) {
@@ -834,13 +742,9 @@ struct OrbitProviderSettingsPane<General: View>: View {
         guard let loaded = snapshot?.providers else { return }
         if let requestedID = focusedProviderID {
             focusedProviderID = nil
-            if let requested = loaded.first(where: { $0.id == requestedID }) {
-                return select(requested)
-            }
+            if let requested = loaded.first(where: { $0.id == requestedID }) { return select(requested) }
         }
-        if let selectedID = selectedProviderID, let refreshed = loaded.first(where: { $0.id == selectedID }) {
-            draft.load(from: refreshed)
-        }
+        if let refreshed = loaded.first(where: { $0.id == selectedProviderID }) { draft.load(from: refreshed) }
     }
 
     private func withChecking<T>(generation: Int, _ body: () async -> T) async -> T {
@@ -865,10 +769,7 @@ struct OrbitProviderSettingsPane<General: View>: View {
     }
 
     @discardableResult
-    private func applyPatch(
-        _ patch: RemoteProviderSettingsPatch,
-        generation: Int? = nil
-    ) async -> Bool {
+    private func applyPatch(_ patch: RemoteProviderSettingsPatch, generation: Int? = nil) async -> Bool {
         let expectedGeneration = generation ?? nextRequestGeneration()
         guard expectedGeneration == requestGeneration else { return false }
         return await withChecking(generation: expectedGeneration) {
@@ -908,8 +809,7 @@ private struct CustomProviderSheet: View {
     private func field(_ title: LocalizedStringResource, text: Binding<String>, prompt: String) -> some View {
         OrbitSettingsRow(title) {
             TextField(text: text, prompt: Text(verbatim: prompt)) { Text(title) }
-                .labelsHidden()
-                .frame(width: OrbitSettingsMetrics.fieldWidth)
+                .labelsHidden().frame(width: OrbitSettingsMetrics.fieldWidth)
         }
     }
 
@@ -918,11 +818,7 @@ private struct CustomProviderSheet: View {
         dismiss()
         add(
             RemoteProviderSettingsPatch(
-                isEnabled: true,
-                displayNameOverride: name.isEmpty ? nil : name,
-                customBinaryPath: path,
-                customArguments: ProviderDraft.parseArguments(arguments),
-                addProviderKindID: "custom"
-            ))
+                isEnabled: true, displayNameOverride: name.isEmpty ? nil : name, customBinaryPath: path,
+                customArguments: ProviderDraft.parseArguments(arguments), addProviderKindID: "custom"))
     }
 }
