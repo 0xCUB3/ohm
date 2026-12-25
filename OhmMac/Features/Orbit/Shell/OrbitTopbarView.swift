@@ -379,6 +379,7 @@ struct OrbitTopbarView: View {
                         let isSelected = entry.id == selectedID
                         let entryWidth = widths[index]
                         content(of: entry, in: space, selectedID: selectedID, isAlone: isAlone, width: entryWidth)
+                            .frame(width: entryWidth)
                             .overlay(alignment: .trailing) {
                                 if entry.id != lastID && !isSelected && entry.id != beforeSelection {
                                     Rectangle().fill(.separator).frame(width: 1, height: 16)

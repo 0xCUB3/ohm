@@ -286,16 +286,19 @@ extension MobileBrowserRootModel {
                 selectTab(originTabID)
                 if shownChat?.id != chat.id {
                     send(.openThread(.init(id: chat.id, spaceID: origin.spaceID)))
+                    send(.attachPage(attachesPageByDefault))
                     askStore?.show(chat.id)
                 }
                 send(.focusChanged(false))
             } else if isWide {
                 send(.openThread(.init(id: chat.id, spaceID: origin.spaceID)))
+                send(.attachPage(attachesPageByDefault))
                 askStore?.show(chat.id)
                 openAskTab()
                 send(.focusChanged(false))
             } else {
                 send(.openThread(.init(id: chat.id, spaceID: origin.spaceID)))
+                send(.attachPage(attachesPageByDefault))
                 askStore?.show(chat.id)
                 send(.ask(attachingPage: nil))
                 send(.focusChanged(false))

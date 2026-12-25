@@ -411,10 +411,15 @@ final class BrowserMacApplication {
     }
 
     func browserWindowContent(_ model: BrowserMacWindowModel) -> some View {
-        BrowserMacWindowScene(
+        let windowStartupBehavior: StartupBehavior =
+            startPageWindowIDs.contains(model.id)
+            ? .showStartPage : model.id == startupWindowID ? startupBehavior : .lastActiveTab
+        if windowStartupBehavior == .showStartPage {
+            model.browser.presentStartPageForLaunch()
+        }
+        return BrowserMacWindowScene(
             model: model, coordinator: windowCoordinator, pagePoolRegistry: pagePoolRegistry, spaceAccess: spaceAccess,
-            startupBehavior: startPageWindowIDs.contains(model.id)
-                ? .showStartPage : model.id == startupWindowID ? startupBehavior : .lastActiveTab,
+            startupBehavior: .lastActiveTab,
             shortcuts: shortcuts, softwareUpdates: softwareUpdates
         )
         .environment(softwareUpdates).environment(vault).environment(ohm).environment(browser.core)

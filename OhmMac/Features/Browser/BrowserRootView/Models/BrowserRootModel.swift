@@ -60,10 +60,6 @@ final class BrowserRootModel {
         _ = isWindowFocusedBinding
         registerForNotices()
         browser.clearUndo = self
-        if startupBehavior == .showStartPage {
-            browser.presentStartPageForLaunch()
-            address = ""
-        }
     }
 
     private func registerForNotices() {
@@ -79,6 +75,11 @@ extension BrowserRootModel {
         guard !isPrepared, !isPreparingBrowser else { return }
         isPreparingBrowser = true
         defer { isPreparingBrowser = false }
+
+        if startupBehavior == .showStartPage {
+            browser.presentStartPageForLaunch()
+            address = ""
+        }
 
         // A page waits for its content rules itself, a moment at most, so the
         // window never waits for them, nor compiles them before it shows one.

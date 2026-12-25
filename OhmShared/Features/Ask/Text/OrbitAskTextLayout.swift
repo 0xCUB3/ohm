@@ -184,7 +184,8 @@ final class OrbitAskTextLayout: NSLayoutManager {
             self.fill(
                 range, with: alpha < 1 ? color.withAlphaComponent(color.cgColor.alpha * alpha) : color,
                 at: origin,
-                in: storage)
+                in: storage,
+                trimsTrailingWhitespace: true)
         }
         for place in found where NSIntersectionRange(place, characters).length > 0 {
             let color = OrbitPlatformColor.systemYellow.withAlphaComponent(place == current ? 0.85 : 0.35)
@@ -309,7 +310,10 @@ final class OrbitAskTextLayout: NSLayoutManager {
     }
 
     /// Lays a ground with round corners behind the letters in `range`.
-    private func fill(_ range: NSRange, with color: OrbitPlatformColor, at origin: CGPoint, in text: NSTextStorage) {
+    private func fill(
+        _ range: NSRange, with color: OrbitPlatformColor, at origin: CGPoint, in text: NSTextStorage,
+        trimsTrailingWhitespace: Bool = false
+    ) {
         guard let container = textContainers.first else { return }
         let fullGlyphs = glyphRange(forCharacterRange: range, actualCharacterRange: nil)
         guard fullGlyphs.length > 0 else { return }
@@ -319,16 +323,18 @@ final class OrbitAskTextLayout: NSLayoutManager {
         color.setFill()
         enumerateLineFragments(forGlyphRange: fullGlyphs) { _, usedRect, _, lineGlyphs, _ in
             var visible = NSIntersectionRange(fullGlyphs, lineGlyphs)
-            // Trim trailing wrap whitespace so wrapped inline code pills never bleed to the margin.
-            while visible.length > 0 {
-                let charIndex = self.characterIndexForGlyph(at: NSMaxRange(visible) - 1)
-                if charIndex < backing.length,
-                    let scalar = UnicodeScalar(backing.character(at: charIndex)),
-                    CharacterSet.whitespacesAndNewlines.contains(scalar)
-                {
-                    visible.length -= 1
-                } else {
-                    break
+            if trimsTrailingWhitespace {
+                // Trim trailing wrap whitespace so wrapped inline code pills never bleed to the margin.
+                while visible.length > 0 {
+                    let charIndex = self.characterIndexForGlyph(at: NSMaxRange(visible) - 1)
+                    if charIndex < backing.length,
+                        let scalar = UnicodeScalar(backing.character(at: charIndex)),
+                        CharacterSet.whitespacesAndNewlines.contains(scalar)
+                    {
+                        visible.length -= 1
+                    } else {
+                        break
+                    }
                 }
             }
             guard visible.length > 0 else { return }

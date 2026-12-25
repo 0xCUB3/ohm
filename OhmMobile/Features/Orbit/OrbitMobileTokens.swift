@@ -304,7 +304,10 @@ struct OrbitMobileChatReturnChip: View {
             }
             .buttonStyle(.plain)
             .hoverEffect(.highlight)
-            .accessibilityLabel(Text("Back to \(title)"))
+            .accessibilityLabel(
+                chatTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                    ? Text("Back to Chat") : Text("Back to \(title)")
+            )
 
             Button("Dismiss", systemImage: "xmark") {
                 hapticCount += 1
@@ -374,7 +377,11 @@ struct OrbitMobileWebTabReturnChip: View {
         .hoverEffect(.highlight)
         .glassEffect(.regular.interactive(), in: .capsule)
         .sensoryFeedback(.selection, trigger: hapticCount)
-        .accessibilityLabel(Text("Return to \(title)"))
+        .accessibilityLabel(
+            OrbitMobileTokens.displayHost(for: tab.url.flatMap(URL.init(string:))) == nil
+                && tab.displayTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                ? Text("Back to Page") : Text("Return to \(title)")
+        )
     }
 }
 
