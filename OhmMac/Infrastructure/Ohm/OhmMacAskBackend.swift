@@ -74,49 +74,12 @@ final class OhmMacAskBackend: BrowserAskBackend {
         let savedID: String?
     }
 
-    private struct ObservedCommandStep {
-        var toolName: String
-        var title: String
-        var outputTail: String = ""
-        var isCommandLike: Bool = false
-        var isFinished: Bool = false
-        var isError: Bool = false
-        var reportedBackgroundTask: Bool = false
-        var backgroundTaskID: String?
-    }
-
     // MARK: - Static Variables
 
     private static let logger = Logger(subsystem: "app.ohm.browser", category: "MacAskBackend")
     static let maxWarmIdleTransports = 2
     private static let maxStopHookRetries = 3
     private static let maxOnDevicePageExcerptCharacters = 2_400
-    private static let commandToolNames: Set<String> = [
-        "run_command", "bash", "execute_command", "shell", "terminal",
-    ]
-    private static let backgroundManagementToolNames: Set<String> = [
-        "manage_task", "task_output", "command_status",
-    ]
-    nonisolated private static let backgroundOutputSignals: [String] = [
-        "continue running in the background",
-        "continues running in the background",
-        "running as a background task",
-        "running in the background as task",
-        "still running in the background",
-        "command moved to background",
-        "moved to the background",
-        "background task id",
-    ]
-    nonisolated private static let readOnlyCommandPrefixes: [String] = [
-        "rg ", "grep ", "egrep ", "fgrep ", "git diff", "git show", "git log",
-        "cat ", "sed ", "awk ", "head ", "tail ", "less ", "find ", "ls ",
-    ]
-    nonisolated(unsafe) private static let backgroundTaskIDRegex = try? NSRegularExpression(
-        pattern: #"(?:background\s+task(?:\s+id)?|task[_\s-]?id)[:=\s]+([A-Za-z0-9._-]{3,64})"#,
-        options: [.caseInsensitive])
-    private static let backgroundTerminalWords: [String] = [
-        "killed", "terminated", "completed", "finished", "exited", "stopped",
-    ]
 
     private static var missingAgentMessage: String {
         String(localized: "Install Claude Code or Codex to use Ask on this Mac.")
@@ -178,7 +141,6 @@ final class OhmMacAskBackend: BrowserAskBackend {
     private var hooksEngineStorage: OhmHooksEngine?
     private var stopHookRetryCount: [UUID: Int] = [:]
     private var pendingStopHookRetryThreads: Set<UUID> = []
-    private var detectedBackgroundTaskIDsByThread: [UUID: Set<String>] = [:]
     private lazy var secretRouter = OhmAskSecretRouter()
     var onSecretRequestChanged: (@MainActor (_ threadID: UUID, _ request: SecretPromptRequest?) -> Void)? {
         get { secretRouter.onChanged }
@@ -570,7 +532,7 @@ final class OhmMacAskBackend: BrowserAskBackend {
                         self.turns.activate(threadID: request.threadID, turnID: request.turnID)
                     else { return false }
                     activated = true
-                    await self.clearDetectedBackgroundTasks(for: request.threadID)
+                    self.installBackgroundCancellationHooksIfNeeded()
                     host.activeTurn = (request.turnID, policy)
                     host.hand.begin()
                     host.hand.homeSpaceID = origin.spaceID
@@ -746,8 +708,6 @@ final class OhmMacAskBackend: BrowserAskBackend {
         var sawOutput = false
         var savedSession = false
         var pageSteps: [String: UUID?] = [:]
-        var commandSteps: [String: ObservedCommandStep] = [:]
-        var completedBackgroundTaskIDs: Set<String> = []
         for await event in await active.transport.start(request: harnessRequest) {
             guard canContinue(threadID: request.threadID, turnID: request.turnID) else { break }
             if !savedSession {
@@ -769,37 +729,13 @@ final class OhmMacAskBackend: BrowserAskBackend {
             case .modelResolved(let model): continuation.yield(.modelResolved(catalog.displayName(for: model)))
             case .toolCallStarted(let name, let callID):
                 sawOutput = true
-                let norm = HarnessToolKind.canonicalOhmToolName(name).lowercased()
-                if Self.commandToolNames.contains(norm) || Self.backgroundManagementToolNames.contains(norm) {
-                    commandSteps[callID] = ObservedCommandStep(
-                        toolName: norm,
-                        title: "",
-                        isCommandLike: Self.commandToolNames.contains(norm))
-                }
                 continuation.yield(.stepStarted(id: callID, toolName: name))
             case .toolCallDetail(let callID, let kind, let target, _, let intent):
-                if kind == .command {
-                    var step =
-                        commandSteps[callID]
-                        ?? ObservedCommandStep(toolName: "command", title: "", isCommandLike: true)
-                    step.isCommandLike = true
-                    if let target, !target.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-                        step.title.isEmpty
-                    {
-                        step.title = Self.cleanBackgroundCommandTitle(target)
-                    }
-                    commandSteps[callID] = step
-                }
                 continuation.yield(
                     .stepDetail(
                         id: callID, detail: target, kind: BrowserAskStepKind(rawValue: kind.rawValue), intent: intent))
                 if kind == .browser, pageSteps[callID] == nil { pageSteps[callID] = .some(nil) }
             case .toolCallFinished(_, let callID, let isError, let failure):
-                if var step = commandSteps[callID] {
-                    step.isFinished = true
-                    step.isError = isError
-                    commandSteps[callID] = step
-                }
                 continuation.yield(.stepFinished(id: callID, isError: isError, failure: failure))
                 if !origin.access.isPrivateSpace, let named = pageSteps.removeValue(forKey: callID),
                     let page = browser.stepPage(ofTab: named ?? working, in: origin.spaceID)
@@ -807,35 +743,9 @@ final class OhmMacAskBackend: BrowserAskBackend {
                     continuation.yield(.stepWork(id: callID, AgentStepWork(page: page)))
                 }
             case .toolCallWork(let callID, let work):
-                if let command = work.command?.trimmingCharacters(in: .whitespacesAndNewlines), !command.isEmpty {
-                    var step =
-                        commandSteps[callID]
-                        ?? ObservedCommandStep(toolName: "command", title: "", isCommandLike: true)
-                    step.isCommandLike = true
-                    step.title = Self.cleanBackgroundCommandTitle(command)
-                    commandSteps[callID] = step
-                }
                 if let tabID = work.page?.tabID { pageSteps[callID] = tabID }
                 continuation.yield(.stepWork(id: callID, work))
             case .toolCallOutput(let callID, let chunk):
-                if var step = commandSteps[callID] {
-                    let combined = step.outputTail + chunk
-                    step.outputTail = String(combined.suffix(4_000))
-                    if step.isCommandLike, !step.reportedBackgroundTask,
-                        Self.outputReportsBackgroundTask(step.outputTail, command: step.title)
-                    {
-                        step.reportedBackgroundTask = true
-                        step.backgroundTaskID = Self.detectedBackgroundTaskID(in: step.outputTail)
-                    } else if Self.backgroundManagementToolNames.contains(step.toolName) {
-                        let lower = step.outputTail.lowercased()
-                        if Self.backgroundTerminalWords.contains(where: { lower.contains($0) }),
-                            let tid = Self.detectedBackgroundTaskID(in: step.outputTail)
-                        {
-                            completedBackgroundTaskIDs.insert(tid)
-                        }
-                    }
-                    commandSteps[callID] = step
-                }
                 continuation.yield(.stepOutput(id: callID, chunk))
             case .approvalRequired(let approval): continuation.yield(.approval(OhmAskApprovalRouter.approval(approval)))
             case .usage: break
@@ -858,10 +768,6 @@ final class OhmMacAskBackend: BrowserAskBackend {
                 if !isSaved { removeSavedSession(for: request.threadID) }
                 let isSilent = text.isEmpty && request.command != nil
                 continuation.yield(.completed(isSilent ? String(localized: "Done.") : text))
-                await registerDetectedBackgroundCommands(
-                    from: commandSteps,
-                    completedTaskIDs: completedBackgroundTaskIDs,
-                    threadID: request.threadID)
                 if !origin.access.isPrivateSpace, browser.trust(of: request.threadID).dial != .look,
                     let hooks = hooksIfConfigured(),
                     !hooks.matchingHooks(event: .stop, workspacePath: nil, harnessKind: active.transport.kind).isEmpty,
@@ -1089,12 +995,7 @@ final class OhmMacAskBackend: BrowserAskBackend {
     func forget(threadID: UUID) {
         approvals.deny(threadID: threadID)
         secretRouter.cancel(threadID: threadID)
-        processWatcherStorage?.unwatchAll(forThread: threadID)
-        if let watched = pullRequestWatcherStorage?.watches(forThread: threadID) {
-            for watch in watched { prWatchGenerations.removeValue(forKey: watch.id) }
-        }
-        prWatchGenerationByThread.removeValue(forKey: threadID)
-        pullRequestWatcherStorage?.unwatchAll(forThread: threadID)
+        cancelAllTrackedBackgroundTasks(in: threadID)
         stopHookRetryCount.removeValue(forKey: threadID)
         pendingStopHookRetryThreads.remove(threadID)
         turns.revoke(threadID: threadID)
@@ -1374,7 +1275,9 @@ final class OhmMacAskBackend: BrowserAskBackend {
                 },
                 onJobRegistered: { [weak self] job in
                     let handled = await MainActor.run { () -> Bool in
-                        guard let self, let register = self.registerBackgroundJobHandler else { return false }
+                        guard let self else { return false }
+                        self.installBackgroundCancellationHooksIfNeeded()
+                        guard let register = self.registerBackgroundJobHandler else { return false }
                         register(job.threadID, job.id.uuidString, job.label, job.awaited)
                         return true
                     }
@@ -1491,6 +1394,7 @@ final class OhmMacAskBackend: BrowserAskBackend {
     }
 
     private func processWatcher() -> OhmProcessWatcher {
+        installBackgroundCancellationHooksIfNeeded()
         if let existing = processWatcherStorage { return existing }
         let created = OhmProcessWatcher { [weak self] event in
             Task { @MainActor [weak self] in
@@ -1504,6 +1408,7 @@ final class OhmMacAskBackend: BrowserAskBackend {
 
     func installCancellationGenerationProvider(_ provider: @escaping @MainActor (_ threadID: UUID) -> UInt64) {
         currentCancellationGeneration = provider
+        installBackgroundCancellationHooksIfNeeded()
         if let existing = pullRequestWatcherStorage {
             pinUnpinnedPRWatches(in: existing)
         } else if OhmAIFeatures.shared.isEnabled, Self.hasNonEmptyStore(at: OhmPullRequestWatcher.defaultStoreURL) {
@@ -1540,6 +1445,7 @@ final class OhmMacAskBackend: BrowserAskBackend {
     }
 
     private func pullRequestWatcher() -> OhmPullRequestWatcher {
+        installBackgroundCancellationHooksIfNeeded()
         if let existing = pullRequestWatcherStorage { return existing }
         let created = OhmPullRequestWatcher { [weak self] event in
             Task { @MainActor [weak self] in
@@ -1571,57 +1477,35 @@ final class OhmMacAskBackend: BrowserAskBackend {
         return created
     }
 
-    nonisolated static func outputReportsBackgroundTask(_ text: String, command: String) -> Bool {
-        let trimmedCommand = command.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        if readOnlyCommandPrefixes.contains(where: { trimmedCommand.hasPrefix($0) }) { return false }
-        let lower = text.lowercased()
-        return backgroundOutputSignals.contains { lower.contains($0) }
-    }
-
-    nonisolated static func detectedBackgroundTaskID(in text: String) -> String? {
-        guard let regex = backgroundTaskIDRegex else { return nil }
-        let range = NSRange(text.startIndex..<text.endIndex, in: text)
-        guard let match = regex.firstMatch(in: text, range: range),
-            match.numberOfRanges >= 2,
-            let idRange = Range(match.range(at: 1), in: text)
-        else { return nil }
-        return String(text[idRange])
-    }
-
-    nonisolated private static func cleanBackgroundCommandTitle(_ raw: String) -> String {
-        let singleLine =
-            raw
-            .replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression)
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        guard singleLine.count > 120 else { return singleLine }
-        return String(singleLine.prefix(119)).trimmingCharacters(in: .whitespacesAndNewlines) + "…"
-    }
-
-    private func clearDetectedBackgroundTasks(for threadID: UUID) async {
-        guard let ids = detectedBackgroundTaskIDsByThread.removeValue(forKey: threadID), !ids.isEmpty else { return }
-        guard let lifecycle = lifecycleHost(for: threadID) else { return }
-        for id in ids {
-            await lifecycle.unregisterBackgroundTask(id: id)
-        }
-    }
-
-    private func registerDetectedBackgroundCommands(
-        from commandSteps: [String: ObservedCommandStep],
-        completedTaskIDs: Set<String>,
-        threadID: UUID
-    ) async {
-        for (callID, step) in commandSteps where step.isCommandLike && !step.isError {
-            guard !step.isFinished || step.reportedBackgroundTask else { continue }
-            if let tid = step.backgroundTaskID, completedTaskIDs.contains(tid) { continue }
-            let bgID = step.backgroundTaskID.map { "bg-task-\($0)" } ?? "bg-step-\(callID)"
-            let title = step.title.isEmpty ? String(localized: "Background command") : step.title
-            detectedBackgroundTaskIDsByThread[threadID, default: []].insert(bgID)
-            if let register = registerBackgroundJobHandler {
-                register(threadID, bgID, title, true)
-            } else if let lifecycle = lifecycleHost(for: threadID) {
-                await lifecycle.registerBackgroundTask(id: bgID, source: "backgroundTask", title: title)
+    func installBackgroundCancellationHooksIfNeeded() {
+        guard let ask = browser.application.ohm.intelligence?.ask else { return }
+        if ask.orchestration.onCancelBackgroundTask == nil {
+            ask.orchestration.onCancelBackgroundTask = { [weak self] threadID, taskID in
+                self?.cancelTrackedBackgroundTask(id: taskID, in: threadID)
             }
         }
+        if ask.orchestration.onCancelAllBackgroundTasks == nil {
+            ask.orchestration.onCancelAllBackgroundTasks = { [weak self] threadID in
+                self?.cancelAllTrackedBackgroundTasks(in: threadID)
+            }
+        }
+    }
+
+    func cancelTrackedBackgroundTask(id taskID: String, in threadID: UUID) {
+        guard let uuid = UUID(uuidString: taskID) else { return }
+        _ = processWatcherStorage?.unwatch(id: uuid)
+        if pullRequestWatcherStorage?.unwatch(id: uuid) == true {
+            prWatchGenerations.removeValue(forKey: uuid)
+        }
+    }
+
+    func cancelAllTrackedBackgroundTasks(in threadID: UUID) {
+        _ = processWatcherStorage?.unwatchAll(forThread: threadID)
+        if let watched = pullRequestWatcherStorage?.watches(forThread: threadID) {
+            for watch in watched { prWatchGenerations.removeValue(forKey: watch.id) }
+        }
+        prWatchGenerationByThread.removeValue(forKey: threadID)
+        _ = pullRequestWatcherStorage?.unwatchAll(forThread: threadID)
     }
 
     private func handleWatchedJobEvent(_ event: OhmWatchedJobEvent) async {

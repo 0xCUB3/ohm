@@ -410,9 +410,11 @@ private struct OrbitAskTabContent: View, Equatable {
         .sheet(item: $previewedFile) { item in
             OrbitAskFilePreviewSheet(
                 file: item,
-                onOpenExternal: { url in
-                    Self.openLocalFile(url, fragment: item.link.page.map { "page=\($0)" }, in: model)
-                },
+                onOpenExternal: item.url.opensAsPage
+                    ? { url in
+                        Self.openLocalFile(url, fragment: item.link.page.map { "page=\($0)" }, in: model)
+                    }
+                    : nil,
                 onRevealInFinder: item.isRemote ? nil : { Self.reveal($0) }
             )
         }
@@ -559,12 +561,19 @@ private struct OrbitAskTabContent: View, Equatable {
             BrowserNoticeCenter.shared.post(.failure(String(localized: "“\(file.lastPathComponent)” isn’t there.")))
             return true
         }
-        if let parsedLink, parsedLink.isCodeOrText {
+        if let parsedLink, Self.prefersPreviewSheet(for: file, link: parsedLink) {
             previewedFile = OrbitAskPreviewedFile(url: file, link: parsedLink, hostName: nil, isRemote: false)
             return true
         }
         Self.openLocalFile(file, fragment: link.fragment(), in: model)
         return true
+    }
+
+    private static func prefersPreviewSheet(for file: URL, link: ChatFileLink) -> Bool {
+        guard link.isCodeOrText else { return false }
+        let ext = file.pathExtension.lowercased()
+        if ["md", "markdown", "txt", "text"].contains(ext) { return true }
+        return !file.opensAsPage
     }
 
     private static func openLocalFile(_ file: URL, fragment: String?, in model: BrowserRootModel?) {
@@ -926,6 +935,7 @@ private struct OrbitAskTabContent: View, Equatable {
         OrbitAskThreadSidebar(
             ask: ask, selectedThreadID: selected, isUndoOffered: header.recentlySettled != nil,
             onSelect: { id in
+                if !inline { header.showsThreadList = false }
                 selectThread(id)
                 requestComposerFocus()
             },
@@ -986,9 +996,9 @@ private struct OrbitAskTabContent: View, Equatable {
 
     /// Shows chat `id`, in its own Space.
     private func selectThread(_ id: UUID) {
+        header.showsThreadList = false
         guard let chat = ask.visibleThread(id) else { return }
         if ask.spaceID(of: chat) == spaceID { ask.show(id) } else { model?.chrome.askDrawerRequest = .show(id) }
-        header.showsThreadList = false
     }
 
     private func perform(_ action: AskChatAction, on chat: BrowserAskThread) {

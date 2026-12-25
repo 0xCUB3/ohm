@@ -44,6 +44,21 @@ final class OrbitAskScrollFollowTests: XCTestCase {
         XCTAssertTrue(follows(false, from: (580, 1012), to: (600, 1012), phase: .interacting))
     }
 
+    func testShortChatUpwardScrollDoesNotDisengageFollow() {
+        XCTAssertFalse(
+            OrbitAskScrollFollow.shouldDisengageOnScrollUp(
+                scrollingDeltaY: 12, contentHeight: 320, viewportHeight: 400))
+        XCTAssertFalse(
+            OrbitAskScrollFollow.shouldDisengageOnScrollUp(
+                scrollingDeltaY: 12, contentHeight: 402, viewportHeight: 400))
+        XCTAssertTrue(
+            OrbitAskScrollFollow.shouldDisengageOnScrollUp(
+                scrollingDeltaY: 12, contentHeight: 403, viewportHeight: 400))
+        XCTAssertFalse(
+            OrbitAskScrollFollow.shouldDisengageOnScrollUp(
+                scrollingDeltaY: -12, contentHeight: 900, viewportHeight: 400))
+    }
+
     @MainActor
     func testKeeperGlidesInsteadOfSnappingWhenStreamingHeightStallsOrShrinks() {
         let keeper = OrbitAskScrollKeeper()

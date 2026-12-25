@@ -266,7 +266,7 @@ private struct OrbitAgentBeadRow: View {
                     Button("Settle", systemImage: "checkmark.circle") { settle(thread.id) }
                 } else if thread.isRunning {
                     Button("Stop", systemImage: "stop.circle") { ask.stop(thread.id) }
-                } else if ask.isWaitingForBackgroundWork(for: thread.id) {
+                } else if ask.canCancelPendingWork(in: thread) {
                     Button("Cancel", systemImage: "stop.circle") { ask.cancelAllPendingWork(in: thread.id) }
                 }
             }
@@ -280,7 +280,7 @@ private struct OrbitAgentBeadRow: View {
             PopoverRowButton(title: "Settle", symbol: "checkmark.circle.fill") { settle(thread.id) }
         } else if thread.isRunning {
             PopoverRowButton(title: "Stop", symbol: "stop.circle.fill") { ask.stop(thread.id) }
-        } else if ask.isWaitingForBackgroundWork(for: thread.id) {
+        } else if ask.canCancelPendingWork(in: thread) {
             PopoverRowButton(title: "Cancel", symbol: "stop.circle.fill") { ask.cancelAllPendingWork(in: thread.id) }
         }
     }
@@ -313,20 +313,24 @@ private struct OrbitAgentBeadRow: View {
         .disabled(child == nil)
         .help("Open Chat")
         .overlay(alignment: .trailing) {
-            PopoverRowButton(title: "Stop Subagent", symbol: "stop.circle.fill") {
-                ask.cancelSubagent(childThreadID: item.childThreadID)
+            if child != nil || ask.thread(threadID)?.hostDeviceID == nil {
+                PopoverRowButton(title: "Stop Subagent", symbol: "stop.circle.fill") {
+                    ask.cancelSubagent(childThreadID: item.childThreadID)
+                }
+                .imageScale(.small)
+                .buttonStyle(.plain)
+                .padding(.trailing, 9)
             }
-            .imageScale(.small)
-            .buttonStyle(.plain)
-            .padding(.trailing, 9)
         }
         .padding(.leading, 38)
         .padding(.trailing, 4)
         .contextMenu {
             Group {
                 if let child { sidebarButton(child.id) }
-                Button("Stop Subagent", systemImage: "stop.circle") {
-                    ask.cancelSubagent(childThreadID: item.childThreadID)
+                if child != nil || ask.thread(threadID)?.hostDeviceID == nil {
+                    Button("Stop Subagent", systemImage: "stop.circle") {
+                        ask.cancelSubagent(childThreadID: item.childThreadID)
+                    }
                 }
             }
             .labelStyle(.titleAndIcon)

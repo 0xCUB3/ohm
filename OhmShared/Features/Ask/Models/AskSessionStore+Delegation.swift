@@ -82,6 +82,8 @@ extension AskSessionStore {
         var wakeFlushTasks: [UUID: Task<Void, Never>] = [:]
         var stoppedTasksNoteByThread: [UUID: String] = [:]
         var nonAwaitedTaskIDsByThread: [UUID: Set<String>] = [:]
+        var onCancelBackgroundTask: (@MainActor (_ threadID: UUID, _ taskID: String) -> Void)?
+        var onCancelAllBackgroundTasks: (@MainActor (_ threadID: UUID) -> Void)?
     }
 
     // MARK: - Actions - Reactive Wakeups
@@ -332,11 +334,27 @@ extension AskSessionStore {
         }
     }
 
+    /// Whether pending background work for `thread` can actually be stopped from this device.
+    /// Remote-only waiting background jobs have no local watcher to cancel over Device Link.
+    func canCancelPendingWork(in thread: BrowserAskThread) -> Bool {
+        if thread.hostDeviceID == nil {
+            return isWaitingForBackgroundWork(for: thread.id)
+                || !awaitedBackgroundTasks(for: thread.id).isEmpty
+                || subagents(of: thread.id).contains(where: \.isActive)
+        }
+        let hasLiveSubagent = subagents(of: thread.id).contains { $0.isActive && $0.isLiveThread }
+        let hasLocalBackgroundTask = !awaitedBackgroundTasks(for: thread.id).isEmpty
+        return hasLiveSubagent || hasLocalBackgroundTask
+    }
+
     /// Cancels a single delegated subagent (whether tracked in `orchestration.tasks` or restored from disk).
     func cancelSubagent(childThreadID: UUID) {
         #if os(macOS)
             if let taskID = orchestration.taskIDByChildThread[childThreadID] {
                 _ = try? cancelDelegatedTask(taskID: taskID)
+                if orchestration.tasks[taskID]?.didNotifyTerminal == false {
+                    notifyParentOfDelegatedChange(childThreadID: childThreadID, forceTerminalStatus: "cancelled")
+                }
                 backgroundWorkRevision &+= 1
                 return
             }
@@ -345,13 +363,63 @@ extension AskSessionStore {
             orchestration.tasks[taskID]?.wasCancelled = true
             if threadMetadata(childThreadID)?.isRunning == true {
                 stop(childThreadID)
-            } else if orchestration.tasks[taskID]?.didNotifyTerminal == false {
+            }
+            if orchestration.tasks[taskID]?.didNotifyTerminal == false {
                 notifyParentOfDelegatedChange(childThreadID: childThreadID, forceTerminalStatus: "cancelled")
             }
         } else if threadMetadata(childThreadID)?.isRunning == true {
             stop(childThreadID)
         }
         backgroundWorkRevision &+= 1
+    }
+
+    /// Cancels a single tracked background job, stopping its underlying watcher and disposing its pending wakes.
+    func cancelBackgroundTask(id taskID: String, in threadID: UUID) {
+        let removedTitle: String? = {
+            guard var tasks = pendingBackgroundTasksByThread[threadID],
+                let idx = tasks.firstIndex(where: { $0.id == taskID })
+            else { return nil }
+            let removed = tasks.remove(at: idx)
+            pendingBackgroundTasksByThread[threadID] = tasks.isEmpty ? nil : tasks
+            orchestration.nonAwaitedTaskIDsByThread[threadID]?.remove(taskID)
+            if orchestration.nonAwaitedTaskIDsByThread[threadID]?.isEmpty == true {
+                orchestration.nonAwaitedTaskIDsByThread.removeValue(forKey: threadID)
+            }
+            return removed.title
+        }()
+
+        var disposedAnyWake = false
+        if var wakes = orchestration.pendingWakesByThread[threadID] {
+            var remaining: [PendingWake] = []
+            for wake in wakes {
+                if wake.notification.taskIDs.contains(taskID) {
+                    orchestration.wakeDeliveryStates[wake.id] = .disposed
+                    disposedAnyWake = true
+                } else {
+                    remaining.append(wake)
+                }
+            }
+            if remaining.isEmpty {
+                orchestration.pendingWakesByThread.removeValue(forKey: threadID)
+                orchestration.wakeFlushTasks.removeValue(forKey: threadID)?.cancel()
+            } else {
+                wakes = remaining
+                orchestration.pendingWakesByThread[threadID] = wakes
+            }
+        }
+
+        orchestration.onCancelBackgroundTask?(threadID, taskID)
+
+        if let removedTitle {
+            orchestration.stoppedTasksNoteByThread[threadID] =
+                "Stopped tasks will not auto-report: \(removedTitle)."
+        } else if disposedAnyWake {
+            orchestration.stoppedTasksNoteByThread[threadID] =
+                "Pending background wakeups were stopped and will not auto-report."
+        }
+        if removedTitle != nil || disposedAnyWake {
+            backgroundWorkRevision &+= 1
+        }
     }
 
     /// Cancels every active subagent, pending wake, and background task for `threadID`.
@@ -538,7 +606,20 @@ extension AskSessionStore {
 
         let removedTasks = pendingBackgroundTasksByThread.removeValue(forKey: threadID) ?? []
         orchestration.nonAwaitedTaskIDsByThread.removeValue(forKey: threadID)
+        for task in removedTasks {
+            orchestration.onCancelBackgroundTask?(threadID, task.id)
+        }
+        orchestration.onCancelAllBackgroundTasks?(threadID)
         if !removedTasks.isEmpty { backgroundWorkRevision &+= 1 }
+
+        // If a remote stop or direct stop cancels a delegated child on the host, resolve its task record
+        // immediately so the parent chat never stays stuck in Waiting.
+        if let taskID = orchestration.taskIDByChildThread[threadID],
+            orchestration.tasks[taskID]?.didNotifyTerminal == false
+        {
+            orchestration.tasks[taskID]?.wasCancelled = true
+            notifyParentOfDelegatedChange(childThreadID: threadID, forceTerminalStatus: "cancelled")
+        }
 
         var affectedNames: [String] = []
         for item in disposed {

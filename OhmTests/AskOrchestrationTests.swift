@@ -793,22 +793,105 @@ final class AskOrchestrationTests: XCTestCase {
         XCTAssertEqual(steps[0].reasoningOffset, "Let me delegate this.".count)
     }
 
-    func testBackgroundCommandDetectionAvoidsFalsePositives() {
-        XCTAssertTrue(
-            OhmMacAskBackend.outputReportsBackgroundTask(
-                "Command did not finish within 10s and continues running in the background as task_42.",
-                command: "npm test"))
-        XCTAssertEqual(
-            OhmMacAskBackend.detectedBackgroundTaskID(in: "running as a background task id: job_99"),
-            "job_99")
-        XCTAssertFalse(
-            OhmMacAskBackend.outputReportsBackgroundTask(
-                "All 12 tests passed.",
-                command: "npm test"))
-        XCTAssertFalse(
-            OhmMacAskBackend.outputReportsBackgroundTask(
-                "Found match: running as a background task",
-                command: "rg \"running as a background task\""))
+    func testCancelBackgroundTaskInvokesWatcherHookAndDisposesMatchingWakes() async throws {
+        let backend = makeBackend()
+        let store = makeStore(local: backend)
+        await store.refreshProviders()
+        let spaceID = UUID()
+
+        let parent = store.startThread(in: spaceID)
+        store.send("Parent turn", in: parent.id)
+        await backend.waitForRun(threadID: parent.id)
+        backend.emit(.completed("Waiting on job."), threadID: parent.id)
+        backend.finish(threadID: parent.id)
+        while store.thread(parent.id)?.isRunning == true { await Task.yield() }
+
+        var cancelledPairs: [(UUID, String)] = []
+        var cancelledAllThreads: [UUID] = []
+        store.orchestration.onCancelBackgroundTask = { threadID, taskID in
+            cancelledPairs.append((threadID, taskID))
+        }
+        store.orchestration.onCancelAllBackgroundTasks = { threadID in
+            cancelledAllThreads.append(threadID)
+        }
+
+        store.registerBackgroundTask(
+            AskPendingBackgroundTask(id: "job-1", source: .backgroundTask, title: "Build"),
+            in: parent.id)
+        store.registerBackgroundTask(
+            AskPendingBackgroundTask(id: "job-2", source: .backgroundTask, title: "Lint"),
+            in: parent.id)
+        let wake1 = try XCTUnwrap(
+            store.enqueueWake(
+                AskWakeNotification(
+                    source: .backgroundTask, outcome: "done", summary: "Build done", taskIDs: ["job-1"]),
+                prompt: "Build done", in: parent.id, mode: .coalesce))
+        let wake2 = try XCTUnwrap(
+            store.enqueueWake(
+                AskWakeNotification(
+                    source: .backgroundTask, outcome: "done", summary: "Lint done", taskIDs: ["job-2"]),
+                prompt: "Lint done", in: parent.id, mode: .coalesce))
+
+        // Cancelling one job stops only that watcher and disposes only its wake.
+        store.cancelBackgroundTask(id: "job-1", in: parent.id)
+        XCTAssertEqual(cancelledPairs.count, 1)
+        XCTAssertEqual(cancelledPairs[0].0, parent.id)
+        XCTAssertEqual(cancelledPairs[0].1, "job-1")
+        XCTAssertEqual(store.wakeDeliveryState(for: wake1), .disposed)
+        XCTAssertEqual(store.wakeDeliveryState(for: wake2), .pending)
+        XCTAssertTrue(store.isWaitingForBackgroundWork(for: parent.id))
+        XCTAssertEqual(store.awaitedBackgroundTasks(for: parent.id).map(\.id), ["job-2"])
+
+        // Stopping all pending work cancels the remaining job, calls thread-wide cancel, and clears Waiting.
+        store.cancelAllPendingWork(in: parent.id)
+        XCTAssertEqual(cancelledPairs.map(\.1), ["job-1", "job-2"])
+        XCTAssertEqual(cancelledAllThreads, [parent.id])
+        XCTAssertEqual(store.wakeDeliveryState(for: wake2), .disposed)
+        XCTAssertFalse(store.isWaitingForBackgroundWork(for: parent.id))
+    }
+
+    func testStopOnDelegatedChildResolvesParentWaitingAndRemoteGuardHidesStop() async throws {
+        let backend = makeBackend()
+        let store = makeStore(local: backend)
+        await store.refreshProviders()
+        let spaceID = UUID()
+
+        let parent = store.startThread(in: spaceID)
+        store.send("Parent", in: parent.id)
+        await backend.waitForRun(threadID: parent.id)
+        let parentTurnID = try XCTUnwrap(store.thread(parent.id)?.turns.first?.id)
+        let delegated = try await store.delegateTask(
+            AgentDelegateTaskRequest(task: "Long task", title: "Worker", mode: .async, callerTrustDial: .look),
+            from: parent.id, turn: parentTurnID)
+        let childID = try XCTUnwrap(UUID(uuidString: delegated.childThreadId))
+        let taskID = try XCTUnwrap(UUID(uuidString: delegated.taskId))
+        await backend.waitForRun(threadID: childID)
+
+        backend.emit(.completed("Waiting."), threadID: parent.id)
+        backend.finish(threadID: parent.id)
+        while store.thread(parent.id)?.isRunning == true { await Task.yield() }
+        XCTAssertTrue(store.isWaitingForBackgroundWork(for: parent.id))
+        XCTAssertTrue(store.canCancelPendingWork(in: try XCTUnwrap(store.thread(parent.id))))
+
+        // Simulating a remote stop hitting the host's child thread directly resolves its task record immediately.
+        store.stop(childID)
+        XCTAssertEqual(store.orchestration.tasks[taskID]?.wasCancelled, true)
+        XCTAssertEqual(store.orchestration.tasks[taskID]?.didNotifyTerminal, true)
+        let step = try XCTUnwrap(store.thread(parent.id)?.turns.first?.steps.first { $0.delegated?.taskID == taskID })
+        XCTAssertEqual(step.delegated?.status, "cancelled")
+        XCTAssertFalse(store.isWaitingForBackgroundWork(for: parent.id))
+
+        // Remote-only waiting parent with no live local child or task must not advertise a broken Stop button.
+        var remoteParent = BrowserAskThread(
+            id: UUID(), title: "Remote Parent", spaceID: spaceID, awaitsTitle: false)
+        remoteParent.hostDeviceID = UUID()
+        remoteParent.remoteIsWaitingForBackgroundWork = true
+        remoteParent.turns = [
+            BrowserAskTurn(id: UUID(), prompt: "Go", reply: "Waiting.", state: .done, finishedAt: Date())
+        ]
+        store.threads.insert(remoteParent, at: 0)
+        XCTAssertTrue(store.isWaitingForBackgroundWork(for: remoteParent.id))
+        XCTAssertFalse(store.canCancelPendingWork(in: remoteParent))
     }
 }
 

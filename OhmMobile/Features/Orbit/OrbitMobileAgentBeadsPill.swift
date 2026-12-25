@@ -194,7 +194,7 @@ private struct OrbitMobileAgentRow: View {
             .swipeActions(edge: .trailing, allowsFullSwipe: false) {
                 if thread.isRunning {
                     Button("Stop", systemImage: "stop.fill") { ask.stop(thread.id) }.tint(.red)
-                } else if ask.isWaitingForBackgroundWork(for: thread.id) {
+                } else if ask.canCancelPendingWork(in: thread) {
                     Button("Cancel", systemImage: "stop.fill") { ask.cancelAllPendingWork(in: thread.id) }.tint(.red)
                 }
             }
@@ -260,10 +260,12 @@ private struct OrbitMobileAgentRow: View {
         .buttonStyle(.plain)
         .disabled(child == nil)
         .contextMenu {
-            Button("Stop Subagent", systemImage: "stop.circle") {
-                ask.cancelSubagent(childThreadID: item.childThreadID)
+            if child != nil || ask.thread(threadID)?.hostDeviceID == nil {
+                Button("Stop Subagent", systemImage: "stop.circle") {
+                    ask.cancelSubagent(childThreadID: item.childThreadID)
+                }
+                .labelStyle(.titleAndIcon)
             }
-            .labelStyle(.titleAndIcon)
         }
         .padding(.leading, 40)
         if let child { card(for: child) }

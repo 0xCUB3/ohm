@@ -163,7 +163,7 @@ struct OrbitAskSubagentsPanel: View {
             .controlSize(.small)
             .accessibilityIdentifier("orbit-ask-subagents-details")
 
-            if isWaitingOrActive {
+            if isWaitingOrActive && ask.canCancelPendingWork(in: thread) {
                 Button {
                     ask.cancelAllPendingWork(in: thread.id)
                 } label: {
@@ -314,7 +314,7 @@ struct OrbitAskSubagentsPanel: View {
             .disabled(!canOpen)
             .accessibilityElement(children: .combine)
 
-            if item.isActive {
+            if item.isActive && (thread.hostDeviceID == nil || item.isLiveThread) {
                 Button {
                     ask.cancelSubagent(childThreadID: item.childThreadID)
                 } label: {
@@ -392,18 +392,20 @@ struct OrbitAskSubagentsPanel: View {
                     .monospacedDigit()
                     .fixedSize()
             }
-            Button {
-                ask.unregisterBackgroundTask(id: job.id, in: thread.id)
-            } label: {
-                Image(systemName: "stop.fill")
-                    .font(.orbitAsk(9, weight: .bold, iOS: .caption2))
-                    .foregroundStyle(.secondary)
-                    .frame(width: 22, height: 22)
-                    .background(.fill.tertiary, in: Circle())
+            if thread.hostDeviceID == nil {
+                Button {
+                    ask.cancelBackgroundTask(id: job.id, in: thread.id)
+                } label: {
+                    Image(systemName: "stop.fill")
+                        .font(.orbitAsk(9, weight: .bold, iOS: .caption2))
+                        .foregroundStyle(.secondary)
+                        .frame(width: 22, height: 22)
+                        .background(.fill.tertiary, in: Circle())
+                }
+                .buttonStyle(.plain)
+                .help("Stop")
+                .accessibilityLabel("Stop \(job.title)")
             }
-            .buttonStyle(.plain)
-            .help("Stop")
-            .accessibilityLabel("Stop \(job.title)")
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 6)

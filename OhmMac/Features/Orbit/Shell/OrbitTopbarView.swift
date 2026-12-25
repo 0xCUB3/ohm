@@ -36,7 +36,7 @@ private struct OrbitTabStripModel {
         if !pins.isEmpty { return true }
         if entries.count > 1 { return true }
         if let first = entries.first, first.tabs.count > 1 { return true }
-        return entries.contains { entry in entry.tabs.contains { $0.placement != .agent } } && !agents.isEmpty
+        return !agents.isEmpty && !entries.isEmpty
     }
 
     // MARK: - Initializers

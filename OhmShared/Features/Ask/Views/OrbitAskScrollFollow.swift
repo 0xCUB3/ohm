@@ -29,6 +29,12 @@ enum OrbitAskScrollFollow {
 
     // MARK: - Actions
 
+    static func shouldDisengageOnScrollUp(
+        scrollingDeltaY: CGFloat, contentHeight: CGFloat, viewportHeight: CGFloat
+    ) -> Bool {
+        scrollingDeltaY > 0 && contentHeight > viewportHeight + 2
+    }
+
     /// Only the person scrolling up stops following, and only the person scrolling down near the end resumes it.
     static func follows(
         _ follows: Bool, from old: Metrics, to new: Metrics, phase: ScrollPhase, scrolls: Bool
@@ -261,8 +267,14 @@ private struct OrbitAskScrollKeeperView {
                     let hit = root.hitTest(event.locationInWindow)
                     guard hit === scroll || hit?.enclosingScrollView === scroll else { return }
                 }
+                let room = scroll.contentView.bounds.height - scroll.contentInsets.bottom
+                let contentHeight = scroll.documentView?.frame.height ?? 0
+                guard contentHeight > room + 2 else { return }
                 lastUserScrollTime = ProcessInfo.processInfo.systemUptime
-                if event.scrollingDeltaY > 0, let keeper, keeper.follows {
+                if let keeper, keeper.follows,
+                    OrbitAskScrollFollow.shouldDisengageOnScrollUp(
+                        scrollingDeltaY: event.scrollingDeltaY, contentHeight: contentHeight, viewportHeight: room)
+                {
                     keeper.follows = false
                     keeper.pace?.stopGliding()
                     onUserScrollUp?()

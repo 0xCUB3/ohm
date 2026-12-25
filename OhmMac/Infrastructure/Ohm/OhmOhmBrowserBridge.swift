@@ -282,7 +282,11 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
                 throw BrowserBridgeError.navigationFailed("\(url.absoluteString) did not load.")
             }
         }
-        if opensForPerson, !isRunningScript, !background { keep(id, in: space) }
+        if !background, !isRunningScript,
+            opensForPerson || url.isFileURL || url.pathExtension.lowercased() == "pdf"
+        {
+            keep(id, in: space)
+        }
         if background { reapIdleAgentTabs(in: space, keeping: id) }
         return try await summary(ofTab: id)
     }

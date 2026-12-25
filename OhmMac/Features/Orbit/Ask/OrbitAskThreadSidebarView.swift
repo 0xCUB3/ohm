@@ -158,7 +158,9 @@ struct OrbitAskThreadSidebar: View {
             .controlSize(.large)
             .padding(.trailing, 4)
             Group {
-                if !folders.isEmpty { OrbitAskFolderFilter(ask: ask, choices: folders).menuStyle(.button) }
+                if !folders.isEmpty && (showsNewThread || folders.count > 1) {
+                    OrbitAskFolderFilter(ask: ask, choices: folders).menuStyle(.button)
+                }
                 if showsNewThread {
                     Button("New Chat", systemImage: "square.and.pencil") { onNewThread(nil) }
                         .labelStyle(.iconOnly)
@@ -175,9 +177,10 @@ struct OrbitAskThreadSidebar: View {
     // MARK: - Actions - List
 
     private func list(of currentBuckets: AskSessionStore.TriageBuckets, folders: [AskFolderGroup]) -> some View {
-        List(selection: Binding(get: { selectedThreadID }, set: { if let id = $0 { onSelect(id) } })) {
+        let showsFolderGrouping = showsNewThread || folders.count > 1
+        return List(selection: Binding(get: { selectedThreadID }, set: { if let id = $0 { onSelect(id) } })) {
             threadSection("Pinned", isExpanded: $pinnedExpanded, items: currentBuckets.pinned)
-            if groupsByFolder, !folders.isEmpty, searchText.isEmpty {
+            if groupsByFolder, showsFolderGrouping, !folders.isEmpty, searchText.isEmpty {
                 ForEach(ask.folderGroups(of: currentBuckets.active + currentBuckets.working)) {
                     folderSection($0)
                 }
@@ -262,9 +265,18 @@ struct OrbitAskThreadSidebar: View {
                 ForEach(items) { threadRow($0).tag($0.id) }
             } header: {
                 HStack(spacing: 5) {
-                    Text(title).foregroundStyle(.secondary)
-                    if !isExpanded.wrappedValue {
-                        Text(items.count, format: .number).monospacedDigit().foregroundStyle(.tertiary)
+                    HStack(spacing: 5) {
+                        Text(title).foregroundStyle(.secondary)
+                        if !isExpanded.wrappedValue {
+                            Text(items.count, format: .number).monospacedDigit().foregroundStyle(.tertiary)
+                        }
+                    }
+                    .contentShape(Rectangle())
+                    .onTapGesture {
+                        guard searchText.isEmpty else { return }
+                        withAnimation(OhmMotion.resolved(OhmMotion.chrome, reduceMotion: reduceMotion)) {
+                            isExpanded.wrappedValue.toggle()
+                        }
                     }
                     if offersUndo {
                         Spacer(minLength: 4)
@@ -329,6 +341,8 @@ struct OrbitAskThreadSidebar: View {
                 hidesRelativeTime: isHovered,
                 onPrefetch: onPrefetch.map { prefetch in { prefetch(item.id) } }
             )
+            .contentShape(Rectangle())
+            .simultaneousGesture(TapGesture().onEnded { onSelect(item.id) })
             // Over the time, which keeps its place, so nothing in the row moves under the pointer.
             .overlay(alignment: .topTrailing) {
                 if isHovered {
