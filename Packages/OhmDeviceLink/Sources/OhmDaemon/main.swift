@@ -67,6 +67,8 @@ struct OhmDaemonMain {
 
         let providerSettings = LocalProviderSettingsService()
         let titles = ChatTitleWriter(settings: providerSettings)
+        let memoryPressure = DaemonMemoryPressure()
+        memoryPressure.start()
         let runner = HeadlessAgentRunner(server: server, providerSettings: providerSettings)
 
         await server.register(
@@ -76,7 +78,11 @@ struct OhmDaemonMain {
 
         await server.register(
             AgentRelayCapability(
-                onListChatSessions: { RemoteChatList(await runner.listSessions()) },
+                onListChatSessions: {
+                    var list = RemoteChatList(await runner.listSessions())
+                    list.hostLoad = await runner.currentHostLoad(memoryPressure: memoryPressure.current)
+                    return list
+                },
                 onFetchChatSession: { await runner.fetchSession($0) },
                 onSendChatMessage: { request, _ in await runner.send(request) },
                 onStopChatSession: { id, turnID, _ in await runner.stop(id, turnID: turnID) },
@@ -85,9 +91,11 @@ struct OhmDaemonMain {
                     return await TailscaleRouteDetector.buildHostRoutes(serviceName: identity.name, port: port)
                 },
                 onFetchProviderSettings: { forceRefresh in
-                    await Task.detached(priority: .userInitiated) {
+                    let snapshot = await Task.detached(priority: .userInitiated) {
                         providerSettings.latestSnapshot(forceRefresh: forceRefresh).redactedForRemote()
                     }.value
+                    return snapshot.with(
+                        hostLoad: await runner.currentHostLoad(memoryPressure: memoryPressure.current))
                 },
                 onUpdateProviderSettings: { patch, _ in
                     let localOnlyFields = patch.localOnlyRemoteFields
@@ -145,6 +153,7 @@ struct OhmDaemonMain {
         }
 
         await waitForShutdownSignal()
+        memoryPressure.stop()
         pairedWatcher.stop()
         controlServer.stop()
         await runner.shutdown()
@@ -449,6 +458,14 @@ private actor HeadlessAgentRunner {
         sessions.values.map(\.summary).sorted {
             ($0.isRunning ? 1 : 0, $0.updatedAt) > ($1.isRunning ? 1 : 0, $1.updatedAt)
         }
+    }
+
+    func currentHostLoad(memoryPressure: DeviceMemoryPressure) -> DeviceHostLoad {
+        let activeTurns = sessions.values.count(where: { $0.activeTurnID != nil })
+        return DeviceHostLoad.sample(
+            activeTurns: activeTurns,
+            maxConcurrentTurns: Self.maxConcurrentTurns,
+            memoryPressure: memoryPressure)
     }
 
     func fetchSession(_ id: UUID) -> RemoteChatSessionDetail? { sessions[id].map(Self.detail(for:)) }
@@ -1059,5 +1076,37 @@ extension RemoteChatMessage {
             isStreaming: isStreaming ?? self.isStreaming, routeLabel: routeLabel, errorMessage: errorMessage,
             wasStopped: wasStopped ?? self.wasStopped, memoryReceipts: memoryReceipts,
             pendingApprovals: pendingApprovals ?? self.pendingApprovals, actionReceipts: actionReceipts)
+    }
+}
+
+private final class DaemonMemoryPressure: @unchecked Sendable {
+    private let state = Mutex<DeviceMemoryPressure>(.normal)
+    private let queue = DispatchQueue(label: "app.ohm.ohmd.memory-pressure")
+    private var source: (any DispatchSourceMemoryPressure)?
+
+    var current: DeviceMemoryPressure { state.withLock { $0 } }
+
+    func start() {
+        queue.sync {
+            guard source == nil else { return }
+            let monitor = DispatchSource.makeMemoryPressureSource(
+                eventMask: [.normal, .warning, .critical], queue: queue)
+            monitor.setEventHandler { [weak self, weak monitor] in
+                guard let self, let monitor else { return }
+                let data = monitor.data
+                let next: DeviceMemoryPressure =
+                    data.contains(.critical) ? .critical : data.contains(.warning) ? .warning : .normal
+                self.state.withLock { $0 = next }
+            }
+            source = monitor
+            monitor.resume()
+        }
+    }
+
+    func stop() {
+        queue.sync {
+            source?.cancel()
+            source = nil
+        }
     }
 }

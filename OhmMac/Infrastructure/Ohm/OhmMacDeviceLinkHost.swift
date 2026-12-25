@@ -12,6 +12,7 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
     // MARK: - Static Variables
 
     nonisolated private static let logger = Logger(subsystem: "app.ohm.browser", category: "DeviceLinkHost")
+    private static let maxConcurrentTurns = 4
 
     // MARK: - Variables
 
@@ -157,8 +158,9 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
                 } onChange: {
                     continuation.yield()
                 }
-                guard chats != told else { continue }
-                told = chats
+                let normalized = chats.normalizedForChangeBroadcast()
+                guard normalized != told else { continue }
+                told = normalized
                 await server.broadcastChatsChanged()
             }
         }
@@ -244,7 +246,7 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
                     let snapshot = await Task.detached(priority: .userInitiated) {
                         providerSettings.latestSnapshot(forceRefresh: forceRefresh).redactedForRemote()
                     }.value
-                    return snapshot.with(await self?.permissions())
+                    return snapshot.with(await self?.permissions()).with(hostLoad: await self?.currentHostLoad())
                 },
                 onUpdateProviderSettings: { [weak self] patch, _ in
                     await self?.updateProviderSettings(patch, using: providerSettings)
@@ -473,6 +475,7 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
         let store = ask()
         var folderPaths = Set<String>()
         var chats: [RemoteChatSessionSummary] = []
+        var activeShareableTurns = 0
         for thread in store?.threads ?? [] where thread.hostDeviceID == nil && thread.hasTurns {
             guard isShareableThread(thread) else {
                 var withheld = RemoteChatSessionSummary(id: thread.id, title: "", spaceName: "", preview: "")
@@ -481,10 +484,12 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
                 chats.append(withheld)
                 continue
             }
+            if thread.isRunning { activeShareableTurns += 1 }
             if let path = thread.workspacePath { folderPaths.insert(path) }
             chats.append(summary(thread))
         }
         var list = RemoteChatList(chats, isComplete: true, spaceIDs: spaceIDs.sorted { $0.uuidString < $1.uuidString })
+        list.hostLoad = currentHostLoad(activeTurns: activeShareableTurns)
         if let store {
             list.folders = folderPaths.sorted().map { path in
                 let known = store.entry(of: AskFolder(path: path))
@@ -864,6 +869,18 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
         } onCancel: {
             Task { @MainActor [accessApprovals] in accessApprovals.withdraw(ObjectIdentifier(token)) }
         }
+    }
+
+    private func currentHostLoad(activeTurns: Int? = nil) -> DeviceHostLoad {
+        let running =
+            activeTurns
+            ?? (ask()?.threads.count(where: {
+                $0.hostDeviceID == nil && $0.hasTurns && isShareableThread($0) && $0.isRunning
+            }) ?? 0)
+        return DeviceHostLoad.sample(
+            activeTurns: running,
+            maxConcurrentTurns: Self.maxConcurrentTurns,
+            memoryPressure: application.memoryPressure?.currentMemoryPressure() ?? .normal)
     }
 
     private func permissions() -> AskPermissions? { ask()?.permissions }

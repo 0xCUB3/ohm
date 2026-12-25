@@ -170,8 +170,62 @@ extension AskSessionStore {
         return macs.count > 1 ? macs.first { $0.id == shownMacID } : nil
     }
 
-    /// The Mac a new chat in Space `spaceID` goes to: the one the list is narrowed to, or else the one last used, in
-    /// that Space if it can be, among those that can be reached and have the Space.
+    /// Latest sampled host load reported by paired Mac `hostID`, if available.
+    func hostLoad(for hostID: UUID?) -> DeviceHostLoad? {
+        hostID.flatMap { macModels[$0]?.snapshot?.hostLoad }
+    }
+
+    /// Selects the least-loaded eligible paired Mac for automatic offload.
+    /// Never offloads Private Spaces, Locked Spaces, or turns bound to an unshared local folder.
+    func offloadTarget(
+        forSpaceID spaceID: UUID?,
+        isPrivateSpace: Bool,
+        isLockedSpace: Bool,
+        hasLocalFolder: Bool,
+        providerID: String?
+    ) -> BrowserAskHost? {
+        let pairedByID = Dictionary(uniqueKeysWithValues: deviceLink.pairedMacs.map { ($0.id, $0) })
+        let candidates = hosts.compactMap { host -> DeviceHostLoad.OffloadCandidate? in
+            guard let id = host.id else { return nil }
+            let access = host.access ?? pairedByID[id]?.access
+            let hostProviders = providers(for: id)
+            let hasReadyProvider: Bool
+            if let providerID {
+                hasReadyProvider = hostProviders.contains { $0.id == providerID && $0.isReady }
+            } else {
+                hasReadyProvider = hostProviders.contains(where: \.isReady)
+            }
+            let supportsSpace =
+                spaceID.flatMap { targetSpace in
+                    macModels[id]?.spaceIDs.map { $0.isEmpty || $0.contains(targetSpace) }
+                } ?? true
+            return DeviceHostLoad.OffloadCandidate(
+                id: id,
+                hasAskAndTabsScope: access == .askAndTabs,
+                isReachable: host.isReachable,
+                load: host.load ?? hostLoad(for: id),
+                hasReadyProvider: hasReadyProvider,
+                supportsSpace: supportsSpace)
+        }
+        guard
+            let chosenID = DeviceHostLoad.selectOffloadTarget(
+                isPrivateSpace: isPrivateSpace,
+                isLockedSpace: isLockedSpace,
+                hasLocalFolder: hasLocalFolder,
+                candidates: candidates),
+            let chosen = hosts.first(where: { $0.id == chosenID })
+        else { return nil }
+        return BrowserAskHost(
+            id: chosen.id,
+            name: chosen.name,
+            symbol: chosen.symbol,
+            isReachable: chosen.isReachable,
+            access: chosen.access ?? pairedByID[chosenID]?.access,
+            load: chosen.load ?? hostLoad(for: chosenID))
+    }
+
+    /// The Mac a new chat in Space `spaceID` goes to: the one the list is narrowed to, or else the least-loaded
+    /// reachable Mac that has the Space, breaking ties by recent use in that Space.
     func macForNewChat(in spaceID: UUID?) -> BrowserLinkedDevice? {
         if let shownMac { return shownMac }
         let macs = deviceLink.pairedMacs
@@ -179,10 +233,28 @@ extension AskSessionStore {
         let able = online.filter { mac in spaceID.map { macModels[mac.id]?.spaceIDs?.contains($0) == true } ?? true }
         let suited = able.isEmpty ? online : able
         let recent = threads.filter { $0.remoteSessionID != nil }.sorted { $0.updatedAt > $1.updatedAt }
-        let used = (recent.filter { $0.spaceID == spaceID } + recent).lazy.compactMap { chat in
-            suited.first { $0.id == chat.hostDeviceID }
+        let recentIDs = (recent.filter { $0.spaceID == spaceID } + recent).compactMap(\.hostDeviceID)
+        let recentOrder = Dictionary(
+            recentIDs.enumerated().map { ($0.element, $0.offset) }, uniquingKeysWith: { first, _ in first })
+        if let best = suited.min(by: { lhs, rhs in
+            let leftLoad = hostLoad(for: lhs.id)
+            let rightLoad = hostLoad(for: rhs.id)
+            let leftTier = leftLoad.map { $0.isOverloaded ? 2 : 0 } ?? 1
+            let rightTier = rightLoad.map { $0.isOverloaded ? 2 : 0 } ?? 1
+            if leftTier != rightTier { return leftTier < rightTier }
+            if let leftScore = leftLoad?.routingScore, let rightScore = rightLoad?.routingScore,
+                leftScore != rightScore
+            {
+                return leftScore < rightScore
+            }
+            let leftRank = recentOrder[lhs.id] ?? Int.max
+            let rightRank = recentOrder[rhs.id] ?? Int.max
+            if leftRank != rightRank { return leftRank < rightRank }
+            return lhs.id.uuidString < rhs.id.uuidString
+        }) {
+            return best
         }
-        return used.first ?? suited.first ?? macs.first
+        return macs.first
     }
 
     // MARK: - Mutators

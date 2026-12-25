@@ -121,19 +121,37 @@ public struct AgentOrchestratorMacInfo: Codable, Sendable, Equatable {
     public let isLocal: Bool
     public let isReachable: Bool
     public let providers: [AgentOrchestratorProviderInfo]
+    public let load: DeviceHostLoad?
 
     public init(
         deviceID: String?,
         name: String,
         isLocal: Bool,
         isReachable: Bool,
-        providers: [AgentOrchestratorProviderInfo]
+        providers: [AgentOrchestratorProviderInfo],
+        load: DeviceHostLoad? = nil
     ) {
         self.deviceID = deviceID
         self.name = name
         self.isLocal = isLocal
         self.isReachable = isReachable
         self.providers = providers
+        self.load = load
+    }
+
+    /// Selects the least-loaded reachable healthy peer for `"auto"` target resolution.
+    public static func selectAuto(from macs: [AgentOrchestratorMacInfo]) -> AgentOrchestratorMacInfo? {
+        let reachable = macs.filter(\.isReachable)
+        let healthy = reachable.filter { $0.load.map { !$0.isOverloaded } ?? false }
+        if let best = healthy.min(by: { lhs, rhs in
+            let leftScore = lhs.load?.routingScore ?? .infinity
+            let rightScore = rhs.load?.routingScore ?? .infinity
+            if leftScore != rightScore { return leftScore < rightScore }
+            return lhs.name.localizedStandardCompare(rhs.name) == .orderedAscending
+        }) {
+            return best
+        }
+        return reachable.first { $0.load == nil }
     }
 }
 

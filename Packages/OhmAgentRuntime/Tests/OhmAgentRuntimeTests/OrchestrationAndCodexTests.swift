@@ -121,4 +121,23 @@ struct OrchestrationAndCodexTests {
             contentsOf: URL(fileURLWithPath: created.path).appendingPathComponent("file.txt"), encoding: .utf8)
         #expect(worktreeFile == "committed\n")
     }
+
+    @Test("AgentDelegation selectAuto chooses least-loaded healthy reachable Mac and skips overloaded peers")
+    func agentDelegationSelectAuto() {
+        let overloaded = AgentOrchestratorMacInfo(
+            deviceID: "1", name: "Studio", isLocal: false, isReachable: true, providers: [],
+            load: DeviceHostLoad(loadRatio: 0.95, memoryPressure: .normal, activeTurns: 2, maxConcurrentTurns: 4))
+        let busy = AgentOrchestratorMacInfo(
+            deviceID: "2", name: "Mini", isLocal: false, isReachable: true, providers: [],
+            load: DeviceHostLoad(loadRatio: 0.5, memoryPressure: .normal, activeTurns: 1, maxConcurrentTurns: 4))
+        let idle = AgentOrchestratorMacInfo(
+            deviceID: "3", name: "Air", isLocal: false, isReachable: true, providers: [],
+            load: DeviceHostLoad(loadRatio: 0.1, memoryPressure: .normal, activeTurns: 0, maxConcurrentTurns: 4))
+        let offline = AgentOrchestratorMacInfo(
+            deviceID: "4", name: "Pro", isLocal: false, isReachable: false, providers: [],
+            load: DeviceHostLoad(loadRatio: 0.0, memoryPressure: .normal, activeTurns: 0, maxConcurrentTurns: 4))
+
+        #expect(AgentOrchestratorMacInfo.selectAuto(from: [overloaded, busy, idle, offline])?.name == "Air")
+        #expect(AgentOrchestratorMacInfo.selectAuto(from: [overloaded, offline]) == nil)
+    }
 }

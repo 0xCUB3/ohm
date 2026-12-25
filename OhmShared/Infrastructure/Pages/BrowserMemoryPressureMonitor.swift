@@ -1,5 +1,6 @@
 import Dispatch
 import Foundation
+import OhmCore
 
 /// The app's one memory pressure source. Each squeeze first releases what
 /// every page owner keeps itself, and on critical pressure the decoded
@@ -9,6 +10,10 @@ import Foundation
 /// when the person has used it, closes its index and drops its caches too.
 @MainActor
 final class BrowserMemoryPressureMonitor {
+    // MARK: - Static Variables
+
+    private static let pressureRecoveryInterval: TimeInterval = 30
+
     // MARK: - Variables
 
     /// Ohm's intelligence when it exists; reading it never makes it.
@@ -19,6 +24,8 @@ final class BrowserMemoryPressureMonitor {
     private let owners: @MainActor () -> [any BrowserPageOwner]
     private var source: (any DispatchSourceMemoryPressure)?
     private var coalescer = BrowserMemoryPressureCoalescer()
+    private var lastPressure: DeviceMemoryPressure = .normal
+    private var lastPressureAt: Date?
 
     // MARK: - Initializers
 
@@ -29,10 +36,19 @@ final class BrowserMemoryPressureMonitor {
 
     // MARK: - Actions - Monitoring
 
+    /// Returns the host's recent memory pressure level, recovering to `.normal` after `pressureRecoveryInterval`.
+    func currentMemoryPressure(at time: Date = .now) -> DeviceMemoryPressure {
+        guard let lastPressureAt, time.timeIntervalSince(lastPressureAt) < Self.pressureRecoveryInterval else {
+            return .normal
+        }
+        return lastPressure
+    }
+
     /// Starts following the system's memory pressure.
     func start() {
         guard source == nil else { return }
-        let source = DispatchSource.makeMemoryPressureSource(eventMask: [.warning, .critical], queue: .main)
+        let source = DispatchSource.makeMemoryPressureSource(
+            eventMask: [.normal, .warning, .critical], queue: .main)
         source.setEventHandler { [weak self] in
             // `dispatch_source_get_data` is only defined while this handler is
             // running: read after a hop it answers zero, and critical pressure
@@ -50,12 +66,26 @@ final class BrowserMemoryPressureMonitor {
     /// Handles one kernel pressure event, captured inside the source's own
     /// handler.
     func handle(_ event: DispatchSource.MemoryPressureEvent, at time: Date = .now) {
-        relieve(event.contains(.critical) ? MemoryPressureLevel.critical : .warning, at: time)
+        if event.contains(.critical) {
+            relieve(.critical, at: time)
+        } else if event.contains(.warning) {
+            relieve(.warning, at: time)
+        } else if event.contains(.normal) {
+            lastPressure = .normal
+            lastPressureAt = nil
+        }
     }
 
     /// Relieves one squeeze at `level`, once however many signals it sends:
     /// the kernel's source and, on iOS, the memory warning every scene hears.
     func relieve(_ level: MemoryPressureLevel, at time: Date = .now) {
+        let reported: DeviceMemoryPressure = level == .critical ? .critical : .warning
+        if lastPressure != .critical || reported == .critical
+            || time.timeIntervalSince(lastPressureAt ?? .distantPast) >= Self.pressureRecoveryInterval
+        {
+            lastPressure = reported
+        }
+        lastPressureAt = time
         guard coalescer.shouldHandle(level, at: time) else { return }
         for owner in owners() { owner.relieveMemoryPressure(level) }
         OrbitAskVisualPool.relieveMemoryPressureIfLoaded(level)

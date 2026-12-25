@@ -41,6 +41,8 @@ struct BrowserAskHost: Identifiable, Hashable, Sendable {
     var name: String
     var symbol: String
     var isReachable: Bool
+    var access: BrowserDeviceLinkAccess? = nil
+    var load: DeviceHostLoad? = nil
     var isLocal: Bool { id == nil }
 
     /// The next reachable Mac after `id` in the direction of `step`, wrapping around.
@@ -505,6 +507,7 @@ enum AskWakeDeliveryMode: Sendable {
 struct BrowserAskTurn: Identifiable, Hashable, Sendable, Codable {
     struct Host: Hashable, Sendable, Codable {
         let deviceID: UUID?
+        var isOffloaded: Bool? = nil
     }
 
     var host: Host?

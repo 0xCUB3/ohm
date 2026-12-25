@@ -62,7 +62,19 @@ struct RemoteChatRelayTests {
         await readerSession.close()
         await reader.close()
         let older = Data(#"{"chats":[],"isComplete":true,"spaceIDs":[]}"#.utf8)
-        #expect(try JSONDecoder().decode(RemoteChatList.self, from: older).folders == nil)
+        let decodedOlder = try JSONDecoder().decode(RemoteChatList.self, from: older)
+        #expect(decodedOlder.folders == nil)
+        #expect(decodedOlder.hostLoad == nil)
+
+        var listA = RemoteChatList([], isComplete: true)
+        listA.hostLoad = DeviceHostLoad(
+            loadRatio: 0.2, memoryPressure: .normal, activeTurns: 1, maxConcurrentTurns: 4,
+            sampledAt: Date(timeIntervalSince1970: 10))
+        var listB = RemoteChatList([], isComplete: true)
+        listB.hostLoad = DeviceHostLoad(
+            loadRatio: 0.6, memoryPressure: .normal, activeTurns: 1, maxConcurrentTurns: 4,
+            sampledAt: Date(timeIntervalSince1970: 20))
+        #expect(listA.normalizedForChangeBroadcast() == listB.normalizedForChangeBroadcast())
     }
 
     @Test("A device looks through a Mac's folders with the right to run agents, and hears no from it as a refusal")

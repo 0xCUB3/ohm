@@ -8,6 +8,7 @@ struct OrbitAskFolderChoices: View {
 
     // MARK: - Variables
 
+    @AppStorage("ohm.ask.autoOffloadWhenBusy") private var autoOffloadWhenBusy = true
     let ask: AskSessionStore
     let selected: AskFolder
     /// A chat at work stays on its Mac.
@@ -48,6 +49,13 @@ struct OrbitAskFolderChoices: View {
             }
             .disabled(host.id != selected.hostID && (isRunning || !host.isReachable))
         }
+        if hosts.count > 1 {
+            Section {
+                Toggle(isOn: $autoOffloadWhenBusy) {
+                    Label("Offload When Busy", systemImage: "arrow.triangle.branch")
+                }
+            }
+        }
     }
 
     // MARK: - Actions - Subviews
@@ -55,8 +63,13 @@ struct OrbitAskFolderChoices: View {
     /// The Mac's name, with why it can't be chosen now.
     private func header(of host: BrowserAskHost) -> String {
         if !host.isReachable { return String(localized: "\(host.name) (Offline)") }
-        return isRunning && host.id != selected.hostID
-            ? String(localized: "\(host.name) (After This Answer)") : host.name
+        if isRunning && host.id != selected.hostID {
+            return String(localized: "\(host.name) (After This Answer)")
+        }
+        if (host.load ?? ask.hostLoad(for: host.id))?.isOverloaded == true {
+            return String(localized: "\(host.name) (Busy)")
+        }
+        return host.name
     }
 
     private func choice(_ folder: AskFolder, _ current: AskFolder, isAmbiguous: Bool = false) -> some View {

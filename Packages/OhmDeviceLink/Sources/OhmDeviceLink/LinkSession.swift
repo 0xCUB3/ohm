@@ -515,11 +515,21 @@ public struct RemoteChatList: Codable, Sendable, Equatable {
     public var spaceIDs: [UUID]
     /// The folders those chats work in. Nil from a host that predates them.
     public var folders: [ChatFolder]?
+    /// Live host load telemetry. Nil from older hosts.
+    public var hostLoad: DeviceHostLoad?
 
     public init(_ chats: [RemoteChatSessionSummary], isComplete: Bool = false, spaceIDs: [UUID] = []) {
         self.chats = chats
         self.isComplete = isComplete
         self.spaceIDs = spaceIDs
+    }
+
+    /// Copy normalizing volatile load jitter (`loadRatio`, `sampledAt`) so change broadcasts
+    /// fire only on meaningful load transitions.
+    public func normalizedForChangeBroadcast() -> RemoteChatList {
+        var copy = self
+        copy.hostLoad = hostLoad?.broadcastKey
+        return copy
     }
 }
 
