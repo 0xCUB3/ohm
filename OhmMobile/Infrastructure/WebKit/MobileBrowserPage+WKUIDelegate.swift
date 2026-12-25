@@ -1,5 +1,4 @@
 import Dispatch
-import SwiftUI
 import UIKit
 import WebKit
 
@@ -13,11 +12,9 @@ extension MobileBrowserPage: WKUIDelegate {
 
     // MARK: - Actions - Link Context Menu
 
-    /// Filters WebKit's suggested link menu elements so every address leaving
-    /// Ohm goes through Super Copy. Copy Link and Share are replaced with
-    /// callbacks receiving the cleaned link (or dropped fail-closed when the
-    /// core cannot produce a URL), Add to Reading List is removed, and submenus
-    /// left empty after filtering are dropped.
+    /// Filters WebKit's link menu so every address leaving Ohm goes through
+    /// Super Copy (fail-closed when the core yields no URL), drops Reading List,
+    /// and prunes empty submenus.
     static func superCopyLinkActions(
         _ suggested: [UIMenuElement],
         link: BrowserCopiedLink?,
@@ -34,15 +31,13 @@ extension MobileBrowserPage: WKUIDelegate {
             case webKitCopyActionIdentifier:
                 guard let link, link.url != nil else { return nil }
                 return UIAction(
-                    title: String(localized: "Copy Link"),
-                    image: UIImage(systemName: "doc.on.doc"),
+                    title: String(localized: "Copy Link"), image: UIImage(systemName: "doc.on.doc"),
                     identifier: action.identifier
                 ) { _ in onCopy(link) }
             case webKitShareActionIdentifier:
                 guard let cleanedURL = link?.url else { return nil }
                 return UIAction(
-                    title: String(localized: "Share…"),
-                    image: UIImage(systemName: "square.and.arrow.up"),
+                    title: String(localized: "Share…"), image: UIImage(systemName: "square.and.arrow.up"),
                     identifier: action.identifier
                 ) { _ in onShare(cleanedURL) }
             case webKitAddToReadingListActionIdentifier:
@@ -60,125 +55,97 @@ extension MobileBrowserPage: WKUIDelegate {
     ) {
         contextMenuPreviewCommit = nil
         guard elementInfo.linkURL != nil, linkPeekPressCoordinator.phase.holdsLink else {
-            answerContextMenu(for: elementInfo, in: webView, completionHandler: completionHandler)
-            return
+            return answerContextMenu(for: elementInfo, in: webView, completionHandler: completionHandler)
         }
-        // A held link opens Peek, not WebKit's link menu, which iPadOS asks
-        // for even on a link without its callout. A press still deciding holds
-        // the question until it does.
+        // A held link opens Peek rather than WebKit's menu; wait until the press decides.
         linkPeekPressCoordinator.whenSettled { [weak self] opensPeek in
-            guard let self else {
-                completionHandler(nil)
-                return
-            }
+            guard let self else { return completionHandler(nil) }
             guard opensPeek else {
-                answerContextMenu(for: elementInfo, in: webView, completionHandler: completionHandler)
-                return
+                return self.answerContextMenu(for: elementInfo, in: webView, completionHandler: completionHandler)
             }
             completionHandler(UIContextMenuConfiguration(identifier: nil, previewProvider: nil, actionProvider: nil))
             DispatchQueue.main.async { [weak self] in self?.dismissLinkMenu() }
         }
     }
 
-    /// WebKit's menu for the element a person pressed: a link's with its live
-    /// preview and the Spaces it can open in, and WebKit's own for the rest.
     private func answerContextMenu(
         for elementInfo: WKContextMenuElementInfo,
         in webView: WKWebView,
         completionHandler: @escaping @MainActor (UIContextMenuConfiguration?) -> Void
     ) {
-        guard let url = elementInfo.linkURL, ExternalWebLink.accepts(url) else {
-            // WebKit supplies image and detected-data previews and their actions.
-            completionHandler(nil)
-            return
-        }
+        guard let url = elementInfo.linkURL, ExternalWebLink.accepts(url) else { return completionHandler(nil) }
         let copiedLink = downloadCenter.core.linkToCopy(url)
-        let onCopy: @MainActor (BrowserCopiedLink) -> Void = { [weak self] link in
-            guard BrowserPageLinkClipboard.copy(link) else { return }
-            self?.host?.notices.show(.urlCopied)
+        let sanitized: ([UIMenuElement]) -> [UIMenuElement] = { [weak self] suggested in
+            Self.superCopyLinkActions(
+                suggested,
+                link: copiedLink,
+                onCopy: { link in
+                    if BrowserPageLinkClipboard.copy(link) { self?.host?.notices.show(.urlCopied) }
+                },
+                onShare: { cleanedURL in
+                    MobileBrowserDialogPresenter.present(
+                        UIActivityViewController(activityItems: [cleanedURL], applicationActivities: nil))
+                }
+            )
         }
-        let onShare: @MainActor (URL) -> Void = { cleanedURL in
-            MobileBrowserDialogPresenter.present(
-                UIActivityViewController(activityItems: [cleanedURL], applicationActivities: nil))
-        }
-        let sanitized: ([UIMenuElement]) -> [UIMenuElement] = { suggested in
-            Self.superCopyLinkActions(suggested, link: copiedLink, onCopy: onCopy, onShare: onShare)
-        }
-        guard webView === self.webView,
-            let context = linkNavigationContext,
-            let window = webView.window
-        else {
-            completionHandler(
-                UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { suggested in
-                    UIMenu(children: sanitized(suggested))
-                })
-            return
+        guard webView === self.webView, let context = linkNavigationContext, let window = webView.window else {
+            return completionHandler(
+                UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { UIMenu(children: sanitized($0)) }
+            )
         }
         let source = BrowserTabRuntimeAssignment(
             tabID: context.tabID, spaceID: context.spaceID, profileID: context.assignment.profileID
         )
+        let currentSpace = BrowserSpaceRuntimeAssignment(spaceID: source.spaceID, profileID: source.profileID)
         let generation = committedNavigationCount
         let isCurrent: () -> Bool = { [weak self, weak window] in
             guard let self, let window else { return false }
             return self.webView.window === window
                 && self.committedNavigationCount == generation
                 && self.linkNavigationContext?.tabID == source.tabID
-                && self.linkNavigationContext?.assignment
-                    == BrowserSpaceRuntimeAssignment(spaceID: source.spaceID, profileID: source.profileID)
+                && self.linkNavigationContext?.assignment == currentSpace
                 && self.linkDestinationHost.browser?.shownTab?.id == source.tabID
                 && self.linkDestinationHost.canOpenLink(from: source)
         }
         let open: (BrowserSpaceRuntimeAssignment) -> Void = { [weak self] destination in
-            guard isCurrent(), let self else { return }
-            self.linkDestinationHost.openLink(url, from: source, in: destination)
+            if isCurrent() { self?.linkDestinationHost.openLink(url, from: source, in: destination) }
         }
-        let currentSpace = BrowserSpaceRuntimeAssignment(spaceID: source.spaceID, profileID: source.profileID)
         contextMenuPreviewCommit = { open(currentSpace) }
         completionHandler(
             UIContextMenuConfiguration(
                 identifier: nil,
                 previewProvider: { [weak self] in
                     guard isCurrent(), let self, linkPeekPressCoordinator.phase != .committed else { return nil }
-                    return MobileBrowserLinkPreviewController(
-                        url: url, source: self.webView, isCurrent: isCurrent
-                    )
+                    return MobileBrowserLinkPreviewController(url: url, source: self.webView, isCurrent: isCurrent)
                 }
             ) { [weak self] suggested in
-                // The press opened Peek while WebKit was preparing its menu.
                 if self?.linkPeekPressCoordinator.phase == .committed { return UIMenu(children: []) }
-                guard let self, isCurrent(),
-                    let space = linkDestinationHost.browser?.spaceModel(source.spaceID)
-                else { return UIMenu(children: sanitized(suggested)) }
-                @MainActor func icon(for space: SpaceModel) -> UIImage? {
-                    UIImage(systemName: space.settings.symbol)
+                guard let self, isCurrent(), let space = linkDestinationHost.browser?.spaceModel(source.spaceID) else {
+                    return UIMenu(children: sanitized(suggested))
                 }
-                let current = UIAction(
-                    title: String(localized: "Open in Current Space"), image: icon(for: space)
-                ) { _ in
-                    open(currentSpace)
-                }
-                var actions: [UIMenuElement] = [current]
+                var actions: [UIMenuElement] = [
+                    UIAction(
+                        title: String(localized: "Open in Current Space"),
+                        image: UIImage(systemName: space.settings.symbol)
+                    ) { _ in open(currentSpace) }
+                ]
                 let spaces = linkDestinationHost.otherSpaces(from: source)
                 if !spaces.isEmpty {
                     actions.append(
                         UIMenu(
                             title: String(localized: "Open in Other Space"),
                             image: UIImage(systemName: "square.stack"),
-                            children: spaces.map { space in
-                                UIAction(title: space.settings.name, image: icon(for: space)) { _ in
-                                    open(BrowserSpaceRuntimeAssignment(space: space))
-                                }
+                            children: spaces.map { target in
+                                UIAction(
+                                    title: target.settings.name, image: UIImage(systemName: target.settings.symbol)
+                                ) { _ in open(BrowserSpaceRuntimeAssignment(space: target)) }
                             }
                         ))
                 }
-                return UIMenu(
-                    children: [UIMenu(options: .displayInline, children: actions)] + sanitized(suggested)
-                )
+                return UIMenu(children: [UIMenu(options: .displayInline, children: actions)] + sanitized(suggested))
             })
     }
 
-    /// WebKit asked for a held link's menu before the press opened Peek, as
-    /// iPadOS does when the press begins; the menu closes as it opens.
     func webView(_ webView: WKWebView, contextMenuWillPresentForElement elementInfo: WKContextMenuElementInfo) {
         guard elementInfo.linkURL != nil, linkPeekPressCoordinator.phase == .committed else { return }
         DispatchQueue.main.async { [weak self] in self?.dismissLinkMenu() }
@@ -197,12 +164,10 @@ extension MobileBrowserPage: WKUIDelegate {
         contextMenuPreviewCommit = nil
     }
 
-    /// Returns the popup's web view built from WebKit's own configuration, which
-    /// is what keeps `window.open()` non-null, `window.opener` connected, and
-    /// `about:blank` popups writable. The page offers the popup to the core,
-    /// which decides where it shows; Ohm never loads that web view itself:
-    /// WebKit drives the navigation it already scheduled. A popup the core
-    /// refuses gets no window, and never a tab of its own.
+    // MARK: - Actions - Popups and Lifecycle
+
+    /// Builds a popup from WebKit's configuration to keep `window.opener` and
+    /// `about:blank` writable; the core decides where it shows.
     func webView(
         _ webView: WKWebView,
         createWebViewWith configuration: WKWebViewConfiguration,
@@ -211,27 +176,24 @@ extension MobileBrowserPage: WKUIDelegate {
     ) -> WKWebView? {
         recordAcceptedPopup()
         let foreground = corePage.selectsOpenedWindow(gesture: navigationAction.linkGesture)
-        let webKitPage = webKitPage
-        let request = navigationAction.request
         return popupCoordinator.resolveOpen(for: navigationAction, currentURL: webView.url) { _ in
-            webKitPage.offer(WebKitPopup(configuration: configuration), for: request, foreground: foreground)?.webView
+            webKitPage.offer(
+                WebKitPopup(configuration: configuration), for: navigationAction.request, foreground: foreground
+            )?.webView
         }
     }
 
-    /// WebKit reports native picture-in-picture only to the UI delegate. The
-    /// page's residency reads it back through its engine.
     @objc(_webView:hasVideoInPictureInPictureDidChange:)
     func webView(_ webView: WKWebView, hasVideoInPictureInPictureDidChange isActive: Bool) {
         webKitEngine?.hasVideoInPictureInPicture = isActive
         refreshMediaActivity()
     }
 
-    /// The page's script asked to close its window, as `window.close()` does,
-    /// once its document agreed to go. The core decides, as it does for every
-    /// engine: only a page another page opened closes what owns it.
     func webViewDidClose(_ webView: WKWebView) {
         corePage.report(PageCloseRequested(pageID: corePage.id))
     }
+
+    // MARK: - Actions - Dialogs
 
     func webView(
         _ webView: WKWebView,
@@ -265,10 +227,9 @@ extension MobileBrowserPage: WKUIDelegate {
         }
     }
 
-    // Leave runOpenPanelWith unimplemented on iOS. WebKit's native upload flow
-    // offers Photos, camera and Files using the input's accept/capture/multiple
-    // attributes, owns presentation for this web view, and retains upload copies
-    // for the content view's lifetime. A custom delegate replaces that entire flow.
+    // Leave runOpenPanelWith unimplemented on iOS so WebKit keeps its native Photos, camera, and Files flow.
+
+    // MARK: - Actions - Permissions
 
     func webView(
         _ webView: WKWebView,

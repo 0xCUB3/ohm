@@ -7,125 +7,37 @@ import WebKit
 /// cannot honor.
 @MainActor
 enum BrowserGeolocationContentBridge {
+    // MARK: - Static Variables
+
     static let messageHandlerName = "ohmGeolocation"
     static let contentWorld = WKContentWorld.ohm
+
+    private static let relay = WebKitScriptMessageRelay(
+        messageHandlerName: messageHandlerName,
+        eventPrefix: "ohm-geo",
+        installedFlag: "__ohmGeolocationRelayInstalled",
+        forMainFrameOnly: false,
+        relayGlobal: "__ohmGeolocationRelay",
+        relayQueueLimit: 32,
+        pageQueueLimit: 64,
+        source: source
+    )
+
+    // MARK: - Actions
 
     static func install(
         in userContentController: WKUserContentController,
         receive: @escaping @MainActor (WKScriptMessage) -> Void
     ) -> BrowserScriptMessageProxy {
-        let handshakeNonce = UUID().uuidString.replacingOccurrences(of: "-", with: "")
-        let proxy = BrowserScriptMessageProxy(receive: receive)
-        userContentController.add(
-            proxy,
-            contentWorld: contentWorld,
-            name: messageHandlerName
-        )
-        userContentController.addUserScript(
-            WKUserScript(
-                source: relaySource(handshakeNonce: handshakeNonce),
-                injectionTime: .atDocumentStart,
-                forMainFrameOnly: false,
-                in: contentWorld
-            )
-        )
-        userContentController.addUserScript(
-            WKUserScript(
-                source: pageSource(handshakeNonce: handshakeNonce),
-                injectionTime: .atDocumentStart,
-                forMainFrameOnly: false,
-                in: .page
-            )
-        )
-        return proxy
+        relay.install(in: userContentController, receive: receive)
     }
 
     static func relaySource(handshakeNonce: String) -> String {
-        let handshakeEvent = jsonStringLiteral("ohm-geo-hs-\(handshakeNonce)")
-        let readyEvent = jsonStringLiteral("ohm-geo-rdy-\(handshakeNonce)")
-        return """
-            (() => {
-              "use strict";
-              if (globalThis.__ohmGeolocationRelayInstalled) return;
-              globalThis.__ohmGeolocationRelayInstalled = true;
-              const HANDSHAKE_EVENT = \(handshakeEvent);
-              const READY_EVENT = \(readyEvent);
-              const handler = webkit.messageHandlers.ohmGeolocation;
-              if (!handler || typeof handler.postMessage !== "function") return;
-              const add = EventTarget.prototype.addEventListener;
-              const remove = EventTarget.prototype.removeEventListener;
-              const dispatch = EventTarget.prototype.dispatchEvent;
-              const stop = Event.prototype.stopImmediatePropagation;
-              const CE = CustomEvent;
-              const parse = JSON.parse;
-              const stringify = JSON.stringify;
-              const detailOf = Object.getOwnPropertyDescriptor(CE.prototype, "detail")?.get;
-              let resEvent = null;
-              let active = false;
-              const pendingToPage = [];
-
-              const dispatchToPage = (payload) => {
-                if (!resEvent) {
-                  if (pendingToPage.length < 32) pendingToPage.push(payload);
-                  return;
-                }
-                try {
-                  dispatch.call(document, new CE(resEvent, { detail: stringify(payload) }));
-                } catch (_) {}
-              };
-
-              const onHandshake = (ev) => {
-                stop.call(ev);
-                if (active) return;
-                let info;
-                try {
-                  const raw = detailOf ? detailOf.call(ev) : ev.detail;
-                  info = typeof raw === "string" ? parse(raw) : raw;
-                } catch (_) {
-                  return;
-                }
-                if (!info || typeof info.reqEvent !== "string" || !info.reqEvent) return;
-                if (typeof info.resEvent !== "string" || !info.resEvent) return;
-                resEvent = info.resEvent;
-                active = true;
-                remove.call(document, HANDSHAKE_EVENT, onHandshake, true);
-                add.call(document, info.reqEvent, (reqEv) => {
-                  stop.call(reqEv);
-                  try {
-                    const raw = detailOf ? detailOf.call(reqEv) : reqEv.detail;
-                    const payload = typeof raw === "string" ? parse(raw) : raw;
-                    if (payload && typeof payload === "object") handler.postMessage(payload);
-                  } catch (_) {}
-                }, { capture: true });
-                dispatchToPage({ __ohmAck: true });
-                while (pendingToPage.length) {
-                  dispatchToPage(pendingToPage.shift());
-                }
-              };
-              add.call(document, HANDSHAKE_EVENT, onHandshake, { capture: true });
-              dispatch.call(document, new CE(READY_EVENT));
-
-              Object.defineProperty(globalThis, "__ohmGeolocationRelay", {
-                value: Object.freeze({ receive: dispatchToPage }),
-                configurable: false,
-                enumerable: false,
-                writable: false
-              });
-            })();
-            """
+        relay.relaySource(handshakeNonce: handshakeNonce)
     }
 
     static func pageSource(handshakeNonce: String) -> String {
-        let handshakeEvent = jsonStringLiteral("ohm-geo-hs-\(handshakeNonce)")
-        let readyEvent = jsonStringLiteral("ohm-geo-rdy-\(handshakeNonce)")
-        return
-            source
-            .replacingOccurrences(of: "__OHM_GEO_HANDSHAKE_EVENT__", with: handshakeEvent)
-            .replacingOccurrences(of: "__OHM_GEO_READY_EVENT__", with: readyEvent)
-    }
-
-    private static func jsonStringLiteral(_ value: String) -> String {
-        BrowserContentMessage.jsonStringLiteral(value) ?? "\"\""
+        relay.pageSource(handshakeNonce: handshakeNonce)
     }
 
     static let source = #"""
@@ -141,26 +53,7 @@ enum BrowserGeolocationContentBridge {
               || typeof nativeWatch?.value !== "function"
               || typeof nativeClear?.value !== "function") return;
 
-          const HANDSHAKE_EVENT = __OHM_GEO_HANDSHAKE_EVENT__;
-          const READY_EVENT = __OHM_GEO_READY_EVENT__;
-          const add = EventTarget.prototype.addEventListener;
-          const remove = EventTarget.prototype.removeEventListener;
-          const dispatch = EventTarget.prototype.dispatchEvent;
-          const stop = Event.prototype.stopImmediatePropagation;
-          const CE = CustomEvent;
-          const stringify = JSON.stringify;
-          const parse = JSON.parse;
-          const detailOf = Object.getOwnPropertyDescriptor(CE.prototype, "detail")?.get;
-          const randomName = () => {
-            if (typeof globalThis.crypto?.randomUUID === "function") {
-              return globalThis.crypto.randomUUID();
-            }
-            const bytes = new Uint8Array(16);
-            globalThis.crypto.getRandomValues(bytes);
-            return Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
-          };
-          const reqEvent = randomName();
-          const resEvent = randomName();
+          __OHM_RELAY_PAGE_HANDSHAKE__
           const documentIdentifier = randomName();
           const pending = new Map();
           const watches = new Map();
@@ -169,31 +62,8 @@ enum BrowserGeolocationContentBridge {
           let permissionState = "prompt";
           let permissionReady = null;
           let resolvePermissionReady = null;
-          let relayReady = false;
-          const pendingToRelay = [];
 
-          const flushToRelay = () => {
-            while (relayReady && pendingToRelay.length) {
-              try {
-                dispatch.call(document, new CE(reqEvent, {
-                  detail: stringify(pendingToRelay.shift())
-                }));
-              } catch (_) {}
-            }
-          };
-
-          const post = (body) => {
-            const payload = { version: 1, documentIdentifier, ...body };
-            if (!relayReady) {
-              if (pendingToRelay.length < 64) pendingToRelay.push(payload);
-              return;
-            }
-            try {
-              dispatch.call(document, new CE(reqEvent, {
-                detail: stringify(payload)
-              }));
-            } catch (_) {}
-          };
+          const post = (body) => sendToRelay({ version: 1, documentIdentifier, ...body });
 
           const ensurePermissionQueried = () => {
             if (!permissionReady) {
@@ -402,35 +272,7 @@ enum BrowserGeolocationContentBridge {
             }
           };
 
-          const sendHandshake = () => {
-            dispatch.call(document, new CE(HANDSHAKE_EVENT, {
-              detail: stringify({ reqEvent, resEvent })
-            }));
-          };
-
-          const onRelayReady = (ev) => {
-            stop.call(ev);
-            remove.call(document, READY_EVENT, onRelayReady, true);
-            if (!relayReady) sendHandshake();
-          };
-
-          add.call(document, READY_EVENT, onRelayReady, { capture: true });
-          add.call(document, resEvent, (ev) => {
-            stop.call(ev);
-            try {
-              const raw = detailOf ? detailOf.call(ev) : ev.detail;
-              const message = typeof raw === "string" ? parse(raw) : raw;
-              if (message && message.__ohmAck === true) {
-                relayReady = true;
-                remove.call(document, READY_EVENT, onRelayReady, true);
-                flushToRelay();
-                return;
-              }
-              receiveFromNative(message);
-            } catch (_) {}
-          }, { capture: true });
-
-          sendHandshake();
+          startRelay(receiveFromNative);
 
           const permissionsProto = globalThis.Permissions?.prototype;
           const nativeQueryDescriptor = permissionsProto
