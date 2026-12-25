@@ -1,4 +1,5 @@
 import Foundation
+import OhmAgentRuntime
 import OhmCore
 import XCTest
 
@@ -177,12 +178,145 @@ final class AskSessionStoreLazyArchiveTests: XCTestCase {
         store.stop(target.id, turn: runningID)
         XCTAssertFalse(store.thread(target.id)?.isRunning == true)
     }
+
+    func testFailedThreadWriteSkipsIndexCommitAndPreservesExistingIndex() throws {
+        let store = makeStore()
+        let spaceID = UUID()
+        let threadA = store.startThread(in: spaceID)
+        store.update(threadA.id, content: true) {
+            $0.title = "Thread A"
+            $0.turns = [BrowserAskTurn(id: UUID(), prompt: "A", reply: "Done A", state: .done)]
+        }
+        let threadB = store.startThread(in: spaceID)
+        store.saveNow()
+
+        let indexURL = dir.appending(path: "index.json")
+        let originalIndexData = try Data(contentsOf: indexURL)
+        let blockerDir = store.threadArchive(for: threadB.id).url
+        try FileManager.default.removeItem(at: blockerDir)
+        try FileManager.default.createDirectory(at: blockerDir, withIntermediateDirectories: true)
+        try Data("keep".utf8).write(to: blockerDir.appending(path: "sentinel"))
+
+        store.update(threadB.id, content: true) {
+            $0.title = "Thread B"
+            $0.turns = [BrowserAskTurn(id: UUID(), prompt: "B", reply: "Done B", state: .done)]
+        }
+        store.saveNow()
+        XCTAssertNotNil(store.lastArchiveError)
+        XCTAssertTrue(store.isDirty(threadB.id))
+        XCTAssertEqual(try Data(contentsOf: indexURL), originalIndexData)
+
+        try FileManager.default.removeItem(at: blockerDir)
+        store.saveNow()
+        XCTAssertNil(store.lastArchiveError)
+        XCTAssertFalse(store.isDirty(threadB.id))
+
+        let reloaded = makeStore()
+        XCTAssertEqual(Set(reloaded.threads.map(\.id)), [threadA.id, threadB.id])
+    }
+
+    func testStopRejectsLateDelegatedChildWake() async throws {
+        let backend = LazyArchiveStubBackend(ready: true)
+        let store = makeStore(local: backend)
+        await store.refreshProviders()
+
+        let parent = store.startThread(in: UUID())
+        store.send("Parent work", in: parent.id)
+        await backend.waitForRun()
+        let parentTurnID = try XCTUnwrap(store.thread(parent.id)?.turns.first?.id)
+
+        let delegated = try await store.delegateTask(
+            AgentDelegateTaskRequest(task: "Child task", title: "Subtask", mode: .async, callerTrustDial: .ask),
+            from: parent.id, turn: parentTurnID)
+        let childID = try XCTUnwrap(UUID(uuidString: delegated.childThreadId))
+        let taskID = try XCTUnwrap(UUID(uuidString: delegated.taskId))
+        await backend.waitForRun()
+
+        // Stopping parent invalidates the delegated child's captured generation.
+        store.stop(parent.id)
+        XCTAssertEqual(store.thread(parent.id)?.turns.count, 1)
+
+        backend.emit(.completed("Late child result"), for: childID)
+        backend.finish(for: childID)
+        while store.thread(childID)?.isRunning == true { await Task.yield() }
+
+        let parentTurn = try XCTUnwrap(store.thread(parent.id)?.turns.first)
+        let step = try XCTUnwrap(parentTurn.steps.first { $0.delegated?.taskID == taskID })
+        XCTAssertEqual(step.delegated?.status, "done")
+        XCTAssertEqual(store.thread(parent.id)?.turns.count, 1)
+    }
+
+    func testNonAwaitedBackgroundJobDoesNotHoldStateButStillDeliversWake() async throws {
+        let backend = LazyArchiveStubBackend(ready: true)
+        let store = makeStore(local: backend)
+        await store.refreshProviders()
+
+        let thread = store.startThread(in: UUID())
+        store.registerBackgroundTask(
+            AskPendingBackgroundTask(id: "bg-awaited", source: .backgroundTask, title: "Awaited"),
+            in: thread.id, awaited: true)
+        XCTAssertEqual(store.delegatedWorkState(for: thread.id), .waitingForBackground)
+        store.unregisterBackgroundTask(id: "bg-awaited", in: thread.id)
+
+        store.registerBackgroundTask(
+            AskPendingBackgroundTask(id: "bg-detached", source: .backgroundTask, title: "Detached"),
+            in: thread.id, awaited: false)
+        XCTAssertEqual(store.delegatedWorkState(for: thread.id), .idle)
+
+        store.completeBackgroundTask(id: "bg-detached", in: thread.id, outcome: "done", summary: "Detached finished")
+        XCTAssertEqual(store.thread(thread.id)?.turns.count, 1)
+        XCTAssertTrue(store.thread(thread.id)?.turns.last?.prompt.contains("Detached finished") == true)
+    }
+
+    func testDeliverScheduledTaskValidatesDestinationAndHonorsFreshSession() async throws {
+        let backend = LazyArchiveStubBackend(ready: true)
+        let store = makeStore(local: backend)
+        await store.refreshProviders()
+
+        let spaceID = UUID()
+        let otherSpaceID = UUID()
+        let workspace = dir.appending(path: "repo")
+        let otherWorkspace = dir.appending(path: "other-repo")
+        try FileManager.default.createDirectory(at: workspace, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: otherWorkspace, withIntermediateDirectories: true)
+
+        let bound = store.startThread(in: spaceID, workspacePath: workspace.path)
+        let missingTask = OhmScheduledTask(
+            title: "Missing", prompt: "Ping", schedule: .once(runAt: Date().addingTimeInterval(60)),
+            boundThreadID: UUID(), ownerSpaceID: spaceID, freshSession: false, workspacePath: workspace.path)
+        let deliveredMissing = await store.deliverScheduledTask(missingTask)
+        XCTAssertFalse(deliveredMissing)
+
+        let wrongSpaceTask = OhmScheduledTask(
+            title: "Wrong Space", prompt: "Ping", schedule: .once(runAt: Date().addingTimeInterval(60)),
+            boundThreadID: bound.id, ownerSpaceID: otherSpaceID, freshSession: false, workspacePath: workspace.path)
+        let deliveredWrongSpace = await store.deliverScheduledTask(wrongSpaceTask)
+        XCTAssertFalse(deliveredWrongSpace)
+
+        let wrongWorkspaceTask = OhmScheduledTask(
+            title: "Wrong Workspace", prompt: "Ping", schedule: .once(runAt: Date().addingTimeInterval(60)),
+            boundThreadID: bound.id, ownerSpaceID: spaceID, freshSession: false, workspacePath: otherWorkspace.path)
+        let deliveredWrongWorkspace = await store.deliverScheduledTask(wrongWorkspaceTask)
+        XCTAssertFalse(deliveredWrongWorkspace)
+
+        let freshTask = OhmScheduledTask(
+            title: "Fresh Run", prompt: "Run check", schedule: .once(runAt: Date().addingTimeInterval(60)),
+            boundThreadID: bound.id, ownerSpaceID: spaceID, freshSession: true, workspacePath: workspace.path)
+        let deliveredFresh = await store.deliverScheduledTask(freshTask)
+        XCTAssertTrue(deliveredFresh)
+        XCTAssertEqual(store.thread(bound.id)?.turns.count, 0)
+        let freshThread = try XCTUnwrap(store.threads.first { $0.id != bound.id })
+        XCTAssertEqual(freshThread.spaceID, spaceID)
+        XCTAssertEqual(freshThread.workspacePath, workspace.path)
+        XCTAssertTrue(freshThread.turns.last?.prompt.contains("Run check") == true)
+    }
 }
 
 @MainActor
 private final class LazyArchiveStubBackend: BrowserAskBackend {
     private let ready: Bool
     private var runWaiters: [CheckedContinuation<Void, Never>] = []
+    private var continuations: [UUID: AsyncStream<BrowserAskEvent>.Continuation] = [:]
     private var runCount = 0
     private var consumedRuns = 0
 
@@ -203,8 +337,9 @@ private final class LazyArchiveStubBackend: BrowserAskBackend {
         ]
     }
 
-    func run(_: BrowserAskTurnRequest) -> AsyncStream<BrowserAskEvent> {
-        AsyncStream { _ in
+    func run(_ request: BrowserAskTurnRequest) -> AsyncStream<BrowserAskEvent> {
+        AsyncStream { continuation in
+            self.continuations[request.threadID] = continuation
             self.runCount += 1
             if let waiter = self.runWaiters.first {
                 self.runWaiters.removeFirst()
@@ -212,6 +347,14 @@ private final class LazyArchiveStubBackend: BrowserAskBackend {
                 waiter.resume()
             }
         }
+    }
+
+    func emit(_ event: BrowserAskEvent, for threadID: UUID) {
+        continuations[threadID]?.yield(event)
+    }
+
+    func finish(for threadID: UUID) {
+        continuations.removeValue(forKey: threadID)?.finish()
     }
 
     func waitForRun() async {

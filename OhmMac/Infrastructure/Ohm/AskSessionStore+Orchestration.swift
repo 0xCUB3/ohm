@@ -168,8 +168,11 @@ extension AskSessionStore {
         if request.isolation == .worktree, host.isLocal, let repo = parent.workspacePath, !repo.isEmpty {
             let created = try await AgentWorktreeManager.createWorktree(
                 repoPath: repo, taskID: taskID, title: title)
-            workspacePath = created.path
-            worktreePath = created.path
+            guard let authorizedPath = await OhmWorkspaceService().approveUserSelectedFolder(created.path) else {
+                throw AgentDelegationError.worktreeFailed("Created worktree path failed authorization.")
+            }
+            workspacePath = authorizedPath
+            worktreePath = authorizedPath
             branch = created.branch
         }
 
@@ -207,7 +210,8 @@ extension AskSessionStore {
             providerID: sel.providerID,
             modelID: sel.modelID,
             macName: host.isLocal ? nil : host.name,
-            worktreePath: worktreePath)
+            worktreePath: worktreePath,
+            parentGeneration: currentCancellationGeneration(for: parent.id))
         orchestration.taskIDByChildThread[child.id] = taskID
 
         let summaryStep = BrowserAskStep.DelegatedSummary(
@@ -345,7 +349,7 @@ extension AskSessionStore {
 
     /// Creates a git worktree for `threadID`, validates and authorizes it, runs setup, and only commits
     /// the workspace change and wake turn if setup succeeds.
-    func handoffThreadToWorktree(_ threadID: UUID, branch: String) async throws -> String {
+    func handoffThreadToWorktree(_ threadID: UUID, branch: String) async throws -> (path: String, branch: String) {
         guard let current = thread(threadID), isVisible(current) else {
             throw AgentDelegationError.threadNotFound(threadID)
         }
@@ -379,19 +383,89 @@ extension AskSessionStore {
             "Handoff succeeded. You're in the new worktree at \(authorizedPath) on branch \(created.branch). "
             + "Continue from here."
         enqueueWake(notification, prompt: wakePrompt, in: threadID, mode: .immediate)
-        return authorizedPath
+        return (path: authorizedPath, branch: created.branch)
     }
 
     func unregisterBackgroundTask(id taskID: String, in threadID: UUID) {
         guard var tasks = pendingBackgroundTasksByThread[threadID] else { return }
+        let before = tasks.count
         tasks.removeAll { $0.id == taskID }
         pendingBackgroundTasksByThread[threadID] = tasks.isEmpty ? nil : tasks
+        orchestration.nonAwaitedTaskIDsByThread[threadID]?.remove(taskID)
+        if orchestration.nonAwaitedTaskIDsByThread[threadID]?.isEmpty == true {
+            orchestration.nonAwaitedTaskIDsByThread.removeValue(forKey: threadID)
+        }
+        if tasks.count != before { backgroundWorkRevision &+= 1 }
     }
 
+    private static func canonicalWorkspacePath(_ path: String) -> String {
+        if let resolved = realpath(path, nil) {
+            defer { free(resolved) }
+            return String(cString: resolved)
+        }
+        return URL(fileURLWithPath: path).resolvingSymlinksInPath().standardizedFileURL.path
+    }
+
+    private static func workspacesMatch(_ lhs: String?, _ rhs: String) -> Bool {
+        guard let lhs = nonEmpty(lhs) else { return false }
+        return canonicalWorkspacePath(lhs) == canonicalWorkspacePath(rhs)
+    }
+
+    func deliverScheduledTask(_ task: OhmScheduledTask) async -> Bool {
+        let expectedWorkspace = Self.nonEmpty(task.workspacePath)
+        let bound = task.boundThreadID.flatMap { thread($0) }
+        if task.boundThreadID != nil && bound == nil { return false }
+        if let bound {
+            guard isVisible(bound) else { return false }
+            if let ownerSpaceID = task.ownerSpaceID, bound.spaceID != ownerSpaceID { return false }
+            if let expectedWorkspace, !Self.workspacesMatch(bound.workspacePath, expectedWorkspace) { return false }
+        }
+        if task.freshSession {
+            guard let spaceID = task.ownerSpaceID ?? bound?.spaceID, isSpaceLocked?(spaceID) != true else {
+                return false
+            }
+            let workspacePath = expectedWorkspace ?? bound?.workspacePath
+            if let workspacePath, !Self.isFolder(workspacePath) { return false }
+            let fresh = startThread(
+                in: spaceID,
+                on: bound?.hostDeviceID,
+                workspacePath: workspacePath,
+                select: false,
+                adoptsUnsavedComposer: false)
+            if let bound {
+                update(fresh.id, touch: false, content: false) {
+                    $0.providerID = bound.providerID
+                    $0.modelID = bound.modelID
+                    $0.effortID = bound.effortID
+                    $0.delegatedTrustCeiling = bound.delegatedTrustCeiling
+                }
+            }
+            guard let target = thread(fresh.id), isVisible(target), sendBlocker(in: target) == nil else {
+                deleteThread(fresh.id)
+                return false
+            }
+            let notification = AskWakeNotification(
+                source: .scheduledTask,
+                outcome: "fired",
+                summary: task.title,
+                taskIDs: [task.id.uuidString])
+            send(task.prompt, in: fresh.id, clearsPendingAttachments: false, wakeNotification: notification)
+            return true
+        }
+        guard let target = bound else { return false }
+        return deliverScheduledWake(
+            taskID: task.id.uuidString,
+            title: task.title,
+            prompt: task.prompt,
+            in: target.id,
+            steerIfRunning: task.sendMode == .auto)
+    }
+
+    @discardableResult
     func deliverScheduledWake(
         taskID: String, title: String, prompt: String, in threadID: UUID, steerIfRunning: Bool
-    ) {
-        guard let target = visibleThread(threadID) else { return }
+    ) -> Bool {
+        guard let target = visibleThread(threadID), sendBlocker(in: target) == nil else { return false }
         let notification = AskWakeNotification(
             source: .scheduledTask,
             outcome: "fired",
@@ -399,9 +473,9 @@ extension AskSessionStore {
             taskIDs: [taskID])
         if steerIfRunning, target.isRunning {
             send(prompt, in: threadID, clearsPendingAttachments: false, wakeNotification: notification)
-        } else {
-            enqueueWake(notification, prompt: prompt, in: threadID, mode: .queue)
+            return true
         }
+        return enqueueWake(notification, prompt: prompt, in: threadID, mode: .queue) != nil
     }
 
     func orchestratorThreadList(_ request: AgentThreadListRequest) throws -> AgentThreadListResult {
@@ -481,8 +555,11 @@ extension AskSessionStore {
         if request.isolation == .worktree, host.isLocal, let repo = folder {
             let created = try await AgentWorktreeManager.createWorktree(
                 repoPath: repo, taskID: UUID(), title: request.title ?? request.message)
-            folder = created.path
-            worktreePath = created.path
+            guard let authorizedPath = await OhmWorkspaceService().approveUserSelectedFolder(created.path) else {
+                throw AgentDelegationError.worktreeFailed("Created worktree path failed authorization.")
+            }
+            folder = authorizedPath
+            worktreePath = authorizedPath
         }
 
         let title = Self.nonEmpty(request.title) ?? ChatTitle.local(for: request.message)
@@ -641,7 +718,7 @@ private final class StoreOrchestrationHost: AgentOrchestrationHost, AgentThreadL
 
     func handoffThreadToWorktree(branch: String) async throws -> String {
         guard let store else { throw AgentDelegationError.unavailable }
-        return try await store.handoffThreadToWorktree(parentThreadID, branch: branch)
+        return try await store.handoffThreadToWorktree(parentThreadID, branch: branch).path
     }
 
     func registerBackgroundTask(id: String, source: String, title: String) async {

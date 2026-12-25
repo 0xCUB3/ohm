@@ -2738,11 +2738,15 @@ final class AskSessionStore {
         if let index = batch.index {
             defer { OhmLocalArchiveQueue.markCompleted(index.url, turn: index.turn) }
             outcome.indexAttemptedVersion = index.version
-            do {
-                try writeChecked(index.snapshot, to: index.url)
-                outcome.indexSavedVersion = index.version
-            } catch {
-                outcome.indexError = error.localizedDescription
+            if !outcome.failedWrites.isEmpty {
+                outcome.indexError = "Skipped index commit after thread write failure"
+            } else {
+                do {
+                    try writeChecked(index.snapshot, to: index.url)
+                    outcome.indexSavedVersion = index.version
+                } catch {
+                    outcome.indexError = error.localizedDescription
+                }
             }
         }
         return outcome

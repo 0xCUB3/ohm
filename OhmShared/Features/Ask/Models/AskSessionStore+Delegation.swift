@@ -15,6 +15,7 @@ extension AskSessionStore {
         let modelID: String?
         let macName: String?
         let worktreePath: String?
+        let parentGeneration: UInt64
         var didNotifyTerminal = false
         var wasCancelled = false
         var waiters: [CheckedContinuation<Void, Never>] = []
@@ -35,6 +36,7 @@ extension AskSessionStore {
         var wakeDeliveryStates: [UUID: AskCompletionDeliveryState] = [:]
         var wakeFlushTasks: [UUID: Task<Void, Never>] = [:]
         var stoppedTasksNoteByThread: [UUID: String] = [:]
+        var nonAwaitedTaskIDsByThread: [UUID: Set<String>] = [:]
     }
 
     // MARK: - Actions - Reactive Wakeups
@@ -46,11 +48,12 @@ extension AskSessionStore {
         let hasActiveChild = orchestration.tasks.values.contains {
             $0.parentThreadID == threadID && !$0.didNotifyTerminal && !$0.wasCancelled
         }
-        let hasBackground = !(pendingBackgroundTasksByThread[threadID] ?? []).isEmpty
+        let nonAwaited = orchestration.nonAwaitedTaskIDsByThread[threadID] ?? []
+        let hasBackground = (pendingBackgroundTasksByThread[threadID] ?? []).contains { !nonAwaited.contains($0.id) }
         return (hasActiveChild || hasBackground) ? .waitingForBackground : .idle
     }
 
-    func registerBackgroundTask(_ task: AskPendingBackgroundTask, in threadID: UUID) {
+    func registerBackgroundTask(_ task: AskPendingBackgroundTask, in threadID: UUID, awaited: Bool = true) {
         let currentGen = currentCancellationGeneration(for: threadID)
         var stamped = task
         if stamped.generation == 0 {
@@ -63,6 +66,14 @@ extension AskSessionStore {
             tasks[idx] = stamped
         } else {
             tasks.append(stamped)
+        }
+        if awaited {
+            orchestration.nonAwaitedTaskIDsByThread[threadID]?.remove(stamped.id)
+            if orchestration.nonAwaitedTaskIDsByThread[threadID]?.isEmpty == true {
+                orchestration.nonAwaitedTaskIDsByThread.removeValue(forKey: threadID)
+            }
+        } else {
+            orchestration.nonAwaitedTaskIDsByThread[threadID, default: []].insert(stamped.id)
         }
         pendingBackgroundTasksByThread[threadID] = tasks
         backgroundWorkRevision &+= 1
@@ -84,6 +95,10 @@ extension AskSessionStore {
         else { return }
         let removed = tasks.remove(at: idx)
         pendingBackgroundTasksByThread[threadID] = tasks.isEmpty ? nil : tasks
+        orchestration.nonAwaitedTaskIDsByThread[threadID]?.remove(taskID)
+        if orchestration.nonAwaitedTaskIDsByThread[threadID]?.isEmpty == true {
+            orchestration.nonAwaitedTaskIDsByThread.removeValue(forKey: threadID)
+        }
         backgroundWorkRevision &+= 1
         guard removed.generation == currentGen else { return }
         let notification = AskWakeNotification(
@@ -185,6 +200,7 @@ extension AskSessionStore {
         for item in disposed { orchestration.wakeDeliveryStates[item.id] = .disposed }
 
         let removedTasks = pendingBackgroundTasksByThread.removeValue(forKey: threadID) ?? []
+        orchestration.nonAwaitedTaskIDsByThread.removeValue(forKey: threadID)
         if !removedTasks.isEmpty { backgroundWorkRevision &+= 1 }
 
         var affectedNames: [String] = []
@@ -292,7 +308,7 @@ extension AskSessionStore {
         }
         let mode: AskWakeDeliveryMode =
             parent.isRunning ? .queue : (hasOtherActiveSibling ? .coalesce : .immediate)
-        enqueueWake(notification, prompt: message, in: parent.id, mode: mode)
+        enqueueWake(notification, prompt: message, in: parent.id, mode: mode, generation: record.parentGeneration)
     }
 
     /// `summary` as its chat stands now, which goes on after an answer or another message from the person.

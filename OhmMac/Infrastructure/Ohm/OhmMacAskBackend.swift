@@ -95,6 +95,17 @@ final class OhmMacAskBackend: BrowserAskBackend {
     private var catalog = HarnessModelCatalog()
     private var offerListener: (@MainActor (UUID, HarnessOffer) -> Void)?
     var makeOrchestrationHost: (@MainActor (_ threadID: UUID, _ turnID: UUID) -> (any AgentOrchestrationHost)?)?
+    var currentCancellationGeneration: (@MainActor (_ threadID: UUID) -> UInt64)?
+    var enqueueWakeHandler:
+        (
+            @MainActor (
+                _ threadID: UUID, _ source: AskWakeSource, _ outcome: String, _ summary: String,
+                _ taskIDs: [String], _ prompt: String, _ mode: AskWakeDeliveryMode, _ generation: UInt64?
+            ) -> Void
+        )?
+    var registerBackgroundJobHandler:
+        (@MainActor (_ threadID: UUID, _ id: String, _ title: String, _ awaited: Bool) -> Void)?
+    var scheduledTaskDeliverer: (@MainActor (_ task: OhmScheduledTask) async -> Bool)?
     private var transports: [UUID: ThreadTransport] = [:]
     private let maxWarmIdleTransports: Int
     private var transportUseSequence: UInt64 = 0
@@ -114,6 +125,8 @@ final class OhmMacAskBackend: BrowserAskBackend {
     }
     private var processWatcherStorage: OhmProcessWatcher?
     private var pullRequestWatcherStorage: OhmPullRequestWatcher?
+    private var prWatchGenerations: [UUID: UInt64] = [:]
+    private var prWatchGenerationByThread: [UUID: UInt64] = [:]
     private var scheduledTaskStoreStorage: OhmScheduledTaskStore?
     private var hooksEngineStorage: OhmHooksEngine?
     private var stopHookRetryCount: [UUID: Int] = [:]
@@ -699,7 +712,11 @@ final class OhmMacAskBackend: BrowserAskBackend {
                     transport: active.transport, sessionID: active.sessionID,
                     isPrivateSpace: origin.access.isPrivateSpace)
                 if !isSaved { removeSavedSession(for: request.threadID) }
-                if canRunHooks {
+                let liveOrigin = browser.memoryOrigin(for: request)
+                let canRunStopHooks =
+                    !origin.access.isPrivateSpace && !liveOrigin.access.isPrivateSpace
+                    && browser.trust(of: request.threadID).dial != .look
+                if canRunStopHooks {
                     let stopDecision = await hooks.runHooks(
                         event: .stop, workspacePath: request.workspacePath, harnessKind: active.transport.kind,
                         payload: ["thread_id": request.threadID.uuidString, "turn_id": request.turnID.uuidString])
@@ -876,6 +893,10 @@ final class OhmMacAskBackend: BrowserAskBackend {
         approvals.deny(threadID: threadID)
         secretRouter.cancel(threadID: threadID)
         processWatcherStorage?.unwatchAll(forThread: threadID)
+        if let watched = pullRequestWatcherStorage?.watches(forThread: threadID) {
+            for watch in watched { prWatchGenerations.removeValue(forKey: watch.id) }
+        }
+        prWatchGenerationByThread.removeValue(forKey: threadID)
         pullRequestWatcherStorage?.unwatchAll(forThread: threadID)
         stopHookRetryCount.removeValue(forKey: threadID)
         pendingStopHookRetryThreads.remove(threadID)
@@ -1140,10 +1161,27 @@ final class OhmMacAskBackend: BrowserAskBackend {
                     await MainActor.run { self?.processWatcher() }
                 },
                 pullRequestWatcher: { [weak self] in
-                    await MainActor.run { self?.pullRequestWatcher() }
+                    await MainActor.run {
+                        guard let self else { return nil }
+                        let watcher = self.pullRequestWatcher()
+                        if let gen = self.currentCancellationGeneration?(threadID) {
+                            for existing in watcher.watches(forThread: threadID)
+                            where self.prWatchGenerations[existing.id] == nil {
+                                self.prWatchGenerations[existing.id] =
+                                    self.prWatchGenerationByThread[threadID] ?? gen
+                            }
+                            self.prWatchGenerationByThread[threadID] = gen
+                        }
+                        return watcher
+                    }
                 },
                 onJobRegistered: { [weak self] job in
-                    guard job.awaited,
+                    let handled = await MainActor.run { () -> Bool in
+                        guard let self, let register = self.registerBackgroundJobHandler else { return false }
+                        register(job.threadID, job.id.uuidString, job.label, job.awaited)
+                        return true
+                    }
+                    guard !handled,
                         let lifecycle = await MainActor.run(body: {
                             self?.makeOrchestrationHost?(job.threadID, UUID()) as? any AgentThreadLifecycleHost
                         })
@@ -1261,8 +1299,8 @@ final class OhmMacAskBackend: BrowserAskBackend {
 
     private func scheduledTaskStore() -> OhmScheduledTaskStore {
         if let existing = scheduledTaskStoreStorage { return existing }
-        let created = OhmScheduledTaskStore(dispatchHandler: { [weak self] task in
-            await self?.handleScheduledTask(task)
+        let created = OhmScheduledTaskStore(delivering: { [weak self] task in
+            await self?.handleScheduledTask(task) ?? false
         })
         created.loadIfNeeded()
         scheduledTaskStoreStorage = created
@@ -1296,25 +1334,32 @@ final class OhmMacAskBackend: BrowserAskBackend {
     }
 
     private func handlePRWatchEvent(_ event: OhmPRWatchEvent) async {
-        guard let lifecycle = makeOrchestrationHost?(event.watch.threadID, UUID()) as? any AgentThreadLifecycleHost
-        else { return }
+        let generation =
+            (event.stopped
+                ? prWatchGenerations.removeValue(forKey: event.watch.id)
+                : prWatchGenerations[event.watch.id])
+            ?? prWatchGenerationByThread[event.watch.threadID]
         let outcome = event.stopped ? "stopped" : (event.bullets.first?.rawValue ?? "updated")
         let summary = "PR \(event.watch.repository)#\(event.watch.prNumber): \(event.summary)"
+        if let enqueueWakeHandler {
+            enqueueWakeHandler(
+                event.watch.threadID, .monitor, outcome, summary, [event.watch.id.uuidString], summary, .immediate,
+                generation)
+            return
+        }
+        guard let lifecycle = makeOrchestrationHost?(event.watch.threadID, UUID()) as? any AgentThreadLifecycleHost
+        else { return }
         await lifecycle.enqueueWake(
             source: "monitor", outcome: outcome, summary: summary, taskIDs: [event.watch.id.uuidString],
             prompt: summary, mode: "immediate")
     }
 
-    private func handleScheduledTask(_ task: OhmScheduledTask) async {
-        guard let threadID = task.boundThreadID,
-            let lifecycle = makeOrchestrationHost?(threadID, UUID()) as? any AgentThreadLifecycleHost
-        else {
-            Self.logger.info("Scheduled task '\(task.title, privacy: .public)' fired without a bound thread.")
-            return
+    private func handleScheduledTask(_ task: OhmScheduledTask) async -> Bool {
+        guard let scheduledTaskDeliverer else {
+            Self.logger.info("Scheduled task '\(task.title, privacy: .public)' fired without a delivery handler.")
+            return false
         }
-        await lifecycle.deliverScheduledWake(
-            taskID: task.id.uuidString, title: task.title, prompt: task.prompt,
-            steerIfRunning: task.sendMode == .auto)
+        return await scheduledTaskDeliverer(task)
     }
 
     var pendingSecretRequestsByThread: [UUID: SecretPromptRequest] {

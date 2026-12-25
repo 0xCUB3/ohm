@@ -30,6 +30,27 @@ extension OhmIntelligenceHost {
             localBackend?.makeOrchestrationHost = { [weak ask = intelligence.ask] threadID, turnID in
                 ask?.orchestrationHost(for: threadID, turnID: turnID)
             }
+            localBackend?.currentCancellationGeneration = { [weak ask = intelligence.ask] threadID in
+                ask?.currentCancellationGeneration(for: threadID) ?? 1
+            }
+            localBackend?.enqueueWakeHandler = {
+                [weak ask = intelligence.ask] threadID, source, outcome, summary, taskIDs, prompt, mode, generation in
+                guard let ask else { return }
+                let notification = AskWakeNotification(
+                    source: source, outcome: outcome, summary: summary, taskIDs: taskIDs)
+                ask.enqueueWake(notification, prompt: prompt, in: threadID, mode: mode, generation: generation)
+            }
+            localBackend?.registerBackgroundJobHandler = { [weak ask = intelligence.ask] threadID, id, title, awaited in
+                guard let ask, ask.visibleThread(threadID) != nil else { return }
+                ask.registerBackgroundTask(
+                    AskPendingBackgroundTask(id: id, source: .backgroundTask, title: title),
+                    in: threadID,
+                    awaited: awaited)
+            }
+            localBackend?.scheduledTaskDeliverer = { [weak ask = intelligence.ask] task in
+                guard let ask else { return false }
+                return await ask.deliverScheduledTask(task)
+            }
             localBackend?.secretAttributionProvider = { [weak ask = intelligence.ask] threadID in
                 guard let thread = ask?.threadMetadata(threadID) else { return (nil, nil, nil) }
                 let provider = thread.providerID.flatMap { ask?.provider($0)?.title } ?? thread.providerID
@@ -58,8 +79,31 @@ extension OhmIntelligenceHost {
             intelligence.ask.answerSecretPrompt = { [weak localBackend] requestID, values, approved in
                 localBackend?.answerSecret(requestID: requestID, values: values, approved: approved)
             }
-            localBackend?.windowIDProvider = { [weak application] _ in
-                application?.stackedWindowIDs.first
+            localBackend?.windowIDProvider = { [weak application, weak ask = intelligence.ask] threadID in
+                guard let application else { return nil }
+                let thread = ask?.threadMetadata(threadID)
+                let targetTabID =
+                    thread?.boundTabID ?? ask?.chatsBesideTabs.first { $0.value == threadID }?.key
+                let targetSpaceID =
+                    thread?.spaceID
+                    ?? targetTabID.flatMap { application.browser.core.state.spaceID(forTab: $0) }
+                if let targetSpaceID {
+                    let candidates = application.normalWindowModels(over: targetSpaceID)
+                    if let targetTabID,
+                        let hostingTab = candidates.first(where: {
+                            $0.browser.selectedTabID(in: targetSpaceID) == targetTabID
+                        })
+                    {
+                        return hostingTab.browser.windowID
+                    }
+                    if let showingSpace = candidates.first(where: { $0.browser.selectedSpaceID == targetSpaceID }) {
+                        return showingSpace.browser.windowID
+                    }
+                    if let first = candidates.first {
+                        return first.browser.windowID
+                    }
+                }
+                return application.stackedWindowIDs.first
             }
             intelligence.ask.sendChat = { [weak host] in
                 await host?.send($0) ?? .refused(String(localized: "Ask is closing."))
