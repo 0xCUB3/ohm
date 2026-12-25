@@ -105,7 +105,7 @@ struct OhmScheduledTaskStoreTests {
         #expect(calendar.component(.weekday, from: nextMonday) == 2 && calendar.component(.day, from: nextMonday) == 16)
     }
 
-    @Test("Legacy gateScript never executes a shell command, while injected gateRunner still skips")
+    @Test("Legacy gateScript refuses execution and disables task, while injected gateRunner still skips")
     func gateScriptNeverRunsShell() async throws {
         let dispatchCount = Mutex(0)
         try await withStore(
@@ -113,11 +113,14 @@ struct OhmScheduledTaskStoreTests {
             { store, url in
                 let sentinel = url.deletingLastPathComponent().appendingPathComponent("pwned")
                 let legacy = try store.create(
-                    title: "Legacy", prompt: "Should run without shell", schedule: .interval(everySeconds: 3_600),
+                    title: "Legacy", prompt: "Must not run ungated", schedule: .interval(everySeconds: 3_600),
                     gateScript: "touch '\(sentinel.path)' && exit 1")
-                #expect(try await store.runNow(id: legacy.id) == .succeeded)
+                #expect(try await store.runNow(id: legacy.id) == .failed)
                 #expect(!FileManager.default.fileExists(atPath: sentinel.path))
-                #expect(dispatchCount.withLock { $0 } == 1)
+                #expect(dispatchCount.withLock { $0 } == 0)
+                let disabled = try #require(store.task(id: legacy.id))
+                #expect(!disabled.enabled && disabled.nextRunAt == nil && disabled.lastStatus == .failed)
+                #expect(disabled.lastStatusNote == OhmScheduledTaskStore.legacyGateDisabledNote)
 
                 let injected = OhmScheduledTaskStore(
                     storeURL: url,
@@ -127,7 +130,7 @@ struct OhmScheduledTaskStoreTests {
                     title: "Guarded", prompt: "Should skip", schedule: .interval(everySeconds: 3_600),
                     gateScript: "skip")
                 #expect(try await injected.runNow(id: skipped.id) == .skippedByGate)
-                #expect(dispatchCount.withLock { $0 } == 1)
+                #expect(dispatchCount.withLock { $0 } == 0)
             })
     }
 
@@ -142,6 +145,12 @@ struct OhmScheduledTaskStoreTests {
             #expect(store.list(ownerThreadID: threadA, ownerSpaceID: spaceA).count == 1)
             #expect(store.list(ownerThreadID: threadB, ownerSpaceID: spaceA).isEmpty)
             #expect(store.list(ownerThreadID: threadA, ownerSpaceID: spaceB).isEmpty)
+            #expect(store.list(ownerThreadID: threadA, ownerSpaceID: nil).isEmpty)
+            #expect(store.list(ownerThreadID: nil, ownerSpaceID: spaceA).isEmpty)
+            #expect(store.list().isEmpty)
+            #expect(throws: OhmScheduledTaskError.unauthorized(task.id)) {
+                try store.update(id: task.id, ownerThreadID: nil, ownerSpaceID: spaceA) { $0.title = "Hijack" }
+            }
             #expect(throws: OhmScheduledTaskError.unauthorized(task.id)) {
                 try store.update(id: task.id, ownerThreadID: threadB, ownerSpaceID: spaceA) { $0.title = "Hijack" }
             }
@@ -150,6 +159,12 @@ struct OhmScheduledTaskStoreTests {
             }
             await #expect(throws: OhmScheduledTaskError.unauthorized(task.id)) {
                 try await store.runNow(id: task.id, ownerThreadID: threadB, ownerSpaceID: spaceB)
+            }
+            let unowned = try store.create(
+                title: "Unowned", prompt: "Legacy", schedule: .interval(everySeconds: 3_600))
+            #expect(store.list(ownerThreadID: threadA, ownerSpaceID: spaceA).map(\.id) == [task.id])
+            #expect(throws: OhmScheduledTaskError.unauthorized(unowned.id)) {
+                try store.delete(id: unowned.id, ownerThreadID: threadA, ownerSpaceID: spaceA)
             }
         }
     }

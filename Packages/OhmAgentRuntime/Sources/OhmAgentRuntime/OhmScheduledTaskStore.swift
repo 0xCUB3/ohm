@@ -110,6 +110,7 @@ public struct OhmScheduledTask: Sendable, Codable, Identifiable, Equatable {
     public var lastRunAt: Date?
     public var nextRunAt: Date?
     public var lastStatus: OhmScheduledTaskStatus?
+    public var lastStatusNote: String?
 
     public init(
         id: UUID = UUID(),
@@ -126,7 +127,8 @@ public struct OhmScheduledTask: Sendable, Codable, Identifiable, Equatable {
         gateScript: String? = nil,
         lastRunAt: Date? = nil,
         nextRunAt: Date? = nil,
-        lastStatus: OhmScheduledTaskStatus? = nil
+        lastStatus: OhmScheduledTaskStatus? = nil,
+        lastStatusNote: String? = nil
     ) {
         self.id = id
         self.title = title
@@ -143,6 +145,7 @@ public struct OhmScheduledTask: Sendable, Codable, Identifiable, Equatable {
         self.lastRunAt = lastRunAt
         self.nextRunAt = nextRunAt
         self.lastStatus = lastStatus
+        self.lastStatusNote = lastStatusNote
     }
 
     public init(from decoder: Decoder) throws {
@@ -162,6 +165,7 @@ public struct OhmScheduledTask: Sendable, Codable, Identifiable, Equatable {
         lastRunAt = try c.decodeIfPresent(Date.self, forKey: .lastRunAt)
         nextRunAt = try c.decodeIfPresent(Date.self, forKey: .nextRunAt)
         lastStatus = try c.decodeIfPresent(OhmScheduledTaskStatus.self, forKey: .lastStatus)
+        lastStatusNote = try c.decodeIfPresent(String.self, forKey: .lastStatusNote)
     }
 }
 
@@ -225,6 +229,7 @@ public final class OhmScheduledTaskStore: Sendable {
 
     // MARK: - Static Variables
 
+    public static let legacyGateDisabledNote = "legacy shell gate scripts are disabled"
     public static let defaultStoreURL: URL = FileManager.default.homeDirectoryForCurrentUser
         .appendingPathComponent("Library/Application Support/Ohm/Ask/schedules.json")
 
@@ -297,9 +302,7 @@ public final class OhmScheduledTaskStore: Sendable {
     public static func isAuthorized(
         _ task: OhmScheduledTask, ownerThreadID: UUID? = nil, ownerSpaceID: UUID? = nil
     ) -> Bool {
-        if let space = ownerSpaceID, let taskSpace = task.ownerSpaceID, taskSpace != space { return false }
-        if let thread = ownerThreadID, let taskThread = task.ownerThreadID, taskThread != thread { return false }
-        return true
+        task.ownerSpaceID == ownerSpaceID && task.ownerThreadID == ownerThreadID
     }
 
     /// Returns tasks visible to the given owner filter, sorted by next fire date, then title, then id.
@@ -400,7 +403,8 @@ public final class OhmScheduledTaskStore: Sendable {
                 ownerSpaceID: existing.ownerSpaceID, freshSession: candidate.freshSession,
                 sendMode: candidate.sendMode, workspacePath: Self.cleanOptional(candidate.workspacePath),
                 gateScript: Self.cleanOptional(candidate.gateScript), lastRunAt: candidate.lastRunAt,
-                nextRunAt: candidate.nextRunAt, lastStatus: candidate.lastStatus)
+                nextRunAt: candidate.nextRunAt, lastStatus: candidate.lastStatus,
+                lastStatusNote: candidate.lastStatusNote)
             guard !candidate.title.isEmpty else { throw OhmScheduledTaskError.emptyTitle }
             guard !candidate.prompt.isEmpty else { throw OhmScheduledTaskError.emptyPrompt }
             try candidate.schedule.validate()
@@ -539,7 +543,27 @@ public final class OhmScheduledTaskStore: Sendable {
 
     @discardableResult
     private func executeClaimed(task: OhmScheduledTask, manual: Bool) async -> OhmScheduledTaskStatus {
-        let useInjectedGate = gateRunner != nil && task.gateScript != nil
+        let hasLegacyGateScript =
+            task.gateScript.map { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty } ?? false
+        if hasLegacyGateScript, gateRunner == nil {
+            let reference = now()
+            let nextFire = state.withLock { current -> Date? in
+                current.inFlightIDs.remove(task.id)
+                guard var stored = current.tasks[task.id] else { return earliestFireDate(in: current.tasks) }
+                stored.enabled = false
+                stored.nextRunAt = nil
+                stored.lastRunAt = reference
+                stored.lastStatus = .failed
+                stored.lastStatusNote = Self.legacyGateDisabledNote
+                current.tasks[task.id] = stored
+                try? persist(Array(current.tasks.values))
+                return earliestFireDate(in: current.tasks)
+            }
+            reconcileTimer(with: nextFire)
+            return .failed
+        }
+
+        let useInjectedGate = gateRunner != nil && hasLegacyGateScript
         let gatePassed: Bool
         if let runner = gateRunner, let script = task.gateScript {
             gatePassed = await runner(script, task.workspacePath)
@@ -589,6 +613,7 @@ public final class OhmScheduledTaskStore: Sendable {
             guard var stored = current.tasks[task.id] else { return earliestFireDate(in: current.tasks) }
             stored.lastRunAt = reference
             stored.lastStatus = finishedStatus
+            stored.lastStatusNote = nil
             let consumeOnce = stored.schedule.isOnce && gate.fires && finishedStatus != .failed
             if !manual {
                 if consumeOnce {

@@ -59,6 +59,7 @@ public struct OhmPRWatch: Sendable, Codable, Identifiable, Equatable {
     var lastState: OhmPRState?
     var lastMergeStateStatus: String?
     var lastCheckOutcome: OhmPRCheckOutcome?
+    var lastFailedCheckSignature: String?
     var lastReviewSignature: String?
     var lastCommentSignature: String?
 
@@ -273,6 +274,13 @@ public struct OhmPRSnapshot: Sendable, Codable, Equatable {
         return OhmPullRequestWatcher.sha256Hex(relevant.sorted().joined(separator: "\n"))
     }
 
+    var failedCheckSignature: String {
+        let failed = statusCheckRollup.filter(\.isFailure).map {
+            "\($0.displayName)|\($0.status?.uppercased() ?? "")|\($0.state?.uppercased() ?? "")|\($0.conclusion?.uppercased() ?? "")"
+        }.sorted()
+        return OhmPullRequestWatcher.sha256Hex(failed.joined(separator: "\n"))
+    }
+
     /// Deterministic hash over actionable PR state, excluding noisy bot progress comments.
     public var fingerprint: String {
         let checkLines = statusCheckRollup.map {
@@ -281,7 +289,7 @@ public struct OhmPRSnapshot: Sendable, Codable, Equatable {
         return OhmPullRequestWatcher.sha256Hex(
             [
                 "state=\(state.rawValue)", "merge=\(mergeStateStatus?.uppercased() ?? "")", "checks=\(checkLines)",
-                "reviews=\(reviewSignature)", "comments=\(commentSignature)",
+                "failed=\(failedCheckSignature)", "reviews=\(reviewSignature)", "comments=\(commentSignature)",
             ].joined(separator: "\n--\n")
         )
     }
@@ -486,6 +494,7 @@ public final class OhmPullRequestWatcher: Sendable {
         next.lastState = snapshot.state
         next.lastMergeStateStatus = snapshot.mergeStateStatus?.uppercased()
         next.lastCheckOutcome = snapshot.checkOutcome
+        next.lastFailedCheckSignature = snapshot.failedCheckSignature
         next.lastReviewSignature = snapshot.reviewSignature
         next.lastCommentSignature = snapshot.commentSignature
 
@@ -505,7 +514,9 @@ public final class OhmPullRequestWatcher: Sendable {
             )
         }
         if previousFingerprint == nil {
-            guard watch.until == .checksAndReviews, !snapshot.checksPending else { return (next, nil, false) }
+            guard watch.until == .checksAndReviews,
+                !snapshot.checksPending || snapshot.checkOutcome == .failed
+            else { return (next, nil, false) }
             var bullets: [OhmPRWatchBullet] = []
             var notes: [String] = []
             if snapshot.checkOutcome == .failed {
@@ -531,9 +542,17 @@ public final class OhmPullRequestWatcher: Sendable {
 
         var bullets: [OhmPRWatchBullet] = []
         var notes: [String] = []
-        if snapshot.checkOutcome == .failed, watch.lastCheckOutcome != .failed {
+        let failedChanged =
+            snapshot.checkOutcome == .failed
+            && (watch.lastCheckOutcome != .failed
+                || snapshot.failedCheckSignature != watch.lastFailedCheckSignature
+                || (watch.checksPending && !snapshot.checksPending))
+        if failedChanged {
             bullets.append(.checksFailed)
-            notes.append("checks failed")
+            notes.append(
+                watch.lastCheckOutcome == .failed && watch.checksPending && !snapshot.checksPending
+                    ? "checks finished with failures"
+                    : "checks failed")
         } else if snapshot.checkOutcome == .passed, watch.lastCheckOutcome != .passed {
             bullets.append(.checksPassed)
             notes.append("checks passed")

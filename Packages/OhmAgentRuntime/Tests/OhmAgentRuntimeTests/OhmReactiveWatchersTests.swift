@@ -328,6 +328,139 @@ struct OhmReactiveWatchersTests {
             })
     }
 
+    @Test("PR watcher wakes on mixed failed+pending checks and when pending sibling finishes")
+    func prWatcherMixedFailedAndPendingChecks() async throws {
+        let failCheck = OhmPRCheckRun(name: "lint", status: "COMPLETED", conclusion: "FAILURE")
+        let pendingSibling = OhmPRCheckRun(name: "build", status: "IN_PROGRESS")
+        let passedSibling = OhmPRCheckRun(name: "build", status: "COMPLETED", conclusion: "SUCCESS")
+        let nextSnapshot = Mutex(makeSnapshot(checks: [failCheck, pendingSibling]))
+
+        try await withPRWatcher(
+            runner: { _, _ in nextSnapshot.withLock { $0 } },
+            { watcher, events, _ in
+                watcher.watch(
+                    threadID: UUID(), repository: "ohm/ohm", prNumber: 202, until: .checksAndReviews, prime: false)
+                await watcher.pollNow()
+                #expect(events.items.count == 1 && events.items[0].bullets == [.checksFailed])
+
+                nextSnapshot.withLock { $0 = makeSnapshot(checks: [failCheck, passedSibling]) }
+                await watcher.pollNow()
+                #expect(events.items.count == 2 && events.items[1].bullets == [.checksFailed])
+            })
+
+        let mergedSnapshot = Mutex(makeSnapshot(checks: [failCheck, pendingSibling]))
+        try await withPRWatcher(
+            file: "pr-watches-merged.json",
+            runner: { _, _ in mergedSnapshot.withLock { $0 } },
+            { watcher, events, _ in
+                watcher.watch(threadID: UUID(), repository: "ohm/ohm", prNumber: 203, until: .merged, prime: false)
+                await watcher.pollNow()
+                #expect(events.items.isEmpty)
+
+                mergedSnapshot.withLock { $0 = makeSnapshot(checks: [failCheck, passedSibling]) }
+                await watcher.pollNow()
+                #expect(events.items.count == 1 && events.items[0].bullets == [.checksFailed])
+            })
+    }
+
+    @Test("watch_job passes bound workspace path and rejects symlink escape via fd check")
+    func watchJobAuthorizesBoundWorkspaceLog() async throws {
+        try await withTempDir { home in
+            try await withTempDir { outside in
+                let ws = home.appendingPathComponent("repo", isDirectory: true)
+                try FileManager.default.createDirectory(at: ws, withIntermediateDirectories: true)
+                let logURL = ws.appendingPathComponent("build.log")
+                let secretURL = outside.appendingPathComponent("secret.log")
+                try "SECRET".write(to: secretURL, atomically: true, encoding: .utf8)
+                let linkURL = ws.appendingPathComponent("escape.log")
+                try FileManager.default.createSymbolicLink(atPath: linkURL.path, withDestinationPath: secretURL.path)
+
+                let workspace = OhmWorkspaceService(
+                    projectsRoot: home.appendingPathComponent("Ohm/Workspaces", isDirectory: true),
+                    searchRoots: [home], approvalStore: InMemoryWorkspaceApprovalStore(), homeDirectory: home)
+                let approved = try #require(await workspace.approveUserSelectedFolder(ws.path))
+                #expect(await workspace.setPreboundWorkspace(approved) != nil)
+
+                let captured = EventLog<OhmWatchedJobEvent>()
+                let processWatcher = OhmProcessWatcher { event in captured.append(event) }
+                defer { processWatcher.stop() }
+                let dispatcher = AgentToolDispatcher(artifactsDirectory: ws, workspaceService: workspace)
+                await dispatcher.setReactiveWatcherProviders(
+                    threadID: UUID(), processWatcher: { processWatcher }, pullRequestWatcher: nil)
+
+                let proc = try runShell("echo 'workspace ok' > '\(logURL.path)'; sleep 0.05; exit 0")
+                defer { proc.waitUntilExit() }
+                let res = await dispatcher.dispatch(
+                    AgentToolCall(
+                        name: "watch_job",
+                        argumentsJSON:
+                            #"{"action":"watch","pid":\#(proc.processIdentifier),"label":"ws-build","logFilePath":"\#(logURL.path)"}"#
+                    ))
+                #expect(!res.isError)
+                #expect(await waitForEvent { captured.items.count == 1 })
+                let event = try #require(captured.items.first)
+                if case .completed(_, let exitCode, let logTail, _) = event {
+                    #expect(exitCode == 0 && (logTail?.contains("workspace ok") == true))
+                } else {
+                    Issue.record("Expected completed event with workspace log tail")
+                }
+
+                let escapeRes = await dispatcher.dispatch(
+                    AgentToolCall(
+                        name: "watch_job",
+                        argumentsJSON:
+                            #"{"action":"watch","pid":999999,"label":"escape","logFilePath":"\#(linkURL.path)"}"#))
+                #expect(escapeRes.isError)
+            }
+        }
+    }
+
+    @Test("Enforces Look-mode guards, schedule_task fail-closed ownership, and device numeric bounds")
+    func runtimePolicyAndNumericGuards() async throws {
+        try await withTempDir { dir in
+            let store = OhmScheduledTaskStore(storeURL: dir.appendingPathComponent("schedules.json"))
+            let dispatcher = AgentToolDispatcher(artifactsDirectory: dir, scheduledTaskStore: store)
+            let lookCtx = AgentPolicyContext(trustDialMode: .look)
+
+            // P0 #1: schedule_task fails closed when watcherThreadID is nil.
+            let unthreaded = await dispatcher.dispatch(
+                AgentToolCall(
+                    name: "schedule_task",
+                    argumentsJSON:
+                        #"{"action":"create","title":"Check","prompt":"ping","scheduleType":"interval","everySeconds":60}"#
+                ))
+            #expect(unthreaded.isError)
+
+            // P1 #17: delegate_task worktree isolation blocked in Look mode.
+            let worktree = await dispatcher.dispatch(
+                AgentToolCall(
+                    name: "delegate_task",
+                    argumentsJSON: #"{"task":"review","isolation":"worktree"}"#),
+                context: lookCtx)
+            #expect(worktree.isError)
+
+            // P1 #24: tool_search in Look mode hides act-only tools.
+            let lookSearch = await dispatcher.dispatch(
+                AgentToolCall(name: "tool_search", argumentsJSON: #"{"query":"*"}"#), context: lookCtx)
+            for forbidden in ["workspace_write", "browser_act", "device_act", "schedule_task", "request_secret"] {
+                #expect(!lookSearch.contentJSON.contains("\"\(forbidden)\""))
+            }
+
+            // Numeric crash guards on device_act.
+            for badArgs in [
+                #"{"deviceId":"X","action":"tap","x":"NaN","y":1}"#,
+                #"{"deviceId":"X","action":"tap","x":"Infinity","y":1}"#,
+                #"{"deviceId":"X","action":"tap","x":200000,"y":1}"#,
+                #"{"deviceId":"X","action":"tap","x":-20000,"y":1}"#,
+                #"{"deviceId":"X","action":"longPress","x":10,"y":10,"durationMs":-1}"#,
+                #"{"deviceId":"X","action":"swipe","x":1,"y":1,"x2":2,"y2":2,"durationMs":99999}"#,
+            ] {
+                let res = await dispatcher.dispatch(AgentToolCall(name: "device_act", argumentsJSON: badArgs))
+                #expect(res.isError)
+            }
+        }
+    }
+
     // MARK: - Tool Wiring & Compact Catalog Tests
 
     @Test("Reactive watcher tools, lifecycle tools, tool_search, and compact tools/list work end-to-end")

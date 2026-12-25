@@ -73,6 +73,14 @@ public enum ExternalMemoryPreferences {
         if notify { NotificationCenter.default.post(name: didChangeNotification, object: nil) }
     }
 
+    static func persistPin(_ pin: ExternalMemoryRootPin, for folder: String, to defaults: UserDefaults) {
+        var nextPins = loadPins(from: defaults)
+        nextPins[folder] = pin
+        if let encoded = try? JSONEncoder().encode(nextPins) {
+            defaults.set(encoded, forKey: pinsKey)
+        }
+    }
+
     private static func normalized(_ folders: [String]) -> [String] {
         var seen = Set<String>()
         return folders.compactMap { raw in
@@ -112,13 +120,17 @@ actor ExternalMemoryIndex {
 
     func candidates(
         in folders: [String], query: String?, limit: Int,
-        pins: [String: ExternalMemoryRootPin]? = nil
+        pins: [String: ExternalMemoryRootPin]? = nil,
+        defaultsSuite: String? = nil
     ) -> [MemoryRouteCandidate] {
         guard !folders.isEmpty, limit > 0, let query else { return [] }
         let terms = Self.tokens(in: query)
         guard !terms.isEmpty else { return [] }
 
-        let persistedPins = pins ?? ExternalMemoryPreferences.loadPins()
+        let targetDefaults =
+            defaultsSuite.flatMap { UserDefaults(suiteName: $0) }
+            ?? (pins == nil ? ExternalMemoryPreferences.sharedDefaults : nil)
+        let persistedPins = pins ?? ExternalMemoryPreferences.loadPins(from: targetDefaults ?? .standard)
         let activeFolders = Set(folders)
         sessionPins = sessionPins.filter { activeFolders.contains($0.key) }
 
@@ -127,7 +139,11 @@ actor ExternalMemoryIndex {
         let keys: [URLResourceKey] = [.isRegularFileKey, .isSymbolicLinkKey]
         for folder in folders {
             guard seen.count < Self.maxFiles else { break }
-            guard let verifiedPin = verifyRootPin(for: folder, persistedPins: persistedPins) else { continue }
+            guard
+                let verifiedPin = verifyRootPin(
+                    for: folder, persistedPins: persistedPins, persistTo: targetDefaults)
+            else { continue }
+            let verifiedRoot = Self.canonicalPath(verifiedPin.path)
             let root = URL(fileURLWithPath: verifiedPin.path, isDirectory: true)
             let label = root.lastPathComponent.isEmpty ? "Notes" : root.lastPathComponent
             guard
@@ -143,7 +159,7 @@ actor ExternalMemoryIndex {
                 }
                 guard values?.isRegularFile == true, Self.extensions.contains(url.pathExtension.lowercased()),
                     let stamp = MemoryFileStamp.of(path: url.path), seen.insert(url.path).inserted,
-                    let entry = loadEntry(url: url, label: label, stamp: stamp)
+                    let entry = loadEntry(url: url, verifiedRoot: verifiedRoot, label: label, stamp: stamp)
                 else { continue }
                 let titleHits = terms.intersection(entry.titleTokens).count
                 let bodyHits = terms.intersection(entry.bodyTokens).count
@@ -170,7 +186,7 @@ actor ExternalMemoryIndex {
     }
 
     private func verifyRootPin(
-        for folder: String, persistedPins: [String: ExternalMemoryRootPin]
+        for folder: String, persistedPins: [String: ExternalMemoryRootPin], persistTo defaults: UserDefaults?
     ) -> ExternalMemoryRootPin? {
         guard let current = ExternalMemoryRootPin.capture(at: folder) else { return nil }
         if let expected = persistedPins[folder] {
@@ -180,14 +196,19 @@ actor ExternalMemoryIndex {
             return expected.device == current.device && expected.inode == current.inode ? current : nil
         }
         sessionPins[folder] = current
+        if let defaults { ExternalMemoryPreferences.persistPin(current, for: folder, to: defaults) }
         return current
     }
 
-    private func loadEntry(url: URL, label: String, stamp: MemoryFileStamp) -> Entry? {
+    private func loadEntry(url: URL, verifiedRoot: String, label: String, stamp: MemoryFileStamp) -> Entry? {
         if let existing = cache[url.path], existing.stamp == stamp { return existing }
-        let fd = Darwin.open(url.path, O_RDONLY | O_NOFOLLOW)
+        let fd = Darwin.open(url.path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC)
         guard fd >= 0 else { return nil }
         defer { Darwin.close(fd) }
+        var st = stat()
+        guard Darwin.fstat(fd, &st) == 0, (st.st_mode & S_IFMT) == S_IFREG,
+            Self.isDescriptorInsideRoot(fd: fd, verifiedRoot: verifiedRoot)
+        else { return nil }
         var buffer = [UInt8](repeating: 0, count: Self.maxFileBytes)
         let count = Darwin.read(fd, &buffer, Self.maxFileBytes)
         guard count > 0 else { return nil }
@@ -205,6 +226,22 @@ actor ExternalMemoryIndex {
             titleTokens: Self.tokens(in: scrubbedTitle), bodyTokens: Self.tokens(in: body))
         cache[url.path] = entry
         return entry
+    }
+
+    private static func canonicalPath(_ path: String) -> String {
+        if let resolved = Darwin.realpath(path, nil) {
+            defer { Darwin.free(resolved) }
+            return String(cString: resolved)
+        }
+        return URL(fileURLWithPath: path).standardizedFileURL.resolvingSymlinksInPath().path
+    }
+
+    private static func isDescriptorInsideRoot(fd: Int32, verifiedRoot: String) -> Bool {
+        var pathBuffer = [CChar](repeating: 0, count: Int(PATH_MAX))
+        guard Darwin.fcntl(fd, F_GETPATH, &pathBuffer) == 0 else { return false }
+        let fdPath = String(decoding: pathBuffer.prefix { $0 != 0 }.map { UInt8(bitPattern: $0) }, as: UTF8.self)
+        let prefix = verifiedRoot.hasSuffix("/") ? verifiedRoot : verifiedRoot + "/"
+        return fdPath.hasPrefix(prefix)
     }
 
     private static func tokens(in text: String) -> Set<String> {

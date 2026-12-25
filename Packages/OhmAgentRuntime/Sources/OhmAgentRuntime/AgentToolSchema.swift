@@ -1054,7 +1054,7 @@ public actor AgentToolDispatcher {
                 }
                 effectiveName = targetName
             }
-            try enforceTrustDial(toolName: effectiveName, mode: await context.currentPermissions().mode)
+            try enforceTrustDial(toolName: effectiveName, mode: await context.currentPermissions().mode, args: args)
             await configureScopeTaintGate(context: context)
             try enforcePrivateSpaceReadGate(for: effectiveName, context: context)
             try enforceComputerUseGate(for: effectiveName, context: context)
@@ -1344,7 +1344,7 @@ public actor AgentToolDispatcher {
             "device_close":
             return try await executeDeviceTool(name: name, args: args, context: context)
         case "schedule_task": return try await executeScheduleTask(args: args, context: context)
-        case "tool_search": return executeToolSearch(args: args, context: context)
+        case "tool_search": return await executeToolSearch(args: args, context: context)
         case "tool_call": throw Self.blocked("tool_call cannot be invoked recursively.")
         case "vault_new_password":
             guard !context.isPrivateSpace else { throw OhmVaultError.privateSpaceBlocked }
@@ -1544,11 +1544,13 @@ public actor AgentToolDispatcher {
             guard let rawPID = Self.int("pid", args), rawPID > 0, let pid = pid_t(exactly: rawPID) else {
                 throw Self.invalid("watch_job watch requires a valid positive 32-bit integer 'pid'")
             }
+            let authorizedWorkspacePath = await workspaceService.boundWorkspaceURL?.path
             let logPath = try await validateWatchedLogPath(Self.str("logFilePath", args))
             let label = Self.optionalTrimmed(Self.str("label", args)) ?? "job-\(pid)"
             let job = OhmWatchedJob(
                 threadID: threadID, pid: pid, label: label, logFilePath: logPath,
-                awaited: Self.flag("awaited", args, true), timeoutSeconds: Self.dbl("timeoutSeconds", args))
+                awaited: Self.flag("awaited", args, true), timeoutSeconds: Self.dbl("timeoutSeconds", args),
+                authorizedWorkspacePath: authorizedWorkspacePath)
             // Register before calling watcher.watch so synchronous already-exited events still match the task ID.
             await onWatchedJobRegistered?(job)
             watcher.watch(job)
@@ -1784,18 +1786,39 @@ public actor AgentToolDispatcher {
         default: throw AgentDispatchError.unknownTool(name)
         }
     }
+    private static func validatedDeviceCoord(_ key: String, in args: [String: Any]) throws -> Double? {
+        guard let raw = args[key], !(raw is NSNull) else { return nil }
+        guard let value = doubleArg(raw), value.isFinite, value >= -10_000, value <= 100_000 else {
+            throw Self.invalid("\(key) must be a finite number between -10000 and 100000")
+        }
+        return value
+    }
+    private static func validatedDeviceDuration(_ args: [String: Any], default fallback: Int) throws -> Int {
+        guard let raw = args["durationMs"], !(raw is NSNull) else { return fallback }
+        guard let value = doubleArg(raw), value.isFinite, value >= 0, value <= 60_000 else {
+            throw Self.invalid("durationMs must be a finite number between 0 and 60000")
+        }
+        return Int(value)
+    }
     private static func parseDeviceAction(_ args: [String: Any]) throws -> OhmDeviceAction {
         let kind = try string("action", in: args)
-        let (x, y, ref) = (dbl("x", args), dbl("y", args), Self.str("ref", args))
+        let (x, y, ref) = (
+            try validatedDeviceCoord("x", in: args), try validatedDeviceCoord("y", in: args), Self.str("ref", args)
+        )
         switch kind {
         case "tap": return .tap(x: x, y: y, ref: ref)
         case "doubleTap": return .doubleTap(x: x, y: y, ref: ref)
-        case "longPress": return .longPress(x: x, y: y, ref: ref, durationMs: int("durationMs", args) ?? 800)
+        case "longPress":
+            return .longPress(x: x, y: y, ref: ref, durationMs: try validatedDeviceDuration(args, default: 800))
         case "swipe":
-            guard let x, let y, let x2 = dbl("x2", args), let y2 = dbl("y2", args) else {
+            guard let x, let y,
+                let x2 = try validatedDeviceCoord("x2", in: args),
+                let y2 = try validatedDeviceCoord("y2", in: args)
+            else {
                 throw Self.invalid("swipe requires x, y, x2, and y2")
             }
-            return .swipe(x1: x, y1: y, x2: x2, y2: y2, durationMs: int("durationMs", args) ?? 300)
+            return .swipe(
+                x1: x, y1: y, x2: x2, y2: y2, durationMs: try validatedDeviceDuration(args, default: 300))
         case "type": return .type(text: try string("text", in: args))
         case "fill": return .fill(ref: try string("ref", in: args), text: try string("text", in: args))
         case "key": return .key(code: try string("code", in: args))
@@ -1828,7 +1851,8 @@ public actor AgentToolDispatcher {
         privateOnlyTools.contains(name) || name.hasPrefix("memory_") || name.hasPrefix("activity_")
             || name.hasPrefix("device_")
     }
-    private func executeToolSearch(args: [String: Any], context: AgentPolicyContext) -> String {
+    private func executeToolSearch(args: [String: Any], context: AgentPolicyContext) async -> String {
+        let mode = await context.currentPermissions().mode
         let lowerQuery = Self.trimmed(Self.str("query", args)).lowercased()
         let limit = min(max(Self.int("limit", args) ?? 8, 1), 30)
         let candidates = AgentToolCatalog.allTools.filter { def in
@@ -1836,6 +1860,7 @@ public actor AgentToolDispatcher {
                 && (allowedToolNames?.contains(def.name) ?? true)
                 && !context.excludedToolNames.contains(def.name)
                 && (!context.isPrivateSpace || !Self.isPrivateOnlyTool(def.name))
+                && (mode != .look || Self.isAllowedInLookMode(toolName: def.name))
         }
         if lowerQuery.isEmpty || lowerQuery == "*" || lowerQuery == "all" {
             let items = candidates.map {
@@ -1883,13 +1908,12 @@ public actor AgentToolDispatcher {
         let sentence = trimmed.firstIndex(of: ".").map { String(trimmed[...$0]) } ?? trimmed
         return sentence.count <= 160 ? sentence : String(sentence.prefix(157)) + "..."
     }
-    private func requireOwnedTaskID(_ args: [String: Any], in store: OhmScheduledTaskStore) throws -> UUID {
+    private func requireOwnedTaskID(
+        _ args: [String: Any], in store: OhmScheduledTaskStore, threadID: UUID, spaceID: UUID?
+    ) throws -> UUID {
         let id = try Self.uuid("id", args)
-        guard let task = store.list().first(where: { $0.id == id }) else {
-            throw Self.invalid("Scheduled task not found: \(id.uuidString)")
-        }
-        if let watcherThreadID, task.boundThreadID != watcherThreadID {
-            throw Self.blocked("Scheduled task belongs to another thread.")
+        guard store.task(id: id, ownerThreadID: threadID, ownerSpaceID: spaceID) != nil else {
+            throw Self.blocked("Scheduled task not found or belongs to another thread or Space.")
         }
         return id
     }
@@ -1909,12 +1933,23 @@ public actor AgentToolDispatcher {
     }
     private func executeScheduleTask(args: [String: Any], context: AgentPolicyContext) async throws -> String {
         try requireNonPrivate(context)
+        guard let threadID = watcherThreadID else {
+            throw Self.blocked("schedule_task requires an active thread.")
+        }
+        let spaceID: UUID?
+        if let rawSpace = context.memoryAccess?.spaceID, !rawSpace.isEmpty {
+            guard let parsed = UUID(uuidString: rawSpace) else {
+                throw Self.blocked("Invalid space identifier for schedule_task.")
+            }
+            spaceID = parsed
+        } else {
+            spaceID = nil
+        }
         let store = await resolvedScheduledTaskStore()
         let action = try Self.req("action", args)
         switch action {
         case "list":
-            let all = store.list()
-            return try encodeCodable(watcherThreadID.map { tid in all.filter { $0.boundThreadID == tid } } ?? all)
+            return try encodeCodable(store.list(ownerThreadID: threadID, ownerSpaceID: spaceID))
         case "create":
             let schedule = try Self.parseTaskSchedule(args)
             let sendMode: OhmScheduledTaskSendMode =
@@ -1924,17 +1959,18 @@ public actor AgentToolDispatcher {
             return try encodeCodable(
                 try store.create(
                     title: try Self.req("title", args), prompt: try Self.req("prompt", args),
-                    schedule: schedule, enabled: Self.flag("enabled", args, true), boundThreadID: watcherThreadID,
+                    schedule: schedule, enabled: Self.flag("enabled", args, true), boundThreadID: threadID,
+                    ownerThreadID: threadID, ownerSpaceID: spaceID,
                     freshSession: Self.flag("freshSession", args, true), sendMode: sendMode,
                     workspacePath: workspacePath))
         case "update":
-            let id = try requireOwnedTaskID(args, in: store)
+            let id = try requireOwnedTaskID(args, in: store, threadID: threadID, spaceID: spaceID)
             let schedule = args["scheduleType"] != nil ? try Self.parseTaskSchedule(args) : nil
             let sendMode: OhmScheduledTaskSendMode? = try Self.optionalEnumArg(
                 "sendMode", in: args, error: "sendMode must be 'queue' or 'auto'")
             let workspace = try await validatedTaskWorkspace(Self.str("workspacePath", args))
             return try encodeCodable(
-                try store.update(id: id) { t in
+                try store.update(id: id, ownerThreadID: threadID, ownerSpaceID: spaceID) { t in
                     if let v = Self.str("title", args) { t.title = v }
                     if let v = Self.str("prompt", args) { t.prompt = v }
                     if let schedule { t.schedule = schedule }
@@ -1943,14 +1979,19 @@ public actor AgentToolDispatcher {
                     if let sendMode { t.sendMode = sendMode }
                     if let workspace { t.workspacePath = workspace }
                 })
-        case "pause": return try encodeCodable(try store.pause(id: try requireOwnedTaskID(args, in: store)))
-        case "resume": return try encodeCodable(try store.resume(id: try requireOwnedTaskID(args, in: store)))
+        case "pause":
+            let id = try requireOwnedTaskID(args, in: store, threadID: threadID, spaceID: spaceID)
+            return try encodeCodable(try store.pause(id: id, ownerThreadID: threadID, ownerSpaceID: spaceID))
+        case "resume":
+            let id = try requireOwnedTaskID(args, in: store, threadID: threadID, spaceID: spaceID)
+            return try encodeCodable(try store.resume(id: id, ownerThreadID: threadID, ownerSpaceID: spaceID))
         case "delete":
-            let id = try requireOwnedTaskID(args, in: store)
-            try store.delete(id: id)
+            let id = try requireOwnedTaskID(args, in: store, threadID: threadID, spaceID: spaceID)
+            try store.delete(id: id, ownerThreadID: threadID, ownerSpaceID: spaceID)
             return Self.json(["ok": true, "deleted": id.uuidString])
         case "run_now":
-            let status = try await store.runNow(id: try requireOwnedTaskID(args, in: store))
+            let id = try requireOwnedTaskID(args, in: store, threadID: threadID, spaceID: spaceID)
+            let status = try await store.runNow(id: id, ownerThreadID: threadID, ownerSpaceID: spaceID)
             return Self.json(["ok": true, "status": status.rawValue])
         default: throw Self.invalid("Unknown schedule_task action '\(action)'")
         }
@@ -3051,8 +3092,17 @@ public actor AgentToolDispatcher {
             throw drivingSession.humanDriving ? AgentDispatchError.humanDriving : AgentDispatchError.sessionStopped
         }
     }
-    private func enforceTrustDial(toolName: String, mode: TrustDialMode) throws {
-        guard mode == .look, !Self.readOnlyTools.contains(toolName) else { return }
+    private static func isAllowedInLookMode(toolName: String, args: [String: Any] = [:]) -> Bool {
+        guard readOnlyTools.contains(toolName) else { return false }
+        if toolName == "delegate_task",
+            trimmed(Self.str("isolation", args)).lowercased() == AgentDelegationIsolation.worktree.rawValue
+        {
+            return false
+        }
+        return true
+    }
+    private func enforceTrustDial(toolName: String, mode: TrustDialMode, args: [String: Any] = [:]) throws {
+        guard mode == .look, !Self.isAllowedInLookMode(toolName: toolName, args: args) else { return }
         throw AgentDispatchError.deniedByTrustDial(mode: mode, tool: toolName)
     }
     private func requireHighImpactGrant(

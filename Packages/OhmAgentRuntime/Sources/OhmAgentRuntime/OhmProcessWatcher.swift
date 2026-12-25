@@ -348,42 +348,58 @@ public final class OhmProcessWatcher: Sendable {
         }
     }
 
-    private static func isAuthorizedLogPath(_ rawPath: String, workspacePath: String?) -> String? {
-        guard !rawPath.contains("\0") else { return nil }
-        let canonicalLog = URL(fileURLWithPath: rawPath).standardizedFileURL.resolvingSymlinksInPath().path
-        var rawInfo = stat()
-        guard Darwin.lstat(rawPath, &rawInfo) == 0, (rawInfo.st_mode & S_IFMT) == S_IFREG else { return nil }
+    private static func canonicalPath(_ path: String) -> String {
+        if let resolved = Darwin.realpath(path, nil) {
+            defer { Darwin.free(resolved) }
+            return String(cString: resolved)
+        }
+        return URL(fileURLWithPath: path).standardizedFileURL.resolvingSymlinksInPath().path
+    }
+
+    private static func resolvedPath(forFD fd: Int32) -> String? {
+        var buffer = [CChar](repeating: 0, count: Int(PATH_MAX))
+        guard Darwin.fcntl(fd, F_GETPATH, &buffer) == 0 else { return nil }
+        return String(decoding: buffer.prefix { $0 != 0 }.map { UInt8(bitPattern: $0) }, as: UTF8.self)
+    }
+
+    private static func isCanonicalPathAuthorized(_ canonicalLog: String, workspacePath: String?) -> Bool {
         if let workspacePath, !workspacePath.isEmpty {
-            let canonicalWS = URL(fileURLWithPath: workspacePath).standardizedFileURL.resolvingSymlinksInPath().path
+            let canonicalWS = canonicalPath(workspacePath)
             let prefix = canonicalWS.hasSuffix("/") ? canonicalWS : canonicalWS + "/"
-            return canonicalLog.hasPrefix(prefix) ? canonicalLog : nil
+            return canonicalLog.hasPrefix(prefix)
         }
         for tmpRoot in ["/private/tmp/", "/tmp/"] where canonicalLog.hasPrefix(tmpRoot) {
             let remainder = canonicalLog.dropFirst(tmpRoot.count)
             guard let slash = remainder.firstIndex(of: "/") else { continue }
             let dirName = remainder[..<slash]
             if dirName.hasPrefix("ohm-"), slash < remainder.endIndex {
-                return canonicalLog
+                return true
             }
         }
-        return nil
+        return false
     }
 
     private static func readAuthorizedLogTail(for job: OhmWatchedJob) -> (tail: String?, rejected: Bool) {
         guard let rawPath = job.logFilePath, !rawPath.isEmpty else { return (nil, false) }
-        guard let authorizedPath = isAuthorizedLogPath(rawPath, workspacePath: job.authorizedWorkspacePath) else {
-            return (nil, true)
+        guard !rawPath.contains("\0") else { return (nil, true) }
+        let fd = Darwin.open(rawPath, O_RDONLY | O_NOFOLLOW | O_CLOEXEC)
+        guard fd >= 0 else {
+            let rejected =
+                errno == ELOOP
+                || !isCanonicalPathAuthorized(canonicalPath(rawPath), workspacePath: job.authorizedWorkspacePath)
+            return (nil, rejected)
         }
-        return (readLogTail(at: authorizedPath), false)
-    }
-
-    private static func readLogTail(at path: String) -> String? {
-        let fd = Darwin.open(path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC)
-        guard fd >= 0 else { return nil }
         defer { _ = Darwin.close(fd) }
         var info = stat()
-        guard Darwin.fstat(fd, &info) == 0, (info.st_mode & S_IFMT) == S_IFREG, info.st_size > 0 else { return nil }
-        let size = Int64(info.st_size)
+        guard Darwin.fstat(fd, &info) == 0, (info.st_mode & S_IFMT) == S_IFREG,
+            let fdPath = resolvedPath(forFD: fd),
+            isCanonicalPathAuthorized(fdPath, workspacePath: job.authorizedWorkspacePath)
+        else { return (nil, true) }
+        return (readLogTail(from: fd, fileSize: Int64(info.st_size)), false)
+    }
+
+    private static func readLogTail(from fd: Int32, fileSize size: Int64) -> String? {
+        guard size > 0 else { return nil }
         let offset = max(0, size - Int64(logReadWindowBytes))
         if offset > 0, Darwin.lseek(fd, off_t(offset), SEEK_SET) < 0 { return nil }
         let toRead = Int(size - offset)

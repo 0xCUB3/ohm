@@ -81,4 +81,42 @@ struct ExternalMemoryFoldersTests {
         let afterSwap = await index.candidates(in: [notesDir.path], query: "beta swapped", limit: 5, pins: pins)
         #expect(afterSwap.isEmpty)
     }
+
+    @Test("Persists initial pin for legacy folders without stored pin across reloads")
+    func legacyFolderPinPersistsAcrossReloads() async throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("ohm-ext-mem-legacy-\(UUID().uuidString)", isDirectory: true)
+        let notesDir = root.appendingPathComponent("notes", isDirectory: true)
+        try FileManager.default.createDirectory(at: notesDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        try "# Gamma\nLegacy gamma note".write(
+            to: notesDir.appendingPathComponent("gamma.md"), atomically: true, encoding: .utf8)
+
+        let (defaults, suite) = makeDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        // Simulate a legacy install with folders configured but no pin stored yet.
+        defaults.set([notesDir.path], forKey: ExternalMemoryPreferences.foldersKey)
+        #expect(ExternalMemoryPreferences.loadPins(from: defaults).isEmpty)
+
+        let firstIndex = ExternalMemoryIndex()
+        let first = await firstIndex.candidates(
+            in: [notesDir.path], query: "gamma", limit: 5, defaultsSuite: suite)
+        #expect(first.count == 1)
+        let persistedPin = try #require(ExternalMemoryPreferences.loadPins(from: defaults)[notesDir.path])
+        #expect(persistedPin.matches(path: notesDir.path))
+
+        // Replace directory with a distinct inode and query from a fresh index instance.
+        let moved = root.appendingPathComponent("notes-old", isDirectory: true)
+        try FileManager.default.moveItem(at: notesDir, to: moved)
+        try FileManager.default.createDirectory(at: notesDir, withIntermediateDirectories: true)
+        try "# Gamma\nSubstituted gamma note".write(
+            to: notesDir.appendingPathComponent("gamma.md"), atomically: true, encoding: .utf8)
+
+        let reloadedIndex = ExternalMemoryIndex()
+        let afterReload = await reloadedIndex.candidates(
+            in: [notesDir.path], query: "gamma substituted", limit: 5, defaultsSuite: suite)
+        #expect(afterReload.isEmpty)
+    }
 }
