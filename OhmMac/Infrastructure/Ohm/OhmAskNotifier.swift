@@ -313,7 +313,8 @@ final class OhmAskNotifier {
             return ask.current(in: window.browser.shownSpace?.id)?.id == thread.id
                 && (window.chrome.isAskDrawerPresented || window.browser.shownTab?.nativeView == .ask)
         }
-        guard let id = matching?.id ?? open.first?.id ?? restoreWindow() else { return }
+        let askWindow = open.first { $0.browser.shownTab?.nativeView == .ask }
+        guard let id = matching?.id ?? askWindow?.id ?? open.first?.id ?? restoreWindow() else { return }
         destinationExpiry?.cancel()
         destinationSync?.cancel()
         ask.notificationWindowID = id

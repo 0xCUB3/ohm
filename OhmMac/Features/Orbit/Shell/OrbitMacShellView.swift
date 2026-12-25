@@ -772,12 +772,19 @@ struct OrbitMacShellView: View {
         }
         guard ask.isVisible(chat) else { return }
         defer { drawerPlace = shownPlace }
+        let preferFullScreenAsk = model.isShowingAskSurface
         if space != model.browser.shownSpace?.id {
             model.browser.selectSpace(space)
             model.pages.select()
         }
         guard canUseAsk, model.browser.shownSpace?.id == space else { return }
-        if !model.isShowingAskSurface, let tab = chat.boundTabID,
+        if preferFullScreenAsk || model.isShowingAskSurface {
+            ask.show(chat.id)
+            openAskTab()
+            askFocusRequest &+= 1
+            return
+        }
+        if let tab = chat.boundTabID,
             model.browser.core.state.spaceID(forTab: tab) == space
         {
             model.browser.selectTab(tab)
@@ -792,8 +799,13 @@ struct OrbitMacShellView: View {
     /// otherwise, sliding in unless it comes with a page of its own. Its field takes the keyboard only when the person
     /// asked for it.
     private func openAskInDrawer(_ threadID: UUID, slides: Bool = true, focuses: Bool = false) {
-        guard goToChat(threadID) else { return }
-        guard !model.isShowingAskSurface else { return }
+        let wasShowingAskSurface = model.isShowingAskSurface
+        guard goToChat(threadID, keepFullScreenAsk: wasShowingAskSurface) else { return }
+        if wasShowingAskSurface || model.isShowingAskSurface {
+            if !model.isShowingAskSurface { openAskTab() }
+            if focuses { askFocusRequest &+= 1 }
+            return
+        }
         if isReaderFocusMode { setReaderFocusMode(false) }
         if slides {
             moveAskDrawer(toShown: true)
@@ -805,7 +817,7 @@ struct OrbitMacShellView: View {
 
     /// Makes chat `threadID` the one its Space shows and goes to that Space, on the chat's own page when it wasn't the
     /// one on screen.
-    private func goToChat(_ threadID: UUID) -> Bool {
+    private func goToChat(_ threadID: UUID, keepFullScreenAsk: Bool = false) -> Bool {
         guard !model.browser.isPrivateBrowsing, let ask = ohm?.activate().ask,
             let chat = ask.shellVisibleSummary(threadID),
             let spaceID = ask.shellSpaceID(of: chat)
@@ -816,7 +828,9 @@ struct OrbitMacShellView: View {
         ask.show(threadID)
         if spaceID != model.browser.shownSpace?.id {
             model.browser.selectSpace(spaceID)
-            if let tabID = chat.boundTabID, model.browser.core.state.spaceID(forTab: tabID) == spaceID {
+            if !keepFullScreenAsk, let tabID = chat.boundTabID,
+                model.browser.core.state.spaceID(forTab: tabID) == spaceID
+            {
                 model.browser.selectTab(tabID)
             }
             model.pages.select()

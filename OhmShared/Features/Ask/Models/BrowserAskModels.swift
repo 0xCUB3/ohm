@@ -653,6 +653,7 @@ struct BrowserAskTurn: Identifiable, Hashable, Sendable, Codable {
     }
 
     var quotes: [ChatQuote] { attachedPage?.quotes ?? [] }
+    var elements: [BrowserAskElement] { attachedPage?.elements ?? [] }
     var personWords: String {
         guard !isSystemWake else { return "" }
         return ([displayPrompt] + quotes.compactMap(\.comment)).joined(separator: "\n")

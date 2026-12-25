@@ -82,6 +82,7 @@ struct OrbitAskTurnView: View, Equatable {
                     turn: turn, isRemote: isRemoteTurn, found: found, isCompact: isCompact, fontSize: bodyFontSize
                 ) {
                     ask.setQuotes(turn.quotes, for: thread.id)
+                    ask.setElements(turn.elements, for: thread.id)
                     onEditAndResend(turn.displayPrompt)
                 }
             }
