@@ -386,7 +386,7 @@ final class OhmTakeoverCapture {
     }
 
     /// Captures a single redacted JPEG thumbnail for a remote agent surface card.
-    static func snapshotPreview(for source: Source, width: CGFloat = 380) async -> Data? {
+    static func snapshotPreview(for source: Source, width: CGFloat = 640) async -> Data? {
         guard let cgImage = await captureOnce(for: source, width: width) else { return nil }
         return await Task.detached(priority: .utility) {
             OhmTakeoverEncoder.encodeJPEG(

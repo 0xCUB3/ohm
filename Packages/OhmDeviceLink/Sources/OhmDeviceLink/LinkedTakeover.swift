@@ -290,7 +290,7 @@ public enum TakeoverWire {
     public static let frameKind = "takeover.frame"
     public static let endedKind = "takeover.ended"
     public static let maxFramePayloadBytes = 512 * 1024
-    public static let maxPreviewPayloadBytes = 64 * 1024
+    public static let maxPreviewPayloadBytes = 128 * 1024
     public static let maxUnackedFrames = 3
     public static let heartbeatInterval: Duration = .seconds(2)
     public static let leaseTimeout: Duration = .seconds(8)

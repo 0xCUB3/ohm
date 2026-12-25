@@ -6,22 +6,19 @@ struct OrbitMobileAskConversation: View {
     private struct RemoteSurfacePollKey: Equatable {
         let chatID: UUID
         let isRunning: Bool
+        let isActive: Bool
+    }
+
+    private struct RemoteSurfaceStepRefreshKey: Equatable {
+        let chatID: UUID
+        let stepCount: Int
+        let isRunning: Bool
+        let isActive: Bool
     }
 
     // MARK: - Static Variables
 
     static let readingWidth: CGFloat = 736
-    fileprivate static let previewCache: NSCache<NSString, UIImage> = {
-        let cache = NSCache<NSString, UIImage>()
-        cache.countLimit = 32
-        cache.totalCostLimit = 8 * 1024 * 1024
-        NotificationCenter.default.addObserver(
-            forName: UIApplication.didReceiveMemoryWarningNotification, object: nil, queue: nil
-        ) { _ in
-            cache.removeAllObjects()
-        }
-        return cache
-    }()
 
     // MARK: - Variables
 
@@ -37,6 +34,7 @@ struct OrbitMobileAskConversation: View {
     @State private var places = OrbitAskTurnPlaces()
     @State private var fileOpener = OrbitAskFileOpener()
     @State private var scratchpadStore = OrbitAskScratchpadStore.shared
+    @State private var lastRemoteSurfaceStepRefreshAt: ContinuousClock.Instant?
     /// The size of what is read, which follows the person's text size.
     @ScaledMetric(relativeTo: .body) private var bodySize: CGFloat = 16
 
@@ -120,8 +118,12 @@ struct OrbitMobileAskConversation: View {
     }
 
     private func transcript(of chat: BrowserAskThread, in ask: AskSessionStore) -> some View {
-        let remoteSurfaces = chat.hostDeviceID != nil ? ask.takeover.surfaces(for: chat.id) : []
+        let isRemoteActive = viewedID == chat.id && scenePhase == .active && OhmAIFeatures.shared.isEnabled
+        let remoteSurfaces =
+            (OhmAIFeatures.shared.isEnabled && chat.hostDeviceID != nil)
+            ? ask.takeover.surfaces(for: chat.id) : []
         let totalTurns = chat.turns.count
+        let stepCount = chat.turns.last?.steps.count ?? 0
         return OrbitAskTranscriptScrollView(
             scrollIdentity: chat.id,
             isRunning: chat.isRunning,
@@ -132,44 +134,6 @@ struct OrbitMobileAskConversation: View {
             pace: pace,
             places: places
         ) {
-            if !remoteSurfaces.isEmpty {
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 10) {
-                        ForEach(remoteSurfaces) { surface in
-                            Button {
-                                ask.openRemoteTakeover(for: surface, in: chat)
-                            } label: {
-                                VStack(alignment: .leading, spacing: 5) {
-                                    OrbitMobileRemoteSurfacePreview(surface: surface)
-                                        .frame(width: 148, height: 84)
-                                        .background(.fill.tertiary)
-                                        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-                                        .overlay {
-                                            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                                .strokeBorder(.separator, lineWidth: 0.5)
-                                        }
-                                    HStack(spacing: 4) {
-                                        if surface.isWorking {
-                                            OrbitQuietProgressRing(size: 10)
-                                        } else {
-                                            Image(systemName: surface.kind == .app ? "macwindow" : "globe")
-                                                .font(.caption2)
-                                        }
-                                        Text(verbatim: surface.title)
-                                            .font(.caption)
-                                            .lineLimit(1)
-                                    }
-                                    .foregroundStyle(.secondary)
-                                    .frame(width: 148, alignment: .leading)
-                                }
-                            }
-                            .buttonStyle(.plain)
-                        }
-                    }
-                    .padding(.horizontal, margin)
-                    .padding(.top, 8)
-                }
-            }
             OrbitAskTurns(turns: chat.turns, places: places, spacing: 20) { index, turn in
                 VStack(alignment: .leading, spacing: 14) {
                     if index > 0,
@@ -207,6 +171,15 @@ struct OrbitMobileAskConversation: View {
                     }
                 }
             } footer: {
+                if OhmAIFeatures.shared.isEnabled, !remoteSurfaces.isEmpty {
+                    OrbitAskRemoteSurfaceDeck(
+                        surfaces: remoteSurfaces,
+                        thread: chat,
+                        ask: ask,
+                        hostName: ask.hostName(for: chat.hostDeviceID),
+                        hostSymbol: ask.hosts.first { $0.id == chat.hostDeviceID }?.symbol ?? "desktopcomputer"
+                    )
+                }
                 OrbitAskHandoffRow.pendingTransition(for: chat, ask: ask)
                 OrbitAskWaitingForBackgroundRow(thread: chat, ask: ask)
             }
@@ -232,8 +205,8 @@ struct OrbitMobileAskConversation: View {
                 model.pages.notices.show(.failure(message))
             }
         }
-        .task(id: RemoteSurfacePollKey(chatID: chat.id, isRunning: chat.isRunning)) {
-            guard viewedID == chat.id,
+        .task(id: RemoteSurfacePollKey(chatID: chat.id, isRunning: chat.isRunning, isActive: isRemoteActive)) {
+            guard isRemoteActive,
                 let hostID = chat.hostDeviceID,
                 let sessionID = chat.remoteSessionID
             else { return }
@@ -241,8 +214,28 @@ struct OrbitMobileAskConversation: View {
                 await ask.takeover.refreshSurfaces(
                     for: chat.id, remoteSessionID: sessionID, hostDeviceID: hostID, includePreviews: true)
                 guard chat.isRunning, !Task.isCancelled else { return }
-                try? await Task.sleep(for: .seconds(3))
+                try? await Task.sleep(for: .milliseconds(1_500))
             } while chat.isRunning && !Task.isCancelled
+        }
+        .task(
+            id: RemoteSurfaceStepRefreshKey(
+                chatID: chat.id, stepCount: stepCount, isRunning: chat.isRunning, isActive: isRemoteActive)
+        ) {
+            guard isRemoteActive, chat.isRunning, stepCount > 0,
+                let hostID = chat.hostDeviceID,
+                let sessionID = chat.remoteSessionID
+            else { return }
+            let now = ContinuousClock.now
+            if let last = lastRemoteSurfaceStepRefreshAt {
+                let elapsed = last.duration(to: now)
+                if elapsed < .milliseconds(600) {
+                    try? await Task.sleep(for: .milliseconds(600) - elapsed)
+                    guard !Task.isCancelled else { return }
+                }
+            }
+            lastRemoteSurfaceStepRefreshAt = .now
+            await ask.takeover.refreshSurfaces(
+                for: chat.id, remoteSessionID: sessionID, hostDeviceID: hostID, includePreviews: true)
         }
         .onChange(of: chat.id, initial: true) { model.askQuoting.open(chat.id, in: ask) }
         .onChange(of: model.askQuoting.losses) {
@@ -255,71 +248,5 @@ struct OrbitMobileAskConversation: View {
         // The chat's name stands over what scrolls under it.
         .scrollEdgeEffectStyle(.hard, for: .top)
         .modifier(OrbitAskFinding(finder: model.askFinder, thread: chat, ask: ask))
-    }
-
-    // MARK: - Actions - Helpers
-
-    fileprivate static func previewCacheKey(surfaceID: UUID, data: Data) -> NSString {
-        var hash: UInt64 = 14_695_981_039_346_656_037
-        let prime: UInt64 = 1_099_511_628_211
-        data.withUnsafeBytes { buffer in
-            let count = buffer.count
-            let step = max(1, count / 64)
-            var index = 0
-            while index < count {
-                hash ^= UInt64(buffer[index])
-                hash &*= prime
-                index += step
-            }
-            if count > 1 {
-                hash ^= UInt64(buffer[count - 1])
-                hash &*= prime
-            }
-        }
-        return "\(surfaceID.uuidString)-\(data.count)-\(String(hash, radix: 16))" as NSString
-    }
-}
-
-private struct OrbitMobileRemoteSurfacePreview: View {
-    let surface: AskRemoteSurface
-    @State private var image: UIImage?
-
-    var body: some View {
-        let key = surface.previewJPEG.flatMap { data in
-            data.isEmpty ? nil : OrbitMobileAskConversation.previewCacheKey(surfaceID: surface.id, data: data)
-        }
-        let shown = key.flatMap { OrbitMobileAskConversation.previewCache.object(forKey: $0) ?? image }
-        ZStack {
-            if let shown {
-                Image(uiImage: shown)
-                    .resizable()
-                    .aspectRatio(contentMode: .fill)
-            } else {
-                Image(systemName: surface.kind == .app ? "macwindow" : "globe")
-                    .foregroundStyle(.secondary)
-            }
-        }
-        .task(id: key) {
-            guard let key, let data = surface.previewJPEG, !data.isEmpty else {
-                image = nil
-                return
-            }
-            if let cached = OrbitMobileAskConversation.previewCache.object(forKey: key) {
-                image = cached
-                return
-            }
-            let decoded = await Task.detached(priority: .utility) {
-                AskTakeoverDecoder.decodeJPEG(data)
-            }.value
-            guard !Task.isCancelled else { return }
-            if let decoded {
-                let uiImage = UIImage(cgImage: decoded)
-                let cost = max(data.count, decoded.bytesPerRow * decoded.height)
-                OrbitMobileAskConversation.previewCache.setObject(uiImage, forKey: key, cost: cost)
-                image = uiImage
-            } else {
-                image = nil
-            }
-        }
     }
 }

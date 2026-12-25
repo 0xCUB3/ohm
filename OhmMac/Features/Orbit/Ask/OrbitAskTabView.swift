@@ -153,9 +153,11 @@ private struct OrbitAskTabContent: View, Equatable {
         let width: CGFloat
         let sends: Int
         let isFocused: Bool
+        let showsInlineRemoteDeck: Bool
 
         nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
             lhs.width == rhs.width && lhs.sends == rhs.sends && lhs.isFocused == rhs.isFocused
+                && lhs.showsInlineRemoteDeck == rhs.showsInlineRemoteDeck
                 && lhs.thread.hasSameHeader(as: rhs.thread)
                 && lhs.thread.turns.isSameTurns(as: rhs.thread.turns)
         }
@@ -547,9 +549,9 @@ private struct OrbitAskTabContent: View, Equatable {
 
     /// What the pages of a chat on a paired Mac are read again for, or nil where none show.
     private var remoteSurfaceLoadKey: RemoteSurfaceLoadKey? {
-        guard !hidesPages, let thread, visibleThreadID == thread.id, let hostID = thread.hostDeviceID else {
-            return nil
-        }
+        guard OhmAIFeatures.shared.isEnabled, let thread, visibleThreadID == thread.id,
+            let hostID = thread.hostDeviceID
+        else { return nil }
         return RemoteSurfaceLoadKey(
             threadID: thread.id, hostID: hostID, sessionID: thread.remoteSessionID, isRunning: thread.isRunning)
     }
@@ -560,7 +562,7 @@ private struct OrbitAskTabContent: View, Equatable {
             await ask.takeover.refreshSurfaces(
                 for: key.threadID, remoteSessionID: sessionID, hostDeviceID: key.hostID, includePreviews: true)
             guard key.isRunning else { return }
-            try? await Task.sleep(for: .seconds(2.5))
+            try? await Task.sleep(for: .milliseconds(1_500))
         } while !Task.isCancelled
     }
 
@@ -625,7 +627,8 @@ private struct OrbitAskTabContent: View, Equatable {
 
     private func conversation(in room: ConversationRoom, items: [OrbitAskPageCards.Item]) -> some View {
         let width = room.width
-        let working = room.hasRoom ? nil : workingItem(in: items)
+        let showsInlineRemoteDeck = OhmAIFeatures.shared.isEnabled && thread?.hostDeviceID != nil && !room.showsPages
+        let working = (room.hasRoom || showsInlineRemoteDeck) ? nil : workingItem(in: items)
         let clearsControls = holdsWindowControls && !room.inlineHistory
         return VStack(spacing: 0) {
             if let onCloseDrawer, !usesWindowToolbar {
@@ -647,7 +650,8 @@ private struct OrbitAskTabContent: View, Equatable {
                         if let thread, let parent = thread.parentThreadID.flatMap(ask.visibleThread) {
                             OrbitAskParentBar(ask: ask, chat: thread, parent: parent) { selectThread(parent.id) }
                         }
-                        transcriptArea(contentWidth: width).frame(maxWidth: .infinity, maxHeight: .infinity).clipped()
+                        transcriptArea(contentWidth: width, showsInlineRemoteDeck: showsInlineRemoteDeck)
+                            .frame(maxWidth: .infinity, maxHeight: .infinity).clipped()
                         Group {
                             if let working, let model, let thread, thread.pendingApproval == nil {
                                 dockCard(
@@ -938,14 +942,16 @@ private struct OrbitAskTabContent: View, Equatable {
     // MARK: - Actions - Transcript
 
     @ViewBuilder
-    private func transcriptArea(contentWidth: CGFloat) -> some View {
+    private func transcriptArea(contentWidth: CGFloat, showsInlineRemoteDeck: Bool) -> some View {
         if let thread, !thread.turns.isEmpty {
             Transcript(
                 ask: ask, id: thread.id,
                 key: {
                     TranscriptKey(
-                        thread: $0, width: contentWidth, sends: scrollToBottomTrigger, isFocused: isComposerFocused)
-                }, content: { transcript(of: $0, width: contentWidth) })
+                        thread: $0, width: contentWidth, sends: scrollToBottomTrigger, isFocused: isComposerFocused,
+                        showsInlineRemoteDeck: showsInlineRemoteDeck)
+                },
+                content: { transcript(of: $0, width: contentWidth, showsInlineRemoteDeck: showsInlineRemoteDeck) })
         } else {
             // The composer's own placeholder already says what to do.
             Group {
@@ -959,7 +965,9 @@ private struct OrbitAskTabContent: View, Equatable {
         }
     }
 
-    private func transcript(of thread: BrowserAskThread, width contentWidth: CGFloat) -> some View {
+    private func transcript(
+        of thread: BrowserAskThread, width contentWidth: CGFloat, showsInlineRemoteDeck: Bool
+    ) -> some View {
         let bodySize: CGFloat = 14
         return OrbitAskTranscriptScrollView(
             scrollIdentity: thread.id, isRunning: thread.isRunning, bottomInset: isDrawer ? 12 : 16,
@@ -1007,6 +1015,9 @@ private struct OrbitAskTabContent: View, Equatable {
                         onOpenChat: selectThread)
                 }
             } footer: {
+                if showsInlineRemoteDeck {
+                    OrbitAskInlineRemoteDeckSlot(thread: thread, ask: ask)
+                }
                 OrbitAskHandoffRow.pendingTransition(for: thread, ask: ask)
             }
             .frame(width: max(0, contentWidth - 2 * OrbitTokens.inset), alignment: .leading)
@@ -1049,6 +1060,24 @@ private struct OrbitAskTabContent: View, Equatable {
                     action: BrowserNoticeAction(title: String(localized: "Undo")) {
                         Task { await memory.bringBack(note) }
                     }))
+        }
+    }
+}
+
+private struct OrbitAskInlineRemoteDeckSlot: View {
+    let thread: BrowserAskThread
+    let ask: AskSessionStore
+
+    var body: some View {
+        let remoteSurfaces = ask.takeover.surfaces(for: thread.id)
+        if OhmAIFeatures.shared.isEnabled, !remoteSurfaces.isEmpty {
+            OrbitAskRemoteSurfaceDeck(
+                surfaces: remoteSurfaces,
+                thread: thread,
+                ask: ask,
+                hostName: ask.hostName(for: thread.hostDeviceID),
+                hostSymbol: ask.hosts.first { $0.id == thread.hostDeviceID }?.symbol ?? "desktopcomputer"
+            )
         }
     }
 }

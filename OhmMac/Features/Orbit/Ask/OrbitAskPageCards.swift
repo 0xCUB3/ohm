@@ -112,27 +112,49 @@ private struct OrbitAskRemoteSurfaceCard: View {
     let ask: AskSessionStore
 
     private var canClose: Bool { surface.isAgentTab || surface.kind == .app }
+    private var openLabel: LocalizedStringKey { surface.kind == .app ? "Open window" : "Open browser" }
     private var closeLabel: LocalizedStringKey {
         if surface.kind == .app { "Stop Using \(surface.title)" } else { "Close Tab" }
     }
+    private var hostName: String { ask.hostName(for: thread.hostDeviceID) }
+    private var hostSymbol: String { ask.hosts.first { $0.id == thread.hostDeviceID }?.symbol ?? "desktopcomputer" }
 
     var body: some View {
-        OrbitAskCard(
-            title: surface.title, openLabel: "Open \(surface.title)",
-            close: canClose ? (closeLabel, { closeSurface() }) : nil, open: { openSurface() }
-        ) {
-            OrbitAskRemotePicture(surface: surface, symbolSize: 24)
-                .frame(width: OrbitAskPageCards.width - 24, height: 115)
-        } icon: {
-            if surface.isWorking {
-                OrbitQuietProgressRing(size: 12)
-            } else {
-                Image(systemName: surface.kind == .app ? "macwindow" : "globe").font(.system(size: 12))
+        VStack(spacing: 4) {
+            OrbitAskCard(
+                title: surface.title, openLabel: "Open \(surface.title)",
+                close: canClose ? (closeLabel, { closeSurface() }) : nil, open: { openSurface() }
+            ) {
+                OrbitAskRemotePreviewImage(surface: surface, symbolSize: 24, placeholderRingSize: 16)
+                    .frame(width: OrbitAskPageCards.width - 24, height: 115)
+            } icon: {
+                if surface.isWorking {
+                    OrbitQuietProgressRing(size: 12)
+                } else {
+                    Image(systemName: surface.kind == .app ? "macwindow" : "globe").font(.system(size: 12))
+                }
             }
+            HStack(spacing: 4) {
+                Image(systemName: hostSymbol)
+                    .font(.system(size: 9, weight: .medium))
+                    .overlay(alignment: .bottomTrailing) {
+                        Circle()
+                            .fill(surface.isWorking ? Color.green : Color.secondary.opacity(0.5))
+                            .frame(width: 5, height: 5)
+                            .overlay {
+                                Circle().strokeBorder(.background, lineWidth: 1)
+                            }
+                            .offset(x: 2, y: 1.5)
+                    }
+                Text(verbatim: hostName)
+                    .font(.caption2)
+                    .lineLimit(1)
+            }
+            .foregroundStyle(.secondary)
         }
         .contextMenu {
             Group {
-                Button("Open Live Page", systemImage: "macwindow") { openSurface() }
+                Button(openLabel, systemImage: "macwindow") { openSurface() }
                 if canClose {
                     Divider()
                     Button(closeLabel, systemImage: "xmark") { closeSurface() }
@@ -148,82 +170,6 @@ private struct OrbitAskRemoteSurfaceCard: View {
         Task {
             await ask.takeover.closeSurface(surface.id, in: thread.id, remoteSessionID: sessionID, hostDeviceID: hostID)
         }
-    }
-}
-
-private struct OrbitAskRemotePicture: View {
-    // MARK: - Static Variables
-
-    private static let previewCache: NSCache<NSString, CGImage> = {
-        let cache = NSCache<NSString, CGImage>()
-        cache.countLimit = 32
-        cache.totalCostLimit = 8 * 1024 * 1024
-        return cache
-    }()
-
-    // MARK: - Variables
-
-    let surface: AskRemoteSurface
-    let symbolSize: CGFloat
-    @State private var picture: CGImage?
-
-    // MARK: - Body
-
-    var body: some View {
-        let key = surface.previewJPEG.flatMap { data in
-            data.isEmpty ? nil : Self.previewCacheKey(surfaceID: surface.id, data: data)
-        }
-        let shown = key.flatMap { Self.previewCache.object(forKey: $0) ?? picture }
-        Color.clear
-            .overlay(alignment: shown == nil ? .center : .top) {
-                if let shown {
-                    Image(decorative: shown, scale: 1).resizable().aspectRatio(contentMode: .fill)
-                } else {
-                    Image(systemName: surface.kind == .app ? "macwindow" : "globe")
-                        .font(.system(size: symbolSize)).foregroundStyle(.secondary).opacity(0.55)
-                }
-            }
-            .task(id: key) {
-                guard let key, let data = surface.previewJPEG, !data.isEmpty else {
-                    picture = nil
-                    return
-                }
-                if let cached = Self.previewCache.object(forKey: key) {
-                    picture = cached
-                    return
-                }
-                let decoded = await Task.detached(priority: .utility) {
-                    AskTakeoverDecoder.decodeJPEG(data)
-                }.value
-                guard !Task.isCancelled else { return }
-                if let decoded {
-                    let cost = max(data.count, decoded.bytesPerRow * decoded.height)
-                    Self.previewCache.setObject(decoded, forKey: key, cost: cost)
-                }
-                picture = decoded
-            }
-    }
-
-    // MARK: - Actions
-
-    private static func previewCacheKey(surfaceID: UUID, data: Data) -> NSString {
-        var hash: UInt64 = 14_695_981_039_346_656_037
-        let prime: UInt64 = 1_099_511_628_211
-        data.withUnsafeBytes { buffer in
-            let count = buffer.count
-            let step = max(1, count / 64)
-            var index = 0
-            while index < count {
-                hash ^= UInt64(buffer[index])
-                hash &*= prime
-                index += step
-            }
-            if count > 1 {
-                hash ^= UInt64(buffer[count - 1])
-                hash &*= prime
-            }
-        }
-        return "\(surfaceID.uuidString)-\(data.count)-\(String(hash, radix: 16))" as NSString
     }
 }
 
@@ -405,7 +351,8 @@ struct OrbitAskWorkingCard: View {
                     case .app(let app):
                         OrbitAskAppPicture(app: app, room: CGSize(width: 84, height: 52), pointerSize: 11)
                     case .remote(let surface):
-                        OrbitAskRemotePicture(surface: surface, symbolSize: 13).frame(width: 84, height: 52)
+                        OrbitAskRemotePreviewImage(surface: surface, symbolSize: 13, placeholderRingSize: 12)
+                            .frame(width: 84, height: 52)
                     }
                 }
                 .background(.background).clipShape(.rect(cornerRadius: 5))
