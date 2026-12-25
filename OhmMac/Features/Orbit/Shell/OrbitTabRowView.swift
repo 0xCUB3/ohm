@@ -13,6 +13,7 @@ final class OrbitTabDragTracker {
     // MARK: - Static Variables
 
     static let shared = OrbitTabDragTracker()
+    private static let decoder = JSONDecoder()
 
     // MARK: - Variables
 
@@ -34,7 +35,6 @@ final class OrbitTabDragTracker {
     static func decodeItem(from pasteboard: NSPasteboard) -> BrowserTabDragItem? {
         let jsonType = UTType.json.identifier
         guard pasteboard.canReadItem(withDataConformingToTypes: [jsonType]) else { return nil }
-        let decoder = JSONDecoder()
         func decode(_ data: Data?) -> BrowserTabDragItem? {
             data.flatMap { try? decoder.decode(BrowserTabDragItem.self, from: $0) }
         }
@@ -59,7 +59,8 @@ final class OrbitTabDragTracker {
 
     @discardableResult
     func beginDrag(_ item: BrowserTabDragItem) -> BrowserTabDragItem {
-        activeItem = item
+        guard NSEvent.pressedMouseButtons & 1 != 0 else { return item }
+        if activeItem != item { activeItem = item }
         if localMonitor == nil {
             localMonitor = NSEvent.addLocalMonitorForEvents(
                 matching: [.leftMouseUp, .leftMouseDown, .rightMouseDown, .keyDown, .mouseMoved]
@@ -89,10 +90,15 @@ final class OrbitTabDragTracker {
     }
 
     func endDrag() {
-        activeItem = nil
-        for monitor in [localMonitor, globalMonitor].compactMap(\.self) { NSEvent.removeMonitor(monitor) }
-        localMonitor = nil
-        globalMonitor = nil
+        if activeItem != nil { activeItem = nil }
+        if let localMonitor {
+            NSEvent.removeMonitor(localMonitor)
+            self.localMonitor = nil
+        }
+        if let globalMonitor {
+            NSEvent.removeMonitor(globalMonitor)
+            self.globalMonitor = nil
+        }
         if let resignObserver {
             NotificationCenter.default.removeObserver(resignObserver)
             self.resignObserver = nil
@@ -194,6 +200,8 @@ private struct OrbitTabCellView: View {
         let isLoading = model.pages.residentPage(matching: assignment)?.showsLoading == true
         let resolvedTitle = tab.shownTitle(in: state)
         let title = resolvedTitle.isEmpty ? String(localized: "Untitled") : resolvedTitle
+        let dragItem = BrowserTabDragItem(
+            tabID: assignment.tabID, spaceID: assignment.spaceID, profileID: assignment.profileID)
         let badge = state.engineBadge(forTab: tab.id)
         let hasAudio = audio != nil
         let knownTitleWidth: CGFloat? = rowWidth.map {
@@ -233,10 +241,7 @@ private struct OrbitTabCellView: View {
             }
             Button("Close Tab") { OrbitTabActions.close(tab: tab, in: space, model: model) }
         }
-        .draggable(
-            OrbitTabDragTracker.shared.beginDrag(
-                BrowserTabDragItem(tabID: tab.id, spaceID: space.id, profileID: space.profileID))
-        )
+        .draggable(OrbitTabDragTracker.shared.beginDrag(dragItem))
         .overlay(alignment: .trailing) {
             if let audio {
                 OrbitTabAudioButton(isMuted: audio.isMuted) {
@@ -509,6 +514,7 @@ struct OrbitPinnedTab: View {
 
     var body: some View {
         let title = tab.shownTitle(in: model.browser.core.state)
+        let dragItem = BrowserTabDragItem(tabID: tab.id, spaceID: space.id, profileID: space.profileID)
         Button {
             OrbitTabActions.select(tab: tab, model: model)
         } label: {
@@ -525,10 +531,7 @@ struct OrbitPinnedTab: View {
         }
         .frame(width: 37).buttonStyle(.plain).onHover { hovered = $0 }
         .help(title).accessibilityLabel(title).accessibilityAddTraits(selected ? .isSelected : [])
-        .draggable(
-            OrbitTabDragTracker.shared.beginDrag(
-                BrowserTabDragItem(tabID: tab.id, spaceID: space.id, profileID: space.profileID))
-        )
+        .draggable(OrbitTabDragTracker.shared.beginDrag(dragItem))
         .contextMenu { OrbitTabContextMenuContent(tab: tab, space: space, model: model, isInStrip: true) }
         .orbitTabReorderDrop(
             axis: .horizontal, edge: $dropEdge, gap: 0, resolveEdge: { $0.x < 18.5 ? .before : .after },

@@ -71,26 +71,28 @@ struct OrbitTopbarView: View {
         }
     }
 
-    private func horizontalEntries(in space: SpaceModel, isAgentTabSelected: Bool) -> [TopbarEntry] {
+    private func horizontalEntries(
+        in space: SpaceModel, shownCards: [TabStateModel], isAgentTabSelected: Bool
+    ) -> [TopbarEntry] {
         var ordered: [TopbarEntry] = []
         var seen: Set<UUID> = []
         func appendRows(_ rows: [SidebarRow]) {
             for row in rows {
                 if row.kind == .folder {
                     appendRows(space.sidebar.inside(row.id).rows)
-                    continue
-                }
-                let tabs = (row.kind == .split ? row.members : [row.id]).compactMap(space.shownTab)
-                    .filter { seen.insert($0.id).inserted }
-                if let first = tabs.first {
-                    ordered.append(TopbarEntry(id: tabs.count > 1 ? row.id : first.id, tabs: tabs))
+                } else if row.kind == .split {
+                    let tabs = row.members.compactMap(space.shownTab).filter { seen.insert($0.id).inserted }
+                    if let first = tabs.first {
+                        ordered.append(TopbarEntry(id: tabs.count > 1 ? row.id : first.id, tabs: tabs))
+                    }
+                } else if seen.insert(row.id).inserted, let tab = space.shownTab(row.id) {
+                    ordered.append(TopbarEntry(id: tab.id, tabs: [tab]))
                 }
             }
         }
         appendRows(space.sidebar.section(.current).rows)
-        let missing = model.browser.shownCards.filter {
-            $0.placement != .pinned && !isAgentTabSelected && seen.insert($0.id).inserted
-        }
+        guard !isAgentTabSelected else { return ordered }
+        let missing = shownCards.filter { $0.placement != .pinned && seen.insert($0.id).inserted }
         if missing.count > 1, let groupID = missing.first?.splitGroupID,
             missing.allSatisfy({ $0.splitGroupID == groupID })
         {
@@ -109,9 +111,11 @@ struct OrbitTopbarView: View {
     var body: some View {
         if let space = model.browser.shownSpace, !model.spaceAccess.isLocked(space) {
             let pins = space.shownPins
-            let selectedID = model.browser.shownTab?.id
-            let isAgentSelected = model.browser.shownCards.count == 1 && model.browser.shownTab?.placement == .agent
-            let entries = horizontalEntries(in: space, isAgentTabSelected: isAgentSelected)
+            let shownTab = model.browser.shownTab
+            let shownCards = model.browser.shownCards
+            let selectedID = shownTab?.id
+            let isAgentSelected = shownCards.count == 1 && shownTab?.placement == .agent
+            let entries = horizontalEntries(in: space, shownCards: shownCards, isAgentTabSelected: isAgentSelected)
             let agents = model.agentTabGroups(in: space, ask: ohm?.intelligence?.ask)
             let entryIDs = entries.map(\.id)
             let pinIDs = pins.map(\.id)
@@ -344,13 +348,11 @@ private struct OrbitCompactAddressPill: View {
 
     var body: some View {
         let showsClose = tab.placement != .pinned && isHovered
+        let dragItem = BrowserTabDragItem(tabID: tab.id, spaceID: space.id, profileID: space.profileID)
         return BrowserLocationButton(
             model: model, compact: true, showsCloseButton: showsClose, followsPin: tab.placement == .pinned
         )
-        .draggable(
-            OrbitTabDragTracker.shared.beginDrag(
-                BrowserTabDragItem(tabID: tab.id, spaceID: space.id, profileID: space.profileID))
-        )
+        .draggable(OrbitTabDragTracker.shared.beginDrag(dragItem))
         .overlay(alignment: .leading) {
             if showsClose {
                 BrowserTabCloseButton(tab: tab, space: space, model: model, isShown: true).transition(.opacity)

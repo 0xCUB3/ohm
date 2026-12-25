@@ -23,13 +23,121 @@ private struct FlattenedSidebarItem: Identifiable {
 }
 
 @MainActor
-private func visibleSpaces(in browser: BrowserStore) -> [SpaceModel] {
-    browser.spaceModels.filter { !browser.isDeleting($0.id) }
+private final class SidebarRowCache {
+    struct FolderSnapshot {
+        let id: UUID
+        let folder: FolderStateModel?
+        let isCollapsed: Bool
+        let rows: [SidebarRow]
+    }
+
+    struct Entry {
+        let savedRows: [SidebarRow]
+        let currentRows: [SidebarRow]
+        let folders: [FolderSnapshot]
+        let savedItems: [FlattenedSidebarItem]
+        let currentItems: [FlattenedSidebarItem]
+        var pinIDs: [UUID]
+        var listFingerprint: Int
+    }
+
+    private var entries: [UUID: Entry] = [:]
+
+    func entry(
+        for space: SpaceModel, savedRows: [SidebarRow], currentRows: [SidebarRow], pins: [TabStateModel]
+    ) -> Entry {
+        if var cached = entries[space.id],
+            cached.savedRows == savedRows,
+            cached.currentRows == currentRows,
+            Self.foldersMatch(cached.folders, in: space)
+        {
+            if !Self.pinIDsMatch(cached.pinIDs, pins: pins) {
+                cached.pinIDs = pins.map(\.id)
+                cached.listFingerprint = Self.fingerprint(savedRows: savedRows, currentRows: currentRows, pins: pins)
+                entries[space.id] = cached
+            }
+            return cached
+        }
+        var visitedFolders: Set<UUID> = []
+        var folders: [FolderSnapshot] = []
+        let savedItems = Self.flatten(savedRows, in: space, visited: &visitedFolders, folders: &folders)
+        let currentItems = Self.flatten(currentRows, in: space, visited: &visitedFolders, folders: &folders)
+        let built = Entry(
+            savedRows: savedRows, currentRows: currentRows, folders: folders, savedItems: savedItems,
+            currentItems: currentItems, pinIDs: pins.map(\.id),
+            listFingerprint: Self.fingerprint(savedRows: savedRows, currentRows: currentRows, pins: pins))
+        entries[space.id] = built
+        return built
+    }
+
+    func prune(keeping spaces: [SpaceModel]) {
+        guard entries.count > spaces.count else { return }
+        let ids = Set(spaces.map(\.id))
+        entries = entries.filter { ids.contains($0.key) }
+    }
+
+    private static func foldersMatch(_ snapshots: [FolderSnapshot], in space: SpaceModel) -> Bool {
+        for snapshot in snapshots {
+            let current = space.folders.model(snapshot.id)
+            guard current === snapshot.folder else { return false }
+            guard let current else { continue }
+            guard current.isCollapsed == snapshot.isCollapsed else { return false }
+            if !current.isCollapsed && space.sidebar.inside(current.id).rows != snapshot.rows { return false }
+        }
+        return true
+    }
+
+    private static func pinIDsMatch(_ cached: [UUID], pins: [TabStateModel]) -> Bool {
+        guard cached.count == pins.count else { return false }
+        for index in pins.indices where cached[index] != pins[index].id { return false }
+        return true
+    }
+
+    private static func fingerprint(savedRows: [SidebarRow], currentRows: [SidebarRow], pins: [TabStateModel]) -> Int {
+        var hasher = Hasher()
+        hasher.combine(savedRows.count)
+        for row in savedRows { hasher.combine(row.id) }
+        hasher.combine(currentRows.count)
+        for row in currentRows { hasher.combine(row.id) }
+        hasher.combine(pins.count)
+        for pin in pins { hasher.combine(pin.id) }
+        return hasher.finalize()
+    }
+
+    private static func flatten(
+        _ rows: [SidebarRow], in space: SpaceModel, depth: Int = 0, visited: inout Set<UUID>,
+        folders: inout [FolderSnapshot]
+    ) -> [FlattenedSidebarItem] {
+        var result: [FlattenedSidebarItem] = []
+        result.reserveCapacity(rows.count)
+        for row in rows {
+            result.append(FlattenedSidebarItem(row: row, depth: depth))
+            guard row.kind == .folder else { continue }
+            let folder = space.folders.model(row.id)
+            guard let folder else {
+                folders.append(FolderSnapshot(id: row.id, folder: nil, isCollapsed: false, rows: []))
+                continue
+            }
+            guard !folder.isCollapsed, visited.insert(folder.id).inserted else {
+                if folder.isCollapsed {
+                    folders.append(FolderSnapshot(id: folder.id, folder: folder, isCollapsed: true, rows: []))
+                }
+                continue
+            }
+            let childRows = space.sidebar.inside(folder.id).rows
+            folders.append(FolderSnapshot(id: folder.id, folder: folder, isCollapsed: false, rows: childRows))
+            if !childRows.isEmpty {
+                result.append(
+                    contentsOf: flatten(childRows, in: space, depth: depth + 1, visited: &visited, folders: &folders))
+            }
+        }
+        return result
+    }
 }
 
-private func hashIDs<C: Collection>(_ items: C, into hasher: inout Hasher) where C.Element: Identifiable {
-    hasher.combine(items.count)
-    for item in items { hasher.combine(item.id) }
+@MainActor
+private func visibleSpaces(in browser: BrowserStore) -> [SpaceModel] {
+    browser.spaceModels.filter { !browser.isDeleting($0.id) }
 }
 
 // MARK: - Sidebar View
@@ -52,28 +160,30 @@ struct OrbitSidebarView: View {
     @State private var pageID: UUID?
     @State private var swipeOrigin: UUID?
     @State private var listWidth: CGFloat?
+    @State private var rowCache = SidebarRowCache()
 
-    private var spaces: [SpaceModel] { visibleSpaces(in: model.browser) }
     private var activeID: UUID? { model.browser.shownSpace?.id }
 
     // MARK: - Body
 
     var body: some View {
-        VStack(spacing: 4) {
+        let spaces = visibleSpaces(in: model.browser)
+        rowCache.prune(keeping: spaces)
+        return VStack(spacing: 4) {
             if let space = model.browser.shownSpace {
                 if layout.showsSidebar {
                     BrowserLocationButton(model: model, inSidebar: true)
                         .background(OrbitTokens.hoverFill(for: colorScheme), in: OrbitSidebarMetrics.rowShape)
                         .padding(.horizontal, 8)
                 }
-                if layout.showsSidebar, spaces.count > 1 { spacePager } else { spacePage(space).id(space.id) }
+                if layout.showsSidebar, spaces.count > 1 { spacePager(spaces) } else { spacePage(space).id(space.id) }
             }
         }
     }
 
     // MARK: - Actions - Spaces
 
-    private var spacePager: some View {
+    private func spacePager(_ spaces: [SpaceModel]) -> some View {
         ScrollView(.horizontal) {
             LazyHStack(spacing: 0) {
                 ForEach(spaces) { space in
@@ -135,36 +245,27 @@ struct OrbitSidebarView: View {
     private func sidebarList(in space: SpaceModel) -> some View {
         let selectedTabID = model.browser.selectedTabID(in: space.id)
         let cards = model.browser.cards(in: space)
-        let activeSplitTabIDs: Set<UUID> = cards.count > 1 ? Set(cards.map(\.id)) : []
+        let splitCards = cards.count > 1 ? cards : []
         let savedRows = space.sidebar.section(.saved).rows
         let currentRows = space.sidebar.section(.current).rows
-        var visitedFolders: Set<UUID> = []
-        let savedItems = Self.flattenRows(savedRows, in: space, visitedFolders: &visitedFolders)
-        let currentItems = Self.flattenRows(currentRows, in: space, visitedFolders: &visitedFolders)
         let pins = space.shownPins
-        var hasher = Hasher()
-        hashIDs(savedRows, into: &hasher)
-        hashIDs(currentRows, into: &hasher)
-        hashIDs(pins, into: &hasher)
-        let listFingerprint = hasher.finalize()
+        let cached = rowCache.entry(for: space, savedRows: savedRows, currentRows: currentRows, pins: pins)
         return ScrollView {
             LazyVStack(spacing: OrbitSidebarMetrics.rowSpacing) {
                 if !pins.isEmpty {
                     favoritesGrid(pins: pins, in: space, selectedTabID: selectedTabID).padding(.vertical, 4)
                 }
                 spacePicker(space)
-                ForEach(savedItems) { item in
-                    sidebarItemView(
-                        item, space: space, selectedTabID: selectedTabID, activeSplitTabIDs: activeSplitTabIDs)
+                ForEach(cached.savedItems) { item in
+                    sidebarItemView(item, space: space, selectedTabID: selectedTabID, splitCards: splitCards)
                 }
                 if !pins.isEmpty || !savedRows.isEmpty {
                     OrbitTabTrailingDropZone(axis: .vertical, placement: .saved, space: space, model: model, length: 20)
                         .overlay { sidebarSeparator }
                 }
                 newTabRow
-                ForEach(currentItems) { item in
-                    sidebarItemView(
-                        item, space: space, selectedTabID: selectedTabID, activeSplitTabIDs: activeSplitTabIDs)
+                ForEach(cached.currentItems) { item in
+                    sidebarItemView(item, space: space, selectedTabID: selectedTabID, splitCards: splitCards)
                 }
                 OrbitTabTrailingDropZone(axis: .vertical, placement: .current, space: space, model: model, length: 40)
                 let agents = model.agentTabGroups(in: space, ask: ohm?.intelligence?.ask)
@@ -176,36 +277,13 @@ struct OrbitSidebarView: View {
                 if listWidth != width { listWidth = width }
             }
             .padding(.horizontal, 8)
-            .animation(reduceMotion ? nil : OrbitTokens.tabMotion, value: listFingerprint)
+            .animation(reduceMotion ? nil : OrbitTokens.tabMotion, value: cached.listFingerprint)
         }
-    }
-
-    private static func flattenRows(
-        _ rows: [SidebarRow], in space: SpaceModel, depth: Int = 0, visitedFolders: inout Set<UUID>
-    ) -> [FlattenedSidebarItem] {
-        var result: [FlattenedSidebarItem] = []
-        result.reserveCapacity(rows.count)
-        for row in rows {
-            result.append(FlattenedSidebarItem(row: row, depth: depth))
-            if row.kind == .folder,
-                let folder = space.folders.model(row.id),
-                !folder.isCollapsed,
-                visitedFolders.insert(folder.id).inserted
-            {
-                let childRows = space.sidebar.inside(folder.id).rows
-                if !childRows.isEmpty {
-                    result.append(
-                        contentsOf: flattenRows(
-                            childRows, in: space, depth: depth + 1, visitedFolders: &visitedFolders))
-                }
-            }
-        }
-        return result
     }
 
     @ViewBuilder
     private func sidebarItemView(
-        _ item: FlattenedSidebarItem, space: SpaceModel, selectedTabID: UUID?, activeSplitTabIDs: Set<UUID>
+        _ item: FlattenedSidebarItem, space: SpaceModel, selectedTabID: UUID?, splitCards: [TabStateModel]
     ) -> some View {
         let indent = CGFloat(item.depth) * OrbitSidebarMetrics.folderIndent
         let itemRowWidth = listWidth.map { max(0, $0 - indent) }
@@ -221,9 +299,8 @@ struct OrbitSidebarView: View {
                 }
             } else if let tab = space.shownTab(item.row.id) {
                 OrbitTabRowView(
-                    tab: tab, space: space, model: model, layoutMode: .sidebar,
-                    isActive: tab.id == selectedTabID, isPartOfActiveSplit: activeSplitTabIDs.contains(tab.id),
-                    rowWidth: itemRowWidth)
+                    tab: tab, space: space, model: model, layoutMode: .sidebar, isActive: tab.id == selectedTabID,
+                    isPartOfActiveSplit: splitCards.contains { $0.id == tab.id }, rowWidth: itemRowWidth)
             }
         }
         .padding(.leading, indent)
@@ -349,6 +426,7 @@ private struct OrbitFavoriteTile: View {
 
     var body: some View {
         let title = tab.shownTitle(in: model.browser.core.state)
+        let dragItem = BrowserTabDragItem(tabID: tab.id, spaceID: space.id, profileID: space.profileID)
         Button {
             model.browser.selectTab(tab.id)
             model.pages.select()
@@ -365,11 +443,7 @@ private struct OrbitFavoriteTile: View {
         }
         .buttonStyle(OrbitFavoriteTileButtonStyle(pressedScale: 0.97))
         .onHover { hovering in withAnimation(reduceMotion ? nil : OrbitTokens.microSpring) { isHovered = hovering } }
-        .draggable(
-            OrbitTabDragTracker.shared.beginDrag(
-                BrowserTabDragItem(tabID: tab.id, spaceID: space.id, profileID: space.profileID)
-            )
-        )
+        .draggable(OrbitTabDragTracker.shared.beginDrag(dragItem))
         .contextMenu { OrbitTabContextMenuContent(tab: tab, space: space, model: model) }
         .help(title).accessibilityLabel(title).accessibilityAddTraits(isActive ? .isSelected : [])
     }

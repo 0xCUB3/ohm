@@ -164,8 +164,9 @@ final class BrowserPagePool:
     }
 
     func isMirroringPage(for tabID: UUID) -> Bool {
-        _ = host.residentTabIDs.contains(tabID)
-        guard presentedTabIDs.contains(tabID), let runtime = tabRuntimes[tabID] else { return false }
+        guard presentedTabIDs.contains(tabID), host.residentTabIDs.contains(tabID),
+            let runtime = tabRuntimes[tabID]
+        else { return false }
         return runtime.presentationWindowID != nil && runtime.presentationWindowID != windowID
     }
 
@@ -321,15 +322,21 @@ final class BrowserPagePool:
             return []
         }
         let members = presentedMembers(for: tab, in: space)
+        let memberIDs = members.map(\.id)
         // Ask the departing engine for PiP while its view is still attached.
-        requestAutomaticPictureInPicture(forDeparturesBefore: members.map(\.id))
+        requestAutomaticPictureInPicture(forDeparturesBefore: memberIDs)
         for member in members { nativeTabs.load(tab: member, space: space, at: time) }
-        let images = browser.core.state.favicons
-        let memberPages = members.filter { $0.nativeContent == nil }.compactMap { member in
-            let pageTab = BrowserPageTab(member, images: images)
-            return page(for: pageTab, space: space).map { (tab: pageTab, page: $0) }
+        let webMembers = members.filter { $0.nativeContent == nil }
+        var memberPages: [(tab: BrowserPageTab, page: BrowserPage)] = []
+        if !webMembers.isEmpty {
+            let images = browser.core.state.favicons
+            memberPages.reserveCapacity(webMembers.count)
+            for member in webMembers {
+                let pageTab = BrowserPageTab(member, images: images)
+                if let page = page(for: pageTab, space: space) { memberPages.append((tab: pageTab, page: page)) }
+            }
         }
-        activate(tab.id, presenting: members.map(\.id), checksDepartures: false)
+        activate(tab.id, presenting: memberIDs, checksDepartures: false)
         return memberPages
     }
 
