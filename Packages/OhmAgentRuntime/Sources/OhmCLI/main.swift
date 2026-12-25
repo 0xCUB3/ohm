@@ -17,11 +17,36 @@ struct OhmCLI {
         func has(_ flag: String) -> Bool { flags.contains(flag) }
         func value(_ flag: String) -> String? { values[flag]?.last }
         func all(_ flag: String) -> [String] { values[flag] ?? [] }
+        func int(_ flag: String) -> Int? { value(flag).flatMap(Int.init) }
+        func double(_ flag: String) -> Double? { value(flag).flatMap(Double.init) }
+
+        func copy(
+            strings: KeyValuePairs<String, String> = [:],
+            ints: KeyValuePairs<String, String> = [:],
+            bools: KeyValuePairs<String, String> = [:],
+            to dict: inout [String: Any]
+        ) {
+            for (flag, key) in strings { if let v = value(flag) { dict[key] = v } }
+            for (flag, key) in ints { if let v = int(flag) { dict[key] = v } }
+            for (flag, key) in bools { if has(flag) { dict[key] = true } }
+        }
     }
 
     // MARK: - Static Variables
 
     private static let ohmBundleID = OhmUnixMCPServer.appBundleIdentifier
+    private static let jsonDecoder = JSONDecoder()
+    private static let isoDecoder: JSONDecoder = {
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        return decoder
+    }()
+    private static let jsonEncoder: JSONEncoder = {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
+        encoder.dateEncodingStrategy = .iso8601
+        return encoder
+    }()
 
     private static let usageText = """
         ohm — Ohm Browser Universal CLI
@@ -95,23 +120,16 @@ struct OhmCLI {
 
     static func main() async {
         let (target, args) = OhmCLIArgParser.extractLiveTarget(Array(CommandLine.arguments.dropFirst()))
-        let route = OhmCLIArgParser.routeTopLevel(
+        switch OhmCLIArgParser.routeTopLevel(
             args, liveTargetGiven: target.isSpecified, stdinIsTTY: isatty(STDIN_FILENO) == 1)
-        switch route {
-        case .usage, .help(nil):
-            print(usageText)
-        case .help(let command?):
-            print(usage(for: command))
-        case .unknownOption(let flag):
-            fail("ohm: unknown option '\(flag)'. Run `ohm --help` for usage.", code: 2)
-        case .missingValue(let flag):
-            fail("ohm: \(flag) requires a value. Run `ohm --help` for usage.", code: 2)
-        case .openURL(let url):
-            handleOpen(url: url, background: false, target: target)
-        case .execPrompt(let execArgs):
-            await handleExec(execArgs, target: target)
-        case .subcommand(let subcommand, let rest):
-            await dispatch(subcommand, args: rest, target: target)
+        {
+        case .usage, .help(nil): print(usageText)
+        case .help(let command?): print(usage(for: command))
+        case .unknownOption(let flag): fail("ohm: unknown option '\(flag)'. Run `ohm --help` for usage.", code: 2)
+        case .missingValue(let flag): fail("ohm: \(flag) requires a value. Run `ohm --help` for usage.", code: 2)
+        case .openURL(let url): handleOpen(url: url, background: false, target: target)
+        case .execPrompt(let execArgs): await handleExec(execArgs, target: target)
+        case .subcommand(let subcommand, let rest): await dispatch(subcommand, args: rest, target: target)
         }
     }
 
@@ -170,9 +188,9 @@ struct OhmCLI {
     }
 
     private static func handleGuide(_ args: [String]) {
-        if args.first == "repl" {
-            print(
-                """
+        print(
+            args.first == "repl"
+                ? """
                 # Ohm Sandboxed JS REPL (`ohm repl`)
                 Persistent JavaScriptCore scope (120s timeout, no Node/network, strictly-jailed ./artifacts/ fs).
                 Globals:
@@ -199,10 +217,8 @@ struct OhmCLI {
                                      scroll(dir?), setInputFiles(path | paths[]), upload(content, { fileName?, mimeType? }),
                                      textContent(), innerText()}
                   Keys: "Enter", "Tab", "Escape", "ArrowDown ArrowDown", "Shift+Tab"; dir: down|up|top|bottom|pixels
-                """)
-        } else {
-            print(
                 """
+                : """
                 # Ohm CLI Guide (`ohm`)
                 - Shorthand: `ohm https://example.com` opens a URL; `ohm "Summarize this page"` runs `ohm exec`.
                 - `ohm doctor` inspects your login shell, discovery PATH, harnesses (`claude`, `codex`, `agy`, `opencode`, `gemini`), and MCP configs.
@@ -221,14 +237,12 @@ struct OhmCLI {
                 - `ohm mcp` serves MCP over stdio (NDJSON and Content-Length), answers setup requests even while Ohm is closed, starts Ohm in the background on the first tool call, and reconnects if Ohm restarts.
                 - `ohm connect` shows which AI apps are installed and use Ohm; `ohm connect --install claude|codex|cursor|opencode|all` adds Ohm to them (no keys in their config).
                 """)
-        }
     }
 
     // MARK: - Live Browser Commands
 
     /// With a session key, opens through the live socket (which supports background tabs); otherwise asks
-    /// Launch Services to hand the URL to Ohm, which also launches Ohm when it is closed. An explicit socket
-    /// names one running Ohm, so when it is down the command fails instead of opening the URL somewhere else.
+    /// Launch Services to hand the URL to Ohm, which also launches Ohm when it is closed.
     private static func handleOpen(url: URL, background: Bool, asJSON: Bool = false, target: OhmLiveTarget) {
         let client = OhmSocketClient(target: target)
         if client.isTargeted {
@@ -247,10 +261,7 @@ struct OhmCLI {
                     }
                 return print("Opened \(url.absoluteString) in Ohm\(label).")
             } catch OhmSocketClientError.notRunning where !client.socketIsExplicit {
-                // Fall through: Launch Services starts Ohm and opens the URL.
-            } catch {
-                fail("ohm open: \(error)")
-            }
+            } catch { fail("ohm open: \(error)") }
         }
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/usr/bin/open")
@@ -259,9 +270,7 @@ struct OhmCLI {
         do {
             try process.run()
             process.waitUntilExit()
-        } catch {
-            fail("ohm open: couldn't run /usr/bin/open (\(error.localizedDescription)).")
-        }
+        } catch { fail("ohm open: couldn't run /usr/bin/open (\(error.localizedDescription)).") }
         guard process.terminationStatus == 0 else {
             fail("ohm open: couldn't find the Ohm app. Install Ohm, then try again.")
         }
@@ -269,13 +278,12 @@ struct OhmCLI {
     }
 
     private static func handleOpenCommand(_ args: [String], target: OhmLiveTarget) {
-        let parsed = parseFlags(
-            args, bools: ["--background", "--show", "--foreground", "--json"],
-            usage: "Usage: ohm open <url> [--background|--show|--foreground] [--json]")
+        let usage = "Usage: ohm open <url> [--background|--show|--foreground] [--json]"
+        let parsed = parseFlags(args, bools: ["--background", "--show", "--foreground", "--json"], usage: usage)
         let wantsShow = parsed.has("--show") || parsed.has("--foreground")
         guard parsed.positional.count == 1, !(wantsShow && parsed.has("--background")),
             let url = OhmCLIArgParser.normalizedOpenURL(parsed.positional[0])
-        else { fail("Usage: ohm open <url> [--background|--show|--foreground] [--json]", code: 2) }
+        else { fail(usage, code: 2) }
         handleOpen(url: url, background: !wantsShow, asJSON: parsed.has("--json"), target: target)
     }
 
@@ -285,8 +293,7 @@ struct OhmCLI {
         guard parsed.positional.count == 1 else { fail(usage, code: 2) }
         let tabID = parsed.positional[0]
         let reply = callTool("browser_close", command: "close", arguments: ["tabID": tabID], target: target)
-        if parsed.has("--json") { return print(reply) }
-        print("Closed tab \(tabID).")
+        print(parsed.has("--json") ? reply : "Closed tab \(tabID).")
     }
 
     private static func handleNavigate(_ args: [String], target: OhmLiveTarget) {
@@ -295,10 +302,9 @@ struct OhmCLI {
         guard parsed.positional.count == 1 else { fail(usage, code: 2) }
         let dest = parsed.positional[0]
         var arguments: [String: Any] = [:]
-        if let tab = parsed.value("--tab") { arguments["tabID"] = tab }
+        parsed.copy(strings: ["--tab": "tabID"], to: &arguments)
         switch dest.lowercased() {
-        case "back", "forward", "reload":
-            arguments["action"] = dest.lowercased()
+        case "back", "forward", "reload": arguments["action"] = dest.lowercased()
         default:
             guard let url = OhmCLIArgParser.normalizedOpenURL(dest) else {
                 fail("ohm navigate: invalid URL '\(dest)'.", code: 2)
@@ -306,13 +312,10 @@ struct OhmCLI {
             arguments["action"] = "goto"
             arguments["url"] = url.absoluteString
         }
-        let reply = callTool("browser_navigate", command: "navigate", arguments: arguments, target: target)
-        if parsed.has("--json") { return print(reply) }
-        if let obj = OhmJSON.parseObject(reply) {
-            printPageHeader(obj)
-        } else {
-            print(reply)
-        }
+        callToolObject(
+            "browser_navigate", command: "navigate", arguments: arguments, target: target,
+            asJSON: parsed.has("--json")
+        ) { printPageHeader($0) }
     }
 
     private static func handleRead(_ args: [String], target: OhmLiveTarget) {
@@ -321,41 +324,31 @@ struct OhmCLI {
             args, bools: ["--hidden", "--from-top", "--json"], valued: ["--tab", "--max-chars", "--offset"],
             strict: true, usage: usage)
         var arguments: [String: Any] = [:]
-        if let tab = parsed.value("--tab") { arguments["tabID"] = tab }
-        if let raw = parsed.value("--max-chars"), let n = Int(raw) { arguments["maxChars"] = n }
-        if let raw = parsed.value("--offset"), let n = Int(raw) { arguments["offset"] = n }
-        if parsed.has("--hidden") { arguments["hidden"] = true }
-        if parsed.has("--from-top") { arguments["fromTop"] = true }
-        let reply = callTool("browser_read", command: "read", arguments: arguments, target: target)
-        if parsed.has("--json") { return print(reply) }
-        if let obj = OhmJSON.parseObject(reply) {
+        parsed.copy(
+            strings: ["--tab": "tabID"], ints: ["--max-chars": "maxChars", "--offset": "offset"],
+            bools: ["--hidden": "hidden", "--from-top": "fromTop"], to: &arguments)
+        callToolObject(
+            "browser_read", command: "read", arguments: arguments, target: target,
+            asJSON: parsed.has("--json")
+        ) { obj in
             printPageHeader(obj)
             if let paragraphs = obj["paragraphs"] as? [String] {
                 print(paragraphs.joined(separator: "\n\n"))
             } else {
-                print(reply)
+                print(OhmJSON.string(obj))
             }
-        } else {
-            print(reply)
         }
     }
 
     private static func handleEval(_ args: [String], target: OhmLiveTarget) {
         let usage = "Usage: ohm eval <js> [--tab <id>] [--world agent|page] [--json]"
-        let parsed = parseFlags(
-            args, bools: ["--json"], valued: ["--tab", "--world"], usage: usage)
+        let parsed = parseFlags(args, bools: ["--json"], valued: ["--tab", "--world"], usage: usage)
         guard !parsed.positional.isEmpty else { fail(usage, code: 2) }
-        let expression = parsed.positional.joined(separator: " ")
-        var arguments: [String: Any] = ["expression": expression]
-        if let tab = parsed.value("--tab") { arguments["tabID"] = tab }
-        if let world = parsed.value("--world") { arguments["world"] = world }
+        var arguments: [String: Any] = ["expression": parsed.positional.joined(separator: " ")]
+        parsed.copy(strings: ["--tab": "tabID", "--world": "world"], to: &arguments)
         let reply = callTool("browser_evaluate", command: "eval", arguments: arguments, target: target)
-        if parsed.has("--json") { return print(reply) }
-        if let obj = OhmJSON.parseObject(reply), let value = obj["result"] {
-            print("\(value)")
-        } else {
-            print(reply)
-        }
+        if !parsed.has("--json"), let value = OhmJSON.parseObject(reply)?["result"] { return print("\(value)") }
+        print(reply)
     }
 
     private static func handleAsk(_ args: [String], target: OhmLiveTarget) {
@@ -369,41 +362,37 @@ struct OhmCLI {
     }
 
     private static func handleThread(_ args: [String], target: OhmLiveTarget) {
-        let usage = usage(for: "thread")
         let parsed = parseFlags(
             args, bools: ["--json", "--include-subagents"],
-            valued: ["--query", "--limit", "--max-turns", "--mode", "--folder"], usage: usage)
+            valued: ["--query", "--limit", "--max-turns", "--mode", "--folder"], usage: usage(for: "thread"))
         let sub = parsed.positional.first ?? "list"
-        let asJSON = parsed.has("--json")
         var payload: [String: Any] = ["action": "thread", "verb": sub]
         switch sub {
         case "list":
-            if let q = parsed.value("--query") { payload["query"] = q }
-            if let raw = parsed.value("--limit"), let n = Int(raw) { payload["limit"] = n }
-            if parsed.has("--include-subagents") { payload["includeSubagents"] = true }
+            parsed.copy(
+                strings: ["--query": "query"], ints: ["--limit": "limit"],
+                bools: ["--include-subagents": "includeSubagents"], to: &payload)
         case "read":
             guard parsed.positional.count >= 2 else { fail("ohm thread read: missing thread ID.", code: 2) }
             payload["threadId"] = parsed.positional[1]
-            if let raw = parsed.value("--max-turns"), let n = Int(raw) { payload["maxTurns"] = n }
+            parsed.copy(ints: ["--max-turns": "maxTurns"], to: &payload)
         case "send":
             guard parsed.positional.count >= 3 else {
                 fail("ohm thread send: requires <threadId> <message>.", code: 2)
             }
             payload["threadId"] = parsed.positional[1]
             payload["message"] = parsed.positional.dropFirst(2).joined(separator: " ")
-            if let mode = parsed.value("--mode") { payload["mode"] = mode }
+            parsed.copy(strings: ["--mode": "mode"], to: &payload)
         case "launch":
             guard parsed.positional.count >= 2 else { fail("ohm thread launch: missing prompt.", code: 2) }
             payload["message"] = parsed.positional.dropFirst().joined(separator: " ")
-            if let folder = parsed.value("--folder") { payload["folder"] = folder }
+            parsed.copy(strings: ["--folder": "folder"], to: &payload)
         default:
             fail("ohm thread: unknown subcommand '\(sub)'. Run `ohm thread --help` for usage.", code: 2)
         }
         do {
-            let reply = try checkedControl(command: "thread", action: sub) {
-                try OhmServiceManager().callAppControl(payload, nonce: target.nonce)
-            }
-            printJSONOr(asJSON, reply) {
+            let reply = try appControl(payload, command: "thread", action: sub, target: target)
+            printJSONOr(parsed.has("--json"), reply) {
                 switch sub {
                 case "list":
                     let threads = reply["threads"] as? [[String: Any]] ?? []
@@ -423,43 +412,26 @@ struct OhmCLI {
                         let body = turn["reply"] as? String ?? ""
                         if !body.isEmpty { print(body) }
                     }
-                case "launch":
-                    print("\(reply["threadId"] as? String ?? "")\t\(reply["title"] as? String ?? "")")
+                case "launch": print("\(reply["threadId"] as? String ?? "")\t\(reply["title"] as? String ?? "")")
                 case "send":
                     let res = reply["result"] as? [String: Any] ?? [:]
                     print("\(res["threadId"] as? String ?? "")\t\(res["action"] as? String ?? "sent")")
-                default:
-                    print(OhmJSON.prettyString(reply))
+                default: print(OhmJSON.prettyString(reply))
                 }
             }
-        } catch {
-            fail("ohm thread: \(error)")
-        }
+        } catch { fail("ohm thread: \(error)") }
     }
 
     private static func handleStatus(_ args: [String], target: OhmLiveTarget) {
         let parsed = parseFlags(args, bools: ["--json"], strict: true, usage: "Usage: ohm status [--json]")
         let client = OhmSocketClient(target: target, timeoutSeconds: 5)
         let info: [String: Any]
-        do {
-            info = try client.statusInfo()
-        } catch {
-            fail("ohm status: \(error)")
-        }
-        let permissionMode = info["permissionMode"] as? String
+        do { info = try client.statusInfo() } catch { fail("ohm status: \(error)") }
         let permissionTitle = info["permissionTitle"] as? String
-        if parsed.has("--json") {
-            struct Status: Encodable {
-                var connected = true
-                var socketPath: String
-                var permissionMode: String?
-                var permissionTitle: String?
-            }
-            printJSON(
-                Status(
-                    socketPath: client.socketPath, permissionMode: permissionMode,
-                    permissionTitle: permissionTitle))
-        } else {
+        var payload: [String: Any] = ["connected": true, "socketPath": client.socketPath]
+        if let mode = info["permissionMode"] as? String { payload["permissionMode"] = mode }
+        if let permissionTitle { payload["permissionTitle"] = permissionTitle }
+        printJSONOr(parsed.has("--json"), payload) {
             print(
                 "Ohm is running. Terminal tools are connected (\(client.socketPath)).\(permissionTitle.map { " Mode: \($0)." } ?? "")"
             )
@@ -471,12 +443,9 @@ struct OhmCLI {
             args, bools: ["--json", "--agent"], strict: true, usage: "Usage: ohm tabs [--agent] [--json]")
         let onlyAgent = parsed.has("--agent")
         let json = callTool("browser_tabs", command: "tabs", target: target)
-        let decoded = (try? JSONDecoder().decode([AgentTabSummary].self, from: Data(json.utf8))) ?? []
+        let decoded = (try? jsonDecoder.decode([AgentTabSummary].self, from: Data(json.utf8))) ?? []
         let tabs = onlyAgent ? decoded.filter(\.isAgentTab) : decoded
-        if parsed.has("--json") {
-            if onlyAgent { printJSON(tabs) } else { print(json) }
-            return
-        }
+        if parsed.has("--json") { return onlyAgent ? printJSON(tabs) : print(json) }
         if tabs.isEmpty { print(onlyAgent ? "No open agent tabs." : "No open tabs.") }
         for tab in tabs {
             print(
@@ -494,7 +463,7 @@ struct OhmCLI {
     /// The Space named `space` and what an agent working there is told of its pages, as the running app holds it.
     private static func openSpace(_ space: String, from live: OhmSocketClient) throws -> (id: UUID, context: String?) {
         struct Held: Decodable { let keeps: [String]? }
-        let open = try JSONDecoder().decode(
+        let open = try jsonDecoder.decode(
             [AgentSpaceSummary].self, from: Data(live.callTool("browser_spaces").utf8)
         ).filter { $0.id == UUID(uuidString: space) || $0.name.localizedCaseInsensitiveCompare(space) == .orderedSame }
         guard open.count == 1 else {
@@ -503,9 +472,8 @@ struct OhmCLI {
                     ? "No open Space is named “\(space)”. It may be locked."
                     : "Several Spaces are named “\(space)”. Pass an ID.")
         }
-        let held = try JSONDecoder().decode(
-            Held.self,
-            from: Data(live.callTool("browser_spaces", arguments: ["space": open[0].id.uuidString]).utf8))
+        let held = try jsonDecoder.decode(
+            Held.self, from: Data(live.callTool("browser_spaces", arguments: ["space": open[0].id.uuidString]).utf8))
         return (open[0].id, OhmContextLayer.keptPages(held.keeps ?? []))
     }
 
@@ -514,16 +482,14 @@ struct OhmCLI {
             args, bools: ["--all", "--json"], valued: ["--tab", "--selector", "--ref"], strict: true,
             usage: "Usage: ohm snapshot [--tab <id>] [--all] [--selector <css>] [--ref <ref>] [--json]")
         var arguments: [String: Any] = ["interactiveOnly": !parsed.has("--all")]
-        if let tab = parsed.value("--tab") { arguments["tabID"] = tab }
-        if let selector = parsed.value("--selector") { arguments["selector"] = selector }
-        if let ref = parsed.value("--ref") { arguments["ref"] = ref }
-        let json = callTool("browser_snapshot", command: "snapshot", arguments: arguments, target: target)
-        if parsed.has("--json") { return print(json) }
-        if let obj = OhmJSON.parseObject(json), let tree = obj["tree"] as? String {
+        parsed.copy(strings: ["--tab": "tabID", "--selector": "selector", "--ref": "ref"], to: &arguments)
+        callToolObject(
+            "browser_snapshot", command: "snapshot", arguments: arguments, target: target,
+            asJSON: parsed.has("--json")
+        ) { obj in
+            guard let tree = obj["tree"] as? String else { return print(OhmJSON.string(obj)) }
             printPageHeader(obj, suffix: (obj["refsCount"] as? NSNumber).map { " [refs: \($0.intValue)]" } ?? "")
             print(tree)
-        } else {
-            print(json)
         }
     }
 
@@ -536,22 +502,22 @@ struct OhmCLI {
         let action = parsed.positional[1]
         let extra = Array(parsed.positional.dropFirst(2))
         var arguments: [String: Any] = ["ref": parsed.positional[0], "action": action, "returnSnapshot": true]
-        if let tab = parsed.value("--tab") { arguments["tabID"] = tab }
-        let uploadPaths = parsed.all("--path").map { resolvedAbsolutePath($0, expandTilde: true) }
+        parsed.copy(strings: ["--tab": "tabID"], to: &arguments)
+        let text = extra.isEmpty ? nil : extra.joined(separator: " ")
         if action.lowercased() == "upload" {
-            if !uploadPaths.isEmpty {
-                arguments["paths"] = uploadPaths
-                if !extra.isEmpty { arguments["text"] = extra.joined(separator: " ") }
-            } else if !extra.isEmpty {
-                let resolved = extra.map { resolvedAbsolutePath($0, expandTilde: true) }
-                if resolved.allSatisfy({ FileManager.default.fileExists(atPath: $0) }) {
-                    arguments["paths"] = resolved
-                } else {
-                    arguments["text"] = extra.joined(separator: " ")
-                }
+            let explicit = parsed.all("--path").map { resolvedAbsolutePath($0, expandTilde: true) }
+            let resolved = explicit.isEmpty ? extra.map { resolvedAbsolutePath($0, expandTilde: true) } : explicit
+            let isPaths =
+                !explicit.isEmpty
+                || (!resolved.isEmpty && resolved.allSatisfy(FileManager.default.fileExists(atPath:)))
+            if isPaths {
+                arguments["paths"] = resolved
+                if !explicit.isEmpty, let text { arguments["text"] = text }
+            } else if let text {
+                arguments["text"] = text
             }
-        } else if !extra.isEmpty {
-            arguments["text"] = extra.joined(separator: " ")
+        } else if let text {
+            arguments["text"] = text
         }
         let reply = callTool("browser_act", command: "act", arguments: arguments, target: target)
         let obj = OhmJSON.parseObject(reply)
@@ -572,13 +538,9 @@ struct OhmCLI {
         }
         let diff = (obj["diff"] as? String) ?? ""
         let tree = (obj["tree"] as? String) ?? ""
-        if !diff.isEmpty {
-            print(diff)
-        } else if !tree.isEmpty {
-            print(tree)
-        } else {
-            print((obj["unchanged"] as? Bool) == true ? "(no change)" : reply)
-        }
+        print(
+            !diff.isEmpty
+                ? diff : (!tree.isEmpty ? tree : ((obj["unchanged"] as? Bool) == true ? "(no change)" : reply)))
     }
 
     private static func handleScreenshot(_ args: [String], target: OhmLiveTarget) {
@@ -586,10 +548,9 @@ struct OhmCLI {
             args, bools: ["--annotated", "--json"], valued: ["--tab", "--format", "--out"], strict: true,
             usage: "Usage: ohm screenshot [--tab <id>] [--annotated] [--format jpeg|png] [--out <path>] [--json]")
         var arguments: [String: Any] = [
-            "annotated": parsed.has("--annotated"),
-            "format": parsed.value("--format")?.lowercased() ?? "png",
+            "annotated": parsed.has("--annotated"), "format": parsed.value("--format")?.lowercased() ?? "png",
         ]
-        if let tab = parsed.value("--tab") { arguments["tabID"] = tab }
+        parsed.copy(strings: ["--tab": "tabID"], to: &arguments)
         if !parsed.has("--annotated") { arguments["show"] = true }
         let reply = callTool("browser_screenshot", command: "screenshot", arguments: arguments, target: target)
         guard let obj = OhmJSON.parseObject(reply),
@@ -604,19 +565,13 @@ struct OhmCLI {
         do {
             try data.write(to: URL(fileURLWithPath: destination), options: .atomic)
             chmod(destination, 0o600)
-        } catch {
-            fail("ohm screenshot: \(error)")
-        }
-        if parsed.has("--json") {
-            var result: [String: Any] = [
-                "path": destination, "byteCount": data.count,
-                "mimeType": isPNG ? "image/png" : "image/jpeg", "tabID": (obj["tabID"] as? String) ?? "",
-            ]
-            if let markdown = obj["markdown"] as? String, !markdown.isEmpty { result["markdown"] = markdown }
-            print(OhmJSON.prettyString(result))
-        } else {
-            print(destination)
-        }
+        } catch { fail("ohm screenshot: \(error)") }
+        var result: [String: Any] = [
+            "path": destination, "byteCount": data.count,
+            "mimeType": isPNG ? "image/png" : "image/jpeg", "tabID": (obj["tabID"] as? String) ?? "",
+        ]
+        if let markdown = obj["markdown"] as? String, !markdown.isEmpty { result["markdown"] = markdown }
+        printJSONOr(parsed.has("--json"), result) { print(destination) }
     }
 
     // MARK: - Devices, Sync & Services
@@ -626,17 +581,14 @@ struct OhmCLI {
         let filtered = args.filter { $0 != "--json" }
         let action = filtered.first ?? "list"
         let rest = Array(filtered.dropFirst())
-
         if action == "list" {
             let base =
                 FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
                 ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(
                     "Library/Application Support", isDirectory: true)
-            let decoder = JSONDecoder()
-            decoder.dateDecodingStrategy = .iso8601
             let devices =
                 (try? Data(contentsOf: base.appendingPathComponent("Ohm/DeviceLink/paired.json")))
-                .flatMap { try? decoder.decode([LinkedDevice].self, from: $0) } ?? []
+                .flatMap { try? isoDecoder.decode([LinkedDevice].self, from: $0) } ?? []
             if asJSON { return printJSON(devices) }
             if devices.isEmpty {
                 return print(
@@ -650,15 +602,10 @@ struct OhmCLI {
             }
             return
         }
-
-        let service = OhmServiceManager()
         func control(_ payload: [String: Any], allowDaemon: Bool = false) throws -> [String: Any] {
-            try checkedControl(command: "devices", action: action) {
-                allowDaemon
-                    ? try service.callAppOrDaemonControl(payload, nonce: target.nonce)
-                    : try service.callAppControl(payload, nonce: target.nonce)
-            }
+            try appControl(payload, command: "devices", action: action, target: target, allowDaemon: allowDaemon)
         }
+        func requireCount(_ n: Int, _ usage: String) { if rest.count < n { fail(usage, code: 2) } }
         do {
             switch action {
             case "host":
@@ -677,8 +624,8 @@ struct OhmCLI {
                     let reply = try control(["action": "pair", "url": inviteURL])
                     printJSONOr(asJSON, reply) {
                         if let device = reply["device"] as? [String: Any], let name = device["name"] as? String {
-                            let route = (device["activeRoute"] as? String).map { " via \($0)" } ?? ""
-                            print("Paired with \(name)\(route).")
+                            print(
+                                "Paired with \(name)\((device["activeRoute"] as? String).map { " via \($0)" } ?? "").")
                         } else {
                             print("Paired.")
                         }
@@ -693,26 +640,24 @@ struct OhmCLI {
                     }
                 }
             case "access":
-                guard rest.count >= 2 else { fail("Usage: ohm devices access <device> tabs|ask [--json]", code: 2) }
+                requireCount(2, "Usage: ohm devices access <device> tabs|ask [--json]")
                 let reply = try control(["action": "access", "device": rest[0], "access": rest[1]])
                 printJSONOr(asJSON, reply) { print("Updated access for \(rest[0]) to \(rest[1]).") }
             case "revoke":
-                guard let device = rest.first else { fail("Usage: ohm devices revoke <device> [--json]", code: 2) }
-                let reply = try control(["action": "revoke", "device": device])
-                printJSONOr(asJSON, reply) { print("Revoked \(device).") }
+                requireCount(1, "Usage: ohm devices revoke <device> [--json]")
+                let reply = try control(["action": "revoke", "device": rest[0]])
+                printJSONOr(asJSON, reply) { print("Revoked \(rest[0]).") }
             case "tabs":
-                guard let device = rest.first else { fail("Usage: ohm devices tabs <device> [--json]", code: 2) }
-                print(OhmJSON.prettyString(try control(["action": "tabs", "device": device], allowDaemon: true)))
+                requireCount(1, "Usage: ohm devices tabs <device> [--json]")
+                print(OhmJSON.prettyString(try control(["action": "tabs", "device": rest[0]], allowDaemon: true)))
             case "open":
-                guard rest.count >= 2 else { fail("Usage: ohm devices open <device> <url>", code: 2) }
+                requireCount(2, "Usage: ohm devices open <device> <url>")
                 _ = try control(["action": "open", "device": rest[0], "url": rest[1]], allowDaemon: true)
                 print("Sent \(rest[1]) to \(rest[0]).")
             case "stop":
-                guard rest.count >= 2 else { fail("Usage: ohm devices stop <device> <session-id>", code: 2) }
-                guard UUID(uuidString: rest[1]) != nil else {
-                    fail("ohm devices stop: invalid session ID '\(rest[1])'", code: 2)
-                }
-                _ = try control(["action": "stop", "device": rest[0], "sessionID": rest[1]], allowDaemon: true)
+                requireCount(2, "Usage: ohm devices stop <device> <session-id>")
+                let sid = requireUUID(rest[1], context: "ohm devices stop", label: "session ID")
+                _ = try control(["action": "stop", "device": rest[0], "sessionID": sid.uuidString], allowDaemon: true)
                 print("Stopped session \(rest[1]) on \(rest[0]).")
             case "send", "steer":
                 let usage =
@@ -722,24 +667,23 @@ struct OhmCLI {
                 let parsed = parseFlags(rest, valued: ["--cwd", "--session"], usage: usage)
                 let minArgs = action == "steer" ? 3 : 2
                 guard parsed.positional.count >= minArgs else { fail(usage, code: 2) }
-                let device = parsed.positional[0]
                 let sessionID = action == "steer" ? parsed.positional[1] : parsed.value("--session")
-                let prompt = parsed.positional.dropFirst(minArgs - 1).joined(separator: " ")
-                if let sessionID, UUID(uuidString: sessionID) == nil {
-                    fail("ohm devices \(action): invalid session ID '\(sessionID)'", code: 2)
+                var payload: [String: Any] = [
+                    "action": action, "device": parsed.positional[0],
+                    "prompt": parsed.positional.dropFirst(minArgs - 1).joined(separator: " "),
+                ]
+                parsed.copy(strings: ["--cwd": "cwd"], to: &payload)
+                if let sessionID {
+                    payload["sessionID"] =
+                        requireUUID(sessionID, context: "ohm devices \(action)", label: "session ID").uuidString
                 }
-                var payload: [String: Any] = ["action": action, "device": device, "prompt": prompt]
-                if let cwd = parsed.value("--cwd") { payload["cwd"] = cwd }
-                if let sessionID { payload["sessionID"] = sessionID }
                 print(OhmJSON.prettyString(try control(payload, allowDaemon: true)))
             default:
                 fail(
                     "Usage: ohm devices list | host --on|--off | pair [<invite-url>] | access <device> tabs|ask | revoke <device> | tabs <device> | open <device> <url> | send <device> <prompt> | steer <device> <session-id> <prompt> | stop <device> <session-id>",
                     code: 2)
             }
-        } catch {
-            fail("ohm devices: \(error)")
-        }
+        } catch { fail("ohm devices: \(error)") }
     }
 
     private static func handleSync(_ args: [String], target: OhmLiveTarget) {
@@ -751,9 +695,7 @@ struct OhmCLI {
         do {
             let request: [String: Any] =
                 action == "status" ? ["action": action] : ["action": "sync", "enabled": action == "on"]
-            let reply = try checkedControl(command: "sync", action: action) {
-                try OhmServiceManager().callAppControl(request, nonce: target.nonce)
-            }
+            let reply = try appControl(request, command: "sync", action: action, target: target)
             printJSONOr(parsed.has("--json"), reply) {
                 let isOn = reply["sync"] as? Bool == true
                 print(isOn ? "Sync is on. \(reply["syncStatus"] as? String ?? "")" : "Sync is off.")
@@ -762,9 +704,7 @@ struct OhmCLI {
                     print("  \(device["name"] as? String ?? "?")\t\(state)")
                 }
             }
-        } catch {
-            fail("ohm sync: \(error)")
-        }
+        } catch { fail("ohm sync: \(error)") }
     }
 
     private static func handleAdBlocker(_ args: [String], target: OhmLiveTarget) {
@@ -781,9 +721,7 @@ struct OhmCLI {
         func call(_ verb: String, _ words: [String], text: String? = nil) throws -> [String: Any] {
             var request: [String: Any] = ["action": "adblock", "verb": verb, "words": words]
             if let text { request["text"] = text }
-            return try checkedControl(command: "adblock", action: verb) {
-                try OhmServiceManager().callAppControl(request, nonce: target.nonce, timeoutSeconds: 180)
-            }
+            return try appControl(request, command: "adblock", action: verb, target: target, timeoutSeconds: 180)
         }
         do {
             var reply: [String: Any] = [:]
@@ -794,7 +732,8 @@ struct OhmCLI {
                         FileManager.default.fileExists(atPath: file.path)
                         ? try call(
                             verb, [file.deletingPathExtension().lastPathComponent],
-                            text: String(decoding: Data(contentsOf: file), as: UTF8.self)) : try call(verb, [word])
+                            text: String(decoding: Data(contentsOf: file), as: UTF8.self))
+                        : try call(verb, [word])
                 }
             } else {
                 reply = try call(reads ? "status" : verb, words)
@@ -819,9 +758,7 @@ struct OhmCLI {
                     print("  Paused on \(paused.isEmpty ? "no sites" : paused.joined(separator: ", "))")
                 }
             }
-        } catch {
-            fail("ohm adblock: \(error)")
-        }
+        } catch { fail("ohm adblock: \(error)") }
     }
 
     private static func handleService(_ args: [String]) {
@@ -858,66 +795,48 @@ struct OhmCLI {
                 print("ohmd (\(status.label)): \(state)")
                 if let binary = status.binaryPath { print("Binary: \(binary)") }
                 print("Plist:  \(tildePath(status.plistPath))")
-            default:
-                fail(usage, code: 2)
+            default: fail(usage, code: 2)
             }
-        } catch {
-            fail("ohm service: \(error.localizedDescription)")
-        }
+        } catch { fail("ohm service: \(error.localizedDescription)") }
     }
 
     private static func handleSkills(_ args: [String]) {
         let command: OhmCLISkillsCommand
         do { command = try OhmCLIArgParser.parseSkills(args) } catch { fail("\(error)", code: 2) }
+        func resolveClient(_ raw: String, allowAgents: Bool) -> (id: String, client: ExternalAgentClient?) {
+            if allowAgents && raw.lowercased() == "agents" { return ("agents", nil) }
+            guard let client = ExternalAgentClient(argument: raw) else {
+                let choices = allowAgents ? "agents, " : ""
+                fail(
+                    "ohm skills: unknown target '\(raw)'. Use \(choices)claude, codex, cursor, opencode, agy, pi, windsurf, or zed.",
+                    code: 2)
+            }
+            return (client.rawValue, client)
+        }
         do {
             switch command {
-            case .installAuto:
-                printSkillStatuses(try ExternalAgentSetup.installSkillsAuto())
+            case .installAuto: printSkillStatuses(try ExternalAgentSetup.installSkillsAuto())
             case .install(let rawTarget, let force):
-                let detected: Set<ExternalAgentClient>?
-                if let rawTarget {
-                    guard let client = ExternalAgentClient(argument: rawTarget) else {
-                        fail(
-                            "ohm skills: unknown target '\(rawTarget)'. Use claude, codex, cursor, opencode, agy, pi, windsurf, or zed.",
-                            code: 2)
-                    }
-                    detected = [client]
-                } else {
-                    detected = nil
+                let detected: Set<ExternalAgentClient>? = rawTarget.flatMap {
+                    resolveClient($0, allowAgents: false).client.map { [$0] }
                 }
                 let statuses = try ExternalAgentSetup.installSkillsAuto(detectedAgents: detected)
                 printSkillStatuses(statuses)
                 if force {
-                    let protected = statuses.filter { $0.state == .edited || $0.state == .foreign }
-                    for status in protected {
+                    for status in statuses where status.state == .edited || status.state == .foreign {
                         fputs(
                             "ohm skills: kept \(tildePath(status.destinationPath)) (\(status.state.rawValue)); move it aside to replace it.\n",
                             stderr)
                     }
                 }
             case .uninstall(let rawTarget):
-                let ids: Set<String>?
-                if let rawTarget {
-                    if rawTarget.lowercased() == "agents" {
-                        ids = ["agents"]
-                    } else if let client = ExternalAgentClient(argument: rawTarget) {
-                        ids = [client.rawValue]
-                    } else {
-                        fail(
-                            "ohm skills: unknown target '\(rawTarget)'. Use agents, claude, codex, cursor, opencode, agy, pi, windsurf, or zed.",
-                            code: 2)
-                    }
-                } else {
-                    ids = nil
-                }
+                let ids = rawTarget.map { Set([resolveClient($0, allowAgents: true).id]) }
                 printSkillStatuses(try ExternalAgentSetup.uninstallSkills(targetIDs: ids))
             case .status(let asJSON):
                 let statuses = ExternalAgentSetup.skillsStatus()
                 if asJSON { printJSON(statuses) } else { printSkillStatuses(statuses) }
             }
-        } catch {
-            fail("ohm skills: \(error.localizedDescription)")
-        }
+        } catch { fail("ohm skills: \(error.localizedDescription)") }
     }
 
     private static func printSkillStatuses(_ statuses: [ManagedSkillTargetStatus]) {
@@ -944,8 +863,7 @@ struct OhmCLI {
         do { script = try OhmCLIArgParser.parseBrowse(args) } catch { fail("\(error)", code: 2) }
         let code: String
         switch script.source {
-        case .code(let inline):
-            code = inline
+        case .code(let inline): code = inline
         case .file(let path):
             do { code = try String(contentsOfFile: path, encoding: .utf8) } catch {
                 fail("ohm browse: couldn't read \(path) (\(error.localizedDescription)).")
@@ -992,14 +910,13 @@ struct OhmCLI {
                 "--button", "--orientation", "--url", "--bundle-id", "--path", "--appearance", "--lat", "--lon",
                 "--last", "--lines", "--max-chars", "--filter", "--max-width", "--format", "--out",
             ],
-            usage: usage(for: "device")
-        )
+            usage: usage(for: "device"))
         let sub = parsed.positional.first ?? "list"
         let asJSON = parsed.has("--json")
         let controller = OhmDeviceController()
-        func requireID(_ idx: Int = 1) -> String {
-            guard parsed.positional.count > idx else { fail("ohm device \(sub): missing device id.", code: 2) }
-            return parsed.positional[idx]
+        func requireID() -> String {
+            guard parsed.positional.count > 1 else { fail("ohm device \(sub): missing device id.", code: 2) }
+            return parsed.positional[1]
         }
         do {
             switch sub {
@@ -1023,7 +940,7 @@ struct OhmCLI {
             case "snapshot":
                 let snap = try await controller.snapshot(
                     deviceID: requireID(), interactiveOnly: parsed.has("--interactive"),
-                    diffFromPrevious: !parsed.has("--no-diff"), maxDepth: parsed.value("--depth").flatMap(Int.init))
+                    diffFromPrevious: !parsed.has("--no-diff"), maxDepth: parsed.int("--depth"))
                 if asJSON { return printJSON(snap) }
                 print(snap.text)
             case "act":
@@ -1038,23 +955,19 @@ struct OhmCLI {
                 if let out = res.output, !out.isEmpty { print(out) }
             case "logs":
                 let entries = try await controller.logs(
-                    deviceID: requireID(),
-                    lastSeconds: parsed.value("--last").flatMap(Int.init) ?? 30,
-                    maxLines: parsed.value("--lines").flatMap(Int.init) ?? 120,
-                    maxChars: parsed.value("--max-chars").flatMap(Int.init) ?? 8_000,
+                    deviceID: requireID(), lastSeconds: parsed.int("--last") ?? 30,
+                    maxLines: parsed.int("--lines") ?? 120, maxChars: parsed.int("--max-chars") ?? 8_000,
                     filter: parsed.value("--filter"))
                 if asJSON { return printJSON(entries) }
                 for e in entries { print(e.line) }
             case "screenshot":
                 let format: ScreenshotFormat = parsed.value("--format")?.lowercased() == "png" ? .png : .jpeg
                 let shot = try await controller.screenshot(
-                    deviceID: requireID(), maxWidth: parsed.value("--max-width").flatMap(Int.init) ?? 1_024,
-                    format: format)
-                let ext = shot.format == .png ? "png" : "jpg"
+                    deviceID: requireID(), maxWidth: parsed.int("--max-width") ?? 1_024, format: format)
                 let outPath =
                     parsed.value("--out")
                     ?? FileManager.default.temporaryDirectory.appendingPathComponent(
-                        "ohm-device-\(UUID().uuidString.prefix(8)).\(ext)"
+                        "ohm-device-\(UUID().uuidString.prefix(8)).\(shot.format == .png ? "png" : "jpg")"
                     ).path
                 try shot.data.write(to: URL(fileURLWithPath: outPath), options: .atomic)
                 printJSONOr(
@@ -1075,58 +988,51 @@ struct OhmCLI {
                 printJSONOr(asJSON, ["ok": true, "deviceId": id, "shutdown": didShutdown]) {
                     print(didShutdown ? "shut down \(id)" : "closed \(id)")
                 }
-            default:
-                fail("ohm device: unknown subcommand '\(sub)'. Run `ohm device --help`.", code: 2)
+            default: fail("ohm device: unknown subcommand '\(sub)'. Run `ohm device --help`.", code: 2)
             }
-        } catch {
-            fail("ohm device: \(error)")
-        }
+        } catch { fail("ohm device: \(error)") }
     }
 
     private static func parseCLIDeviceAction(_ kind: String, extra: [String], parsed: ParsedFlags) throws
         -> OhmDeviceAction
     {
-        let x = parsed.value("--x").flatMap(Double.init)
-        let y = parsed.value("--y").flatMap(Double.init)
-        let ref = parsed.value("--ref")
+        let (x, y, ref) = (parsed.double("--x"), parsed.double("--y"), parsed.value("--ref"))
+        let arg: (String) -> String = { parsed.value($0) ?? extra.first ?? "" }
+        let text: (String) -> String = { parsed.value($0) ?? extra.joined(separator: " ") }
+        func requireEnum<T: RawRepresentable>(_ raw: String?, _ message: String) throws -> T
+        where T.RawValue == String {
+            guard let raw, let value = T(rawValue: raw) else { throw AgentSessionRegistryError.invalidInput(message) }
+            return value
+        }
         switch kind {
         case "tap": return .tap(x: x, y: y, ref: ref)
         case "doubleTap", "doubletap": return .doubleTap(x: x, y: y, ref: ref)
         case "longPress", "longpress":
-            return .longPress(x: x, y: y, ref: ref, durationMs: parsed.value("--duration").flatMap(Int.init) ?? 800)
+            return .longPress(x: x, y: y, ref: ref, durationMs: parsed.int("--duration") ?? 800)
         case "swipe":
-            guard let x, let y, let x2 = parsed.value("--x2").flatMap(Double.init),
-                let y2 = parsed.value("--y2").flatMap(Double.init)
-            else { throw AgentSessionRegistryError.invalidInput("swipe requires --x, --y, --x2, --y2") }
-            return .swipe(x1: x, y1: y, x2: x2, y2: y2, durationMs: parsed.value("--duration").flatMap(Int.init) ?? 300)
-        case "type": return .type(text: parsed.value("--text") ?? extra.joined(separator: " "))
+            guard let x, let y, let x2 = parsed.double("--x2"), let y2 = parsed.double("--y2") else {
+                throw AgentSessionRegistryError.invalidInput("swipe requires --x, --y, --x2, --y2")
+            }
+            return .swipe(x1: x, y1: y, x2: x2, y2: y2, durationMs: parsed.int("--duration") ?? 300)
+        case "type": return .type(text: text("--text"))
         case "fill":
             guard let ref else { throw AgentSessionRegistryError.invalidInput("fill requires --ref") }
-            return .fill(ref: ref, text: parsed.value("--text") ?? extra.joined(separator: " "))
-        case "key": return .key(code: parsed.value("--code") ?? extra.first ?? "")
-        case "button":
-            guard let raw = parsed.value("--button") ?? extra.first, let b = OhmDeviceButton(rawValue: raw) else {
-                throw AgentSessionRegistryError.invalidInput("button requires a valid button name")
-            }
-            return .button(b)
-        case "rotate":
-            guard let raw = parsed.value("--orientation") ?? extra.first, let o = OhmDeviceOrientation(rawValue: raw)
-            else { throw AgentSessionRegistryError.invalidInput("rotate requires a valid orientation") }
-            return .rotate(o)
-        case "openURL", "openurl": return .openURL(parsed.value("--url") ?? extra.first ?? "")
-        case "install": return .installApp(path: parsed.value("--path") ?? extra.first ?? "")
-        case "launch": return .launchApp(bundleID: parsed.value("--bundle-id") ?? extra.first ?? "")
-        case "terminate": return .terminateApp(bundleID: parsed.value("--bundle-id") ?? extra.first ?? "")
+            return .fill(ref: ref, text: text("--text"))
+        case "key": return .key(code: arg("--code"))
+        case "button": return .button(try requireEnum(arg("--button"), "button requires a valid button name"))
+        case "rotate": return .rotate(try requireEnum(arg("--orientation"), "rotate requires a valid orientation"))
+        case "openURL", "openurl": return .openURL(arg("--url"))
+        case "install": return .installApp(path: arg("--path"))
+        case "launch": return .launchApp(bundleID: arg("--bundle-id"))
+        case "terminate": return .terminateApp(bundleID: arg("--bundle-id"))
         case "appearance":
-            guard let raw = parsed.value("--appearance") ?? extra.first, let a = OhmDeviceAppearance(rawValue: raw)
-            else { throw AgentSessionRegistryError.invalidInput("appearance requires light or dark") }
-            return .setAppearance(a)
+            return .setAppearance(try requireEnum(arg("--appearance"), "appearance requires light or dark"))
         case "location":
-            guard let lat = parsed.value("--lat").flatMap(Double.init),
-                let lon = parsed.value("--lon").flatMap(Double.init)
-            else { throw AgentSessionRegistryError.invalidInput("location requires --lat and --lon") }
+            guard let lat = parsed.double("--lat"), let lon = parsed.double("--lon") else {
+                throw AgentSessionRegistryError.invalidInput("location requires --lat and --lon")
+            }
             return .setLocation(latitude: lat, longitude: lon)
-        case "pbcopy": return .pasteboardCopy(parsed.value("--text") ?? extra.joined(separator: " "))
+        case "pbcopy": return .pasteboardCopy(text("--text"))
         case "pbpaste": return .pasteboardPaste
         default: throw AgentSessionRegistryError.invalidInput("unknown device action '\(kind)'")
         }
@@ -1134,8 +1040,7 @@ struct OhmCLI {
 
     private static func handleSchedule(_ args: [String], target: OhmLiveTarget) {
         let parsed = parseFlags(
-            args,
-            bools: ["--json"],
+            args, bools: ["--json"],
             valued: ["--title", "--prompt", "--every", "--at", "--weekdays", "--once", "--gate", "--cwd"],
             usage: usage(for: "schedule"))
         if parsed.value("--gate") != nil {
@@ -1144,24 +1049,22 @@ struct OhmCLI {
                 code: 2)
         }
         let sub = parsed.positional.first ?? "list"
-        let asJSON = parsed.has("--json")
-        func requireID() -> UUID {
-            guard parsed.positional.count > 1, let id = UUID(uuidString: parsed.positional[1]) else {
+        func taskID() -> String {
+            guard parsed.positional.count > 1 else {
                 fail("ohm schedule \(sub): missing or invalid task UUID.", code: 2)
             }
-            return id
+            return requireUUID(parsed.positional[1], context: "ohm schedule \(sub)", label: "task UUID").uuidString
         }
         var payload: [String: Any] = ["action": "schedule", "verb": sub]
         switch sub {
-        case "list":
-            break
+        case "list": break
         case "create":
             guard let title = parsed.value("--title"), let prompt = parsed.value("--prompt") else {
                 fail("ohm schedule create: requires --title and --prompt.", code: 2)
             }
             payload["title"] = title
             payload["prompt"] = prompt
-            if let raw = parsed.value("--every"), let secs = Int(raw) {
+            if let secs = parsed.int("--every") {
                 guard secs >= OhmTaskSchedule.minimumIntervalSeconds else {
                     fail(
                         "ohm schedule create: --every must be at least \(OhmTaskSchedule.minimumIntervalSeconds)s.",
@@ -1180,61 +1083,49 @@ struct OhmCLI {
                 }), !days.isEmpty {
                     payload["weekdays"] = days
                 }
-            } else if let iso = parsed.value("--once"),
-                ISO8601DateFormatter().date(from: iso) != nil
-            {
+            } else if let iso = parsed.value("--once"), ISO8601DateFormatter().date(from: iso) != nil {
                 payload["scheduleType"] = "once"
                 payload["runAt"] = iso
             } else {
                 fail("ohm schedule create: specify --every, --at HH:MM, or --once <ISO-8601>.", code: 2)
             }
-            if let cwd = parsed.value("--cwd") { payload["workspacePath"] = cwd }
-        case "pause", "resume", "delete":
-            payload["id"] = requireID().uuidString
+            parsed.copy(strings: ["--cwd": "workspacePath"], to: &payload)
+        case "pause", "resume", "delete": payload["id"] = taskID()
         case "run":
             payload["verb"] = "run_now"
-            payload["id"] = requireID().uuidString
-        default:
-            fail("ohm schedule: unknown subcommand '\(sub)'. Run `ohm schedule --help`.", code: 2)
+            payload["id"] = taskID()
+        default: fail("ohm schedule: unknown subcommand '\(sub)'. Run `ohm schedule --help`.", code: 2)
         }
         let reply: [String: Any]
         do {
-            reply = try checkedControl(command: "schedule", action: sub) {
-                try OhmServiceManager().callAppControl(payload, nonce: target.nonce)
-            }
+            reply = try appControl(payload, command: "schedule", action: sub, target: target)
         } catch OhmSocketClientError.notRunning {
             fail(
                 "ohm schedule: Ohm must be running to manage scheduled tasks. "
                     + "Open Ohm and turn on Command Line access in Ohm Settings → Advanced → Command Line.")
-        } catch {
-            fail("ohm schedule: \(error)")
-        }
-        if asJSON { return print(OhmJSON.prettyString(reply)) }
-        switch sub {
-        case "list":
-            let rows = reply["tasks"] as? [[String: Any]] ?? []
-            if rows.isEmpty { return print("No scheduled tasks.") }
-            for row in rows {
-                let id = row["id"] as? String ?? "?"
-                let title = row["title"] as? String ?? ""
-                let enabled = row["enabled"] as? Bool ?? false
-                let lastStatus = row["lastStatus"] as? String
-                let status = lastStatus == "failed" ? "failed" : (enabled ? "on" : "paused")
-                let next = (row["nextRunAt"] as? String) ?? "-"
-                let note = (row["lastError"] as? String).map { " (\($0))" } ?? ""
-                print("\(id)\t\(status)\t\(next)\t\(title)\(note)")
+        } catch { fail("ohm schedule: \(error)") }
+        printJSONOr(parsed.has("--json"), reply) {
+            switch sub {
+            case "list":
+                let rows = reply["tasks"] as? [[String: Any]] ?? []
+                if rows.isEmpty { return print("No scheduled tasks.") }
+                for row in rows {
+                    let status =
+                        (row["lastStatus"] as? String) == "failed"
+                        ? "failed" : ((row["enabled"] as? Bool ?? false) ? "on" : "paused")
+                    let note = (row["lastError"] as? String).map { " (\($0))" } ?? ""
+                    print(
+                        "\(row["id"] as? String ?? "?")\t\(status)\t\((row["nextRunAt"] as? String) ?? "-")\t\(row["title"] as? String ?? "")\(note)"
+                    )
+                }
+            case "create": print((reply["id"] as? String) ?? OhmJSON.prettyString(reply))
+            case "pause", "resume", "delete": print("\(sub)d \(payload["id"] ?? "")")
+            case "run":
+                let status = (reply["status"] as? String) ?? "unknown"
+                print("\((payload["id"] as? String) ?? "")\t\(status)")
+                if status == OhmScheduledTaskStatus.failed.rawValue { exit(1) }
+            default: print(OhmJSON.prettyString(reply))
             }
-        case "create":
-            print((reply["id"] as? String) ?? OhmJSON.prettyString(reply))
-        case "pause", "resume", "delete":
-            print("\(sub)d \(payload["id"] ?? "")")
-        case "run":
-            let id = (payload["id"] as? String) ?? ""
-            let status = (reply["status"] as? String) ?? "unknown"
-            print("\(id)\t\(status)")
-            if status == OhmScheduledTaskStatus.failed.rawValue { exit(1) }
-        default:
-            print(OhmJSON.prettyString(reply))
         }
     }
 
@@ -1248,14 +1139,10 @@ struct OhmCLI {
         let parsed = parseFlags(
             Array(args.dropFirst()), bools: ["--incognito", "--json"], valued: ["--space"],
             usage: usage, missingValueContext: "ohm memory")
-        let root = MemoryVault.defaultRootDirectory
-        if action == "path" { return print(root.path) }
-
+        if action == "path" { return print(MemoryVault.defaultRootDirectory.path) }
         let isPrivate = parsed.has("--incognito")
-        let index = MemorySearchIndex(databaseURL: root.appendingPathComponent(".index/memory-fts5.sqlite"))
-        let vault = MemoryVault(rootDirectory: root, searchIndex: index)
+        let vault = makeMemoryVault()
         let context = MemoryAccessContext(spaceID: parsed.value("--space"), isPrivateSpace: isPrivate)
-
         do {
             if !isPrivate, action == "list" || action == "search" {
                 _ = try? await vault.refreshIndex(context: context)
@@ -1264,14 +1151,9 @@ struct OhmCLI {
             case "list":
                 let now = Date()
                 let files =
-                    try await vault.noteSummaries(context: context)
-                    .filter { $0.isDeliverableApproved(at: now) }
+                    try await vault.noteSummaries(context: context).filter { $0.isDeliverableApproved(at: now) }
                     .map(\.relativePath) + (try await vault.listFiles(isPrivateSpace: isPrivate))
-                if parsed.has("--json") {
-                    printJSON(files)
-                } else {
-                    for file in files { print(file) }
-                }
+                if parsed.has("--json") { printJSON(files) } else { for file in files { print(file) } }
             case "show":
                 guard let target = parsed.positional.first else { fail("Usage: ohm memory show <file-or-id>", code: 2) }
                 if isPrivate { fail("ohm memory: memory is off with --incognito.") }
@@ -1299,12 +1181,9 @@ struct OhmCLI {
                 } else {
                     for hit in hits { print("[\(hit.relativePath) ^\(hit.blockID)] \(hit.snippet)") }
                 }
-            default:
-                fail(usage, code: 2)
+            default: fail(usage, code: 2)
             }
-        } catch {
-            fail("ohm memory: \(error)")
-        }
+        } catch { fail("ohm memory: \(error)") }
     }
 
     private static func handleActivity(_ args: [String]) async {
@@ -1321,18 +1200,17 @@ struct OhmCLI {
             parsed.value("--limit").map {
                 parsePositive($0, flag: "--limit", type: "integer", context: "ohm activity", parse: Int.init)
             } ?? 20
-        let sinceHours = parsed.value("--since-hours").map {
-            parsePositive($0, flag: "--since-hours", type: "number", context: "ohm activity", parse: Double.init)
+        let hoursAgo: (String) -> Date? = { flag in
+            parsed.value(flag).map {
+                Date().addingTimeInterval(
+                    -parsePositive($0, flag: flag, type: "number", context: "ohm activity", parse: Double.init) * 3_600)
+            }
         }
-        let olderThanHours = parsed.value("--older-than-hours").map {
-            parsePositive($0, flag: "--older-than-hours", type: "number", context: "ohm activity", parse: Double.init)
-        }
-
+        let since = hoursAgo("--since-hours")
+        let olderThan = hoursAgo("--older-than-hours")
         let store = ActivityMemoryStore.shared
         let context = MemoryAccessContext(spaceID: nil, isPrivateSpace: parsed.has("--incognito"))
-        let since = sinceHours.map { Date().addingTimeInterval(-$0 * 3_600) }
         let appFilter = parsed.value("--app")
-
         do {
             switch action {
             case "recent":
@@ -1375,28 +1253,19 @@ struct OhmCLI {
                 guard parsed.has("--yes") else {
                     fail("Usage: ohm activity clear [--older-than-hours H] --yes", code: 2)
                 }
-                let deleted = try await store.clear(
-                    olderThan: olderThanHours.map { Date().addingTimeInterval(-$0 * 3_600) })
-                print("Cleared \(deleted) activity rows.")
-            default:
-                fail(usage, code: 2)
+                print("Cleared \(try await store.clear(olderThan: olderThan)) activity rows.")
+            default: fail(usage, code: 2)
             }
-        } catch {
-            fail("ohm activity: \(error)")
-        }
+        } catch { fail("ohm activity: \(error)") }
     }
 
     private static func handleDoctor(_ args: [String], target: OhmLiveTarget) {
         let parsed = parseFlags(args, bools: ["--json"], strict: true, usage: "Usage: ohm doctor [--json]")
         let report = HarnessDiscovery.scan(checkAuth: true)
-        let setup = ExternalAgentSetup()
         let binaryPath = resolveBinaryPath(override: nil)
         let socketURL = target.socketPath.map(URL.init(fileURLWithPath:)) ?? OhmUnixMCPServer.defaultSocketURL
-        let doctor = setup.doctor(expectedBinaryPath: binaryPath, socketURL: socketURL)
+        let doctor = ExternalAgentSetup().doctor(expectedBinaryPath: binaryPath, socketURL: socketURL)
         if parsed.has("--json") { return printJSON(doctor) }
-        print("Ohm Metaharness Doctor")
-        print("Login Shell: \(report.loginShell)")
-        print("Discovery PATH entries: \(report.discoveryPATH.count)")
         let linkDesc =
             switch doctor.cliLink {
             case .missing: "missing (run `ohm connect --install all`)"
@@ -1406,6 +1275,9 @@ struct OhmCLI {
             case .foreign(let target, _): "foreign symlink -> \(target)"
             case .occupied: "occupied (not a symlink)"
             }
+        print("Ohm Metaharness Doctor")
+        print("Login Shell: \(report.loginShell)")
+        print("Discovery PATH entries: \(report.discoveryPATH.count)")
         print("CLI Link (~/.local/bin/ohm): \(linkDesc)")
         print("~/.local/bin on PATH: \(doctor.cliOnPath ? "yes" : "no (add export PATH=\"$HOME/.local/bin:$PATH\")")")
         print(
@@ -1421,14 +1293,11 @@ struct OhmCLI {
                 "  - \(c.displayName): installed=\(c.isDetected ? "yes" : "no"), mcp=\(mcpState), skill=\(skillState)")
         }
         print("Harnesses:")
-        if report.harnesses.isEmpty {
-            print("  (none found)")
-        } else {
-            for h in report.harnesses {
-                print(
-                    "  - \(h.displayName) (\(h.name)): \(h.executablePath) [kind: \(h.harnessKind.rawValue), auth: \(h.authStatus.rawValue)]"
-                )
-            }
+        if report.harnesses.isEmpty { print("  (none found)") }
+        for h in report.harnesses {
+            print(
+                "  - \(h.displayName) (\(h.name)): \(h.executablePath) [kind: \(h.harnessKind.rawValue), auth: \(h.authStatus.rawValue)]"
+            )
         }
         print("Passwords:")
         // Counts alone: no name, site or secret leaves Ohm.
@@ -1463,7 +1332,6 @@ struct OhmCLI {
             }
             return id
         }
-
         do {
             switch action {
             case "list":
@@ -1530,28 +1398,19 @@ struct OhmCLI {
                     fail("ohm session: no session matches '\(id.uuidString)'.")
                 }
                 print("Deleted session \(id.uuidString)")
-            default:
-                fail("ohm session: unknown action '\(action)'. Run `ohm session --help` for usage.", code: 2)
+            default: fail("ohm session: unknown action '\(action)'. Run `ohm session --help` for usage.", code: 2)
             }
-        } catch {
-            fail("ohm session: \(error)")
-        }
+        } catch { fail("ohm session: \(error)") }
     }
 
-    /// Runs in the live Ohm app when a socket or session key is given; otherwise in a local sandbox whose
-    /// browser functions explain how to connect instead of failing with a bridge error.
+    /// Runs in the live Ohm app when a socket or session key is given; otherwise in a local sandbox.
     private static func handleREPL(_ args: [String], target: OhmLiveTarget) async {
         let code = args.joined(separator: " ")
         guard !code.isEmpty else { fail("Usage: ohm repl <js-code>", code: 2) }
-        let client = OhmSocketClient(target: target)
-        if client.isTargeted {
+        if OhmSocketClient(target: target).isTargeted {
             return print(callTool("browser_repl", command: "repl", arguments: ["code": code], target: target))
         }
-        let root = MemoryVault.defaultRootDirectory
-        let vault = MemoryVault(
-            rootDirectory: root,
-            searchIndex: MemorySearchIndex(databaseURL: root.appendingPathComponent(".index/memory-fts5.sqlite")))
-        let repl = OhmJSREPL(dispatcher: AgentToolDispatcher(bridge: nil, memoryVault: vault))
+        let repl = OhmJSREPL(dispatcher: AgentToolDispatcher(bridge: nil, memoryVault: makeMemoryVault()))
         do {
             let res = try await repl.evaluate(code)
             for line in res.logs { print(line) }
@@ -1579,8 +1438,9 @@ struct OhmCLI {
             aliases: ["--disconnect": "--uninstall"], strict: true, usage: usage)
         let installTarget = parsed.value("--install")
         let uninstallTarget = parsed.value("--uninstall")
-        guard installTarget == nil || uninstallTarget == nil else { fail(usage, code: 2) }
-        guard parsed.all("--install").count + parsed.all("--uninstall").count <= 1 else { fail(usage, code: 2) }
+        guard installTarget == nil || uninstallTarget == nil,
+            parsed.all("--install").count + parsed.all("--uninstall").count <= 1
+        else { fail(usage, code: 2) }
         let scope: ExternalAgentScope
         if let rawScope = parsed.value("--scope") {
             guard let parsedScope = ExternalAgentScope(rawValue: rawScope.lowercased()) else { fail(usage, code: 2) }
@@ -1595,15 +1455,13 @@ struct OhmCLI {
                 (install: installTarget != nil, target: targetName), scope: scope, binaryPath: binaryPath,
                 setup: setup, asJSON: parsed.has("--json"))
         }
-
         let statuses = setup.detectClients()
         if parsed.has("--json") {
             let clients: [[String: Any]] = statuses.map { status in
                 var entry: [String: Any] = [
                     "client": status.client.rawValue, "name": status.displayName,
                     "detected": status.isDetected, "registered": status.isRegistered,
-                    "current": status.isCurrent(binaryPath: binaryPath),
-                    "canInstall": status.client.supportsInstall,
+                    "current": status.isCurrent(binaryPath: binaryPath), "canInstall": status.client.supportsInstall,
                     "configPath": status.configPath as Any,
                     "setupCommand": ExternalAgentSetup.setupCommand(for: status.client, binaryPath: binaryPath) as Any,
                 ]
@@ -1618,16 +1476,17 @@ struct OhmCLI {
                     "clients": clients,
                 ]))
         }
-
         let launch = ([binaryPath] + ExternalAgentSetup.serverArguments)
             .map(ExternalAgentSetup.shellQuote).joined(separator: " ")
         print("Ohm for AI apps (runs: \(launch))\n")
-        let rows = statuses.map { status -> [String] in
-            let added =
-                status.isRegistered ? (status.isCurrent(binaryPath: binaryPath) ? "yes" : "yes (other path)") : "no"
-            return [
+        let rows = statuses.map { status in
+            [
                 status.displayName, status.isDetected ? "yes" : "no",
-                status.client.supportsInstall ? added : "add by hand", status.configPath.map(tildePath) ?? "-",
+                status.client.supportsInstall
+                    ? (status.isRegistered
+                        ? (status.isCurrent(binaryPath: binaryPath) ? "yes" : "yes (other path)") : "no")
+                    : "add by hand",
+                status.configPath.map(tildePath) ?? "-",
             ]
         }
         let header = ["App", "Installed", "Uses Ohm", "Config"]
@@ -1638,8 +1497,7 @@ struct OhmCLI {
                     + row.enumerated().map { $1.padding(toLength: widths[$0] + 2, withPad: " ", startingAt: 0) }
                     .joined())
         }
-        print(
-            "\nAdd Ohm to an app: ohm connect --install claude|codex|cursor|opencode|agy|pi|windsurf|zed|all")
+        print("\nAdd Ohm to an app: ohm connect --install claude|codex|cursor|opencode|agy|pi|windsurf|zed|all")
         for client in ExternalAgentClient.allCases where client.supportsInstall {
             let path = (try? setup.configURL(for: client, scope: .user)).map { tildePath($0.path) } ?? ""
             print("\n## \(client.displayName) (\(path))")
@@ -1649,11 +1507,8 @@ struct OhmCLI {
     }
 
     private static func applyConnectChange(
-        _ change: (install: Bool, target: String),
-        scope: ExternalAgentScope,
-        binaryPath: String,
-        setup: ExternalAgentSetup,
-        asJSON: Bool
+        _ change: (install: Bool, target: String), scope: ExternalAgentScope, binaryPath: String,
+        setup: ExternalAgentSetup, asJSON: Bool
     ) {
         guard let target = ExternalAgentTarget(argument: change.target) else {
             fail(
@@ -1673,28 +1528,24 @@ struct OhmCLI {
                         : "No AI app uses Ohm.")
             }
             for item in outcome.clients {
-                let path = item.configPath.map(tildePath) ?? ""
-                let line =
+                let (path, name) = (item.configPath.map(tildePath) ?? "", item.client.displayName)
+                let message =
                     switch item.result {
-                    case "installed":
-                        "Added Ohm to \(item.client.displayName) (\(path)). Restart \(item.client.displayName) to load it."
-                    case "updated":
-                        "Updated Ohm in \(item.client.displayName) (\(path)). Restart \(item.client.displayName) to load it."
-                    case "alreadyInstalled": "\(item.client.displayName) already uses Ohm (\(path))."
-                    case "removed": "Removed Ohm from \(item.client.displayName) (\(path))."
-                    case "notInstalled": "\(item.client.displayName) doesn't use Ohm."
-                    default: "\(item.client.displayName): \(item.result)"
+                    case "installed": "Added Ohm to \(name) (\(path)). Restart \(name) to load it."
+                    case "updated": "Updated Ohm in \(name) (\(path)). Restart \(name) to load it."
+                    case "alreadyInstalled": "\(name) already uses Ohm (\(path))."
+                    case "removed": "Removed Ohm from \(name) (\(path))."
+                    case "notInstalled": "\(name) doesn't use Ohm."
+                    default: "\(name): \(item.result)"
                     }
-                print(line)
+                print(message)
             }
             let localBin = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".local/bin").path
             let pathDirs = (ProcessInfo.processInfo.environment["PATH"] ?? "").split(separator: ":").map(String.init)
             if change.install, scope == .user, !pathDirs.contains(localBin) {
                 print("Tip: add ~/.local/bin to your PATH: export PATH=\"$HOME/.local/bin:$PATH\"")
             }
-        } catch {
-            fail("ohm connect: \(error.localizedDescription)")
-        }
+        } catch { fail("ohm connect: \(error.localizedDescription)") }
     }
 
     // MARK: - Exec
@@ -1711,7 +1562,6 @@ struct OhmCLI {
         if let folder, (try? folder.resourceValues(forKeys: [.isDirectoryKey]))?.isDirectory != true {
             fail("ohm exec: there's no folder at \(folder.path).", code: 2)
         }
-
         let report = HarnessDiscovery.scan(checkAuth: false)
         let matchedHarness: DiscoveredHarness
         if let requested = opts.harness {
@@ -1731,7 +1581,6 @@ struct OhmCLI {
         _ = try? await registry.createSession(
             id: sessionID, title: String(opts.prompt.prefix(80)),
             harnessName: matchedHarness.harnessKind.rawValue, status: .running)
-
         var systemPromptParts = [
             OhmContextLayer.execPrompt(
                 isPrivateSpace: opts.isPrivate, permissionMode: opts.permissionMode, workingDirectory: folder),
@@ -1748,21 +1597,17 @@ struct OhmCLI {
                     let open = try openSpace(space, from: live)
                     bridgeArguments += ["--home-space", open.id.uuidString]
                     if let context = open.context { systemPromptParts.append(context) }
-                } catch {
-                    fail("ohm exec: \(OhmSocketClient.plainMessage("\(error)"))")
-                }
+                } catch { fail("ohm exec: \(OhmSocketClient.plainMessage("\(error)"))") }
             }
         }
         let transport = matchedHarness.makeTransport(
             ohmBinaryPath: OhmCLIArgParser.currentExecutablePath(), ohmMCPBaseArgs: bridgeArguments)
         let req = HarnessRequest(
-            sessionID: sessionID, prompt: opts.prompt,
-            systemPrompt: systemPromptParts.joined(separator: "\n\n"),
-            model: opts.model, reasoningEffort: opts.effort, fastMode: opts.fastMode,
-            workingDirectory: folder,
+            sessionID: sessionID, prompt: opts.prompt, systemPrompt: systemPromptParts.joined(separator: "\n\n"),
+            model: opts.model, reasoningEffort: opts.effort, fastMode: opts.fastMode, workingDirectory: folder,
             policyContext: AgentPolicyContext(isPrivateSpace: opts.isPrivate, trustDialMode: opts.trustDialMode),
-            permissionMode: opts.permissionMode,
-            mcpSocketPath: liveSocketPath, mcpNonce: liveSocketPath == nil ? nil : live.resolvedNonce())
+            permissionMode: opts.permissionMode, mcpSocketPath: liveSocketPath,
+            mcpNonce: liveSocketPath == nil ? nil : live.resolvedNonce())
         if let warning = folderWarning(for: req) { fputs("ohm exec: \(warning)\n", stderr) }
 
         let failedFlag = Mutex(false)
@@ -1789,10 +1634,8 @@ struct OhmCLI {
                 case .completed(let finalText):
                     if !finalText.isEmpty { summaryBox.withLock { $0 = finalText } }
                     print("")
-                case .failed(let msg):
-                    fputs("\nohm exec: \(msg)\n", stderr)
-                default:
-                    break
+                case .failed(let msg): fputs("\nohm exec: \(msg)\n", stderr)
+                default: break
                 }
             }
         }
@@ -1818,13 +1661,8 @@ struct OhmCLI {
     }
 
     private static func parseFlags(
-        _ args: [String],
-        bools: Set<String> = [],
-        valued: Set<String> = [],
-        aliases: [String: String] = [:],
-        strict: Bool = false,
-        usage: String,
-        missingValueContext: String? = nil
+        _ args: [String], bools: Set<String> = [], valued: Set<String> = [], aliases: [String: String] = [:],
+        strict: Bool = false, usage: String, missingValueContext: String? = nil
     ) -> ParsedFlags {
         var parsed = ParsedFlags()
         var i = 0
@@ -1859,6 +1697,18 @@ struct OhmCLI {
         return value
     }
 
+    private static func requireUUID(_ raw: String, context: String, label: String) -> UUID {
+        guard let id = UUID(uuidString: raw) else { fail("\(context): invalid \(label) '\(raw)'", code: 2) }
+        return id
+    }
+
+    private static func makeMemoryVault() -> MemoryVault {
+        let root = MemoryVault.defaultRootDirectory
+        return MemoryVault(
+            rootDirectory: root,
+            searchIndex: MemorySearchIndex(databaseURL: root.appendingPathComponent(".index/memory-fts5.sqlite")))
+    }
+
     private static func callTool(
         _ name: String, command: String, arguments: [String: Any] = [:], target: OhmLiveTarget
     ) -> String {
@@ -1867,19 +1717,34 @@ struct OhmCLI {
         }
     }
 
-    private static func checkedControl(
-        command: String, action: String, call: () throws -> [String: Any]
+    private static func callToolObject(
+        _ name: String, command: String, arguments: [String: Any], target: OhmLiveTarget, asJSON: Bool,
+        text: ([String: Any]) -> Void
+    ) {
+        let reply = callTool(name, command: command, arguments: arguments, target: target)
+        if !asJSON, let obj = OhmJSON.parseObject(reply) { text(obj) } else { print(reply) }
+    }
+
+    private static func appControl(
+        _ payload: [String: Any], command: String, action: String, target: OhmLiveTarget,
+        allowDaemon: Bool = false, timeoutSeconds: Int? = nil
     ) throws -> [String: Any] {
-        let reply = try call()
+        let service = OhmServiceManager()
+        let reply =
+            if allowDaemon {
+                try service.callAppOrDaemonControl(payload, nonce: target.nonce)
+            } else if let timeoutSeconds {
+                try service.callAppControl(payload, nonce: target.nonce, timeoutSeconds: timeoutSeconds)
+            } else {
+                try service.callAppControl(payload, nonce: target.nonce)
+            }
         guard reply["ok"] as? Bool == true else {
             fail("ohm \(command) \(action): \((reply["error"] as? String) ?? "failed")")
         }
         return reply
     }
 
-    private static func tildePath(_ path: String) -> String {
-        (path as NSString).abbreviatingWithTildeInPath
-    }
+    private static func tildePath(_ path: String) -> String { (path as NSString).abbreviatingWithTildeInPath }
 
     private static func resolvedAbsolutePath(_ raw: String, expandTilde: Bool) -> String {
         let path = expandTilde ? (raw as NSString).expandingTildeInPath : raw
@@ -1936,8 +1801,9 @@ struct OhmCLI {
         if asJSON { return printJSON(rows) }
         guard !rows.isEmpty else { return print(emptyMessage) }
         for row in rows {
-            let urlPart = row.url.map { " (\($0))" } ?? ""
-            print("\(row.lastSeenAt.ISO8601Format())\t\(row.appName)\t\(row.windowTitle)\(urlPart)")
+            print(
+                "\(row.lastSeenAt.ISO8601Format())\t\(row.appName)\t\(row.windowTitle)\(row.url.map { " (\($0))" } ?? "")"
+            )
             if includeSummary, !row.summaryText.isEmpty {
                 print("  \(row.summaryText.replacingOccurrences(of: "\n", with: " ").prefix(160))")
             }
@@ -1949,9 +1815,6 @@ struct OhmCLI {
     }
 
     private static func printJSON<T: Encodable>(_ value: T) {
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
-        encoder.dateEncodingStrategy = .iso8601
-        if let data = try? encoder.encode(value), let str = String(data: data, encoding: .utf8) { print(str) }
+        if let data = try? jsonEncoder.encode(value), let str = String(data: data, encoding: .utf8) { print(str) }
     }
 }
