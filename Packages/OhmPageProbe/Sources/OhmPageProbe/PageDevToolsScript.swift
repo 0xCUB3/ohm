@@ -134,6 +134,31 @@ public struct PageDevToolsInspection: Codable, Sendable, Hashable {
     }
 }
 
+/// What the person's click, or their Escape, in the element picker came to.
+public struct PageDevToolsPick: Codable, Sendable, Hashable {
+    public enum Status: String, Codable, Sendable {
+        case picked
+        case cancelled
+    }
+
+    public let status: Status
+    /// The person held Shift, so the picker stays for another element.
+    public let continuePicking: Bool
+    /// The part of the view that shows the element, or nil when nothing there may be pictured.
+    public let crop: PageDevToolsBounds?
+    public let inspection: PageDevToolsInspection?
+
+    public init(
+        status: Status, continuePicking: Bool = false, crop: PageDevToolsBounds? = nil,
+        inspection: PageDevToolsInspection? = nil
+    ) {
+        self.status = status
+        self.continuePicking = continuePicking
+        self.crop = crop
+        self.inspection = inspection
+    }
+}
+
 /// On-demand DOM/component inspector and cleanly teardown-capable loopback dev telemetry scripts.
 public enum PageDevToolsScript {
     // MARK: - Static Variables
@@ -245,16 +270,20 @@ public enum PageDevToolsScript {
             .resolvingSymlinksInPath()
         let rootPath = rootURL.path
         guard !rootPath.isEmpty else { return nil }
-        let candidateURL =
-            normalized.hasPrefix("/")
-            ? URL(fileURLWithPath: normalized).standardizedFileURL.resolvingSymlinksInPath()
-            : rootURL.appendingPathComponent(normalized).standardizedFileURL.resolvingSymlinksInPath()
-        let candidatePath = candidateURL.path
-        guard candidatePath == rootPath || candidatePath.hasPrefix(rootPath.hasSuffix("/") ? rootPath : rootPath + "/")
-        else { return nil }
-        if candidatePath == rootPath { return "" }
-        let dropCount = rootPath.hasSuffix("/") ? rootPath.count : rootPath.count + 1
-        return String(candidatePath.dropFirst(dropCount))
+
+        func relative(_ url: URL) -> String? {
+            let path = url.standardizedFileURL.resolvingSymlinksInPath().path
+            if path == rootPath { return "" }
+            let prefix = rootPath.hasSuffix("/") ? rootPath : rootPath + "/"
+            return path.hasPrefix(prefix) ? String(path.dropFirst(prefix.count)) : nil
+        }
+
+        let inRoot = rootURL.appendingPathComponent(normalized)
+        guard normalized.hasPrefix("/") else { return relative(inRoot) }
+        if let path = relative(URL(fileURLWithPath: normalized)) { return path }
+        // A dev server names a source by its address, `/src/App.tsx`, which starts at the folder it serves.
+        guard let served = relative(inRoot), FileManager.default.fileExists(atPath: inRoot.path) else { return nil }
+        return served
     }
 
     /// Sanitizes untrusted inspection output using `SecretRedactor` and strict length/path validation.
@@ -317,7 +346,7 @@ public enum PageDevToolsScript {
             source: cleanSource(raw.source),
             ownerStack: cleanFrames,
             testID: scrub(raw.testID, limit: 160),
-            selector: scrub(raw.selector, limit: 400),
+            selector: scrub(raw.selector, limit: 800),
             outerHTML: safeHTML,
             bounds: raw.bounds,
             styles: cleanStyles,
@@ -337,6 +366,22 @@ public enum PageDevToolsScript {
             let decoded = try? JSONDecoder().decode(PageDevToolsInspection.self, from: data)
         else { return nil }
         return sanitizeInspection(decoded, knownSecrets: knownSecrets, workspaceRoot: workspaceRoot)
+    }
+
+    /// Reads what `pickElementScript()` or `pickElementScript(atX:y:)` answered, sanitized as an inspection is.
+    public static func parsePick(
+        from raw: Any?, knownSecrets: [String] = [], workspaceRoot: String? = nil
+    ) -> PageDevToolsPick? {
+        guard let raw, JSONSerialization.isValidJSONObject(raw),
+            let data = try? JSONSerialization.data(withJSONObject: raw),
+            let pick = try? JSONDecoder().decode(PageDevToolsPick.self, from: data)
+        else { return nil }
+        guard pick.status == .picked else { return PageDevToolsPick(status: .cancelled) }
+        guard let inspection = pick.inspection, inspection.found else { return nil }
+        return PageDevToolsPick(
+            status: .picked, continuePicking: pick.continuePicking,
+            crop: inspection.isPasswordOrVaultMasked ? nil : pick.crop,
+            inspection: sanitizeInspection(inspection, knownSecrets: knownSecrets, workspaceRoot: workspaceRoot))
     }
 
     /// Truncates `text` safely to at most `maxBytes` UTF-8 bytes.
@@ -419,6 +464,16 @@ public enum PageDevToolsScript {
         ref: String? = nil, selector: String? = nil, x: Double? = nil, y: Double? = nil,
         pathSteps: [PageDevToolsDOMStep]? = nil
     ) -> String {
+        inspectorScript(
+            ref: ref, selector: selector, x: x, y: y, pathSteps: pathSteps,
+            running: "return inspectElement(resolveTarget());")
+    }
+
+    /// The inspector's functions around `body`, which decides what to inspect and when.
+    private static func inspectorScript(
+        ref: String? = nil, selector: String? = nil, x: Double? = nil, y: Double? = nil,
+        pathSteps: [PageDevToolsDOMStep]? = nil, running body: String
+    ) -> String {
         let stepsJSON: String
         if let pathSteps,
             let data = try? JSONEncoder().encode(pathSteps),
@@ -478,7 +533,10 @@ public enum PageDevToolsScript {
                 }
                 const parts = [];
                 let cur = el;
-                for (let depth = 0; cur && cur.nodeType === 1 && cur !== document.documentElement && depth < 6; depth++) {
+                const isUnique = () => {
+                  try { return document.querySelectorAll(parts.join(' > ')).length === 1; } catch (_) { return false; }
+                };
+                for (let depth = 0; cur && cur.nodeType === 1 && cur !== document.documentElement && depth < 24; depth++) {
                   const tag = cur.tagName.toLowerCase();
                   if (cur.id) { parts.unshift('#' + cssEscape(cur.id)); break; }
                   let part = tag;
@@ -492,6 +550,7 @@ public enum PageDevToolsScript {
                     if (sameTag.length > 1) part += ':nth-of-type(' + (sameTag.indexOf(cur) + 1) + ')';
                   }
                   parts.unshift(part);
+                  if (depth >= 5 && isUnique()) break;
                   cur = parent;
                 }
                 return parts.join(' > ') || el.tagName.toLowerCase();
@@ -881,72 +940,509 @@ public enum PageDevToolsScript {
                 return cleanStr(el.textContent, 240);
               };
 
-              const el = resolveTarget();
-              if (!el) {
-                return {
-                  found: false, classes: [], ownerStack: [], styles: {}, isPasswordOrVaultMasked: false,
-                  error: 'Target element not found.'
-                };
-              }
+              const inspectFramework = (el) => inspectReact(el) || inspectSvelte(el) || inspectVue(el);
 
-              const fw = inspectReact(el) || inspectSvelte(el) || inspectVue(el);
-              const dataSource = cleanStr(el.getAttribute('data-source'), 512);
-              let fallbackSource = null;
-              if (!fw?.source && dataSource) {
-                const m = /^(.+?)(?::(\\d+)(?::(\\d+))?)?$/.exec(dataSource);
-                if (m) fallbackSource = { file: m[1], line: m[2] ? parseInt(m[2], 10) : null, column: m[3] ? parseInt(m[3], 10) : null };
-              }
-              const cs = getComputedStyle(el);
-              const rect = el.getBoundingClientRect();
-              const styles = {
-                display: cs.display,
-                position: cs.position,
-                flexDirection: cs.flexDirection,
-                gap: cs.gap,
-                padding: cs.padding,
-                margin: cs.margin,
-                fontSize: cs.fontSize,
-                lineHeight: cs.lineHeight,
-                fontWeight: cs.fontWeight,
-                fontFamily: cs.fontFamily,
-                color: cs.color,
-                backgroundColor: cs.backgroundColor,
-                borderRadius: cs.borderRadius,
-                zIndex: cs.zIndex,
-                opacity: cs.opacity
+              const inspectElement = (el) => {
+                if (!el) {
+                  return {
+                    found: false, classes: [], ownerStack: [], styles: {}, isPasswordOrVaultMasked: false,
+                    error: 'Target element not found.'
+                  };
+                }
+
+                const fw = inspectFramework(el);
+                const dataSource = cleanStr(el.getAttribute('data-source'), 512);
+                let fallbackSource = null;
+                if (!fw?.source && dataSource) {
+                  const m = /^(.+?)(?::(\\d+)(?::(\\d+))?)?$/.exec(dataSource);
+                  if (m) fallbackSource = { file: m[1], line: m[2] ? parseInt(m[2], 10) : null, column: m[3] ? parseInt(m[3], 10) : null };
+                }
+                const cs = getComputedStyle(el);
+                const rect = el.getBoundingClientRect();
+                const styles = {
+                  display: cs.display,
+                  position: cs.position,
+                  flexDirection: cs.flexDirection,
+                  gap: cs.gap,
+                  padding: cs.padding,
+                  margin: cs.margin,
+                  fontSize: cs.fontSize,
+                  lineHeight: cs.lineHeight,
+                  fontWeight: cs.fontWeight,
+                  fontFamily: cs.fontFamily,
+                  color: cs.color,
+                  backgroundColor: cs.backgroundColor,
+                  borderRadius: cs.borderRadius,
+                  zIndex: cs.zIndex,
+                  opacity: cs.opacity
+                };
+                const { html, masked } = redactHTML(el);
+                const classes = typeof el.className === 'string'
+                  ? el.className.split(/\\s+/).filter(Boolean).slice(0, 24)
+                  : [];
+                return {
+                  found: true,
+                  tag: el.tagName.toLowerCase(),
+                  id: cleanStr(el.id, 120),
+                  classes,
+                  componentName: fw?.componentName || null,
+                  framework: fw?.framework || null,
+                  source: fw?.source || fallbackSource,
+                  ownerStack: fw?.ownerStack || [],
+                  testID: cleanStr(el.getAttribute('data-testid'), 160),
+                  selector: buildSelector(el),
+                  outerHTML: html,
+                  bounds: {
+                    x: Math.round(rect.x * 100) / 100,
+                    y: Math.round(rect.y * 100) / 100,
+                    width: Math.round(rect.width * 100) / 100,
+                    height: Math.round(rect.height * 100) / 100
+                  },
+                  styles,
+                  role: inferRole(el),
+                  accessibleName: inferAccessibleName(el),
+                  contrast: computeContrast(el, cs),
+                  isPasswordOrVaultMasked: masked,
+                  sourceMapURL: fw?.sourceMapURL || null
+                };
               };
-              const { html, masked } = redactHTML(el);
-              const classes = typeof el.className === 'string'
-                ? el.className.split(/\\s+/).filter(Boolean).slice(0, 24)
-                : [];
-              return {
-                found: true,
-                tag: el.tagName.toLowerCase(),
-                id: cleanStr(el.id, 120),
-                classes,
-                componentName: fw?.componentName || null,
-                framework: fw?.framework || null,
-                source: fw?.source || fallbackSource,
-                ownerStack: fw?.ownerStack || [],
-                testID: cleanStr(el.getAttribute('data-testid'), 160),
-                selector: buildSelector(el),
-                outerHTML: html,
-                bounds: {
-                  x: Math.round(rect.x * 100) / 100,
-                  y: Math.round(rect.y * 100) / 100,
-                  width: Math.round(rect.width * 100) / 100,
-                  height: Math.round(rect.height * 100) / 100
-                },
-                styles,
-                role: inferRole(el),
-                accessibleName: inferAccessibleName(el),
-                contrast: computeContrast(el, cs),
-                isPasswordOrVaultMasked: masked,
-                sourceMapURL: fw?.sourceMapURL || null
-              };
+
+              \(body)
             })()
             """
     }
+
+    /// Lets the person point at an element, and answers the next one they pick as a `PageDevToolsPick`.
+    /// A click picks and ends the picker. A Shift-click picks and keeps it, and running this again waits for the
+    /// next. It draws in a closed shadow root and leaves nothing in the page once it ends.
+    public static func pickElementScript() -> String {
+        inspectorScript(running: overlayJS + pickingJS + pickerJS)
+    }
+
+    /// Answers the element at a point of the view, as the picker would, without showing anything.
+    public static func pickElementScript(atX x: Double, y: Double) -> String {
+        guard x.isFinite, y.isFinite else { return "({ status: 'cancelled', continuePicking: false })" }
+        return inspectorScript(
+            running: pickingJS + """
+                const el = hit(\(x) / viewScale() + viewLeft(), \(y) / viewScale() + viewTop(), null);
+                return el ? picked(el, false) : cancelled;
+                """)
+    }
+
+    /// Ends the picker from outside the page, as Escape does from inside it.
+    public static func cancelPickingScript() -> String {
+        """
+        (() => {
+          const picker = globalThis[Symbol.for('ohm.devPickerController')];
+          if (!picker || typeof picker.cancel !== 'function') return false;
+          picker.cancel();
+          return true;
+        })()
+        """
+    }
+
+    /// Outlines the element `selector` names for a moment, bringing it into view first. False when it is gone.
+    public static func highlightElementScript(selector: String) -> String {
+        """
+        (() => {
+          let el = null;
+          try { el = document.querySelector(\(ProbeScript.encodeJSONString(selector))); } catch (_) {}
+          if (!el) return false;
+          \(overlayJS)
+          document.getElementById('ohm-dev-highlight-host')?.remove();
+          const still = matchMedia('(prefers-reduced-motion: reduce)').matches;
+          const first = el.getBoundingClientRect();
+          if (first.bottom < 0 || first.right < 0 || first.top > innerHeight || first.left > innerWidth) {
+            el.scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'instant' });
+          }
+          const { host, box, mount, frameBox } = makeOverlay('ohm-dev-highlight-host');
+          mount();
+          const follow = () => {
+            if (!host.isConnected) return;
+            frameBox(el);
+            requestAnimationFrame(follow);
+          };
+          frameBox(el);
+          requestAnimationFrame(follow);
+          box.style.setProperty('opacity', '1', 'important');
+          if (!still) {
+            setTimeout(() => {
+              box.style.setProperty('transition', 'opacity 450ms ease-out', 'important');
+              box.style.setProperty('opacity', '0', 'important');
+            }, 250);
+          }
+          setTimeout(() => host.remove(), 700);
+          return true;
+        })()
+        """
+    }
+
+    /// The outline both the picker and the highlight draw. Styles go through CSSOM, which a page's content policy
+    /// leaves alone, and the host joins the top layer so an open dialog can't cover it.
+    private static let overlayJS = #"""
+        const makeOverlay = (id) => {
+          const style = (node, values) => {
+            for (const [name, value] of Object.entries(values)) node.style.setProperty(name, value, 'important');
+          };
+          const make = (values) => {
+            const node = document.createElementNS('http://www.w3.org/1999/xhtml', 'div');
+            style(node, values);
+            return node;
+          };
+          const host = make({
+            all: 'initial', display: 'block', position: 'fixed', inset: '0', width: 'auto', height: 'auto', margin: '0',
+            padding: '0', border: '0', background: 'transparent', overflow: 'visible', 'max-width': 'none',
+            'max-height': 'none', 'pointer-events': 'none', 'z-index': '2147483647'
+          });
+          host.id = id;
+          host.setAttribute('aria-hidden', 'true');
+          const root = host.attachShadow({ mode: 'closed' });
+          const box = make({
+            position: 'fixed', left: '0', top: '0', 'box-sizing': 'border-box', 'pointer-events': 'none', opacity: '0',
+            border: '1.5px solid rgba(0, 122, 255, 0.9)', 'border-radius': '3px', background: 'rgba(0, 122, 255, 0.06)'
+          });
+          root.append(box);
+          const mount = () => {
+            let dialogs = [];
+            try { dialogs = document.querySelectorAll('dialog:modal'); } catch (_) {}
+            (dialogs[dialogs.length - 1] || document.documentElement).append(host);
+            try {
+              host.popover = 'manual';
+              host.showPopover();
+            } catch (_) {}
+          };
+          const frameBox = (el) => {
+            const rect = el.getBoundingClientRect();
+            const { borderRadius } = getComputedStyle(el);
+            style(box, {
+              transform: `translate(${rect.left - 1}px, ${rect.top - 1}px)`, width: `${rect.width + 2}px`,
+              height: `${rect.height + 2}px`, 'border-radius': parseFloat(borderRadius) > 3 ? borderRadius : '3px'
+            });
+          };
+          return { host, root, box, make, style, mount, frameBox };
+        };
+
+        """#
+
+    /// Finding the element at a point and answering it, for the picker and for a point alone.
+    private static let pickingJS = #"""
+        const cancelled = { status: 'cancelled', continuePicking: false };
+        const viewScale = () => window.visualViewport?.scale || 1;
+        const viewLeft = () => window.visualViewport?.offsetLeft || 0;
+        const viewTop = () => window.visualViewport?.offsetTop || 0;
+
+        // The deepest element at a point, through open shadow roots. A small icon counts as one thing, not its paths.
+        const hit = (x, y, host) => {
+          let scope = document;
+          let found = null;
+          while (scope) {
+            const el = scope.elementsFromPoint(x, y).find((node) => node !== host && node.getRootNode() === scope);
+            if (!el) break;
+            found = el;
+            scope = el.shadowRoot;
+          }
+          let icon = found;
+          while (icon?.ownerSVGElement) icon = icon.ownerSVGElement;
+          if (icon && icon !== found) {
+            const { width, height } = icon.getBoundingClientRect();
+            if (width <= 64 && height <= 64) return icon;
+          }
+          return found;
+        };
+
+        // The part of the view that shows `el`, unless a password or another secret is on the page with it.
+        const cropOf = (el, inspection) => {
+          if (inspection.isPasswordOrVaultMasked) return null;
+          for (const node of document.querySelectorAll('input, [data-ohm-vault-filled]')) {
+            if (isSensitiveNode(node) && (node.value || node.hasAttribute('data-ohm-vault-filled'))) return null;
+          }
+          const words = el.innerText || el.textContent || '';
+          if (redactText(words) !== words) return null;
+          const rect = el.getBoundingClientRect();
+          const scale = viewScale();
+          const width = (window.visualViewport?.width || innerWidth) * scale;
+          const height = (window.visualViewport?.height || innerHeight) * scale;
+          const left = Math.max(0, (rect.left - 8 - viewLeft()) * scale);
+          const top = Math.max(0, (rect.top - 8 - viewTop()) * scale);
+          const right = Math.min(width, (rect.right + 8 - viewLeft()) * scale);
+          const bottom = Math.min(height, (rect.bottom + 8 - viewTop()) * scale);
+          if (right - left < 4 || bottom - top < 4) return null;
+          return { x: left, y: top, width: right - left, height: bottom - top };
+        };
+
+        const picked = (el, continuePicking) => {
+          const inspection = inspectElement(el);
+          return { status: 'picked', continuePicking, crop: cropOf(el, inspection), inspection };
+        };
+
+        """#
+
+    /// The picker. A clear shield takes the pointer, so frames and disabled controls can be picked, the page sees no
+    /// hover or click, and the wheel is handed to what lies under it.
+    private static let pickerJS = #"""
+        const KEY = Symbol.for('ohm.devPickerController');
+        if (globalThis[KEY]) return globalThis[KEY].next();
+
+        const still = matchMedia('(prefers-reduced-motion: reduce)').matches;
+        const { host, root, box, make, style, mount, frameBox } = makeOverlay('ohm-dev-picker-host');
+        const shield = make({ position: 'fixed', inset: '0', 'pointer-events': 'auto', cursor: 'crosshair' });
+        const pill = make({
+          position: 'fixed', left: '0', top: '0', display: 'flex', gap: '6px', 'box-sizing': 'border-box',
+          'max-width': 'calc(100vw - 12px)', padding: '3px 7px', 'pointer-events': 'none', opacity: '0',
+          font: '500 11px/14px -apple-system, "SF Pro Text", system-ui, sans-serif', 'white-space': 'nowrap',
+          color: 'rgba(255, 255, 255, 0.95)', background: 'rgba(28, 27, 26, 0.82)',
+          border: '0.5px solid rgba(255, 255, 255, 0.16)', 'border-radius': '6px',
+          'box-shadow': '0 1px 4px rgba(0, 0, 0, 0.18)', '-webkit-backdrop-filter': 'blur(12px) saturate(1.6)',
+          'backdrop-filter': 'blur(12px) saturate(1.6)'
+        });
+        const name = make({ overflow: 'hidden', 'text-overflow': 'ellipsis' });
+        const size = make({ flex: 'none', opacity: '0.6', 'font-variant-numeric': 'tabular-nums' });
+        pill.append(name, size);
+        root.prepend(shield);
+        root.append(pill);
+
+        const listening = new AbortController();
+        const answers = [];
+        let waiting = null;
+        let turn = Promise.resolve();
+        let isOver = false;
+        // The outline stays away between a Shift-click and the wait for the next one, while it is pictured.
+        let isHeld = false;
+        let abandoned = 0;
+        let current = null;
+        let lastHit = null;
+        let trail = [];
+        let point = null;
+        let frame = 0;
+        let glides = false;
+        let isShown = false;
+
+        const label = (el) => {
+          const found = inspectFramework(el);
+          if (found?.componentName) {
+            const file = (found.source?.file || '').split(/[?#]/)[0].split('/').pop();
+            const line = found.framework !== 'vue' && found.source?.line ? ':' + found.source.line : '';
+            return file ? `${found.componentName} · ${file}${line}` : found.componentName;
+          }
+          const first = (el.getAttribute('class') || '').split(/\s+/).find((word) => word && word.length < 40);
+          return '<' + el.tagName.toLowerCase() + (el.id ? '#' + el.id : first ? '.' + first : '') + '>';
+        };
+
+        const hide = () => {
+          isShown = false;
+          current = lastHit = null;
+          trail = [];
+          style(box, { opacity: '0' });
+          style(pill, { opacity: '0' });
+        };
+
+        const place = () => {
+          if (!current) return;
+          if (!current.isConnected) return hide();
+          const rect = current.getBoundingClientRect();
+          const motion = glides && isShown && !still
+            ? 'transform 60ms ease-out, width 60ms ease-out, height 60ms ease-out' : 'none';
+          glides = false;
+          style(box, { transition: motion, opacity: '1', background: 'rgba(0, 122, 255, 0.06)' });
+          frameBox(current);
+          size.textContent = `${Math.round(rect.width)} × ${Math.round(rect.height)}`;
+          const { offsetWidth: width, offsetHeight: height } = pill;
+          const left = Math.max(6, Math.min(rect.left - 1, innerWidth - width - 6));
+          let top = rect.top - height - 7;
+          if (top < 6) top = rect.bottom + 7;
+          if (top + height > innerHeight - 6) top = Math.max(6, Math.min(rect.top + 6, innerHeight - height - 6));
+          style(pill, { transition: motion, opacity: '1', transform: `translate(${left}px, ${top}px)` });
+          isShown = true;
+        };
+
+        const select = (el) => {
+          current = el;
+          name.textContent = label(el);
+          glides = true;
+          place();
+        };
+
+        const aim = () => {
+          if (!point) return;
+          if (!host.isConnected) mount();
+          const el = hit(point[0], point[1], host);
+          if (!el || el === lastHit) return;
+          lastHit = el;
+          trail = [];
+          select(el);
+        };
+
+        const update = () => {
+          cancelAnimationFrame(frame);
+          frame = 0;
+          if (isOver || isHeld) return;
+          aim();
+          place();
+        };
+        const schedule = () => { frame = frame || requestAnimationFrame(update); };
+
+        // Waits until the page has drawn without the outline, so a picture taken next doesn't show it.
+        const drawn = () => new Promise((resolve) => {
+          requestAnimationFrame(() => requestAnimationFrame(resolve));
+          setTimeout(resolve, 80);
+        });
+        const pause = (milliseconds) => new Promise((resolve) => setTimeout(resolve, milliseconds));
+
+        // The picker is found again until its last answer is taken, or nobody asks for it.
+        const release = () => { if (globalThis[KEY] === controller) delete globalThis[KEY]; };
+        const answer = (result) => {
+          abandoned = setTimeout(isOver ? release : cancel, 10000);
+          if (!waiting) return answers.push(result);
+          const resolve = waiting;
+          waiting = null;
+          if (!result.continuePicking) release();
+          resolve(result);
+        };
+
+        const end = (result) => {
+          if (isOver) return;
+          isOver = true;
+          clearTimeout(abandoned);
+          cancelAnimationFrame(frame);
+          listening.abort();
+          host.remove();
+          turn = turn.then(result === cancelled ? undefined : drawn).then(() => answer(result));
+        };
+        const cancel = () => end(cancelled);
+
+        const flash = async () => {
+          style(box, { transition: 'none', background: 'rgba(0, 122, 255, 0.28)' });
+          await pause(90);
+          if (isOver) return;
+          isHeld = true;
+          if (!still) {
+            style(box, { transition: 'opacity 100ms ease-out' });
+            style(pill, { transition: 'opacity 100ms ease-out' });
+          }
+          hide();
+          if (!still) await pause(100);
+          await drawn();
+        };
+
+        const pick = (keeps) => {
+          isHeld = false;
+          update();
+          if (!current) return;
+          const result = picked(current, keeps);
+          if (!keeps) return end(result);
+          const flashed = flash();
+          turn = turn.then(() => flashed).then(() => answer(result));
+        };
+
+        const parentOf = (el) => el.parentElement || el.getRootNode().host || null;
+        const keys = {
+          Escape: () => cancel(),
+          Enter: (event) => pick(event.shiftKey),
+          ArrowUp: () => {
+            const parent = current && parentOf(current);
+            if (!parent || parent === document.documentElement) return;
+            trail.push(current);
+            select(parent);
+          },
+          ArrowDown: () => {
+            const child = trail.pop() || current?.firstElementChild || current?.shadowRoot?.firstElementChild;
+            if (child) select(child);
+          }
+        };
+        keys['['] = keys.ArrowUp;
+        keys[']'] = keys.ArrowDown;
+
+        const scroll = (event) => {
+          const unit = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? innerHeight : 1;
+          const [left, top] = [event.deltaX * unit, event.deltaY * unit];
+          let el = hit(event.clientX, event.clientY, host);
+          while (el && el !== document.body && el !== document.documentElement) {
+            const { overflowX, overflowY } = getComputedStyle(el);
+            const [wasLeft, wasTop] = [el.scrollLeft, el.scrollTop];
+            if (/auto|scroll/.test(Math.abs(top) >= Math.abs(left) ? overflowY : overflowX)) {
+              el.scrollBy({ left, top, behavior: 'instant' });
+              if (el.scrollLeft !== wasLeft || el.scrollTop !== wasTop) return;
+            }
+            el = parentOf(el);
+          }
+          window.scrollBy({ left, top, behavior: 'instant' });
+        };
+
+        const listen = (types, handle) => {
+          for (const type of types) {
+            window.addEventListener(type, handle, { capture: true, passive: false, signal: listening.signal });
+          }
+        };
+        const track = (event) => {
+          if (event.clientX === undefined) return;
+          point = [event.clientX, event.clientY];
+        };
+        // Canceling `pointerdown` would let the press take the focus, so only what follows it is canceled.
+        listen(['pointerdown', 'pointerover', 'pointerout', 'mouseover', 'mouseout'],
+          (event) => event.stopImmediatePropagation());
+        listen(['mousedown', 'mouseup', 'pointerup', 'mousemove', 'dblclick', 'auxclick', 'dragstart', 'selectstart'],
+          (event) => {
+            event.preventDefault();
+            event.stopImmediatePropagation();
+          });
+        listen(['pointermove'], (event) => {
+          event.stopImmediatePropagation();
+          track(event);
+          schedule();
+        });
+        listen(['click'], (event) => {
+          event.preventDefault();
+          event.stopImmediatePropagation();
+          track(event);
+          pick(event.shiftKey);
+        });
+        listen(['contextmenu'], (event) => {
+          event.preventDefault();
+          event.stopImmediatePropagation();
+          cancel();
+        });
+        listen(['wheel'], (event) => {
+          if (event.ctrlKey) return;
+          event.preventDefault();
+          event.stopImmediatePropagation();
+          track(event);
+          scroll(event);
+          schedule();
+        });
+        listen(['keydown', 'keyup'], (event) => {
+          if (event.metaKey || event.ctrlKey || event.altKey || !Object.hasOwn(keys, event.key)) return;
+          event.preventDefault();
+          event.stopImmediatePropagation();
+          if (event.type !== 'keydown') return;
+          update();
+          keys[event.key](event);
+        });
+        listen(['scroll', 'resize'], schedule);
+        listen(['blur'], (event) => {
+          if (event.target === window) setTimeout(() => { if (!document.hasFocus()) cancel(); });
+        });
+        listen(['pagehide'], cancel);
+        listen(['visibilitychange'], () => { if (document.visibilityState === 'hidden') cancel(); });
+
+        const controller = {
+          cancel,
+          next: () => new Promise((resolve) => {
+            clearTimeout(abandoned);
+            if (answers.length) {
+              const result = answers.shift();
+              if (!result.continuePicking) release();
+              return resolve(result);
+            }
+            waiting?.(cancelled);
+            waiting = resolve;
+            isHeld = false;
+            schedule();
+          })
+        };
+        Object.defineProperty(globalThis, KEY, { value: controller, configurable: true, enumerable: false });
+        mount();
+        return controller.next();
+        """#
 
     /// Loopback / opted-in WebKit dev telemetry script.
     /// Captures console.*, window.onerror, unhandledrejection, fetch/XMLHttpRequest (with real HTTP method,

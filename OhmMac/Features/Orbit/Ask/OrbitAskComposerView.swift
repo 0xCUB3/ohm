@@ -1,6 +1,7 @@
 import AppKit
 import OhmAgentRuntime
 import OhmCore
+import OhmPageProbe
 import SwiftUI
 import UniformTypeIdentifiers
 
@@ -27,6 +28,12 @@ struct OrbitAskComposerView: View {
         let isGitRepo: Bool
     }
 
+    /// The document of a local dev page whose errors the field offers to fix.
+    private struct ErrorWatch: Equatable {
+        let tabID: UUID
+        let document: Int
+    }
+
     /// One thing the next prompt goes with.
     fileprivate struct ContextChip: Identifiable {
         enum Icon {
@@ -41,6 +48,7 @@ struct OrbitAskComposerView: View {
         let icon: Icon
         var truncation = Text.TruncationMode.middle
         var quote: ChatQuote?
+        var help: String?
         var open: (() -> Void)?
         var remove: (() -> Void)?
 
@@ -82,14 +90,18 @@ struct OrbitAskComposerView: View {
     @State private var selectedChipID: String?
     @State private var composerCardHeight: CGFloat = 0
     @State private var isMovingToWorktree = false
+    @State private var devErrorCount = 0
     @State private var cachedFolderProbe = FolderProbe(path: nil, exists: true, isGitRepo: false)
     @AppStorage(AskFollowUpBehavior.storageKey) private var followUpBehavior = AskFollowUpBehavior.standard
 
     private var attachments: [BrowserAskAttachment] { ask.attachments(for: chatID) }
     private var quotes: [ChatQuote] { ask.quotes(for: chatID) }
+    private var elements: [BrowserAskElement] { ask.elements(for: chatID) }
     private var draftText: String { ask.draft(for: chatID) }
     private var trimmedPrompt: String { draftText.trimmingCharacters(in: .whitespacesAndNewlines) }
-    private var hasNothingToSend: Bool { trimmedPrompt.isEmpty && attachments.isEmpty && quotes.isEmpty }
+    private var hasNothingToSend: Bool {
+        trimmedPrompt.isEmpty && attachments.isEmpty && quotes.isEmpty && elements.isEmpty
+    }
     private var draftBinding: Binding<String> {
         Binding(get: { ask.draft(for: chatID) }, set: { ask.setDraft($0, for: chatID) })
     }
@@ -115,9 +127,26 @@ struct OrbitAskComposerView: View {
         model == nil || isShutOut || ask.sendBlocker(in: thread) != nil ? .init() : ask.offer(for: thread?.id)
     }
     private var suggestion: String? { draftText.isEmpty && thread?.isRunning == false ? offer.suggestion : nil }
+    /// The local dev page beside the chat, whose errors the field offers to fix. Nil for every other site.
+    private var devPage: BrowserPage? {
+        guard !isShutOut, thread?.hostDeviceID == nil, let page = shownWebTab.flatMap({ model?.askPage($0.id) }),
+            PageDevToolsScript.isLoopbackDevOrigin(page.live.documentURL), page.offersElements
+        else { return nil }
+        return page
+    }
+    private var errorWatch: ErrorWatch? {
+        guard let page = devPage, let tabID = shownWebTab?.id else { return nil }
+        return ErrorWatch(tabID: tabID, document: page.committedNavigationCount)
+    }
+    private var errorOffer: String? {
+        guard devErrorCount > 0, draftText.isEmpty, thread?.isRunning != true, devPage != nil else { return nil }
+        return devErrorCount == 1
+            ? String(localized: "Fix 1 error on this page")
+            : String(localized: "Fix \(devErrorCount) errors on this page")
+    }
     private var ghost: OrbitAskComposerTextView.Ghost {
         let text = draftText
-        if let suggestion { return .init(text: "", words: suggestion, takesTab: true) }
+        if let suggestion = suggestion ?? errorOffer { return .init(text: "", words: suggestion, takesTab: true) }
         guard text.hasPrefix("/"), text.hasSuffix(" "), caretOffset == text.utf16.count,
             let command = offer.commands.first(where: { text == "/\($0.name) " })
         else { return .init(text: "", words: composerPlaceholder) }
@@ -371,6 +400,15 @@ struct OrbitAskComposerView: View {
             let found = await WorkspaceFileSearch.shared.files(matching: fileSearch[1], in: fileSearch[0])
             if !Task.isCancelled { files = found }
         }
+        .task(id: errorWatch) {
+            devErrorCount = 0
+            guard let page = devPage else { return }
+            while !Task.isCancelled {
+                let count = page.devErrorCount()
+                if devErrorCount != count { devErrorCount = count }
+                try? await Task.sleep(for: .seconds(2))
+            }
+        }
         .task(id: isFullTab || isVisible ? targetHostID : nil) {
             if let targetHostID { await ask.keepRemoteProvidersFresh(for: targetHostID) }
         }
@@ -481,6 +519,10 @@ struct OrbitAskComposerView: View {
                                 attachPage(of: shownWebTab)
                             }
                         }
+                        if !isShutOut {
+                            Button("Pick Element", systemImage: "scope") { pickElement(on: shownWebTab) }
+                                .disabled(model?.askPage(shownWebTab.id)?.offersElements != true)
+                        }
                     }
                     let tabs = attachableTabs
                     if !tabs.isEmpty {
@@ -583,6 +625,12 @@ struct OrbitAskComposerView: View {
                 quote: quote, open: { quoting.go(to: quote) },
                 remove: { ask.setQuotes(quotes.filter { $0.id != quote.id }, for: id) })
         }
+        chips += elements.map { element in
+            ContextChip(
+                id: element.id.uuidString, title: element.title,
+                icon: .symbol("chevron.left.forwardslash.chevron.right"), help: element.place,
+                open: { show(element) }, remove: { ask.setElements(elements.filter { $0.id != element.id }, for: id) })
+        }
         chips += attachments.map { file in
             ContextChip(id: file.id.uuidString, title: file.filename, icon: .symbol(file.symbolName)) {
                 ask.setAttachments(attachments.filter { $0.id != file.id }, for: id)
@@ -667,7 +715,7 @@ struct OrbitAskComposerView: View {
         .foregroundStyle(isSelected ? AnyShapeStyle(.white) : AnyShapeStyle(.secondary))
         .padding(.horizontal, 8).frame(height: 22)
         .background(isSelected ? AnyShapeStyle(Color.accentColor) : AnyShapeStyle(.fill.tertiary), in: Capsule())
-        .help(chip.isPage ? "Ask can see this page" : chip.quote?.text ?? "")
+        .help(chip.isPage ? String(localized: "Ask can see this page") : chip.help ?? chip.quote?.text ?? "")
         .id(chip.id)
     }
 
@@ -680,6 +728,21 @@ struct OrbitAskComposerView: View {
     private func attachPage(of tab: TabStateModel) {
         setPageOmitted(false, tabID: tab.id)
         if pageTab?.id != tab.id { ask.setAttachedPage(model?.askPageContext(tab.id), for: chatID) }
+    }
+
+    /// Lets the person point at elements of `tab`'s page, which stays beside the chat.
+    private func pickElement(on tab: TabStateModel) {
+        guard let page = model?.askPage(tab.id) else { return }
+        page.pickElements { element in
+            ask.attach(element, for: composerID())
+            if !page.isPickingElement { isComposerFocused = true }
+        }
+    }
+
+    /// Outlines `element` on its page, while the page still shows it.
+    private func show(_ element: BrowserAskElement) {
+        guard let selector = element.inspection.selector else { return }
+        element.tabID.flatMap { model?.askPage($0) }?.highlightElement(selector)
     }
 
     private func toggleTab(_ id: UUID) {
@@ -823,7 +886,7 @@ struct OrbitAskComposerView: View {
     }
 
     private func takeSuggestion() -> Bool {
-        guard let suggestion else { return false }
+        guard let suggestion = suggestion ?? errorOffer else { return false }
         replaceDraft(suggestion)
         return true
     }
@@ -843,7 +906,9 @@ struct OrbitAskComposerView: View {
     }
 
     private func handleEscape() -> Bool {
-        if selectedChipID != nil {
+        if let page = shownWebTab.flatMap({ model?.askPage($0.id) }), page.isPickingElement {
+            page.cancelElementPicking()
+        } else if selectedChipID != nil {
             selectedChipID = nil
         } else if showsSuggestions, !suggestionRows.isEmpty {
             suggestionsDismissed = true
@@ -1101,11 +1166,20 @@ struct OrbitAskComposerView: View {
     private func submitAsk(steer: Bool = false) {
         quoting.save()
         guard canSubmitAsk else { return }
-        let (pendingID, typedPrompt, files, quotes, pageTab) = (chatID, trimmedPrompt, attachments, quotes, pageTab)
+        let (pendingID, typedPrompt, quotes, pageTab) = (chatID, trimmedPrompt, quotes, pageTab)
+        let files = attachments + elements.compactMap(\.picture)
+        let elements = elements.map { element in
+            var sent = element
+            sent.picture = nil
+            return sent
+        }
         let tabs = attachedTabs.compactMap { model?.askAttachedTab($0.id) }
         let active = ensureActiveThread()
         let prompt =
-            typedPrompt.isEmpty && quotes.isEmpty ? String(localized: "What’s in the attached files?") : typedPrompt
+            !typedPrompt.isEmpty || !quotes.isEmpty
+            ? typedPrompt
+            : elements.isEmpty
+                ? String(localized: "What’s in the attached files?") : String(localized: "Explain what I picked.")
         let isOwnTab = !active.turns.isEmpty && pageTab?.id == active.boundTabID && active.hostDeviceID == nil
         var page = ask.attachedPage(for: active.id)
         if page == nil, !isOwnTab || !tabs.isEmpty { page = pageTab.flatMap { model?.askPageContext($0.id) } }
@@ -1117,6 +1191,10 @@ struct OrbitAskComposerView: View {
             page = page ?? BrowserAskPageContext(link: nil, title: "")
             page?.quotes = quotes
         }
+        if !elements.isEmpty {
+            page = page ?? BrowserAskPageContext(link: nil, title: "")
+            page?.elements = elements
+        }
         let boundTabID = isFullTab || active.isRunning || page?.selection != nil ? nil : page?.tabID
         if ask.submit(
             prompt: prompt, steer: steer, in: active.id, page: page, attachments: files, boundTabID: boundTabID)
@@ -1124,6 +1202,7 @@ struct OrbitAskComposerView: View {
             ask.setDraft("", for: active.id)
             ask.setAttachments([], for: pendingID)
             ask.setQuotes([], for: pendingID)
+            ask.setElements([], for: pendingID)
         }
     }
 }

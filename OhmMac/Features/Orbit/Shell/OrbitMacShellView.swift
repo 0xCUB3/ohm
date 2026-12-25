@@ -187,6 +187,7 @@ struct OrbitMacShellView: View {
                     onPutAwayDownloads: putAwayDownloads,
                     onExitReaderFocus: { setReaderFocusMode(false) },
                     onCloseAskDrawer: { closeAskDrawer() },
+                    onAskAboutElement: askAboutElement,
                     canDismissAskDrawerOnEscape: canDismissAskDrawerOnEscape
                 )
                 .allowsHitTesting(false)
@@ -289,6 +290,7 @@ struct OrbitMacShellView: View {
                 }
                 agentBeads.onOpenInDrawer = { openAskInDrawer($0, focuses: true) }
                 agentBeads.onOpenInTab = openAskInTab
+                shareAskFolder()
             }
             // An agent's tab comes with the chat that works in it, which stays until the person closes it.
             .onChange(of: shownPlace) { left, place in
@@ -617,6 +619,23 @@ struct OrbitMacShellView: View {
         if !isAskDrawerVisible { toggleAskDrawer() }
         ask.setAttachedPage(passage, for: currentChatID ?? model.browser.shownSpace?.id)
         askFocusRequest &+= 1
+    }
+
+    /// Tells pages which folder a Space's chat works in, so their menus offer its elements to Ask.
+    private func shareAskFolder() {
+        BrowserPage.askFolder = { [weak ohm] spaceID in
+            guard let ask = ohm?.intelligence?.ask else { return nil }
+            return ask.localFolder(of: ask.shellCurrentSummary(in: spaceID)?.id ?? spaceID)
+        }
+    }
+
+    /// Opens Ask beside the page with the element the person picked there. Its field takes the keyboard once they have
+    /// picked their last, since the page has it until then.
+    private func askAboutElement(_ element: BrowserAskElement) {
+        guard canShowAskDrawer, let ask = ohm?.activate().ask else { return }
+        if !isAskDrawerVisible { toggleAskDrawer() }
+        ask.attach(element, for: currentChatID ?? model.browser.shownSpace?.id)
+        if model.pages.activePage?.isPickingElement != true { askFocusRequest &+= 1 }
     }
 
     private func setReaderFocusMode(_ isOn: Bool) {
@@ -964,6 +983,7 @@ private struct OrbitShellEventBridge: View {
     let onPutAwayDownloads: () -> Void
     let onExitReaderFocus: () -> Void
     let onCloseAskDrawer: () -> Void
+    let onAskAboutElement: (BrowserAskElement) -> Void
     let canDismissAskDrawerOnEscape: () -> Bool
 
     @State private var editingTabID: UUID?
@@ -989,9 +1009,16 @@ private struct OrbitShellEventBridge: View {
         return page.elementPicker
     }
 
+    /// The page the person is pointing at an element of, for Ask.
+    private var elementPage: BrowserPage? {
+        guard let page = model.pages.activePage, page.isPickingElement else { return nil }
+        return page
+    }
+
     private var hasEscapeDismissTarget: Bool {
         paletteController.isPresented
             || activePicker != nil
+            || elementPage != nil
             || activeFindPage != nil
             || activePeekRequest != nil
             || isAskDrawerVisible
@@ -1075,6 +1102,11 @@ private struct OrbitShellEventBridge: View {
                     }
                 }
             }
+            .onChange(of: model.pages.activePage?.elementForAsk) { _, element in
+                guard let element else { return }
+                model.pages.activePage?.elementForAsk = nil
+                onAskAboutElement(element)
+            }
             .onChange(of: transientBrowsing.orphanedPeeks(in: model.browser), initial: true) {
                 transientBrowsing.reconcilePeeks(in: model.browser)
             }
@@ -1095,7 +1127,7 @@ private struct OrbitShellEventBridge: View {
         if paletteController.isPresented || activePeekRequest != nil {
             return true
         }
-        if activePicker != nil || canDismissAskDrawerOnEscape() {
+        if activePicker != nil || elementPage != nil || canDismissAskDrawerOnEscape() {
             return true
         }
         return isReaderFocusMode || activeFindPage != nil
@@ -1108,6 +1140,8 @@ private struct OrbitShellEventBridge: View {
             dismissActivePeek()
         } else if let activePicker {
             activePicker.escape()
+        } else if let elementPage {
+            elementPage.cancelElementPicking()
         } else if canDismissAskDrawerOnEscape() {
             onCloseAskDrawer()
         } else if isReaderFocusMode {

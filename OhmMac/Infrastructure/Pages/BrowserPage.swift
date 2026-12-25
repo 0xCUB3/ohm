@@ -10,8 +10,28 @@ import os
 @Observable
 @MainActor
 final class BrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
+    // MARK: - Types
+
+    /// The person pointing at elements for Ask, and the world the picker runs in.
+    private struct ElementPicking {
+        let task: Task<Void, Never>
+        let world: PageScriptWorld
+    }
+
+    /// The distinct errors a local dev page's document met, read as far as the last messages and requests here.
+    private struct DevErrors {
+        var lastMessage: Int64 = 0
+        var lastRequest: Int64 = 0
+        var found: Set<String> = []
+    }
+
     // MARK: - Static Variables
 
+    @ObservationIgnored private static let pickingLimit: Duration = .seconds(600)
+    @ObservationIgnored private static let inspectionLimit: Duration = .seconds(5)
+    @ObservationIgnored private static let pictureLimit: Duration = .seconds(1)
+    /// The folder on this Mac a Space's chat works in, which whoever has the chats sets.
+    @ObservationIgnored static var askFolder: @MainActor (_ spaceID: UUID) -> String? = { _ in nil }
     @ObservationIgnored static let lifecycleSignposter = DiagnosticLog.webKitLifecycle.signposter
     @ObservationIgnored private static let sharePickerDelay: Duration = .milliseconds(100)
     @ObservationIgnored private static let firstPaintWaitLimit: Duration = .milliseconds(800)
@@ -89,6 +109,8 @@ final class BrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
             guard committedNavigationCount > oldValue else { return }
             if !hasPaintedContent { awaitFirstPaint() }
             placeAfterMove()
+            cancelElementPicking()
+            devDocumentDidCommit(at: pageEngine.currentURL ?? live.documentURL)
         }
     }
     var completedNavigationCount = 0
@@ -153,6 +175,18 @@ final class BrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
     @ObservationIgnored let spaceID: UUID
     @ObservationIgnored var cosmeticFilters: BrowserCosmeticFilterSession?
     @ObservationIgnored let elementPicker = BrowserElementPicker()
+    private var elementPicking: ElementPicking?
+    /// Whether the person is pointing at an element for Ask.
+    var isPickingElement: Bool { elementPicking != nil }
+    /// The element the person asked about from the page's menu, which the window hands to Ask.
+    var elementForAsk: BrowserAskElement?
+    @ObservationIgnored private var devErrors = DevErrors()
+    @ObservationIgnored private var committedURL: URL?
+    /// The engine page whose activity is kept for being a local dev page.
+    @ObservationIgnored private var devObservedPageID: UUID?
+    /// The engine page an agent used last, whose own watch of its activity must not end under it.
+    @ObservationIgnored private var agentPageID: UUID?
+    @ObservationIgnored private var followsAskAccess = false
     @ObservationIgnored private(set) lazy var scriptlets = BrowserPageScriptletSession(
         core: downloadCenter.core, spaceID: spaceID)
     @ObservationIgnored let profileID: UUID
@@ -471,6 +505,8 @@ final class BrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
         sharingPicker = nil
         printOperation = nil
         cosmeticFilters = nil
+        cancelElementPicking()
+        elementForAsk = nil
         sitePermissionRequests.endPresentation()
         translation.reset()
         fileUploadAccess.invalidate()
@@ -499,6 +535,7 @@ final class BrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
         let adapter = hosted.makeDesktopAdapter()
         translation.reset()
         linkContextCapture.clear()
+        cancelElementPicking()
         findSession.dismiss(using: enginePage)
         let cover = coverForMove()
         tearDownEngine()
@@ -561,7 +598,9 @@ final class BrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
 
     // MARK: - Actions - Agents
 
-    @ObservationIgnored weak var agentDesk: OhmPageDesk?
+    @ObservationIgnored weak var agentDesk: OhmPageDesk? {
+        didSet { if agentDesk != nil { agentPageID = enginePage.id } }
+    }
 
     /// Runs `act` with credential suggestions closed until the engine finishes delivering its input.
     func whileAgentActs<Value, Failure: Error>(
@@ -584,6 +623,219 @@ final class BrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
                 input, evaluate: credentialEvaluator, inMainFrame: credentialMainFrameEvaluator)
         }
         return try result.get()
+    }
+
+    // MARK: - Actions - Local dev pages
+
+    /// Whether Ask may look at the page: AI is on, and the page is neither private nor in a locked Space.
+    private var isOpenToAsk: Bool {
+        guard OhmAIFeatures.shared.isEnabled, !isPrivateBrowsing, let access = linkDestinationHost.spaceAccess,
+            let browser = linkDestinationHost.browser, !browser.isPrivateBrowsing,
+            let space = browser.spaceModel(spaceID)
+        else { return false }
+        return !access.isLocked(space)
+    }
+
+    /// Keeps the page's console and network activity while it shows a local dev page Ask may look at, and only then.
+    /// An agent's own watch goes on wherever the page goes.
+    private func observeDevActivity(at url: URL?) {
+        let enginePage = enginePage
+        let isLocal = !isPrivateBrowsing && PageDevToolsScript.isLoopbackDevOrigin(url)
+        if isLocal, followAskAccess() {
+            if enginePage.observeActivity(true) { devObservedPageID = enginePage.id }
+        } else if devObservedPageID == enginePage.id {
+            devObservedPageID = nil
+            devErrors = DevErrors()
+            if isLocal || agentPageID != enginePage.id { enginePage.observeActivity(false) }
+        }
+    }
+
+    /// Answers `isOpenToAsk`, and looks again once a lock or the AI setting changes it.
+    private func followAskAccess() -> Bool {
+        guard !followsAskAccess else { return isOpenToAsk }
+        followsAskAccess = true
+        return withObservationTracking {
+            isOpenToAsk
+        } onChange: { [weak self] in
+            Task { @MainActor in
+                guard let self else { return }
+                self.followsAskAccess = false
+                self.observeDevActivity(at: self.committedURL)
+            }
+        }
+    }
+
+    /// A navigation to `url` started. A local dev page is watched from its first script, unless a site that must not
+    /// see the watch still shows, and a page heading elsewhere is let go before the next document begins.
+    func devNavigationDidStart(to url: URL?) {
+        guard let url else { return }
+        if PageDevToolsScript.isLoopbackDevOrigin(url), committedURL?.webScheme != nil,
+            !PageDevToolsScript.isLoopbackDevOrigin(committedURL)
+        {
+            return
+        }
+        observeDevActivity(at: url)
+    }
+
+    /// The navigation that started came to nothing, so the page still shows the document it had.
+    func devNavigationDidFail() { observeDevActivity(at: committedURL) }
+
+    private func devDocumentDidCommit(at url: URL?) {
+        committedURL = url
+        observeDevActivity(at: url)
+        guard devObservedPageID == enginePage.id else { return }
+        // What the last document met is behind it.
+        devErrors = DevErrors(
+            lastMessage: enginePage.console(after: 0).messages.last?.sequence ?? 0,
+            lastRequest: enginePage.network(after: 0).requests.last?.sequence ?? 0)
+    }
+
+    /// How many distinct errors the local dev page's document met: console errors, and requests to its own origin that
+    /// failed. The rules are `OhmOhmBrowserBridge.loopbackErrorSummary(for:)`'s, less the requests the page canceled.
+    func devErrorCount() -> Int {
+        guard devObservedPageID == enginePage.id, isOpenToAsk else { return 0 }
+        let messages = enginePage.console(after: devErrors.lastMessage).messages
+        let requests = enginePage.network(after: devErrors.lastRequest).requests
+        devErrors.lastMessage = messages.last?.sequence ?? devErrors.lastMessage
+        devErrors.lastRequest = requests.last?.sequence ?? devErrors.lastRequest
+        let origin = committedURL.flatMap(ProbeScript.originString(for:))?.lowercased()
+        for message in messages where message.level == .error {
+            let text = message.text.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !text.isEmpty { devErrors.found.insert(text) }
+        }
+        for request in requests where request.failure != nil || request.status >= 500 {
+            let failure = request.failure?.lowercased() ?? ""
+            guard !failure.contains("abort"), !failure.contains("cancel"),
+                URL(string: request.url).flatMap(ProbeScript.originString(for:))?.lowercased() == origin
+            else { continue }
+            let method = request.method.isEmpty ? "GET" : request.method.uppercased()
+            devErrors.found.insert("\(method) \(request.url) \(request.status)")
+        }
+        return devErrors.found.count
+    }
+
+    // MARK: - Actions - Elements for Ask
+
+    /// Whether the person can point at something on the page for Ask.
+    var offersElements: Bool { !showsFailure && live.documentURL?.webScheme != nil && isOpenToAsk }
+
+    /// Vault-filled documents are inspected apart from the page's own scripts, which could read what runs beside them.
+    private var inspectionWorld: PageScriptWorld {
+        guard let vault = OhmAgentVaultController.active else { return .page }
+        guard let tabID = navigationContext?.tabID, !vault.hasTrackedSecrets(forTab: tabID),
+            !vault.isVaultFilledDocument(forTab: tabID, documentToken: committedNavigationCount)
+        else { return .agent }
+        return .page
+    }
+
+    /// Lets the person point at an element, and hands `onPick` each one they pick: one for a click, and more for as
+    /// long as they hold Shift. `isPickingElement` is already false for the last.
+    func pickElements(_ onPick: @escaping @MainActor (BrowserAskElement) -> Void) {
+        guard offersElements else { return }
+        cancelElementPicking()
+        elementPicker.finish()
+        // The picker's keys go to the page.
+        nativeView.window?.makeFirstResponder(nativeView)
+        let world = inspectionWorld
+        let task = Task { [weak self] in
+            var picks = true
+            while picks, let self {
+                let pick = await self.pick(PageDevToolsScript.pickElementScript(), in: world, within: Self.pickingLimit)
+                guard !Task.isCancelled else { return }
+                let element = await self.element(of: pick, in: world)
+                guard !Task.isCancelled else { return }
+                picks = pick?.continuePicking == true
+                if !picks { self.elementPicking = nil }
+                if pick == nil { self.endPicker(in: world) }
+                if let element, self.offersElements { onPick(element) }
+            }
+        }
+        elementPicking = ElementPicking(task: task, world: world)
+    }
+
+    func cancelElementPicking() {
+        guard let picking = elementPicking else { return }
+        elementPicking = nil
+        picking.task.cancel()
+        endPicker(in: picking.world)
+    }
+
+    /// Asks about the element at `point`, in the page's own points, or lets the person point at one.
+    func askAboutElement(at point: CGPoint?) {
+        guard offersElements else { return }
+        Task { [weak self] in
+            guard let self else { return }
+            let world = inspectionWorld
+            if let point {
+                let script = PageDevToolsScript.pickElementScript(atX: point.x, y: point.y)
+                let pick = await pick(script, in: world, within: Self.inspectionLimit)
+                if let element = await element(of: pick, in: world), offersElements {
+                    elementForAsk = element
+                    element.inspection.selector.map(highlightElement)
+                    return
+                }
+            }
+            pickElements { [weak self] in self?.elementForAsk = $0 }
+        }
+    }
+
+    /// Outlines the element `selector` names for a moment.
+    func highlightElement(_ selector: String) {
+        guard offersElements else { return }
+        let (enginePage, world) = (enginePage, inspectionWorld)
+        Task {
+            _ = await enginePage.evaluate(
+                "return \(PageDevToolsScript.highlightElementScript(selector: selector));", in: world,
+                timeout: Self.inspectionLimit)
+        }
+    }
+
+    private func endPicker(in world: PageScriptWorld) {
+        let enginePage = enginePage
+        Task {
+            _ = await enginePage.evaluate(
+                "return \(PageDevToolsScript.cancelPickingScript());", in: world, timeout: Self.inspectionLimit)
+        }
+    }
+
+    private func pick(_ script: String, in world: PageScriptWorld, within limit: Duration) async -> PageDevToolsPick? {
+        let answer = await enginePage.evaluate("return await (\(script));", in: world, timeout: limit)
+        guard let json = answer?.json else { return nil }
+        let secrets = navigationContext.map { OhmAgentVaultController.active?.recentSecrets(forTab: $0.tabID) ?? [] }
+        return PageDevToolsScript.parsePick(
+            from: try? JSONSerialization.jsonObject(with: Data(json.utf8)), knownSecrets: secrets ?? [])
+    }
+
+    private func element(of pick: PageDevToolsPick?, in world: PageScriptWorld) async -> BrowserAskElement? {
+        guard let pick, let inspection = pick.inspection else { return nil }
+        let (tabID, address) = (navigationContext?.tabID, linkToCopy?.url?.absoluteString)
+        var element = BrowserAskElement(tabID: tabID, spaceID: spaceID, address: address, inspection: inspection)
+        // A picture can't be redacted, so none is taken beside a filled secret.
+        if world == .page, let crop = pick.crop, let picture = await picture(of: crop) {
+            element.picture = await BrowserAskAttachment(picture: picture, named: element.name)
+        }
+        return element
+    }
+
+    /// Pictures `crop`, in the page's own points, or answers nil once that takes too long.
+    private func picture(of crop: PageDevToolsBounds) async -> Data? {
+        let area = CGRect(
+            x: crop.x * pageZoom + contentOrigin.x, y: crop.y * pageZoom + contentOrigin.y,
+            width: crop.width * pageZoom, height: crop.height * pageZoom
+        ).intersection(nativeView.bounds)
+        guard !area.isEmpty else { return nil }
+        return await withCheckedContinuation { continuation in
+            var waiting: CheckedContinuation<Data?, Never>? = continuation
+            let finish: @MainActor (Data?) -> Void = {
+                waiting?.resume(returning: $0)
+                waiting = nil
+            }
+            enginePage.capture(area: area, completion: finish)
+            Task {
+                try? await Task.sleep(for: Self.pictureLimit)
+                finish(nil)
+            }
+        }
     }
 
     // MARK: - Actions - Reader and info bars
@@ -770,6 +1022,7 @@ final class BrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
         linkDrag?.cancel()
         isRegionCapturePresented = false
         elementPicker.finish()
+        cancelElementPicking()
         if let url, let webKit = webKitAdapter {
             webKit.contentRuleSession.navigating(to: url, in: webKit.webView)
             if webKit.ownsUserContentController {

@@ -38,6 +38,7 @@ struct AskComposer {
     var page: BrowserAskPageContext?
     var tabs: [UUID] = []
     var quotes: [ChatQuote] = []
+    var elements: [BrowserAskElement] = []
     var files: [BrowserAskAttachment] = []
     var omitsPage = false
     var takenOut = BrowserAskTakenOut()
@@ -1131,6 +1132,28 @@ final class AskSessionStore {
     func quotes(for id: UUID?) -> [ChatQuote] { composers[id]?.quotes ?? [] }
     func setQuotes(_ quotes: [ChatQuote], for id: UUID?) { composers[id, default: .init()].quotes = quotes }
 
+    func elements(for id: UUID?) -> [BrowserAskElement] { composers[id]?.elements ?? [] }
+    func setElements(_ elements: [BrowserAskElement], for id: UUID?) {
+        composers[id, default: .init()].elements = elements
+    }
+
+    /// Adds an element picked for composer `id`, a chat or the Space of a new one, in place of the same one picked
+    /// before. Its sources are checked against the folder the chat works in.
+    func attach(_ element: BrowserAskElement, for id: UUID?) {
+        let element = element.located(in: localFolder(of: id))
+        let others = elements(for: id).filter {
+            $0.tabID != element.tabID || $0.address != element.address
+                || $0.inspection.selector != element.inspection.selector
+        }
+        setElements(others + [element], for: id)
+    }
+
+    /// The folder on this Mac that composer `id`, a chat or the Space of a new one, works in.
+    func localFolder(of id: UUID?) -> String? {
+        guard let thread = id.flatMap(threadMetadata) else { return startingFolder(in: id) }
+        return thread.hostDeviceID == nil ? thread.workspacePath : nil
+    }
+
     func omitsPage(for id: UUID?) -> Bool {
         id.flatMap(threadMetadata)?.omitsPage ?? composers[id]?.omitsPage ?? false
     }
@@ -1562,7 +1585,7 @@ final class AskSessionStore {
             && (thread.workspacePath == nil || thread.workspacePath == lastFolders[thread.spaceID])
             && draft(for: thread.id).allSatisfy(\.isWhitespace) && composers[thread.id]?.page == nil
             && attachedTabs(for: thread.id).isEmpty && attachments(for: thread.id).isEmpty
-            && thread.queue.isEmpty
+            && elements(for: thread.id).isEmpty && thread.queue.isEmpty
     }
 
     func setWorkspace(_ path: String?, for id: UUID) {
@@ -1705,7 +1728,7 @@ final class AskSessionStore {
     }
 
     private static func saysSomething(_ prompt: String, _ page: BrowserAskPageContext?) -> Bool {
-        !prompt.isEmpty || page?.quotes?.isEmpty == false
+        !prompt.isEmpty || page?.quotes?.isEmpty == false || page?.elements?.isEmpty == false
     }
 
     func start(_ request: BrowserAskTurnRequest, tries: Int = 0, allowOffload: Bool = true) {
@@ -1754,7 +1777,8 @@ final class AskSessionStore {
                     let lockedSpace = knownSpaceIDs.contains { isSpaceLocked($0) }
                     let hasLocalFolder = request.workspacePath?.isEmpty == false
                     let hasBoundTab = (currentThread?.boundTabID != nil) || (request.boundTabID != nil)
-                    let hasAttachments = !request.attachments.isEmpty
+                    // What a picked element names is on this Mac.
+                    let hasAttachments = !request.attachments.isEmpty || request.page?.elements?.isEmpty == false
                     if !hasUnresolvedSpace, !hasBoundTab, !hasAttachments,
                         let target = offloadTarget(
                             forSpaceID: request.spaceID,
@@ -1881,7 +1905,8 @@ final class AskSessionStore {
         guard thread.omitsPage, let page = turn.attachedPage, page.selection == nil else { return turn.attachedPage }
         var rest = BrowserAskPageContext(link: nil, title: "", sources: page.tabs)
         rest.quotes = page.quotes
-        return page.tabs.isEmpty && turn.quotes.isEmpty ? nil : rest
+        rest.elements = page.elements
+        return page.tabs.isEmpty && turn.quotes.isEmpty && page.elements?.isEmpty != false ? nil : rest
     }
 
     func continueTurn(_ turnID: UUID, in id: UUID) {

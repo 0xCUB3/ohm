@@ -22,6 +22,8 @@ extension BrowserPage: WKNavigationDelegate {
         mediaSessionCoordinator?.prepareForNavigation()
         pictureInPicture?.invalidate()
         elementPicker.finish()
+        cancelElementPicking()
+        devNavigationDidStart(to: webView.url)
         isAwaitingPopupNavigation = false
         beginBlockedPopupNavigation()
         beginGeolocationNavigation()
@@ -343,6 +345,7 @@ extension BrowserPage: WKNavigationDelegate {
             navigationHistory.clearPendingLink()
             linkHover?.didFailNavigation()
             linkDrag?.didFinishNavigation()
+            devNavigationDidFail()
         }
         httpAuthenticationSession.authenticationFailed()
         recordNavigationFailure(
@@ -363,6 +366,7 @@ extension BrowserPage: WKNavigationDelegate {
             navigationHistory.clearPendingLink()
             linkHover?.didFailNavigation()
             linkDrag?.didFinishNavigation()
+            devNavigationDidFail()
         }
         httpAuthenticationSession.authenticationFailed()
         recordNavigationFailure(
