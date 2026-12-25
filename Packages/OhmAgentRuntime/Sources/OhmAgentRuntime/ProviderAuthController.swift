@@ -60,7 +60,6 @@ public final class ProviderAuthController {
         public let gcpLocation: String?
         public let apiKey: String?
         public let hasSavedAPIKey: Bool
-
         public var providerKind: ProviderKind? { ProviderKind(rawValue: baseKindID) }
         public var codexAuthMethod: CodexAuthMethod { CodexAuthMethod(rawValue: method) ?? .chatgpt }
         public var claudeAuthMethod: ClaudeAuthMethod? { ClaudeAuthMethod(rawValue: method) }
@@ -73,8 +72,9 @@ public final class ProviderAuthController {
             (self.providerID, self.baseKindID, self.executablePath, self.method) = (
                 providerID, baseKindID, executablePath, method
             )
-            (self.homePath, self.gcpProject, self.gcpLocation) = (homePath, gcpProject, gcpLocation)
-            (self.apiKey, self.hasSavedAPIKey) = (apiKey, hasSavedAPIKey)
+            (self.homePath, self.gcpProject, self.gcpLocation, self.apiKey, self.hasSavedAPIKey) = (
+                homePath, gcpProject, gcpLocation, apiKey, hasSavedAPIKey
+            )
         }
     }
 
@@ -93,9 +93,7 @@ public final class ProviderAuthController {
     final class ProcessBox: Sendable {
         private let state = Mutex(ProcessState())
 
-        deinit {
-            Self.closeAndTerminate(state.withLock { Self.take(&$0) })
-        }
+        deinit { Self.closeAndTerminate(state.withLock { Self.take(&$0) }) }
 
         func beginGeneration() -> (generation: UInt64, previous: ProcessHandle) {
             state.withLock { s in
@@ -114,8 +112,7 @@ public final class ProviderAuthController {
             let (attached, old) = state.withLock { s -> (Bool, ProcessHandle) in
                 guard s.generation == generation else { return (false, ProcessHandle(pid: 0, stdinFD: -1)) }
                 let previous = Self.take(&s)
-                s.pid = pid
-                s.stdinFD = stdinFD
+                (s.pid, s.stdinFD) = (pid, stdinFD)
                 return (true, previous)
             }
             if attached { Self.terminateAsync(old) }
@@ -136,8 +133,9 @@ public final class ProviderAuthController {
 
         @discardableResult
         func writeLine(_ line: String, expectedGeneration: UInt64, timeoutSeconds: TimeInterval = 2.0) -> Bool {
-            guard let data = (line + "\n").data(using: .utf8) else { return false }
-            return writeData(data, expectedGeneration: expectedGeneration, timeoutSeconds: timeoutSeconds)
+            (line + "\n").data(using: .utf8).map {
+                writeData($0, expectedGeneration: expectedGeneration, timeoutSeconds: timeoutSeconds)
+            } ?? false
         }
 
         @discardableResult
@@ -145,14 +143,13 @@ public final class ProviderAuthController {
             id: String? = nil, method: String, params: [String: Any] = [:],
             expectedGeneration: UInt64, timeoutSeconds: TimeInterval = 2.0
         ) -> Bool {
-            guard let data = Self.jsonRPCData(id: id, method: method, params: params) else { return false }
-            return writeData(data, expectedGeneration: expectedGeneration, timeoutSeconds: timeoutSeconds)
+            Self.jsonRPCData(id: id, method: method, params: params).map {
+                writeData($0, expectedGeneration: expectedGeneration, timeoutSeconds: timeoutSeconds)
+            } ?? false
         }
 
         private func writeData(_ data: Data, expectedGeneration: UInt64, timeoutSeconds: TimeInterval) -> Bool {
-            let dupFD = state.withLock { s -> Int32 in
-                guard s.generation == expectedGeneration, s.stdinFD >= 0 else { return -1 }
-                return dup(s.stdinFD)
+            let dupFD = state.withLock { s in s.generation == expectedGeneration && s.stdinFD >= 0 ? dup(s.stdinFD) : -1
             }
             guard dupFD >= 0 else { return false }
             defer { close(dupFD) }
@@ -177,7 +174,6 @@ public final class ProviderAuthController {
             guard cloexec != -1 else { return false }
             SubprocessLifecycle.disableSigpipe(fd: fd)
             guard SubprocessLifecycle.setNonBlocking(fd: fd) else { return false }
-
             let deadline = SubprocessLifecycle.deadline(after: timeoutSeconds)
             return data.withUnsafeBytes { raw in
                 guard let base = raw.baseAddress else { return false }
@@ -191,9 +187,9 @@ public final class ProviderAuthController {
                     }
                     if n == 0 || (errno != EINTR && errno != EAGAIN && errno != EWOULDBLOCK) { return false }
                     if errno == EINTR { continue }
-                    let pollMs = SubprocessLifecycle.remainingMilliseconds(until: deadline, cap: 50)
                     var pfd = pollfd(fd: fd, events: Int16(POLLOUT), revents: 0)
-                    let ready = Darwin.poll(&pfd, 1, pollMs)
+                    let ready = Darwin.poll(
+                        &pfd, 1, SubprocessLifecycle.remainingMilliseconds(until: deadline, cap: 50))
                     if (ready < 0 && errno != EINTR)
                         || (ready > 0 && (pfd.revents & Int16(POLLERR | POLLHUP | POLLNVAL)) != 0)
                     {
@@ -205,10 +201,7 @@ public final class ProviderAuthController {
         }
 
         private static func take(_ s: inout ProcessState) -> ProcessHandle {
-            defer {
-                s.pid = 0
-                s.stdinFD = -1
-            }
+            defer { (s.pid, s.stdinFD) = (0, -1) }
             return ProcessHandle(pid: s.pid, stdinFD: s.stdinFD)
         }
 
@@ -302,12 +295,10 @@ public final class ProviderAuthController {
 
     private func beginSignIn(_ request: SignInRequest, onComplete: @escaping @MainActor () async -> Void) {
         let generation = teardownAndAdvanceGeneration()
-        activeProviderID = request.providerID
-        activeRequest = request
-        activeCompletion = onComplete
-        inputKind = .code
+        (activeProviderID, activeRequest, activeCompletion, inputKind) = (
+            request.providerID, request, onComplete, .code
+        )
         resetUI(phase: .starting, status: "Starting sign-in…")
-
         switch request.providerKind {
         case .antigravity: startAntigravitySignIn(request, generation: generation, onComplete: onComplete)
         case .codex: startCodexSignIn(request, generation: generation, onComplete: onComplete)
@@ -317,13 +308,12 @@ public final class ProviderAuthController {
     }
 
     public func submitInput(_ raw: String) {
-        guard acceptsInput else { return }
-        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, isBusy, !isSigningOut, let request = activeRequest else { return }
-
+        guard acceptsInput, let trimmed = SubprocessLifecycle.sanitizedNonEmpty(raw), isBusy, !isSigningOut,
+            let request = activeRequest
+        else { return }
+        let generation = flowGeneration
         if request.providerKind == .codex, inputKind == .apiKey {
             let onComplete = activeCompletion ?? {}
-            let generation = flowGeneration
             resetUI(phase: .verifying, status: "Verifying OpenAI API key…")
             flowTask?.cancel()
             processBox.detachAndTerminateAsync(ifGeneration: generation)
@@ -333,7 +323,6 @@ public final class ProviderAuthController {
             }
             return
         }
-
         let payload: String
         if request.providerKind == .antigravity {
             guard let code = Self.extractAntigravityLoginCode(from: trimmed) else {
@@ -348,14 +337,12 @@ public final class ProviderAuthController {
             }
             payload = trimmed
         }
-
-        guard processBox.hasOpenStdin(forGeneration: flowGeneration) else {
+        guard processBox.hasOpenStdin(forGeneration: generation) else {
             errorMessage = "Sign-in session is no longer waiting for a code."
             return
         }
         resetUI(phase: .verifying, status: "Completing sign-in…")
         let box = processBox
-        let generation = flowGeneration
         Task.detached(priority: .userInitiated) { [weak self] in
             guard !box.writeLine(payload, expectedGeneration: generation) else { return }
             await MainActor.run {
@@ -374,7 +361,6 @@ public final class ProviderAuthController {
         let (nextGeneration, detached) = beginCancelGeneration()
         flowGeneration = nextGeneration
         resetUI(phase: .cancelled, status: "Sign-in cancelled.")
-
         guard detached.hasWork else { return }
         Task.detached(priority: .utility) {
             if let loginID, detached.stdinFD >= 0,
@@ -388,9 +374,8 @@ public final class ProviderAuthController {
     }
 
     public func openAuthorizationURL() {
-        guard let url = authorizationURL else { return }
         #if os(macOS)
-            NSWorkspace.shared.open(url)
+            if let url = authorizationURL { NSWorkspace.shared.open(url) }
         #endif
     }
 
@@ -410,10 +395,8 @@ public final class ProviderAuthController {
         homePath: String? = nil, onComplete: @escaping @MainActor () async -> Void
     ) {
         let generation = teardownAndAdvanceGeneration()
-        activeProviderID = providerID
-        isSigningOut = true
+        (activeProviderID, isSigningOut) = (providerID, true)
         resetUI(phase: .verifying, status: "Signing out…")
-
         let task = Task<Void, Never> { [weak self] in
             let errorText = await Task.detached(priority: .userInitiated) {
                 Self.performSignOut(
@@ -421,8 +404,7 @@ public final class ProviderAuthController {
                     executablePath: executablePath, method: method, homePath: homePath)
             }.value
             guard let self else { return }
-            self.isSigningOut = false
-            self.pendingSignOutTask = nil
+            (self.isSigningOut, self.pendingSignOutTask) = (false, nil)
             if let errorText {
                 if self.flowGeneration == generation { self.fail(errorText) }
             } else {
@@ -431,8 +413,7 @@ public final class ProviderAuthController {
             }
             await onComplete()
         }
-        flowTask = task
-        pendingSignOutTask = task
+        (flowTask, pendingSignOutTask) = (task, task)
     }
 
     // MARK: - Actions - Provider Flows
@@ -444,8 +425,10 @@ public final class ProviderAuthController {
         let isGeminiKey = method == AntigravityAuthMethod.geminiAPIKey.rawValue
         let isPlatform = method == AntigravityAuthMethod.agentPlatform.rawValue
         if isGeminiKey || isPlatform {
-            let hasKey = Self.isNonBlank(request.apiKey) || request.hasSavedAPIKey
-            let hasGCP = Self.isNonBlank(request.gcpProject) && Self.isNonBlank(request.gcpLocation)
+            let hasKey = SubprocessLifecycle.sanitizedNonEmpty(request.apiKey) != nil || request.hasSavedAPIKey
+            let hasGCP =
+                SubprocessLifecycle.sanitizedNonEmpty(request.gcpProject) != nil
+                && SubprocessLifecycle.sanitizedNonEmpty(request.gcpLocation) != nil
             guard isGeminiKey ? hasKey : (hasKey || hasGCP) else {
                 return fail(
                     isGeminiKey
@@ -472,47 +455,44 @@ public final class ProviderAuthController {
             executablePath: request.executablePath, label: "Antigravity", linkName: "Google",
             inputPrompt: "Paste code from Antigravity page", successStatus: "Signed in with Google.",
             providerID: request.providerID, generation: generation,
-            extractURL: { Self.extractGoogleAuthURL(from: $0) }, onComplete: onComplete,
-            prepare: {
-                let profileDir = AntigravityProfileSupport.prepareProfile(
-                    instanceID: request.providerID, authMethod: method,
-                    gcpProject: request.gcpProject, gcpLocation: request.gcpLocation)
-                var env = Self.baseEnvironment(stripping: AntigravityProfileSupport.strippedEnvironmentKeys)
-                env.removeValue(forKey: "DISPLAY")
-                env.removeValue(forKey: "WAYLAND_DISPLAY")
-                env.merge(AntigravityProfileSupport.environment(profileDir: profileDir, authMethod: method)) { $1 }
-                return (
-                    ["acp", "--gemini-dir", profileDir.path, "--app-data-dir", "antigravity-acp", "--login"], env,
-                    {
-                        do {
-                            try AntigravityProfileSupport.clearSignedOutMarkerOrThrow(profileDir: profileDir)
-                        } catch {
-                            Self.logger.error(
-                                "Failed to clear Antigravity signed-out marker for \(request.providerID, privacy: .public): \(error.localizedDescription, privacy: .public)"
-                            )
-                            throw error
-                        }
+            extractURL: Self.extractGoogleAuthURL, onComplete: onComplete
+        ) {
+            let profileDir = AntigravityProfileSupport.prepareProfile(
+                instanceID: request.providerID, authMethod: method,
+                gcpProject: request.gcpProject, gcpLocation: request.gcpLocation)
+            var env = Self.baseEnvironment(stripping: AntigravityProfileSupport.strippedEnvironmentKeys)
+            env.removeValue(forKey: "DISPLAY")
+            env.removeValue(forKey: "WAYLAND_DISPLAY")
+            env.merge(AntigravityProfileSupport.environment(profileDir: profileDir, authMethod: method)) { $1 }
+            return (
+                ["acp", "--gemini-dir", profileDir.path, "--app-data-dir", "antigravity-acp", "--login"], env,
+                {
+                    do { try AntigravityProfileSupport.clearSignedOutMarkerOrThrow(profileDir: profileDir) } catch {
+                        Self.logger.error(
+                            "Failed to clear Antigravity signed-out marker for \(request.providerID, privacy: .public): \(error.localizedDescription, privacy: .public)"
+                        )
+                        throw error
                     }
-                )
-            })
+                }
+            )
+        }
     }
 
     private func startClaudeSignIn(
         _ request: SignInRequest, generation: UInt64, onComplete: @escaping @MainActor () async -> Void
     ) {
-        let authMethod = request.claudeAuthMethod
-        let homePath = request.homePath
+        let (authMethod, homePath) = (request.claudeAuthMethod, request.homePath)
         startOAuthFlow(
             executablePath: request.executablePath, label: "Claude", linkName: "Claude",
             inputPrompt: "Paste code from claude.ai", successStatus: "Signed in to Claude.",
             providerID: request.providerID, generation: generation,
-            extractURL: { Self.extractClaudeAuthURL(from: $0) }, onComplete: onComplete,
-            prepare: {
-                var env = Self.baseEnvironment(stripping: [], homeKey: "CLAUDE_CONFIG_DIR", homePath: homePath)
-                // Prevent the CLI from opening a second browser tab while Ohm opens and tracks the URL.
-                env["BROWSER"] = "true"
-                return (["auth", "login"] + (authMethod.map { ["--\($0.rawValue)"] } ?? []), env, nil)
-            })
+            extractURL: Self.extractClaudeAuthURL, onComplete: onComplete
+        ) {
+            var env = Self.baseEnvironment(stripping: [], homeKey: "CLAUDE_CONFIG_DIR", homePath: homePath)
+            // Prevent the CLI from opening a second browser tab while Ohm opens and tracks the URL.
+            env["BROWSER"] = "true"
+            return (["auth", "login"] + (authMethod.map { ["--\($0.rawValue)"] } ?? []), env, nil)
+        }
     }
 
     private func startOAuthFlow(
@@ -524,37 +504,33 @@ public final class ProviderAuthController {
         let box = processBox
         statusMessage = "Starting \(label) sign-in…"
         flowTask = Task { [weak self] in
-            let prepared = await Task.detached(priority: .userInitiated) {
+            let (child, onSuccess) = await Task.detached(priority: .userInitiated) {
                 let (arguments, environment, onSuccess) = prepare()
-                let child = Self.spawnAndAttach(
-                    executablePath: executablePath, arguments: arguments, environment: environment,
-                    separateStderr: false, box: box, generation: generation)
-                return (child, onSuccess)
+                return (
+                    Self.spawnAndAttach(
+                        executablePath: executablePath, arguments: arguments, environment: environment,
+                        separateStderr: false, box: box, generation: generation),
+                    onSuccess
+                )
             }.value
-            let (child, onSuccess) = prepared
             guard let self, self.flowGeneration == generation, !Task.isCancelled else {
                 if let child { close(child.stdout) }
-                box.detachAndTerminateAsync(ifGeneration: generation)
-                return
+                return box.detachAndTerminateAsync(ifGeneration: generation)
             }
             guard let child else { return self.fail("Could not start \(label) sign-in.") }
             self.statusMessage = "Waiting for \(linkName) sign-in link…"
-
             let exitStatus = await Self.streamLines(
                 from: child.stdout, pid: child.pid, box: box, generation: generation
             ) { [weak self] line in
                 guard let url = extractURL(line) else { return false }
                 await MainActor.run {
                     guard let self, self.recordAuthorizationURL(url, generation: generation) else { return }
-                    self.acceptsInput = true
-                    self.inputKind = .code
-                    self.inputPrompt = inputPrompt
+                    (self.acceptsInput, self.inputKind, self.inputPrompt) = (true, .code, inputPrompt)
                     self.statusMessage = "Open the \(linkName) link and paste the code below."
                     self.openAuthorizationURL()
                 }
                 return false
             }
-
             await MainActor.run {
                 guard self.flowGeneration == generation else { return }
                 self.processBox.detachAndTerminateAsync(ifGeneration: generation)
@@ -574,21 +550,14 @@ public final class ProviderAuthController {
     ) {
         let apiKey: String?
         if request.codexAuthMethod == .apiKey {
-            let trimmed = request.apiKey?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            guard !trimmed.isEmpty else {
-                phase = .waiting
-                acceptsInput = true
-                inputKind = .apiKey
-                inputPrompt = "OpenAI API key"
+            guard let trimmed = SubprocessLifecycle.sanitizedNonEmpty(request.apiKey) else {
+                (phase, acceptsInput, inputKind, inputPrompt) = (.waiting, true, .apiKey, "OpenAI API key")
                 statusMessage = "Enter an OpenAI API key to connect Codex."
                 return
             }
-            apiKey = trimmed
-            phase = .verifying
-            statusMessage = "Verifying OpenAI API key…"
+            (apiKey, phase, statusMessage) = (trimmed, .verifying, "Verifying OpenAI API key…")
         } else {
-            apiKey = nil
-            statusMessage = "Starting ChatGPT sign-in…"
+            (apiKey, statusMessage) = (nil, "Starting ChatGPT sign-in…")
         }
         flowTask = Task { [weak self] in
             await self?.runCodexFlow(request: request, apiKey: apiKey, generation: generation, onComplete: onComplete)
@@ -599,10 +568,8 @@ public final class ProviderAuthController {
         request: SignInRequest, apiKey: String?, generation: UInt64,
         onComplete: @escaping @MainActor () async -> Void
     ) async {
-        let box = processBox
-        let homePath = request.homePath
-        let executablePath = request.executablePath
-        let isAPIKey = apiKey != nil
+        let (box, isAPIKey) = (processBox, apiKey != nil)
+        let (homePath, executablePath) = (request.homePath, request.executablePath)
         let fallback = isAPIKey ? "Codex did not accept the API key." : "Codex sign-in did not complete."
         let child = await Task.detached(priority: .userInitiated) { () -> SubprocessLifecycle.SpawnedChild? in
             guard box.isCurrent(generation), !Task.isCancelled else { return nil }
@@ -620,7 +587,6 @@ public final class ProviderAuthController {
             box.detachAndTerminateAsync(ifGeneration: generation)
         }
         guard flowGeneration == generation, !Task.isCancelled else { return cleanupChild() }
-
         let initWrote = await Task.detached(priority: .userInitiated) {
             box.writeJSONRPC(
                 id: "init-1", method: "initialize",
@@ -632,7 +598,6 @@ public final class ProviderAuthController {
             if flowGeneration == generation { fail("Could not communicate with Codex.") }
             return
         }
-
         let state = Mutex(CodexStreamResult())
         _ = await Self.streamLines(
             from: child.stdout, pid: child.pid, timeoutSeconds: isAPIKey ? 20.0 : nil,
@@ -650,17 +615,14 @@ public final class ProviderAuthController {
             }
             guard box.isCurrent(generation), let envelope = OhmJSON.parseObject(line) else { return false }
             let idString = (envelope["id"] as? String) ?? (envelope["id"] as? Int).map(String.init)
-            let method = envelope["method"] as? String
             let result = envelope["result"] as? [String: Any]
-
-            switch (idString, method) {
+            switch (idString, envelope["method"] as? String) {
             case ("init-1", _):
-                var loginParams: [String: Any] = ["type": isAPIKey ? "apiKey" : "chatgpt"]
-                if let apiKey { loginParams["apiKey"] = apiKey }
+                var params: [String: Any] = ["type": isAPIKey ? "apiKey" : "chatgpt"]
+                if let apiKey { params["apiKey"] = apiKey }
                 guard box.writeJSONRPC(method: "initialized", expectedGeneration: generation),
                     box.writeJSONRPC(
-                        id: "login-2", method: "account/login/start", params: loginParams,
-                        expectedGeneration: generation)
+                        id: "login-2", method: "account/login/start", params: params, expectedGeneration: generation)
                 else { return failWrite() }
             case ("login-2", _):
                 if let rpcError = envelope["error"] as? [String: Any] {
@@ -676,8 +638,9 @@ public final class ProviderAuthController {
                     state.withLock { ($0.loginID, $0.awaitingCompletion) = (id, true) }
                     await MainActor.run {
                         guard let self, self.recordAuthorizationURL(url, generation: generation) else { return }
-                        self.activeCodexLoginID = id
-                        self.statusMessage = "Finish signing in with ChatGPT in your browser."
+                        (self.activeCodexLoginID, self.statusMessage) = (
+                            id, "Finish signing in with ChatGPT in your browser."
+                        )
                         self.openAuthorizationURL()
                     }
                 }
@@ -691,18 +654,17 @@ public final class ProviderAuthController {
                 }
                 await MainActor.run {
                     guard let self, self.flowGeneration == generation else { return }
-                    self.activeCodexLoginID = nil
-                    self.authorizationURL = nil
-                    self.phase = .verifying
-                    self.statusMessage = "Confirming Codex account…"
+                    (self.activeCodexLoginID, self.authorizationURL, self.phase, self.statusMessage) = (
+                        nil, nil, .verifying, "Confirming Codex account…"
+                    )
                 }
                 return requestAccountRead() ? false : failWrite()
             case ("read-3", _):
                 guard result?["account"] is [String: Any] else {
                     return failStream(
                         isAPIKey
-                            ? "Codex did not confirm the API key sign-in."
-                            : "Codex did not report a signed-in account.")
+                            ? "Codex did not confirm the API key sign-in." : "Codex did not report a signed-in account."
+                    )
                 }
                 state.withLock { $0.succeeded = true }
                 return true
@@ -710,7 +672,6 @@ public final class ProviderAuthController {
             }
             return false
         }
-
         guard flowGeneration == generation else { return }
         processBox.detachAndTerminateAsync(ifGeneration: generation)
         activeCodexLoginID = nil
@@ -727,12 +688,9 @@ public final class ProviderAuthController {
     // MARK: - Helpers - State & Subprocess Runner
 
     func resetUI(phase: Phase, status: String? = nil, error: String? = nil) {
-        self.phase = phase
-        authorizationURL = nil
-        acceptsInput = false
-        inputPrompt = nil
-        statusMessage = status
-        errorMessage = error
+        (self.phase, authorizationURL, acceptsInput, inputPrompt, statusMessage, errorMessage) = (
+            phase, nil, false, nil, status, error
+        )
         if phase != .verifying { didOpenAuthorizationURL = false }
     }
 
@@ -813,17 +771,18 @@ public final class ProviderAuthController {
             var lineBuffer = LineBuffer(maxLineBytes: 4 * 1024 * 1024)
             var readBuf = [UInt8](repeating: 0, count: 8192)
             let deadline = timeoutSeconds.map { Date().addingTimeInterval($0) }
-            let crSet = CharacterSet(charactersIn: "\r")
             let isCancelled: () -> Bool = { !box.isCurrent(generation) || Task.isCancelled }
             var stoppedEarly = false
 
             func handle(_ data: Data) async -> Bool {
-                let line = String(decoding: data, as: UTF8.self).trimmingCharacters(in: crSet)
-                guard !line.isEmpty else { return false }
-                return await onLine(line)
+                var slice = data[...]
+                while slice.first == 0x0D { slice = slice.dropFirst() }
+                while slice.last == 0x0D { slice = slice.dropLast() }
+                guard !slice.isEmpty else { return false }
+                return await onLine(String(decoding: slice, as: UTF8.self))
             }
 
-            while !isCancelled() {
+            while !isCancelled(), !stoppedEarly {
                 if let deadline, Date() >= deadline {
                     stoppedEarly = true
                     break
@@ -845,24 +804,19 @@ public final class ProviderAuthController {
                         break
                     }
                 }
-                if stoppedEarly { break }
             }
-
             if !stoppedEarly, !isCancelled(), let remainder = lineBuffer.takeRemainder(), !remainder.isEmpty {
                 _ = await handle(remainder)
             }
             if stoppedEarly || isCancelled() { box.detachAndTerminateAsync(ifGeneration: generation) }
-            var status: Int32 = 0
-            var waited: pid_t = 0
+            var (status, waited): (Int32, pid_t) = (0, 0)
             let postEOFGrace = Date().addingTimeInterval(2.0)
             let reapDeadline = deadline.map { min($0, postEOFGrace) } ?? postEOFGrace
             while true {
                 waited = waitpid(pid, &status, WNOHANG)
                 if waited == pid || (waited < 0 && errno != EINTR) { break }
                 if isCancelled() || Date() >= reapDeadline {
-                    if let detached = box.detach(ifGeneration: generation), detached.stdinFD >= 0 {
-                        close(detached.stdinFD)
-                    }
+                    if let d = box.detach(ifGeneration: generation), d.stdinFD >= 0 { close(d.stdinFD) }
                     SubprocessLifecycle.terminateProcessGroup(pid: pid)
                     repeat { waited = waitpid(pid, &status, 0) } while waited < 0 && errno == EINTR
                     break
@@ -912,68 +866,54 @@ public final class ProviderAuthController {
     nonisolated private static func baseEnvironment(
         stripping keys: Set<String>, homeKey: String? = nil, homePath: String? = nil
     ) -> [String: String] {
-        let extra: [String: String] =
-            if let homeKey, let expanded = HarnessDiscovery.expandTildePath(homePath) { [homeKey: expanded] } else {
-                [:]
-            }
+        let extra = homeKey.flatMap { key in HarnessDiscovery.expandTildePath(homePath).map { [key: $0] } } ?? [:]
         return SubprocessLifecycle.loginEnvironment(extra: extra, stripping: keys, caseInsensitiveStrip: true)
     }
 
     // MARK: - Helpers - Parsing
 
-    nonisolated private static func isNonBlank(_ raw: String?) -> Bool {
-        !(raw?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "").isEmpty
-    }
-
-    nonisolated private static func stripANSIEscapes(_ text: String) -> String {
-        text.replacing(
-            /\u{001B}(?:\][^\u{0007}\u{001B}]*(?:\u{0007}|\u{001B}\\)|\[[0-9;?]*[ -\/]*[@-~])/, with: "")
-    }
-
-    nonisolated private static func trimTrailingPunctuation(_ raw: Substring) -> String {
-        var candidate = String(raw)
-        while let last = candidate.last, ".,;:!?)>]\'\"".contains(last) { candidate.removeLast() }
-        return candidate
-    }
-
     nonisolated private static func validatedHTTPSHost(_ url: URL) -> String? {
-        guard url.scheme == "https", url.user == nil, url.password == nil else { return nil }
-        return url.host?.lowercased()
+        url.scheme == "https" && url.user == nil && url.password == nil ? url.host?.lowercased() : nil
     }
 
     nonisolated private static func hostMatches(_ host: String, domains: [String]) -> Bool {
         domains.contains { host == $0 || host.hasSuffix("." + $0) }
     }
 
+    nonisolated private static func firstHTTPSURL(
+        in line: String, matching pattern: Regex<Substring>, accepts: (URL, String) -> Bool
+    ) -> URL? {
+        let cleaned = line.replacing(
+            /\u{001B}(?:\][^\u{0007}\u{001B}]*(?:\u{0007}|\u{001B}\\)|\[[0-9;?]*[ -\/]*[@-~])/, with: "")
+        for match in cleaned.matches(of: pattern) {
+            var candidate = String(match.output)
+            while let last = candidate.last, ".,;:!?)>]\'\"".contains(last) { candidate.removeLast() }
+            if let url = URL(string: candidate), let host = validatedHTTPSHost(url), accepts(url, host) { return url }
+        }
+        return nil
+    }
+
     nonisolated public static func extractGoogleAuthURL(from line: String) -> URL? {
-        guard let match = stripANSIEscapes(line).firstMatch(of: /https:\/\/accounts\.google\.com\/\S+/),
-            let url = URL(string: trimTrailingPunctuation(match.output)),
-            validatedHTTPSHost(url) == "accounts.google.com"
-        else { return nil }
-        return url
+        firstHTTPSURL(in: line, matching: /https:\/\/accounts\.google\.com\/\S+/) { _, host in
+            host == "accounts.google.com"
+        }
     }
 
     nonisolated public static func extractClaudeAuthURL(from line: String) -> URL? {
-        for match in stripANSIEscapes(line).matches(of: /https:\/\/\S+/) {
-            guard let url = URL(string: trimTrailingPunctuation(match.output)),
-                let host = validatedHTTPSHost(url),
-                hostMatches(host, domains: ["claude.ai", "claude.com", "anthropic.com"]),
-                url.path.lowercased().contains(/^\/(?:oauth|authorize|login)(?:\/|$)/)
-            else { continue }
-            return url
+        firstHTTPSURL(in: line, matching: /https:\/\/\S+/) { url, host in
+            hostMatches(host, domains: ["claude.ai", "claude.com", "anthropic.com"])
+                && url.path.lowercased().contains(/^\/(?:oauth|authorize|login)(?:\/|$)/)
         }
-        return nil
     }
 
     nonisolated public static func extractCodexAuthURL(from raw: String) -> URL? {
         guard let url = URL(string: raw.trimmingCharacters(in: .whitespacesAndNewlines)),
             let host = validatedHTTPSHost(url)
         else { return nil }
-        if host == "auth.openai.com" { return url }
-        guard hostMatches(host, domains: ["openai.com", "chatgpt.com"]),
-            url.path.lowercased().contains(/^\/(?:oauth|authorize|login|auth)(?:\/|$)/)
-        else { return nil }
-        return url
+        return host == "auth.openai.com"
+            || (hostMatches(host, domains: ["openai.com", "chatgpt.com"])
+                && url.path.lowercased().contains(/^\/(?:oauth|authorize|login|auth)(?:\/|$)/))
+            ? url : nil
     }
 
     nonisolated public static func extractAntigravityLoginCode(from raw: String) -> String? {

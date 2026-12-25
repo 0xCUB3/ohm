@@ -7,8 +7,7 @@ import Synchronization
 /// Supports `agy`, `antigravity-acp`, `opencode acp`, `gemini --experimental-acp`, `goose acp`,
 /// or any custom ACP-compliant agent binary, attaching Ohm's `AF_UNIX` MCP server via `session/new`.
 public actor ACPHarness: WarmSessionHarness {
-    public nonisolated let kind: HarnessKind = .acp
-    public nonisolated let offers = HarnessOffers()
+    // MARK: - Types
 
     struct WarmKey: WarmSessionKey {
         let workingDirectoryPath: String
@@ -18,22 +17,18 @@ public actor ACPHarness: WarmSessionHarness {
         let persistSession: Bool
 
         init(request: HarnessRequest) {
-            self.workingDirectoryPath = request.spawnDirectory.path
-            self.mcpSocketPath = request.mcpSocketPath
-            self.mcpNonce = request.mcpNonce
-            self.permissionMode = request.effectivePermissionMode
-            self.persistSession = request.persistSession
+            workingDirectoryPath = request.spawnDirectory.path
+            (mcpSocketPath, mcpNonce) = (request.mcpSocketPath, request.mcpNonce)
+            (permissionMode, persistSession) = (request.effectivePermissionMode, request.persistSession)
         }
     }
 
-    /// The JSON-RPC line to a running agent.
     struct Connection: Sendable {
         let child: SubprocessLifecycle.PersistentChild
         var readBuffer = LineBuffer()
         var nextRPCID = 1
     }
 
-    /// A setting a session advertises, with the values it takes.
     struct ConfigOption: Sendable, Equatable {
         let id: String?
         let category: String?
@@ -41,11 +36,11 @@ public actor ACPHarness: WarmSessionHarness {
         let values: [String]
 
         init(_ option: [String: Any]) {
-            id = option["id"] as? String
-            category = option["category"] as? String
-            current = option["currentValue"] as? String
-            let entries = option["options"] as? [[String: Any]] ?? []
-            values = entries.flatMap { $0["options"] as? [[String: Any]] ?? [$0] }.compactMap { $0["value"] as? String }
+            (id, category, current) = (
+                option["id"] as? String, option["category"] as? String, option["currentValue"] as? String
+            )
+            values = (option["options"] as? [[String: Any]] ?? [])
+                .flatMap { $0["options"] as? [[String: Any]] ?? [$0] }.compactMap { $0["value"] as? String }
         }
 
         static func all(in reply: [String: Any]) -> [ConfigOption] {
@@ -58,7 +53,6 @@ public actor ACPHarness: WarmSessionHarness {
         var connection: Connection
         let sessionID: String
         let supportsLoadSession: Bool
-        /// Whether the agent already has Ohm's instructions, from an earlier turn or in the session it loaded.
         var hasInstructions: Bool
         var didFallbackFromResume: Bool
         let initialModelID: String?
@@ -76,26 +70,21 @@ public actor ACPHarness: WarmSessionHarness {
             key: WarmKey, connection: Connection, sessionID: String, reply: [String: Any],
             supportsLoadSession: Bool, didLoad: Bool, didFallbackFromResume: Bool
         ) {
-            self.key = key
-            self.connection = connection
-            self.sessionID = sessionID
-            self.supportsLoadSession = supportsLoadSession
-            hasInstructions = didLoad
-            self.didFallbackFromResume = didFallbackFromResume
+            (self.key, self.connection, self.sessionID) = (key, connection, sessionID)
+            (self.supportsLoadSession, hasInstructions, self.didFallbackFromResume) = (
+                supportsLoadSession, didLoad, didFallbackFromResume
+            )
             initialModelID = ACPHarness.currentModel(in: reply)
             resolvedModelID = initialModelID
             options = ConfigOption.all(in: reply)
-            appliedEffortValue = ACPHarness.effortOption(in: options)?.current?
-                .trimmingCharacters(in: .whitespacesAndNewlines)
+            appliedEffortValue = SubprocessLifecycle.sanitizedNonEmpty(ACPHarness.effortOption(in: options)?.current)
         }
     }
 
-    /// One turn's request, its clock, and whether Guard turned an action of it down.
     private final class TurnContext {
         let request: HarnessRequest
         let clock = ActivityClock()
         var deniedPermission = false
-
         init(request: HarnessRequest) { self.request = request }
     }
 
@@ -104,486 +93,10 @@ public actor ACPHarness: WarmSessionHarness {
         let message: String
     }
 
-    // MARK: - Variables
+    // MARK: - Static Variables
 
-    private let executablePath: String
-    private let arguments: [String]
-    public nonisolated let displayName: String
-    private let ohmExecutablePath: String
-    private let ohmMCPBaseArgs: [String]
-    private let idleTimeoutSeconds: TimeInterval
-    private let authMethodID: String?
-    private let extraEnvironment: [String: String]
-    private let strippedEnvironmentKeys: Set<String>
-    /// Nil for an agent Ohm can't hold in Guard, which then only runs in Full Access.
-    private let guardSetup: ACPGuard?
-    var warm: WarmSessionState<WarmSession>
-    public private(set) var lastSessionID: String?
-
-    public func canResumeSession(sessionID: UUID) async -> Bool {
-        warm.savedSessionIDs[sessionID] != nil
-    }
-
-    // MARK: - Initializers
-
-    init(
-        executablePath: String,
-        arguments: [String] = [],
-        displayName: String = "ACP",
-        ohmExecutablePath: String = "ohm",
-        ohmMCPBaseArgs: [String] = ["mcp"],
-        idleTimeoutSeconds: TimeInterval = 180.0,
-        warmIdleTimeoutSeconds: TimeInterval = 600.0,
-        spareWarmIdleTimeoutSeconds: TimeInterval = 90.0,
-        authMethodID: String? = nil,
-        extraEnvironment: [String: String] = [:],
-        strippedEnvironmentKeys: Set<String> = [],
-        guardSetup: ACPGuard?
-    ) {
-        self.executablePath = executablePath
-        self.arguments = arguments
-        self.displayName = displayName
-        self.ohmExecutablePath = ohmExecutablePath
-        self.ohmMCPBaseArgs = ohmMCPBaseArgs
-        self.idleTimeoutSeconds = max(1.0, idleTimeoutSeconds)
-        self.authMethodID = authMethodID
-        self.extraEnvironment = extraEnvironment
-        self.strippedEnvironmentKeys = strippedEnvironmentKeys
-        self.guardSetup = guardSetup
-        warm = WarmSessionState(idleTimeout: warmIdleTimeoutSeconds, spareIdleTimeout: spareWarmIdleTimeoutSeconds)
-    }
-
-    // MARK: - Actions - Lifecycle
-
-    public func prewarm(request: HarnessRequest) async {
-        guard request.persistSession, warm.streamTask == nil, canRun(request) else { return }
-        let key = WarmKey(request: request)
-        let resumeID = resumeID(for: request)
-        await prewarm(key: key) { harness in
-            guard case .success(let child) = harness.spawnAgent(for: request) else { return nil }
-            await harness.countSpawn()
-            let turn = TurnContext(request: request)
-            let watchdog = Self.startPrewarmWatchdog(
-                pid: child.pid, clock: turn.clock, idleTimeout: harness.idleTimeoutSeconds)
-            defer { watchdog.cancel() }
-            do throws(CallError) {
-                var session = try await harness.prepareSession(
-                    on: Connection(child: child), key: key, resumeID: resumeID, in: turn)
-                try await harness.applyModelAndEffort(to: &session, in: turn)
-                await harness.record(session, for: request)
-                return session
-            } catch {
-                SubprocessLifecycle.closeAndReap(child)
-                return nil
-            }
-        }
-    }
-
-    private nonisolated var refusal: String {
-        "Ohm can't stop \(displayName) from changing files or running commands, so it only runs in Full Access, in a folder you choose."
-    }
-
-    private nonisolated func canRun(_ request: HarnessRequest) -> Bool {
-        guardSetup != nil || request.effectivePermissionMode == .fullAccess
-    }
-
-    public func start(request: HarnessRequest) async -> AsyncStream<HarnessEvent> {
-        guard canRun(request) else { return failedStream(refusal) }
-        let key = WarmKey(request: request)
-        guard let generation = await beginTurn(key: key) else { return AsyncStream { $0.finish() } }
-        let resumeID = resumeID(for: request)
-        let explicitResume = request.explicitResumeID
-        let resumed = takeWarmSession(key: key) { explicitResume == nil || explicitResume == $0.sessionID }
-        let child: SubprocessLifecycle.PersistentChild
-        if let resumed {
-            child = resumed.child
-        } else {
-            switch spawnAgent(for: request) {
-            case .success(let spawned):
-                child = spawned
-                countSpawn()
-            case .failure(let error):
-                return failedStream("posix_spawn failed for \(displayName) (\(error.status))")
-            }
-        }
-        // The actor knows the PID before any blocking read, so stop() can always kill a child that hangs mid-handshake.
-        let liveTurn = InterruptibleTurn(child: child)
-        setTurn(liveTurn, pid: child.pid)
-        return AsyncStream { continuation in
-            self.warm.streamTask = Task.detached {
-                await self.runTurn(
-                    request, key: key, resumed: resumed, child: child, resumeID: resumeID, liveTurn: liveTurn,
-                    generation: generation, continuation: continuation)
-            }
-        }
-    }
-
-    private nonisolated func runTurn(
-        _ request: HarnessRequest, key: WarmKey, resumed: WarmSession?, child: SubprocessLifecycle.PersistentChild,
-        resumeID: String?, liveTurn: InterruptibleTurn, generation: Int,
-        continuation: AsyncStream<HarnessEvent>.Continuation
-    ) async {
-        let turn = TurnContext(request: request)
-        let watchdog = turn.clock.watchTurn(request, pid: child.pid, timeoutSeconds: idleTimeoutSeconds)
-        var parkedSession: WarmSession?
-        var outcome: HarnessEvent?
-        do throws(CallError) {
-            var session =
-                if let resumed {
-                    resumed
-                } else {
-                    try await prepareSession(on: Connection(child: child), key: key, resumeID: resumeID, in: turn)
-                }
-            liveTurn.allowInterrupt([
-                "jsonrpc": "2.0", "method": "session/cancel", "params": ["sessionId": session.sessionID],
-            ])
-            await record(session, for: request)
-            try await applyModelAndEffort(to: &session, in: turn)
-            if let resolvedModelID = session.resolvedModelID, !resolvedModelID.isEmpty {
-                continuation.yield(.modelResolved(resolvedModelID))
-            }
-            if !session.hasInstructions { await noteTold(request) }
-            let told = await telling(request)
-            var promptText =
-                session.hasInstructions
-                ? told.userMessageForPersistentTurn
-                : Self.combinedPrompt(
-                    for: session.didFallbackFromResume ? told.withPrompt(told.fallbackPrompt) : told)
-            // A slash command can name another agent or run a shell of its own, so only Full Access has them.
-            if told.effectivePermissionMode != .fullAccess, promptText.drop(while: \.isWhitespace).hasPrefix("/") {
-                promptText = "## User Request\n\(promptText)"
-            }
-            let parts =
-                told.commandParts.map { command in
-                    [
-                        command.words, session.hasInstructions ? nil : told.staticResolvedSystemInstructions,
-                        command.context,
-                    ]
-                    .compactMap(\.self)
-                } ?? [promptText]
-            var updates = SessionUpdates()
-            var work = AgentWorkReader()
-            let result = try await call(
-                "session/prompt",
-                ["sessionId": session.sessionID, "prompt": parts.map { ["type": "text", "text": $0] }],
-                on: &session.connection, in: turn
-            ) { notification in
-                for event in updates.events(from: notification) + work.acp(notification) {
-                    continuation.yield(event)
-                }
-            }
-            let wasInterrupted = liveTurn.wasInterrupted
-            await noteTold(told, ifHeard: !wasInterrupted)
-            if updates.finalText.isEmpty, let resultText = result["text"] as? String, !resultText.isEmpty {
-                updates.finalText = resultText
-                continuation.yield(.textDelta(resultText))
-            }
-            outcome = Self.outcome(
-                finalText: updates.finalText, stopReason: result["stopReason"] as? String,
-                agentName: displayName, in: turn)
-            if request.persistSession, !Task.isCancelled || wasInterrupted, session.isRunning {
-                session.hasInstructions = true
-                session.didFallbackFromResume = false
-                parkedSession = session
-            }
-        } catch {
-            await noteTold(request, ifHeard: false)
-            if !Task.isCancelled {
-                // Reap first so the stderr pipe hits EOF and the tail is complete.
-                SubprocessLifecycle.terminateProcessGroup(pid: child.pid)
-                SubprocessLifecycle.reap(pid: child.pid, blocking: true)
-                outcome = .failed(
-                    message: turn.clock.timeoutMessage(agentName: displayName) ?? child.stderr.annotate(error.message))
-            }
-        }
-        watchdog.cancel()
-        if let parkedSession {
-            await parkOrEnd(parkedSession, turn: liveTurn, canPark: true)
-        } else {
-            liveTurn.settle()
-            await clearTurn(liveTurn)
-            SubprocessLifecycle.closeAndReap(child)
-            await clearProcess(pid: child.pid)
-        }
-        await finishTurn(generation: generation, with: outcome, on: continuation)
-    }
-
-    private static func outcome(
-        finalText: String, stopReason: String?, agentName: String, in turn: TurnContext
-    ) -> HarnessEvent {
-        guard finalText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-            return .completed(finalText: finalText)
-        }
-        if turn.deniedPermission {
-            return .failed(
-                message: turn.request.workingDirectory == nil
-                    ? "\(agentName) can change files and run commands only in a folder. Choose one for this chat, then try again."
-                    : "\(agentName) stopped because it wasn't allowed to change files or run a command."
-            )
-        }
-        let reason = stopReason?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
-        return reason.isEmpty || reason == "end_turn"
-            ? .completed(finalText: finalText)
-            : .failed(message: emptyResponseFailureMessage(stopReason: reason, agentName: agentName))
-    }
-
-    private func record(_ session: WarmSession, for request: HarnessRequest) {
-        lastSessionID = session.sessionID
-        if request.persistSession, session.supportsLoadSession {
-            warm.savedSessionIDs[request.sessionID] = session.sessionID
-        }
-    }
-
-    // MARK: - Actions - Session Setup
-
-    private nonisolated func spawnAgent(
-        for request: HarnessRequest
-    ) -> Result<SubprocessLifecycle.PersistentChild, SubprocessLifecycle.SpawnError> {
-        let mode = request.effectivePermissionMode
-        return SubprocessLifecycle.spawnPersistentChild(
-            // The person can give an agent arguments of their own, but not this one outside Full Access.
-            arguments: [executablePath]
-                + arguments.filter { mode == .fullAccess || !$0.contains("dangerously-skip-permissions") },
-            environment: Self.childEnvironment(
-                nonce: request.mcpNonce,
-                extraEnvironment: extraEnvironment.merging(guardSetup?.environment(mode) ?? [:]) { $1 },
-                strippedEnvironmentKeys: strippedEnvironmentKeys),
-            workingDirectory: request.spawnDirectory
-        )
-    }
-
-    /// Introduces Ohm to a fresh agent, signs in when it asks, and loads the session named `resumeID` or makes one.
-    private nonisolated func prepareSession(
-        on fresh: Connection, key: WarmKey, resumeID: String?, in turn: TurnContext
-    ) async throws(CallError) -> WarmSession {
-        var connection = fresh
-        let request = turn.request
-        let initResult = try await call(
-            "initialize",
-            [
-                "protocolVersion": 1,
-                "clientInfo": ["name": "ohm", "version": "1.0.0"],
-                "clientCapabilities": [
-                    "fs": ["readTextFile": false, "writeTextFile": false], "terminal": false,
-                    "session": request.asksForSuggestion ? ["promptSuggestions": [String: Any]()] : [:],
-                ],
-            ],
-            on: &connection, in: turn
-        )
-        let capabilities = initResult["agentCapabilities"] as? [String: Any]
-        let loadSupported = (capabilities?["loadSession"] as? Bool) == true
-
-        let authMethod = Self.resolveAuthMethodID(
-            configured: authMethodID, authMethods: Self.parseAuthMethodIDs(from: initResult),
-            displayName: displayName, executablePath: executablePath)
-        let hasConfiguredAuth = authMethodID?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
-        let authenticatesFirst =
-            hasConfiguredAuth || Self.isAntigravityAgent(displayName: displayName, executablePath: executablePath)
-        if authenticatesFirst, let authMethod {
-            do throws(CallError) {
-                _ = try await call("authenticate", ["methodId": authMethod], on: &connection, in: turn)
-            } catch {
-                throw formatted(error)
-            }
-        }
-
-        let mcpServers = Self.buildMCPServersPayload(
-            ohmExecutablePath: ohmExecutablePath, ohmMCPBaseArgs: ohmMCPBaseArgs,
-            socketPath: request.mcpSocketPath, nonce: request.mcpNonce)
-        let cwd = request.spawnDirectory.path
-
-        if loadSupported, let resumeID {
-            do throws(CallError) {
-                let loaded = try await call(
-                    "session/load", ["sessionId": resumeID, "cwd": cwd, "mcpServers": mcpServers],
-                    on: &connection, in: turn)
-                return WarmSession(
-                    key: key, connection: connection, sessionID: Self.sessionID(in: loaded) ?? resumeID,
-                    reply: loaded, supportsLoadSession: true, didLoad: true, didFallbackFromResume: false)
-            } catch {
-                if error.code == nil || Task.isCancelled { throw error }
-                await forgetSession(request.sessionID)
-            }
-        }
-
-        let sessionParams: [String: Any] = [
-            "cwd": cwd,
-            "permissionMode":
-                (request.effectivePermissionMode == .fullAccess
-                ? HarnessPermissionMode.fullAccess : .guardMode).rawValue,
-            "mcpServers": mcpServers,
-        ]
-        let reply: [String: Any]
-        do throws(CallError) {
-            do throws(CallError) {
-                reply = try await call("session/new", sessionParams, on: &connection, in: turn)
-            } catch {
-                guard error.code == -32000, !authenticatesFirst, let authMethod else { throw error }
-                _ = try await call("authenticate", ["methodId": authMethod], on: &connection, in: turn)
-                reply = try await call("session/new", sessionParams, on: &connection, in: turn)
-            }
-        } catch {
-            throw formatted(error)
-        }
-        guard let sessionID = Self.sessionID(in: reply), !sessionID.isEmpty else {
-            throw CallError(message: "\(displayName) session/new response missing sessionId")
-        }
-        return WarmSession(
-            key: key, connection: connection, sessionID: sessionID, reply: reply,
-            supportsLoadSession: loadSupported, didLoad: false, didFallbackFromResume: resumeID != nil)
-    }
-
-    /// Sets one of the session's own settings, whose answer can change what the others offer.
-    /// Returns true when the agent replied with a refreshed `configOptions` list.
-    @discardableResult
-    private nonisolated func set(
-        _ optionID: String, to value: String, on session: inout WarmSession, in turn: TurnContext
-    ) async throws(CallError) -> Bool {
-        let reply = try await call(
-            "session/set_config_option", ["sessionId": session.sessionID, "configId": optionID, "value": value],
-            on: &session.connection, in: turn)
-        let options = ConfigOption.all(in: reply)
-        if !options.isEmpty {
-            session.options = options
-            return true
-        }
-        if let index = session.options.firstIndex(where: { $0.id == optionID }) {
-            session.options[index].current = value
-        }
-        return false
-    }
-
-    /// Puts the session in the mode that has the agent ask, before every turn since a mode can change. An agent that
-    /// won't take it doesn't run there.
-    private nonisolated func applyGuard(
-        to session: inout WarmSession, in turn: TurnContext
-    ) async throws(CallError) {
-        guard turn.request.effectivePermissionMode != .fullAccess, let mode = guardSetup?.mode else { return }
-        do throws(CallError) {
-            _ = try await call(
-                "session/set_mode", ["sessionId": session.sessionID, "modeId": mode], on: &session.connection, in: turn)
-        } catch {
-            throw error.code == nil ? error : CallError(message: refusal)
-        }
-    }
-
-    private nonisolated func applyModelAndEffort(
-        to session: inout WarmSession, in turn: TurnContext
-    ) async throws(CallError) {
-        try await applyGuard(to: &session, in: turn)
-        let request = turn.request
-        let requested = request.model?.trimmingCharacters(in: .whitespacesAndNewlines)
-        let target = requested == "default" ? session.initialModelID : requested
-        if let model = target, !model.isEmpty, model != session.resolvedModelID {
-            let refreshedOptions = try await setModel(model, on: &session, in: turn)
-            session.resolvedModelID = model
-            session.appliedEffortValue =
-                refreshedOptions
-                ? Self.effortOption(in: session.options)?.current?.trimmingCharacters(in: .whitespacesAndNewlines)
-                : nil
-        }
-        guard let option = Self.effortOption(in: session.options), let id = option.id else { return }
-        let offered = option.values.compactMap(HarnessReasoningEffort.init(rawValue:))
-        let effort =
-            offered.isEmpty
-            ? Self.acpEffortValue(for: request.reasoningEffort)
-            : request.reasoningEffort.clamped(to: offered).rawValue
-        guard effort != session.appliedEffortValue else { return }
-        if (try? await set(id, to: effort, on: &session, in: turn)) != nil { session.appliedEffortValue = effort }
-    }
-
-    /// Sets the model the way the session offers it, or with the older method some agents only have.
-    /// Returns true when the agent replied with a refreshed `configOptions` list.
-    private nonisolated func setModel(
-        _ model: String, on session: inout WarmSession, in turn: TurnContext
-    ) async throws(CallError) -> Bool {
-        let older: [String: Any] = ["sessionId": session.sessionID, "modelId": model]
-        guard let id = session.options.first(where: { $0.id == "model" || $0.category == "model" })?.id else {
-            _ = try await call("session/set_model", older, on: &session.connection, in: turn)
-            return false
-        }
-        do throws(CallError) {
-            return try await set(id, to: model, on: &session, in: turn)
-        } catch {
-            guard error.code != nil,
-                (try? await call("session/set_model", older, on: &session.connection, in: turn)) != nil
-            else { throw error }
-            return false
-        }
-    }
-
-    // MARK: - Actions - ACP Protocol & Stream Helpers
-
-    nonisolated func offer(
-        in message: [String: Any], from _: SubprocessLifecycle.PersistentChild
-    ) -> HarnessOffer? {
-        guard message["method"] as? String == "session/update",
-            let update = (message["params"] as? [String: Any])?["update"] as? [String: Any]
-        else { return nil }
-        switch update["sessionUpdate"] as? String {
-        case "available_commands_update":
-            return .commands(from: update["availableCommands"] as? [[String: Any]] ?? [])
-        case "prompt_suggestions_update":
-            // Best first. One that is more than text can't be offered in part.
-            let prompts = (update["suggestions"] as? [[String: Any]] ?? []).compactMap {
-                $0["prompt"] as? [[String: Any]]
-            }
-            let texts = prompts.map { $0.map { $0["type"] as? String == "text" ? $0["text"] as? String : nil } }
-            return .suggestion(from: texts.first { !$0.contains(nil) }?.compactMap(\.self).joined())
-        default: return nil
-        }
-    }
-
-    static func childEnvironment(
-        nonce: String?,
-        extraEnvironment: [String: String] = [:],
-        strippedEnvironmentKeys: Set<String> = [],
-        base: [String: String]? = nil
-    ) -> [String: String] {
-        SubprocessLifecycle.loginEnvironment(
-            base: base, nonce: nonce, extra: extraEnvironment, stripping: strippedEnvironmentKeys)
-    }
-
-    static func parseAuthMethodIDs(from initializeResult: [String: Any]) -> [String] {
-        guard let methods = initializeResult["authMethods"] as? [[String: Any]] else { return [] }
-        return methods.compactMap {
-            let trimmed = ($0["id"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
-            return trimmed?.isEmpty == false ? trimmed : nil
-        }
-    }
-
-    static func isAntigravityAgent(displayName: String, executablePath: String) -> Bool {
-        let lowerDisplay = displayName.lowercased()
-        let binaryName = URL(fileURLWithPath: executablePath).lastPathComponent.lowercased()
-        return lowerDisplay.contains("antigravity")
-            || binaryName == "agy"
-            || binaryName.contains("antigravity")
-    }
-
-    static func resolveAuthMethodID(
-        configured: String?,
-        authMethods: [String],
-        displayName: String,
-        executablePath: String
-    ) -> String? {
-        if let configured = configured?.trimmingCharacters(in: .whitespacesAndNewlines), !configured.isEmpty {
-            if configured == "oauth-business",
-                !authMethods.contains("oauth-business"),
-                authMethods.contains("oauth-personal")
-            {
-                return "oauth-personal"
-            }
-            return configured
-        }
-        if authMethods.contains("oauth-personal") {
-            return "oauth-personal"
-        }
-        if isAntigravityAgent(displayName: displayName, executablePath: executablePath) {
-            return authMethods.first
-        }
-        return nil
-    }
-
+    /// The permission kinds Guard allows: only ones that can't change the workspace or run anything.
+    static let guardAllowedPermissionKinds: Set<String> = ["read", "search", "list", "fetch", "think", "inspect"]
     private static let authErrorNeedles = [
         "no browser is available", "authentication required", "not authenticated", "unauthenticated",
     ]
@@ -622,15 +135,432 @@ public actor ACPHarness: WarmSessionHarness {
         ("web search", .webSearch), ("grep", .codeSearch), ("glob", .codeSearch), ("search", .codeSearch),
         ("fetch", .fetch),
     ]
+    private static let mcpServerAliasKeys: Set<String> = [
+        "server", "servername", "server_name", "mcpserver", "mcp_server", "mcpservername", "mcp_server_name",
+    ]
+
+    // MARK: - Variables
+
+    public nonisolated let kind: HarnessKind = .acp
+    public nonisolated let offers = HarnessOffers()
+    public nonisolated let displayName: String
+    private let executablePath: String
+    private let arguments: [String]
+    private let ohmExecutablePath: String
+    private let ohmMCPBaseArgs: [String]
+    private let idleTimeoutSeconds: TimeInterval
+    private let authMethodID: String?
+    private let extraEnvironment: [String: String]
+    private let strippedEnvironmentKeys: Set<String>
+    private let guardSetup: ACPGuard?
+    var warm: WarmSessionState<WarmSession>
+    public private(set) var lastSessionID: String?
+
+    public func canResumeSession(sessionID: UUID) async -> Bool { warm.savedSessionIDs[sessionID] != nil }
+
+    // MARK: - Initializers
+
+    init(
+        executablePath: String, arguments: [String] = [], displayName: String = "ACP",
+        ohmExecutablePath: String = "ohm", ohmMCPBaseArgs: [String] = ["mcp"], idleTimeoutSeconds: TimeInterval = 180.0,
+        warmIdleTimeoutSeconds: TimeInterval = 600.0, spareWarmIdleTimeoutSeconds: TimeInterval = 90.0,
+        authMethodID: String? = nil, extraEnvironment: [String: String] = [:],
+        strippedEnvironmentKeys: Set<String> = [], guardSetup: ACPGuard?
+    ) {
+        (self.executablePath, self.arguments, self.displayName) = (executablePath, arguments, displayName)
+        (self.ohmExecutablePath, self.ohmMCPBaseArgs) = (ohmExecutablePath, ohmMCPBaseArgs)
+        self.idleTimeoutSeconds = max(1.0, idleTimeoutSeconds)
+        (self.authMethodID, self.extraEnvironment, self.strippedEnvironmentKeys, self.guardSetup) = (
+            authMethodID, extraEnvironment, strippedEnvironmentKeys, guardSetup
+        )
+        warm = WarmSessionState(idleTimeout: warmIdleTimeoutSeconds, spareIdleTimeout: spareWarmIdleTimeoutSeconds)
+    }
+
+    // MARK: - Actions - Lifecycle
+
+    public func prewarm(request: HarnessRequest) async {
+        guard request.persistSession, warm.streamTask == nil, canRun(request) else { return }
+        let (key, resumeID) = (WarmKey(request: request), resumeID(for: request))
+        await prewarm(key: key) { harness in
+            guard case .success(let child) = harness.spawnAgent(for: request) else { return nil }
+            await harness.countSpawn()
+            let turn = TurnContext(request: request)
+            let watchdog = Self.startPrewarmWatchdog(
+                pid: child.pid, clock: turn.clock, idleTimeout: harness.idleTimeoutSeconds)
+            defer { watchdog.cancel() }
+            do throws(CallError) {
+                var session = try await harness.prepareSession(
+                    on: Connection(child: child), key: key, resumeID: resumeID, in: turn)
+                try await harness.applyModelAndEffort(to: &session, in: turn)
+                await harness.record(session, for: request)
+                return session
+            } catch {
+                SubprocessLifecycle.closeAndReap(child)
+                return nil
+            }
+        }
+    }
+
+    private nonisolated var refusal: String {
+        "Ohm can't stop \(displayName) from changing files or running commands, so it only runs in Full Access, in a folder you choose."
+    }
+
+    private nonisolated func canRun(_ request: HarnessRequest) -> Bool {
+        guardSetup != nil || request.effectivePermissionMode == .fullAccess
+    }
+
+    public func start(request: HarnessRequest) async -> AsyncStream<HarnessEvent> {
+        guard canRun(request) else { return failedStream(refusal) }
+        let key = WarmKey(request: request)
+        guard let generation = await beginTurn(key: key) else { return AsyncStream { $0.finish() } }
+        let (resumeID, explicitResume) = (resumeID(for: request), request.explicitResumeID)
+        let resumed = takeWarmSession(key: key) { explicitResume == nil || explicitResume == $0.sessionID }
+        let child: SubprocessLifecycle.PersistentChild
+        if let resumed {
+            child = resumed.child
+        } else {
+            switch spawnAgent(for: request) {
+            case .success(let spawned):
+                child = spawned
+                countSpawn()
+            case .failure(let error):
+                return failedStream("posix_spawn failed for \(displayName) (\(error.status))")
+            }
+        }
+        // The actor knows the PID before any blocking read, so stop() can always kill a child that hangs mid-handshake.
+        let liveTurn = InterruptibleTurn(child: child)
+        setTurn(liveTurn, pid: child.pid)
+        return AsyncStream { continuation in
+            warm.streamTask = Task.detached {
+                await self.runTurn(
+                    request, key: key, resumed: resumed, child: child, resumeID: resumeID, liveTurn: liveTurn,
+                    generation: generation, continuation: continuation)
+            }
+        }
+    }
+
+    private nonisolated func runTurn(
+        _ request: HarnessRequest, key: WarmKey, resumed: WarmSession?, child: SubprocessLifecycle.PersistentChild,
+        resumeID: String?, liveTurn: InterruptibleTurn, generation: Int,
+        continuation: AsyncStream<HarnessEvent>.Continuation
+    ) async {
+        let turn = TurnContext(request: request)
+        let watchdog = turn.clock.watchTurn(request, pid: child.pid, timeoutSeconds: idleTimeoutSeconds)
+        var parkedSession: WarmSession?
+        var outcome: HarnessEvent?
+        do throws(CallError) {
+            var session =
+                if let resumed { resumed } else {
+                    try await prepareSession(on: Connection(child: child), key: key, resumeID: resumeID, in: turn)
+                }
+            liveTurn.allowInterrupt([
+                "jsonrpc": "2.0", "method": "session/cancel", "params": ["sessionId": session.sessionID],
+            ])
+            await record(session, for: request)
+            try await applyModelAndEffort(to: &session, in: turn)
+            if let resolvedModelID = session.resolvedModelID, !resolvedModelID.isEmpty {
+                continuation.yield(.modelResolved(resolvedModelID))
+            }
+            if !session.hasInstructions { await noteTold(request) }
+            let told = await telling(request)
+            var promptText =
+                session.hasInstructions
+                ? told.userMessageForPersistentTurn
+                : Self.combinedPrompt(for: session.didFallbackFromResume ? told.withPrompt(told.fallbackPrompt) : told)
+            // A slash command can name another agent or run a shell of its own, so only Full Access has them.
+            if told.effectivePermissionMode != .fullAccess, promptText.drop(while: \.isWhitespace).hasPrefix("/") {
+                promptText = "## User Request\n\(promptText)"
+            }
+            let parts =
+                told.commandParts.map {
+                    [$0.words, session.hasInstructions ? nil : told.staticResolvedSystemInstructions, $0.context]
+                        .compactMap(\.self)
+                } ?? [promptText]
+            var (updates, work) = (SessionUpdates(), AgentWorkReader())
+            let result = try await call(
+                "session/prompt",
+                ["sessionId": session.sessionID, "prompt": parts.map { ["type": "text", "text": $0] }],
+                on: &session.connection, in: turn
+            ) { notification in
+                for event in updates.events(from: notification) + work.acp(notification) { continuation.yield(event) }
+            }
+            let wasInterrupted = liveTurn.wasInterrupted
+            await noteTold(told, ifHeard: !wasInterrupted)
+            if updates.finalText.isEmpty, let resultText = result["text"] as? String, !resultText.isEmpty {
+                updates.finalText = resultText
+                continuation.yield(.textDelta(resultText))
+            }
+            outcome = Self.outcome(
+                finalText: updates.finalText, stopReason: result["stopReason"] as? String,
+                agentName: displayName, in: turn)
+            if request.persistSession, !Task.isCancelled || wasInterrupted, session.isRunning {
+                (session.hasInstructions, session.didFallbackFromResume, parkedSession) = (true, false, session)
+            }
+        } catch {
+            await noteTold(request, ifHeard: false)
+            if !Task.isCancelled {
+                // Reap first so the stderr pipe hits EOF and the tail is complete.
+                SubprocessLifecycle.terminateProcessGroup(pid: child.pid)
+                SubprocessLifecycle.reap(pid: child.pid, blocking: true)
+                outcome = .failed(
+                    message: turn.clock.timeoutMessage(agentName: displayName) ?? child.stderr.annotate(error.message))
+            }
+        }
+        watchdog.cancel()
+        if let parkedSession {
+            await parkOrEnd(parkedSession, turn: liveTurn, canPark: true)
+        } else {
+            liveTurn.settle()
+            await clearTurn(liveTurn)
+            SubprocessLifecycle.closeAndReap(child)
+            await clearProcess(pid: child.pid)
+        }
+        await finishTurn(generation: generation, with: outcome, on: continuation)
+    }
+
+    private static func outcome(
+        finalText: String, stopReason: String?, agentName: String, in turn: TurnContext
+    ) -> HarnessEvent {
+        guard SubprocessLifecycle.sanitizedNonEmpty(finalText) == nil else { return .completed(finalText: finalText) }
+        if turn.deniedPermission {
+            return .failed(
+                message: turn.request.workingDirectory == nil
+                    ? "\(agentName) can change files and run commands only in a folder. Choose one for this chat, then try again."
+                    : "\(agentName) stopped because it wasn't allowed to change files or run a command.")
+        }
+        let reason = normalizedLower(stopReason)
+        return reason.isEmpty || reason == "end_turn"
+            ? .completed(finalText: finalText)
+            : .failed(message: emptyResponseFailureMessage(stopReason: reason, agentName: agentName))
+    }
+
+    private func record(_ session: WarmSession, for request: HarnessRequest) {
+        lastSessionID = session.sessionID
+        if request.persistSession, session.supportsLoadSession {
+            warm.savedSessionIDs[request.sessionID] = session.sessionID
+        }
+    }
+
+    // MARK: - Actions - Session Setup
+
+    private nonisolated func spawnAgent(
+        for request: HarnessRequest
+    ) -> Result<SubprocessLifecycle.PersistentChild, SubprocessLifecycle.SpawnError> {
+        let mode = request.effectivePermissionMode
+        return SubprocessLifecycle.spawnPersistentChild(
+            // The person can give an agent arguments of their own, but not this one outside Full Access.
+            arguments: [executablePath]
+                + arguments.filter { mode == .fullAccess || !$0.contains("dangerously-skip-permissions") },
+            environment: Self.childEnvironment(
+                nonce: request.mcpNonce,
+                extraEnvironment: extraEnvironment.merging(guardSetup?.environment(mode) ?? [:]) { $1 },
+                strippedEnvironmentKeys: strippedEnvironmentKeys),
+            workingDirectory: request.spawnDirectory)
+    }
+
+    /// Introduces Ohm to a fresh agent, signs in when it asks, and loads the session named `resumeID` or makes one.
+    private nonisolated func prepareSession(
+        on fresh: Connection, key: WarmKey, resumeID: String?, in turn: TurnContext
+    ) async throws(CallError) -> WarmSession {
+        var connection = fresh
+        let request = turn.request
+        let initResult = try await call(
+            "initialize",
+            [
+                "protocolVersion": 1, "clientInfo": ["name": "ohm", "version": "1.0.0"],
+                "clientCapabilities": [
+                    "fs": ["readTextFile": false, "writeTextFile": false], "terminal": false,
+                    "session": request.asksForSuggestion ? ["promptSuggestions": [String: Any]()] : [:],
+                ],
+            ],
+            on: &connection, in: turn)
+        let loadSupported = ((initResult["agentCapabilities"] as? [String: Any])?["loadSession"] as? Bool) == true
+        let authMethod = Self.resolveAuthMethodID(
+            configured: authMethodID, authMethods: Self.parseAuthMethodIDs(from: initResult),
+            displayName: displayName, executablePath: executablePath)
+        let authenticatesFirst =
+            SubprocessLifecycle.sanitizedNonEmpty(authMethodID) != nil
+            || Self.isAntigravityAgent(displayName: displayName, executablePath: executablePath)
+        if authenticatesFirst, let authMethod {
+            do throws(CallError) {
+                _ = try await call("authenticate", ["methodId": authMethod], on: &connection, in: turn)
+            } catch { throw formatted(error) }
+        }
+        let mcpServers = Self.buildMCPServersPayload(
+            ohmExecutablePath: ohmExecutablePath, ohmMCPBaseArgs: ohmMCPBaseArgs,
+            socketPath: request.mcpSocketPath, nonce: request.mcpNonce)
+        let cwd = request.spawnDirectory.path
+        if loadSupported, let resumeID {
+            do throws(CallError) {
+                let loaded = try await call(
+                    "session/load", ["sessionId": resumeID, "cwd": cwd, "mcpServers": mcpServers],
+                    on: &connection, in: turn)
+                return WarmSession(
+                    key: key, connection: connection, sessionID: Self.sessionID(in: loaded) ?? resumeID,
+                    reply: loaded, supportsLoadSession: true, didLoad: true, didFallbackFromResume: false)
+            } catch {
+                if error.code == nil || Task.isCancelled { throw error }
+                await forgetSession(request.sessionID)
+            }
+        }
+        let sessionParams: [String: Any] = [
+            "cwd": cwd, "mcpServers": mcpServers,
+            "permissionMode":
+                (request.effectivePermissionMode == .fullAccess ? HarnessPermissionMode.fullAccess : .guardMode)
+                .rawValue,
+        ]
+        let reply: [String: Any]
+        do throws(CallError) {
+            do throws(CallError) {
+                reply = try await call("session/new", sessionParams, on: &connection, in: turn)
+            } catch {
+                guard error.code == -32000, !authenticatesFirst, let authMethod else { throw error }
+                _ = try await call("authenticate", ["methodId": authMethod], on: &connection, in: turn)
+                reply = try await call("session/new", sessionParams, on: &connection, in: turn)
+            }
+        } catch { throw formatted(error) }
+        guard let sessionID = Self.sessionID(in: reply), !sessionID.isEmpty else {
+            throw CallError(message: "\(displayName) session/new response missing sessionId")
+        }
+        return WarmSession(
+            key: key, connection: connection, sessionID: sessionID, reply: reply,
+            supportsLoadSession: loadSupported, didLoad: false, didFallbackFromResume: resumeID != nil)
+    }
+
+    @discardableResult
+    private nonisolated func set(
+        _ optionID: String, to value: String, on session: inout WarmSession, in turn: TurnContext
+    ) async throws(CallError) -> Bool {
+        let reply = try await call(
+            "session/set_config_option", ["sessionId": session.sessionID, "configId": optionID, "value": value],
+            on: &session.connection, in: turn)
+        let options = ConfigOption.all(in: reply)
+        if !options.isEmpty {
+            session.options = options
+            return true
+        }
+        if let index = session.options.firstIndex(where: { $0.id == optionID }) {
+            session.options[index].current = value
+        }
+        return false
+    }
+
+    private nonisolated func applyGuard(to session: inout WarmSession, in turn: TurnContext) async throws(CallError) {
+        guard turn.request.effectivePermissionMode != .fullAccess, let mode = guardSetup?.mode else { return }
+        do throws(CallError) {
+            _ = try await call(
+                "session/set_mode", ["sessionId": session.sessionID, "modeId": mode], on: &session.connection, in: turn)
+        } catch { throw error.code == nil ? error : CallError(message: refusal) }
+    }
+
+    private nonisolated func applyModelAndEffort(to session: inout WarmSession, in turn: TurnContext)
+        async throws(CallError)
+    {
+        try await applyGuard(to: &session, in: turn)
+        let requested = SubprocessLifecycle.sanitizedNonEmpty(turn.request.model)
+        let target = requested == "default" ? session.initialModelID : requested
+        if let model = target, model != session.resolvedModelID {
+            let refreshed = try await setModel(model, on: &session, in: turn)
+            session.resolvedModelID = model
+            session.appliedEffortValue =
+                refreshed ? SubprocessLifecycle.sanitizedNonEmpty(Self.effortOption(in: session.options)?.current) : nil
+        }
+        guard let option = Self.effortOption(in: session.options), let id = option.id else { return }
+        let offered = option.values.compactMap(HarnessReasoningEffort.init(rawValue:))
+        let effort =
+            offered.isEmpty
+            ? Self.acpEffortValue(for: turn.request.reasoningEffort)
+            : turn.request.reasoningEffort.clamped(to: offered).rawValue
+        guard effort != session.appliedEffortValue, (try? await set(id, to: effort, on: &session, in: turn)) != nil
+        else { return }
+        session.appliedEffortValue = effort
+    }
+
+    private nonisolated func setModel(
+        _ model: String, on session: inout WarmSession, in turn: TurnContext
+    ) async throws(CallError) -> Bool {
+        let older: [String: Any] = ["sessionId": session.sessionID, "modelId": model]
+        guard let id = session.options.first(where: { $0.id == "model" || $0.category == "model" })?.id else {
+            _ = try await call("session/set_model", older, on: &session.connection, in: turn)
+            return false
+        }
+        do throws(CallError) { return try await set(id, to: model, on: &session, in: turn) } catch {
+            guard error.code != nil,
+                (try? await call("session/set_model", older, on: &session.connection, in: turn)) != nil
+            else { throw error }
+            return false
+        }
+    }
+
+    // MARK: - Actions - ACP Protocol & Stream Helpers
+
+    nonisolated func offer(in message: [String: Any], from _: SubprocessLifecycle.PersistentChild) -> HarnessOffer? {
+        guard message["method"] as? String == "session/update",
+            let update = (message["params"] as? [String: Any])?["update"] as? [String: Any]
+        else { return nil }
+        switch update["sessionUpdate"] as? String {
+        case "available_commands_update":
+            return .commands(from: update["availableCommands"] as? [[String: Any]] ?? [])
+        case "prompt_suggestions_update":
+            let prompts = (update["suggestions"] as? [[String: Any]] ?? []).compactMap {
+                $0["prompt"] as? [[String: Any]]
+            }
+            let texts = prompts.map { $0.map { $0["type"] as? String == "text" ? $0["text"] as? String : nil } }
+            return .suggestion(from: texts.first { !$0.contains(nil) }?.compactMap(\.self).joined())
+        default: return nil
+        }
+    }
+
+    static func childEnvironment(
+        nonce: String?, extraEnvironment: [String: String] = [:], strippedEnvironmentKeys: Set<String> = [],
+        base: [String: String]? = nil
+    ) -> [String: String] {
+        SubprocessLifecycle.loginEnvironment(
+            base: base, nonce: nonce, extra: extraEnvironment, stripping: strippedEnvironmentKeys)
+    }
+
+    static func parseAuthMethodIDs(from initializeResult: [String: Any]) -> [String] {
+        (initializeResult["authMethods"] as? [[String: Any]] ?? []).compactMap {
+            SubprocessLifecycle.sanitizedNonEmpty($0["id"] as? String)
+        }
+    }
+
+    static func isAntigravityAgent(displayName: String, executablePath: String) -> Bool {
+        let binary = URL(fileURLWithPath: executablePath).lastPathComponent.lowercased()
+        return displayName.lowercased().contains("antigravity") || binary == "agy" || binary.contains("antigravity")
+    }
+
+    static func resolveAuthMethodID(
+        configured: String?, authMethods: [String], displayName: String, executablePath: String
+    ) -> String? {
+        if let configured = SubprocessLifecycle.sanitizedNonEmpty(configured) {
+            return configured == "oauth-business" && !authMethods.contains("oauth-business")
+                && authMethods.contains("oauth-personal")
+                ? "oauth-personal" : configured
+        }
+        return authMethods.contains("oauth-personal")
+            ? "oauth-personal"
+            : (isAntigravityAgent(displayName: displayName, executablePath: executablePath) ? authMethods.first : nil)
+    }
+
+    private static func normalizedLower(_ raw: Any?) -> String {
+        (raw as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
+    }
+
+    private static func inputDict(in update: [String: Any]) -> [String: Any]? {
+        (update["rawInput"] as? [String: Any]) ?? (update["arguments"] as? [String: Any])
+    }
 
     private static func isAuthError(_ error: CallError) -> Bool {
         error.code == -32000 || containsAny(error.message, authErrorNeedles)
     }
 
     private nonisolated func formatted(_ error: CallError) -> CallError {
-        guard Self.isAuthError(error) else { return error }
-        return CallError(
-            code: error.code, message: "Authentication required. Sign in to \(displayName) in Settings → Providers.")
+        Self.isAuthError(error)
+            ? CallError(
+                code: error.code,
+                message: "Authentication required. Sign in to \(displayName) in Settings → Providers.")
+            : error
     }
 
     private static func sessionID(in reply: [String: Any]) -> String? {
@@ -640,21 +570,14 @@ public actor ACPHarness: WarmSessionHarness {
     static func currentModel(in session: [String: Any]) -> String? {
         let model = ConfigOption.all(in: session).first { $0.category == "model" || $0.id == "model" }
         let candidates: [String?] = [
-            model?.current,
-            (session["models"] as? [String: Any])?["currentModelId"] as? String,
-            session["currentModelId"] as? String,
-            session["modelId"] as? String,
-            session["model"] as? String,
+            model?.current, (session["models"] as? [String: Any])?["currentModelId"] as? String,
+            session["currentModelId"] as? String, session["modelId"] as? String, session["model"] as? String,
         ]
-        return candidates.lazy
-            .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
-            .first { !$0.isEmpty }
+        return candidates.lazy.compactMap(SubprocessLifecycle.sanitizedNonEmpty).first
     }
 
     static func effortOption(in options: [ConfigOption]) -> ConfigOption? {
-        options.first { option in
-            [option.id, option.category].contains { effortOptionNames.contains($0?.lowercased() ?? "") }
-        }
+        options.first { o in [o.id, o.category].contains { effortOptionNames.contains($0?.lowercased() ?? "") } }
     }
 
     private static func acpEffortValue(for effort: HarnessReasoningEffort) -> String {
@@ -670,33 +593,30 @@ public actor ACPHarness: WarmSessionHarness {
     static func buildMCPServersPayload(
         ohmExecutablePath: String, ohmMCPBaseArgs: [String], socketPath: String?, nonce: String?
     ) -> [[String: Any]] {
-        guard
-            let spec = MCPSpec(
-                command: ohmExecutablePath, baseArgs: ohmMCPBaseArgs, socketPath: socketPath, nonce: nonce)
-        else { return [] }
-        return [["name": "ohm", "command": spec.command, "args": spec.args, "env": spec.envEntries]]
+        MCPSpec(command: ohmExecutablePath, baseArgs: ohmMCPBaseArgs, socketPath: socketPath, nonce: nonce)
+            .map { [["name": "ohm", "command": $0.command, "args": $0.args, "env": $0.envEntries]] } ?? []
     }
 
     /// What a turn's `session/update` notifications have said so far.
     struct SessionUpdates {
-        var finalText = ""
-        private var toolNames: [String: String] = [:]
-        private var toolKinds: [String: HarnessToolKind] = [:]
-        private(set) var suppressedToolCallIDs: Set<String> = []
-        private var ohmMCPCallIDs: Set<String> = []
-
-        private mutating func clearCall(_ id: String) {
-            toolNames.removeValue(forKey: id)
-            toolKinds.removeValue(forKey: id)
-            ohmMCPCallIDs.remove(id)
+        private struct CallState {
+            var name: String?
+            var kind: HarnessToolKind?
+            var isSuppressed = false
+            var isOhmMCP = false
         }
+
+        var finalText = ""
+        private var calls: [String: CallState] = [:]
 
         private mutating func detailEvent(
             for update: [String: Any], callID: String, name: String,
             cachedKind: HarnessToolKind?, cacheResult: Bool, skipIfScrubbed: Bool
         ) -> HarnessEvent? {
             let detail = ACPHarness.toolDetail(from: update, name: name, cachedKind: cachedKind)
-            if cacheResult, detail.kind != .other { toolKinds[callID] = detail.kind }
+            if cacheResult, detail.kind != .other, !callID.isEmpty {
+                calls[callID, default: CallState()].kind = detail.kind
+            }
             if skipIfScrubbed, detail.didScrubRuntimePath { return nil }
             return .toolCallDetail(
                 callID: callID, kind: detail.kind, target: detail.target, count: detail.count,
@@ -725,117 +645,98 @@ public actor ACPHarness: WarmSessionHarness {
                 let callID =
                     (update["toolCallId"] as? String) ?? (update["callId"] as? String)
                     ?? (update["id"] as? String) ?? (isStart ? UUID().uuidString : "")
+                let hasID = !callID.isEmpty
                 let status = ((update["status"] as? String) ?? "").lowercased()
                 let isTerminal = status == "completed" || status == "failed"
-                let rawKind = ((update["kind"] as? String) ?? "")
-                    .trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                let rawKind = ACPHarness.normalizedLower(update["kind"])
                 let unwrappedMCP = ACPHarness.unwrapMCPToolCall(from: update)
-                let rawInputDict = (update["rawInput"] as? [String: Any]) ?? (update["arguments"] as? [String: Any])
-                let explicitServer = ACPHarness.mcpServerName(in: rawInputDict) ?? ACPHarness.mcpServerName(in: update)
+                let explicitServer =
+                    ACPHarness.mcpServerName(in: ACPHarness.inputDict(in: update))
+                    ?? ACPHarness.mcpServerName(in: update)
                 let isFrameOhmMCP =
                     (unwrappedMCP.map { HarnessToolKind.isOhmToolName($0.toolName, server: $0.server) } ?? false)
                     || explicitServer == "ohm"
-                let isKnownOhmMCP = !callID.isEmpty && ohmMCPCallIDs.contains(callID)
-                let isOhmMCP = isFrameOhmMCP || isKnownOhmMCP
-                let isAnyMCP = unwrappedMCP != nil || explicitServer != nil || rawKind == "mcp" || isKnownOhmMCP
+                let existing = hasID ? calls[callID] : nil
+                let isOhmMCP = isFrameOhmMCP || existing?.isOhmMCP == true
+                let isAnyMCP =
+                    unwrappedMCP != nil || explicitServer != nil || rawKind == "mcp" || existing?.isOhmMCP == true
 
                 if isStart {
                     if !isOhmMCP, ACPHarness.isInternalAgentRuntimeCall(update, rawKind: rawKind) {
-                        if !callID.isEmpty { suppressedToolCallIDs.insert(callID) }
+                        if hasID { calls[callID, default: CallState()].isSuppressed = true }
                         return []
                     }
-                    if isFrameOhmMCP, !callID.isEmpty { ohmMCPCallIDs.insert(callID) }
-                } else if !callID.isEmpty, suppressedToolCallIDs.contains(callID) {
-                    if isTerminal {
-                        suppressedToolCallIDs.remove(callID)
-                        clearCall(callID)
-                    }
+                    if isFrameOhmMCP, hasID { calls[callID, default: CallState()].isOhmMCP = true }
+                } else if existing?.isSuppressed == true {
+                    if isTerminal { calls.removeValue(forKey: callID) }
                     return []
-                } else if !(!callID.isEmpty && toolNames[callID] != nil), !isOhmMCP,
+                } else if existing?.name == nil, !isOhmMCP,
                     ACPHarness.isInternalAgentRuntimeCall(update, rawKind: rawKind)
                 {
-                    if !isTerminal, !callID.isEmpty {
-                        suppressedToolCallIDs.insert(callID)
-                        toolNames.removeValue(forKey: callID)
-                        toolKinds.removeValue(forKey: callID)
-                    }
+                    if !isTerminal, hasID { calls[callID] = CallState(isSuppressed: true) }
                     return []
                 }
 
                 let useKindAsName = !isAnyMCP && ACPHarness.exactLabelACPKinds.contains(rawKind)
-                let fallbackName =
+                let fallback =
                     (update["title"] as? String) ?? (update["name"] as? String) ?? (update["tool"] as? String)
                     ?? (!isAnyMCP && !rawKind.isEmpty ? rawKind : "tool")
-                let rawName =
-                    unwrappedMCP?.toolName
-                    ?? (isStart
-                        ? (useKindAsName ? rawKind : fallbackName)
-                        : (toolNames[callID] ?? (useKindAsName ? rawKind : fallbackName)))
+                let preferred = useKindAsName ? rawKind : fallback
+                let rawName = unwrappedMCP?.toolName ?? (isStart ? preferred : (existing?.name ?? preferred))
                 let isNonOhmMCP =
                     unwrappedMCP.map { !HarnessToolKind.isOhmToolName($0.toolName, server: $0.server) } ?? false
-                let sanitizedRawName =
-                    (!isAnyMCP && HarnessToolKind.isAgentRuntimePath(rawName))
-                    ? (!rawKind.isEmpty ? rawKind : "tool") : rawName
-                let name = isNonOhmMCP ? sanitizedRawName : HarnessToolKind.canonicalOhmToolName(sanitizedRawName)
-                let hasDetailFields =
+                let sanitized =
+                    !isAnyMCP && HarnessToolKind.isAgentRuntimePath(rawName)
+                    ? (rawKind.isEmpty ? "tool" : rawKind) : rawName
+                let name = isNonOhmMCP ? sanitized : HarnessToolKind.canonicalOhmToolName(sanitized)
+                let hasDetail =
                     unwrappedMCP != nil || update["kind"] != nil
                     || (update["locations"] as? [[String: Any]])?.isEmpty == false
                     || update["rawInput"] != nil || update["args"] != nil || update["arguments"] != nil
 
+                var out: [HarnessEvent] = []
+                let cachedKind: HarnessToolKind?
                 if isStart {
-                    toolNames[callID] = name
-                    var out: [HarnessEvent] = [.toolCallStarted(name: name, callID: callID)]
-                    if hasDetailFields,
-                        let ev = detailEvent(
-                            for: update, callID: callID, name: name, cachedKind: toolKinds[callID],
-                            cacheResult: true, skipIfScrubbed: false)
-                    {
-                        out.append(ev)
-                    }
-                    return out
-                }
-                if isTerminal {
-                    let cachedKind = toolKinds[callID]
-                    clearCall(callID)
+                    if hasID { calls[callID, default: CallState()].name = name }
+                    out.append(.toolCallStarted(name: name, callID: callID))
+                    cachedKind = existing?.kind
+                } else if isTerminal {
+                    cachedKind = calls.removeValue(forKey: callID)?.kind
                     let isError = status == "failed"
-                    var out: [HarnessEvent] = [
+                    out.append(
                         .toolCallFinished(
                             name: name, callID: callID, isError: isError,
                             failure: isError ? HarnessEvent.failureText(update["content"] ?? update["rawOutput"]) : nil)
-                    ]
-                    if hasDetailFields,
-                        let ev = detailEvent(
-                            for: update, callID: callID, name: name, cachedKind: cachedKind,
-                            cacheResult: false, skipIfScrubbed: true)
-                    {
-                        out.append(ev)
-                    }
-                    return out
+                    )
+                } else {
+                    guard hasDetail, hasID else { return [] }
+                    cachedKind = existing?.kind
                 }
-                if hasDetailFields, !callID.isEmpty,
+                if hasDetail,
                     let ev = detailEvent(
-                        for: update, callID: callID, name: name, cachedKind: toolKinds[callID],
-                        cacheResult: true, skipIfScrubbed: true)
+                        for: update, callID: callID, name: name, cachedKind: cachedKind,
+                        cacheResult: !isTerminal, skipIfScrubbed: !isStart)
                 {
-                    return [ev]
+                    out.append(ev)
                 }
-                return []
+                return out
 
-            default:
-                return []
+            default: return []
             }
         }
     }
 
+    private static func hasWordPrefix(_ text: String, _ prefix: String) -> Bool {
+        guard text.hasPrefix(prefix) else { return false }
+        let next = text.index(text.startIndex, offsetBy: prefix.count)
+        return next == text.endIndex || " _-(".contains(text[next])
+    }
+
     private static func isReadOnlyOperation(_ update: [String: Any], rawKind: String) -> Bool {
         if readOnlyACPKinds.contains(rawKind) { return true }
-        guard rawKind.isEmpty,
-            let title = (update["title"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
-            !title.isEmpty
-        else { return false }
-        return readTitlePrefixes.contains { prefix in
-            title == prefix || [" ", "_", "-", "("].contains { title.hasPrefix(prefix + $0) }
-        }
+        guard rawKind.isEmpty else { return false }
+        let title = normalizedLower(update["title"])
+        return !title.isEmpty && readTitlePrefixes.contains { hasWordPrefix(title, $0) }
     }
 
     private static func containsRuntimePath(_ dict: [String: Any]?, keys: [String]) -> Bool {
@@ -881,7 +782,8 @@ public actor ACPHarness: WarmSessionHarness {
         var title = strip(rawTitle)
         guard !title.isEmpty, title.lowercased() != rawKind else { return nil }
         for prefixes in [titlePrefixes, titleNouns] {
-            if let prefix = prefixes.first(where: { title.lowercased().hasPrefix($0) }) {
+            let lower = title.lowercased()
+            if let prefix = prefixes.first(where: lower.hasPrefix) {
                 let remainder = strip(String(title.dropFirst(prefix.count)))
                 if !remainder.isEmpty { title = remainder }
             }
@@ -895,70 +797,58 @@ public actor ACPHarness: WarmSessionHarness {
         from update: [String: Any]
     ) -> (server: String?, toolName: String, arguments: [String: Any]?)? {
         guard let container = (update["rawInput"] as? [String: Any]) ?? (update["args"] as? [String: Any]),
-            let rawTool = (container["ToolName"] as? String) ?? (container["toolName"] as? String)
+            let toolName = SubprocessLifecycle.sanitizedNonEmpty(
+                (container["ToolName"] as? String) ?? (container["toolName"] as? String))
         else { return nil }
-        let toolName = rawTool.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !toolName.isEmpty else { return nil }
         let server = mcpServerName(in: container)
         guard server != nil || ((update["name"] as? String)?.lowercased() == "call_mcp_tool") else { return nil }
-        let arguments = (container["Arguments"] as? [String: Any]) ?? (container["arguments"] as? [String: Any])
-        return (server, toolName, arguments)
+        return (
+            server, toolName, (container["Arguments"] as? [String: Any]) ?? (container["arguments"] as? [String: Any])
+        )
     }
 
     private static func toolDetail(
         from update: [String: Any], name: String, cachedKind: HarnessToolKind? = nil
     ) -> (kind: HarnessToolKind, target: String?, count: Int?, didScrubRuntimePath: Bool) {
         if let mcp = unwrapMCPToolCall(from: update) {
-            let mappedKind = HarnessToolKind.ohmToolKind(for: mcp.toolName, server: mcp.server) ?? .mcp
+            let mapped = HarnessToolKind.ohmToolKind(for: mcp.toolName, server: mcp.server) ?? .mcp
             let extracted = HarnessToolKind.extractTarget(from: mcp.arguments, keys: mcpTargetKeys)
             let scrubbed = scrubDetailTarget(extracted.target)
-            return (mappedKind, scrubbed.target, scrubbed.didScrub ? nil : extracted.count, scrubbed.didScrub)
+            return (mapped, scrubbed.target, scrubbed.didScrub ? nil : extracted.count, scrubbed.didScrub)
         }
-
-        let rawKind = ((update["kind"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let rawKind = normalizedLower(update["kind"])
         let lowerName = name.lowercased()
         let locations = update["locations"] as? [[String: Any]]
         let multiCount = (locations?.count ?? 0) > 1 ? locations?.count : nil
-        let locationPath = locations?.compactMap {
-            ($0["path"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
-        }.first { !$0.isEmpty }
-        let rawInput = (update["rawInput"] as? [String: Any]) ?? (update["arguments"] as? [String: Any])
-
+        let locationPath = locations?.compactMap { SubprocessLifecycle.sanitizedNonEmpty($0["path"] as? String) }.first
+        let rawInput = inputDict(in: update)
         let explicitServer = mcpServerName(in: rawInput) ?? mcpServerName(in: update)
         if let ohmKind = HarnessToolKind.ohmToolKind(for: name, server: explicitServer) {
             let target = locationPath ?? HarnessToolKind.extractTarget(from: rawInput, keys: ohmTargetKeys).target
             let scrubbed = scrubDetailTarget(target)
             return (ohmKind, scrubbed.target, scrubbed.didScrub ? nil : multiCount, scrubbed.didScrub)
         }
-
         let mappedKind: HarnessToolKind =
             ["search", "code_search", "grep", "glob"].contains(rawKind)
             ? (lowerName.contains("web") ? .webSearch : .codeSearch)
-            : rawKindMap[rawKind]
-                ?? (cachedKind.flatMap { $0 != .other ? $0 : nil })
-                ?? toolNameKindHints.first { lowerName.contains($0.0) }?.1
-                ?? .other
-
+            : rawKindMap[rawKind] ?? (cachedKind.flatMap { $0 != .other ? $0 : nil })
+                ?? toolNameKindHints.first { lowerName.contains($0.0) }?.1 ?? .other
         let cleanedTitle = (update["title"] as? String).flatMap { cleanACPTitle($0, rawKind: rawKind) }
         let rawTarget: String? =
-            if mappedKind == .command {
-                (HarnessToolKind.extractTarget(from: rawInput, keys: ["command", "cmd"]).target ?? cleanedTitle)
-                    .flatMap(HarnessToolKind.firstProgramToken)
-            } else {
-                locationPath ?? HarnessToolKind.extractTarget(from: rawInput, keys: defaultTargetKeys).target
-                    ?? cleanedTitle
-            }
+            mappedKind == .command
+            ? (HarnessToolKind.extractTarget(from: rawInput, keys: ["command", "cmd"]).target ?? cleanedTitle)
+                .flatMap(HarnessToolKind.firstProgramToken)
+            : locationPath ?? HarnessToolKind.extractTarget(from: rawInput, keys: defaultTargetKeys).target
+                ?? cleanedTitle
         let scrubbed = scrubDetailTarget(rawTarget)
-        let titleWasScrubbed =
-            rawTarget == nil && (update["title"] as? String).map(HarnessToolKind.isAgentRuntimePath) == true
-        let didScrub = scrubbed.didScrub || titleWasScrubbed
+        let didScrub =
+            scrubbed.didScrub
+            || (rawTarget == nil && (update["title"] as? String).map(HarnessToolKind.isAgentRuntimePath) == true)
         return (mappedKind, scrubbed.target, didScrub ? nil : multiCount, didScrub)
     }
 
     private static func extractChunkText(from update: [String: Any]) -> String? {
-        if let content = update["content"] as? [String: Any], let text = content["text"] as? String {
-            return text
-        }
+        if let content = update["content"] as? [String: Any], let text = content["text"] as? String { return text }
         if let blocks = update["content"] as? [[String: Any]] {
             let joined = blocks.compactMap { $0["text"] as? String }.joined()
             if !joined.isEmpty { return joined }
@@ -967,28 +857,20 @@ public actor ACPHarness: WarmSessionHarness {
     }
 
     private static func matchesRPCID(_ rawID: Any?, expected: Int) -> Bool {
-        if let i = rawID as? Int { return i == expected }
-        if let s = rawID as? String, let i = Int(s) { return i == expected }
-        return false
+        (rawID as? Int) == expected || (rawID as? String).flatMap(Int.init) == expected
     }
 
     /// Sends one JSON-RPC request and reads until its response, handing notifications to `onNotification` and
     /// answering every agent-to-client request on the way so the agent never stalls waiting on Ohm.
     private nonisolated func call(
-        _ method: String,
-        _ params: [String: Any],
-        on connection: inout Connection,
-        in turn: TurnContext,
+        _ method: String, _ params: [String: Any], on connection: inout Connection, in turn: TurnContext,
         onNotification: ([String: Any]) -> Void = { _ in }
     ) async throws(CallError) -> [String: Any] {
         let id = connection.nextRPCID
         connection.nextRPCID += 1
         let child = connection.child
-        guard
-            SubprocessLifecycle.writeJSONLine(Self.rpc(id, method: method, params: params), to: child.inWriteFD)
-        else {
-            throw CallError(message: "\(displayName) failed writing \(method) request")
-        }
+        guard SubprocessLifecycle.writeJSONLine(Self.rpc(id, method: method, params: params), to: child.inWriteFD)
+        else { throw CallError(message: "\(displayName) failed writing \(method) request") }
         while !Task.isCancelled {
             guard let line = connection.readBuffer.next(from: child.outReadFD, clock: turn.clock) else {
                 if connection.readBuffer.didExceedLimit {
@@ -999,10 +881,9 @@ public actor ACPHarness: WarmSessionHarness {
             guard let obj = Self.parseJSONObject(line) else { continue }
             if let requestMethod = obj["method"] as? String {
                 if let requestID = obj["id"] {
-                    let request = turn.request
                     let reply = await Self.reply(
                         toAgentRequest: requestMethod, id: requestID, params: obj["params"],
-                        for: request, clock: turn.clock)
+                        for: turn.request, clock: turn.clock)
                     if reply.deniedPermission { turn.deniedPermission = true }
                     _ = SubprocessLifecycle.writeJSONLine(reply.payload, to: child.inWriteFD)
                 } else if !hears(obj, from: child, in: turn.request.effectivePermissionMode) {
@@ -1019,35 +900,18 @@ public actor ACPHarness: WarmSessionHarness {
         throw CallError(message: "\(displayName) exited before \(method) response")
     }
 
-    /// The permission kinds Guard allows: only ones that can't change the workspace or run anything.
-    static let guardAllowedPermissionKinds: Set<String> = ["read", "search", "list", "fetch", "think", "inspect"]
-
-    private static let mcpServerAliasKeys: Set<String> = [
-        "server", "servername", "server_name", "mcpserver", "mcp_server", "mcpservername", "mcp_server_name",
-    ]
-
     private static func mcpServerNames(in container: [String: Any]?) -> [String] {
         guard let container else { return [] }
-        var found: [String] = []
-        for (key, rawValue) in container {
-            guard mcpServerAliasKeys.contains(key.lowercased()) else { continue }
-            guard let value = (rawValue as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
-                !value.isEmpty
-            else {
-                // Treat non-string or empty server aliases as ambiguous so provenance fails closed.
-                found.append("")
-                continue
-            }
-            found.append(value.lowercased())
+        return container.compactMap { key, rawValue in
+            guard mcpServerAliasKeys.contains(key.lowercased()) else { return nil }
+            // Treat non-string or empty server aliases as ambiguous so provenance fails closed.
+            return SubprocessLifecycle.sanitizedNonEmpty(rawValue as? String)?.lowercased() ?? ""
         }
-        return found
     }
 
     private static func mcpServerName(in container: [String: Any]?) -> String? {
         let names = mcpServerNames(in: container)
-        guard let first = names.first, !first.isEmpty, names.allSatisfy({ $0 == first }) else {
-            return nil
-        }
+        guard let first = names.first, !first.isEmpty, names.allSatisfy({ $0 == first }) else { return nil }
         return first
     }
 
@@ -1056,24 +920,18 @@ public actor ACPHarness: WarmSessionHarness {
     /// tool calls never bypass Guard Mode approval.
     static func isOhmMCPToolCall(_ toolCall: [String: Any]?, hasOhmMCP: Bool = true) -> Bool {
         guard hasOhmMCP, let toolCall else { return false }
-        let topLevelServers = mcpServerNames(in: toolCall)
-        let metaServers = mcpServerNames(in: toolCall["_meta"] as? [String: Any])
-        let inputServers =
+        let top = mcpServerNames(in: toolCall)
+        let meta = mcpServerNames(in: toolCall["_meta"] as? [String: Any])
+        let input =
             mcpServerNames(in: toolCall["rawInput"] as? [String: Any])
             + mcpServerNames(in: toolCall["args"] as? [String: Any])
-        let names = [toolCall["name"] as? String, toolCall["toolName"] as? String]
-            .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
-            .filter { !$0.isEmpty }
-        let isMCPWrapper = !names.isEmpty && names.allSatisfy { $0 == "call_mcp_tool" }
-        let kind =
-            (toolCall["kind"] as? String)?
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-            .lowercased() ?? ""
-        let isExplicitMCPKind = kind == "mcp"
-        let provenanceServers =
-            topLevelServers + metaServers + ((isMCPWrapper || isExplicitMCPKind) ? inputServers : [])
-        let allServers = topLevelServers + metaServers + inputServers
-        return !provenanceServers.isEmpty && allServers.allSatisfy { $0 == "ohm" }
+        let names = [toolCall["name"], toolCall["toolName"]]
+            .compactMap { SubprocessLifecycle.sanitizedNonEmpty($0 as? String)?.lowercased() }
+        let isWrapper =
+            (!names.isEmpty && names.allSatisfy { $0 == "call_mcp_tool" })
+            || normalizedLower(toolCall["kind"]) == "mcp"
+        let provenance = top + meta + (isWrapper ? input : [])
+        return !provenance.isEmpty && (top + meta + input).allSatisfy { $0 == "ohm" }
     }
 
     /// Answers a request the agent sends Ohm. Guard asks the person about a permission it doesn't give by itself.
@@ -1088,21 +946,13 @@ public actor ACPHarness: WarmSessionHarness {
         let options = (params?["options"] as? [[String: Any]]) ?? []
         let toolCall = params?["toolCall"] as? [String: Any]
         let kind = (toolCall?["kind"] as? String)?.lowercased() ?? ""
-
         var allow =
             request.effectivePermissionMode == .fullAccess || guardAllowedPermissionKinds.contains(kind)
             || isOhmMCPToolCall(toolCall, hasOhmMCP: request.hasOhmMCP)
-        var wasPrompted = false
-        if !allow {
-            wasPrompted = true
+        let wasPrompted = !allow
+        if wasPrompted {
             allow = await request.allows(makeApprovalRequest(toolCall: toolCall, kind: kind), clock: clock)
         }
-        return permissionOutcomeReply(id: id, options: options, allow: allow, wasPrompted: wasPrompted)
-    }
-
-    private static func permissionOutcomeReply(
-        id: Any, options: [[String: Any]], allow: Bool, wasPrompted: Bool
-    ) -> (payload: [String: Any], deniedPermission: Bool) {
         let answer = allow ? "allow" : "reject"
         // The person answered this one call, so nothing they said lasts.
         let preferred = wasPrompted ? ["\(answer)_once"] : ["\(answer)_once", "\(answer)_always"]
@@ -1119,8 +969,7 @@ public actor ACPHarness: WarmSessionHarness {
         if let dict = value as? [String: Any] {
             return Dictionary(dict.map { (ApprovalTextSanitizer.sanitize($0), sanitizeJSONValue($1)) }) { $1 }
         }
-        if let array = value as? [Any] { return array.map(sanitizeJSONValue) }
-        return value
+        return (value as? [Any]).map { $0.map(sanitizeJSONValue) } ?? value
     }
 
     private static func extractRealOperation(from rawInput: Any?) -> (summary: String, detail: String)? {
@@ -1144,13 +993,12 @@ public actor ACPHarness: WarmSessionHarness {
                 from: toolCall["rawInput"] ?? toolCall["args"] ?? toolCall["arguments"])
         else { return nil }
         let rawToolName =
-            [toolCall["toolName"] as? String, toolCall["name"] as? String]
-            .compactMap(CodexHarness.sanitizedNonEmpty).first
+            [toolCall["toolName"] as? String, toolCall["name"] as? String].compactMap(CodexHarness.sanitizedNonEmpty)
+            .first
             ?? CodexHarness.sanitizedNonEmpty(kind) ?? "tool"
         return AgentApprovalRequest(
             toolName: String(rawToolName.prefix(64)), domain: "",
-            actionSummary: ApprovalTextSanitizer.bounded(operation.summary, limit: 180),
-            reversibility: .irreversible,
+            actionSummary: ApprovalTextSanitizer.bounded(operation.summary, limit: 180), reversibility: .irreversible,
             detail: ApprovalTextSanitizer.bounded(operation.detail, limit: 16_000), kind: .command)
     }
 }
