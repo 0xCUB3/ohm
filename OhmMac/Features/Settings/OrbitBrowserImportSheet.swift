@@ -220,11 +220,13 @@ struct OrbitBrowserImportSheet: View {
         selectedSource = next
         failure = nil
         guard let next else {
+            isLoadingProfiles = false
             profiles = []
             selectedProfileID = nil
             return
         }
         if let cached = profilesBySource[next.tag] {
+            isLoadingProfiles = false
             profiles = cached
             selectedProfileID = cached.first?.id
             if cached.isEmpty {

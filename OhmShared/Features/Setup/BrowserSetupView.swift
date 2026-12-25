@@ -1106,6 +1106,7 @@ struct BrowserSetupView: View {
         }
 
         private func loadAISetup() async {
+            guard !isIsolated else { return }
             async let providersTask: Void = loadProviders(forceRefresh: false)
             async let clientsTask = Task.detached(priority: .userInitiated) {
                 ExternalAgentSetup().detectClients()
@@ -1120,6 +1121,7 @@ struct BrowserSetupView: View {
         }
 
         private func loadProviders(forceRefresh: Bool) async {
+            guard !isIsolated else { return }
             isLoadingProviders = true
             defer { isLoadingProviders = false }
             let ask = ohm.activate().ask
@@ -1129,6 +1131,7 @@ struct BrowserSetupView: View {
         }
 
         private func startProviderSignIn(_ provider: RemoteProviderStatus, executablePath: String) {
+            guard !isIsolated else { return }
             let method =
                 switch provider.baseKindID {
                 case "antigravity": provider.authMethod ?? AntigravityAuthMethod.oauthPersonal.rawValue

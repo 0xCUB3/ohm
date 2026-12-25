@@ -227,6 +227,7 @@ struct MobileBrowserWindowScene: View {
             return
         }
         if let chatID = AgentRun.chatID(in: url) {
+            guard OhmAIFeatures.shared.isEnabled else { return }
             let ask = ohm.activate().ask
             ask.requestedChatID = chatID
             if ask.chat(of: chatID) == nil {

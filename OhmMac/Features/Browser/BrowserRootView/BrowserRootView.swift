@@ -502,6 +502,7 @@ private struct OrbitMacHistorySheet: View {
     }
 
     private func copyLink(for item: RowItem) {
+        guard canInspectHistory else { return }
         let link = model.browser.core.linkToCopy(item.url, title: item.displayTitle)
         if BrowserPageLinkClipboard.copy(link) {
             model.chrome.showURLCopiedFeedback()

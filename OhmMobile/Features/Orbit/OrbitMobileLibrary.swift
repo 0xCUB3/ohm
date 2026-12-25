@@ -236,17 +236,19 @@ struct OrbitMobileHistoryList: View {
     // MARK: - Actions
 
     private func open(_ entry: HistoryEntryState) {
+        guard canInspectHistory else { return }
         model.send(.close)
         model.open(entry.url, inNewTab: !model.opensInShownTab)
     }
 
     private func openInNewTab(_ entry: HistoryEntryState) {
+        guard canInspectHistory else { return }
         model.send(.close)
         model.open(entry.url, inNewTab: true)
     }
 
     private func copyLink(_ entry: HistoryEntryState) {
-        guard let url = URL(string: entry.url) else { return }
+        guard canInspectHistory, let url = URL(string: entry.url) else { return }
         let title = entry.title.trimmingCharacters(in: .whitespacesAndNewlines)
         let link = model.browser.core.linkToCopy(url, title: title.isEmpty ? nil : title)
         if BrowserPageLinkClipboard.copy(link) {
