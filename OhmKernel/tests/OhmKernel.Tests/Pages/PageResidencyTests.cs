@@ -12,6 +12,8 @@ namespace OhmKernel.Tests;
 /// and a tab whose page was unloaded restores it only while the tab is still
 /// open.
 public sealed partial class BrowserContractsTests {
+    #region Actions - Page residency
+
     /// A host on `platform`, the desktop by default, whose clock the test
     /// moves, on an engine that can bring pages back, with one window open
     /// over a saved session whose one tab keeps its page loaded.
@@ -140,6 +142,32 @@ public sealed partial class BrowserContractsTests {
     }
 
     [Fact]
+    public void ASharedPinLosesItsKeptPageWhenItsOwnerStopsSharingIt() {
+        const string address = "https://shared.example/";
+        var (owner, client, profile, pin) = (Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid());
+        var session = SessionOf(
+            SpaceOf(owner, profile, "Work", tabs: [TabOf(pin, url: address, placement: "pinned")]),
+            Joined(SpaceOf(client, Guid.NewGuid(), "Client"), owner, profile, at: 100));
+        var (app, engine, binding, workspace, window) = PageHost(session);
+        using var disposal = app;
+        app.Send(new ShowSpace(window, client));
+        var page = Guid.NewGuid();
+        app.Send(new OpenPage(page, workspace, client, pin, window));
+        app.Report(engine, new PageCreated(page));
+        app.Report(engine, new PageHistoryReported(page, [new PageHistoryEntry(Guid.NewGuid(), address, "")], 0));
+        app.Send(new ReleasePage(page, KeepsState: true));
+        app.Report(engine, new PageClosed(page, new PageRestoreState(address, [1])));
+        app.Send(new ShowSpace(window, owner));
+        Assert.NotNull(app.Query(new ArchivedPageHistory(page)).Archive);
+
+        app.Send(new TogglePin(workspace, owner, pin));
+        Assert.Null(app.Query(new ArchivedPageHistory(page)).Archive);
+        app.Send(new TogglePin(workspace, owner, pin));
+        app.Send(new OpenPage(Guid.NewGuid(), workspace, client, pin, window));
+        Assert.Null(Assert.IsType<CreatePage>(binding.Commands[^1]).RestoreState);
+    }
+
+    [Fact]
     public void TheLivePageBudgetUnloadsThePagesOffScreenLongestAndNeverOneItMayNotTake() {
         var (app, engine, binding, clock, workspace, window, space, keptTab) = ResidentHost();
         using var disposal = app;
@@ -204,4 +232,6 @@ public sealed partial class BrowserContractsTests {
         Assert.Equal([second, third], critical);
         Assert.DoesNotContain(shown, critical);
     }
+
+    #endregion
 }

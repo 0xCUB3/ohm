@@ -177,16 +177,15 @@ public sealed partial class OhmApp : IQueryAnswers, IDisposable {
             apply(changes);
             storedSession?.LeaveClosedTabs();
             settings.Follow();
-            pages.PruneQuickWindowHandoffs(new PageTurn(changes, Issue, closePreparations));
+            var pageTurn = new PageTurn(changes, Issue, closePreparations);
+            pages.PruneQuickWindowHandoffs(pageTurn);
             PublishEngines(changes.Publish);
             // What the folders that show the engines' tab groups hold now.
             pages.ReconcileGroups(Issue);
             // Which pages windows show now, ending the Picture in Picture of
             // one shown again or of a locked Space, what closed tabs no longer
             // keep, and the openers of tabs saved or pinned since.
-            pages.Stamp(clock.Now, Issue);
-            pages.PruneRestoreStates();
-            pages.PruneOpeners(changes);
+            pages.FinishTurn(clock.Now, pageTurn);
             // What a page that went had asked no longer waits.
             prompts.Prune(changes, Issue);
             // A download's question whose window closed goes to another.
