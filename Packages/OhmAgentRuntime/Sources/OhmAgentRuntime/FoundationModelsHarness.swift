@@ -388,6 +388,7 @@ public actor FoundationModelsHarness: HarnessTransport {
             let block = paragraphs[messageStart]
             if block.hasPrefix("### ") || isSafetyWarning(block)
                 || block.lowercased().contains("these messages are history")
+                || (block.hasPrefix("Included ") && block.contains("messages, oldest first"))
             {
                 headerParts.append(block)
                 messageStart += 1
@@ -396,12 +397,14 @@ public actor FoundationModelsHarness: HarnessTransport {
             }
         }
 
-        // Group paragraphs into whole User / Assistant turns so a multi-paragraph message stays together.
+        // Group paragraphs into whole handoff turns (User:, Assistant:, Assistant (failed):, or real model-name labels).
         var messages: [String] = []
         for idx in messageStart..<paragraphs.count {
             let block = paragraphs[idx]
-            let startsNewTurn = block.hasPrefix("User:") || block.hasPrefix("Assistant:")
-            if startsNewTurn || messages.isEmpty {
+            if block.hasPrefix("… ") && block.hasSuffix(" omitted …") {
+                continue
+            }
+            if startsHandoffTurn(block) || messages.isEmpty {
                 messages.append(block)
             } else {
                 messages[messages.count - 1] += "\n\n" + block
@@ -432,6 +435,23 @@ public actor FoundationModelsHarness: HarnessTransport {
         }
         let body = picked.reversed().joined(separator: "\n\n")
         return header.isEmpty ? body : header + "\n\n" + body
+    }
+
+    private static func startsHandoffTurn(_ block: String) -> Bool {
+        if block.hasPrefix("User:") || block.hasPrefix("Assistant:") || block.hasPrefix("Assistant (failed):") {
+            return true
+        }
+        let firstLine = block.prefix { $0 != "\n" }
+        guard let colonRange = firstLine.range(of: ": ") else { return false }
+        let label = firstLine[..<colonRange.lowerBound]
+        guard !label.isEmpty, label.count <= 48, let first = label.first, first.isLetter || first.isNumber else {
+            return false
+        }
+        let lower = label.lowercased()
+        if lower == "http" || lower == "https" || lower == "file" || lower == "note" || lower == "steps" {
+            return false
+        }
+        return label.allSatisfy { $0.isLetter || $0.isNumber || " .-+/()_".contains($0) }
     }
 
     private static func boundedPrefix(_ text: String, limit: Int) -> String {

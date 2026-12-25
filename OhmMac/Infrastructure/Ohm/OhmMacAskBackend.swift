@@ -1184,11 +1184,14 @@ final class OhmMacAskBackend: BrowserAskBackend {
         from priorTurns: [BrowserAskTurn], to harness: String, activeURLs: [String], isPrivateSpace: Bool
     ) async -> HarnessHandoffPacket? {
         OhmContextLayer.buildHandoffContext(
-            messages: handoffTurns(from: priorTurns), targetHarness: harness, activeURLs: activeURLs,
-            isPrivateSpace: isPrivateSpace)
+            messages: handoffTurns(
+                from: priorTurns, includeProviderNames: harness != FoundationModelsHarness.providerID),
+            targetHarness: harness, activeURLs: activeURLs, isPrivateSpace: isPrivateSpace)
     }
 
-    nonisolated static func handoffTurns(from priorTurns: [BrowserAskTurn]) -> [HarnessHandoffTurn] {
+    nonisolated static func handoffTurns(
+        from priorTurns: [BrowserAskTurn], includeProviderNames: Bool = true
+    ) -> [HarnessHandoffTurn] {
         var out: [HarnessHandoffTurn] = []
         out.reserveCapacity(priorTurns.count)
         for turn in priorTurns {
@@ -1202,7 +1205,7 @@ final class OhmMacAskBackend: BrowserAskBackend {
                 HarnessHandoffTurn(
                     id: UUID(), role: .assistant,
                     text: reply.isEmpty ? turn.state.failureMessage ?? "Interrupted after the steps below." : reply,
-                    provider: turn.modelTitle, failed: turn.state.failureMessage != nil,
+                    provider: includeProviderNames ? turn.modelTitle : nil, failed: turn.state.failureMessage != nil,
                     steps: turn.endedByQuit
                         ? finished.map { step in
                             [step.toolName, Self.handoffDetail(of: step)].compactMap { $0 }.joined(separator: " ")

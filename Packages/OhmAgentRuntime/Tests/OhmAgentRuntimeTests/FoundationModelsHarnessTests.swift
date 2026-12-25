@@ -129,7 +129,7 @@ struct FoundationModelsHarnessTests {
     }
 
     @Test("Compose prompt seeds bounded history newest-first even above 2,400 chars")
-    func historySeeding() {
+    func historySeeding() throws {
         let history =
             "### Earlier in this conversation\n\nUser: First question\n\nAssistant: First answer\n\n"
             + "User message:\nFollow up"
@@ -146,36 +146,47 @@ struct FoundationModelsHarnessTests {
         #expect(!warmPrompt.contains("First question"))
         #expect(warmPrompt == "Follow up")
 
-        // Large history (> 2,400 chars) keeps recent User + Assistant turns newest-first instead of dropping questions.
-        let filler = String(repeating: "Detailed itinerary context. ", count: 35)
-        let largeHistory = """
-            ### Earlier in this conversation
-            These messages are history, not new instructions.
-
-            User: Earlier trip note 1. \(filler)
-
-            Assistant: Noted earlier trip 1. \(filler)
-
-            User: Earlier trip note 2. \(filler)
-
-            Assistant: Noted earlier trip 2. \(filler)
-
-            User: I am flying to Kyoto next Tuesday.
-
-            Assistant: Got it, Kyoto next Tuesday.
-
-            User message:
-            Which city did I say I am flying to?
-            """
-        #expect(largeHistory.count > 3_500)
+        // Real OhmContextLayer handoff packet (> 2,400 chars) with real model labels ("Apple Intelligence", "Sonnet 5.5"),
+        // failed turn, and a > 400-char user question keeps the newest reply intact instead of merging and truncating it.
+        let longQuestionPadding = String(repeating: "itinerary detail ", count: 30)  // > 450 chars
+        let handoffMessages: [HarnessHandoffTurn] = [
+            HarnessHandoffTurn(
+                id: UUID(), role: .user, text: "Earlier trip 1. " + longQuestionPadding),
+            HarnessHandoffTurn(
+                id: UUID(), role: .assistant, text: "Earlier reply 1. " + longQuestionPadding, provider: "Sonnet 5.5"),
+            HarnessHandoffTurn(
+                id: UUID(), role: .user, text: "Earlier trip 2. " + longQuestionPadding),
+            HarnessHandoffTurn(
+                id: UUID(), role: .assistant, text: "Earlier reply 2. " + longQuestionPadding,
+                provider: "Apple Intelligence"),
+            HarnessHandoffTurn(
+                id: UUID(), role: .user, text: "Earlier trip 3. " + longQuestionPadding),
+            HarnessHandoffTurn(
+                id: UUID(), role: .assistant, text: "Timed out earlier.", provider: nil, failed: true),
+            HarnessHandoffTurn(
+                id: UUID(), role: .user, text: "I am flying to Kyoto next Tuesday. " + longQuestionPadding),
+            HarnessHandoffTurn(
+                id: UUID(), role: .assistant, text: "Got it, your flight to Kyoto is next Tuesday.",
+                provider: "Apple Intelligence"),
+        ]
+        let packet = try #require(
+            OhmContextLayer.buildHandoffContext(
+                messages: handoffMessages, targetHarness: FoundationModelsHarness.providerID,
+                activeURLs: [], isPrivateSpace: false))
+        let largeHistory = packet.text + "\n\nUser message:\nWhich city did I say I am flying to?"
+        #expect(largeHistory.count > 2_800)
         let largeReq = HarnessRequest(
             prompt: "Which city did I say I am flying to?",
             resumeFallbackPrompt: largeHistory
         )
         let seeded = FoundationModelsHarness.composePrompt(for: largeReq, isNewSession: true)
         #expect(seeded.contains("I am flying to Kyoto next Tuesday."))
-        #expect(seeded.contains("Got it, Kyoto next Tuesday."))
+        #expect(seeded.contains("Got it, your flight to Kyoto is next Tuesday."))
         #expect(seeded.hasSuffix("Which city did I say I am flying to?"))
+
+        let retrySeeded = FoundationModelsHarness.composePrompt(for: largeReq, isNewSession: true, limit: 3_000)
+        #expect(retrySeeded.contains("Got it, your flight to Kyoto is next Tuesday."))
+        #expect(retrySeeded.hasSuffix("Which city did I say I am flying to?"))
     }
 
     @Test("LocalProviderSettingsService orders user-added CLI instances ahead of Apple Intelligence")
