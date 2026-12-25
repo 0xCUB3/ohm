@@ -40,10 +40,118 @@ final class BrowserAskArchiveTests: XCTestCase {
         }
     }
 
+    private func roundTrip<T: Codable>(_ value: T) throws -> T {
+        try JSONDecoder().decode(T.self, from: JSONEncoder().encode(value))
+    }
+
+    private func decodeJSON<T: Decodable>(_ type: T.Type = T.self, _ json: String) throws -> T {
+        try JSONDecoder().decode(T.self, from: Data(json.utf8))
+    }
+
+    private func makeTurn(
+        _ prompt: String = "Hi", reply: String = "Hello", state: BrowserAskTurnState = .done,
+        providerID: String? = nil, modelID: String? = nil, modelTitle: String? = nil, spaceID: UUID? = nil,
+        page: BrowserAskPageContext? = nil, steps: [BrowserAskStep] = [],
+        attachments: [BrowserAskAttachment] = [], host: BrowserAskTurn.Host? = nil,
+        remoteMessageID: UUID? = nil, memoryReceipts: [BrowserAskMemoryReceipt] = [],
+        wakeNotification: AskWakeNotification? = nil
+    ) -> BrowserAskTurn {
+        BrowserAskTurn(
+            id: UUID(), prompt: prompt, reply: reply, steps: steps, state: state, providerID: providerID,
+            modelID: modelID, modelTitle: modelTitle, host: host, remoteMessageID: remoteMessageID,
+            attachedPage: page, spaceID: spaceID, memoryReceipts: memoryReceipts, attachments: attachments,
+            wakeNotification: wakeNotification)
+    }
+
+    private func makeThread(
+        _ title: String, turns: [BrowserAskTurn] = [], boundTabID: UUID? = nil, spaceID: UUID? = nil,
+        hostDeviceID: UUID? = nil, providerID: String? = nil, modelID: String? = nil,
+        workspacePath: String? = nil, updatedAt: Date = .now, isPinned: Bool = false,
+        settledAt: Date? = nil, hasUnread: Bool = false
+    ) -> BrowserAskThread {
+        var thread = BrowserAskThread(
+            id: UUID(), title: title, hostDeviceID: hostDeviceID, workspacePath: workspacePath,
+            providerID: providerID, modelID: modelID, turns: turns, updatedAt: updatedAt, boundTabID: boundTabID,
+            spaceID: spaceID)
+        thread.isPinned = isPinned
+        thread.settledAt = settledAt
+        thread.hasUnread = hasUnread
+        return thread
+    }
+
+    private func makeStep(
+        _ id: String, _ toolName: String = "Read", detail: String? = nil, kind: BrowserAskStepKind? = nil,
+        finished: Bool = true, error: Bool = false, interrupted: Bool? = nil, reasoningOffset: Int? = nil
+    ) -> BrowserAskStep {
+        BrowserAskStep(
+            id: id, toolName: toolName, detail: detail, kind: kind, isFinished: finished, isError: error,
+            wasInterrupted: interrupted, reasoningOffset: reasoningOffset)
+    }
+
+    private func makeReceipt(
+        _ id: String, title: String, filePath: String, scopeLabel: String = "This Space",
+        matchReason: String = "This site", score: Double = 3, excerpt: String?, tokenCost: Int = 6
+    ) -> BrowserAskMemoryReceipt {
+        BrowserAskMemoryReceipt(
+            id: id, title: title, filePath: filePath, scopeLabel: scopeLabel, matchReason: matchReason,
+            score: score, excerpt: excerpt, tokenCost: tokenCost)
+    }
+
+    private func makePage(
+        _ title: String = "Page", selection: String? = nil, tabID: UUID? = nil, spaceID: UUID? = nil,
+        sources: [BrowserAskPageContext.Source] = []
+    ) -> BrowserAskPageContext {
+        BrowserAskPageContext(
+            selection: selection, link: nil, title: title, tabID: tabID, spaceID: spaceID, sources: sources)
+    }
+
+    private func assertReceipt(
+        _ receipt: BrowserAskMemoryReceipt?, id: String, title: String, filePath: String, scopeLabel: String,
+        excerpt: String?, file: StaticString = #filePath, line: UInt = #line
+    ) {
+        XCTAssertEqual(receipt?.id, id, file: file, line: line)
+        XCTAssertEqual(receipt?.title, title, file: file, line: line)
+        XCTAssertEqual(receipt?.filePath, filePath, file: file, line: line)
+        XCTAssertEqual(receipt?.scopeLabel, scopeLabel, file: file, line: line)
+        XCTAssertEqual(receipt?.excerpt, excerpt, file: file, line: line)
+    }
+
+    private func assertConcealedReceipt(
+        _ receipt: BrowserAskMemoryReceipt?, excluding: String, title: String, excerpt: String?,
+        file: StaticString = #filePath, line: UInt = #line
+    ) {
+        XCTAssertTrue(receipt?.id.hasPrefix("concealed-") == true, file: file, line: line)
+        XCTAssertFalse(receipt?.id.contains(excluding) == true, file: file, line: line)
+        XCTAssertEqual(receipt?.title, title, file: file, line: line)
+        XCTAssertEqual(receipt?.filePath, "", file: file, line: line)
+        XCTAssertEqual(receipt?.scopeLabel, "", file: file, line: line)
+        XCTAssertEqual(receipt?.excerpt, excerpt, file: file, line: line)
+    }
+
+    private func assertStep(
+        _ step: BrowserAskStep, finished: Bool = true, error: Bool = false, interrupted: Bool? = nil,
+        file: StaticString = #filePath, line: UInt = #line
+    ) {
+        XCTAssertEqual(step.isFinished, finished, file: file, line: line)
+        XCTAssertEqual(step.isError, error, file: file, line: line)
+        XCTAssertEqual(step.wasInterrupted, interrupted, file: file, line: line)
+    }
+
+    private func completeTurn(
+        _ prompt: String, in threadID: UUID, on store: AskSessionStore, via backend: StubEventStreamBackend,
+        events: [BrowserAskEvent] = [], reply: String = "Yes."
+    ) async {
+        store.send(prompt, in: threadID)
+        await backend.waitForRun()
+        for event in events { backend.emit(event) }
+        backend.emit(.completed(reply))
+        backend.finishStream()
+        while store.thread(threadID)?.isRunning == true { await Task.yield() }
+    }
+
     func testAnAttachedPassageGoesWithTheNextPromptOnlyAndIsKept() throws {
         let store = makeStore()
-        let passage = BrowserAskPageContext(selection: "Five rides", link: nil, title: "Fares")
-        store.setAttachedPage(passage, for: nil)
+        store.setAttachedPage(makePage("Fares", selection: "Five rides"), for: nil)
         XCTAssertTrue(store.threads.isEmpty)
 
         let thread = store.startThread(in: nil, select: false, adoptsUnsavedComposer: true)
@@ -54,8 +162,7 @@ final class BrowserAskArchiveTests: XCTestCase {
         let page = try XCTUnwrap(turn.attachedPage)
         XCTAssertEqual(page.selection, "Five rides")
         XCTAssertTrue(page.modelPrompt(for: turn.prompt).contains("Five rides"))
-        let restored = try JSONDecoder().decode(BrowserAskTurn.self, from: JSONEncoder().encode(turn))
-        XCTAssertEqual(restored.attachedPage, page)
+        XCTAssertEqual(try roundTrip(turn).attachedPage, page)
     }
 
     func testAQuoteQueuesAndRedirectsWithItsMessageAndLeadsIntoACopiedChatsOwnTurn() async throws {
@@ -64,18 +171,14 @@ final class BrowserAskArchiveTests: XCTestCase {
         await store.refreshProviders()
         store.isSpaceLocked = { _ in false }
         let chat = store.startThread(in: UUID())
-        store.send("Which pill?", in: chat.id)
-        await backend.waitForRun()
-        backend.emit(.completed("Take the red pill."))
-        backend.finishStream()
-        while store.thread(chat.id)?.isRunning == true { await Task.yield() }
+        await completeTurn("Which pill?", in: chat.id, on: store, via: backend, reply: "Take the red pill.")
         let turnID = try XCTUnwrap(store.thread(chat.id)?.turns.first?.id)
         let units = ChatQuote.folded("Take the red pill.")
         var quote = try XCTUnwrap(
             ChatQuote("red pill", at: 9..<17, of: units, turnID: turnID, place: .reply, prompt: "Which pill?"))
         quote.comment = "Why this one?"
         store.setQuotes([quote], for: chat.id)
-        var page = BrowserAskPageContext(link: nil, title: "")
+        var page = makePage("")
         page.quotes = store.quotes(for: chat.id)
 
         // The quote and its comment may be all there is to say.
@@ -97,8 +200,7 @@ final class BrowserAskArchiveTests: XCTestCase {
         store.branch(chat.id, after: sent.id)
         let copy = try XCTUnwrap(store.threads.first { $0.id != chat.id })
         XCTAssertEqual(copy.turns.last?.quotes.first?.turnID, copy.turns.first?.id)
-        let kept = try JSONDecoder().decode(BrowserAskThread.self, from: JSONEncoder().encode(copy))
-        XCTAssertEqual(kept.turns.last?.quotes, copy.turns.last?.quotes)
+        XCTAssertEqual(try roundTrip(copy).turns.last?.quotes, copy.turns.last?.quotes)
     }
 
     func testABranchGoesOnFromOneReplyAndLeavesItsChatAlone() async throws {
@@ -108,13 +210,7 @@ final class BrowserAskArchiveTests: XCTestCase {
         let spaceID = UUID()
         let first = store.startThread(in: spaceID)
         store.bindThread(first.id, toTab: UUID())
-        for prompt in ["One", "Two"] {
-            store.send(prompt, in: first.id)
-            await backend.waitForRun()
-            backend.emit(.completed("Yes."))
-            backend.finishStream()
-            while store.thread(first.id)?.isRunning == true { await Task.yield() }
-        }
+        for prompt in ["One", "Two"] { await completeTurn(prompt, in: first.id, on: store, via: backend) }
         let before = try XCTUnwrap(store.thread(first.id))
 
         store.branch(first.id, after: before.turns[0].id)
@@ -137,8 +233,7 @@ final class BrowserAskArchiveTests: XCTestCase {
         Thread.sleep(forTimeInterval: 0.2)
         turn.pendingApprovals = []
         XCTAssertGreaterThanOrEqual(turn.waited, 0.2)
-        let restored = try JSONDecoder().decode(BrowserAskTurn.self, from: JSONEncoder().encode(turn))
-        XCTAssertEqual(restored.waited, turn.waited, accuracy: 0.001)
+        XCTAssertEqual(try roundTrip(turn).waited, turn.waited, accuracy: 0.001)
     }
 
     func testOnlyFilesATurnMadeAreItsFiles() throws {
@@ -150,16 +245,16 @@ final class BrowserAskArchiveTests: XCTestCase {
         Thread.sleep(forTimeInterval: 0.05)
         for name in ["sheet.csv", "notes.md", ".secret.txt"] { try write(name) }
         turn.steps = [
-            BrowserAskStep(
-                id: "1", toolName: "Write", detail: dir.appending(path: "sheet.csv").path, kind: .edit,
-                isFinished: true),
-            BrowserAskStep(id: "2", toolName: "Read", detail: dir.appending(path: "old.txt").path, kind: .read),
+            makeStep("1", "Write", detail: dir.appending(path: "sheet.csv").path, kind: .edit),
+            makeStep("2", "Read", detail: dir.appending(path: "old.txt").path, kind: .read, finished: false),
         ]
         turn.reply =
             "Made `sheet.csv`, [notes](notes.md) and `.secret.txt` from `old.txt`, `gone.pdf` and `/etc/hosts`."
-        let names = BrowserAskMadeFiles(of: turn, workspacePath: dir.path).urls.map(\.lastPathComponent)
-        XCTAssertEqual(names, ["sheet.csv", "notes.md"])
-        XCTAssertEqual(BrowserAskMadeFiles(of: turn, workspacePath: nil).urls.map(\.lastPathComponent), ["sheet.csv"])
+        XCTAssertEqual(
+            BrowserAskMadeFiles(of: turn, workspacePath: dir.path).urls.map(\.lastPathComponent),
+            ["sheet.csv", "notes.md"])
+        XCTAssertEqual(
+            BrowserAskMadeFiles(of: turn, workspacePath: nil).urls.map(\.lastPathComponent), ["sheet.csv"])
     }
 
     func testAPageTakenOutOfAChatIsNeverSentAndStaysOut() async throws {
@@ -337,38 +432,28 @@ final class BrowserAskArchiveTests: XCTestCase {
     }
 
     func testStepViewedImageResolutionAndShareableFiles() {
-        let abs = BrowserAskStep(
-            id: "1", toolName: "Read", detail: "/tmp/still_vertigo.jpg", kind: .read, isFinished: true)
-        let rel = BrowserAskStep(id: "2", toolName: "Read", detail: "frames/shot.png", kind: .read, isFinished: true)
-        let fileURL = BrowserAskStep(
-            id: "3", toolName: "read_file", detail: "file:///tmp/my%20chart.webp", kind: .read, isFinished: true)
-        let failed = BrowserAskStep(
-            id: "4", toolName: "Read", detail: "/tmp/failed.png", kind: .read, isFinished: true, isError: true)
-        let active = BrowserAskStep(
-            id: "5", toolName: "Read", detail: "/tmp/pending.png", kind: .read, isFinished: false)
-        let nonImage = BrowserAskStep(
-            id: "6", toolName: "Read", detail: "/tmp/notes.txt", kind: .read, isFinished: true)
-        let remoteURL = BrowserAskStep(
-            id: "7", toolName: "Read", detail: "https://example.com/a.png", kind: .read, isFinished: true)
+        let abs = makeStep("1", detail: "/tmp/still_vertigo.jpg", kind: .read)
+        let rel = makeStep("2", detail: "frames/shot.png", kind: .read)
+        let fileURL = makeStep("3", "read_file", detail: "file:///tmp/my%20chart.webp", kind: .read)
+        let rejected = [
+            makeStep("4", detail: "/tmp/failed.png", kind: .read, error: true),
+            makeStep("5", detail: "/tmp/pending.png", kind: .read, finished: false),
+            makeStep("6", detail: "/tmp/notes.txt", kind: .read),
+            makeStep("7", detail: "https://example.com/a.png", kind: .read),
+        ]
 
         XCTAssertEqual(abs.picture(in: "/work/project"), "/tmp/still_vertigo.jpg")
         XCTAssertEqual(rel.picture(in: "/work/project"), "/work/project/frames/shot.png")
         XCTAssertNil(rel.picture(in: nil))
         XCTAssertEqual(fileURL.picture(in: nil), "/tmp/my chart.webp")
-        XCTAssertNil(failed.picture(in: "/work/project"))
-        XCTAssertNil(active.picture(in: "/work/project"))
-        XCTAssertNil(nonImage.picture(in: "/work/project"))
-        XCTAssertNil(remoteURL.picture(in: "/work/project"))
+        for step in rejected { XCTAssertNil(step.picture(in: "/work/project")) }
 
-        var thread = BrowserAskThread(id: UUID(), title: "Frames", workspacePath: "/work/project")
-        var turn = BrowserAskTurn(id: UUID(), prompt: "Show frames")
-        turn.steps = [abs, rel, fileURL, failed, active, nonImage, remoteURL]
-        thread.turns = [turn]
-
-        XCTAssertEqual(
-            thread.shownFiles, ["/tmp/still_vertigo.jpg", "/work/project/frames/shot.png", "/tmp/my chart.webp"])
-        XCTAssertEqual(
-            thread.shareableFiles, ["/tmp/still_vertigo.jpg", "/work/project/frames/shot.png", "/tmp/my chart.webp"])
+        let expected = ["/tmp/still_vertigo.jpg", "/work/project/frames/shot.png", "/tmp/my chart.webp"]
+        let thread = makeThread(
+            "Frames", turns: [makeTurn("Show frames", state: .running, steps: [abs, rel, fileURL] + rejected)],
+            workspacePath: "/work/project")
+        XCTAssertEqual(thread.shownFiles, expected)
+        XCTAssertEqual(thread.shareableFiles, expected)
     }
 
     func testAskComposerDraftsSurviveRestartAndClearOnDelete() {
@@ -436,71 +521,47 @@ final class BrowserAskArchiveTests: XCTestCase {
     }
 
     func testSavedThreadsKeepNoNoteTextFromAPairedMac() throws {
-        var turn = BrowserAskTurn(id: UUID(), prompt: "Compile it")
-        turn.memoryReceipts = [
-            BrowserAskMemoryReceipt(
-                id: "overleaf", title: "Overleaf", filePath: "sites/overleaf.md", scopeLabel: "This Space",
-                matchReason: "This site", score: 3, excerpt: "Compile with latexmk.", tokenCost: 6)
-        ]
-        let local = BrowserAskThread(id: UUID(), title: "Here", turns: [turn])
+        let receipt = makeReceipt(
+            "overleaf", title: "Overleaf", filePath: "sites/overleaf.md", excerpt: "Compile with latexmk.")
+        let local = makeThread("Here", turns: [makeTurn("Compile it", state: .running, memoryReceipts: [receipt])])
         var remote = local
         remote.hostDeviceID = UUID()
 
-        let saved = try JSONDecoder().decode(
-            [BrowserAskThread].self, from: JSONEncoder().encode([local.archived, remote.archived]))
-
-        XCTAssertEqual(saved[0].turns[0].memoryReceipts[0].id, "overleaf")
-        XCTAssertEqual(saved[0].turns[0].memoryReceipts[0].title, "Overleaf")
-        XCTAssertEqual(saved[0].turns[0].memoryReceipts[0].filePath, "sites/overleaf.md")
-        XCTAssertEqual(saved[0].turns[0].memoryReceipts[0].scopeLabel, "This Space")
-        XCTAssertEqual(saved[0].turns[0].memoryReceipts[0].excerpt, "Compile with latexmk.")
-        XCTAssertTrue(saved[1].turns[0].memoryReceipts[0].id.hasPrefix("concealed-"))
-        XCTAssertNotEqual(saved[1].turns[0].memoryReceipts[0].id, "overleaf")
-        XCTAssertEqual(saved[1].turns[0].memoryReceipts[0].title, String(localized: "Memory note"))
-        XCTAssertEqual(saved[1].turns[0].memoryReceipts[0].filePath, "")
-        XCTAssertEqual(saved[1].turns[0].memoryReceipts[0].scopeLabel, "")
-        XCTAssertNil(saved[1].turns[0].memoryReceipts[0].excerpt)
+        let saved = try roundTrip([local.archived, remote.archived])
+        assertReceipt(
+            saved[0].turns[0].memoryReceipts[0], id: "overleaf", title: "Overleaf", filePath: "sites/overleaf.md",
+            scopeLabel: "This Space", excerpt: "Compile with latexmk.")
+        assertConcealedReceipt(
+            saved[1].turns[0].memoryReceipts[0], excluding: "overleaf", title: String(localized: "Memory note"),
+            excerpt: nil)
     }
 
     func testConcealMemoryRedactsTitlePathAndExcerpt() throws {
-        var turn = BrowserAskTurn(id: UUID(), prompt: "Remember?")
-        turn.memoryReceipts = [
-            BrowserAskMemoryReceipt(
-                id: "secret-note", title: "My API key is sk-live", filePath: "spaces/a/secret-note.md",
-                scopeLabel: "This Space", matchReason: "Relevant", score: 2, excerpt: "My API key is sk-live",
-                tokenCost: 5),
-            BrowserAskMemoryReceipt(
-                id: "other-note", title: "Keep this", filePath: "global/other-note.md",
-                scopeLabel: "Shared", matchReason: "Relevant", score: 1, excerpt: "Keep this", tokenCost: 2),
+        let receipts = [
+            makeReceipt(
+                "secret-note", title: "My API key is sk-live", filePath: "spaces/a/secret-note.md",
+                matchReason: "Relevant", score: 2, excerpt: "My API key is sk-live", tokenCost: 5),
+            makeReceipt(
+                "other-note", title: "Keep this", filePath: "global/other-note.md", scopeLabel: "Shared",
+                matchReason: "Relevant", score: 1, excerpt: "Keep this", tokenCost: 2),
         ]
-        let thread = BrowserAskThread(id: UUID(), title: "Local", turns: [turn])
+        let thread = makeThread("Local", turns: [makeTurn("Remember?", state: .running, memoryReceipts: receipts)])
         archive.write([thread])
 
         let store = makeStore()
         store.concealMemory("secret-note")
 
         let concealed = try XCTUnwrap(store.thread(thread.id)?.turns.first?.memoryReceipts.first)
-        XCTAssertTrue(concealed.id.hasPrefix("concealed-"))
-        XCTAssertFalse(concealed.id.contains("secret"))
-        XCTAssertEqual(concealed.title, String(localized: "Forgotten memory"))
-        XCTAssertEqual(concealed.filePath, "")
-        XCTAssertEqual(concealed.scopeLabel, "")
-        XCTAssertEqual(concealed.excerpt, "")
+        let forgotten = String(localized: "Forgotten memory")
+        assertConcealedReceipt(concealed, excluding: "secret", title: forgotten, excerpt: "")
         var reconcealed = concealed
         reconcealed.concealContent(remotePlaceholder: false)
         XCTAssertEqual(reconcealed.id, concealed.id)
         let persisted = try XCTUnwrap(persistedThreads()?.first?.turns.first?.memoryReceipts.first)
-        XCTAssertEqual(persisted.id, concealed.id)
-        XCTAssertEqual(persisted.title, String(localized: "Forgotten memory"))
-        XCTAssertEqual(persisted.filePath, "")
-        XCTAssertEqual(persisted.scopeLabel, "")
-        XCTAssertEqual(persisted.excerpt, "")
-        let untouched = try XCTUnwrap(store.thread(thread.id)?.turns.first?.memoryReceipts.last)
-        XCTAssertEqual(untouched.id, "other-note")
-        XCTAssertEqual(untouched.title, "Keep this")
-        XCTAssertEqual(untouched.filePath, "global/other-note.md")
-        XCTAssertEqual(untouched.scopeLabel, "Shared")
-        XCTAssertEqual(untouched.excerpt, "Keep this")
+        assertReceipt(persisted, id: concealed.id, title: forgotten, filePath: "", scopeLabel: "", excerpt: "")
+        assertReceipt(
+            store.thread(thread.id)?.turns.first?.memoryReceipts.last, id: "other-note", title: "Keep this",
+            filePath: "global/other-note.md", scopeLabel: "Shared", excerpt: "Keep this")
     }
 
     /// The review says why a note deserves a second look, and says nothing about a plain one.
@@ -564,88 +625,59 @@ final class BrowserAskArchiveTests: XCTestCase {
     }
 
     func testLegacyArchiveScrubsRemoteExcerptsAndOfflineRefreshClearsCachedExcerpts() async {
-        let hostID = UUID()
-        let sessionID = UUID()
-        let messageID = UUID()
-        let receipt = BrowserAskMemoryReceipt(
-            id: "overleaf", title: "Overleaf", filePath: "sites/overleaf.md", scopeLabel: "Site www.overleaf.com",
-            matchReason: "This site", score: 3, excerpt: "Legacy excerpt on disk.", tokenCost: 6)
+        let (hostID, sessionID, messageID) = (UUID(), UUID(), UUID())
+        let receipt = makeReceipt(
+            "overleaf", title: "Overleaf", filePath: "sites/overleaf.md", scopeLabel: "Site www.overleaf.com",
+            excerpt: "Legacy excerpt on disk.")
         var titleOnlyReceipt = receipt
         titleOnlyReceipt.excerpt = nil
-        let forgottenLocalReceipt = BrowserAskMemoryReceipt(
-            id: "my-secret-password-note", title: "Secret password", filePath: "spaces/a/my-secret-password-note.md",
-            scopeLabel: "Site www.overleaf.com", matchReason: "This site", score: 2, excerpt: "", tokenCost: 4)
-        var turn = BrowserAskTurn(id: UUID(), prompt: "Compile it", state: .done)
-        turn.remoteMessageID = messageID
-        turn.memoryReceipts = [receipt]
-        var remoteThread = BrowserAskThread(id: UUID(), title: "Remote", hostDeviceID: hostID, turns: [turn])
+        let forgottenLocalReceipt = makeReceipt(
+            "my-secret-password-note", title: "Secret password", filePath: "spaces/a/my-secret-password-note.md",
+            scopeLabel: "Site www.overleaf.com", score: 2, excerpt: "", tokenCost: 4)
+        let remoteTurn = makeTurn("Compile it", reply: "", remoteMessageID: messageID, memoryReceipts: [receipt])
+        var remoteThread = makeThread("Remote", turns: [remoteTurn], hostDeviceID: hostID)
         remoteThread.remoteSessionID = sessionID
-        var titleOnlyTurn = BrowserAskTurn(id: UUID(), prompt: "Title only", state: .done)
-        titleOnlyTurn.memoryReceipts = [titleOnlyReceipt]
-        let titleOnlyThread = BrowserAskThread(
-            id: UUID(), title: "LegacyTitleOnly", hostDeviceID: hostID, turns: [titleOnlyTurn])
-        var localForgottenTurn = BrowserAskTurn(id: UUID(), prompt: "Old local forget", state: .done)
-        localForgottenTurn.memoryReceipts = [forgottenLocalReceipt]
-        let localForgottenThread = BrowserAskThread(
-            id: UUID(), title: "LegacyLocalForgotten", hostDeviceID: nil, turns: [localForgottenTurn])
+        let titleOnlyThread = makeThread(
+            "LegacyTitleOnly", turns: [makeTurn("Title only", reply: "", memoryReceipts: [titleOnlyReceipt])],
+            hostDeviceID: hostID)
+        let localForgottenThread = makeThread(
+            "LegacyLocalForgotten",
+            turns: [makeTurn("Old local forget", reply: "", memoryReceipts: [forgottenLocalReceipt])])
         archive.write([remoteThread, titleOnlyThread, localForgottenThread])
 
         let remote = StubRemoteAskBackend(receipts: [messageID: [receipt]])
-        let deviceLink = DeviceLinkSessionStore(bridge: OhmDeviceLinkBridge(), hosting: nil)
-        let store = makeStore(remote: remote, deviceLink: deviceLink)
+        let store = makeStore(remote: remote)
+        let noteTitle = String(localized: "Memory note")
+        let forgottenTitle = String(localized: "Forgotten memory")
 
         // Legacy archive is scrubbed both in memory and back to disk on load (even when excerpt was already nil).
         for id in [remoteThread.id, titleOnlyThread.id] {
             let loaded = store.thread(id)?.turns.first?.memoryReceipts.first
-            XCTAssertTrue(loaded?.id.hasPrefix("concealed-") == true)
-            XCTAssertNotEqual(loaded?.id, "overleaf")
-            XCTAssertEqual(loaded?.title, String(localized: "Memory note"))
-            XCTAssertEqual(loaded?.filePath, "")
-            XCTAssertEqual(loaded?.scopeLabel, "")
-            XCTAssertNil(loaded?.excerpt)
+            assertConcealedReceipt(loaded, excluding: "overleaf", title: noteTitle, excerpt: nil)
             let saved = persistedThreads()?.first(where: { $0.id == id })?.turns.first?.memoryReceipts.first
-            XCTAssertEqual(saved?.id, loaded?.id)
-            XCTAssertEqual(saved?.title, String(localized: "Memory note"))
-            XCTAssertEqual(saved?.filePath, "")
-            XCTAssertEqual(saved?.scopeLabel, "")
-            XCTAssertNil(saved?.excerpt)
+            assertReceipt(saved, id: loaded?.id ?? "", title: noteTitle, filePath: "", scopeLabel: "", excerpt: nil)
         }
 
         // Legacy forgotten local receipt (excerpt == "") is scrubbed both in memory and back to disk on load.
         let loadedLocal = store.thread(localForgottenThread.id)?.turns.first?.memoryReceipts.first
-        XCTAssertTrue(loadedLocal?.id.hasPrefix("concealed-") == true)
-        XCTAssertFalse(loadedLocal?.id.contains("secret") == true)
-        XCTAssertEqual(loadedLocal?.title, String(localized: "Forgotten memory"))
-        XCTAssertEqual(loadedLocal?.filePath, "")
-        XCTAssertEqual(loadedLocal?.scopeLabel, "")
-        XCTAssertEqual(loadedLocal?.excerpt, "")
+        assertConcealedReceipt(loadedLocal, excluding: "secret", title: forgottenTitle, excerpt: "")
         let savedLocal = persistedThreads()?.first(where: { $0.id == localForgottenThread.id })?.turns.first?
             .memoryReceipts.first
-        XCTAssertEqual(savedLocal?.id, loadedLocal?.id)
-        XCTAssertEqual(savedLocal?.title, String(localized: "Forgotten memory"))
-        XCTAssertEqual(savedLocal?.filePath, "")
-        XCTAssertEqual(savedLocal?.scopeLabel, "")
-        XCTAssertEqual(savedLocal?.excerpt, "")
+        assertReceipt(
+            savedLocal, id: loadedLocal?.id ?? "", title: forgottenTitle, filePath: "", scopeLabel: "", excerpt: "")
 
         // Online refresh populates the live excerpt from the Mac.
         await store.refreshMemoryReceipts(in: remoteThread.id)
-        let live = store.thread(remoteThread.id)?.turns.first?.memoryReceipts.first
-        XCTAssertEqual(live?.id, "overleaf")
-        XCTAssertEqual(live?.title, "Overleaf")
-        XCTAssertEqual(live?.filePath, "sites/overleaf.md")
-        XCTAssertEqual(live?.scopeLabel, "Site www.overleaf.com")
-        XCTAssertEqual(live?.excerpt, "Legacy excerpt on disk.")
+        assertReceipt(
+            store.thread(remoteThread.id)?.turns.first?.memoryReceipts.first, id: "overleaf", title: "Overleaf",
+            filePath: "sites/overleaf.md", scopeLabel: "Site www.overleaf.com", excerpt: "Legacy excerpt on disk.")
 
         // Offline refresh clears a populated cached identifier, title, scope, path, and excerpt on network failure.
         remote.receipts = nil
         await store.refreshMemoryReceipts(in: remoteThread.id)
-        let offline = store.thread(remoteThread.id)?.turns.first?.memoryReceipts.first
-        XCTAssertTrue(offline?.id.hasPrefix("concealed-") == true)
-        XCTAssertNotEqual(offline?.id, "overleaf")
-        XCTAssertEqual(offline?.title, String(localized: "Memory note"))
-        XCTAssertEqual(offline?.filePath, "")
-        XCTAssertEqual(offline?.scopeLabel, "")
-        XCTAssertNil(offline?.excerpt)
+        assertConcealedReceipt(
+            store.thread(remoteThread.id)?.turns.first?.memoryReceipts.first, excluding: "overleaf",
+            title: noteTitle, excerpt: nil)
 
         // Switching Macs during an in-flight refresh ignores the stale old-Mac response.
         remote.receipts = [messageID: [receipt]]
@@ -659,15 +691,11 @@ final class BrowserAskArchiveTests: XCTestCase {
     }
 
     func testSidebarTriageWorkingAndSettledFlow() throws {
-
-        let doneTurn = BrowserAskTurn(id: UUID(), prompt: "Summarize", reply: "Summary", state: .done)
-        let activeThread = BrowserAskThread(id: UUID(), title: "Active Thread", turns: [doneTurn])
-        var pinnedThread = BrowserAskThread(id: UUID(), title: "Pinned Thread", turns: [doneTurn])
-        pinnedThread.isPinned = true
-        var settledThread = BrowserAskThread(id: UUID(), title: "Settled Thread", turns: [doneTurn])
-        settledThread.settledAt = Date().addingTimeInterval(-300)
+        let doneTurn = makeTurn("Summarize", reply: "Summary")
+        let activeThread = makeThread("Active Thread", turns: [doneTurn])
+        let pinnedThread = makeThread("Pinned Thread", turns: [doneTurn], isPinned: true)
+        let settledThread = makeThread("Settled Thread", turns: [doneTurn], settledAt: Date().addingTimeInterval(-300))
         archive.write([activeThread, pinnedThread, settledThread])
-
         let store = makeStore()
 
         let initial = store.triageBuckets(in: nil, workingShelfEnabled: true)
@@ -707,17 +735,14 @@ final class BrowserAskArchiveTests: XCTestCase {
     }
 
     func testSettlingTheOpenChatOpensTheNextAndDropsABlankOne() async throws {
-        let done = BrowserAskTurn(id: UUID(), prompt: "Hi", reply: "Hello", state: .done)
-        var pinned = BrowserAskThread(id: UUID(), title: "Pinned", turns: [done])
-        pinned.isPinned = true
-        let first = BrowserAskThread(id: UUID(), title: "First", turns: [done], updatedAt: .now)
-        let last = BrowserAskThread(id: UUID(), title: "Last", turns: [done], updatedAt: .now - 60)
+        let done = makeTurn()
+        let pinned = makeThread("Pinned", turns: [done], isPinned: true)
+        let first = makeThread("First", turns: [done], updatedAt: .now)
+        let last = makeThread("Last", turns: [done], updatedAt: .now - 60)
         archive.write([pinned, first, last])
         let backend = Self.makeReadyEventStreamBackend()
         let store = makeStore(local: backend)
-        func next(_ id: UUID) -> UUID? {
-            store.triageBuckets(in: nil, workingShelfEnabled: true).next(after: id)?.id
-        }
+        func next(_ id: UUID) -> UUID? { store.triageBuckets(in: nil, workingShelfEnabled: true).next(after: id)?.id }
 
         XCTAssertEqual(next(first.id), last.id)
         XCTAssertEqual(next(last.id), pinned.id)
@@ -753,40 +778,31 @@ final class BrowserAskArchiveTests: XCTestCase {
         XCTAssertEqual(AskChatSwipes(rawValue: swipes.rawValue), swipes)
         XCTAssertNil(AskChatSwipes(rawValue: "pin,pin"))
 
-        let running = BrowserAskThread(id: UUID(), title: "Running", turns: [BrowserAskTurn(id: UUID(), prompt: "Hi")])
+        let running = makeThread("Running", turns: [BrowserAskTurn(id: UUID(), prompt: "Hi")])
         XCTAssertEqual(AskChatSwipes.standard.buttons(for: running), [.delete])
         XCTAssertFalse(AskChatSwipes.standard.full.isAvailable(for: running))
     }
 
     func testLockedSpaceVisibilityHidesAndRestoresThreads() throws {
-
-        let lockedSpaceID = UUID()
-        let openSpaceID = UUID()
-        let lockedTabID = UUID()
-        let doneTurn = BrowserAskTurn(id: UUID(), prompt: "Secret", reply: "Vault reply", state: .done)
-        var lockedThread = BrowserAskThread(
-            id: UUID(), title: "Locked Vault", turns: [doneTurn], boundTabID: lockedTabID, spaceID: lockedSpaceID)
-        lockedThread.hasUnread = true
-        let openThread = BrowserAskThread(
-            id: UUID(), title: "Open Work", turns: [doneTurn], spaceID: openSpaceID)
-        let globalThread = BrowserAskThread(id: UUID(), title: "Unscoped", turns: [doneTurn], spaceID: nil)
+        let (lockedSpaceID, openSpaceID, lockedTabID) = (UUID(), UUID(), UUID())
+        let doneTurn = makeTurn("Secret", reply: "Vault reply")
+        let lockedThread = makeThread(
+            "Locked Vault", turns: [doneTurn], boundTabID: lockedTabID, spaceID: lockedSpaceID, hasUnread: true)
+        let openThread = makeThread("Open Work", turns: [doneTurn], spaceID: openSpaceID)
+        let globalThread = makeThread("Unscoped", turns: [doneTurn])
         archive.write([lockedThread, openThread, globalThread])
-
         let store = makeStore()
 
         var lockedSpaces: Set<UUID> = [lockedSpaceID]
         store.isSpaceLocked = { lockedSpaces.contains($0) }
 
-        XCTAssertEqual(
-            Set(store.visibleThreads.map(\.id)),
-            [openThread.id, globalThread.id])
+        XCTAssertEqual(Set(store.visibleThreads.map(\.id)), [openThread.id, globalThread.id])
         XCTAssertEqual(store.chats(in: openSpaceID).map(\.id), [openThread.id])
         XCTAssertTrue(store.chats(in: lockedSpaceID).isEmpty)
         XCTAssertNil(store.visibleThread(lockedThread.id))
         XCTAssertTrue(store.shellStatusThreads().isEmpty)
         XCTAssertEqual(
-            Set(store.triageBuckets(in: openSpaceID, workingShelfEnabled: true).active.map(\.id)),
-            [openThread.id])
+            Set(store.triageBuckets(in: openSpaceID, workingShelfEnabled: true).active.map(\.id)), [openThread.id])
 
         // Locked threads cannot be selected or marked read while locked.
         store.show(lockedThread.id)
@@ -810,83 +826,39 @@ final class BrowserAskArchiveTests: XCTestCase {
     }
 
     func testLockedSpaceVisibilityChecksTurnSpaceAndBoundAndAttachedTabs() throws {
-
-        let lockedSpaceID = UUID()
-        let lockedBoundTabID = UUID()
-        let lockedAttachedTabID = UUID()
-        let lockedSourceTabID = UUID()
+        let (lockedSpaceID, lockedBoundTabID, lockedAttachedTabID, lockedSourceTabID) = (UUID(), UUID(), UUID(), UUID())
         let tabSpaces: [UUID: UUID] = [
-            lockedBoundTabID: lockedSpaceID,
-            lockedAttachedTabID: lockedSpaceID,
-            lockedSourceTabID: lockedSpaceID,
+            lockedBoundTabID: lockedSpaceID, lockedAttachedTabID: lockedSpaceID, lockedSourceTabID: lockedSpaceID,
         ]
-        let spaceIDForTab: (UUID) -> UUID? = { tabSpaces[$0] }
-
-        let turnInLockedSpace = BrowserAskTurn(
-            id: UUID(), prompt: "Vault Q", reply: "Vault A", state: .done, spaceID: lockedSpaceID)
-        let unscopedWithLockedTurn = BrowserAskThread(
-            id: UUID(), title: "Unscoped Turn", turns: [turnInLockedSpace], spaceID: nil)
-
-        let plainTurn = BrowserAskTurn(id: UUID(), prompt: "Hi", reply: "Hello", state: .done)
-        let unscopedWithLockedBoundTab = BrowserAskThread(
-            id: UUID(), title: "Bound Tab", turns: [plainTurn], boundTabID: lockedBoundTabID, spaceID: nil)
-
-        let attachedPageTurn = BrowserAskTurn(
-            id: UUID(),
-            prompt: "Read tab",
-            reply: "Done",
-            state: .done,
-            attachedPage: BrowserAskPageContext(
-                link: nil,
-                title: "Secret Tab",
-                tabID: lockedAttachedTabID
-            )
-        )
-        let unscopedWithLockedAttachedPage = BrowserAskThread(
-            id: UUID(), title: "Attached Page", turns: [attachedPageTurn], spaceID: nil)
-
-        let sourcePageTurn = BrowserAskTurn(
-            id: UUID(),
-            prompt: "Compare sources",
-            reply: "Done",
-            state: .done,
-            attachedPage: BrowserAskPageContext(
-                link: nil,
-                title: "Sources",
-                sources: [.init(id: lockedSourceTabID, address: "https://vault.example", title: "Vault")]
-            )
-        )
-        let unscopedWithLockedSource = BrowserAskThread(
-            id: UUID(), title: "Locked Source", turns: [sourcePageTurn], spaceID: nil)
-
-        let trulyGlobal = BrowserAskThread(id: UUID(), title: "Global", turns: [plainTurn], spaceID: nil)
-        archive.write([
-            unscopedWithLockedTurn,
-            unscopedWithLockedBoundTab,
-            unscopedWithLockedAttachedPage,
-            unscopedWithLockedSource,
-            trulyGlobal,
-        ])
+        let plainTurn = makeTurn()
+        let hidden = [
+            makeThread("Unscoped Turn", turns: [makeTurn("Vault Q", reply: "Vault A", spaceID: lockedSpaceID)]),
+            makeThread("Bound Tab", turns: [plainTurn], boundTabID: lockedBoundTabID),
+            makeThread(
+                "Attached Page",
+                turns: [makeTurn("Read tab", reply: "Done", page: makePage("Secret Tab", tabID: lockedAttachedTabID))]),
+            makeThread(
+                "Locked Source",
+                turns: [
+                    makeTurn(
+                        "Compare sources", reply: "Done",
+                        page: makePage(
+                            "Sources",
+                            sources: [.init(id: lockedSourceTabID, address: "https://vault.example", title: "Vault")]))
+                ]),
+        ]
+        let trulyGlobal = makeThread("Global", turns: [plainTurn])
+        archive.write(hidden + [trulyGlobal])
 
         let store = makeStore()
-
-        let lockedSpaces: Set<UUID> = [lockedSpaceID]
-        store.isSpaceLocked = lockedSpaces.contains
-        store.spaceIDForTab = spaceIDForTab
-        for hidden in [
-            unscopedWithLockedTurn, unscopedWithLockedBoundTab, unscopedWithLockedAttachedPage,
-            unscopedWithLockedSource,
-        ] {
-            XCTAssertFalse(store.isVisible(hidden))
-            XCTAssertNil(store.visibleThread(hidden.id))
+        store.isSpaceLocked = { $0 == lockedSpaceID }
+        store.spaceIDForTab = { tabSpaces[$0] }
+        for thread in hidden {
+            XCTAssertFalse(store.isVisible(thread))
+            XCTAssertNil(store.visibleThread(thread.id))
         }
-
-        XCTAssertEqual(
-            store.visibleThreads.map(\.id),
-            [trulyGlobal.id])
-        XCTAssertEqual(
-            store.triageBuckets(in: nil, workingShelfEnabled: true).active.map(\.id),
-            [trulyGlobal.id])
+        XCTAssertEqual(store.visibleThreads.map(\.id), [trulyGlobal.id])
+        XCTAssertEqual(store.triageBuckets(in: nil, workingShelfEnabled: true).active.map(\.id), [trulyGlobal.id])
     }
 
     /// Whatever the person does, a chat lives in one Space that is there, a Space shows only its own chats, and nothing
@@ -1162,32 +1134,40 @@ final class BrowserAskArchiveTests: XCTestCase {
         let store = makeStore(local: backend)
         await store.refreshProviders()
 
-        let lockedSpaceID = UUID()
-        let pageSpaceID = UUID()
-        let lockedTabID = UUID()
+        let (lockedSpaceID, pageSpaceID, lockedTabID) = (UUID(), UUID(), UUID())
         var lockedSpaces: Set<UUID> = []
         store.isSpaceLocked = { lockedSpaces.contains($0) }
         store.spaceIDForTab = { $0 == lockedTabID ? lockedSpaceID : nil }
 
+        func pauseWhenLocked(
+            in spaceID: UUID?, prompt: String, followUp: String, page: BrowserAskPageContext? = nil,
+            lock: () -> Void
+        ) async throws -> (BrowserAskThread, UUID) {
+            let thread = store.startThread(in: spaceID)
+            store.send(prompt, in: thread.id)
+            let turnID = try XCTUnwrap(store.thread(thread.id)?.turns.last?.id)
+            await backend.waitForRun()
+            XCTAssertTrue(store.enqueue(followUp, in: thread.id, page: page))
+            lock()
+            backend.emit(.completed("done"), for: turnID)
+            backend.finishStream(for: turnID)
+            await waitUntil { store.thread(thread.id)?.isQueuePaused == true }
+            XCTAssertEqual(store.thread(thread.id)?.turns.count, 1)
+            XCTAssertEqual(store.queuedFollowUps(in: thread.id).count, 1)
+            return (thread, turnID)
+        }
+
         // Thread's Space becomes locked before turn completes.
-        let spaceThread = store.startThread(in: lockedSpaceID)
-        store.send("Before lock", in: spaceThread.id)
-        let firstTurnID = try XCTUnwrap(store.thread(spaceThread.id)?.turns.last?.id)
-        await backend.waitForRun()
-        XCTAssertTrue(store.enqueue("Should not run", in: spaceThread.id))
-        lockedSpaces.insert(lockedSpaceID)
-        backend.emit(.completed("done"), for: firstTurnID)
-        backend.finishStream(for: firstTurnID)
-        await waitUntil { store.thread(spaceThread.id)?.isQueuePaused == true }
-        XCTAssertEqual(store.thread(spaceThread.id)?.turns.count, 1)
-        XCTAssertEqual(store.queuedFollowUps(in: spaceThread.id).count, 1)
+        _ = try await pauseWhenLocked(in: lockedSpaceID, prompt: "Before lock", followUp: "Should not run") {
+            lockedSpaces.insert(lockedSpaceID)
+        }
 
         // Queued page's Space becomes locked before turn completes.
+        let page = makePage("Vault", spaceID: pageSpaceID)
         let globalThread = store.startThread(in: nil)
         store.send("Before page lock", in: globalThread.id)
         let secondTurnID = try XCTUnwrap(store.thread(globalThread.id)?.turns.last?.id)
         await backend.waitForRun()
-        let page = BrowserAskPageContext(link: nil, title: "Vault", spaceID: pageSpaceID)
         XCTAssertTrue(store.enqueue("Read vault", in: globalThread.id, page: page))
         let hiddenID = try XCTUnwrap(store.queuedFollowUps(in: globalThread.id).first?.id)
         lockedSpaces.insert(pageSpaceID)
@@ -1204,21 +1184,13 @@ final class BrowserAskArchiveTests: XCTestCase {
         XCTAssertEqual(store.queuedFollowUps(in: globalThread.id).count, 1)
 
         // Queued page's tab (resolved via spaceIDForTab) and source Space are also blocked.
-        let tabThread = store.startThread(in: nil)
-        store.send("Before tab lock", in: tabThread.id)
-        let thirdTurnID = try XCTUnwrap(store.thread(tabThread.id)?.turns.last?.id)
-        await backend.waitForRun()
-        let tabPage = BrowserAskPageContext(link: nil, title: "Locked Tab", tabID: lockedTabID)
-        XCTAssertTrue(store.enqueue("Read locked tab", in: tabThread.id, page: tabPage))
-        backend.emit(.completed("done"), for: thirdTurnID)
-        backend.finishStream(for: thirdTurnID)
-        await waitUntil { store.thread(tabThread.id)?.isQueuePaused == true }
-        XCTAssertEqual(store.thread(tabThread.id)?.turns.count, 1)
-        XCTAssertEqual(store.queuedFollowUps(in: tabThread.id).count, 1)
+        let (tabThread, _) = try await pauseWhenLocked(
+            in: nil, prompt: "Before tab lock", followUp: "Read locked tab",
+            page: makePage("Locked Tab", tabID: lockedTabID), lock: {})
 
         // Unresolved queued tab/source reference fails closed even when lock hook returns unlocked.
-        let unresolvedPage = BrowserAskPageContext(link: nil, title: "Closed Tab", tabID: UUID())
-        let unresolvedItem = QueuedAskFollowUp(prompt: "Read closed tab", page: unresolvedPage, attachments: [])
+        let unresolvedItem = QueuedAskFollowUp(
+            prompt: "Read closed tab", page: makePage("Closed Tab", tabID: UUID()), attachments: [])
         XCTAssertFalse(store.canAutoDispatchQueued(unresolvedItem, in: tabThread))
 
         // Absent lock hook fails closed for any Space-scoped thread or page.
@@ -1264,10 +1236,7 @@ final class BrowserAskArchiveTests: XCTestCase {
         let backend = Self.makeReadyEventStreamBackend()
         let store = makeStore(local: backend)
         await store.refreshProviders()
-
-        let lockedSpaceID = UUID()
-        let openSpaceID = UUID()
-        let lockedTabID = UUID()
+        let (lockedSpaceID, openSpaceID, lockedTabID) = (UUID(), UUID(), UUID())
         store.isSpaceLocked = { $0 == lockedSpaceID }
         store.spaceIDForTab = { $0 == lockedTabID ? lockedSpaceID : nil }
 
@@ -1275,15 +1244,8 @@ final class BrowserAskArchiveTests: XCTestCase {
         store.setDraft("Keep this draft", for: thread.id)
 
         // Attaching a locked page Space fails closed without mutating bindings, turns, queue, or draft.
-        let lockedPage = BrowserAskPageContext(link: nil, title: "Vault", spaceID: lockedSpaceID)
-        XCTAssertFalse(
-            store.submit(
-                prompt: "Read vault",
-                in: thread.id,
-                page: lockedPage,
-                boundTabID: lockedTabID
-            )
-        )
+        let lockedPage = makePage("Vault", spaceID: lockedSpaceID)
+        XCTAssertFalse(store.submit(prompt: "Read vault", in: thread.id, page: lockedPage, boundTabID: lockedTabID))
         XCTAssertEqual(store.thread(thread.id)?.spaceID, openSpaceID)
         XCTAssertNil(store.thread(thread.id)?.boundTabID)
         XCTAssertTrue(store.thread(thread.id)?.turns.isEmpty == true)
@@ -1299,45 +1261,38 @@ final class BrowserAskArchiveTests: XCTestCase {
     }
 
     func testStartThreadSelectFalseMovesUnsavedComposerAndAttachedPageRespectsSpaceLock() async throws {
-        let backend = Self.makeReadyEventStreamBackend()
-        let store = makeStore(local: backend)
-
-        store.isSpaceLocked = { _ in false }
-        let space = UUID()
-        let existingThread = store.startThread(in: space)
-        let pageSpaceID = UUID()
-        let sourceSpaceID = UUID()
-        let pageTabID = UUID()
+        let store = makeStore(local: Self.makeReadyEventStreamBackend())
+        let (space, pageSpaceID, sourceSpaceID, pageTabID) = (UUID(), UUID(), UUID(), UUID())
         var lockedSpaces: Set<UUID> = []
         store.isSpaceLocked = { lockedSpaces.contains($0) }
         store.spaceIDForTab = { $0 == pageTabID ? pageSpaceID : nil }
 
-        let stagedPage = BrowserAskPageContext(
-            link: nil,
-            title: "Vault Tab",
-            tabID: pageTabID,
-            spaceID: pageSpaceID,
+        let existingThread = store.startThread(in: space)
+        let stagedPage = makePage(
+            "Vault Tab", tabID: pageTabID, spaceID: pageSpaceID,
             sources: [
-                BrowserAskPageContext.Source(
-                    id: UUID(),
-                    address: "https://example.com/source",
-                    title: "Source",
-                    spaceID: sourceSpaceID
-                )
-            ]
-        )
+                .init(id: UUID(), address: "https://example.com/source", title: "Source", spaceID: sourceSpaceID)
+            ])
         let stagedAttachment = BrowserAskAttachment(fileURL: URL(fileURLWithPath: "/tmp/staged.txt"))
         store.setDraft("Ask about this tab", for: space)
         store.setAttachedPage(stagedPage, for: space)
         store.setAttachments([stagedAttachment], for: space)
 
+        func assertLockBlocks(_ targetSpace: UUID, on slot: UUID?, submitThread: UUID? = nil) {
+            lockedSpaces.insert(targetSpace)
+            XCTAssertNil(store.attachedPage(for: slot))
+            XCTAssertTrue(store.hasLockedAttachedPage(for: slot))
+            if let submitThread {
+                XCTAssertFalse(store.submit(prompt: "Ask about this tab", in: submitThread, page: nil))
+                XCTAssertEqual(store.draft(for: submitThread), "Ask about this tab")
+            }
+            lockedSpaces.remove(targetSpace)
+            XCTAssertEqual(store.attachedPage(for: slot), stagedPage)
+            XCTAssertFalse(store.hasLockedAttachedPage(for: slot))
+        }
+
         // Locking the page's Space hides it from the unsaved composer slot immediately and reports it locked.
-        lockedSpaces.insert(pageSpaceID)
-        XCTAssertNil(store.attachedPage(for: space))
-        XCTAssertTrue(store.hasLockedAttachedPage(for: space))
-        lockedSpaces.remove(pageSpaceID)
-        XCTAssertEqual(store.attachedPage(for: space), stagedPage)
-        XCTAssertFalse(store.hasLockedAttachedPage(for: space))
+        assertLockBlocks(pageSpaceID, on: space)
 
         // Background task creation (Command Palette / Selection Dot) must not steal unsaved composer state.
         let backgroundTask = store.startTask(prompt: "Quick lookup", spaceID: space, select: false)
@@ -1358,21 +1313,8 @@ final class BrowserAskArchiveTests: XCTestCase {
         XCTAssertEqual(store.attachments(for: drawerThread.id), [stagedAttachment])
 
         // Locking either the page's Space or a source's Space hides attachedPage(for:) and blocks submit without clearing state.
-        lockedSpaces.insert(pageSpaceID)
-        XCTAssertNil(store.attachedPage(for: drawerThread.id))
-        XCTAssertTrue(store.hasLockedAttachedPage(for: drawerThread.id))
-        XCTAssertFalse(store.submit(prompt: "Ask about this tab", in: drawerThread.id, page: nil))
-        XCTAssertEqual(store.draft(for: drawerThread.id), "Ask about this tab")
-        lockedSpaces.remove(pageSpaceID)
-        XCTAssertEqual(store.attachedPage(for: drawerThread.id), stagedPage)
-        XCTAssertFalse(store.hasLockedAttachedPage(for: drawerThread.id))
-
-        lockedSpaces.insert(sourceSpaceID)
-        XCTAssertNil(store.attachedPage(for: drawerThread.id))
-        XCTAssertTrue(store.hasLockedAttachedPage(for: drawerThread.id))
-        XCTAssertFalse(store.submit(prompt: "Ask about this tab", in: drawerThread.id, page: nil))
-        lockedSpaces.remove(sourceSpaceID)
-        XCTAssertEqual(store.attachedPage(for: drawerThread.id), stagedPage)
+        assertLockBlocks(pageSpaceID, on: drawerThread.id, submitThread: drawerThread.id)
+        assertLockBlocks(sourceSpaceID, on: drawerThread.id, submitThread: drawerThread.id)
     }
 
     private static func makeReadyEventStreamBackend() -> StubEventStreamBackend {
@@ -1383,73 +1325,42 @@ final class BrowserAskArchiveTests: XCTestCase {
 
     func testTurnAttachmentsPersistAcrossReload() throws {
         let attachment = BrowserAskAttachment(fileURL: URL(fileURLWithPath: "/tmp/spec.pdf"))
-        let turn = BrowserAskTurn(
-            id: UUID(),
-            prompt: "Summarize this PDF",
-            reply: "Summary",
-            state: .done,
-            attachments: [attachment]
-        )
-        let data = try JSONEncoder().encode(turn)
-        let decoded = try JSONDecoder().decode(BrowserAskTurn.self, from: data)
-        XCTAssertEqual(decoded.attachments, [attachment])
+        let turn = makeTurn("Summarize this PDF", reply: "Summary", attachments: [attachment])
+        XCTAssertEqual(try roundTrip(turn).attachments, [attachment])
     }
 
     func testTurnProviderIDPersistsAndLegacyDecodesAsNil() throws {
-        let turn = BrowserAskTurn(
-            id: UUID(),
-            prompt: "Explain this diff",
-            reply: "Looks good",
-            state: .done,
-            providerID: "antigravity",
-            modelID: "gemini-4-neon",
-            modelTitle: "Gemini 4 Neon"
-        )
-        let encoded = try JSONEncoder().encode(turn)
-        let decoded = try JSONDecoder().decode(BrowserAskTurn.self, from: encoded)
+        let turn = makeTurn(
+            "Explain this diff", reply: "Looks good", providerID: "antigravity", modelID: "gemini-4-neon",
+            modelTitle: "Gemini 4 Neon")
+        let decoded = try roundTrip(turn)
         XCTAssertEqual(decoded.providerID, "antigravity")
         XCTAssertEqual(decoded.modelID, "gemini-4-neon")
         XCTAssertEqual(decoded.modelTitle, "Gemini 4 Neon")
 
-        let legacyJSON = Data(#"{"id":"\#(UUID().uuidString)","prompt":"Old turn","state":{"done":{}}}"#.utf8)
-        let legacyDecoded = try JSONDecoder().decode(BrowserAskTurn.self, from: legacyJSON)
-        XCTAssertNil(legacyDecoded.providerID)
-        XCTAssertNil(legacyDecoded.modelID)
-        XCTAssertNil(legacyDecoded.modelTitle)
+        let legacy = try decodeJSON(
+            BrowserAskTurn.self, #"{"id":"\#(UUID().uuidString)","prompt":"Old turn","state":{"done":{}}}"#)
+        XCTAssertNil(legacy.providerID)
+        XCTAssertNil(legacy.modelID)
+        XCTAssertNil(legacy.modelTitle)
     }
 
     func testStepReasoningOffsetRoundTripsAndDecodesLegacyAsNil() throws {
-        let step = BrowserAskStep(
-            id: "call-1",
-            toolName: "workspace_read",
-            detail: "README.md",
-            isFinished: true,
-            isError: false,
-            wasInterrupted: true,
-            reasoningOffset: 42
-        )
-        let encoded = try JSONEncoder().encode(step)
-        let decoded = try JSONDecoder().decode(BrowserAskStep.self, from: encoded)
+        let step = makeStep("call-1", "workspace_read", detail: "README.md", interrupted: true, reasoningOffset: 42)
+        let decoded = try roundTrip(step)
         XCTAssertEqual(decoded.wasInterrupted, true)
         XCTAssertEqual(decoded.reasoningOffset, 42)
 
-        let toolFirstStep = BrowserAskStep(
-            id: "call-first",
-            toolName: "workspace_read",
-            isFinished: true,
-            isError: false,
-            reasoningOffset: 0
-        )
-        let toolFirstEncoded = try JSONEncoder().encode(toolFirstStep)
+        let toolFirstEncoded = try JSONEncoder().encode(makeStep("call-first", "workspace_read", reasoningOffset: 0))
         XCTAssertFalse(String(decoding: toolFirstEncoded, as: UTF8.self).contains("wasInterrupted"))
         let toolFirstDecoded = try JSONDecoder().decode(BrowserAskStep.self, from: toolFirstEncoded)
         XCTAssertNil(toolFirstDecoded.wasInterrupted)
         XCTAssertEqual(toolFirstDecoded.reasoningOffset, 0)
 
-        let legacyJSON = Data(#"{"id":"call-0","toolName":"workspace_read","isFinished":true,"isError":false}"#.utf8)
-        let legacyDecoded = try JSONDecoder().decode(BrowserAskStep.self, from: legacyJSON)
-        XCTAssertNil(legacyDecoded.wasInterrupted)
-        XCTAssertNil(legacyDecoded.reasoningOffset)
+        let legacy = try decodeJSON(
+            BrowserAskStep.self, #"{"id":"call-0","toolName":"workspace_read","isFinished":true,"isError":false}"#)
+        XCTAssertNil(legacy.wasInterrupted)
+        XCTAssertNil(legacy.reasoningOffset)
     }
 
     func testAChatWhoseAgentIsGoneGoesOnWithTheOneThatIsThere() async throws {
@@ -1467,24 +1378,11 @@ final class BrowserAskArchiveTests: XCTestCase {
     }
 
     func testSendStampsProviderIDAndInitialModelTitle() async throws {
-        let store = makeStore(
-            local: StubEventStreamBackend(providersList: [
-                BrowserAskProvider(
-                    id: "codex",
-                    title: "Codex",
-                    symbol: "terminal",
-                    models: [
-                        BrowserAskModel(
-                            id: "gpt-6.3-astra",
-                            title: "GPT-6.3 Astra",
-                            efforts: [],
-                            defaultEffortID: nil,
-                            isDefault: true
-                        )
-                    ],
-                    isReady: true
-                )
-            ]))
+        let model = BrowserAskModel(
+            id: "gpt-6.3-astra", title: "GPT-6.3 Astra", efforts: [], defaultEffortID: nil, isDefault: true)
+        let provider = BrowserAskProvider(
+            id: "codex", title: "Codex", symbol: "terminal", models: [model], isReady: true)
+        let store = makeStore(local: StubEventStreamBackend(providersList: [provider]))
         await store.refreshProviders()
 
         let thread = store.startThread(in: nil)
@@ -1497,15 +1395,11 @@ final class BrowserAskArchiveTests: XCTestCase {
 
     func testWorkSummaryExcludesFailedStepsFromCompletedCounts() {
         XCTAssertNil(OrbitAskWorkSummary.describe(steps: []))
-
-        let failedOnly = OrbitAskWorkSummary.describe(steps: [
-            BrowserAskStep(id: "1", toolName: "workspace_write", isFinished: true, isError: true)
-        ])
-        XCTAssertEqual(failedOnly?.failedCount, 1)
+        XCTAssertEqual(
+            OrbitAskWorkSummary.describe(steps: [makeStep("1", "workspace_write", error: true)])?.failedCount, 1)
 
         let mixedWithFailure = OrbitAskWorkSummary.describe(steps: [
-            BrowserAskStep(id: "1", toolName: "workspace_write", isFinished: true, isError: true),
-            BrowserAskStep(id: "2", toolName: "workspace_read", isFinished: true, isError: false),
+            makeStep("1", "workspace_write", error: true), makeStep("2", "workspace_read"),
         ])
         XCTAssertEqual(mixedWithFailure?.failedCount, 1)
         XCTAssertFalse(mixedWithFailure?.text.lowercased().contains("edited") == true)
@@ -1513,13 +1407,12 @@ final class BrowserAskArchiveTests: XCTestCase {
         // Folded steps say what they came to: sites count once, and looking through tabs goes without saying.
         let visits = ["https://a.example/1", "https://www.a.example/2", "https://b.example/"]
         let browsing =
-            visits.enumerated().map {
-                BrowserAskStep(id: "v\($0.offset)", toolName: "browser_read", detail: $0.element, isFinished: true)
-            } + [BrowserAskStep(id: "t", toolName: "browser_tabs", isFinished: true)]
+            visits.enumerated().map { makeStep("v\($0.offset)", "browser_read", detail: $0.element) }
+            + [makeStep("t", "browser_tabs")]
         XCTAssertEqual(OrbitAskWorkSummary.describe(steps: browsing)?.text, "Read 2 sites")
 
         // A step says what it is for once its agent does, and what tool it used until then.
-        var named = BrowserAskStep(id: "n", toolName: "browser_act", isFinished: true)
+        var named = makeStep("n", "browser_act")
         XCTAssertNotNil(OrbitAskWorkSummary.describe(steps: [named])?.text)
         XCTAssertNil(OrbitAskWorkSummary.intent(of: named))
         named.intent = " Filling in\nthe address "
@@ -1531,76 +1424,47 @@ final class BrowserAskArchiveTests: XCTestCase {
             OrbitAskWorkSummary.thoughtBlocks(from: "**Sizing the diagram****Tuning the scale**"),
             ["**Sizing the diagram**", "**Tuning the scale**"])
 
-        XCTAssertEqual(OrbitAskWorkSummary.category(for: "thread"), .other)
-        XCTAssertEqual(OrbitAskWorkSummary.category(for: "extract"), .other)
-        XCTAssertEqual(OrbitAskWorkSummary.category(for: "truncate"), .other)
-        XCTAssertNil(
-            OrbitAskWorkSummary.scrubbedDetail(
-                for: BrowserAskStep(id: "1", toolName: "browser_focus", detail: "ohm/browser_focus")
-            )
-        )
-        XCTAssertEqual(
-            OrbitAskWorkSummary.scrubbedDetail(
-                for: BrowserAskStep(id: "2", toolName: "browser_focus", detail: "Tab 2")
-            ),
-            "Tab 2"
-        )
+        for tool in ["thread", "extract", "truncate"] {
+            XCTAssertEqual(OrbitAskWorkSummary.category(for: tool), .other)
+        }
+        let badDetail = makeStep("1", "browser_focus", detail: "ohm/browser_focus", finished: false)
+        let goodDetail = makeStep("2", "browser_focus", detail: "Tab 2", finished: false)
+        XCTAssertNil(OrbitAskWorkSummary.scrubbedDetail(for: badDetail))
+        XCTAssertEqual(OrbitAskWorkSummary.scrubbedDetail(for: goodDetail), "Tab 2")
     }
 
     func testHandoffComparesRawProviderIDsAndPreservesModelFamilyNames() throws {
         let store = makeStore()
+        let first = makeTurn("One", reply: "A", providerID: "codex", modelID: "gpt-5.2", modelTitle: "GPT-5.2")
+        let second = makeTurn("Two", reply: "B", providerID: "codex-2", modelID: "gpt-5.2", modelTitle: "GPT-5.2")
+        let sameProvider = makeTurn("Three", reply: "C", providerID: "codex", modelID: "gpt-5.2", modelTitle: "GPT-5.2")
 
-        let first = BrowserAskTurn(
-            id: UUID(), prompt: "One", reply: "A", state: .done, providerID: "codex", modelID: "gpt-5.2",
-            modelTitle: "GPT-5.2")
-        let second = BrowserAskTurn(
-            id: UUID(), prompt: "Two", reply: "B", state: .done, providerID: "codex-2", modelID: "gpt-5.2",
-            modelTitle: "GPT-5.2")
-        let sameProvider = BrowserAskTurn(
-            id: UUID(), prompt: "Three", reply: "C", state: .done, providerID: "codex", modelID: "gpt-5.2",
-            modelTitle: "GPT-5.2")
+        XCTAssertNotNil(OrbitAskHandoffRow.transition(from: first, to: second, fallbackProviderID: nil, ask: store))
+        XCTAssertNil(OrbitAskHandoffRow.transition(from: first, to: sameProvider, fallbackProviderID: nil, ask: store))
 
-        XCTAssertNotNil(
-            OrbitAskHandoffRow.transition(from: first, to: second, fallbackProviderID: nil, ask: store)
-        )
-        XCTAssertNil(
-            OrbitAskHandoffRow.transition(from: first, to: sameProvider, fallbackProviderID: nil, ask: store)
-        )
-
-        let local = BrowserAskTurn(
-            id: UUID(), prompt: "A", state: .done, providerID: "codex",
-            modelID: "gpt-5.2", host: .init(deviceID: nil))
-        let remote = BrowserAskTurn(
-            id: UUID(), prompt: "B", state: .done, providerID: "codex",
-            modelID: "gpt-5.2", host: .init(deviceID: UUID()))
-        let saved = try JSONEncoder().encode([first, local, remote])
-        let restored = try JSONDecoder().decode([BrowserAskTurn].self, from: saved)
+        let local = makeTurn("A", reply: "", providerID: "codex", modelID: "gpt-5.2", host: .init(deviceID: nil))
+        let remote = makeTurn("B", reply: "", providerID: "codex", modelID: "gpt-5.2", host: .init(deviceID: UUID()))
+        let restored = try roundTrip([first, local, remote])
         XCTAssertNil(restored[0].host)
         XCTAssertEqual(restored[1].host, local.host)
         XCTAssertEqual(restored[2].host, remote.host)
         XCTAssertNil(OrbitAskHandoffRow.transition(from: first, to: remote, fallbackProviderID: nil, ask: store))
         XCTAssertNil(OrbitAskHandoffRow.transition(from: local, to: restored[1], fallbackProviderID: nil, ask: store))
         let move = try XCTUnwrap(
-            OrbitAskHandoffRow.transition(
-                from: restored[1], to: restored[2],
-                fallbackProviderID: nil, ask: store))
+            OrbitAskHandoffRow.transition(from: restored[1], to: restored[2], fallbackProviderID: nil, ask: store))
         XCTAssertNotNil(move.from.deviceSymbol)
         XCTAssertNotNil(move.to.deviceSymbol)
-        let moved = BrowserAskThread(
-            id: UUID(), title: "Move", hostDeviceID: remote.host?.deviceID,
-            providerID: "codex", modelID: "gpt-5.2", turns: [local])
+        let moved = makeThread(
+            "Move", turns: [local], hostDeviceID: remote.host?.deviceID, providerID: "codex", modelID: "gpt-5.2")
         XCTAssertEqual(OrbitAskHandoffRow.pendingTransition(for: moved, ask: store)?.to, move.to)
 
-        let thread = BrowserAskThread(
-            id: UUID(), title: "Switch", providerID: "codex-2", modelID: "gpt-5.2", turns: [first]
-        )
-        XCTAssertNotNil(OrbitAskHandoffRow.pendingTransition(for: thread, ask: store))
+        let switched = makeThread("Switch", turns: [first], providerID: "codex-2", modelID: "gpt-5.2")
+        XCTAssertNotNil(OrbitAskHandoffRow.pendingTransition(for: switched, ask: store))
 
-        XCTAssertEqual(OrbitAskHandoffRow.conciseModelLabel("GPT-5.2"), "GPT-5.2")
-        XCTAssertEqual(OrbitAskHandoffRow.conciseModelLabel("OpenAI GPT-5.2"), "GPT-5.2")
-        XCTAssertEqual(OrbitAskHandoffRow.conciseModelLabel("Gemini 3 Pro"), "Gemini 3 Pro")
-        XCTAssertEqual(OrbitAskHandoffRow.conciseModelLabel("Google Gemini 3 Pro"), "Gemini 3 Pro")
-        XCTAssertEqual(OrbitAskHandoffRow.conciseModelLabel("Anthropic Claude Opus 5.5"), "Claude Opus 5.5")
+        for (raw, expected) in [
+            ("GPT-5.2", "GPT-5.2"), ("OpenAI GPT-5.2", "GPT-5.2"), ("Gemini 3 Pro", "Gemini 3 Pro"),
+            ("Google Gemini 3 Pro", "Gemini 3 Pro"), ("Anthropic Claude Opus 5.5", "Claude Opus 5.5"),
+        ] { XCTAssertEqual(OrbitAskHandoffRow.conciseModelLabel(raw), expected) }
     }
 
     func testPreviewTabsStayInTheLocalThreadAndExpireOnDeletion() async throws {
@@ -1679,8 +1543,8 @@ final class BrowserAskArchiveTests: XCTestCase {
     func testStepStartedIsIdempotentAndTerminalEventsSettleUnfinishedSteps() async throws {
         let backend = StubEventStreamBackend()
         let store = makeStore(local: backend)
-
         let thread = store.startThread(in: nil)
+
         store.send("Run work", in: thread.id)
         let firstTurnID = try XCTUnwrap(store.thread(thread.id)?.turns.last?.id)
         await backend.waitForRun()
@@ -1694,9 +1558,7 @@ final class BrowserAskArchiveTests: XCTestCase {
         let settledDone = try XCTUnwrap(store.thread(thread.id)?.turns.first { $0.id == firstTurnID })
         XCTAssertEqual(settledDone.steps.count, 1)
         XCTAssertEqual(settledDone.steps[0].detail, "README.md")
-        XCTAssertTrue(settledDone.steps[0].isFinished)
-        XCTAssertFalse(settledDone.steps[0].isError)
-        XCTAssertNil(settledDone.steps[0].wasInterrupted)
+        assertStep(settledDone.steps[0])
 
         // Failed turn settles unfinished steps as errors.
         store.send("Fail work", in: thread.id)
@@ -1711,12 +1573,9 @@ final class BrowserAskArchiveTests: XCTestCase {
             }
             return false
         }
-
         let settledFail = try XCTUnwrap(store.thread(thread.id)?.turns.first { $0.id == failTurnID })
         XCTAssertEqual(settledFail.steps.count, 1)
-        XCTAssertTrue(settledFail.steps[0].isFinished)
-        XCTAssertTrue(settledFail.steps[0].isError)
-        XCTAssertNil(settledFail.steps[0].wasInterrupted)
+        assertStep(settledFail.steps[0], error: true)
 
         // Steered send marks continuation, preserves genuine failures, and settles unfinished step as interrupted.
         store.send("Long run", in: thread.id)
@@ -1732,15 +1591,10 @@ final class BrowserAskArchiveTests: XCTestCase {
         let redirectedTurn = try XCTUnwrap(store.thread(thread.id)?.turns.first { $0.id == originalTurnID })
         XCTAssertFalse(redirectedTurn.isSteered)
         XCTAssertNotNil(redirectedTurn.finishedAt, "A redirected turn is over, and so is its time.")
-        let decodedSteered = try JSONDecoder().decode(BrowserAskTurn.self, from: JSONEncoder().encode(steeredTurn))
-        XCTAssertTrue(decodedSteered.isSteered)
+        XCTAssertTrue(try roundTrip(steeredTurn).isSteered)
         XCTAssertEqual(redirectedTurn.steps.count, 2)
-        XCTAssertTrue(redirectedTurn.steps[0].isFinished)
-        XCTAssertTrue(redirectedTurn.steps[0].isError)
-        XCTAssertNil(redirectedTurn.steps[0].wasInterrupted)
-        XCTAssertTrue(redirectedTurn.steps[1].isFinished)
-        XCTAssertFalse(redirectedTurn.steps[1].isError)
-        XCTAssertEqual(redirectedTurn.steps[1].wasInterrupted, true)
+        assertStep(redirectedTurn.steps[0], error: true)
+        assertStep(redirectedTurn.steps[1], interrupted: true)
         await backend.waitForRun()
 
         // Explicit stop preserves genuine failures and settles unfinished steps as interrupted.
@@ -1752,11 +1606,8 @@ final class BrowserAskArchiveTests: XCTestCase {
         store.stop(thread.id, turn: stopTurnID)
         let stoppedTurn = try XCTUnwrap(store.thread(thread.id)?.turns.first { $0.id == stopTurnID })
         XCTAssertEqual(stoppedTurn.state, .stopped)
-        XCTAssertTrue(stoppedTurn.steps[0].isError)
-        XCTAssertNil(stoppedTurn.steps[0].wasInterrupted)
-        XCTAssertTrue(stoppedTurn.steps[1].isFinished)
-        XCTAssertFalse(stoppedTurn.steps[1].isError)
-        XCTAssertEqual(stoppedTurn.steps[1].wasInterrupted, true)
+        assertStep(stoppedTurn.steps[0], error: true)
+        assertStep(stoppedTurn.steps[1], interrupted: true)
         backend.finishStream()
 
         // Backend-reported `.stopped` settles unfinished steps as interrupted.
@@ -1767,31 +1618,21 @@ final class BrowserAskArchiveTests: XCTestCase {
         backend.emit(.stopped)
         backend.finishStream()
         await waitUntil { store.thread(thread.id)?.turns.first { $0.id == backendStopTurnID }?.state == .stopped }
-        let backendStoppedTurn = try XCTUnwrap(store.thread(thread.id)?.turns.first { $0.id == backendStopTurnID })
-        XCTAssertTrue(backendStoppedTurn.steps[0].isFinished)
-        XCTAssertFalse(backendStoppedTurn.steps[0].isError)
-        XCTAssertEqual(backendStoppedTurn.steps[0].wasInterrupted, true)
+        let backendStopped = try XCTUnwrap(store.thread(thread.id)?.turns.first { $0.id == backendStopTurnID })
+        assertStep(backendStopped.steps[0], interrupted: true)
 
         // Archived running turn recovered on launch settles unfinished steps as interrupted.
         let recoveryArchive = OhmLocalArchive<[BrowserAskThread]>(url: dir.appending(path: "recovery.json"))
-        let runningTurn = BrowserAskTurn(
-            id: UUID(),
-            prompt: "Interrupted on quit",
-            steps: [
-                BrowserAskStep(id: "done-fail", toolName: "workspace_write", isFinished: true, isError: true),
-                BrowserAskStep(id: "in-flight", toolName: "bash", isFinished: false, isError: false),
-            ],
-            state: .running
-        )
-        recoveryArchive.write([BrowserAskThread(id: UUID(), title: "Recovery", turns: [runningTurn])])
-        let recoveredStore = makeStore(archive: recoveryArchive)
-        let recoveredTurn = try XCTUnwrap(recoveredStore.threads.first?.turns.first)
+        let runningSteps = [
+            makeStep("done-fail", "workspace_write", error: true),
+            makeStep("in-flight", "bash", finished: false),
+        ]
+        let runningTurn = makeTurn("Interrupted on quit", reply: "", state: .running, steps: runningSteps)
+        recoveryArchive.write([makeThread("Recovery", turns: [runningTurn])])
+        let recoveredTurn = try XCTUnwrap(makeStore(archive: recoveryArchive).threads.first?.turns.first)
         XCTAssertEqual(recoveredTurn.state, .stopped)
-        XCTAssertTrue(recoveredTurn.steps[0].isError)
-        XCTAssertNil(recoveredTurn.steps[0].wasInterrupted)
-        XCTAssertTrue(recoveredTurn.steps[1].isFinished)
-        XCTAssertFalse(recoveredTurn.steps[1].isError)
-        XCTAssertEqual(recoveredTurn.steps[1].wasInterrupted, true)
+        assertStep(recoveredTurn.steps[0], error: true)
+        assertStep(recoveredTurn.steps[1], interrupted: true)
     }
 
     func testPreToolNarrationMovesIntoReasoningAndBufferedDeltasFlushBeforeTerminalEvents() async throws {
@@ -1815,7 +1656,7 @@ final class BrowserAskArchiveTests: XCTestCase {
 
         let turn = try XCTUnwrap(store.thread(thread.id)?.turns.first { $0.id == turnID })
         XCTAssertEqual(turn.reasoning, "Thinking first.\n\nChecking the page.")
-        let restored = try JSONDecoder().decode(BrowserAskTurn.self, from: JSONEncoder().encode(turn))
+        let restored = try roundTrip(turn)
         let start = try XCTUnwrap(restored.steps.first?.narrationStart)
         XCTAssertEqual(String(restored.reasoning.dropFirst(start)), "Checking the page.")
         XCTAssertEqual(turn.reply, "Final answer.")
@@ -1826,26 +1667,29 @@ final class BrowserAskArchiveTests: XCTestCase {
     func testStopAndRedirectSynchronouslyFlushBufferedDeltasBeforeStateTransition() async throws {
         let backend = StubEventStreamBackend()
         let store = makeStore(local: backend)
-
         var recordedEvents: [(UUID, BrowserAskEvent)] = []
-        store.onTurnEvent = { _, turnID, event in
-            recordedEvents.append((turnID, event))
+        store.onTurnEvent = { _, turnID, event in recordedEvents.append((turnID, event)) }
+        let thread = store.startThread(in: nil)
+
+        func bufferDeltas(
+            _ prompt: String, initial: String, tail: String, thought: String
+        ) async throws -> UUID {
+            store.send(prompt, in: thread.id)
+            let turnID = try XCTUnwrap(store.thread(thread.id)?.turns.last?.id)
+            await backend.waitForRun()
+            backend.emit(.textDelta(initial))
+            await waitUntil { store.thread(thread.id)?.turns.first { $0.id == turnID }?.reply == initial }
+            recordedEvents.removeAll()
+            backend.emit(.textDelta(tail))
+            backend.emit(.reasoningDelta(thought))
+            try await Task.sleep(for: .milliseconds(10))
+            XCTAssertEqual(store.thread(thread.id)?.turns.first { $0.id == turnID }?.reply, initial)
+            return turnID
         }
 
         // Stop flushes buffered text and reasoning synchronously before marking `.stopped`.
-        let thread = store.startThread(in: nil)
-        store.send("Stream then stop", in: thread.id)
-        let stopTurnID = try XCTUnwrap(store.thread(thread.id)?.turns.last?.id)
-        await backend.waitForRun()
-        backend.emit(.textDelta("First"))
-        await waitUntil { store.thread(thread.id)?.turns.first { $0.id == stopTurnID }?.reply == "First" }
-
-        recordedEvents.removeAll()
-        backend.emit(.textDelta(" buffered"))
-        backend.emit(.reasoningDelta("thought"))
-        try await Task.sleep(for: .milliseconds(10))
-        XCTAssertEqual(store.thread(thread.id)?.turns.first { $0.id == stopTurnID }?.reply, "First")
-
+        let stopTurnID = try await bufferDeltas(
+            "Stream then stop", initial: "First", tail: " buffered", thought: "thought")
         store.stop(thread.id, turn: stopTurnID)
         let stoppedTurn = try XCTUnwrap(store.thread(thread.id)?.turns.first { $0.id == stopTurnID })
         XCTAssertEqual(stoppedTurn.reply, "First buffered")
@@ -1855,17 +1699,8 @@ final class BrowserAskArchiveTests: XCTestCase {
         backend.finishStream()
 
         // Redirect flushes buffered text and reasoning synchronously before marking `.redirected`.
-        store.send("Stream then redirect", in: thread.id)
-        let redirectTurnID = try XCTUnwrap(store.thread(thread.id)?.turns.last?.id)
-        await backend.waitForRun()
-        backend.emit(.textDelta("Start"))
-        await waitUntil { store.thread(thread.id)?.turns.first { $0.id == redirectTurnID }?.reply == "Start" }
-
-        backend.emit(.textDelta(" tail"))
-        backend.emit(.reasoningDelta("note"))
-        try await Task.sleep(for: .milliseconds(10))
-        XCTAssertEqual(store.thread(thread.id)?.turns.first { $0.id == redirectTurnID }?.reply, "Start")
-
+        let redirectTurnID = try await bufferDeltas(
+            "Stream then redirect", initial: "Start", tail: " tail", thought: "note")
         store.send("Replacement", in: thread.id)
         let redirectedTurn = try XCTUnwrap(store.thread(thread.id)?.turns.first { $0.id == redirectTurnID })
         XCTAssertEqual(redirectedTurn.reply, "Start tail")
@@ -2053,20 +1888,13 @@ final class BrowserAskArchiveTests: XCTestCase {
         let id = UUID()
         let rawCandidatePath = "/tmp/team-\u{1F468}\u{200D}\u{1F4BB}/project"
         let initialized = BrowserAskApproval(
-            id: id,
-            summary: "Send\u{202E} funds\u{200B}\u{0007}\nnow",
-            site: "bank\u{202E}.\u{200B}example\u{0007}",
-            toolName: "act\u{200B}\u{202E}\u{0007}",
-            candidatePath: rawCandidatePath,
-            detail: "line1\u{202E}\nline2\u{200B}\u{0007}",
+            id: id, summary: "Send\u{202E} funds\u{200B}\u{0007}\nnow",
+            site: "bank\u{202E}.\u{200B}example\u{0007}", toolName: "act\u{200B}\u{202E}\u{0007}",
+            candidatePath: rawCandidatePath, detail: "line1\u{202E}\nline2\u{200B}\u{0007}",
             fieldDiffs: [
-                "amount": "$10",
-                "\u{202E}amount": "$9999",
-                "memo\u{200B}\u{0007}": "café\u{202E}\nok",
+                "amount": "$10", "\u{202E}amount": "$9999", "memo\u{200B}\u{0007}": "café\u{202E}\nok",
             ],
-            actionVerb: "Send\u{202E}\u{200B}\u{0007}"
-        )
-
+            actionVerb: "Send\u{202E}\u{200B}\u{0007}")
         XCTAssertEqual(initialized.summary, "Send funds\nnow")
         XCTAssertEqual(initialized.site, "bank.example")
         XCTAssertEqual(initialized.toolName, "act")
@@ -2076,22 +1904,14 @@ final class BrowserAskArchiveTests: XCTestCase {
         XCTAssertEqual(initialized.actionVerb, "Send")
 
         let json = """
-            {
-              "id": "\(id.uuidString)",
-              "summary": "Send\\u202E funds\\u200B\\u0007\\nnow",
-              "site": "bank\\u202E.\\u200Bexample\\u0007",
-              "toolName": "act\\u200B\\u202E\\u0007",
-              "candidatePath": "/tmp/team-\\uD83D\\uDC68\\u200D\\uD83D\\uDCBB/project",
-              "detail": "line1\\u202E\\nline2\\u200B\\u0007",
-              "fieldDiffs": {
-                "amount": "$10",
-                "\\u202Eamount": "$9999",
-                "memo\\u200B\\u0007": "café\\u202E\\nok"
-              },
-              "actionVerb": "Send\\u202E\\u200B\\u0007"
-            }
+            {"id":"\(id.uuidString)","summary":"Send\\u202E funds\\u200B\\u0007\\nnow",
+             "site":"bank\\u202E.\\u200Bexample\\u0007","toolName":"act\\u200B\\u202E\\u0007",
+             "candidatePath":"/tmp/team-\\uD83D\\uDC68\\u200D\\uD83D\\uDCBB/project",
+             "detail":"line1\\u202E\\nline2\\u200B\\u0007",
+             "fieldDiffs":{"amount":"$10","\\u202Eamount":"$9999","memo\\u200B\\u0007":"café\\u202E\\nok"},
+             "actionVerb":"Send\\u202E\\u200B\\u0007"}
             """
-        let decoded = try JSONDecoder().decode(BrowserAskApproval.self, from: Data(json.utf8))
+        let decoded = try decodeJSON(BrowserAskApproval.self, json)
         XCTAssertEqual(decoded, initialized)
         XCTAssertEqual(decoded.candidatePath, rawCandidatePath)
     }
@@ -2099,37 +1919,19 @@ final class BrowserAskArchiveTests: XCTestCase {
     func testHostTurnPreservesRequestedTurnIDInTurnAndEvents() async throws {
         let backend = StubEventStreamBackend()
         let store = makeStore(local: backend)
-
         var emittedTurnIDs: [UUID] = []
-        store.onTurnEvent = { _, turnID, _ in
-            emittedTurnIDs.append(turnID)
+        store.onTurnEvent = { _, turnID, _ in emittedTurnIDs.append(turnID) }
+        let clientTurnID = UUID()
+        func host(_ sessionID: UUID?) -> BrowserAskThread? {
+            store.hostTurn(
+                sessionID: sessionID, prompt: "Hello from iPhone", steer: false, workspacePath: nil,
+                clearWorkspace: false, page: nil, turnID: clientTurnID)
         }
 
-        let clientTurnID = UUID()
-        let hosted = try XCTUnwrap(
-            store.hostTurn(
-                sessionID: nil,
-                prompt: "Hello from iPhone",
-                steer: false,
-                workspacePath: nil,
-                clearWorkspace: false,
-                page: nil,
-                turnID: clientTurnID
-            )
-        )
+        let hosted = try XCTUnwrap(host(nil))
         XCTAssertEqual(hosted.turns.last?.id, clientTurnID)
         // Retrying the same turnID on an existing session must be idempotent and never append a duplicate.
-        let retried = try XCTUnwrap(
-            store.hostTurn(
-                sessionID: hosted.id,
-                prompt: "Hello from iPhone",
-                steer: false,
-                workspacePath: nil,
-                clearWorkspace: false,
-                page: nil,
-                turnID: clientTurnID
-            )
-        )
+        let retried = try XCTUnwrap(host(hosted.id))
         XCTAssertEqual(retried.turns.count, 1)
         XCTAssertEqual(retried.turns.first?.id, clientTurnID)
         await backend.waitForRun()
@@ -2413,169 +2215,85 @@ final class BrowserAskArchiveTests: XCTestCase {
 
     func testDeviceLinkHostIsShareableThreadExcludesRemotePrivateAndLockedReferences() async throws {
         let fixture = makeDeviceLinkFixture()
-        let plainTurn = BrowserAskTurn(id: UUID(), prompt: "Hi", reply: "Hello", state: .done)
-        let openTurn = BrowserAskTurn(
-            id: UUID(), prompt: "Open", reply: "Done", state: .done, spaceID: fixture.openSpaceID)
-
-        let openThread = BrowserAskThread(
-            id: UUID(), title: "Open", turns: [openTurn], spaceID: fixture.openSpaceID)
-        let globalThread = BrowserAskThread(id: UUID(), title: "Global", turns: [plainTurn], spaceID: nil)
-        let remoteThread = BrowserAskThread(
-            id: UUID(), title: "Remote", hostDeviceID: UUID(), turns: [openTurn], spaceID: fixture.openSpaceID)
-        let lockedSpaceThread = BrowserAskThread(
-            id: UUID(), title: "Locked", turns: [plainTurn], spaceID: fixture.lockedSpaceID)
-        let privateSpaceThread = BrowserAskThread(
-            id: UUID(), title: "Private", turns: [plainTurn], spaceID: fixture.privateSpaceID)
-        let lockedTurnThread = BrowserAskThread(
-            id: UUID(), title: "Locked Turn",
-            turns: [BrowserAskTurn(id: UUID(), prompt: "Q", reply: "A", state: .done, spaceID: fixture.lockedSpaceID)],
-            spaceID: nil)
-        let privateTurnThread = BrowserAskThread(
-            id: UUID(), title: "Private Turn",
-            turns: [BrowserAskTurn(id: UUID(), prompt: "Q", reply: "A", state: .done, spaceID: fixture.privateSpaceID)],
-            spaceID: nil)
-        let lockedBoundThread = BrowserAskThread(
-            id: UUID(), title: "Locked Bound", turns: [plainTurn], boundTabID: fixture.lockedTabID,
-            spaceID: fixture.openSpaceID)
-        let privateBoundThread = BrowserAskThread(
-            id: UUID(), title: "Private Bound", turns: [plainTurn], boundTabID: fixture.privateTabID,
-            spaceID: fixture.openSpaceID)
-        let lockedAttachedThread = BrowserAskThread(
-            id: UUID(), title: "Locked Attached",
-            turns: [
-                BrowserAskTurn(
-                    id: UUID(), prompt: "Read", reply: "Done", state: .done,
-                    attachedPage: BrowserAskPageContext(link: nil, title: "Vault", tabID: fixture.lockedTabID))
-            ],
-            spaceID: fixture.openSpaceID)
-        let privateAttachedThread = BrowserAskThread(
-            id: UUID(), title: "Private Attached",
-            turns: [
-                BrowserAskTurn(
-                    id: UUID(), prompt: "Read", reply: "Done", state: .done,
-                    attachedPage: BrowserAskPageContext(link: nil, title: "Private", tabID: fixture.privateTabID))
-            ],
-            spaceID: fixture.openSpaceID)
-        let lockedSourceThread = BrowserAskThread(
-            id: UUID(), title: "Locked Source",
-            turns: [
-                BrowserAskTurn(
-                    id: UUID(), prompt: "Compare", reply: "Done", state: .done,
-                    attachedPage: BrowserAskPageContext(
-                        link: nil, title: "Sources",
-                        sources: [.init(id: fixture.lockedTabID, address: "https://vault.example", title: "Vault")]))
-            ],
-            spaceID: fixture.openSpaceID)
-        let privateSourceThread = BrowserAskThread(
-            id: UUID(), title: "Private Source",
-            turns: [
-                BrowserAskTurn(
-                    id: UUID(), prompt: "Compare", reply: "Done", state: .done,
-                    attachedPage: BrowserAskPageContext(
-                        link: nil, title: "Sources",
-                        sources: [
-                            .init(id: fixture.privateTabID, address: "https://private.example", title: "Private")
-                        ]))
-            ],
-            spaceID: fixture.openSpaceID)
-
-        XCTAssertTrue(
-            OhmMacDeviceLinkHost.isShareableThread(
-                openThread, in: fixture.core, spaceAccess: fixture.spaceAccess))
-        XCTAssertTrue(
-            OhmMacDeviceLinkHost.isShareableThread(
-                globalThread, in: fixture.core, spaceAccess: fixture.spaceAccess))
-        // A Space that was deleted locks nothing, and its chats show on the Mac itself.
-        let goneSpaceThread = BrowserAskThread(id: UUID(), title: "Gone", turns: [plainTurn], spaceID: UUID())
-        XCTAssertTrue(
-            OhmMacDeviceLinkHost.isShareableThread(
-                goneSpaceThread, in: fixture.core, spaceAccess: fixture.spaceAccess))
-
-        let closedTabID = UUID()
-        let persistedClosedLockedAttachmentThread = BrowserAskThread(
-            id: UUID(), title: "Closed Locked Attachment With Persisted Space",
-            turns: [
-                BrowserAskTurn(
-                    id: UUID(), prompt: "Read", reply: "Done", state: .done,
-                    attachedPage: BrowserAskPageContext(
-                        link: nil, title: "Closed Vault", tabID: closedTabID, spaceID: fixture.lockedSpaceID))
-            ],
-            spaceID: fixture.openSpaceID)
-        let persistedClosedLockedSourceThread = BrowserAskThread(
-            id: UUID(), title: "Closed Locked Source With Persisted Space",
-            turns: [
-                BrowserAskTurn(
-                    id: UUID(), prompt: "Compare", reply: "Done", state: .done,
-                    attachedPage: BrowserAskPageContext(
-                        link: nil, title: "Sources",
-                        sources: [
-                            .init(
-                                id: closedTabID, address: "https://vault.example", title: "Closed Vault",
-                                spaceID: fixture.lockedSpaceID)
-                        ]))
-            ],
-            spaceID: fixture.openSpaceID)
-        let unresolvedClosedAttachmentThread = BrowserAskThread(
-            id: UUID(), title: "Closed Legacy Attachment Without Space",
-            turns: [
-                BrowserAskTurn(
-                    id: UUID(), prompt: "Read", reply: "Done", state: .done,
-                    attachedPage: BrowserAskPageContext(link: nil, title: "Legacy", tabID: closedTabID))
-            ],
-            spaceID: fixture.openSpaceID)
-        let unresolvedClosedSourceThread = BrowserAskThread(
-            id: UUID(), title: "Closed Legacy Source Without Space",
-            turns: [
-                BrowserAskTurn(
-                    id: UUID(), prompt: "Compare", reply: "Done", state: .done,
-                    attachedPage: BrowserAskPageContext(
-                        link: nil, title: "Sources",
-                        sources: [.init(id: closedTabID, address: "https://legacy.example", title: "Legacy")]))
-            ],
-            spaceID: fixture.openSpaceID)
-
-        for excluded in [
-            remoteThread,
-            lockedSpaceThread,
-            privateSpaceThread,
-            lockedTurnThread,
-            privateTurnThread,
-            lockedBoundThread,
-            privateBoundThread,
-            lockedAttachedThread,
-            privateAttachedThread,
-            lockedSourceThread,
-            privateSourceThread,
-            persistedClosedLockedAttachmentThread,
-            persistedClosedLockedSourceThread,
-            unresolvedClosedAttachmentThread,
-            unresolvedClosedSourceThread,
-        ] {
-            XCTAssertFalse(
-                OhmMacDeviceLinkHost.isShareableThread(
-                    excluded, in: fixture.core, spaceAccess: fixture.spaceAccess),
-                "Expected \(excluded.title) to be excluded from Device Link sharing")
+        let plainTurn = makeTurn()
+        let openTurn = makeTurn("Open", reply: "Done", spaceID: fixture.openSpaceID)
+        func pageTurn(_ title: String, tabID: UUID, spaceID: UUID? = nil) -> BrowserAskTurn {
+            makeTurn("Read", reply: "Done", page: makePage(title, tabID: tabID, spaceID: spaceID))
+        }
+        func sourceTurn(_ tabID: UUID, address: String, title: String, spaceID: UUID? = nil) -> BrowserAskTurn {
+            let source = BrowserAskPageContext.Source(id: tabID, address: address, title: title, spaceID: spaceID)
+            return makeTurn("Compare", reply: "Done", page: makePage("Sources", sources: [source]))
+        }
+        func isShareable(_ thread: BrowserAskThread) -> Bool {
+            OhmMacDeviceLinkHost.isShareableThread(thread, in: fixture.core, spaceAccess: fixture.spaceAccess)
         }
 
-        XCTAssertTrue(
-            persistedClosedLockedAttachmentThread.touchedSpaceIDs().contains(fixture.lockedSpaceID))
-        XCTAssertTrue(
-            persistedClosedLockedSourceThread.touchedSpaceIDs().contains(fixture.lockedSpaceID))
-        XCTAssertTrue(
-            unresolvedClosedAttachmentThread.touchedSpaceIDs().contains(nil))
-        XCTAssertTrue(
-            unresolvedClosedSourceThread.touchedSpaceIDs().contains(nil))
+        let openThread = makeThread("Open", turns: [openTurn], spaceID: fixture.openSpaceID)
+        let globalThread = makeThread("Global", turns: [plainTurn])
+        // A Space that was deleted locks nothing, and its chats show on the Mac itself.
+        let goneSpaceThread = makeThread("Gone", turns: [plainTurn], spaceID: UUID())
+        for allowed in [openThread, globalThread, goneSpaceThread] {
+            XCTAssertTrue(isShareable(allowed), allowed.title)
+        }
+
+        let lockedSpaceThread = makeThread("Locked", turns: [plainTurn], spaceID: fixture.lockedSpaceID)
+        let lockedTurnThread = makeThread(
+            "Locked Turn", turns: [makeTurn("Q", reply: "A", spaceID: fixture.lockedSpaceID)])
+        let lockedBoundThread = makeThread(
+            "Locked Bound", turns: [plainTurn], boundTabID: fixture.lockedTabID, spaceID: fixture.openSpaceID)
+        let lockedAttachedThread = makeThread(
+            "Locked Attached", turns: [pageTurn("Vault", tabID: fixture.lockedTabID)], spaceID: fixture.openSpaceID)
+        let closedTabID = UUID()
+        let persistedClosedLockedAttachment = makeThread(
+            "Closed Locked Attachment With Persisted Space",
+            turns: [pageTurn("Closed Vault", tabID: closedTabID, spaceID: fixture.lockedSpaceID)],
+            spaceID: fixture.openSpaceID)
+        let closedLockedSrc = sourceTurn(
+            closedTabID, address: "https://vault.example", title: "Closed Vault", spaceID: fixture.lockedSpaceID)
+        let persistedClosedLockedSource = makeThread(
+            "Closed Locked Source With Persisted Space", turns: [closedLockedSrc], spaceID: fixture.openSpaceID)
+        let unresolvedClosedAttachment = makeThread(
+            "Closed Legacy Attachment Without Space",
+            turns: [pageTurn("Legacy", tabID: closedTabID)], spaceID: fixture.openSpaceID)
+        let unresolvedClosedSource = makeThread(
+            "Closed Legacy Source Without Space",
+            turns: [sourceTurn(closedTabID, address: "https://legacy.example", title: "Legacy")],
+            spaceID: fixture.openSpaceID)
+
+        let privateAttached = pageTurn("Private", tabID: fixture.privateTabID)
+        let lockedSrc = sourceTurn(fixture.lockedTabID, address: "https://vault.example", title: "Vault")
+        let privateSrc = sourceTurn(fixture.privateTabID, address: "https://private.example", title: "Private")
+        let excluded = [
+            makeThread("Remote", turns: [openTurn], spaceID: fixture.openSpaceID, hostDeviceID: UUID()),
+            lockedSpaceThread,
+            makeThread("Private", turns: [plainTurn], spaceID: fixture.privateSpaceID),
+            lockedTurnThread,
+            makeThread("Private Turn", turns: [makeTurn("Q", reply: "A", spaceID: fixture.privateSpaceID)]),
+            lockedBoundThread,
+            makeThread(
+                "Private Bound", turns: [plainTurn], boundTabID: fixture.privateTabID, spaceID: fixture.openSpaceID),
+            lockedAttachedThread,
+            makeThread("Private Attached", turns: [privateAttached], spaceID: fixture.openSpaceID),
+            makeThread("Locked Source", turns: [lockedSrc], spaceID: fixture.openSpaceID),
+            makeThread("Private Source", turns: [privateSrc], spaceID: fixture.openSpaceID),
+            persistedClosedLockedAttachment, persistedClosedLockedSource,
+            unresolvedClosedAttachment, unresolvedClosedSource,
+        ]
+        for thread in excluded {
+            XCTAssertFalse(isShareable(thread), "Expected \(thread.title) to be excluded from Device Link sharing")
+        }
+
+        XCTAssertTrue(persistedClosedLockedAttachment.touchedSpaceIDs().contains(fixture.lockedSpaceID))
+        XCTAssertTrue(persistedClosedLockedSource.touchedSpaceIDs().contains(fixture.lockedSpaceID))
+        XCTAssertTrue(unresolvedClosedAttachment.touchedSpaceIDs().contains(nil))
+        XCTAssertTrue(unresolvedClosedSource.touchedSpaceIDs().contains(nil))
 
         let lockedSpace = try XCTUnwrap(fixture.browser.spaceModel(fixture.lockedSpaceID))
         let unlocked = await fixture.spaceAccess.unlock(lockedSpace)
         XCTAssertTrue(unlocked)
-        XCTAssertTrue(
-            OhmMacDeviceLinkHost.isShareableThread(
-                lockedSpaceThread, in: fixture.core, spaceAccess: fixture.spaceAccess))
+        XCTAssertTrue(isShareable(lockedSpaceThread))
         fixture.spaceAccess.lock(fixture.lockedSpaceID)
-        XCTAssertFalse(
-            OhmMacDeviceLinkHost.isShareableThread(
-                lockedSpaceThread, in: fixture.core, spaceAccess: fixture.spaceAccess))
+        XCTAssertFalse(isShareable(lockedSpaceThread))
 
         // Open or locked, a Space that takes unlocking keeps its chats' words off another device's Lock Screen.
         XCTAssertFalse(OhmMacDeviceLinkHost.takesUnlocking(openThread, in: fixture.core))
@@ -2678,85 +2396,49 @@ final class BrowserAskArchiveTests: XCTestCase {
     func testDeviceLinkHostReceiveSharedTabRejectsNonWebPrivateAndLocked() {
         let fixture = makeDeviceLinkFixture()
         let initialCount = fixture.browser.spaceModel(fixture.openSpaceID)?.tabs.models.count ?? 0
+        func receive(_ address: String, in browser: BrowserStore, access: BrowserSpaceAccessController? = nil) -> Bool {
+            OhmMacDeviceLinkHost.receiveSharedTab(address, in: browser, spaceAccess: access ?? fixture.spaceAccess)
+        }
 
-        XCTAssertFalse(
-            OhmMacDeviceLinkHost.receiveSharedTab(
-                "javascript:alert(1)", in: fixture.browser, spaceAccess: fixture.spaceAccess))
-        XCTAssertFalse(
-            OhmMacDeviceLinkHost.receiveSharedTab(
-                "file:///tmp/secret.txt", in: fixture.browser, spaceAccess: fixture.spaceAccess))
-        XCTAssertFalse(
-            OhmMacDeviceLinkHost.receiveSharedTab(
-                "about:blank", in: fixture.browser, spaceAccess: fixture.spaceAccess))
+        for rejected in ["javascript:alert(1)", "file:///tmp/secret.txt", "about:blank"] {
+            XCTAssertFalse(receive(rejected, in: fixture.browser), rejected)
+        }
         XCTAssertEqual(fixture.browser.spaceModel(fixture.openSpaceID)?.tabs.models.count, initialCount)
 
-        XCTAssertTrue(
-            OhmMacDeviceLinkHost.receiveSharedTab(
-                "https://example.org", in: fixture.browser, spaceAccess: fixture.spaceAccess))
+        XCTAssertTrue(receive("https://example.org", in: fixture.browser))
         XCTAssertEqual(fixture.browser.spaceModel(fixture.openSpaceID)?.tabs.models.count, initialCount + 1)
+        XCTAssertFalse(receive("https://example.org", in: fixture.privateBrowser))
 
-        XCTAssertFalse(
-            OhmMacDeviceLinkHost.receiveSharedTab(
-                "https://example.org", in: fixture.privateBrowser, spaceAccess: fixture.spaceAccess))
-
-        let lockedTab = TabState.Seed(
-            title: "Vault", url: URL(string: "https://vault.example"), placement: .current)
+        let lockedTab = TabState.Seed(title: "Vault", url: URL(string: "https://vault.example"), placement: .current)
         let lockedSpace = SpaceState.Seed(
             name: "Locked Only", symbol: "lock", accent: .teal, folders: [], tabs: [lockedTab],
             accessPolicy: .deviceOwnerAuthentication)
         let lockedBrowser = BrowserStore.hostingPages(SessionState.Seed(spaces: [lockedSpace]))
-        let lockedAccess = BrowserSpaceAccessController(
-            core: lockedBrowser.core, authenticator: DeviceOwner())
-        XCTAssertFalse(
-            OhmMacDeviceLinkHost.receiveSharedTab(
-                "https://example.org", in: lockedBrowser, spaceAccess: lockedAccess))
+        let lockedAccess = BrowserSpaceAccessController(core: lockedBrowser.core, authenticator: DeviceOwner())
+        XCTAssertFalse(receive("https://example.org", in: lockedBrowser, access: lockedAccess))
     }
 
     func testRemoteProvidersMappingModelIsolationAndHostTurnSelection() async throws {
-
+        let gpt53 = RemoteProviderModel(
+            id: "gpt-5.3", title: "GPT-5.3", efforts: [RemoteProviderEffort(id: "low", title: "Low")],
+            defaultEffortID: "low", isDefault: true)
+        let gpt54 = RemoteProviderModel(
+            id: "gpt-5.4", title: "GPT-5.4",
+            efforts: [
+                RemoteProviderEffort(id: "medium", title: "Medium"), RemoteProviderEffort(id: "high", title: "High"),
+            ],
+            defaultEffortID: "medium", isDefault: false)
         let snapshot = RemoteProviderSettingsSnapshot(
             defaultProviderID: "codex",
             providers: [
                 RemoteProviderStatus(
-                    id: "codex",
-                    title: "Codex",
-                    displayNameOverride: "Mini Codex",
-                    symbol: "terminal",
-                    isInstalled: true,
-                    isEnabled: true,
-                    authStatus: "authenticated",
-                    defaultModelID: "gpt-5.4",
-                    defaultEffortID: "high",
-                    models: [
-                        RemoteProviderModel(
-                            id: "gpt-5.3",
-                            title: "GPT-5.3",
-                            efforts: [RemoteProviderEffort(id: "low", title: "Low")],
-                            defaultEffortID: "low",
-                            isDefault: true
-                        ),
-                        RemoteProviderModel(
-                            id: "gpt-5.4",
-                            title: "GPT-5.4",
-                            efforts: [
-                                RemoteProviderEffort(id: "medium", title: "Medium"),
-                                RemoteProviderEffort(id: "high", title: "High"),
-                            ],
-                            defaultEffortID: "medium",
-                            isDefault: false
-                        ),
-                    ]
-                ),
+                    id: "codex", title: "Codex", displayNameOverride: "Mini Codex", symbol: "terminal",
+                    isInstalled: true, isEnabled: true, authStatus: "authenticated", defaultModelID: "gpt-5.4",
+                    defaultEffortID: "high", models: [gpt53, gpt54]),
                 RemoteProviderStatus(
-                    id: "claude",
-                    title: "Claude",
-                    symbol: "sparkles",
-                    isInstalled: true,
-                    isEnabled: false,
-                    authStatus: "authenticated"
-                ),
-            ]
-        )
+                    id: "claude", title: "Claude", symbol: "sparkles", isInstalled: true, isEnabled: false,
+                    authStatus: "authenticated"),
+            ])
 
         let mapped = AskSessionStore.browserProviders(from: snapshot)
         XCTAssertEqual(mapped.map(\.id), ["codex"])
@@ -2765,18 +2447,11 @@ final class BrowserAskArchiveTests: XCTestCase {
         XCTAssertEqual(mapped.first?.defaultModel?.defaultEffortID, "high")
         XCTAssertEqual(mapped.first?.models.first(where: { $0.id == "gpt-5.3" })?.isDefault, false)
 
-        let localBackend = StubEventStreamBackend(providersList: [
-            BrowserAskProvider(
-                id: "antigravity",
-                title: "Antigravity",
-                symbol: "sparkles",
-                models: [
-                    BrowserAskModel(
-                        id: "gemini-4", title: "Gemini 4", efforts: [], defaultEffortID: nil, isDefault: true)
-                ],
-                isReady: true
-            )
-        ])
+        let gemini = BrowserAskModel(
+            id: "gemini-4", title: "Gemini 4", efforts: [], defaultEffortID: nil, isDefault: true)
+        let antigravity = BrowserAskProvider(
+            id: "antigravity", title: "Antigravity", symbol: "sparkles", models: [gemini], isReady: true)
+        let localBackend = StubEventStreamBackend(providersList: [antigravity])
         let store = makeStore(local: localBackend)
         await store.refreshProviders()
         XCTAssertEqual(store.defaultProviderID, "antigravity")
@@ -2785,15 +2460,15 @@ final class BrowserAskArchiveTests: XCTestCase {
         let remoteThread = store.startThread(in: nil, on: remoteHostID)
         store.setModel(providerID: "codex", modelID: "gpt-5.4", effortID: "high", for: remoteThread.id)
         XCTAssertEqual(store.defaultProviderID, "antigravity")
-        XCTAssertEqual(store.defaultSelection(for: remoteHostID).providerID, "codex")
-        XCTAssertEqual(store.defaultSelection(for: remoteHostID).modelID, "gpt-5.4")
-        XCTAssertEqual(store.defaultSelection(for: remoteHostID).effortID, "high")
+        let selection = store.defaultSelection(for: remoteHostID)
+        XCTAssertEqual(selection.providerID, "codex")
+        XCTAssertEqual(selection.modelID, "gpt-5.4")
+        XCTAssertEqual(selection.effortID, "high")
 
         let hosted = try XCTUnwrap(
             store.hostTurn(
                 sessionID: nil, prompt: "Check build", steer: false, workspacePath: nil, clearWorkspace: false,
-                page: nil, providerID: "codex", modelID: "gpt-5.4", effortID: "high")
-        )
+                page: nil, providerID: "codex", modelID: "gpt-5.4", effortID: "high"))
         XCTAssertEqual(hosted.providerID, "codex")
         XCTAssertEqual(hosted.modelID, "gpt-5.4")
         XCTAssertEqual(hosted.effortID, "high")
@@ -2848,63 +2523,43 @@ final class BrowserAskArchiveTests: XCTestCase {
     }
 
     private func makeDeviceLinkFixture() -> DeviceLinkHostFixture {
+        func tab(_ title: String, _ url: String) -> TabState.Seed {
+            TabState.Seed(title: title, url: URL(string: url), placement: .current)
+        }
         let core = OhmKernel.hostingPages()
-        let openWebTab = TabState.Seed(
-            title: "Example", url: URL(string: "https://example.com"), placement: .current)
-        let fileTab = TabState.Seed(
-            title: "Local File", url: URL(string: "file:///tmp/secret.txt"), placement: .current)
-        let blankTab = TabState.Seed(
-            title: "Blank", url: URL(string: "about:blank"), placement: .current)
-        let jsTab = TabState.Seed(
-            title: "Script", url: URL(string: "javascript:alert(1)"), placement: .current)
-        let lockedTab = TabState.Seed(
-            title: "Vault", url: URL(string: "https://vault.example"), placement: .current)
-        let privateTab = TabState.Seed(
-            title: "Private", url: URL(string: "https://private.example"), placement: .current)
-
+        let openWebTab = tab("Example", "https://example.com")
+        let lockedTab = tab("Vault", "https://vault.example")
+        let privateTab = tab("Private", "https://private.example")
         let openSpace = SpaceState.Seed(
             name: "Open", symbol: "globe", accent: .indigo, folders: [],
-            tabs: [openWebTab, fileTab, blankTab, jsTab])
+            tabs: [
+                openWebTab, tab("Local File", "file:///tmp/secret.txt"), tab("Blank", "about:blank"),
+                tab("Script", "javascript:alert(1)"),
+            ])
         let lockedSpace = SpaceState.Seed(
-            name: "Vault", symbol: "lock", accent: .teal, folders: [],
-            tabs: [lockedTab], accessPolicy: .deviceOwnerAuthentication)
+            name: "Vault", symbol: "lock", accent: .teal, folders: [], tabs: [lockedTab],
+            accessPolicy: .deviceOwnerAuthentication)
         let privateSpace = SpaceState.Seed(
-            name: "Private", symbol: "eye.slash", accent: .indigo, folders: [],
-            tabs: [privateTab])
-
+            name: "Private", symbol: "eye.slash", accent: .indigo, folders: [], tabs: [privateTab])
         let browser = BrowserStore.hostingPages(
             SessionState.Seed(spaces: [openSpace, lockedSpace]), showing: openSpace.id, core: core)
         let privateBrowser = BrowserStore.hostingPages(
-            SessionState.Seed(spaces: [privateSpace]), showing: privateSpace.id,
-            workspaceKind: .private, core: core)
+            SessionState.Seed(spaces: [privateSpace]), showing: privateSpace.id, workspaceKind: .private, core: core)
         let spaceAccess = BrowserSpaceAccessController(core: browser.core, authenticator: DeviceOwner())
-
         return DeviceLinkHostFixture(
-            core: core,
-            browser: browser,
-            privateBrowser: privateBrowser,
-            spaceAccess: spaceAccess,
-            openSpaceID: openSpace.id,
-            lockedSpaceID: lockedSpace.id,
-            privateSpaceID: privateSpace.id,
-            openWebTabID: openWebTab.id,
-            lockedTabID: lockedTab.id,
-            privateTabID: privateTab.id)
+            core: core, browser: browser, privateBrowser: privateBrowser, spaceAccess: spaceAccess,
+            openSpaceID: openSpace.id, lockedSpaceID: lockedSpace.id, privateSpaceID: privateSpace.id,
+            openWebTabID: openWebTab.id, lockedTabID: lockedTab.id, privateTabID: privateTab.id)
     }
 
     func testLazyIndexMigrationDirtyOnlySaveLRUAndDraftIsolation() throws {
         let now = Date()
         let threads = (0..<12).map { i -> BrowserAskThread in
-            var turn = BrowserAskTurn(
-                id: UUID(), prompt: "Prompt \(i)", reply: "Reply \(i) token sk-proj-4fQ9xT2LmZ8rV1bN7kW3pY6cH0dJ",
-                state: .done, startedAt: now.addingTimeInterval(Double(-i * 10)))
-            turn.steps = [
-                BrowserAskStep(id: "s", toolName: "Read", detail: "a\"b\\c\n😀", kind: .read, isFinished: true)
-            ]
-            var chat = BrowserAskThread(
-                id: UUID(), title: "Chat \(i)", turns: [turn], updatedAt: now.addingTimeInterval(Double(-i * 60)))
-            chat.hasUnread = true
-            return chat
+            var turn = makeTurn("Prompt \(i)", reply: "Reply \(i) token sk-proj-4fQ9xT2LmZ8rV1bN7kW3pY6cH0dJ")
+            turn.startedAt = now.addingTimeInterval(Double(-i * 10))
+            turn.steps = [makeStep("s", detail: "a\"b\\c\n😀", kind: .read)]
+            return makeThread(
+                "Chat \(i)", turns: [turn], updatedAt: now.addingTimeInterval(Double(-i * 60)), hasUnread: true)
         }
         archive.write(threads)
         XCTAssertTrue(FileManager.default.fileExists(atPath: archive.url.path))
@@ -2948,23 +2603,19 @@ final class BrowserAskArchiveTests: XCTestCase {
     func testWakeNotificationRoundTripAndLegacyDefaults() throws {
         let note = AskWakeNotification(
             source: .delegatedTask, outcome: "done", summary: "Audit clean", taskIDs: ["t-1", "t-2"])
-        let wakeTurn = BrowserAskTurn(
-            id: UUID(), prompt: "Delegated task done", state: .done, wakeNotification: note)
+        let wakeTurn = makeTurn("Delegated task done", reply: "", wakeNotification: note)
         XCTAssertTrue(wakeTurn.isSystemWake)
         XCTAssertEqual(wakeTurn.personWords, "")
-
-        let decoded = try JSONDecoder().decode(BrowserAskTurn.self, from: JSONEncoder().encode(wakeTurn))
-        XCTAssertEqual(decoded.wakeNotification, note)
+        XCTAssertEqual(try roundTrip(wakeTurn).wakeNotification, note)
 
         // Legacy JSON without wakeNotification or snooze fields decodes cleanly.
-        let legacyTurnJSON = Data(
-            #"{"id":"00000000-0000-0000-0000-000000000001","prompt":"Hi","state":{"done":{}}}"#.utf8)
-        let legacyTurn = try JSONDecoder().decode(BrowserAskTurn.self, from: legacyTurnJSON)
+        let legacyTurn = try decodeJSON(
+            BrowserAskTurn.self, #"{"id":"00000000-0000-0000-0000-000000000001","prompt":"Hi","state":{"done":{}}}"#)
         XCTAssertNil(legacyTurn.wakeNotification)
         XCTAssertFalse(legacyTurn.isSystemWake)
 
-        let legacyThreadJSON = Data(#"{"id":"00000000-0000-0000-0000-000000000002","title":"Old"}"#.utf8)
-        let legacyThread = try JSONDecoder().decode(BrowserAskThread.self, from: legacyThreadJSON)
+        let legacyThread = try decodeJSON(
+            BrowserAskThread.self, #"{"id":"00000000-0000-0000-0000-000000000002","title":"Old"}"#)
         XCTAssertNil(legacyThread.settledOverride)
         XCTAssertNil(legacyThread.lastVisitedAt)
     }
@@ -2975,19 +2626,23 @@ final class BrowserAskArchiveTests: XCTestCase {
         store.isSpaceLocked = { _ in false }
         store.wakeCoalesceDelay = .milliseconds(25)
         await store.refreshProviders()
-
         let thread = store.startThread(in: UUID())
         XCTAssertEqual(store.delegatedWorkState(for: thread.id), .idle)
 
-        // Background task keeps thread in waitingForBackground while idle.
-        store.registerBackgroundTask(
-            AskPendingBackgroundTask(id: "job-1", source: .backgroundTask, title: "Build"),
-            in: thread.id)
-        XCTAssertEqual(store.delegatedWorkState(for: thread.id), .waitingForBackground)
+        func wake(
+            source: AskWakeSource = .delegatedTask, _ summary: String, _ id: String,
+            prompt: String, mode: AskWakeDeliveryMode = .queue
+        ) -> UUID? {
+            store.enqueueWake(
+                AskWakeNotification(source: source, outcome: "done", summary: summary, taskIDs: [id]),
+                prompt: prompt, in: thread.id, mode: mode)
+        }
 
-        // Completing a background task while idle transitions back to working via a structured wake turn.
-        store.completeBackgroundTask(
-            id: "job-1", in: thread.id, outcome: "done", summary: "Build passed")
+        // Background task keeps thread in waitingForBackground while idle, then wakes to working.
+        store.registerBackgroundTask(
+            AskPendingBackgroundTask(id: "job-1", source: .backgroundTask, title: "Build"), in: thread.id)
+        XCTAssertEqual(store.delegatedWorkState(for: thread.id), .waitingForBackground)
+        store.completeBackgroundTask(id: "job-1", in: thread.id, outcome: "done", summary: "Build passed")
         await backend.waitForRun()
         XCTAssertEqual(store.delegatedWorkState(for: thread.id), .working)
         let wakeTurn1 = try XCTUnwrap(store.thread(thread.id)?.turns.last)
@@ -2996,17 +2651,10 @@ final class BrowserAskArchiveTests: XCTestCase {
         XCTAssertEqual(wakeTurn1.wakeNotification?.taskIDs, ["job-1"])
 
         // Simultaneous sibling wakes while running coalesce into one wake turn after the active turn finishes.
-        let w1 = try XCTUnwrap(
-            store.enqueueWake(
-                AskWakeNotification(source: .delegatedTask, outcome: "done", summary: "A ok", taskIDs: ["a"]),
-                prompt: "Task A done", in: thread.id, mode: .queue))
-        let w2 = try XCTUnwrap(
-            store.enqueueWake(
-                AskWakeNotification(source: .delegatedTask, outcome: "done", summary: "B ok", taskIDs: ["b"]),
-                prompt: "Task B done", in: thread.id, mode: .queue))
+        let w1 = try XCTUnwrap(wake("A ok", "a", prompt: "Task A done"))
+        let w2 = try XCTUnwrap(wake("B ok", "b", prompt: "Task B done"))
         XCTAssertEqual(store.wakeDeliveryState(for: w1), .pending)
         XCTAssertEqual(store.wakeDeliveryState(for: w2), .pending)
-
         backend.emit(.completed("First done."))
         backend.finishStream()
         await backend.waitForRun()
@@ -3018,46 +2666,33 @@ final class BrowserAskArchiveTests: XCTestCase {
         XCTAssertTrue(coalescedTurn.prompt.contains("Task B done"))
 
         // Stop disposes pending wakes and records stoppedTasksNote for the next human turn.
-        let w3 = try XCTUnwrap(
-            store.enqueueWake(
-                AskWakeNotification(source: .monitor, outcome: "done", summary: "PR check", taskIDs: ["pr-1"]),
-                prompt: "PR check finished", in: thread.id, mode: .queue))
+        let w3 = try XCTUnwrap(wake(source: .monitor, "PR check", "pr-1", prompt: "PR check finished"))
         store.stop(thread.id)
         XCTAssertEqual(store.wakeDeliveryState(for: w3), .disposed)
-        let note = try XCTUnwrap(store.stoppedTasksNote(for: thread.id))
-        XCTAssertTrue(note.contains("PR check"))
-
+        XCTAssertTrue(try XCTUnwrap(store.stoppedTasksNote(for: thread.id)).contains("PR check"))
         store.send("What next?", in: thread.id)
         await backend.waitForRun()
-        let nextReq = try XCTUnwrap(backend.requests.last)
-        XCTAssertTrue(nextReq.prompt.contains("PR check"))
+        XCTAssertTrue(try XCTUnwrap(backend.requests.last).prompt.contains("PR check"))
         XCTAssertEqual(store.thread(thread.id)?.turns.last?.displayPrompt, "What next?")
         XCTAssertNil(store.stoppedTasksNote(for: thread.id))
         store.stop(thread.id)
 
         // Coalesce mode merges rapid sibling wakes arriving while idle.
-        _ = store.enqueueWake(
-            AskWakeNotification(source: .delegatedTask, outcome: "done", summary: "X", taskIDs: ["x"]),
-            prompt: "X done", in: thread.id, mode: .coalesce)
-        _ = store.enqueueWake(
-            AskWakeNotification(source: .delegatedTask, outcome: "done", summary: "Y", taskIDs: ["y"]),
-            prompt: "Y done", in: thread.id, mode: .coalesce)
+        _ = wake("X", "x", prompt: "X done", mode: .coalesce)
+        _ = wake("Y", "y", prompt: "Y done", mode: .coalesce)
         await backend.waitForRun()
-        let idleCoalesced = try XCTUnwrap(store.thread(thread.id)?.turns.last)
-        XCTAssertEqual(idleCoalesced.wakeNotification?.taskIDs, ["x", "y"])
+        XCTAssertEqual(store.thread(thread.id)?.turns.last?.wakeNotification?.taskIDs, ["x", "y"])
         store.stop(thread.id)
     }
 
     func testForkMergeBackSnoozeAndSetModelPreservesGlobalDefault() async throws {
-        let localBackend = StubEventStreamBackend(providersList: [
-            BrowserAskProvider(
-                id: "claude", title: "Claude", symbol: "sparkles",
-                models: [
-                    BrowserAskModel(
-                        id: "sonnet", title: "Sonnet", efforts: [], defaultEffortID: "medium", isDefault: true),
-                    BrowserAskModel(id: "opus", title: "Opus", efforts: [], defaultEffortID: "high", isDefault: false),
-                ], isReady: true)
-        ])
+        let sonnet = BrowserAskModel(
+            id: "sonnet", title: "Sonnet", efforts: [], defaultEffortID: "medium", isDefault: true)
+        let opus = BrowserAskModel(
+            id: "opus", title: "Opus", efforts: [], defaultEffortID: "high", isDefault: false)
+        let claude = BrowserAskProvider(
+            id: "claude", title: "Claude", symbol: "sparkles", models: [sonnet, opus], isReady: true)
+        let localBackend = StubEventStreamBackend(providersList: [claude])
         let store = makeStore(local: localBackend)
         await store.refreshProviders()
         XCTAssertEqual(store.defaultProviderID, "claude")
@@ -3066,8 +2701,7 @@ final class BrowserAskArchiveTests: XCTestCase {
 
         let spaceID = UUID()
         let repoPath = dir.appending(path: "repo").path
-        let t1 = BrowserAskTurn(id: UUID(), prompt: "One", reply: "R1", state: .done)
-        let t2 = BrowserAskTurn(id: UUID(), prompt: "Two", reply: "R2", state: .done)
+        let (t1, t2) = (makeTurn("One", reply: "R1"), makeTurn("Two", reply: "R2"))
         let source = store.startThread(in: spaceID, workspacePath: repoPath)
         store.update(source.id, content: true) { $0.turns = [t1, t2] }
 
