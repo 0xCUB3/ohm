@@ -258,7 +258,7 @@ enum OrbitAskMarkdown {
         case .list(let items):
             if links { for item in items { appendFileLinks(in: item.text, &result) } }
         case .table(let headers, _, let rows):
-            let scan: (String) -> Void = { cell in
+            func scan(_ cell: String, into result: inout [String]) {
                 if links {
                     appendFileLinks(in: cell, &result)
                 } else {
@@ -267,8 +267,8 @@ enum OrbitAskMarkdown {
                     }
                 }
             }
-            for cell in headers { scan(cell) }
-            for row in rows { for cell in row { scan(cell) } }
+            for cell in headers { scan(cell, into: &result) }
+            for row in rows { for cell in row { scan(cell, into: &result) } }
         case .pictures(let pictures):
             for picture in pictures {
                 let found =
