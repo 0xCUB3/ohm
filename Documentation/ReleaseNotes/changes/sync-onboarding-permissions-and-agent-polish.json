@@ -27,8 +27,14 @@
     {
       "id": "compact-toolbar-agent-tabs-layout-fix",
       "category": "fixed",
-      "message": "Compact mode and the Start Page no longer show an empty tab strip below the toolbar when a Space only has agent tabs.",
-      "platforms": ["mac"]
+      "message": "Mac tabs, toolbars, and reopened windows now settle cleanly without width jumps, ghost tab transitions, empty agent-tab strips, or off-center command bar dropdowns, and wrapped inline code in Ask replies stays tightly fitted to its text.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "smooth-mobile-chat-tab-return-flow",
+      "category": "improved",
+      "message": "Switching between Ask chats and opened or attached web tabs on iPhone and iPad now preserves conversation context with one-tap return chips.",
+      "platforms": ["ios"]
     },
     {
       "id": "simpler-three-mode-agent-permissions",
