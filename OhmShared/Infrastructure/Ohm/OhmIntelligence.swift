@@ -233,6 +233,7 @@ final class OhmIntelligenceHost {
     }
     func activateIfLinked() { if OhmDeviceLinkBridge.hasDevices { activate() } }
     func resumeHostingIfChosen() {
+        guard !BrowserLaunchEnvironment.current.requiresIsolation else { return }
         guard UserDefaults.standard.bool(forKey: DeviceLinkSessionStore.hostingPreferenceKey) else { return }
         let deviceLink = activate().deviceLink
         if deviceLink.canHost { Task { await deviceLink.setHosting(true) } }
