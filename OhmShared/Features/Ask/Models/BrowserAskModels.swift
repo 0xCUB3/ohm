@@ -45,6 +45,22 @@ struct BrowserAskHost: Identifiable, Hashable, Sendable {
     var load: DeviceHostLoad? = nil
     var isLocal: Bool { id == nil }
 
+    func hash(into hasher: inout Hasher) {
+        hasher.combine(id)
+        hasher.combine(name)
+        hasher.combine(symbol)
+        hasher.combine(isReachable)
+        hasher.combine(access)
+        hasher.combine(load != nil)
+        if let load {
+            hasher.combine(load.loadRatio)
+            hasher.combine(load.memoryPressure.rawValue)
+            hasher.combine(load.activeTurns)
+            hasher.combine(load.maxConcurrentTurns)
+            hasher.combine(load.sampledAt)
+        }
+    }
+
     /// The next reachable Mac after `id` in the direction of `step`, wrapping around.
     static func next(from id: UUID?, by step: Int, in hosts: [BrowserAskHost]) -> BrowserAskHost? {
         guard hosts.count > 1 else { return nil }
@@ -428,6 +444,8 @@ struct AskHumanRequest: Hashable, Sendable {
             case .account: kind = .signIn
             case .page, nil: kind = .page
             }
+        } else if approval.kind == .action && approval.signInNeed == .check {
+            kind = .captcha
         } else if approval.isPayment {
             kind = .payment
         } else if approval.app != nil {
@@ -1283,8 +1301,8 @@ struct BrowserAskTurnRequest: Sendable {
     let effortID: String?
     let workspacePath: String?
     let clearWorkspace: Bool
-    let hostDeviceID: UUID?
-    let remoteSessionID: UUID?
+    var hostDeviceID: UUID?
+    var remoteSessionID: UUID?
     let page: BrowserAskPageContext?
     var boundTabID: UUID? = nil
     var spaceID: UUID? = nil
@@ -1302,6 +1320,7 @@ struct BrowserAskHostedChats: Sendable {
     var chats: [BrowserAskHostedChat]
     var spaceIDs: [UUID] = []
     var folders: [ChatFolder] = []
+    var hostLoad: DeviceHostLoad? = nil
 }
 
 struct BrowserAskHostedChat: Sendable {

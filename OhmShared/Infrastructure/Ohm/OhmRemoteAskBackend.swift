@@ -365,7 +365,7 @@ final class OhmRemoteAskBackend: BrowserAskBackend {
         guard list.isComplete else { throw CancellationError() }
         return .init(
             chats: list.chats.map { Self.chat($0, on: hostDeviceID) }, spaceIDs: list.spaceIDs,
-            folders: list.folders ?? [])
+            folders: list.folders ?? [], hostLoad: list.hostLoad)
     }
 
     func turns(of sessionID: UUID, on hostDeviceID: UUID) async throws -> [BrowserAskTurn] {

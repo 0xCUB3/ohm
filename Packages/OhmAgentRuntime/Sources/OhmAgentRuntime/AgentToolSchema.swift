@@ -1226,6 +1226,7 @@ public actor AgentToolDispatcher {
             }
             let result = try await bridge.navigate(tabID: tabID, action: action, url: targetURL)
             invalidatePendingGrantsOnMutation()
+            try await waitForHumanChallengeIfPresent(tabID: tabID, context: context)
             return await sayingSignIn(OhmJSON.object(result) as? [String: Any] ?? [:], tabID: tabID, bridge: bridge)
         case "browser_snapshot":
             let (bridge, tabID) = try await tabToUse(from: args)
@@ -1235,6 +1236,7 @@ public actor AgentToolDispatcher {
                     "Tab \(tabID.uuidString) is on an empty Start Page (\(targetTab.urlString.isEmpty ? "about:blank" : targetTab.urlString)) with no loaded web document. Navigate with browser_navigate or open a URL with browser_open first."
                 )
             }
+            try await waitForHumanChallengeIfPresent(tabID: tabID, context: context)
             let snap = try await captureAndRecordSnapshot(
                 tabID: tabID, interactiveOnly: Self.flag("interactiveOnly", args, true),
                 showHidden: Self.flag("showHidden", args), selector: Self.str("selector", args),
@@ -1249,7 +1251,8 @@ public actor AgentToolDispatcher {
             let options = Self.readOptions(args)
             guard let rawIDs = args["tabIDs"] as? [String], !rawIDs.isEmpty else {
                 return Self.json(
-                    try await readOnePage(from: args, options: options, bridge: bridge, includeTabID: false))
+                    try await readOnePage(
+                        from: args, options: options, bridge: bridge, includeTabID: false, context: context))
             }
             var outputs: [[String: Any]] = []
             for rawID in rawIDs {
@@ -1260,7 +1263,8 @@ public actor AgentToolDispatcher {
                 do {
                     outputs.append(
                         try await readOnePage(
-                            from: ["tabID": parsed.uuidString], options: options, bridge: bridge, includeTabID: true))
+                            from: ["tabID": parsed.uuidString], options: options, bridge: bridge, includeTabID: true,
+                            context: context))
                 } catch { outputs.append(["tabID": rawID, "error": "\(error)"]) }
             }
             return Self.json(["pages": outputs])
@@ -1409,6 +1413,7 @@ public actor AgentToolDispatcher {
     }
     private func executeBrowserScreenshot(args: [String: Any], context: AgentPolicyContext) async throws -> String {
         let (bridge, tabID) = try await tabToUse(from: args)
+        try await waitForHumanChallengeIfPresent(tabID: tabID, context: context)
         if (Self.str("format", args))?.lowercased() == "pdf" {
             try enforceTrustDial(toolName: "browser_act", mode: await context.currentPermissions().mode)
             return Self.json(["ok": true, "path": try await bridge.savePDF(tabID: tabID).path])
@@ -2410,9 +2415,11 @@ public actor AgentToolDispatcher {
         return Self.json(["ok": outcome == .shown, "outcome": outcome.rawValue, "tabID": tabID.uuidString])
     }
     private func readOnePage(
-        from args: [String: Any], options: AgentPageReadOptions, bridge: any OhmBrowserBridge, includeTabID: Bool
+        from args: [String: Any], options: AgentPageReadOptions, bridge: any OhmBrowserBridge, includeTabID: Bool,
+        context: AgentPolicyContext
     ) async throws -> [String: Any] {
         let tabID = try await resolveAndAuthorizeTabID(from: args, bridge: bridge)
+        try await waitForHumanChallengeIfPresent(tabID: tabID, context: context)
         let page = try await bridge.readPage(tabID: tabID, options: options)
         await recordPageRead(page, in: tabID)
         var output = OhmJSON.object(page) as? [String: Any] ?? [:]
@@ -2460,6 +2467,7 @@ public actor AgentToolDispatcher {
             throw Self.invalid("Missing 'action'")
         }
         let returnSnapshot = Self.flag("returnSnapshot", args, true)
+        try await waitForHumanChallengeIfPresent(tabID: tabID, context: context)
         let previousURL = await resolveTabURLString(tabID: tabID, bridge: bridge)
         let tabsBefore = Set(await visibleTabs(on: bridge).map(\.id))
         let result = try await perform(
@@ -2467,6 +2475,7 @@ public actor AgentToolDispatcher {
         if returnSnapshot, result.ok, !context.isPrivateSpace {
             let lowerAction = rawAction.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
             await settleAfterAction(mayNavigate: Self.mayNavigate(action: rawAction), tabID: tabID, bridge: bridge)
+            try await waitForHumanChallengeIfPresent(tabID: tabID, context: context)
             // A page it opened is where the work goes on.
             let opened = await visibleTabs(on: bridge).filter { !tabsBefore.contains($0.id) }
             var after = try? await captureAndRecordSnapshot(tabID: tabID, bridge: bridge, context: context)
@@ -2641,6 +2650,7 @@ public actor AgentToolDispatcher {
                 guard let rawAction = Self.optionalNonEmpty(Self.str("action", step)) else {
                     throw Self.invalid("Missing 'action' at batch step \(index)")
                 }
+                try await waitForHumanChallengeIfPresent(tabID: tabID, context: context)
                 let r = try await perform(
                     rawAction, step, toolName: "browser_batch", tabID: tabID, bridge: bridge, context: context)
                 if Self.mayNavigate(action: rawAction) { ranInteractiveTrigger = true }
@@ -2661,6 +2671,7 @@ public actor AgentToolDispatcher {
         if !context.isPrivateSpace, !Task.isCancelled {
             if completedCount > 0 {
                 await settleAfterAction(mayNavigate: ranInteractiveTrigger, tabID: tabID, bridge: bridge)
+                try? await waitForHumanChallengeIfPresent(tabID: tabID, context: context)
             }
             finalSnap = try? await captureAndRecordSnapshot(tabID: tabID, bridge: bridge, context: context)
         }
@@ -3595,6 +3606,57 @@ public actor AgentToolDispatcher {
         return false
     }
 
+    /// Pauses when a read-only human-verification challenge is active on `tabID` so the person completes it directly.
+    /// Never attempts to click or solve the challenge; auto-resumes after 2 consecutive clean polls.
+    private func waitForHumanChallengeIfPresent(tabID: UUID, context: AgentPolicyContext) async throws {
+        guard !context.isPrivateSpace, !scopeTaintGate.isPrivateSpace, let bridge else { return }
+        for _ in 0..<Self.maxHumanChallengeWaits {
+            try Task.checkCancellation()
+            guard let need = await bridge.challengeNeed(tabID: tabID) else { return }
+            let site = await resolveTabURLString(tabID: tabID, bridge: bridge)
+            let request = AgentApprovalRequest(
+                toolName: Self.humanCheckTool,
+                domain: URL(string: site)?.host ?? "",
+                actionSummary: need.request,
+                reversibility: .ohmCanUndo,
+                tabID: tabID,
+                targetOrigin: Self.strictCanonicalOrigin(forURLString: site),
+                reason: "Ask carries on automatically once you’re done.",
+                signInNeed: need)
+            guard let handler = context.approvalHandler else {
+                throw AgentDispatchError.approvalRequired(request)
+            }
+            let answered = await waitingForPerson {
+                await withTaskGroup(of: Bool.self) { group in
+                    group.addTask { await handler(request) }
+                    group.addTask { await Self.noticesChallengeCleared(tabID: tabID, bridge: bridge) }
+                    let first = await group.next() ?? false
+                    group.cancelAll()
+                    return first
+                }
+            }
+            try Task.checkCancellation()
+            guard answered else { throw AgentDispatchError.declinedByPerson(request) }
+        }
+        if let remaining = await bridge.challengeNeed(tabID: tabID) {
+            throw AgentDispatchError.blockedByPolicy(remaining.request)
+        }
+    }
+
+    private static func noticesChallengeCleared(tabID: UUID, bridge: any OhmBrowserBridge) async -> Bool {
+        var cleanPolls = 0
+        while !Task.isCancelled {
+            try? await Task.sleep(for: signInPollInterval)
+            if await bridge.challengeNeed(tabID: tabID) == nil {
+                cleanPolls += 1
+                if cleanPolls >= 2, !Task.isCancelled { return true }
+            } else {
+                cleanPolls = 0
+            }
+        }
+        return false
+    }
+
     // MARK: - Snapshots & Actions Helpers
 
     public func prefetchPageContext(
@@ -3684,6 +3746,7 @@ public actor AgentToolDispatcher {
         _ tab: AgentTabSummary, returnSnapshot: Bool, returnRead: Bool, bridge: any OhmBrowserBridge,
         context: AgentPolicyContext
     ) async throws -> String {
+        try await waitForHumanChallengeIfPresent(tabID: tab.id, context: context)
         guard returnSnapshot || returnRead, !context.isPrivateSpace else { return try encodeCodable(tab) }
         var dict = OhmJSON.object(tab) as? [String: Any] ?? [:]
         if returnSnapshot,
@@ -4037,6 +4100,9 @@ public actor AgentToolDispatcher {
 
     /// What a question about a step of signing in that only the person can do is called.
     public static let signInTool = "browser_wait_for_sign_in"
+    /// Standalone human-verification handoff approval tool name (surfaces as `.captcha` without sign-in framing).
+    public static let humanCheckTool = "browser_human_check"
+    private static let maxHumanChallengeWaits = 4
     private static let signInPollInterval: Duration = .milliseconds(700)
 
     /// The size of what the page shows at once, in its own pixels.

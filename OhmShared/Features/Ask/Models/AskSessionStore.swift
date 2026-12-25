@@ -15,6 +15,7 @@ struct AskMacModels: Codable, Sendable {
     var spaceIDs: [UUID]?
     var folders: [String: Date]?
     var entries: [ChatFolder]?
+    var hostLoad: DeviceHostLoad?
 }
 
 enum AskAnswerDelivery {
@@ -87,7 +88,9 @@ final class AskSessionStore {
     private static let prewarmDebounce: Duration = .milliseconds(150)
     private static let remoteProgressInterval: Duration = .seconds(1)
     private static let remoteProgressLimit = 12
+    private static let maxConcurrentLocalTurns = 4
     private static let newDraftKey = "new"
+    static let autoOffloadDefaultsKey = "ohm.ask.autoOffloadWhenBusy"
     static let remoteRetryDelays: [Duration] = [.seconds(5), .seconds(15), .seconds(30), .seconds(60)]
     static let reconnectDelays: [Duration] = [.seconds(1), .seconds(4), .seconds(10)]
     private static let listedHostName = hostName()
@@ -97,7 +100,9 @@ final class AskSessionStore {
     @ObservationIgnored var sendChat: ((ChatMoveRequest) async -> ChatMoveAnswer)?
     var moves: [UUID: Move] = [:]
     @ObservationIgnored var onTurnEvent: ((UUID, UUID, BrowserAskEvent) -> Void)?
+    @ObservationIgnored var isPrivateSpace: ((UUID) -> Bool)?
     @ObservationIgnored var isSpaceLocked: ((UUID) -> Bool)?
+    @ObservationIgnored var localHostLoadProvider: (() -> DeviceHostLoad)?
     @ObservationIgnored var spaceIDForTab: ((UUID) -> UUID?)?
     @ObservationIgnored var homeSpaceID: ((UUID?) -> UUID?)?
     @ObservationIgnored var followed: (macs: [UUID], task: Task<Void, Never>)?
@@ -191,7 +196,10 @@ final class AskSessionStore {
             ? [BrowserAskHost(id: nil, name: localName, symbol: localSymbol, isReachable: true)] : []
         return localHosts
             + deviceLink.pairedMacs.map {
-                BrowserAskHost(id: $0.id, name: $0.name, symbol: $0.symbol, isReachable: $0.isReachable)
+                BrowserAskHost(
+                    id: $0.id, name: $0.name, symbol: $0.symbol, isReachable: $0.isReachable,
+                    access: $0.access,
+                    load: macModels[$0.id]?.hostLoad ?? macModels[$0.id]?.snapshot?.hostLoad)
             }
     }
 
@@ -219,6 +227,7 @@ final class AskSessionStore {
     @ObservationIgnored private var stepsSave: Task<Void, Never>?
     @ObservationIgnored private let reconnectDelays: [Duration]
     @ObservationIgnored var running: [UUID: Task<Void, Never>] = [:]
+    @ObservationIgnored private var offloadedSessions: [UUID: UUID] = [:]
     @ObservationIgnored var orchestration = OrchestrationState()
     @ObservationIgnored private var _backgroundWorkRevision: Int = 0
     var backgroundWorkRevision: Int {
@@ -721,6 +730,7 @@ final class AskSessionStore {
         var mac = macModels[hostID] ?? AskMacModels()
         let snapshot = answer.filled(from: mac.snapshot)
         mac.snapshot = snapshot
+        mac.hostLoad = snapshot.hostLoad ?? mac.hostLoad
         let mapped = Self.browserProviders(from: snapshot)
         if !mapped.contains(where: { $0.id == mac.providerID }) {
             (mac.providerID, mac.modelID, mac.effortID) = resolveSelection(
@@ -1617,26 +1627,87 @@ final class AskSessionStore {
         !prompt.isEmpty || page?.quotes?.isEmpty == false
     }
 
-    func start(_ request: BrowserAskTurnRequest, tries: Int = 0) {
+    func start(_ request: BrowserAskTurnRequest, tries: Int = 0, allowOffload: Bool = true) {
         let id = request.threadID
         let turnID = request.turnID
         let startGeneration = currentCancellationGeneration(for: id)
-        let events = backend(for: request.hostDeviceID).run(request)
+        var effectiveRequest = request
+        var isOffloadedDispatch = false
+        #if os(macOS)
+            if allowOffload, tries == 0, runsLocally, request.hostDeviceID == nil, !request.isRunningThere,
+                let isPrivateSpace, let isSpaceLocked,
+                UserDefaults.standard.object(forKey: Self.autoOffloadDefaultsKey) as? Bool ?? true
+            {
+                let activeLocalTurns = _threads.count {
+                    $0.hostDeviceID == nil && $0.isRunning && $0.runningTurn?.id != turnID
+                }
+                let localLoad =
+                    localHostLoadProvider?()
+                    ?? DeviceHostLoad.sample(
+                        activeTurns: activeLocalTurns,
+                        maxConcurrentTurns: Self.maxConcurrentLocalTurns,
+                        memoryPressure: .normal)
+                if localLoad.isOverloaded {
+                    let touchedSpaces =
+                        threadMetadata(id)?.touchedSpaceIDs(spaceIDForTab: spaceIDForTab ?? { _ in nil }) ?? []
+                    let spaceIDs = Set(([request.spaceID] + Array(touchedSpaces)).compactMap(\.self))
+                    let privateSpace = spaceIDs.contains { isPrivateSpace($0) }
+                    let lockedSpace = spaceIDs.contains { isSpaceLocked($0) }
+                    let hasLocalFolder = request.workspacePath?.isEmpty == false
+                    if let target = offloadTarget(
+                        forSpaceID: request.spaceID,
+                        isPrivateSpace: privateSpace,
+                        isLockedSpace: lockedSpace,
+                        hasLocalFolder: hasLocalFolder,
+                        providerID: request.providerID),
+                        let targetID = target.id
+                    {
+                        effectiveRequest.hostDeviceID = targetID
+                        effectiveRequest.remoteSessionID = nil
+                        isOffloadedDispatch = true
+                        setTurn(turnID, in: id, syncsShell: false) {
+                            $0.host = BrowserAskTurn.Host(deviceID: targetID, isOffloaded: true)
+                        }
+                    }
+                }
+            }
+        #endif
+        let dispatchedRequest = effectiveRequest
+        let offloaded = isOffloadedDispatch
+        let events = backend(for: dispatchedRequest.hostDeviceID).run(dispatchedRequest)
         let batcher = AskDeltaBatcher(interval: Self.deltaBatchInterval) { [weak self] text, reasoning, output in
             self?.applyBufferedDeltas(text: text, reasoning: reasoning, output: output, to: turnID, in: id)
         }
         activeDeltaBatchers[id] = batcher
         running[turnID] = Task { [weak self] in
             var delay: Duration?
+            var sawRemoteSession = false
             defer {
                 batcher.cancel()
                 if self?.activeDeltaBatchers[id] === batcher { self?.activeDeltaBatchers.removeValue(forKey: id) }
+                if offloaded { self?.offloadedSessions.removeValue(forKey: turnID) }
             }
             for await event in events {
                 guard !Task.isCancelled else { return }
                 guard delay == nil else { continue }
+                if case .remoteSession(let sessionID) = event {
+                    sawRemoteSession = true
+                    if offloaded {
+                        self?.offloadedSessions[turnID] = sessionID
+                        continue
+                    }
+                }
                 switch event {
-                case .failed(let message) where request.hostDeviceID == nil && AskFailure(message).passesByItself:
+                case .failed where offloaded && !sawRemoteSession, .lost where offloaded && !sawRemoteSession:
+                    batcher.cancel()
+                    self?.setTurn(turnID, in: id, syncsShell: false) {
+                        $0.host = BrowserAskTurn.Host(deviceID: nil, isOffloaded: nil)
+                        $0.isReconnecting = false
+                    }
+                    self?.start(request, tries: tries, allowOffload: false)
+                    return
+                case .failed(let message)
+                where dispatchedRequest.hostDeviceID == nil && AskFailure(message).passesByItself:
                     batcher.flushNow()
                     delay = self?.reconnectDelays.dropFirst(tries).first
                     if delay == nil { self?.apply(event, to: turnID, in: id) }
@@ -1663,7 +1734,7 @@ final class AskSessionStore {
             }
             try? await Task.sleep(for: delay)
             guard !Task.isCancelled else { return }
-            self?.reconnect(request, tries: tries + 1)
+            self?.reconnect(dispatchedRequest, tries: tries + 1)
         }
     }
 
@@ -1868,11 +1939,14 @@ final class AskSessionStore {
         cancelStreamingTurn(turn.id, in: id, flush: true)
         endTurn(turn.id, in: id, as: .stopped, steps: .interrupted)
         save()
-        let backend = backend(for: thread.hostDeviceID)
+        let hostDeviceID = turn.host?.isOffloaded == true ? turn.host?.deviceID : thread.hostDeviceID
+        let remoteSessionID =
+            turn.host?.isOffloaded == true ? offloadedSessions[turn.id] : thread.remoteSessionID
+        let backend = backend(for: hostDeviceID)
         Task {
             await backend.stop(
-                threadID: id, turnID: turn.id, remoteSessionID: thread.remoteSessionID,
-                hostDeviceID: thread.hostDeviceID)
+                threadID: id, turnID: turn.id, remoteSessionID: remoteSessionID,
+                hostDeviceID: hostDeviceID)
         }
     }
 
@@ -1897,7 +1971,8 @@ final class AskSessionStore {
     func answer(_ approvalID: UUID, allowed: Bool, always: Bool = false, chosenWorkspacePath: String? = nil) {
         guard answerDeliveries[approvalID] != .sending, let context = approvalContext(for: approvalID) else { return }
         let threadID = context.thread.id
-        let hostDeviceID = context.thread.hostDeviceID
+        let hostDeviceID =
+            context.turn.host?.isOffloaded == true ? context.turn.host?.deviceID : context.thread.hostDeviceID
         let isWorkspaceApproval = context.approval.kind != .action
         let backend = backend(for: hostDeviceID)
         var allowed = allowed

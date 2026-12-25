@@ -42,6 +42,7 @@ struct OrbitCommandLineSettings: View {
     @State private var isBusy = false
     @State private var isTesting = false
     @State private var agentsStopped = false
+    @State private var activeClientCount = 0
     @State private var actionFailure: String?
     @State private var testResult: StatusLabel?
     @State private var copiedTarget: String?
@@ -98,8 +99,11 @@ struct OrbitCommandLineSettings: View {
             return .init(label: String(localized: "Paused"), tone: .warning)
         }
         if cliSummary.tone == .danger || cliSummary.tone == .warning { return cliSummary }
+        if activeClientCount > 0 {
+            return .init(label: String(localized: "\(activeClientCount) connected"), tone: .success)
+        }
         if connectedCount > 0 {
-            return .init(label: String(localized: "\(connectedCount) connected"), tone: .success)
+            return .init(label: String(localized: "\(connectedCount) configured"), tone: .success)
         }
         return .init(label: String(localized: "Ready"), tone: .success)
     }
@@ -120,6 +124,12 @@ struct OrbitCommandLineSettings: View {
         .task {
             refreshPermissions()
             await refreshAll()
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(1))
+                guard !Task.isCancelled else { break }
+                activeClientCount = commandLineHost?.connectedClientCount ?? 0
+                agentsStopped = commandLineHost?.isStopped ?? false
+            }
         }
         // The person comes back from System Settings with the answer changed.
         .onReceive(
@@ -189,6 +199,11 @@ struct OrbitCommandLineSettings: View {
                 Text(agentsStopped ? "Paused" : "Listening")
                     .font(.subheadline).foregroundStyle(.secondary)
             }
+            if activeClientCount > 0 {
+                Text(verbatim: "·").foregroundStyle(.tertiary)
+                Text(verbatim: "\(activeClientCount) connected")
+                    .font(.subheadline).foregroundStyle(.secondary)
+            }
             if connectedCount > 0 {
                 Text(verbatim: "·").foregroundStyle(.tertiary)
                 Text(verbatim: "\(connectedCount) configured")
@@ -203,6 +218,7 @@ struct OrbitCommandLineSettings: View {
                 Button(agentsStopped ? "Resume" : "Stop") {
                     if agentsStopped { host.letAgentsContinue() } else { host.stopAgents() }
                     agentsStopped = host.isStopped
+                    activeClientCount = host.connectedClientCount
                 }
                 .controlSize(.small)
             }
@@ -402,6 +418,8 @@ struct OrbitCommandLineSettings: View {
         appAnswers = ComputerAppGrants.saved.entries
         controlsApps = AXIsProcessTrusted()
         recordsScreen = CGPreflightScreenCaptureAccess()
+        activeClientCount = commandLineHost?.connectedClientCount ?? 0
+        agentsStopped = commandLineHost?.isStopped ?? false
     }
 
     private func apply(_ report: ExternalAgentDoctorReport) {
@@ -409,6 +427,7 @@ struct OrbitCommandLineSettings: View {
         cliOnPath = report.cliOnPath
         clients = report.clients
         skills = report.skills
+        activeClientCount = commandLineHost?.connectedClientCount ?? 0
         agentsStopped = commandLineHost?.isStopped ?? false
     }
 

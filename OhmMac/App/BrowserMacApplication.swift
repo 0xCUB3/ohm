@@ -28,6 +28,12 @@ final class BrowserMacApplication {
         let base = OhmIntelligenceHost.mac(self)
         return OhmIntelligenceHost { [weak self] in
             let made = base.activate()
+            made.ask.isPrivateSpace = { [weak self] spaceID in
+                guard let self else { return true }
+                return self.browser.core.state.workspaces.values.contains { workspace in
+                    workspace.kind.isPrivate && workspace.spaces.models.contains { $0.id == spaceID }
+                }
+            }
             made.ask.isSpaceLocked = { [weak self] spaceID in
                 guard let self else { return true }
                 // A Space that is gone locks nothing so chats go on; a private window's stays out of reach.
@@ -346,6 +352,9 @@ final class BrowserMacApplication {
                 }
             }
             watcher.start()
+            if OhmMacAskBackend.hasPersistedBackgroundWork() {
+                Task { @MainActor [weak self] in self?.ohm.wakeBackgroundWorkIfNeeded() }
+            }
         }
     }
 

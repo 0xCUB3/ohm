@@ -35,9 +35,6 @@ struct OhmVaultRuntimeTests {
         func readPage(tabID: UUID) async throws -> AgentPageReadResult {
             AgentPageReadResult(title: "Login", url: "https://github.com/login", paragraphs: [], links: [])
         }
-        func act(tabID: UUID, ref: String, action: String, text: String?) async throws -> AgentActResult {
-            AgentActResult(ok: true, ref: ref, action: action)
-        }
 
         /// What the page answers each turn of a sign-in with, in order.
         private var outcomes: [SignInOutcome] = []
@@ -54,6 +51,39 @@ struct OhmVaultRuntimeTests {
 
         func isWaiting(for need: SignInNeed, tabID: UUID) async -> Bool? { isWaiting }
         func signInHint(tabID: UUID) async -> String? { SignInWay(method: "Google", account: "ada@mail.example").hint }
+
+        private var challengeSequence: [SignInNeed?] = []
+        private(set) var challengeChecks = 0
+        private(set) var actCount = 0
+        private(set) var openedURLs: [URL] = []
+
+        func setChallengeSequence(_ sequence: [SignInNeed?]) {
+            challengeSequence = sequence
+            challengeChecks = 0
+            actCount = 0
+            openedURLs = []
+        }
+
+        func challengeNeed(tabID: UUID) async -> SignInNeed? {
+            challengeChecks += 1
+            guard !challengeSequence.isEmpty else { return nil }
+            return challengeSequence.count > 1 ? challengeSequence.removeFirst() : challengeSequence[0]
+        }
+
+        func openTab(url: URL, background: Bool) async throws -> AgentTabSummary {
+            openedURLs.append(url)
+            return AgentTabSummary(
+                id: tabID, title: "Challenge", urlString: url.absoluteString, isPrivate: false, isActive: true)
+        }
+
+        func openBackgroundTab(url: URL) async throws -> AgentTabSummary {
+            try await openTab(url: url, background: true)
+        }
+
+        func act(tabID: UUID, ref: String, action: String, text: String?) async throws -> AgentActResult {
+            actCount += 1
+            return AgentActResult(ok: true, ref: ref, action: action)
+        }
     }
 
     private static let google = SignInWay(method: "Google", account: "ada@mail.example")
@@ -171,5 +201,72 @@ struct OhmVaultRuntimeTests {
         #expect(!result.valueJSON.contains("ABCDEF234567"))
         #expect(result.valueJSON.contains("[REDACTED]"))
         #expect(result.logs.allSatisfy { !$0.contains("MySecretPass!42") && !$0.contains("JBSWY3DPEHPK3PXP") })
+    }
+
+    @Test(
+        "browser_open and browser_act pause on challengeNeed == .check, auto-resume after 2 clean polls, and stop on decline"
+    )
+    func humanChallengeHandoffPausesAutoResumesAndStopsOnDecline() async {
+        // 1. browser_open pauses on .check, auto-resumes after 2 clean polls.
+        let openBridge = MockVaultBridge()
+        await openBridge.setChallengeSequence([.check, nil, nil])
+        let openAsked = Mutex<[AgentApprovalRequest]>([])
+        let openContext = AgentPolicyContext(
+            isPrivateSpace: false, trustDialMode: .handsFree,
+            approvalHandler: { request in
+                openAsked.withLock { $0.append(request) }
+                // Wait long enough for the 2-poll auto-resume monitor to win the race.
+                try? await Task.sleep(for: .seconds(60))
+                return false
+            })
+        let openResult = await AgentToolDispatcher(bridge: openBridge).dispatch(
+            AgentToolCall(
+                name: "browser_open",
+                argumentsJSON: #"{"url":"https://example.com/verify","returnSnapshot":false}"#),
+            context: openContext)
+        #expect(!openResult.isError)
+        let recordedOpen = openAsked.withLock { $0 }
+        #expect(recordedOpen.count == 1)
+        #expect(recordedOpen.first?.toolName == AgentToolDispatcher.humanCheckTool)
+        #expect(recordedOpen.first?.signInNeed == .check)
+        #expect(recordedOpen.first?.tabID == openBridge.tabID)
+        #expect(await openBridge.challengeChecks >= 3)
+
+        // 2. browser_act pauses on .check before acting, auto-resumes after 2 clean polls, then runs once.
+        let actBridge = MockVaultBridge()
+        await actBridge.setChallengeSequence([.check, .check, nil, nil])
+        let actAsked = Mutex<[AgentApprovalRequest]>([])
+        let actContext = AgentPolicyContext(
+            isPrivateSpace: false, trustDialMode: .handsFree,
+            approvalHandler: { request in
+                actAsked.withLock { $0.append(request) }
+                try? await Task.sleep(for: .seconds(60))
+                return false
+            })
+        let actResult = await AgentToolDispatcher(bridge: actBridge).dispatch(
+            AgentToolCall(
+                name: "browser_act",
+                argumentsJSON: #"{"action":"click","ref":"e1","returnSnapshot":false}"#),
+            context: actContext)
+        #expect(!actResult.isError)
+        let recordedAct = actAsked.withLock { $0 }
+        #expect(recordedAct.count == 1)
+        #expect(recordedAct.first?.toolName == AgentToolDispatcher.humanCheckTool)
+        #expect(recordedAct.first?.signInNeed == .check)
+        #expect(recordedAct.first?.tabID == actBridge.tabID)
+        #expect(await actBridge.actCount == 1)
+
+        // 3. Declining stops cleanly and never clicks the page.
+        let declineBridge = MockVaultBridge()
+        await declineBridge.setChallengeSequence([.check])
+        let declined = await AgentToolDispatcher(bridge: declineBridge).dispatch(
+            AgentToolCall(
+                name: "browser_act",
+                argumentsJSON: #"{"action":"click","ref":"e1","returnSnapshot":false}"#),
+            context: AgentPolicyContext(
+                isPrivateSpace: false, trustDialMode: .handsFree,
+                approvalHandler: { _ in false }))
+        #expect(declined.isError)
+        #expect(await declineBridge.actCount == 0)
     }
 }

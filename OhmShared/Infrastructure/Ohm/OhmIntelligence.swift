@@ -238,6 +238,13 @@ final class OhmIntelligenceHost {
         let deviceLink = activate().deviceLink
         if deviceLink.canHost { Task { await deviceLink.setHosting(true) } }
     }
+    #if os(macOS)
+        func wakeBackgroundWorkIfNeeded() {
+            guard !BrowserLaunchEnvironment.current.requiresIsolation else { return }
+            guard OhmMacAskBackend.hasPersistedBackgroundWork() else { return }
+            activate()
+        }
+    #endif
     func shutdown() async { await intelligence?.shutdown() }
 }
 

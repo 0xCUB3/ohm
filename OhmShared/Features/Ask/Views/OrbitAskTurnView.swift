@@ -38,6 +38,14 @@ struct OrbitAskTurnView: View, Equatable {
     private var turn: BrowserAskTurn { running?.id == latest.id ? running ?? latest : latest }
     private var isRemoteHost: Bool { thread.hostDeviceID != nil }
     private var isRemoteTurn: Bool { isRemoteHost || turn.remoteMessageID != nil }
+    private var offloadedMacName: String? {
+        guard turn.host?.isOffloaded == true, let deviceID = turn.host?.deviceID else { return nil }
+        return ask.hostName(for: deviceID)
+    }
+    private var offloadedMacSymbol: String {
+        guard let deviceID = turn.host?.deviceID else { return "desktopcomputer" }
+        return ask.hosts.first { $0.id == deviceID }?.symbol ?? "desktopcomputer"
+    }
     nonisolated private var isLast: Bool { latest.id == thread.turns.last?.id }
 
     private func isRemoteAccessPermissionError(_ message: String) -> Bool {
@@ -127,6 +135,20 @@ struct OrbitAskTurnView: View, Equatable {
                     OrbitApprovalCard(approval: approval, thread: thread, ask: ask).id(approval.id)
                 }
             #endif
+
+            if let offloadedMacName {
+                HStack(spacing: 5) {
+                    Image(systemName: offloadedMacSymbol)
+                        .font(.system(size: 10))
+                    Text("Running on \(offloadedMacName) (offloaded)")
+                        .font(.system(size: 11))
+                }
+                .foregroundStyle(.secondary)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 3)
+                .background(.quaternary, in: Capsule())
+                .accessibilityElement(children: .combine)
+            }
 
             statusAndFootnotes(showsTimeline: showsTimeline)
 
