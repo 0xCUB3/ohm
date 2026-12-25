@@ -1,3 +1,5 @@
+import Foundation
+import Security
 import UserNotifications
 
 /// Words an agent's notification before it shows, while Ohm is closed. iCloud's push says only that something rang:
@@ -7,14 +9,23 @@ final class AgentNoticeService: UNNotificationServiceExtension {
 
     /// The calls told already, so that of two that rang at once each shows once.
     private static let toldKey = "toldCalls"
+    private static let sharedPreferenceService = "app.ohm.browser.preferences"
+    private static let aiEnabledKey = "ohm.ai.enabled"
     private static let selectionLock = NSLock()
     private static var aiEnabled: Bool {
-        let group = "group.app.ohm.browser"
-        // Without the shared container this process cannot verify the app's preference.
-        guard FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: group) != nil,
-            let defaults = UserDefaults(suiteName: group)
+        let query: [CFString: Any] = [
+            kSecClass: kSecClassGenericPassword,
+            kSecAttrService: sharedPreferenceService,
+            kSecAttrAccount: aiEnabledKey,
+            kSecReturnData: true,
+            kSecMatchLimit: kSecMatchLimitOne,
+        ]
+        var item: CFTypeRef?
+        let status = SecItemCopyMatching(query as CFDictionary, &item)
+        if status == errSecItemNotFound { return true }
+        guard status == errSecSuccess, let data = item as? Data, let value = String(data: data, encoding: .utf8)
         else { return false }
-        return defaults.object(forKey: "ohm.ai.enabled") as? Bool ?? true
+        return value != "0"
     }
 
     // MARK: - Variables
