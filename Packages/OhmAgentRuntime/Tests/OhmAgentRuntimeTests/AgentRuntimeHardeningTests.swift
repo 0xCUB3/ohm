@@ -379,7 +379,7 @@ struct AgentRuntimeHardeningTests {
 
     @Test("OhmJSREPL drops revoked promise callbacks before entering JSC")
     func replDropsRevokedPromiseCallbacks() async throws {
-        let bridge = SlowListTabsBridge(delay: .milliseconds(120))
+        let bridge = SlowListTabsBridge(delay: .milliseconds(350))
         let repl = OhmJSREPL(dispatcher: AgentToolDispatcher(bridge: bridge), timeoutSeconds: 10)
 
         let firstTask = Task {
@@ -400,7 +400,7 @@ struct AgentRuntimeHardeningTests {
         let second = try await repl.evaluate(
             """
             console.log("eval2");
-            await sleep(220);
+            await sleep(420);
             return "ok";
             """
         )

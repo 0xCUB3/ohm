@@ -1,0 +1,52 @@
+{
+  "entries": [
+    {
+      "id": "ios-chrome-web-store-install-fix",
+      "category": "fixed",
+      "message": "Installing extensions from the Chrome Web Store on iPhone and iPad now turns the store button into Add to Ohm instead of showing a download error.",
+      "platforms": ["ios"]
+    },
+    {
+      "id": "sync-first-setup-and-mac-browser-import",
+      "category": "new",
+      "message": "First-run setup on Mac, iPhone, and iPad starts with one-tap iCloud or device-link sync, and Mac adds one-click import from Chrome, Arc, Safari, Brave, Edge, Firefox, and Zen.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "simpler-three-mode-agent-permissions",
+      "category": "improved",
+      "message": "Agent permissions are simplified to Read only, Auto (default), and Full Access, keeping attached-folder work sandboxed without repeated folder prompts.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "compact-simulator-preview-and-resizable-dock",
+      "category": "new",
+      "message": "Live iOS and Android device previews now appear as a compact card in the bottom-right corner of Ask and expand into a resizable dock with scroll and long-press support.",
+      "platforms": ["mac"]
+    },
+    {
+      "id": "multi-mac-offload-and-parallel-computer-use",
+      "category": "new",
+      "message": "Busy Macs can offload eligible Ask turns to an idle paired Mac while keeping Private Spaces, locked Spaces, and local folders local, and Computer Use can drive multiple windows in parallel with native window sharing indicators.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "human-challenge-handoff-and-scheduled-tasks-ui",
+      "category": "improved",
+      "message": "Ask pauses automatically when a site asks you to verify you are human and resumes once you finish, and macOS Settings now lists scheduled tasks with pause, resume, and delete controls.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "eight-harness-cli-and-skill-management",
+      "category": "improved",
+      "message": "Command Line settings and the ohm CLI now connect, inspect, and update MCP and agent skills across Claude Code, Codex, Antigravity, Cursor, OpenCode, Pi, Windsurf, and Zed.",
+      "platforms": ["mac"]
+    },
+    {
+      "id": "smoother-streaming-safari-motion-and-lower-memory",
+      "category": "improved",
+      "message": "Ask replies start faster with smoother streaming, navigation and content blocking run off the main thread with zero cold-launch network traffic, and animations follow unified critically damped motion across Mac, iPhone, and iPad.",
+      "platforms": ["mac", "ios"]
+    }
+  ]
+}

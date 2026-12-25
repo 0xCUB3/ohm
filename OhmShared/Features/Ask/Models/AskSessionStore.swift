@@ -1558,7 +1558,7 @@ final class AskSessionStore {
     ) {
         let prompt = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
         guard Self.saysSomething(prompt, page) else { return }
-        hydrateInPlace(id)
+        hydrateInPlace(id, waitForPendingWrite: true)
         guard let thread = threadMetadata(id), !thread.isCold else { return }
         askedElsewhere.remove(id)
         if clearsPendingAttachments && wakeNotification == nil {
@@ -1679,7 +1679,9 @@ final class AskSessionStore {
                     let privateSpace = knownSpaceIDs.contains { isPrivateSpace($0) }
                     let lockedSpace = knownSpaceIDs.contains { isSpaceLocked($0) }
                     let hasLocalFolder = request.workspacePath?.isEmpty == false
-                    if !hasUnresolvedSpace,
+                    let hasBoundTab = (currentThread?.boundTabID != nil) || (request.boundTabID != nil)
+                    let hasAttachments = !request.attachments.isEmpty
+                    if !hasUnresolvedSpace, !hasBoundTab, !hasAttachments,
                         let target = offloadTarget(
                             forSpaceID: request.spaceID,
                             isPrivateSpace: privateSpace,
@@ -2855,18 +2857,24 @@ final class AskSessionStore {
         }
     }
 
-    private func loadColdTurns(for id: UUID) -> [BrowserAskTurn]? {
+    private func loadColdTurns(for id: UUID, waitForPendingWrite: Bool = false) -> [BrowserAskTurn]? {
         if let cached = coldReadCache[id] {
             touchHydrated(id)
             return cached
         }
         let url = threadArchive(for: id).url
         // Per-thread files are written atomically, so skip `archiveQueue.sync` unless this file has a queued write.
-        guard !OhmLocalArchiveQueue.hasPending(url) else {
-            scheduleAsyncHydration(for: id, from: url, hydrate: true)
-            return nil
+        let result: Result<[BrowserAskTurn], Error>
+        if OhmLocalArchiveQueue.hasPending(url) {
+            if waitForPendingWrite {
+                result = archiveQueue.sync { Result { try Self.readChecked(BrowserAskThread.self, from: url).turns } }
+            } else {
+                scheduleAsyncHydration(for: id, from: url, hydrate: true)
+                return nil
+            }
+        } else {
+            result = Result { try Self.readChecked(BrowserAskThread.self, from: url).turns }
         }
-        let result = Result { try Self.readChecked(BrowserAskThread.self, from: url).turns }
         switch result {
         case .success(let turns):
             failedHydrationThreadIDs.remove(id)
@@ -2878,13 +2886,13 @@ final class AskSessionStore {
         }
     }
 
-    func hydrateInPlace(_ id: UUID, evict: Bool = true) {
+    func hydrateInPlace(_ id: UUID, evict: Bool = true, waitForPendingWrite: Bool = false) {
         guard let index = threadIndex(id) else { return }
         guard _threads[index].isCold else {
             touchHydrated(id)
             return
         }
-        guard let turns = loadColdTurns(for: id) else { return }
+        guard let turns = loadColdTurns(for: id, waitForPendingWrite: waitForPendingWrite) else { return }
         withMutation(keyPath: \.threads) {
             _threads[index].turns = turns
             _threads[index].coldSummary = nil
@@ -2922,7 +2930,7 @@ final class AskSessionStore {
     }
 
     func update(_ id: UUID, touch: Bool = true, content: Bool = true, _ change: (inout BrowserAskThread) -> Void) {
-        if content { hydrateInPlace(id, evict: false) }
+        if content { hydrateInPlace(id, evict: false, waitForPendingWrite: true) }
         guard let index = threadIndex(id) else { return }
         if content && _threads[index].isCold { return }
         withMutation(keyPath: \.threads) {
@@ -2947,7 +2955,7 @@ final class AskSessionStore {
     }
 
     func setTurn(_ turnID: UUID, in id: UUID, syncsShell: Bool = true, _ change: (inout BrowserAskTurn) -> Void) {
-        hydrateInPlace(id, evict: false)
+        hydrateInPlace(id, evict: false, waitForPendingWrite: true)
         guard let index = threadIndex(id), !_threads[index].isCold,
             let turn = _threads[index].turns.firstIndex(where: { $0.id == turnID })
         else { return }
