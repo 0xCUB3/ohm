@@ -4,6 +4,9 @@ import OhmCore
 import OhmPageProbe
 import SwiftUI
 import UniformTypeIdentifiers
+#if os(macOS)
+    import OhmAgentRuntime
+#endif
 
 private enum AskHex {
     private static let digits = Array("0123456789abcdef".utf8)
@@ -1396,9 +1399,17 @@ protocol BrowserAskBackend: AnyObject {
     func applyProviderSettingsPatch(_ patch: RemoteProviderSettingsPatch) async -> RemoteProviderSettingsSnapshot?
     func title(for request: ChatTitleRequest, hostDeviceID: UUID?) async -> String?
     func listenForOffers(_ listener: @escaping @MainActor (UUID, HarnessOffer) -> Void)
+    #if os(macOS)
+        @MainActor
+        var liveScheduledTaskStore: OhmScheduledTaskStore? { get }
+    #endif
 }
 
 extension BrowserAskBackend {
+    #if os(macOS)
+        @MainActor
+        var liveScheduledTaskStore: OhmScheduledTaskStore? { nil }
+    #endif
     @discardableResult
     func answerWorkspace(approvalID: UUID, allowed: Bool, chosenWorkspacePath _: String?, hostDeviceID: UUID?) async
         -> Bool

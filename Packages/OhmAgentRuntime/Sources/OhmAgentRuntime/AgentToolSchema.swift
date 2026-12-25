@@ -3637,6 +3637,7 @@ public actor AgentToolDispatcher {
             }
             try Task.checkCancellation()
             guard answered else { throw AgentDispatchError.declinedByPerson(request) }
+            await bridge.acknowledgeHumanCheckCleared(tabID: tabID)
         }
         if let remaining = await bridge.challengeNeed(tabID: tabID) {
             throw AgentDispatchError.blockedByPolicy(remaining.request)

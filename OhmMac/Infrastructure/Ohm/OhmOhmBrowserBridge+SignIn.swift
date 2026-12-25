@@ -54,6 +54,10 @@ extension OhmOhmBrowserBridge {
         return .check
     }
 
+    func acknowledgeHumanCheckCleared(tabID: UUID) async {
+        lastMoved[tabID] = nil
+    }
+
     /// The saved way in to the site of a page nobody is signed in on, in a few words, or nil.
     func signInHint(tabID: UUID) async -> String? {
         guard !browser.isPrivateBrowsing else { return nil }

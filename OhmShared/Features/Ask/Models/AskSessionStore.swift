@@ -2,6 +2,9 @@ import Foundation
 import ImageIO
 import Observation
 import OhmCore
+#if os(macOS)
+    import OhmAgentRuntime
+#endif
 
 // MARK: - Types
 
@@ -178,6 +181,9 @@ final class AskSessionStore {
     @ObservationIgnored var trustDialChanged: ((_ isHere: Bool) -> Void)?
     var runsLocally: Bool { local != nil }
     var localHostDisplayName: String { Self.hostName() }
+    #if os(macOS)
+        var scheduledTaskStore: OhmScheduledTaskStore? { local?.liveScheduledTaskStore }
+    #endif
     var hostAccessGrantCommand: String {
         let escaped = localHostDisplayName.replacingOccurrences(of: "'", with: "'\\''")
         return "ohm devices access '\(escaped)' ask"

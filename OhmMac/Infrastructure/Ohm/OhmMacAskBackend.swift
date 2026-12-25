@@ -1346,6 +1346,12 @@ final class OhmMacAskBackend: BrowserAskBackend {
         return created
     }
 
+    var liveScheduledTaskStore: OhmScheduledTaskStore? {
+        if let existing = scheduledTaskStoreStorage { return existing }
+        guard Self.hasNonEmptyStore(at: OhmScheduledTaskStore.defaultStoreURL) else { return nil }
+        return scheduledTaskStore()
+    }
+
     private func scheduledTaskStore() -> OhmScheduledTaskStore {
         if let existing = scheduledTaskStoreStorage { return existing }
         let created = OhmScheduledTaskStore(delivering: { [weak self] task in

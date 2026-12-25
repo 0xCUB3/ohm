@@ -333,8 +333,9 @@ struct OrbitAIMemorySettingsPane: View {
         }
 
         private func withScheduleStore(_ action: (OhmScheduledTaskStore) throws -> Void) {
-            let store = OhmScheduledTaskStore()
-            defer { store.stopTimer() }
+            let liveStore = ohm?.intelligence?.ask.scheduledTaskStore
+            let store = liveStore ?? OhmScheduledTaskStore()
+            defer { if liveStore == nil { store.stopTimer() } }
             do {
                 scheduleError = nil
                 try action(store)

@@ -48,6 +48,9 @@ extension AskSessionStore {
             await tellChanges(to: mac)
             guard let list = try? await remote.chats(on: mac) else { return }
             let chats = list.chats
+            if let hostLoad = list.hostLoad, macModels[mac]?.hostLoad != hostLoad {
+                macModels[mac, default: .init()].hostLoad = hostLoad
+            }
             if macModels[mac]?.spaceIDs != list.spaceIDs || macModels[mac]?.entries != list.folders {
                 macModels[mac, default: .init()].spaceIDs = list.spaceIDs
                 macModels[mac]?.entries = list.folders
