@@ -11,10 +11,10 @@ final class OrbitAskPace: NSObject {
 
     /// How long a word takes to come in.
     nonisolated static let fade = 0.14
-    /// The fewest seconds between two changes of what shows, tuned for 60-120 Hz pacing.
-    private static let step = 1.0 / 120
+    /// The fewest seconds between two changes of what shows, keeping SwiftUI text layout churn at 60 Hz.
+    private static let step = 1.0 / 60
     private static let glideFrameRate = CAFrameRateRange(minimum: 80, maximum: 120, preferred: 120)
-    private static let writeFrameRate = CAFrameRateRange(minimum: 60, maximum: 120, preferred: 120)
+    private static let writeFrameRate = CAFrameRateRange(minimum: 60, maximum: 120, preferred: 60)
 
     // MARK: - Variables
 
@@ -94,7 +94,8 @@ final class OrbitAskPace: NSObject {
         guard clock == nil else { return }
         (last, frame) = (0, 0)
         clock = OrbitAskSpaceView.clock(target: self, selector: #selector(tick))
-        clock?.preferredFrameRateRange = isGliding ? Self.glideFrameRate : Self.writeFrameRate
+        clock?.preferredFrameRateRange =
+            isGliding || !fading.allObjects.isEmpty ? Self.glideFrameRate : Self.writeFrameRate
         clock?.add(to: .main, forMode: .common)
     }
 
@@ -102,11 +103,12 @@ final class OrbitAskPace: NSObject {
         let now = CACurrentMediaTime()
         if isGliding { isGliding = glides?(min(frame == 0 ? 1.0 / 60 : now - frame, 0.05)) == true }
         frame = now
-        let rate = isGliding ? Self.glideFrameRate : Self.writeFrameRate
+        let activeFading = fading.allObjects
+        let rate = isGliding || !activeFading.isEmpty ? Self.glideFrameRate : Self.writeFrameRate
         if clock.preferredFrameRateRange != rate { clock.preferredFrameRateRange = rate }
         let passed = last == 0 ? Self.step : now - last
         let isBehind = isWriting && !pacer.isCaughtUp(with: reply.utf8)
-        if isBehind {
+        if isBehind, passed >= Self.step - 0.002 {
             last = now
             pacer.advance(in: reply.utf8, by: min(passed, 0.1))
             let words = Self.closing(reply[..<reply.utf8.index(reply.startIndex, offsetBy: pacer.shown)])
@@ -117,8 +119,15 @@ final class OrbitAskPace: NSObject {
                 }
             }
         }
-        for view in fading.allObjects where !view.layout.fadeOn(to: now) { fading.remove(view) }
-        guard !isBehind, !isGliding, fading.allObjects.isEmpty else { return }
+        var hasFading = false
+        for view in activeFading {
+            if view.layout.fadeOn(to: now) {
+                hasFading = true
+            } else {
+                fading.remove(view)
+            }
+        }
+        guard !isBehind, !isGliding, !hasFading else { return }
         if !isWriting { (turnID, shown) = (nil, "") }
         clock.invalidate()
         self.clock = nil

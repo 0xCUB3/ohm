@@ -26,6 +26,87 @@ final class OrbitAskScrollFollowTests: XCTestCase {
         // More text leaves them where they read, and coming back to the end follows again.
         XCTAssertFalse(follows(false, from: (500, 1000), to: (500, 1300), phase: .idle))
         XCTAssertTrue(follows(false, from: (850, 1300), to: (890, 1300), phase: .decelerating))
+        XCTAssertTrue(follows(false, from: (850, 1300), to: (890, 1300), phase: .idle, scrolls: true))
+    }
+
+    func testSmallScrollUpStaysDisengagedDuringStreamingWithinThreshold() {
+        // User scrolls up 10pt from bottom (distance 10 <= threshold 24).
+        XCTAssertFalse(follows(true, from: (600, 1000), to: (590, 1000), phase: .idle, scrolls: true))
+        // Streaming grows content slightly while still within 24pt of bottom: must stay disengaged.
+        XCTAssertFalse(follows(false, from: (590, 1000), to: (590, 1008), phase: .idle))
+        XCTAssertFalse(follows(false, from: (590, 1008), to: (590, 1012), phase: .idle, scrolls: true))
+        // Continuing to scroll up keeps it disengaged.
+        XCTAssertFalse(follows(false, from: (590, 1012), to: (580, 1012), phase: .idle, scrolls: true))
+        // Content shrinking into the threshold without user scrolling down does not re-engage.
+        XCTAssertFalse(follows(false, from: (580, 1012), to: (580, 995), phase: .idle))
+        // Scrolling back down into the threshold re-engages following.
+        XCTAssertTrue(follows(false, from: (580, 1012), to: (600, 1012), phase: .idle, scrolls: true))
+        XCTAssertTrue(follows(false, from: (580, 1012), to: (600, 1012), phase: .interacting))
+    }
+
+    @MainActor
+    func testKeeperGlidesInsteadOfSnappingWhenStreamingHeightStallsOrShrinks() {
+        let keeper = OrbitAskScrollKeeper()
+        let pace = OrbitAskPace()
+        keeper.pace = pace
+        let openedAt = ContinuousClock.now
+        keeper.open(at: openedAt)
+
+        // Establish initial width/height at open time (snaps immediately inside settle window).
+        XCTAssertEqual(
+            keeper.offset(from: 0, height: 1000, width: 700, room: 400, start: 0, now: openedAt), 600)
+
+        // After the settle window, unchanged or shrinking height while still behind bottom glides smoothly.
+        let streaming = openedAt + .seconds(1)
+        XCTAssertNil(
+            keeper.offset(from: 580, height: 1000, width: 700, room: 400, start: 0, now: streaming))
+        XCTAssertTrue(pace.isGliding)
+
+        pace.stopGliding()
+        XCTAssertNil(
+            keeper.offset(from: 580, height: 995, width: 700, room: 400, start: 0, now: streaming))
+        XCTAssertTrue(pace.isGliding)
+
+        // Reflowing width snaps to end and stops gliding.
+        XCTAssertEqual(
+            keeper.offset(from: 580, height: 995, width: 650, room: 400, start: 0, now: streaming), 595)
+        XCTAssertFalse(pace.isGliding)
+    }
+
+    @MainActor
+    func testKeeperGlideAdvancesSmoothlyWithoutOnePointFloorChatter() {
+        let keeper = OrbitAskScrollKeeper()
+        let openedAt = ContinuousClock.now
+        keeper.open(at: openedAt)
+        _ = keeper.offset(from: 0, height: 1000, width: 700, room: 400, start: 0, now: openedAt)
+
+        // At 120 Hz from 20pt behind with zero speed, spring advances smoothly (< 1pt on first frame).
+        var offset: CGFloat = 580
+        let first = keeper.glide(from: offset, room: 400, start: 0, seconds: 1.0 / 120)
+        XCTAssertNotNil(first)
+        XCTAssertEqual(first?.continues, true)
+        let firstDelta = (first?.offset ?? offset) - offset
+        XCTAssertGreaterThan(firstDelta, 0)
+        XCTAssertLessThan(firstDelta, 1.0)
+
+        // Advances monotonically and settles flush at end without overshoot or infinite continuation.
+        offset = first?.offset ?? offset
+        var settled = false
+        for _ in 0..<240 {
+            guard let step = keeper.glide(from: offset, room: 400, start: 0, seconds: 1.0 / 120) else {
+                settled = true
+                break
+            }
+            XCTAssertGreaterThanOrEqual(step.offset, offset)
+            XCTAssertLessThanOrEqual(step.offset, 600)
+            offset = step.offset
+            if !step.continues {
+                settled = true
+                break
+            }
+        }
+        XCTAssertTrue(settled)
+        XCTAssertEqual(offset, 600, accuracy: 0.001)
     }
 
     @MainActor
