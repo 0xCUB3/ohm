@@ -42,6 +42,7 @@ final class BrowserChromeState {
     private(set) var paletteRevision = 0
     private(set) var askModeSwitchRequest: BrowserCommandPaletteAskSwitchRequest?
     var isDownloadsPresented = false
+    var isHistoryPresented = false
     /// The download shown in Quick Look, which goes when its Space locks or another shows.
     var downloadPreviewURL: URL?
     var isAskDrawerPresented = false
@@ -66,7 +67,10 @@ final class BrowserChromeState {
     }
 
     func showHistory() {
-        open(.history)
+        if isCommandPalettePresented {
+            dismissCommandPalette()
+        }
+        isHistoryPresented = true
     }
 
     func presentCommandPalette() {
