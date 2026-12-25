@@ -3,278 +3,156 @@ import SwiftUI
 
 // MARK: - Types
 
-/// The commands of the window a view is in, as its menu bar runs them, with
-/// the keys the person set for them.
+/// The commands of the window a view is in, as its menu bar runs them, with the keys the person set.
 struct BrowserWindowCommands {
     let actions: BrowserCommandActions
     let shortcuts: BrowserShortcutStore?
 }
 
 extension EnvironmentValues {
-    /// The commands of the window a view is in; nil outside a window that
-    /// runs them.
     @Entry var browserWindowCommands: BrowserWindowCommands? = nil
 }
 
-/// Every command Ohm's Mac shell can run, as ordinary methods on a value.
-///
-/// The menu bar used to own these bodies privately, which meant the command
-/// palette could only have reached them by copying them. Naming them here — the
-/// same shape `MobileBrowserCommandController` already has on iOS — lets the
-/// menu bar and the launcher run one implementation.
+/// Every command Ohm's Mac shell can run, shared by the menu bar and command palette.
 @MainActor
 struct BrowserCommandActions: BrowserNumberedSelectionPerformer {
+    // MARK: - Variables
+
     let browser: BrowserStore
     let pages: BrowserPagePool
     let chrome: BrowserChromeState
-    /// The shell's windows, which the window commands open; nil where no
-    /// window can open, such as outside a shell window.
     let windows: BrowserMacWindows?
     var spaceAccess: BrowserSpaceAccessController
-    /// The window a Quick Window should hand its result back to, when the
-    /// command was issued from a focused browser window.
     var targetWindowID: UUID?
-    /// The page a Quick Window in front shows, which the page commands act on
-    /// in place of the browser window's; nil in a browser window.
     var quickWindowPage: BrowserPage?
-    /// Which way the cards are laid out, for the commands that name a side of
-    /// the screen. Only the split-card moves read it; see
-    /// `BrowserSplitCardMoveDirection`.
     var layoutDirection: LayoutDirection = .leftToRight
 
-    /// Whether the page the page commands act on shows a site, whose data
-    /// the site commands clear.
-    var commandPageShowsSite: Bool {
-        commandPage?.live.displayURL?.host()?.isEmpty == false
+    var commandPage: BrowserPage? { quickWindowPage ?? pages.commandPage }
+    var shownPage: BrowserPage? { quickWindowPage ?? pages.activePage }
+    var commandPageShowsSite: Bool { commandPage?.live.displayURL?.host()?.isEmpty == false }
+    var canFind: Bool { commandPageSupports(.find) }
+    var canFindAgain: Bool { commandPageSupports(.find) && commandPage?.canFindAgain == true }
+    var hasCommandPage: Bool { commandPage?.live.documentURL != nil }
+    var canZoom: Bool { commandPageSupports(.zoom) }
+    var numberedSelections: [ShortcutCommand: NumberedSelection] {
+        browser.core.numberedSelections(windowID: browser.windowID)
+    }
+    var presentedSplitMembers: [TabStateModel] { browser.shownCards }
+    var canCollapseAllFolders: Bool { browser.canCollapseShownSpaceFolders(accessController: spaceAccess) }
+
+    var shownPageSpace: SpaceModel? {
+        guard let page = quickWindowPage else { return browser.shownSpace }
+        return browser.spaceModel(
+            matching: BrowserSpaceRuntimeAssignment(spaceID: page.spaceID, profileID: page.profileID))
     }
 
-    /// Clears what the command page's site keeps in `category`, and says how
-    /// it went.
-    func clearCommandPageSiteData(_ category: BrowsingDataCategory) {
-        guard let page = commandPage else { return }
-        Task { [chrome] in await page.clearSiteData(category) { chrome.showNotice($0) } }
+    private var activeSplitTarget: (tabID: UUID, space: SpaceModel, assignment: BrowserSpaceRuntimeAssignment)? {
+        guard let space = browser.shownSpace, let tabID = browser.selectedTabID(in: space.id) else { return nil }
+        return (tabID, space, BrowserSpaceRuntimeAssignment(space: space))
     }
 
-    /// Copies `text` and says so.
-    func copy(_ text: String) {
-        chrome.copy(text)
-    }
+    // MARK: - Actions - Dispatch
 
-    /// Runs `command` when the window and its page allow it, putting an open
-    /// palette away first unless the command opens or closes it itself.
-    func perform(_ command: ShortcutCommand) {
-        guard let action = BrowserMacCommand.of(command), windowAllows(action, command),
-            action.isAvailable(self, command)
-        else { return }
-        if !action.managesPalette { chrome.dismissCommandPalette() }
-        action.run(self, command)
-    }
+    func perform(_ command: ShortcutCommand) { _ = runCommand(command, alwaysDismiss: false) }
+    func performFromPalette(_ command: ShortcutCommand) -> Bool { runCommand(command, alwaysDismiss: true) }
 
-    /// Runs `command` picked in the palette. The pick puts the palette away
-    /// first, so the command acts on the window behind it, as Close Tab
-    /// closes the tab rather than only the palette.
-    func performFromPalette(_ command: ShortcutCommand) -> Bool {
-        guard let action = BrowserMacCommand.of(command), windowAllows(action, command),
-            action.isAvailable(self, command)
-        else { return false }
-        chrome.dismissCommandPalette()
-        action.run(self, command)
-        return true
-    }
-
-    /// Availability belongs to the same command used by menus and keys: the
-    /// core says what the window's contents allow, and the command what the
-    /// page and its engine can do. In particular, a disabled split shortcut
-    /// must leave text selection alone.
     func canPerform(_ command: ShortcutCommand) -> Bool {
         guard let action = BrowserMacCommand.of(command) else { return false }
         return windowAllows(action, command) && action.isAvailable(self, command)
     }
 
-    /// Whether what the window shows allows `command`. The core judges a
-    /// browser window's contents; a Quick Window shows only its page, so only
-    /// the commands on the page run there.
-    private func windowAllows(_ action: BrowserMacCommand, _ command: ShortcutCommand) -> Bool {
-        quickWindowPage == nil ? browser.allows(command) : action.actsOnPage
-    }
-
-    /// What the menu bar calls `command` now, when that follows what the
-    /// window shows, such as Reader's Show or Hide; nil for its own title.
     func menuTitle(of command: ShortcutCommand) -> LocalizedStringResource? {
         BrowserMacCommand.of(command)?.title(self)
     }
 
-    /// Whether what `command` shows or hides is showing, for a command the
-    /// menu bar checks; nil for any other.
-    func isOn(_ command: ShortcutCommand) -> Bool? {
-        BrowserMacCommand.of(command)?.isOn(self)
+    func isOn(_ command: ShortcutCommand) -> Bool? { BrowserMacCommand.of(command)?.isOn(self) }
+    func select(_ selection: NumberedSelection) { selection.select(on: self) }
+
+    private func runCommand(_ command: ShortcutCommand, alwaysDismiss: Bool) -> Bool {
+        guard let action = BrowserMacCommand.of(command), windowAllows(action, command),
+            action.isAvailable(self, command)
+        else { return false }
+        if alwaysDismiss || !action.managesPalette { chrome.dismissCommandPalette() }
+        action.run(self, command)
+        return true
     }
 
-    /// Shows the stop or Space a numbered selection leads to.
-    func select(_ selection: NumberedSelection) {
-        selection.select(on: self)
+    private func windowAllows(_ action: BrowserMacCommand, _ command: ShortcutCommand) -> Bool {
+        quickWindowPage == nil ? browser.allows(command) : action.actsOnPage
     }
 
-    /// The page the page commands act on: a Quick Window's in front, or else
-    /// the one the window's pool names, a Peek open over the active tab or
-    /// the tab's own page.
-    var commandPage: BrowserPage? {
-        quickWindowPage ?? pages.commandPage
-    }
+    // MARK: - Actions - Capabilities
 
-    /// The page the window shows: a Quick Window's in front, or else the
-    /// active tab's, even under a Peek. Reader, translation, the inspector,
-    /// content blocking and engine moves act on it.
-    var shownPage: BrowserPage? {
-        quickWindowPage ?? pages.activePage
-    }
+    func presentFind() { commandPage?.presentFind() }
+    func commandPageSupports(_ capability: EngineCapability) -> Bool { supports(capability, on: commandPage) }
+    func supportsPageCapability(_ capability: EngineCapability) -> Bool { supports(capability, on: shownPage) }
 
-    /// The Space of the page the window shows: a Quick Window's own, or else
-    /// the one the browser window shows.
-    var shownPageSpace: SpaceModel? {
-        guard let page = quickWindowPage else { return browser.shownSpace }
-        let assignment = BrowserSpaceRuntimeAssignment(spaceID: page.spaceID, profileID: page.profileID)
-        return browser.spaceModel(matching: assignment)
-    }
-
-    /// Whether the page the page commands act on supports finding text.
-    var canFind: Bool {
-        commandPageSupports(.find)
-    }
-
-    /// Whether the page the page commands act on has a search to find again.
-    var canFindAgain: Bool {
-        commandPageSupports(.find) && commandPage?.canFindAgain == true
-    }
-
-    func presentFind() {
-        commandPage?.presentFind()
-    }
-
-    /// Whether the page the page commands act on has loaded a document.
-    var hasCommandPage: Bool {
-        commandPage?.live.documentURL != nil
-    }
-
-    var canZoom: Bool {
-        commandPageSupports(.zoom)
-    }
-
-    /// The same question as `supportsPageCapability` for the page the page
-    /// commands act on.
-    func commandPageSupports(_ capability: EngineCapability) -> Bool {
-        hasCommandPage && commandPage?.pageEngine.registration.supports(capability) == true
-    }
-
-    /// Whether the page the window shows has loaded a document its engine can
-    /// do `capability` for.
-    func supportsPageCapability(_ capability: EngineCapability) -> Bool {
-        shownPage?.live.documentURL != nil && shownPage?.pageEngine.registration.supports(capability) == true
-    }
-
-    /// The same question as `supportsPageCapability` for commands that are about
-    /// the window rather than the document in it, so they stay available in the
-    /// moment before a page exists, when the engine new pages open on answers.
-    /// The shown page's own engine answers whenever there is one.
     func supportsEngineCapability(_ capability: EngineCapability) -> Bool {
         shownPage?.pageEngine.registration.supports(capability)
             ?? browser.core.state.defaultEngineSupports(capability)
     }
 
-    /// Where each numbered selection command leads right now, per the core.
-    var numberedSelections: [ShortcutCommand: NumberedSelection] {
-        browser.core.numberedSelections(windowID: browser.windowID)
+    private func supports(_ capability: EngineCapability, on page: BrowserPage?) -> Bool {
+        page?.live.documentURL != nil && page?.pageEngine.registration.supports(capability) == true
     }
 
-    // MARK: - Windows
+    // MARK: - Actions - Windows
 
-    func openNewTab() {
-        chrome.openNewTab(in: browser, pages: pages, spaceAccess: spaceAccess)
-    }
-
-    func openNewWindow() {
-        windows?.openNewWindow(beside: targetWindowID)
-    }
+    func openNewTab() { chrome.openNewTab(in: browser, pages: pages, spaceAccess: spaceAccess) }
+    func openNewWindow() { windows?.openNewWindow(beside: targetWindowID) }
+    func openPrivateWindow() { windows?.openPrivateWindow() }
+    func closeKeyWindow() { NSApp.keyWindow?.performClose(nil) }
 
     func openBlankWindow() {
-        guard !browser.isPrivateBrowsing, let space = browser.shownSpace, !spaceAccess.isLocked(space) else {
-            return
-        }
+        guard !browser.isPrivateBrowsing, let space = browser.shownSpace, !spaceAccess.isLocked(space) else { return }
         windows?.open(
             .temporary(sourceWindowID: targetWindowID, assignment: BrowserSpaceRuntimeAssignment(space: space)),
             activation: .key)
     }
 
-    func openPrivateWindow() {
-        windows?.openPrivateWindow()
-    }
-
-    func closeKeyWindow() {
-        NSApp.keyWindow?.performClose(nil)
-    }
-
-    /// An inline location editor belongs to the tab. Only a floating palette
-    /// takes precedence over closing the tab.
+    /// An inline location editor belongs to the tab; only a floating palette intercepts closing.
     func closeTabOrWindow() {
         if chrome.isCommandPalettePresented {
             let inline = chrome.isEditingLocation && !BrowserTabLayout.preferred.showsSidebar
             chrome.dismissCommandPalette()
             if !inline { return }
         }
-        // A Peek open over the tab closes first, as it is what shows.
         if pages.closePeek() { return }
         guard let selectedTab = browser.shownTab, let space = browser.shownSpace,
             !browser.closingLeavesOnlyTheWindow(selectedTab.id, in: space.id)
-        else {
-            closeKeyWindow()
-            return
-        }
-        // A saved or pinned tab puts its page away, which the page host
-        // follows once the core records it.
+        else { return closeKeyWindow() }
         if selectedTab.placement.isDurable {
-            if BrowserDurableTabCloseAction(browser: browser, spaceAccess: spaceAccess).perform(
-                BrowserTabRuntimeAssignment(
-                    tabID: selectedTab.id, spaceID: space.id, profileID: space.profileID
-                ))
-            {
-                pages.select()
-            }
+            selectPages(
+                BrowserDurableTabCloseAction(browser: browser, spaceAccess: spaceAccess).perform(
+                    BrowserTabRuntimeAssignment(tabID: selectedTab.id, spaceID: space.id, profileID: space.profileID)))
         } else if selectedTab.surface == .startPage {
             browser.closeTab(selectedTab.id)
-            pages.reconcile()
-            pages.select()
+            reconcileAndSelect(true)
         } else {
             archiveSelectedTab()
         }
     }
 
-    // MARK: - Conditions
+    // MARK: - Actions - Conditions
 
-    /// What the shown page offers for blocking on its site, where its Space blocks.
     var siteContentBlocking: SiteContentBlockingSwitch? {
         SiteContentBlockingSwitch(core: browser.core, spaceID: shownPageSpace?.id, url: shownPage?.live.documentURL)
     }
-
     var contentBlockingActionTitle: LocalizedStringResource {
         siteContentBlocking?.title ?? "Turn Off Blocking on This Site"
     }
-
-    /// The rows for the engine the shown page and its site use.
     var pageEngineRows: [BrowserEngineRow] { shownPage?.corePage.engineRows ?? [] }
-
-    // MARK: - Chrome
-
-    func toggleSidebar() { chrome.toggleSidebar() }
-
-    func openLocation() {
-        chrome.openLocation(browser.shownTab?.url ?? "")
+    var commandPageBlockedElements: BrowserBlockedElements {
+        BrowserBlockedElements(core: browser.core, pageURL: commandPage?.live.displayURL)
     }
 
-    /// Opens local documents as ordinary tabs in the Space on screen.
-    ///
-    /// The archive entry follows the active page's engine, not the platform: a
-    /// panel offering a `.webarchive` to Chromium would be offering a document
-    /// the engine cannot read.
+    // MARK: - Actions - Chrome
+
+    func toggleSidebar() { chrome.toggleSidebar() }
+    func openLocation() { chrome.openLocation(browser.shownTab?.url ?? "") }
+    func copy(_ text: String) { chrome.copy(text) }
+
+    /// Opens local documents as ordinary tabs using the active engine's supported archive format.
     func openFile() {
         guard let space = browser.shownSpace else { return }
         let assignment = BrowserSpaceRuntimeAssignment(space: space)
@@ -288,25 +166,17 @@ struct BrowserCommandActions: BrowserNumberedSelectionPerformer {
             panel.canChooseFiles = true
             panel.title = String(localized: "Open File")
             panel.prompt = String(localized: "Open")
-            let response: NSApplication.ModalResponse
-            if let window = NSApp.keyWindow {
-                response = await panel.beginSheetModal(for: window)
-            } else {
-                response = panel.runModal()
-            }
+            let response =
+                if let window = NSApp.keyWindow { await panel.beginSheetModal(for: window) } else { panel.runModal() }
             guard response == .OK else { return }
             actions.openLocalDocuments(panel.urls, in: assignment)
         }
     }
 
-    func openLocalDocuments(
-        _ urls: [URL],
-        in assignment: BrowserSpaceRuntimeAssignment
-    ) {
+    func openLocalDocuments(_ urls: [URL], in assignment: BrowserSpaceRuntimeAssignment) {
         var selected: URL?
         for url in urls where ExternalLocalDocument.accepts(url) {
-            guard browser.openNewTab(url: url, matching: assignment) != nil else { continue }
-            selected = url
+            if browser.openNewTab(url: url, matching: assignment) != nil { selected = url }
         }
         guard let selected else { return }
         pages.select()
@@ -314,38 +184,30 @@ struct BrowserCommandActions: BrowserNumberedSelectionPerformer {
         chrome.dismissCommandPalette()
     }
 
-    // MARK: - Page
+    // MARK: - Actions - Page
 
-    /// Runs one of the shown page's `pageEngineRows`.
-    func chooseEngine(_ choice: MenuChoice) {
-        shownPage?.choose(choice)
+    func chooseEngine(_ choice: MenuChoice) { shownPage?.choose(choice) }
+    func copyPageLink() { copyLink { $0.copyPageLink() } }
+    func copyPageLinkAsMarkdown() { copyLink { $0.copyPageLinkAsMarkdown() } }
+    func zoomIn() { changeZoom { $0.zoomIn() } }
+    func zoomOut() { changeZoom { $0.zoomOut() } }
+    func resetZoom() { changeZoom { $0.resetZoom() } }
+
+    func clearCommandPageSiteData(_ category: BrowsingDataCategory) {
+        guard let page = commandPage else { return }
+        Task { [chrome] in await page.clearSiteData(category) { chrome.showNotice($0) } }
     }
 
-    func copyPageLink() {
-        guard commandPage?.copyPageLink() == true else { return }
-        chrome.showURLCopiedFeedback()
-    }
-
-    func copyPageLinkAsMarkdown() {
-        guard commandPage?.copyPageLinkAsMarkdown() == true else { return }
-        chrome.showURLCopiedFeedback()
-    }
-
-    /// Copies the title of the page the page commands act on.
     func copyPageTitle() {
         guard let title = commandPage?.live.title, !title.isEmpty else { return }
         chrome.copy(title)
     }
 
-    /// Opens the address of the page the page commands act on in private
-    /// browsing.
     func openPageInPrivateWindow() {
         guard let url = commandPage?.live.documentURL else { return }
         windows?.openInPrivateWindow(url)
     }
 
-    /// Turns blocking off, or on again, for the site of the page the window
-    /// shows, in its Space, and reloads the page so the change shows.
     func toggleContentBlocking() {
         guard let toggle = siteContentBlocking, (try? browser.core.send(toggle.intent)) != nil else { return }
         Task {
@@ -354,19 +216,11 @@ struct BrowserCommandActions: BrowserNumberedSelectionPerformer {
         }
     }
 
-    /// Starts the element picker in the page the window shows.
     func blockElement() {
         guard let page = commandPage else { return }
         Task { await page.pickElementToBlock() }
     }
 
-    /// What the person blocked on the site of the page the window shows.
-    var commandPageBlockedElements: BrowserBlockedElements {
-        BrowserBlockedElements(core: browser.core, pageURL: commandPage?.live.displayURL)
-    }
-
-    /// Shows again what the person blocked on the site of the page the window
-    /// shows, reloading the page once the rules without it are in force.
     func showBlockedElements() {
         let elements = commandPageBlockedElements
         let filters = commandPage?.cosmeticFilters
@@ -376,52 +230,34 @@ struct BrowserCommandActions: BrowserNumberedSelectionPerformer {
         }
     }
 
-    func zoomIn() {
-        guard let page = commandPage, page.zoomIn() else { return }
-        chrome.showPageZoomFeedback(page.pageZoom.pageZoomPercentage)
-    }
-
-    func zoomOut() {
-        guard let page = commandPage, page.zoomOut() else { return }
-        chrome.showPageZoomFeedback(page.pageZoom.pageZoomPercentage)
-    }
-
-    func resetZoom() {
-        guard let page = commandPage, page.resetZoom() else { return }
-        chrome.showPageZoomFeedback(page.pageZoom.pageZoomPercentage)
-    }
-
-    /// Reloads a Quick Window's page in front or a Peek open over the active
-    /// tab, or else the tab, which the pool brings back when its page went.
     func reload(_ mode: BrowserPageReloadMode) {
-        if let page = quickWindowPage ?? pages.peekPage {
-            page.performReload(mode)
-        } else {
-            pages.reload(mode)
-        }
+        if let page = quickWindowPage ?? pages.peekPage { page.performReload(mode) } else { pages.reload(mode) }
     }
 
-    // MARK: - Tabs
+    private func copyLink(_ copy: (BrowserPage) -> Bool) {
+        guard let page = commandPage, copy(page) else { return }
+        chrome.showURLCopiedFeedback()
+    }
 
-    /// Pins or unpins the tab this window shows, and tells the person why
-    /// the core refused it, such as a full pinned section.
+    private func changeZoom(_ apply: (BrowserPage) -> Bool) {
+        guard let page = commandPage, apply(page) else { return }
+        chrome.showPageZoomFeedback(page.pageZoom.pageZoomPercentage)
+    }
+
+    // MARK: - Actions - Tabs
+
     func toggleSelectedTabPinned() {
         guard let tab = browser.shownTab else { return }
         do throws(Rejection) {
-            guard try browser.togglePin(tab.id) else { return }
+            selectPages(try browser.togglePin(tab.id))
         } catch {
             BrowserNoticeCenter.shared.post(.failure(error.explanation))
-            return
         }
-        pages.select()
     }
 
-    /// Moves the tab this window shows into Saved Tabs, or a saved one back
-    /// to Current Tabs, as the sidebar's Save and Move to Current Tabs do.
     func toggleSelectedTabSaved() {
         guard let tab = browser.shownTab, !tab.isStartPage else { return }
-        guard browser.moveTab(tab.id, to: tab.placement == .saved ? .current : .saved) else { return }
-        pages.select()
+        selectPages(browser.moveTab(tab.id, to: tab.placement == .saved ? .current : .saved))
     }
 
     func returnSelectedTabToSavedAddress() {
@@ -433,193 +269,94 @@ struct BrowserCommandActions: BrowserNumberedSelectionPerformer {
         pages.activePage(matching: assignment)?.load(savedURL)
     }
 
-    func duplicateSelectedTab() {
-        guard browser.duplicateSelectedTab() != nil else { return }
-        pages.reconcile()
-        pages.select()
-    }
-
-    func reopenClosedTab() {
-        guard browser.reopenClosedTab() else { return }
-        pages.select()
-    }
+    func duplicateSelectedTab() { reconcileAndSelect(browser.duplicateSelectedTab() != nil) }
+    func reopenClosedTab() { selectPages(browser.reopenClosedTab()) }
+    func archiveSelectedTab() { reconcileAndSelect(browser.archiveSelectedTab() != nil) }
+    func selectPreviousTab() { selectAdjacentTab(.previous) }
+    func selectNextTab() { selectAdjacentTab(.next) }
+    func selectMostRecentTab() { selectPages(browser.showMostRecentTab()) }
+    func selectLeastRecentTab() { selectPages(browser.showLeastRecentTab()) }
+    func selectAdjacentTab(_ direction: AdjacentDirection) { selectPages(browser.selectAdjacentTab(direction) != nil) }
 
     func clearCurrentTabs(keepingShownTab: Bool) {
-        guard browser.clearShownSpaceTabs(accessController: spaceAccess, keepingShownTab: keepingShownTab) else {
-            return
-        }
-        pages.reconcile()
-        pages.select()
-    }
-
-    /// Whether the Space this window shows is unlocked and has a folder open.
-    var canCollapseAllFolders: Bool {
-        browser.canCollapseShownSpaceFolders(accessController: spaceAccess)
+        reconcileAndSelect(
+            browser.clearShownSpaceTabs(accessController: spaceAccess, keepingShownTab: keepingShownTab))
     }
 
     func collapseAllFolders() {
-        withAnimation(
+        let motion: Animation? =
             NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
-                ? nil : .spring(response: 0.22, dampingFraction: 0.9)
-        ) {
-            _ = browser.collapseShownSpaceFolders(accessController: spaceAccess)
-        }
+            ? nil : .spring(response: 0.22, dampingFraction: 0.9)
+        withAnimation(motion) { _ = browser.collapseShownSpaceFolders(accessController: spaceAccess) }
     }
 
-    func archiveSelectedTab() {
-        guard browser.archiveSelectedTab() != nil else { return }
-        pages.reconcile()
-        pages.select()
-    }
-
-    func selectPreviousTab() {
-        selectAdjacentTab(.previous)
-    }
-
-    func selectNextTab() {
-        selectAdjacentTab(.next)
-    }
-
-    func selectMostRecentTab() {
-        guard browser.showMostRecentTab() else { return }
-        pages.select()
-    }
-
-    func selectLeastRecentTab() {
-        guard browser.showLeastRecentTab() else { return }
-        pages.select()
-    }
-
-    func selectAdjacentTab(_ direction: AdjacentDirection) {
-        guard browser.selectAdjacentTab(direction) != nil else { return }
-        pages.select()
-    }
-
-    /// Shows the tab a numbered command leads to, in the Space this window shows.
     func selectTab(_ tabID: UUID?, in spaceID: UUID) {
         guard let tabID, spaceID == browser.selectedSpaceID else { return }
         browser.selectTab(tabID)
         pages.select()
     }
 
-    // MARK: - Split View
-
-    /// The cards the content area is presenting right now, focused member
-    /// included. One element means the selection is an ordinary tab.
-    var presentedSplitMembers: [TabStateModel] {
-        browser.shownCards
+    private func selectPages(_ performed: Bool) { if performed { pages.select() } }
+    private func reconcileAndSelect(_ performed: Bool) {
+        guard performed else { return }
+        pages.reconcile()
+        pages.select()
     }
 
-    /// Adds the next eligible tab in the selected tab's own section to its
-    /// split, creating the group when there is none yet.
+    // MARK: - Actions - Split View
+
     func splitWithNextTab() {
-        guard let space = browser.shownSpace,
-            let selectedTabID = browser.selectedTabID(in: space.id),
-            let candidate = browser.nextSplitJoinCandidate,
+        guard let target = activeSplitTarget, let candidate = browser.nextSplitJoinCandidate else { return }
+        selectPages(
             browser.addTabToSplit(
-                BrowserTabDragItem(tabID: candidate, spaceID: space.id, profileID: space.profileID),
-                joining: selectedTabID,
-                at: nil
-            )
-        else { return }
-        pages.select()
+                BrowserTabDragItem(
+                    tabID: candidate, spaceID: target.space.id, profileID: target.space.profileID),
+                joining: target.tabID, at: nil))
     }
 
     /// Moves focus one card along the presented run and wraps at both ends.
-    ///
-    /// Focus is selection, so this is `selectTab` and nothing else: the URL
-    /// bar, find bar, and every page command follow the selection pipeline they
-    /// already followed before splits existed.
     func focusAdjacentSplitCard(offset: Int) {
         let members = presentedSplitMembers
-        guard members.count > 1,
-            let selectedTabID = browser.shownTab?.id,
+        guard members.count > 1, let selectedTabID = browser.shownTab?.id,
             let index = members.firstIndex(where: { $0.id == selectedTabID })
         else { return }
-        let count = members.count
-        let wrappedIndex = (index + offset % count + count) % count
-        browser.selectTab(members[wrappedIndex].id)
+        browser.selectTab(members[(index + offset % members.count + members.count) % members.count].id)
         pages.select()
     }
 
-    /// The on-screen direction resolved against this shell's layout, so a menu
-    /// item and the palette ask the same question the same way.
-    func canMoveFocusedSplitCard(
-        _ direction: BrowserSplitCardMoveDirection
-    ) -> Bool {
-        canMoveFocusedSplitCard(
-            offset: direction.memberOffset(layoutDirection: layoutDirection)
-        )
+    func canMoveFocusedSplitCard(_ direction: BrowserSplitCardMoveDirection) -> Bool {
+        canMoveFocusedSplitCard(offset: direction.memberOffset(layoutDirection: layoutDirection))
     }
 
     func moveFocusedSplitCard(_ direction: BrowserSplitCardMoveDirection) {
-        moveFocusedSplitCard(
-            offset: direction.memberOffset(layoutDirection: layoutDirection)
-        )
+        moveFocusedSplitCard(offset: direction.memberOffset(layoutDirection: layoutDirection))
     }
 
-    /// Whether the focused card has anywhere to go `offset` slots along.
     func canMoveFocusedSplitCard(offset: Int) -> Bool {
-        guard let space = browser.shownSpace,
-            let selectedTabID = browser.selectedTabID(in: space.id)
-        else { return false }
-        return browser.canMoveSplitMember(
-            selectedTabID,
-            by: offset,
-            matching: BrowserSpaceRuntimeAssignment(space: space)
-        )
+        guard let target = activeSplitTarget else { return false }
+        return browser.canMoveSplitMember(target.tabID, by: offset, matching: target.assignment)
     }
 
-    /// Slides the focused card along its split run.
-    ///
-    /// No `pages.select(session:)` afterwards, unlike every other split command
-    /// here: the selection is the same tab and the same set of cards is on
-    /// screen, so there is nothing for the pool to reconcile. The column row
-    /// reads member order straight from the session and re-lays itself out.
+    /// No `pages.select()` afterwards: selection and visible cards stay identical; only member order shifts.
     func moveFocusedSplitCard(offset: Int) {
-        guard let space = browser.shownSpace,
-            let selectedTabID = browser.selectedTabID(in: space.id)
-        else { return }
-        browser.moveSplitMember(
-            selectedTabID,
-            by: offset,
-            matching: BrowserSpaceRuntimeAssignment(space: space)
-        )
+        guard let target = activeSplitTarget else { return }
+        browser.moveSplitMember(target.tabID, by: offset, matching: target.assignment)
     }
 
-    /// Drops the focused card out of its split and leaves it an ordinary tab.
     func removeSelectedTabFromSplit() {
-        guard let space = browser.shownSpace,
-            let selectedTabID = browser.selectedTabID(in: space.id),
-            browser.removeTabFromSplit(
-                selectedTabID,
-                matching: BrowserSpaceRuntimeAssignment(space: space)
-            )
-        else { return }
-        pages.select()
+        guard let target = activeSplitTarget else { return }
+        selectPages(browser.removeTabFromSplit(target.tabID, matching: target.assignment))
     }
 
-    /// "Separate All Tabs": every card in the presented split becomes a tab.
     func separateSplitTabs() {
-        guard let space = browser.shownSpace,
-            let selectedTabID = browser.selectedTabID(in: space.id),
-            browser.dissolveSplit(
-                containing: selectedTabID,
-                matching: BrowserSpaceRuntimeAssignment(space: space)
-            )
-        else { return }
-        pages.select()
+        guard let target = activeSplitTarget else { return }
+        selectPages(browser.dissolveSplit(containing: target.tabID, matching: target.assignment))
     }
 
-    // MARK: - Spaces
+    // MARK: - Actions - Spaces
 
-    func selectPreviousSpace() {
-        selectAdjacentSpace(.previous)
-    }
-
-    func selectNextSpace() {
-        selectAdjacentSpace(.next)
-    }
+    func selectPreviousSpace() { selectAdjacentSpace(.previous) }
+    func selectNextSpace() { selectAdjacentSpace(.next) }
 
     func selectAdjacentSpace(_ direction: AdjacentDirection) {
         guard browser.selectAdjacentSpace(direction) != nil else { return }
