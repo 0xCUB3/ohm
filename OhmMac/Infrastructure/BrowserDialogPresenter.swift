@@ -12,15 +12,11 @@ struct BrowserFileInputOptions {
 final class BrowserDialogPresenter {
     // MARK: - Static Variables
 
-    /// The color of the page a window shows, as its composition knows it.
     static var colorBehind: (NSWindow) -> NSColor? = { _ in nil }
 
     // MARK: - Variables
 
-    /// The window a question attaches to as a sheet: the key or main window,
-    /// or Ohm's frontmost window while Ohm is in the background, so a
-    /// question waiting on the person never holds up the rest of Ohm, such
-    /// as an agent answering a page's dialog.
+    /// Key or main window, or frontmost visible sheetless window while in the background.
     private var hostWindow: NSWindow? {
         NSApp.keyWindow ?? NSApp.mainWindow
             ?? NSApp.orderedWindows.first { $0.isVisible && $0.canBecomeKey && $0.sheetParent == nil }
@@ -29,130 +25,118 @@ final class BrowserDialogPresenter {
     // MARK: - Actions - Script dialogs
 
     func presentAlert(
-        message: String,
-        request: URLRequest,
-        display: PromptDisplay? = nil,
-        on window: NSWindow? = nil,
-        dismissal: BrowserPromptDismissal? = nil,
-        completion: @escaping @MainActor @Sendable () -> Void
+        message: String, request: URLRequest, display: PromptDisplay? = nil, on window: NSWindow? = nil,
+        dismissal: BrowserPromptDismissal? = nil, completion: @escaping @MainActor @Sendable () -> Void
     ) {
-        let alert = makeAlert(message: message, request: request)
-        if let display { alert.messageText = display.title }
-        alert.addButton(
-            withTitle: display?.actions.first(where: \.isDefault)?.title ?? String(localized: PromptLabel.okay.text))
+        let alert = makeScriptAlert(
+            message: message, request: request, display: display,
+            buttons: [Self.buttonTitle(display, default: true, fallback: .okay)])
         present(alert, on: window, dismissal: dismissal) { _ in completion() }
     }
 
     func presentConfirm(
-        message: String,
-        request: URLRequest,
-        display: PromptDisplay? = nil,
-        on window: NSWindow? = nil,
-        dismissal: BrowserPromptDismissal? = nil,
-        completion: @escaping @MainActor @Sendable (Bool) -> Void
+        message: String, request: URLRequest, display: PromptDisplay? = nil, on window: NSWindow? = nil,
+        dismissal: BrowserPromptDismissal? = nil, completion: @escaping @MainActor @Sendable (Bool) -> Void
     ) {
-        let alert = makeAlert(message: message, request: request)
-        if let display { alert.messageText = display.title }
-        alert.addButton(
-            withTitle: display?.actions.first(where: \.isDefault)?.title ?? String(localized: PromptLabel.okay.text))
-        alert.addButton(
-            withTitle: display?.actions.first(where: \.answersEscape)?.title
-                ?? String(localized: PromptLabel.cancel.text))
+        let alert = makeScriptAlert(
+            message: message, request: request, display: display,
+            buttons: [
+                Self.buttonTitle(display, default: true, fallback: .okay),
+                Self.buttonTitle(display, default: false, fallback: .cancel),
+            ])
         present(alert, on: window, dismissal: dismissal) { completion($0 == .alertFirstButtonReturn) }
     }
 
-    /// Pages no longer choose the wording of a beforeunload prompt, so the
-    /// message names the site rather than repeating page-supplied text.
+    /// Names the site instead of repeating page-supplied text.
     func presentBeforeUnload(
-        request: URLRequest,
-        display: PromptDisplay? = nil,
-        on window: NSWindow? = nil,
-        dismissal: BrowserPromptDismissal? = nil,
-        completion: @escaping @MainActor @Sendable (Bool) -> Void
+        request: URLRequest, display: PromptDisplay? = nil, on window: NSWindow? = nil,
+        dismissal: BrowserPromptDismissal? = nil, completion: @escaping @MainActor @Sendable (Bool) -> Void
     ) {
-        let alert = NSAlert()
-        alert.messageText = display?.title ?? String(localized: PromptLabel.leavePageQuestion.text)
-        alert.informativeText =
-            display?.paragraphs.first ?? PromptLabel.unsavedChanges.formatted(Self.sourceLabel(for: request))
-        alert.alertStyle = .warning
-        alert.addButton(
-            withTitle: display?.actions.first(where: \.isDefault)?.title
-                ?? String(localized: PromptLabel.leavePage.text))
-        alert.addButton(
-            withTitle: display?.actions.first(where: \.answersEscape)?.title
-                ?? String(localized: PromptLabel.stayOnPage.text))
+        let alert = makeAlert(
+            title: display?.title ?? String(localized: PromptLabel.leavePageQuestion.text),
+            message: display?.paragraphs.first ?? PromptLabel.unsavedChanges.formatted(Self.sourceLabel(for: request)),
+            style: .warning,
+            buttons: [
+                Self.buttonTitle(display, default: true, fallback: .leavePage),
+                Self.buttonTitle(display, default: false, fallback: .stayOnPage),
+            ])
         present(alert, on: window, comesForward: true, dismissal: dismissal) {
             completion($0 == .alertFirstButtonReturn)
         }
     }
 
     func presentPrompt(
-        message: String,
-        defaultText: String?,
-        request: URLRequest,
-        display: PromptDisplay? = nil,
-        on window: NSWindow? = nil,
-        dismissal: BrowserPromptDismissal? = nil,
+        message: String, defaultText: String?, request: URLRequest, display: PromptDisplay? = nil,
+        on window: NSWindow? = nil, dismissal: BrowserPromptDismissal? = nil,
         completion: @escaping @MainActor @Sendable (String?) -> Void
     ) {
-        let alert = makeAlert(message: message, request: request)
-        if let display { alert.messageText = display.title }
+        let alert = makeScriptAlert(
+            message: message, request: request, display: display,
+            buttons: [
+                Self.buttonTitle(display, default: true, fallback: .okay),
+                Self.buttonTitle(display, default: false, fallback: .cancel),
+            ])
         let input = NSTextField(string: defaultText ?? "")
         input.frame = NSRect(x: 0, y: 0, width: 300, height: 24)
         alert.accessoryView = input
-        alert.addButton(
-            withTitle: display?.actions.first(where: \.isDefault)?.title ?? String(localized: PromptLabel.okay.text))
-        alert.addButton(
-            withTitle: display?.actions.first(where: \.answersEscape)?.title
-                ?? String(localized: PromptLabel.cancel.text))
-        present(alert, on: window, dismissal: dismissal) { response in
-            completion(response == .alertFirstButtonReturn ? input.stringValue : nil)
+        present(alert, on: window, dismissal: dismissal) {
+            completion($0 == .alertFirstButtonReturn ? input.stringValue : nil)
         }
     }
 
-    /// The page's server as a dialog names it, which the core formats: its
-    /// host, with the port only when it is not the scheme's default.
+    /// Host plus port only when it differs from the scheme's default.
     static func sourceLabel(for request: URLRequest) -> String {
-        guard let url = request.url, let host = url.host(), !host.isEmpty else {
-            return ProductIdentity.name
-        }
+        guard let url = request.url, let host = url.host(), !host.isEmpty else { return ProductIdentity.name }
         guard let port = url.port else { return host }
         return AuthenticationSource.label(
             host: host, port: port, scheme: url.scheme, emptyHostLabel: ProductIdentity.name)
     }
 
-    private func makeAlert(message: String, request: URLRequest) -> NSAlert {
+    private static func buttonTitle(_ display: PromptDisplay?, default isDefault: Bool, fallback: PromptLabel) -> String
+    {
+        let matched =
+            isDefault ? display?.actions.first(where: \.isDefault) : display?.actions.first(where: \.answersEscape)
+        return matched?.title ?? String(localized: fallback.text)
+    }
+
+    private func makeScriptAlert(
+        message: String, request: URLRequest, display: PromptDisplay?, buttons: [String]
+    ) -> NSAlert {
+        makeAlert(
+            title: display?.title ?? String(localized: "\(Self.sourceLabel(for: request)) says"),
+            message: message, buttons: buttons)
+    }
+
+    private func makeAlert(
+        title: String, message: String = "", style: NSAlert.Style = .informational, buttons: [String]
+    ) -> NSAlert {
         let alert = NSAlert()
-        alert.messageText = String(localized: "\(Self.sourceLabel(for: request)) says")
+        alert.messageText = title
         alert.informativeText = message
-        alert.alertStyle = .informational
+        alert.alertStyle = style
+        for title in buttons { alert.addButton(withTitle: title) }
         return alert
     }
 
     // MARK: - Actions - Passkeys
 
-    /// Says why Ohm can't answer a site's passkey request, and answers
-    /// whether the person wants to import theirs.
     func presentPasskeyRefusal(_ refusal: PasskeyRefusal, site: String, on window: NSWindow) async -> Bool {
-        await withCheckedContinuation { continuation in
-            let alert = NSAlert()
-            alert.messageText = refusal.title(site)
-            alert.informativeText = refusal.message
-            alert.icon = NSImage(systemSymbolName: "person.badge.key.fill", accessibilityDescription: nil)?
-                .withSymbolConfiguration(.init(pointSize: 40, weight: .regular))
-            if refusal.offersImport { alert.addButton(withTitle: String(localized: "Import Passkey…")) }
-            alert.addButton(withTitle: String(localized: PromptLabel.cancel.text)).keyEquivalent = "\u{1b}"
-            present(alert, on: window) {
-                continuation.resume(returning: refusal.offersImport && $0 == .alertFirstButtonReturn)
-            }
-        }
+        let alert = makeAlert(
+            title: refusal.title(site), message: refusal.message, style: .warning,
+            buttons: refusal.offersImport
+                ? [String(localized: "Import Passkey…"), String(localized: PromptLabel.cancel.text)]
+                : [String(localized: PromptLabel.cancel.text)])
+        alert.icon = NSImage(systemSymbolName: "person.badge.key.fill", accessibilityDescription: nil)?
+            .withSymbolConfiguration(.init(pointSize: 40, weight: .regular))
+        alert.buttons.last?.keyEquivalent = "\u{1b}"
+        let response = await run(alert, on: window)
+        return refusal.offersImport && response == .alertFirstButtonReturn
     }
 
     // MARK: - Actions - Files
 
     func presentFileInput(
-        options: BrowserFileInputOptions,
-        request: URLRequest,
+        options: BrowserFileInputOptions, request: URLRequest,
         completion: @escaping @MainActor @Sendable ([URL]?) -> Void
     ) {
         let panel = NSOpenPanel()
@@ -162,36 +146,26 @@ final class BrowserDialogPresenter {
         panel.allowsMultipleSelection = options.allowsMultipleSelection
         panel.canCreateDirectories = false
         panel.resolvesAliases = true
-
-        present(panel) { response in
-            completion(response == .OK ? panel.urls : nil)
-        }
+        present(panel) { completion($0 == .OK ? panel.urls : nil) }
     }
 
-    /// Files the person chose that Ohm couldn't read. Only macOS denying
-    /// access asks something of the person, whether to open the setting that
-    /// allows it, so that one is an alert and any other failure is a notice.
+    /// Permission denials offer System Settings; all other read errors post a notice.
     func presentFileAccessFailure(
-        _ error: Error,
-        request: URLRequest,
-        completion: @escaping @MainActor @Sendable () -> Void
+        _ error: Error, request: URLRequest, completion: @escaping @MainActor @Sendable () -> Void
     ) {
-        let denied =
-            (error as NSError).domain == NSCocoaErrorDomain
-            && (error as NSError).code == CocoaError.fileReadNoPermission.rawValue
-        guard denied else {
+        let nsError = error as NSError
+        guard nsError.domain == NSCocoaErrorDomain && nsError.code == CocoaError.fileReadNoPermission.rawValue else {
             let summary = String(localized: "Ohm couldn’t open the selected files.")
             BrowserNoticeCenter.shared.post(.failure("\(summary) \(error.localizedDescription)"))
             completion()
             return
         }
-        let alert = makeAlert(
-            message: error.localizedDescription + " "
-                + String(
-                    localized: "Allow Ohm in Privacy & Security > Files and Folders, then choose the files again."),
-            request: request)
-        alert.addButton(withTitle: String(localized: "Open Files and Folders Settings"))
-        alert.addButton(withTitle: String(localized: "OK"))
+        let message =
+            error.localizedDescription + " "
+            + String(localized: "Allow Ohm in Privacy & Security > Files and Folders, then choose the files again.")
+        let alert = makeScriptAlert(
+            message: message, request: request, display: nil,
+            buttons: [String(localized: "Open Files and Folders Settings"), String(localized: "OK")])
         present(alert) { response in
             if response == .alertFirstButtonReturn, let url = BrowserSystemSettingsPage.files {
                 NSWorkspace.shared.open(url)
@@ -203,18 +177,14 @@ final class BrowserDialogPresenter {
     // MARK: - Actions - Authentication
 
     func presentHTTPAuthentication(
-        prompt: BrowserHTTPAuthenticationPrompt,
-        spaceName: String,
-        dismissal: BrowserPromptDismissal? = nil
+        prompt: BrowserHTTPAuthenticationPrompt, spaceName: String, dismissal: BrowserPromptDismissal? = nil
     ) async -> BrowserHTTPAuthenticationPromptResponse? {
         let descriptor = prompt.descriptor
-        let alert = NSAlert()
-        alert.messageText = PromptLabel.signInSource.formatted(descriptor.source)
-        alert.informativeText = authenticationMessage(
-            prompt: prompt,
-            spaceName: spaceName
-        )
-        alert.alertStyle = descriptor.isSecureTransport ? .informational : .warning
+        let alert = makeAlert(
+            title: PromptLabel.signInSource.formatted(descriptor.source),
+            message: authenticationMessage(prompt: prompt, spaceName: spaceName),
+            style: descriptor.isSecureTransport ? .informational : .warning,
+            buttons: [String(localized: PromptLabel.signIn.text), String(localized: PromptLabel.cancel.text)])
 
         let username = NSTextField(string: prompt.suggestedUsername ?? "")
         username.placeholderString = String(localized: PromptLabel.username.text)
@@ -222,19 +192,15 @@ final class BrowserDialogPresenter {
         let password = NSSecureTextField(string: "")
         password.placeholderString = String(localized: PromptLabel.password.text)
         password.setAccessibilityLabel(String(localized: PromptLabel.password.text))
-
         let savePassword = NSButton(
-            checkboxWithTitle: String(localized: "Save in \(spaceName)"),
-            target: nil,
-            action: nil
-        )
+            checkboxWithTitle: String(localized: "Save in \(spaceName)"), target: nil, action: nil)
         savePassword.state = .on
         savePassword.setAccessibilityLabel(String(localized: "Save this sign-in in the \(spaceName) Space"))
 
-        let accessoryHeight: CGFloat = prompt.allowsSaving ? 84 : 56
-        let fields = NSView(frame: NSRect(x: 0, y: 0, width: 280, height: accessoryHeight))
-        username.frame = NSRect(x: 0, y: accessoryHeight - 24, width: 280, height: 24)
-        password.frame = NSRect(x: 0, y: accessoryHeight - 56, width: 280, height: 24)
+        let height: CGFloat = prompt.allowsSaving ? 84 : 56
+        let fields = NSView(frame: NSRect(x: 0, y: 0, width: 280, height: height))
+        username.frame = NSRect(x: 0, y: height - 24, width: 280, height: 24)
+        password.frame = NSRect(x: 0, y: height - 56, width: 280, height: 24)
         fields.addSubview(username)
         fields.addSubview(password)
         if prompt.allowsSaving {
@@ -242,115 +208,67 @@ final class BrowserDialogPresenter {
             fields.addSubview(savePassword)
         }
         alert.accessoryView = fields
-        alert.addButton(withTitle: String(localized: PromptLabel.signIn.text))
-        alert.addButton(withTitle: String(localized: PromptLabel.cancel.text))
         alert.window.initialFirstResponder = username
 
-        return await withCheckedContinuation { continuation in
-            present(alert, dismissal: dismissal) { response in
-                guard response == .alertFirstButtonReturn else {
-                    continuation.resume(returning: nil)
-                    return
-                }
-                continuation.resume(
-                    returning: BrowserHTTPAuthenticationPromptResponse(
-                        username: username.stringValue,
-                        password: password.stringValue,
-                        shouldSave: prompt.allowsSaving && savePassword.state == .on
-                    )
-                )
-            }
-        }
+        guard await run(alert, dismissal: dismissal) == .alertFirstButtonReturn else { return nil }
+        return BrowserHTTPAuthenticationPromptResponse(
+            username: username.stringValue, password: password.stringValue,
+            shouldSave: prompt.allowsSaving && savePassword.state == .on)
     }
 
-    private func authenticationMessage(
-        prompt: BrowserHTTPAuthenticationPrompt,
-        spaceName: String
-    ) -> String {
+    private func authenticationMessage(prompt: BrowserHTTPAuthenticationPrompt, spaceName: String) -> String {
         let descriptor = prompt.descriptor
-        var components: [String] = []
-        if let realm = descriptor.realm, !realm.isEmpty {
-            components.append(PromptLabel.realm.formatted(realm))
-        }
-        if prompt.allowsSaving {
-            components.append(
-                String(
+        var parts: [String] = []
+        if let realm = descriptor.realm, !realm.isEmpty { parts.append(PromptLabel.realm.formatted(realm)) }
+        parts.append(
+            prompt.allowsSaving
+                ? String(
                     localized:
                         "This sign-in belongs only to the \(spaceName) Space. Ohm saves it only after the site accepts it."
                 )
-            )
-        } else {
-            components.append(
-                String(
+                : String(
                     localized:
                         "This sign-in belongs only to the \(spaceName) Space and cannot be saved because the connection is not protected by HTTPS."
-                )
-            )
-        }
-        if descriptor.previousFailureCount > 0 {
-            components.append(String(localized: PromptLabel.credentialsRejected.text))
-        }
-        if !descriptor.isSecureTransport {
-            components.append(String(localized: PromptLabel.insecureSignIn.text))
-        }
-        return components.joined(separator: "\n\n")
+                ))
+        if descriptor.previousFailureCount > 0 { parts.append(String(localized: PromptLabel.credentialsRejected.text)) }
+        if !descriptor.isSecureTransport { parts.append(String(localized: PromptLabel.insecureSignIn.text)) }
+        return parts.joined(separator: "\n\n")
     }
 
     // MARK: - Actions - System permissions
 
-    /// Explains the second, app-level permission boundary before leaving Ohm.
-    /// The caller keeps the page's original request pending, then rechecks the
-    /// system authorization after Ohm becomes active again.
     func recoverGeolocationSystemAuthorization() async {
-        guard let settingsURL = BrowserSystemSettingsPage.location else { return }
+        guard let url = BrowserSystemSettingsPage.location else { return }
         await presentSystemPermissionRecovery(
             title: String(localized: "Location Access Is Off for Ohm"),
             message: String(
                 localized:
                     "macOS is blocking Ohm from receiving a location, even when this site is allowed. Turn on Ohm in Privacy & Security > Location Services. This request will continue when you return."
             ),
-            openButtonTitle: String(localized: "Open Location Settings"),
-            settingsURL: settingsURL
-        )
+            openButtonTitle: String(localized: "Open Location Settings"), settingsURL: url)
     }
 
     func recoverNotificationSystemAuthorization() async {
-        guard let settingsURL = BrowserSystemSettingsPage.notifications else { return }
+        guard let url = BrowserSystemSettingsPage.notifications else { return }
         await presentSystemPermissionRecovery(
             title: String(localized: "Notifications Are Off for Ohm"),
             message: String(
                 localized:
                     "macOS is blocking Ohm notifications, even when this site is allowed. Turn on Allow notifications for Ohm. This request will continue when you return."
             ),
-            openButtonTitle: String(localized: "Open Notification Settings"),
-            settingsURL: settingsURL
-        )
+            openButtonTitle: String(localized: "Open Notification Settings"), settingsURL: url)
     }
 
     private func presentSystemPermissionRecovery(
-        title: String,
-        message: String,
-        openButtonTitle: String,
-        settingsURL: URL
+        title: String, message: String, openButtonTitle: String, settingsURL: URL
     ) async {
-        let shouldOpen = await withCheckedContinuation { continuation in
-            let alert = NSAlert()
-            alert.messageText = title
-            alert.informativeText = message
-            alert.alertStyle = .warning
-            alert.addButton(withTitle: openButtonTitle)
-            alert.addButton(withTitle: String(localized: "Not Now"))
-            present(alert) { response in
-                continuation.resume(
-                    returning: response == .alertFirstButtonReturn
-                )
-            }
-        }
-        guard shouldOpen, NSWorkspace.shared.open(settingsURL) else { return }
+        let alert = makeAlert(
+            title: title, message: message, style: .warning,
+            buttons: [openButtonTitle, String(localized: "Not Now")])
+        guard await run(alert) == .alertFirstButtonReturn, NSWorkspace.shared.open(settingsURL) else { return }
         await waitForApplicationReturn()
     }
 
-    /// Waits for Ohm to step aside for System Settings, then to come back.
     private func waitForApplicationReturn() async {
         if NSApp.isActive {
             for await _ in NotificationCenter.default.notifications(named: NSApplication.didResignActiveNotification) {
@@ -366,232 +284,165 @@ final class BrowserDialogPresenter {
 
     // MARK: - Actions - External applications
 
-    /// Asks before Ohm leaves the browser for another application. Cancelling
-    /// is not offered as a saved block, so Escape declines this one hand-off
-    /// rather than silently muting the site for good.
     func presentExternalApplicationPermission(
-        origin: SiteOrigin,
-        destinationURL: URL,
-        spaceName: String
+        origin: SiteOrigin, destinationURL: URL, spaceName: String
     ) async -> BrowserExternalSchemePromptResponse {
         let scheme = destinationURL.scheme?.lowercased() ?? "link"
+        let destination = Self.externalDestinationLabel(for: destinationURL)
         guard NSWorkspace.shared.urlForApplication(toOpen: destinationURL) != nil else {
-            let alert = NSAlert()
-            alert.messageText = String(localized: "No app on this Mac opens “\(scheme)” links.")
-            alert.informativeText = String(
-                localized: "\(origin.host) wants to open \(Self.externalDestinationLabel(for: destinationURL)).")
-            alert.addButton(withTitle: String(localized: "OK"))
+            let alert = makeAlert(
+                title: String(localized: "No app on this Mac opens “\(scheme)” links."),
+                message: String(localized: "\(origin.host) wants to open \(destination)."), style: .warning,
+                buttons: [String(localized: "OK")])
             present(alert) { _ in }
             return .cancel
         }
-        return await withCheckedContinuation { continuation in
-            let alert = NSAlert()
-            alert.messageText = String(localized: "Open this “\(scheme)” link in another app?")
-            let destination = Self.externalDestinationLabel(for: destinationURL)
-            alert.informativeText = String(
+        let alert = makeAlert(
+            title: String(localized: "Open this “\(scheme)” link in another app?"),
+            message: String(
                 localized:
                     "\(origin.host) wants to leave Ohm and open \(destination). The choice belongs only to the \(spaceName) Space and can be changed in Settings > Site Permissions."
-            )
-            alert.alertStyle = .informational
-            alert.addButton(withTitle: String(localized: "Open"))
-            alert.addButton(withTitle: String(localized: "Always Allow in \(spaceName)"))
-            alert.addButton(withTitle: String(localized: "Cancel"))
-            present(alert) { response in
-                switch response {
-                case .alertFirstButtonReturn:
-                    continuation.resume(returning: .open)
-                case .alertSecondButtonReturn:
-                    continuation.resume(returning: .openAndRemember)
-                default:
-                    continuation.resume(returning: .cancel)
-                }
-            }
+            ),
+            buttons: [
+                String(localized: "Open"), String(localized: "Always Allow in \(spaceName)"),
+                String(localized: "Cancel"),
+            ])
+        return switch await run(alert) {
+        case .alertFirstButtonReturn: .open
+        case .alertSecondButtonReturn: .openAndRemember
+        default: .cancel
         }
     }
 
-    /// Shows enough of an external URL to judge it without pasting a whole
-    /// tracker-laden query string into an alert.
+    /// Strips query strings so tracker-laden links stay readable in alerts.
     static func externalDestinationLabel(for url: URL) -> String {
         let scheme = url.scheme?.lowercased() ?? ""
-        if let host = url.host(), !host.isEmpty {
-            return "\(scheme)://\(host)"
-        }
-        let path = url.absoluteString.dropFirst(scheme.count + 1)
-        let trimmed = path.prefix(while: { $0 != "?" })
+        if let host = url.host(), !host.isEmpty { return "\(scheme)://\(host)" }
+        let trimmed = url.absoluteString.dropFirst(scheme.count + 1).prefix { $0 != "?" }
         return trimmed.isEmpty ? url.absoluteString : "\(scheme):\(trimmed)"
     }
 
     // MARK: - Actions - Downloads
 
     func approveRiskyDownload(
-        assessment: DownloadRiskAssessment,
-        sourceURL: URL?,
-        spaceName: String
+        assessment: DownloadRiskAssessment, sourceURL: URL?, spaceName: String
     ) async -> Bool {
-        await withCheckedContinuation { continuation in
-            let alert = NSAlert()
-            alert.messageText = String(localized: "Download “\(assessment.sanitizedFilename)”?")
-            var paragraphs = assessment.reasons.map { String(localized: $0.message) }
-            if let host = sourceURL?.host() {
-                paragraphs.append(String(localized: "Source: \(host) · Space: \(spaceName)"))
-            } else {
-                paragraphs.append(String(localized: "Space: \(spaceName)"))
-            }
-            paragraphs.append(
-                String(localized: "macOS will quarantine the completed file. Open it only if you trust its source."))
-            alert.informativeText = paragraphs.joined(separator: "\n\n")
-            alert.alertStyle = .warning
-            alert.addButton(withTitle: String(localized: "Download"))
-            alert.addButton(withTitle: String(localized: "Cancel"))
-            present(alert) { response in
-                continuation.resume(returning: response == .alertFirstButtonReturn)
-            }
-        }
+        var paragraphs = assessment.reasons.map { String(localized: $0.message) }
+        paragraphs.append(
+            sourceURL?.host().map { String(localized: "Source: \($0) · Space: \(spaceName)") }
+                ?? String(localized: "Space: \(spaceName)"))
+        paragraphs.append(
+            String(localized: "macOS will quarantine the completed file. Open it only if you trust its source."))
+        let alert = makeAlert(
+            title: String(localized: "Download “\(assessment.sanitizedFilename)”?"),
+            message: paragraphs.joined(separator: "\n\n"), style: .warning,
+            buttons: [String(localized: "Download"), String(localized: "Cancel")])
+        return await run(alert) == .alertFirstButtonReturn
     }
 
-    /// Whether to go on with a download the core judged dangerous, before its
-    /// file has a place, or to keep one its engine warned about while it
-    /// downloads: the core's reasons, the engine's warning, where it came from
-    /// and the Space it belongs to.
     func approveDownload(
         _ asked: DownloadApprovalAsked, spaceName: String?, dismissal: BrowserPromptDismissal? = nil
     ) async -> Bool {
-        await withCheckedContinuation { continuation in
-            let alert = NSAlert()
-            let keeps = asked.warning != nil
-            alert.messageText =
-                keeps
-                ? PromptLabel.keepQuestion.formatted(asked.filename)
-                : PromptLabel.downloadQuestion.formatted(asked.filename)
-            var paragraphs = asked.reasons.map { String(localized: $0.message) }
-            if let warning = asked.warning { paragraphs.append(String(localized: warning.approvalMessage)) }
-            switch (asked.sourceHost, spaceName) {
-            case (let host?, let space?): paragraphs.append(PromptLabel.downloadSourceAndSpace.formatted(host, space))
-            case (let host?, nil): paragraphs.append(String(localized: "Source: \(host)"))
-            case (nil, let space?): paragraphs.append(PromptLabel.downloadSpace.formatted(space))
-            case (nil, nil): break
-            }
-            if !keeps {
-                paragraphs.append(
-                    String(localized: PromptLabel.macQuarantine.text)
-                )
-            }
-            alert.informativeText = paragraphs.joined(separator: "\n\n")
-            alert.alertStyle = .warning
-            if keeps {
-                alert.addButton(withTitle: String(localized: PromptLabel.cancel.text))
-                alert.addButton(withTitle: String(localized: PromptLabel.keepDownload.text))
-            } else {
-                alert.addButton(withTitle: String(localized: PromptLabel.download.text))
-                alert.addButton(withTitle: String(localized: PromptLabel.cancel.text))
-            }
-            present(alert, dismissal: dismissal) { response in
-                continuation.resume(
-                    returning: response == (keeps ? .alertSecondButtonReturn : .alertFirstButtonReturn))
-            }
+        let keeps = asked.warning != nil
+        var paragraphs = asked.reasons.map { String(localized: $0.message) }
+        if let warning = asked.warning { paragraphs.append(String(localized: warning.approvalMessage)) }
+        switch (asked.sourceHost, spaceName) {
+        case (let host?, let space?): paragraphs.append(PromptLabel.downloadSourceAndSpace.formatted(host, space))
+        case (let host?, nil): paragraphs.append(String(localized: "Source: \(host)"))
+        case (nil, let space?): paragraphs.append(PromptLabel.downloadSpace.formatted(space))
+        case (nil, nil): break
         }
+        if !keeps { paragraphs.append(String(localized: PromptLabel.macQuarantine.text)) }
+        let alert = makeAlert(
+            title: keeps
+                ? PromptLabel.keepQuestion.formatted(asked.filename)
+                : PromptLabel.downloadQuestion.formatted(asked.filename),
+            message: paragraphs.joined(separator: "\n\n"), style: .warning,
+            buttons: keeps
+                ? [String(localized: PromptLabel.cancel.text), String(localized: PromptLabel.keepDownload.text)]
+                : [String(localized: PromptLabel.download.text), String(localized: PromptLabel.cancel.text)])
+        let response = await run(alert, dismissal: dismissal)
+        return response == (keeps ? .alertSecondButtonReturn : .alertFirstButtonReturn)
     }
 
-    /// Whether the agent may do what it asks, this once (or on this site from
-    /// now on when the action is undoable and the user checks the box).
-    /// Refusing is the default, and Ohm comes forward, since the person is
-    /// likely in the agent's terminal when it asks.
-    func approve(_ action: BrowserAgentAction, dismissal: BrowserPromptDismissal? = nil) async
-        -> BrowserAgentAnswer
-    {
-        await withCheckedContinuation { continuation in
-            let alert = NSAlert()
-            let agent = Self.shown(action.agentName)
-            alert.messageText =
-                action.isThePersons
-                ? String(localized: "“\(agent)” needs you to sign in") : String(localized: "Let “\(agent)” do this?")
-            let site = Self.shown(address: action.site)
-            // A setup lists all it does, a line each.
-            let lines = action.summary.split(separator: "\n").map { Self.printable(String($0)) }
-            let summary = lines.joined(separator: "\n").prefix(2_200)
-            alert.informativeText = [String(summary), site]
-                .filter { !$0.isEmpty }.joined(separator: "\n\n")
-            alert.alertStyle = .warning
-            alert.addButton(
-                withTitle: action.isThePersons ? String(localized: "Not Now") : String(localized: "Don’t Allow"))
-            alert.addButton(
-                withTitle: action.isThePersons ? String(localized: "Show Page") : String(localized: "Allow"))
-            let canAlwaysAllow = action.isUndoable && !action.site.isEmpty && !site.isEmpty
-            if canAlwaysAllow {
-                alert.showsSuppressionButton = true
-                alert.suppressionButton?.title = String(localized: "Always allow on \(site)")
-            }
-            if !NSApp.isActive { NSApp.requestUserAttention(.criticalRequest) }
+    /// Declining is the default, and Ohm activates because the caller may be in another app.
+    func approve(_ action: BrowserAgentAction, dismissal: BrowserPromptDismissal? = nil) async -> BrowserAgentAnswer {
+        let agent = Self.shown(action.agentName)
+        let site = Self.shown(address: action.site)
+        let summary = action.summary.split(separator: "\n").map { Self.printable(String($0)) }
+            .joined(separator: "\n").prefix(2_200)
+        let alert = makeAlert(
+            title: action.isThePersons
+                ? String(localized: "“\(agent)” needs you to sign in") : String(localized: "Let “\(agent)” do this?"),
+            message: [String(summary), site].filter { !$0.isEmpty }.joined(separator: "\n\n"),
+            style: .warning,
+            buttons: [
+                action.isThePersons ? String(localized: "Not Now") : String(localized: "Don’t Allow"),
+                action.isThePersons ? String(localized: "Show Page") : String(localized: "Allow"),
+            ])
+        let canAlwaysAllow = action.isUndoable && !action.site.isEmpty && !site.isEmpty
+        if canAlwaysAllow {
+            alert.showsSuppressionButton = true
+            alert.suppressionButton?.title = String(localized: "Always allow on \(site)")
+        }
+        if !NSApp.isActive { NSApp.requestUserAttention(.criticalRequest) }
+        return await withCheckedContinuation { continuation in
             present(alert, comesForward: true, dismissal: dismissal) { [weak alert] response in
-                guard response == .alertSecondButtonReturn else {
-                    return continuation.resume(returning: .declined)
-                }
+                guard response == .alertSecondButtonReturn else { return continuation.resume(returning: .declined) }
                 let alwaysAllow = canAlwaysAllow && alert?.suppressionButton?.state == .on
                 continuation.resume(returning: alwaysAllow ? .always : .once)
             }
         }
     }
 
-    /// `name` as a question may show it: without control or formatting
-    /// characters, such as the ones that reverse text, and at most 64
-    /// characters.
     private static func shown(_ name: String) -> String {
         printable(name).split(whereSeparator: \.isWhitespace).joined(separator: " ").prefix(64).description
     }
 
-    /// `address` as a question may show it: without control or formatting
-    /// characters, and at most 200 characters, cut in the middle.
     private static func shown(address: String) -> String {
         let kept = printable(address)
-        guard kept.count > 200 else { return kept }
-        return "\(kept.prefix(120))…\(kept.suffix(79))"
+        return kept.count > 200 ? "\(kept.prefix(120))…\(kept.suffix(79))" : kept
     }
 
-    /// `text` without control or formatting characters.
     private static func printable(_ text: String) -> String {
-        let kept = text.unicodeScalars.filter { scalar in
-            switch scalar.properties.generalCategory {
-            case .control, .format, .lineSeparator, .paragraphSeparator, .surrogate, .privateUse, .unassigned: false
-            default: true
-            }
-        }
-        return String(String.UnicodeScalarView(kept))
+        String(
+            String.UnicodeScalarView(
+                text.unicodeScalars.filter { scalar in
+                    switch scalar.properties.generalCategory {
+                    case .control, .format, .lineSeparator, .paragraphSeparator, .surrogate, .privateUse, .unassigned:
+                        false
+                    default: true
+                    }
+                }))
     }
 
-    /// Whether to quit and stop the `count` downloads still in progress.
     func approveQuitWithDownloads(count: Int, dismissal: BrowserPromptDismissal? = nil) async -> Bool {
-        await withCheckedContinuation { continuation in
-            let alert = NSAlert()
-            alert.messageText = String(localized: "Quit and cancel \(count) downloads in progress?")
-            alert.alertStyle = .warning
-            alert.addButton(withTitle: String(localized: "Keep Browsing"))
-            alert.addButton(withTitle: String(localized: "Quit"))
-            present(alert, comesForward: true, dismissal: dismissal) { response in
-                continuation.resume(returning: response == .alertSecondButtonReturn)
-            }
-        }
+        let alert = makeAlert(
+            title: String(localized: "Quit and cancel \(count) downloads in progress?"),
+            style: .warning,
+            buttons: [String(localized: "Keep Browsing"), String(localized: "Quit")])
+        return await run(alert, comesForward: true, dismissal: dismissal) == .alertSecondButtonReturn
     }
 
     // MARK: - Actions - Presentation
 
-    // A `dismissal` closes the sheet once its question no longer waits; the
-    // sheet then answers as declined.
+    private func run(
+        _ alert: NSAlert, on preferred: NSWindow? = nil, comesForward: Bool = false,
+        dismissal: BrowserPromptDismissal? = nil
+    ) async -> NSApplication.ModalResponse {
+        await withCheckedContinuation { continuation in
+            present(alert, on: preferred, comesForward: comesForward, dismissal: dismissal) {
+                continuation.resume(returning: $0)
+            }
+        }
+    }
 
-    /// Shows `alert` as a sheet on `preferred`, or the window Ohm hosts
-    /// questions on, or on its own while Ohm has none. A question that holds
-    /// up leaving a page or quitting `comesForward`: Ohm activates first,
-    /// so a quit asked from outside it (the updater's relaunch, the Dock, a
-    /// logout) never waits on a question the person cannot see.
     private func present(
-        _ alert: NSAlert,
-        on preferred: NSWindow? = nil,
-        comesForward: Bool = false,
+        _ alert: NSAlert, on preferred: NSWindow? = nil, comesForward: Bool = false,
         dismissal: BrowserPromptDismissal? = nil,
         completion: @escaping @MainActor @Sendable (NSApplication.ModalResponse) -> Void
     ) {
-        if comesForward, !NSApp.isActive {
-            NSApp.activate(ignoringOtherApps: true)
-        }
+        if comesForward, !NSApp.isActive { NSApp.activate(ignoringOtherApps: true) }
         let host = preferred ?? hostWindow
         Self.adapt(alert, to: host)
         guard let window = host else {
@@ -609,7 +460,7 @@ final class BrowserDialogPresenter {
         alert.beginSheetModal(for: window, completionHandler: completion)
     }
 
-    /// An alert is glass, which takes on what is behind it, so its text is light over a dark page and dark over a light one.
+    /// Matches alert text contrast to the glass background behind it.
     private static func adapt(_ alert: NSAlert, to window: NSWindow?) {
         guard let window, let behind = colorBehind(window)?.usingColorSpace(.sRGB) else { return }
         let light = 0.2126 * behind.redComponent + 0.7152 * behind.greenComponent + 0.0722 * behind.blueComponent
@@ -617,13 +468,9 @@ final class BrowserDialogPresenter {
     }
 
     private func present(
-        _ panel: NSOpenPanel,
-        completion: @escaping @MainActor @Sendable (NSApplication.ModalResponse) -> Void
+        _ panel: NSOpenPanel, completion: @escaping @MainActor @Sendable (NSApplication.ModalResponse) -> Void
     ) {
-        guard let window = hostWindow else {
-            completion(panel.runModal())
-            return
-        }
+        guard let window = hostWindow else { return completion(panel.runModal()) }
         panel.beginSheetModal(for: window, completionHandler: completion)
     }
 }
