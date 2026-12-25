@@ -14,12 +14,16 @@ public actor ACPHarness: WarmSessionHarness {
         let mcpSocketPath: String?
         let mcpNonce: String?
         let permissionMode: HarnessPermissionMode
+        let isHandsFree: Bool
         let persistSession: Bool
 
         init(request: HarnessRequest) {
             workingDirectoryPath = request.spawnDirectory.path
             (mcpSocketPath, mcpNonce) = (request.mcpSocketPath, request.mcpNonce)
-            (permissionMode, persistSession) = (request.effectivePermissionMode, request.persistSession)
+            (permissionMode, isHandsFree, persistSession) = (
+                request.effectivePermissionMode, request.policyContext.trustDialMode == .handsFree,
+                request.persistSession
+            )
         }
     }
 
@@ -347,10 +351,11 @@ public actor ACPHarness: WarmSessionHarness {
         for request: HarnessRequest
     ) -> Result<SubprocessLifecycle.PersistentChild, SubprocessLifecycle.SpawnError> {
         let mode = request.effectivePermissionMode
+        let allowSkipPermissions = mode == .fullAccess && request.policyContext.trustDialMode == .handsFree
         return SubprocessLifecycle.spawnPersistentChild(
             // The person can give an agent arguments of their own, but not this one outside Full Access.
             arguments: [executablePath]
-                + arguments.filter { mode == .fullAccess || !$0.contains("dangerously-skip-permissions") },
+                + arguments.filter { allowSkipPermissions || !$0.contains("dangerously-skip-permissions") },
             environment: Self.childEnvironment(
                 nonce: request.mcpNonce,
                 extraEnvironment: extraEnvironment.merging(guardSetup?.environment(mode) ?? [:]) { $1 },

@@ -11,6 +11,7 @@ public actor ClaudeCodeHarness: WarmSessionHarness {
     struct WarmKey: WarmSessionKey {
         let sessionID: UUID?
         let permissionMode: HarnessPermissionMode
+        let isHandsFree: Bool
         let workingDirPath: String
         let mcpSocketPath: String?
         let mcpNonce: String?
@@ -22,6 +23,7 @@ public actor ClaudeCodeHarness: WarmSessionHarness {
         init(request: HarnessRequest) {
             sessionID = request.persistSession ? request.sessionID : nil
             permissionMode = request.effectivePermissionMode
+            isHandsFree = request.policyContext.trustDialMode == .handsFree
             workingDirPath = request.spawnDirectory.path
             mcpSocketPath = request.mcpSocketPath
             mcpNonce = request.mcpNonce
@@ -592,7 +594,8 @@ public actor ClaudeCodeHarness: WarmSessionHarness {
         }
         let mode = request.effectivePermissionMode
         if mode == .fullAccess {
-            args += ["--permission-mode", "bypassPermissions"]
+            let permissionMode = request.policyContext.trustDialMode == .handsFree ? "bypassPermissions" : "acceptEdits"
+            args += ["--permission-mode", permissionMode]
             if let cwd = request.workingDirectory, !cwd.path.isEmpty { args += ["--add-dir", cwd.path] }
         } else {
             let asks = mode == .askInFolder && inputFormatStreamJSON
