@@ -621,4 +621,30 @@ struct PageDevToolsTests {
         #expect(resolve("/src/Gone.tsx") == nil)
         #expect(resolve("/../../etc/passwd") == nil)
     }
+
+    @Test("Overflow data-source line numbers stay finite and plaintext secrets suppress picked crops")
+    @MainActor
+    func overflowSourceAndPlaintextSecretCrop() async throws {
+        let host = TestWebView()
+        let hugeDigits = String(repeating: "9", count: 310)
+        await host.load(
+            """
+            <!doctype html>
+            <div id="ov" data-source="App.tsx:\(hugeDigits)" style="width:120px;height:40px">Hello</div>
+            <div id="sec" style="width:200px;height:40px">password=supersecret123</div>
+            """)
+        let ovRaw = try await host.eval(
+            PageDevToolsScript.inspectElementScript(ref: nil, selector: "#ov", x: nil, y: nil),
+            world: Self.agentWorld)
+        let ov = try #require(PageDevToolsScript.parseInspection(from: ovRaw))
+        #expect(ov.found)
+        #expect(ov.source?.file == "App.tsx")
+        #expect(ov.source?.line == nil)
+
+        let secRaw = try await host.eval(
+            PageDevToolsScript.pickElementScript(atX: 20, y: 65), world: Self.agentWorld)
+        let sec = try #require(PageDevToolsScript.parsePick(from: secRaw))
+        #expect(sec.crop == nil)
+        #expect(sec.inspection?.isSensitive == true)
+    }
 }

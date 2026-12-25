@@ -389,10 +389,17 @@ public enum ProbeScript {
         return text;
         };
         const hasDirectText = (el) => { for (const n of el.childNodes) if (n.nodeType === 3 && clean(n.textContent).length > 0) return true; return false; };
+        const containsSensitiveDescendant = (el) => Boolean(
+        el.querySelector('[type="password"], [data-ohm-vault-filled], [data-ohm-sensitive], [autocomplete*="password"], [autocomplete="one-time-code"]') ||
+        Array.from(el.querySelectorAll('*')).some(isSensitiveElement));
         const textOfIds = (el, attr) => {
         const root = el.getRootNode();
         return clean((el.getAttribute(attr) || '').split(/\\s+/).filter(Boolean)
-        .map((id) => ((root.getElementById && root.getElementById(id)) || el.ownerDocument.getElementById(id))?.textContent).join(' '));
+        .map((id) => {
+        const ref = (root.getElementById && root.getElementById(id)) || el.ownerDocument.getElementById(id);
+        if (!ref || isSensitiveElement(ref) || containsSensitiveDescendant(ref)) return '';
+        return ref.textContent || '';
+        }).join(' '));
         };
         const FIELD_SEL = 'input:not([type="hidden"]):not([type="submit"]):not([type="button"]):not([type="reset"]):not([type="image"]), select, textarea, [contenteditable=""], [contenteditable="true"], [role="textbox"], [role="searchbox"], [role="combobox"]';
         const shownField = (f) => rectOf(f).width > 0;

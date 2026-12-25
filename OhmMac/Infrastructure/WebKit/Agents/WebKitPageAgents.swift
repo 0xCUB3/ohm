@@ -839,10 +839,31 @@ final class WebKitPageAgents {
     // MARK: - Actions - Values
 
     private static func json(_ value: Any?) -> String {
-        guard let value, !(value is NSNull),
-            let data = try? JSONSerialization.data(withJSONObject: value, options: [.fragmentsAllowed])
+        guard let value, !(value is NSNull) else { return "null" }
+        let safe = JSONSerialization.isValidJSONObject([value]) ? value : sanitizeJSONValue(value)
+        guard !(safe is NSNull), JSONSerialization.isValidJSONObject([safe]),
+            let data = try? JSONSerialization.data(withJSONObject: safe, options: [.fragmentsAllowed])
         else { return "null" }
         return String(decoding: data, as: UTF8.self)
+    }
+
+    private static func sanitizeJSONValue(_ value: Any) -> Any {
+        if let number = value as? NSNumber {
+            // Preserve booleans cleanly; reject NaN/Infinity floats that crash NSJSONSerialization.
+            if CFGetTypeID(number) == CFBooleanGetTypeID() { return number }
+            return number.doubleValue.isFinite ? number : NSNull()
+        }
+        if let array = value as? [Any] {
+            return array.map(sanitizeJSONValue)
+        }
+        if let dict = value as? [String: Any] {
+            var cleaned: [String: Any] = [:]
+            cleaned.reserveCapacity(dict.count)
+            for (key, item) in dict { cleaned[key] = sanitizeJSONValue(item) }
+            return cleaned
+        }
+        if value is String || value is NSNull { return value }
+        return NSNull()
     }
 
     private static func message(of error: any Error) -> String {

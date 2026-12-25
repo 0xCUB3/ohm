@@ -429,10 +429,14 @@ public enum PageDevToolsScript {
             return SecretRedactor.redact(url.absoluteString, knownSecrets: knownSecrets)
         }
 
-        let safeHTML = raw.outerHTML.map {
-            let scrubbed = SecretRedactor.redact($0, knownSecrets: knownSecrets)
-            return scrubbed.count > maxOuterHTMLChars ? String(scrubbed.prefix(maxOuterHTMLChars)) : scrubbed
+        let rawHTMLRedacted = raw.outerHTML.map { SecretRedactor.redact($0, knownSecrets: knownSecrets) }
+        let htmlContainedSecret = raw.outerHTML != nil && rawHTMLRedacted != raw.outerHTML
+        let safeHTML = rawHTMLRedacted.map {
+            $0.count > maxOuterHTMLChars ? String($0.prefix(maxOuterHTMLChars)) : $0
         }
+        let nameContainedSecret =
+            raw.accessibleName.map { SecretRedactor.redact($0, knownSecrets: knownSecrets) != $0 } ?? false
+        let isSensitive = raw.isSensitive || htmlContainedSecret || nameContainedSecret
 
         let safeContrast = raw.contrast.flatMap { contrast -> PageDevToolsContrast? in
             guard (1...21).contains(contrast.ratio), let foreground = scrub(contrast.foreground, limit: 64),
@@ -458,11 +462,11 @@ public enum PageDevToolsScript {
             bounds: raw.bounds?.plausible,
             styles: cleanStyles,
             role: scrub(raw.role, limit: 64),
-            accessibleName: raw.isSensitive
+            accessibleName: isSensitive
                 ? raw.accessibleName.map { _ in SecretRedactor.placeholder } : scrub(raw.accessibleName, limit: 240),
             contrast: safeContrast,
             isPasswordOrVaultMasked: raw.isPasswordOrVaultMasked,
-            isSensitive: raw.isSensitive,
+            isSensitive: isSensitive,
             sourceMapURL: safeMapURL,
             error: scrub(raw.error, limit: 300))
     }
@@ -487,11 +491,12 @@ public enum PageDevToolsScript {
         else { return nil }
         guard pick.status == .picked else { return PageDevToolsPick(status: .cancelled) }
         guard let inspection = pick.inspection, inspection.found else { return nil }
+        let sanitized = sanitizeInspection(inspection, knownSecrets: knownSecrets, workspaceRoot: workspaceRoot)
         return PageDevToolsPick(
             status: .picked, continuePicking: pick.continuePicking,
-            crop: inspection.isPasswordOrVaultMasked || inspection.isSensitive ? nil : pick.crop?.plausible,
+            crop: sanitized.isPasswordOrVaultMasked || sanitized.isSensitive ? nil : pick.crop?.plausible,
             path: pick.path,
-            inspection: sanitizeInspection(inspection, knownSecrets: knownSecrets, workspaceRoot: workspaceRoot))
+            inspection: sanitized)
     }
 
     /// Truncates `text` safely to at most `maxBytes` UTF-8 bytes.
@@ -710,6 +715,8 @@ public enum PageDevToolsScript {
                 return null;
               };
 
+              const safePosInt = (v) => (typeof v === 'number' && Number.isSafeInteger(v) && v > 0 ? v : null);
+
               const parseStackFrame = (stack) => {
                 if (!stack) return null;
                 const text = typeof stack === 'string' ? stack : (typeof stack.stack === 'string' ? stack.stack : null);
@@ -722,12 +729,12 @@ public enum PageDevToolsScript {
                   // V8/Chromium: at Component (http://localhost:3000/src/App.tsx:12:5)
                   let m = /^at\\s+(?:async\\s+)?(?:([^\\s(]+)\\s+)?\\(?(.+?):(\\d+):(\\d+)\\)?$/.exec(line);
                   if (m) {
-                    return { name: m[1] || null, file: m[2], line: parseInt(m[3], 10), column: parseInt(m[4], 10) };
+                    return { name: m[1] || null, file: m[2], line: safePosInt(parseInt(m[3], 10)), column: safePosInt(parseInt(m[4], 10)) };
                   }
                   // JavaScriptCore/Safari: Component@http://localhost:3000/src/App.tsx:12:5
                   m = /^(?:([^@\\s]+)@)?(.+?):(\\d+):(\\d+)$/.exec(line);
                   if (m && (m[2].includes('/') || m[2].includes('.'))) {
-                    return { name: m[1] || null, file: m[2], line: parseInt(m[3], 10), column: parseInt(m[4], 10) };
+                    return { name: m[1] || null, file: m[2], line: safePosInt(parseInt(m[3], 10)), column: safePosInt(parseInt(m[4], 10)) };
                   }
                 }
                 return null;
@@ -756,8 +763,8 @@ public enum PageDevToolsScript {
                 if (ds && typeof ds.fileName === 'string') {
                   return {
                     file: ds.fileName,
-                    line: typeof ds.lineNumber === 'number' ? ds.lineNumber : null,
-                    column: typeof ds.columnNumber === 'number' ? ds.columnNumber : null,
+                    line: safePosInt(ds.lineNumber),
+                    column: safePosInt(ds.columnNumber),
                     rawURL: ds.fileName.startsWith('http') ? ds.fileName : null
                   };
                 }
@@ -843,8 +850,8 @@ public enum PageDevToolsScript {
                     const base = file.split('/').pop()?.replace(/\\.svelte$/i, '') || file;
                     const src = {
                       file,
-                      line: typeof meta.loc.line === 'number' ? meta.loc.line + 1 : null,
-                      column: typeof meta.loc.char === 'number' ? meta.loc.char + 1 : null
+                      line: typeof meta.loc.line === 'number' ? safePosInt(meta.loc.line + 1) : null,
+                      column: typeof meta.loc.char === 'number' ? safePosInt(meta.loc.char + 1) : null
                     };
                     if (!frames.length || frames[frames.length - 1].source?.file !== file) {
                       frames.push({ name: base, source: src });
@@ -1076,7 +1083,11 @@ public enum PageDevToolsScript {
                 let fallbackSource = null;
                 if (!fw?.source && dataSource) {
                   const m = /^(.+?)(?::(\\d+)(?::(\\d+))?)?$/.exec(dataSource);
-                  if (m) fallbackSource = { file: m[1], line: m[2] ? parseInt(m[2], 10) : null, column: m[3] ? parseInt(m[3], 10) : null };
+                  if (m) fallbackSource = {
+                    file: m[1],
+                    line: m[2] ? safePosInt(parseInt(m[2], 10)) : null,
+                    column: m[3] ? safePosInt(parseInt(m[3], 10)) : null
+                  };
                 }
                 const cs = getComputedStyle(el);
                 const rect = el.getBoundingClientRect();
@@ -1307,7 +1318,7 @@ public enum PageDevToolsScript {
           if (inspection.isPasswordOrVaultMasked || inspection.isSensitive) return null;
           if (globalThis.__ohmVaultDocumentFilled === true || showsSecret(document)) return null;
           const words = el.innerText || el.textContent || '';
-          if (redactText(words) !== words) return null;
+          if (redactText(words) !== words || /(?:password|passwd|pwd|secret|token|api[_-]?key|access[_-]?key)\s*[:=]\s*\S+/i.test(words)) return null;
           const rect = el.getBoundingClientRect();
           const scale = viewScale();
           const width = (window.visualViewport?.width || innerWidth) * scale;

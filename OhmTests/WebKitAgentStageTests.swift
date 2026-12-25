@@ -769,6 +769,44 @@ final class WebKitAgentStageTests: XCTestCase {
         XCTAssertEqual(plain.started, Date(timeIntervalSince1970: 1))
     }
 
+    func testEvaluateSanitizesNonFiniteNumbersWithoutCrashing() async throws {
+        let binding = WebKitEngineBinding()
+        let webView = BrowserDesktopWebView(frame: CGRect(x: 0, y: 0, width: 400, height: 300))
+        let loaded = NavigationWait()
+        webView.navigationDelegate = loaded
+        webView.loadHTMLString("<!doctype html><p>ok</p>", baseURL: URL(string: "https://example.com"))
+        await loaded.value()
+        let page = WebKitEnginePage(
+            id: UUID(), profileID: UUID(), webView: webView, contentRuleLists: [], ownsUserContentController: true)
+        binding.pages[page.id] = .init(value: page)
+        var results: [UUID: PageScriptEvaluated] = [:]
+        let agents = WebKitPageAgents(pages: binding.enginePages) { presentation in
+            if case .pageScriptEvaluated(let answer) = presentation { results[answer.evaluationID] = answer }
+        }
+        defer { agents.leave(page) }
+
+        func eval(_ source: String) async throws -> PageScriptEvaluated {
+            let id = UUID()
+            XCTAssertTrue(
+                agents.evaluate(
+                    EvaluatePageScript(pageID: page.id, evaluationID: id, source: source, world: .page)))
+            for _ in 0..<80 where results[id] == nil { try await Task.sleep(for: .milliseconds(25)) }
+            return try XCTUnwrap(results[id])
+        }
+
+        let topNaN = try await eval("return NaN;")
+        XCTAssertNil(topNaN.error)
+        XCTAssertEqual(topNaN.json, "null")
+
+        let nested = try await eval("return { bad: NaN, inf: Infinity, ok: 42 };")
+        XCTAssertNil(nested.error)
+        let data = try XCTUnwrap(nested.json?.data(using: .utf8))
+        let parsed = try XCTUnwrap(try JSONSerialization.jsonObject(with: data) as? [String: Any])
+        XCTAssertEqual(parsed["ok"] as? Int, 42)
+        XCTAssertTrue(parsed["bad"] is NSNull)
+        XCTAssertTrue(parsed["inf"] is NSNull)
+    }
+
     private func answer(_ webView: WKWebView) async throws -> [Any] {
         let answer = try await webView.callAsyncJavaScript(Self.probe, contentWorld: .page)
         return try XCTUnwrap(answer as? [Any])

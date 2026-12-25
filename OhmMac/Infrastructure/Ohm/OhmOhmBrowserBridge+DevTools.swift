@@ -97,7 +97,8 @@ extension OhmOhmBrowserBridge {
     /// Returns true only when AI/Ask is enabled and `tabID` is a non-private, non-hidden-copy,
     /// unlocked-Space tab on a strict loopback dev origin (`localhost`, `127.x.y.z`, `[::1]`, `*.localhost`).
     func shouldKeepTelemetryAlive(for tabID: UUID) -> Bool {
-        guard application.ohm.intelligence != nil,
+        guard OhmAIFeatures.shared.isEnabled,
+            application.ohm.intelligence != nil,
             hiddenCopies.page(tabID) == nil,
             !browser.isPrivateBrowsing,
             unlockedSpaceForDevTools(tabID) != nil,
