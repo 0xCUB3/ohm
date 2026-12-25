@@ -178,61 +178,50 @@ public enum BrowserFetchService {
                 state.finished = true
                 let continuation = state.continuation
                 state.continuation = nil
-                if state.blocked || state.truncated || state.statusRejected {
-                    return (continuation, .success(Self.snapshot(state)))
-                }
-                if state.callerCancelled {
-                    return (continuation, .failure(CancellationError()))
-                }
-                if let error {
-                    return (continuation, .failure(error))
-                }
-                return (continuation, .success(Self.snapshot(state)))
+                let result: Result<BoundedFetchResult, Error> =
+                    state.blocked || state.truncated || state.statusRejected
+                    ? .success(Self.snapshot(state))
+                    : state.callerCancelled
+                        ? .failure(CancellationError())
+                        : error.map(Result.failure) ?? .success(Self.snapshot(state))
+                return (continuation, result)
             }
-            pending?.0?.resume(returning: pending!.1)
+            if let pending, let continuation = pending.0 { continuation.resume(returning: pending.1) }
         }
 
         private func configureLimit(for response: URLResponse, finalURL: URL) {
             let http = response as? HTTPURLResponse
             let contentType = (http?.value(forHTTPHeaderField: "Content-Type") ?? "").lowercased()
             let status = http?.statusCode ?? 200
-            let lowerRaw = rawURL.lowercased()
-            let paths = [initialURL.path, finalURL.path]
-            let isBinaryHeaderOrPath =
-                contentType.contains("application/pdf") || lowerRaw.hasSuffix(".pdf")
-                || paths.contains { $0.lowercased().hasSuffix(".pdf") }
-                || contentType.contains("application/zip") || contentType.contains("application/x-zip")
-                || paths.contains { $0.lowercased().hasSuffix(".zip") }
+            let isBinary = BrowserFetchService.isBinaryHeaderOrPath(
+                contentType: contentType, paths: [initialURL.path, finalURL.path], rawURL: rawURL)
             bodyState.withLock { state in
                 state.response = response
-                if let textLimit = state.textLimit {
-                    if status < 400 && isBinaryHeaderOrPath {
-                        state.limit = state.maxLimit
-                        state.canUpgradeToBinary = false
-                    } else {
-                        state.limit = min(textLimit, state.maxLimit)
-                        state.canUpgradeToBinary = status < 400
-                    }
+                if let textLimit = state.textLimit, status >= 400 || !isBinary {
+                    state.limit = min(textLimit, state.maxLimit)
+                    state.canUpgradeToBinary = status < 400
                 } else {
                     state.limit = state.maxLimit
                     state.canUpgradeToBinary = false
                 }
                 if response.expectedContentLength > 0 {
-                    let initialReserve = min(Int(response.expectedContentLength), min(state.limit, 1 * 1024 * 1024))
+                    let cap = Int64(min(state.limit, 1_048_576))
+                    let initialReserve = Int(min(response.expectedContentLength, cap))
                     if initialReserve > 0 { state.data.reserveCapacity(initialReserve) }
                 }
             }
         }
 
         private func hasBinaryMagic(existing: Data, incoming: Data) -> Bool {
-            var prefix = [UInt8]()
-            prefix.reserveCapacity(5)
-            for byte in existing.prefix(5) { prefix.append(byte) }
-            if prefix.count < 5 {
-                for byte in incoming.prefix(5 - prefix.count) { prefix.append(byte) }
+            let e = existing.count
+            let total = e + incoming.count
+            guard total >= 4 else { return false }
+            func byte(_ i: Int) -> UInt8 {
+                i < e ? existing[existing.startIndex + i] : incoming[incoming.startIndex + i - e]
             }
-            if prefix.starts(with: BrowserFetchService.pdfMagic) { return true }
-            return prefix.starts(with: [0x50, 0x4B, 0x03, 0x04]) || prefix.starts(with: [0x50, 0x4B, 0x05, 0x06])
+            let (b0, b1, b2, b3) = (byte(0), byte(1), byte(2), byte(3))
+            if b0 == 0x50 && b1 == 0x4B && ((b2 == 0x03 && b3 == 0x04) || (b2 == 0x05 && b3 == 0x06)) { return true }
+            return total >= 5 && b0 == 0x25 && b1 == 0x50 && b2 == 0x44 && b3 == 0x46 && byte(4) == 0x2D
         }
 
         private func expireWaiter(id: UUID) {
@@ -440,7 +429,6 @@ public enum BrowserFetchService {
     private static let colspanRx = pattern(#"\bcolspan\s*=\s*["']?(\d+)"#)
     private static let specListRx = pattern(#"<dl\b[^>]*>((?:(?!<dl\b)[\s\S])*?)</dl\s*>"#)
     private static let specItemRx = pattern(#"<(dt|dd)\b[^>]*>([\s\S]*?)(?=<dt\b|<dd\b|</dt\s*>|</dd\s*>|$)"#)
-    private static let driveLetterRx = pattern(#"^[A-Za-z]:"#, options: [])
     private static let ddgResultLinkRx = pattern(#"<a\b[^>]*result-link[^>]*>[\s\S]*?</a>"#)
     private static let ddgHrefRx = pattern(#"href=["']([^"']+)["']"#)
     private static let ddgSnippetRx = pattern(#"<td\b[^>]*result-snippet[^>]*>([\s\S]*?)</td>"#)
@@ -524,11 +512,29 @@ public enum BrowserFetchService {
 
     // MARK: - Fetching
 
+    private static func lowercasedOrigins(_ origins: Set<String>?) -> Set<String>? {
+        guard let origins else { return nil }
+        return origins.allSatisfy { $0.utf8.allSatisfy { $0 < 65 || $0 > 90 } }
+            ? origins : Set(origins.map { $0.lowercased() })
+    }
+
+    private static func isZipHeaderOrPath(contentType: String, paths: [String]) -> Bool {
+        let type = contentType.lowercased()
+        return type.contains("application/zip") || type.contains("application/x-zip")
+            || paths.contains { $0.lowercased().hasSuffix(".zip") }
+    }
+
+    private static func isBinaryHeaderOrPath(contentType: String, paths: [String], rawURL: String) -> Bool {
+        contentType.contains("application/pdf") || rawURL.lowercased().hasSuffix(".pdf")
+            || paths.contains { $0.lowercased().hasSuffix(".pdf") }
+            || isZipHeaderOrPath(contentType: contentType, paths: paths)
+    }
+
     public static func fetchMany(
         urls: [String], maxChars: Int = 12_000, maxLinks: Int = 40, grep: String? = nil, offset: Int = 0,
         allowedOrigins: Set<String>? = nil
     ) async -> [FetchedPage] {
-        let origins = allowedOrigins.map { Set($0.map { $0.lowercased() }) }
+        let origins = lowercasedOrigins(allowedOrigins)
         return await urls.concurrentMap(maxConcurrency: maxBatchConcurrency) {
             await fetchOne(
                 rawURL: $0, maxChars: maxChars, maxLinks: maxLinks, grep: grep, offset: offset,
@@ -542,7 +548,7 @@ public enum BrowserFetchService {
     ) async -> FetchedPage {
         let budget = max(1_000, maxChars)
         let linkCap = offset > 0 ? 0 : max(5, maxLinks)
-        let origins = allowedOrigins.map { Set($0.map { $0.lowercased() }) }
+        let origins = lowercasedOrigins(allowedOrigins)
         guard let url = parseURL(rawURL), let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https"
         else { return page(rawURL, error: "Invalid http/https URL") }
         guard isOriginAllowed(url, allowedOrigins: origins),
@@ -681,6 +687,7 @@ public enum BrowserFetchService {
     ) -> (text: String, hitCount: Int, truncated: Bool) {
         let lines = text.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline)
         var out = ""
+        var outCount = 0
         var hits = 0
         var truncated = false
         for (i, line) in lines.enumerated() {
@@ -690,11 +697,12 @@ public enum BrowserFetchService {
             let end = min(lines.count - 1, i + contextAfter)
             let snippet = trim(normalize(lines[start...end].joined(separator: " ")))
             let entry = "\(label(i)) \(snippet)\n"
-            if used + out.count + entry.count > budget {
+            if used + outCount + entry.count > budget {
                 truncated = true
                 break
             }
             out += entry
+            outCount += entry.count
             hits += 1
         }
         return (out, hits, truncated)
@@ -800,12 +808,14 @@ public enum BrowserFetchService {
                     read.append(first)
                 }
                 out += "\n\n=== PDF MATCHES (\(grepTerms.joined(separator: " | "))) ===\n"
+                var outCount = out.count
                 for i in indices {
                     guard let pageText = doc.page(at: i)?.string, !pageText.isEmpty else { continue }
                     let matched = grepLines(
-                        in: pageText, terms: grepTerms, budget: budget, used: out.count, contextAfter: 2,
+                        in: pageText, terms: grepTerms, budget: budget, used: outCount, contextAfter: 2,
                         label: { _ in "[p.\(i + 1)]" }, normalize: { replacing(horizontalSpaceRx, in: $0, with: " ") })
                     out += matched.text
+                    outCount += matched.text.count
                     if matched.hitCount > 0 && read.last != i { read.append(i) }
                     if matched.truncated {
                         truncated = true
@@ -813,6 +823,7 @@ public enum BrowserFetchService {
                     }
                 }
             } else {
+                var outCount = out.count
                 for i in indices {
                     guard let pageText = SubprocessLifecycle.sanitizedNonEmpty(doc.page(at: i)?.string) else {
                         continue
@@ -820,8 +831,8 @@ public enum BrowserFetchService {
                     let cleanPage = replacing(
                         blankLinesRx, in: replacing(horizontalSpaceRx, in: pageText, with: " "), with: "\n\n")
                     let chunk = "\n--- Page \(i + 1) ---\n" + cleanPage
-                    if out.count + chunk.count > budget {
-                        let rem = max(0, budget - out.count - 1)
+                    if outCount + chunk.count > budget {
+                        let rem = max(0, budget - outCount - 1)
                         if rem > 40 {
                             out += String(chunk.prefix(rem)) + "…"
                             read.append(i)
@@ -830,6 +841,7 @@ public enum BrowserFetchService {
                         break
                     }
                     out += chunk
+                    outCount += chunk.count
                     read.append(i)
                 }
             }
@@ -856,7 +868,8 @@ public enum BrowserFetchService {
 
         private static func hiddenTextFindings(on page: PDFPage, number: Int) -> [PDFHiddenTextFinding] {
             guard let attributed = page.attributedString, attributed.length > 0 else { return [] }
-            let text = attributed.string as NSString
+            let rawText = attributed.string
+            let text = rawText as NSString
             var ink: PDFInkMap?
             func showsInk(_ range: NSRange) -> Bool {
                 if ink == nil { ink = PDFInkMap(page) }
@@ -866,7 +879,12 @@ public enum BrowserFetchService {
             var spans: [(range: NSRange, size: Double, kinds: [PDFHiddenTextFinding.Kind])] = []
             attributed.enumerateAttributes(in: NSRange(location: 0, length: attributed.length)) { attrs, range, _ in
                 let run = text.substring(with: range)
-                guard run.unicodeScalars.filter(CharacterSet.alphanumerics.contains).count >= 3 else { return }
+                var alnumCount = 0
+                for scalar in run.unicodeScalars where CharacterSet.alphanumerics.contains(scalar) {
+                    alnumCount += 1
+                    if alnumCount >= 3 { break }
+                }
+                guard alnumCount >= 3 else { return }
                 let size = pdfFontSize(attrs[.font]) ?? 12
                 let color = pdfColor(attrs[.foregroundColor])
                 var kinds: [PDFHiddenTextFinding.Kind] = size <= 2.5 ? [.tinyFont] : []
@@ -875,7 +893,7 @@ public enum BrowserFetchService {
                 }
                 if !kinds.isEmpty { spans.append((range, size, kinds)) }
             }
-            for match in aiBaitRx.matches(in: text as String, range: NSRange(location: 0, length: text.length)) {
+            for match in aiBaitRx.matches(in: rawText, range: NSRange(location: 0, length: text.length)) {
                 if let idx = spans.firstIndex(where: { NSLocationInRange(match.range.location, $0.range) }) {
                     if !spans[idx].kinds.contains(.promptInjection) { spans[idx].kinds.append(.promptInjection) }
                 } else if !showsInk(match.range) {
@@ -1034,8 +1052,10 @@ public enum BrowserFetchService {
         }
         let text = stripTags(replacing(blockTagRx, in: cleaned, with: "\n"))
             .split(whereSeparator: \.isNewline)
-            .map { $0.trimmingCharacters(in: .whitespaces) }
-            .filter { !$0.isEmpty }
+            .compactMap { line in
+                let trimmed = line.trimmingCharacters(in: .whitespaces)
+                return trimmed.isEmpty ? nil : trimmed
+            }
             .joined(separator: "\n")
 
         guard !structured.text.isEmpty, offset == 0 else {
@@ -1098,23 +1118,28 @@ public enum BrowserFetchService {
         }
         guard !rendered.isEmpty else { return ("", false) }
 
-        var out =
-            "=== STRUCTURED DATA (\(plural(tableCount, "table")), \(plural(listCount, "spec list"))) ==="
+        var out = "=== STRUCTURED DATA (\(plural(tableCount, "table")), \(plural(listCount, "spec list"))) ==="
+        var outCount = out.count
         var truncated = blocks.count > rendered.count && rendered.count >= maxStructuredTables
         for (index, blockText) in rendered.enumerated() {
             let chunk = "\n" + blockText
-            if out.count + chunk.count > maxChars {
+            if outCount + chunk.count > maxChars {
                 var partial = ""
+                var partialCount = 0
+                var partialLines = 0
                 for line in chunk.split(separator: "\n", omittingEmptySubsequences: false) {
-                    if out.count + partial.count + line.count + 1 > maxChars - 40 { break }
+                    if outCount + partialCount + line.count + 1 > maxChars - 40 { break }
                     partial += line + "\n"
+                    partialCount += line.count + 1
+                    if !line.isEmpty { partialLines += 1 }
                 }
-                if partial.split(separator: "\n").count > 2 { out += partial.dropLast() }
+                if partialLines > 2 { out += partial.dropLast() }
                 out += "\n(\(rendered.count - index) structured block(s) cut to fit)"
                 truncated = true
                 break
             }
             out += chunk
+            outCount += chunk.count
         }
         return (out, truncated)
     }
@@ -1145,12 +1170,12 @@ public enum BrowserFetchService {
                     cells.append(cleanCellText(rowNS.substring(with: cell.range(at: 3))))
                     if span > 1 {
                         spansWholeRow = true
-                        cells += Array(repeating: "", count: min(span, maxStructuredColumns) - 1)
+                        cells.append(contentsOf: repeatElement("", count: min(span, maxStructuredColumns) - 1))
                     }
                 }
                 guard cells.contains(where: { !$0.isEmpty }) else { continue }
                 let inHead = headRanges.contains { NSLocationInRange(row.range.location, $0) }
-                let filled = cells.filter { !$0.isEmpty }.count
+                let filled = cells.reduce(0) { $0 + ($1.isEmpty ? 0 : 1) }
                 block.rows.append(
                     .init(
                         cells: Array(cells.prefix(maxStructuredColumns)),
@@ -1233,9 +1258,12 @@ public enum BrowserFetchService {
             }
         } else {
             func markdownRow(_ cells: [String]) -> String {
-                let padded = cells + Array(repeating: "", count: max(0, columns - cells.count))
-                return "| " + padded.map { $0.replacingOccurrences(of: "|", with: "\\|") }.joined(separator: " | ")
-                    + " |"
+                var row = "|"
+                for i in 0..<columns {
+                    let cell = i < cells.count ? cells[i].replacingOccurrences(of: "|", with: "\\|") : ""
+                    row += " \(cell) |"
+                }
+                return row
             }
             var body = rows
             let header =
@@ -1271,7 +1299,10 @@ public enum BrowserFetchService {
                 return "control characters in name"
             }
             if path.hasPrefix("/") { return "absolute path" }
-            if BrowserFetchService.match(BrowserFetchService.driveLetterRx, in: path) != nil {
+            if let first = path.utf8.first, path.utf8.dropFirst().first == UInt8(ascii: ":"),
+                (UInt8(ascii: "A")...UInt8(ascii: "Z")).contains(first)
+                    || (UInt8(ascii: "a")...UInt8(ascii: "z")).contains(first)
+            {
                 return "drive-letter path"
             }
             return path.split(separator: "/", omittingEmptySubsequences: false).contains("..")
@@ -1283,9 +1314,7 @@ public enum BrowserFetchService {
         guard data.starts(with: [0x50, 0x4B, 0x03, 0x04]) || data.starts(with: [0x50, 0x4B, 0x05, 0x06]) else {
             return false
         }
-        let type = contentType.lowercased()
-        return type.contains("application/zip") || type.contains("application/x-zip")
-            || paths.contains { $0.lowercased().hasSuffix(".zip") }
+        return isZipHeaderOrPath(contentType: contentType, paths: paths)
     }
 
     static func inspectZipArchive(data: Data, budget: Int, grepTerms: [String] = []) -> (text: String, truncated: Bool)?
@@ -1298,7 +1327,7 @@ public enum BrowserFetchService {
         }
         guard let (entries, declaredCount) = data.withUnsafeBytes({ readZipCentralDirectory($0) }) else { return nil }
         let totalUncompressed = entries.reduce(0) { $0 + $1.uncompressedSize }
-        let unsafeCount = entries.filter { $0.unsafePathReason != nil }.count
+        let unsafeCount = entries.reduce(0) { $0 + ($1.unsafePathReason != nil ? 1 : 0) }
         var out =
             "ZIP archive (\(plural(declaredCount, "entry", "entries")), \(formatBytes(data.count)) compressed, "
             + "\(formatBytes(totalUncompressed)) uncompressed)\n"
@@ -1331,7 +1360,7 @@ public enum BrowserFetchService {
 
         out += "\nPreviews:\n"
         let perFileBudget = max(600, min(6_000, (budget - out.count) / previewable.count - 80))
-        var (inflatedTotal, truncated) = (0, false)
+        var (outCount, inflatedTotal, truncated) = (out.count, 0, false)
         for entry in previewable {
             let cap = entry.fileExtension == "pdf" ? zipMaxPDFBytesPerFile : zipMaxTextBytesPerFile
             guard inflatedTotal + min(cap, entry.uncompressedSize) <= zipMaxTotalInflatedBytes else {
@@ -1350,13 +1379,14 @@ public enum BrowserFetchService {
                 preview = "(could not decompress)"
             }
             let chunk = "--- \(displayName(entry.name)) ---\n\(preview)\n"
-            if out.count + chunk.count > budget {
-                let room = budget - out.count - 1
+            if outCount + chunk.count > budget {
+                let room = budget - outCount - 1
                 if room > 80 { out += String(chunk.prefix(room)) + "…" }
                 truncated = true
                 break
             }
             out += chunk
+            outCount += chunk.count
         }
         return (out, truncated)
     }
@@ -1444,7 +1474,7 @@ public enum BrowserFetchService {
                     readingFrom: { length in
                         let end = min(offset + length, compressed.count)
                         defer { offset = end }
-                        return end > offset ? compressed.subdata(in: (sliceStart + offset)..<(sliceStart + end)) : nil
+                        return end > offset ? compressed[(sliceStart + offset)..<(sliceStart + end)] : nil
                     })
             else { return nil }
             var output = Data()
@@ -1574,6 +1604,7 @@ public enum BrowserFetchService {
         guard s.contains("&") else { return s }
         let ns = s as NSString
         var out = ""
+        out.reserveCapacity(s.utf8.count)
         var cursor = 0
         for m in matches(entityRx, in: s) {
             out += ns.substring(with: NSRange(location: cursor, length: m.range.location - cursor))
