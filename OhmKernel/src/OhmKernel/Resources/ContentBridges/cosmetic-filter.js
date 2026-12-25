@@ -10,8 +10,13 @@
   // this many asks about names in a row, with nothing hidden for this
   // long. It looks sooner and gathers its asks for less time while the
   // page brings things to hide.
-  const sliceBudget = 4, maximumFruitless = 64, fruitlessAfter = 60000;
+  const sliceBudget = 4, maximumFruitless = 16, fruitlessAfter = 12000;
+  const fastSlowedFruitless = 32;
   const prompt = { look: 100, gather: 60 }, slowed = { look: 1000, gather: 500 };
+  // Backoff between consecutive trailing sweeps that collapse nothing, and
+  // how long mutations must settle before scanning all text nodes.
+  const sweepBackoff = [2000, 8000, 30000];
+  const textSweepQuietMs = 1000;
   // A page that changes this much of its document within this long, as
   // a script rebuilding a list does, is no longer recorded: the whole
   // document is looked at again after a rest. What it added and took
@@ -84,6 +89,8 @@
   // asked for; whether only the survey asked for it, and whether it is
   // already waiting for the page to be idle.
   let sweepAt = 0, sweepArmedAt = 0, sweepFirstAsk = 0, sweepTrailing = false, sweepQueued = false;
+  let emptySweeps = 0, loaded = document.readyState === "complete", pendingTextSweep = true;
+  let lastMutationAt = 0;
   const idle = globalThis.requestIdleCallback?.bind(globalThis) ?? null;
   // An element is read through the prototypes: a page's named form
   // controls shadow a form's own properties, so a form holding an
@@ -113,22 +120,25 @@
   function note(element) {
     const tag = tagOf.call(element);
     if (quiet.has(tag)) return;
-    sweepDue = true;
-    if (seenClasses.size + seenIds.size < maximumSeen) {
+    const needNames = seenClasses.size + seenIds.size < maximumSeen;
+    const names = needNames || !sweepDue ? attribute.call(element, "class") : null;
+    const id = needNames || !sweepDue ? attribute.call(element, "id") : null;
+    if (!sweepDue && ((id && slotWordPattern.test(id)) || (names && slotWordPattern.test(names)))) {
+      sweepDue = true;
+    }
+    if (needNames) {
       // The attribute's text, which costs less to read than the class list.
-      const names = attribute.call(element, "class");
       if (names) {
         for (const name of names.split(/\s+/)) {
           if (name && !seenClasses.has(name)) { seenClasses.add(name); pending.classes.push(name); }
         }
       }
-      const id = attribute.call(element, "id");
       if (id && !seenIds.has(id)) { seenIds.add(id); pending.ids.push(id); }
     }
     const kind = kinds[tag];
     const url = kind ? sourceOf(element) : null;
     if (!url) return;
-    if (collapsed.has(url)) { hide(element); sawHidden(); return; }
+    if (collapsed.has(url)) { hide(element); sawHidden(); sweepDue = true; return; }
     if (!seenResources.has(kind + " " + url) && seenResources.size < maximumSeen) {
       seenResources.add(kind + " " + url);
       pending.resources.push({ kind, url });
@@ -142,11 +152,18 @@
 
   function sawHidden() {
     fruitless = 0;
+    emptySweeps = 0;
     lastHidden = performance.now();
   }
 
   function pace() {
-    return fruitless >= maximumFruitless && performance.now() - lastHidden > fruitlessAfter ? slowed : prompt;
+    return fruitless >= fastSlowedFruitless
+      || (fruitless >= maximumFruitless && performance.now() - lastHidden > fruitlessAfter) ? slowed : prompt;
+  }
+
+  function sweepDelay() {
+    if (emptySweeps > 0) return sweepBackoff[Math.min(emptySweeps - 1, sweepBackoff.length - 1)];
+    return pace() === slowed ? 2000 : 500;
   }
 
   // The survey. The page's own work comes first: the observer only
@@ -218,8 +235,6 @@
       resurvey = false;
       queued = 0;
       observer.observe(document, watched);
-      // What went no longer shows, so a slot may be empty.
-      sweepDue = true;
       const root = document.documentElement;
       if (root) { look(root); roots.push(root); }
     }
@@ -260,11 +275,9 @@
     if (batchHead === batches.length) { batches = []; batchHead = 0; recordHead = 0; queued = 0; }
     if (pending.classes.length || pending.ids.length || pending.resources.length) schedule();
     if (procedural.length) rerunProcedural();
-    // Only a turn that looked at an element, saw one or text go, or saw
-    // an ad label arrive may have left a slot empty: text replaced in
-    // place and script churn, such as a ticking clock, never sweep the
-    // whole document.
-    if (sweepDue) { sweepDue = false; scheduleSweep(pace() === slowed ? 2000 : 500, true); }
+    // Only a turn that saw an ad-slot candidate, a removed carrier or
+    // slot child, or an ad label may have left a slot empty.
+    if (sweepDue) { sweepDue = false; scheduleSweep(sweepDelay(), true); }
     adopt();
     if (listed || roots.length || batchHead < batches.length || changed.size || resurvey) wake();
   }
@@ -297,7 +310,7 @@
           } else if (node.nodeType === 3) {
             if (node.data.length <= 120) {
               const text = node.data.trim();
-              if (text) { if (adLabel.test(text)) sweepDue = true; else textArrived = true; }
+              if (text) { if (adLabel.test(text)) { sweepDue = true; pendingTextSweep = true; } else textArrived = true; }
             } else {
               textArrived = true;
             }
@@ -306,10 +319,14 @@
         if (nodeHead % 32 === 0 && performance.now() >= end) return false;
       }
       // Once a sweep is due, what went no longer matters.
+      if (!sweepDue && removed.length && target.nodeType === 1 && insideSlot(target)) sweepDue = true;
       while (!sweepDue && removedHead < removed.length) {
         const node = removed[removedHead++];
         try {
-          if (node.nodeType === 1 ? !quiet.has(tagOf.call(node)) : node.nodeType === 3 && !textArrived && node.data.trim()) sweepDue = true;
+          if (node.nodeType === 1) {
+            const tag = tagOf.call(node);
+            if (kinds[tag] || namedAsSlot(node)) sweepDue = true;
+          }
         } catch (_) {}
         if (removedHead % 32 === 0 && performance.now() >= end) return false;
       }
@@ -330,6 +347,7 @@
   // a page that rebuilds its document over and over did meanwhile.
   function observed(records) {
     const now = performance.now();
+    lastMutationAt = now;
     if (now - burstStart > burstLimit.within) { burstStart = now; burst = 0; }
     burst += records.length;
     queued += records.length;
@@ -366,7 +384,7 @@
       if (freshTimer || stopped) return;
       freshTimer = setTimeout(() => {
         freshTimer = 0;
-        if (!stopped) { sawHidden(); wake(); }
+        if (!stopped) { pendingTextSweep = true; sawHidden(); wake(); }
       }, 50);
     };
     addEventListener("popstate", fresh);
@@ -377,7 +395,7 @@
 
   function schedule() {
     if (sendTimer || stopped) return;
-    if (performance.now() < openUntil) { send(); return; }
+    if (performance.now() < openUntil && fruitless < maximumFruitless) { send(); return; }
     const gather = pace().gather;
     sendTimer = setTimeout(() => whenIdle(send, gather), gather);
   }
@@ -653,6 +671,13 @@
     return !!cls && slotWordPattern.test(cls);
   }
 
+  function insideSlot(element) {
+    for (let node = element, level = 0; node && node.nodeType === 1 && node !== document.body && level < 4; node = parentOf.call(node), level++) {
+      if (namedAsSlot(node)) return true;
+    }
+    return false;
+  }
+
   function paints(element) {
     const box = element.getBoundingClientRect();
     return box.width > 2 && box.height > 2 && getComputedStyle(element).backgroundImage !== "none";
@@ -662,7 +687,6 @@
   // image, video, frame or control with a box, no image still to
   // load, and no background image, such as a banner drawn in CSS.
   function showsNothing(element) {
-    if (element.querySelector(lazy)) return false;
     const text = (element.innerText || "").trim();
     if (text && !adLabel.test(text)) return false;
     for (const inner of element.querySelectorAll(shown)) {
@@ -670,7 +694,7 @@
       const box = inner.getBoundingClientRect();
       if (box.width > 2 && box.height > 2) return false;
     }
-    if (paints(element)) return false;
+    if (getComputedStyle(element).backgroundImage !== "none") return false;
     const inner = element.getElementsByTagName("*");
     for (let index = 0; index < inner.length && index < 200; index++) {
       if (paints(inner[index])) return false;
@@ -679,15 +703,21 @@
   }
 
   function collapseIfEmpty(element) {
-    if (!element || swept.has(element) || element === document.body || element === document.documentElement) return;
-    if ((restores.get(element) ?? 0) >= maximumRestores) return;
+    if (!element || swept.has(element) || element === document.body || element === document.documentElement) return false;
+    if ((restores.get(element) ?? 0) >= maximumRestores) return false;
+    if (element.childElementCount === 0) {
+      const text = (element.textContent || "").trim();
+      if (text && !adLabel.test(text)) return false;
+    }
+    if (element.querySelector(lazy)) return false;
     const box = element.getBoundingClientRect();
-    if (box.height < 40 || box.width < 100 || !showsNothing(element)) return;
+    if (box.height < 40 || box.width < 100 || !showsNothing(element)) return false;
     swept.set(element, [element.style.getPropertyValue("display"), element.style.getPropertyPriority("display")]);
     sweptSlots.add(new WeakRef(element));
     slotObserver ??= new MutationObserver(slotsChanged);
     slotObserver.observe(element, slotWatch);
     hide(element);
+    return true;
   }
 
   // Shows a collapsed slot again once something it may show arrives
@@ -719,6 +749,7 @@
       if (other && swept.has(other)) slotObserver.observe(other, slotWatch); else sweptSlots.delete(reference);
     }
     restores.set(slot, (restores.get(slot) ?? 0) + 1);
+    emptySweeps = 0;
     try { slot.style.setProperty("display", kept[0], kept[1]); } catch (_) {}
     scheduleSweep(500);
   }
@@ -726,19 +757,40 @@
   function sweep() {
     sweepQueued = false;
     if (stopped || !blocking || !document.body) return;
+    if (!loaded && document.readyState === "complete") loaded = true;
+    let collapsedCount = 0;
     for (const element of document.body.querySelectorAll("[id],[class]")) {
-      try { if (namedAsSlot(element)) collapseIfEmpty(element); } catch (_) {}
+      try { if (namedAsSlot(element) && collapseIfEmpty(element)) collapsedCount++; } catch (_) {}
     }
-    const texts = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
-    while (texts.nextNode()) {
-      try {
-        const raw = texts.currentNode.data;
-        if (raw.length > 400 || !adLabel.test(raw.trim())) continue;
-        let holder = parentOf.call(texts.currentNode);
-        for (let level = 0; holder && level < 3; level++, holder = parentOf.call(holder)) {
-          if (holder.getBoundingClientRect().height >= 40) { collapseIfEmpty(holder); break; }
-        }
-      } catch (_) {}
+    const busy = resurvey || listed || roots.length || batchHead < batches.length;
+    const quiet = performance.now() - lastMutationAt >= textSweepQuietMs;
+    if (loaded && pendingTextSweep && !busy && quiet) {
+      pendingTextSweep = false;
+      const texts = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+      while (texts.nextNode()) {
+        try {
+          const raw = texts.currentNode.data;
+          if (raw.length > 400 || !adLabel.test(raw.trim())) continue;
+          let holder = parentOf.call(texts.currentNode);
+          for (let level = 0; holder && holder !== document.body && holder !== document.documentElement && level < 3; level++, holder = parentOf.call(holder)) {
+            if (swept.has(holder)) break;
+            if (holder.childElementCount === 0) {
+              const text = (holder.textContent || "").trim();
+              if (text && !adLabel.test(text)) continue;
+            }
+            if (holder.getBoundingClientRect().height >= 40) {
+              if (collapseIfEmpty(holder)) collapsedCount++;
+              break;
+            }
+          }
+        } catch (_) {}
+      }
+    }
+    if (collapsedCount > 0) {
+      sawHidden();
+    } else {
+      emptySweeps = Math.min(emptySweeps + 1, sweepBackoff.length);
+      if (loaded && pendingTextSweep) scheduleSweep(Math.max(textSweepQuietMs, sweepDelay()), true);
     }
   }
 
@@ -864,12 +916,18 @@
       collapseKnown();
       hides = true;
     }
-    if (hides) { sawHidden(); scheduleSweep(200); }
+    if (hides) { pendingTextSweep = true; sawHidden(); scheduleSweep(200); }
     if (firstAnswer) {
       clearTimeout(firstRetry);
       scheduleSweep(600);
-      if (document.readyState !== "complete") {
-        addEventListener("load", () => setTimeout(() => scheduleSweep(0), 1500), { once: true });
+      if (!loaded && document.readyState === "complete") loaded = true;
+      if (!loaded) {
+        addEventListener("load", () => {
+          loaded = true;
+          pendingTextSweep = true;
+          emptySweeps = 0;
+          setTimeout(() => scheduleSweep(0), 1500);
+        }, { once: true });
       }
       startSurvey();
     }

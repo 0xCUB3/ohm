@@ -426,6 +426,22 @@
       && wayInAddress.test(element.getAttribute("href").split(/[?#]/)[0]));
   };
 
+  const rawControlLabelOf = (control) => !control ? "" : textOf(
+    textOf(control.getAttribute("aria-label")) || textOf(labelledByOf(control)) || control.textContent
+      || control.value || control.title || ""
+  );
+
+  const mayBeWayIn = (element) => {
+    const href = element.getAttribute("href");
+    if (href && wayInAddress.test(href.split(/[?#]/)[0])) return true;
+    const rough = rawControlLabelOf(element).toLowerCase();
+    if (!rough) return false;
+    if (wayInNames.has(rough)) return true;
+    if (elsewhere.test(rough) && goingIn.test(rough)) return true;
+    // If hidden children could pad textContent, fall back to the exact check.
+    return element.childElementCount > 0 && Array.from(wayInNames).some((name) => rough.includes(name));
+  };
+
   // Either that, or a button that goes in with an account elsewhere.
   const isWayIn = (element) => {
     const name = nameOf(element);
@@ -455,15 +471,17 @@
     const login = document.querySelector("meta[name='user-login']")?.content;
     if (login) return textOf(login);
     if (document.getElementsByTagName("*").length > 3000) return null;
+    if (!(document.body?.textContent || "").includes("@")) return null;
     const emails = new Set((document.body?.innerText || "").split("\n").map(emailIn).filter(Boolean));
     return emails.size === 1 ? [...emails][0] : null;
   };
 
   const signInSight = (pressed) => {
-    const controls = everywhere(`${pressable}, form[action]`);
+    const roots = everyRoot();
+    const controls = queryRoots(roots, `${pressable}, form[action]`);
     const offersWayOut = controls.some((element) => wayOutAddress.test(element.getAttribute("href") || element.getAttribute("action") || ""));
-    const asks = !offersWayOut && (everywhere("input").some(isSignInField)
-      || controls.some((element) => element.localName !== "form" && isWayIn(element) && isShown(element)));
+    const asks = !offersWayOut && (queryRoots(roots, "input").some(isSignInField)
+      || controls.some((element) => element.localName !== "form" && mayBeWayIn(element) && isWayIn(element) && isShown(element)));
     return { asks, offersWayOut, account: accountShown(pressed) };
   };
 
@@ -477,9 +495,11 @@
     return { x: left + width / 2, y: top + height / 2 };
   };
 
-  const reportPress = (control) => post({
-    event: "press", trusted: true, signIn: signInSight(control), control: controlLabelOf(control) || undefined
-  });
+  const reportPress = (control) => {
+    const signIn = signInSight(control);
+    const label = signIn.asks || window !== window.top ? controlLabelOf(control) || undefined : undefined;
+    post({ event: "press", trusted: true, signIn, control: label });
+  };
 
   // The page's button for signing in with a provider: the very one pressed
   // before, one that leads to the provider, or one that names it anywhere a
@@ -1059,7 +1079,10 @@
     const target = elementFromEvent(event);
     if (!(target instanceof Element)) return;
     const pressed = target.closest(`${pressable}, li, [role='option'], [data-identifier]`);
-    if (pressed) reportPress(pressed);
+    if (pressed && (pressed.matches(pressable) || pressed.hasAttribute("data-identifier")
+        || pressed.closest("form") || (pressed.textContent || "").includes("@") || mayBeWayIn(pressed))) {
+      reportPress(pressed);
+    }
     const control = target.closest(
       "button, input[type='submit'], input[type='image'], input[type='button'], [role='button']"
     );
