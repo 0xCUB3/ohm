@@ -85,6 +85,8 @@ public actor ACPHarness: WarmSessionHarness {
             initialModelID = ACPHarness.currentModel(in: reply)
             resolvedModelID = initialModelID
             options = ConfigOption.all(in: reply)
+            appliedEffortValue = ACPHarness.effortOption(in: options)?.current?
+                .trimmingCharacters(in: .whitespacesAndNewlines)
         }
     }
 
@@ -447,18 +449,23 @@ public actor ACPHarness: WarmSessionHarness {
     }
 
     /// Sets one of the session's own settings, whose answer can change what the others offer.
+    /// Returns true when the agent replied with a refreshed `configOptions` list.
+    @discardableResult
     private nonisolated func set(
         _ optionID: String, to value: String, on session: inout WarmSession, in turn: TurnContext
-    ) async throws(CallError) {
+    ) async throws(CallError) -> Bool {
         let reply = try await call(
             "session/set_config_option", ["sessionId": session.sessionID, "configId": optionID, "value": value],
             on: &session.connection, in: turn)
         let options = ConfigOption.all(in: reply)
         if !options.isEmpty {
             session.options = options
-        } else if let index = session.options.firstIndex(where: { $0.id == optionID }) {
+            return true
+        }
+        if let index = session.options.firstIndex(where: { $0.id == optionID }) {
             session.options[index].current = value
         }
+        return false
     }
 
     /// Puts the session in the mode that has the agent ask, before every turn since a mode can change. An agent that
@@ -480,13 +487,15 @@ public actor ACPHarness: WarmSessionHarness {
     ) async throws(CallError) {
         try await applyGuard(to: &session, in: turn)
         let request = turn.request
-        let target = request.model == "default" ? session.initialModelID : request.model
-        if let model = target?.trimmingCharacters(in: .whitespacesAndNewlines),
-            !model.isEmpty, model != session.resolvedModelID
-        {
-            try await setModel(model, on: &session, in: turn)
+        let requested = request.model?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let target = requested == "default" ? session.initialModelID : requested
+        if let model = target, !model.isEmpty, model != session.resolvedModelID {
+            let refreshedOptions = try await setModel(model, on: &session, in: turn)
             session.resolvedModelID = model
-            session.appliedEffortValue = nil
+            session.appliedEffortValue =
+                refreshedOptions
+                ? Self.effortOption(in: session.options)?.current?.trimmingCharacters(in: .whitespacesAndNewlines)
+                : nil
         }
         guard let option = Self.effortOption(in: session.options), let id = option.id else { return }
         let offered = option.values.compactMap(HarnessReasoningEffort.init(rawValue:))
@@ -499,20 +508,22 @@ public actor ACPHarness: WarmSessionHarness {
     }
 
     /// Sets the model the way the session offers it, or with the older method some agents only have.
+    /// Returns true when the agent replied with a refreshed `configOptions` list.
     private nonisolated func setModel(
         _ model: String, on session: inout WarmSession, in turn: TurnContext
-    ) async throws(CallError) {
+    ) async throws(CallError) -> Bool {
         let older: [String: Any] = ["sessionId": session.sessionID, "modelId": model]
         guard let id = session.options.first(where: { $0.id == "model" || $0.category == "model" })?.id else {
             _ = try await call("session/set_model", older, on: &session.connection, in: turn)
-            return
+            return false
         }
         do throws(CallError) {
-            try await set(id, to: model, on: &session, in: turn)
+            return try await set(id, to: model, on: &session, in: turn)
         } catch {
             guard error.code != nil,
                 (try? await call("session/set_model", older, on: &session.connection, in: turn)) != nil
             else { throw error }
+            return false
         }
     }
 
@@ -649,8 +660,16 @@ public actor ACPHarness: WarmSessionHarness {
 
     static func currentModel(in session: [String: Any]) -> String? {
         let model = ConfigOption.all(in: session).first { $0.category == "model" || $0.id == "model" }
-        let id = model?.current ?? (session["models"] as? [String: Any])?["currentModelId"] as? String
-        return id?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let candidates: [String?] = [
+            model?.current,
+            (session["models"] as? [String: Any])?["currentModelId"] as? String,
+            session["currentModelId"] as? String,
+            session["modelId"] as? String,
+            session["model"] as? String,
+        ]
+        return candidates.lazy
+            .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .first { !$0.isEmpty }
     }
 
     static func effortOption(in options: [ConfigOption]) -> ConfigOption? {

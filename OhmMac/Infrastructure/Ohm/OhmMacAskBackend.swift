@@ -476,10 +476,12 @@ final class OhmMacAskBackend: BrowserAskBackend {
         }
         guard canContinue(threadID: request.threadID, turnID: request.turnID, active: false) else { return }
         let origin = browser.memoryOrigin(for: request)
-        let pageSpaceAllowed =
+        let isPageSpaceAllowed: () -> Bool = {
             request.page?.spaceID.map {
-                browser.allowsMemory(MemoryAccessContext(spaceID: $0.memorySpaceID, isPrivateSpace: false))
+                self.browser.allowsMemory(MemoryAccessContext(spaceID: $0.memorySpaceID, isPrivateSpace: false))
             } ?? true
+        }
+        let pageSpaceAllowed = isPageSpaceAllowed()
         let contextIsPrivate = origin.access.isPrivateSpace || !pageSpaceAllowed
         let policy = approvals.policy(
             threadID: request.threadID, turnID: request.turnID, access: origin.access, events: continuation)
@@ -490,6 +492,11 @@ final class OhmMacAskBackend: BrowserAskBackend {
             : (request.page?.tabs ?? []).map(\.id).filter {
                 $0 != targetTabID && browser.tabMetadata(for: $0, in: origin.spaceID).address != nil
             }
+        let prefetchTabID =
+            (!origin.access.isPrivateSpace && pageSpaceAllowed && request.page?.tabID == targetTabID)
+            ? request.page?.tabID : nil
+        var prefetchTask: Task<PrefetchedPageExcerpt?, Never>?
+        defer { prefetchTask?.cancel() }
         async let bundleTask = memory.assembleContext(for: origin.access, query: request.prompt)
         async let promptTask = Self.prompt(for: request)
         var working: UUID?
@@ -516,6 +523,16 @@ final class OhmMacAskBackend: BrowserAskBackend {
                     }
                     await self.prepareDispatcher(
                         host.dispatcher, for: [targetTabID].compactMap { $0 } + attachedTabIDs, request: request)
+                    // Start prefetch once prepareDispatcher sets attachedTabIDs and resets scope taint,
+                    // so it overlaps with workspace binding, transport setup, and memory assembly.
+                    if let prefetchTabID,
+                        self.canContinue(threadID: request.threadID, turnID: request.turnID),
+                        self.browser.allowsMemory(origin.access), isPageSpaceAllowed()
+                    {
+                        prefetchTask = Task {
+                            await host.dispatcher.prefetchPageContext(tabID: prefetchTabID, context: policy)
+                        }
+                    }
                     return true
                 },
                 onFailure: {
@@ -542,15 +559,17 @@ final class OhmMacAskBackend: BrowserAskBackend {
             transports[request.threadID]?.lastPrefetchedPage = nil
             transports[request.threadID]?.folder = nil
         }
-        let prefetchTabID =
-            (!origin.access.isPrivateSpace && request.page?.tabID == targetTabID) ? request.page?.tabID : nil
         guard canContinue(threadID: request.threadID, turnID: request.turnID), browser.allowsMemory(origin.access)
         else { return }
-        let pageExcerpt =
-            if let prefetchTabID {
-                await host.dispatcher.prefetchPageContext(tabID: prefetchTabID, context: policy)
-            } else { nil as PrefetchedPageExcerpt? }
-        guard canContinue(threadID: request.threadID, turnID: request.turnID) else { return }
+        let pageExcerpt: PrefetchedPageExcerpt?
+        if !origin.access.isPrivateSpace && isPageSpaceAllowed(), let prefetchTask {
+            pageExcerpt = await prefetchTask.value
+        } else {
+            prefetchTask?.cancel()
+            pageExcerpt = nil
+        }
+        guard canContinue(threadID: request.threadID, turnID: request.turnID), browser.allowsMemory(origin.access)
+        else { return }
         let bundle = await bundleTask
         guard canContinue(threadID: request.threadID, turnID: request.turnID), browser.allowsMemory(origin.access)
         else { return }

@@ -61,6 +61,7 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
     let hiddenCopies = OhmHiddenCopies()
     private var desks: [UUID: OhmPageDesk] = [:]
     private var frames: [UUID: [any EnginePageFrame]] = [:]
+    private var frameWalks: [UUID: [any EnginePageFrame]] = [:]
     private let personActivity = OhmPersonActivity()
     private var gates: [UUID: VisiblePageGate] = [:]
     var lastMoved: [UUID: ContinuousClock.Instant] = [:]
@@ -856,15 +857,27 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
         let found = await page.enginePage.agentFrames()
         frames[tabID] = found
         guard !found.isEmpty else { return snapshot }
+        let generation = snapshot.generation
+        let walkID = UUID()
+        frameWalks[walkID] = found
+        defer { frameWalks.removeValue(forKey: walkID) }
+        let parts = await withTaskGroup(of: (Int, String, OhmPageProbe.PageSnapshot?).self) { group in
+            for index in found.indices {
+                group.addTask {
+                    await self.snapshotFrame(
+                        walkID: walkID, index: index, generation: generation, interactiveOnly: interactiveOnly,
+                        showHidden: showHidden)
+                }
+            }
+            var collected: [(Int, String, OhmPageProbe.PageSnapshot?)] = []
+            collected.reserveCapacity(found.count)
+            for await item in group { collected.append(item) }
+            return collected.sorted { $0.0 < $1.0 }
+        }
         var (lines, refs) = ([snapshot.tree], snapshot.refs)
-        for (index, frame) in found.enumerated() {
-            guard
-                let part = try? await frameProbe(frame).snapshot(
-                    generation: snapshot.generation, interactiveOnly: interactiveOnly, showHidden: showHidden,
-                    selector: nil, rootRef: nil, previousTree: nil, frameBase: (index + 1) * PageRef.otherSiteFrames),
-                !part.tree.isEmpty
-            else { continue }
-            lines.append("# frame from \(frame.origin)\n\(part.tree)")
+        for (_, origin, part) in parts {
+            guard let part, !part.tree.isEmpty else { continue }
+            lines.append("# frame from \(origin)\n\(part.tree)")
             refs += part.refs
         }
         let tree = lines.joined(separator: "\n")
@@ -872,6 +885,26 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
             generation: snapshot.generation, url: snapshot.url, title: snapshot.title, origin: snapshot.origin,
             tree: tree, diff: ProbeScript.computeLineDiff(previous: trees[tabID], current: tree), refs: refs,
             truncated: snapshot.truncated)
+    }
+
+    private func snapshotFrame(
+        walkID: UUID, index: Int, generation: Int, interactiveOnly: Bool, showHidden: Bool
+    ) async -> (Int, String, OhmPageProbe.PageSnapshot?) {
+        guard let list = frameWalks[walkID], list.indices.contains(index) else { return (index, "", nil) }
+        let frame = list[index]
+        let part = try? await frameProbe(frame).snapshot(
+            generation: generation, interactiveOnly: interactiveOnly, showHidden: showHidden,
+            selector: nil, rootRef: nil, previousTree: nil, frameBase: (index + 1) * PageRef.otherSiteFrames)
+        return (index, frame.origin, part)
+    }
+
+    private func readFrame(
+        walkID: UUID, index: Int, maxChars: Int?, includesHidden: Bool
+    ) async -> (Int, String, OhmPageProbeExecutor.ReadPart?) {
+        guard let list = frameWalks[walkID], list.indices.contains(index) else { return (index, "", nil) }
+        let frame = list[index]
+        let part = try? await frameProbe(frame).read(maxChars: maxChars, includesHidden: includesHidden)
+        return (index, frame.origin, part)
     }
 
     private func frameScripts(of ref: PageRef?, tabID: UUID) -> OhmFrameScripts? {
@@ -909,17 +942,45 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
         let page = try page(tabID, reading: true)
         await settle(page)
         if let document = try await pdfText(of: page, options: options) { return document }
+        let initialEditors = options.offset > 0 ? await editors(of: page, tabID: tabID) : "[]"
         var content = try await probe(page).read(
             offset: options.offset, maxChars: options.maxChars, includesHidden: options.includesHidden,
-            fromTop: options.fromTop, editors: await editors(of: page, tabID: tabID))
+            fromTop: options.fromTop, editors: initialEditors)
+        if options.offset == 0,
+            content.blocks.contains(where: { $0.hasPrefix("Code editor. Only the lines on screen are known.") })
+        {
+            let modelJSON = await editors(of: page, tabID: tabID)
+            if modelJSON != "[]" {
+                content = try await probe(page).read(
+                    offset: options.offset, maxChars: options.maxChars, includesHidden: options.includesHidden,
+                    fromTop: options.fromTop, editors: modelJSON)
+            }
+        }
         if content.nextOffset == nil {
-            for frame in await page.enginePage.agentFrames() {
-                guard
-                    let part = try? await frameProbe(frame).read(
-                        maxChars: options.maxChars, includesHidden: options.includesHidden), !part.blocks.isEmpty
-                else { continue }
-                content.blocks += ["[Frame from \(frame.origin)]"] + part.blocks
-                content.links += part.links
+            let found = await page.enginePage.agentFrames()
+            if !found.isEmpty {
+                let maxChars = options.maxChars
+                let includesHidden = options.includesHidden
+                let walkID = UUID()
+                frameWalks[walkID] = found
+                defer { frameWalks.removeValue(forKey: walkID) }
+                let parts = await withTaskGroup(of: (Int, String, OhmPageProbeExecutor.ReadPart?).self) { group in
+                    for index in found.indices {
+                        group.addTask {
+                            await self.readFrame(
+                                walkID: walkID, index: index, maxChars: maxChars, includesHidden: includesHidden)
+                        }
+                    }
+                    var collected: [(Int, String, OhmPageProbeExecutor.ReadPart?)] = []
+                    collected.reserveCapacity(found.count)
+                    for await item in group { collected.append(item) }
+                    return collected.sorted { $0.0 < $1.0 }
+                }
+                for (_, origin, part) in parts {
+                    guard let part, !part.blocks.isEmpty else { continue }
+                    content.blocks += ["[Frame from \(origin)]"] + part.blocks
+                    content.links += part.links
+                }
             }
         }
         let known = application.vault.recentSecrets(forTab: tabID)
