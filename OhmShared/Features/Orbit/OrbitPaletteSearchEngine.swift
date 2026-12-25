@@ -3,7 +3,6 @@ import Observation
 
 // MARK: - Shared Navigation Row Mapping & Space-Lock Filtering
 
-/// Platform-agnostic navigation action produced by core `PaletteMatches` ranking.
 enum OrbitPaletteNavigationAction {
     case copyText(String)
     case switchToTab(UUID)
@@ -13,7 +12,6 @@ enum OrbitPaletteNavigationAction {
     case openAddress(String)
 }
 
-/// Platform-agnostic ranked-row model backed by `FaviconAssets`.
 struct OrbitPaletteNavigationItem: Identifiable {
     // MARK: - Variables
 
@@ -27,84 +25,55 @@ struct OrbitPaletteNavigationItem: Identifiable {
 
     // MARK: - Actions
 
-    static func stripWWW(_ host: String) -> String {
-        host.hasPrefix("www.") ? String(host.dropFirst(4)) : host
-    }
+    static func stripWWW(_ host: String) -> String { host.hasPrefix("www.") ? String(host.dropFirst(4)) : host }
 
     @MainActor
     static func map(
-        _ ranked: PaletteRankedRow,
-        favicons: FaviconAssets,
-        includeFolders: Bool
+        _ ranked: PaletteRankedRow, favicons: FaviconAssets, includeFolders: Bool
     ) -> OrbitPaletteNavigationItem? {
         let row = ranked.row
         let faviconData =
             row.tabID.flatMap { favicons.icon(of: $0)?.data }
             ?? row.iconTabIDs.lazy.compactMap { favicons.icon(of: $0)?.data }.first
         let host = row.address.flatMap { URL(string: $0)?.host() }.map(stripWWW)
-
+        func item(
+            _ title: String, _ sub: String?, _ symbol: String, _ icon: Data?, _ action: OrbitPaletteNavigationAction
+        ) -> OrbitPaletteNavigationItem {
+            Self(
+                id: ranked.id, title: title, subtitle: sub, symbol: symbol, faviconData: icon, kind: row.kind,
+                action: action)
+        }
         switch row.kind {
         case .calculation:
             guard case .paletteCopyMove(let copy) = ranked.primary.move else { return nil }
-            return Self(
-                id: ranked.id, title: row.title, subtitle: String(localized: "Copy"),
-                symbol: "equal", faviconData: nil, kind: row.kind, action: .copyText(copy.text)
-            )
-
+            return item(row.title, String(localized: "Copy"), "equal", nil, .copyText(copy.text))
         case .space:
-            guard case .paletteSpaceMove(let spaceMove) = ranked.primary.move else { return nil }
-            return Self(
-                id: ranked.id, title: row.title, subtitle: String(localized: "Space"),
-                symbol: "square.stack", faviconData: nil, kind: row.kind,
-                action: .switchToSpace(spaceMove.spaceID, spaceMove.commit)
-            )
-
+            guard case .paletteSpaceMove(let move) = ranked.primary.move else { return nil }
+            return item(
+                row.title, String(localized: "Space"), "square.stack", nil, .switchToSpace(move.spaceID, move.commit))
         case .tab, .pinnedTab, .savedTab:
             guard let tabID = row.tabID else { return nil }
-            return Self(
-                id: ranked.id, title: row.title.isEmpty ? (host ?? "Tab") : row.title,
-                subtitle: host, symbol: "globe", faviconData: faviconData,
-                kind: row.kind, action: .switchToTab(tabID)
-            )
-
+            return item(row.title.isEmpty ? host ?? "Tab" : row.title, host, "globe", faviconData, .switchToTab(tabID))
         case .folder:
             guard includeFolders, let tabID = row.tabID else { return nil }
-            return Self(
-                id: ranked.id, title: row.title,
-                subtitle: row.subtitle.isEmpty ? String(localized: "Folder") : row.subtitle,
-                symbol: row.symbol ?? "folder", faviconData: nil,
-                kind: row.kind, action: .switchToTab(tabID)
-            )
-
+            return item(
+                row.title, row.subtitle.isEmpty ? String(localized: "Folder") : row.subtitle, row.symbol ?? "folder",
+                nil, .switchToTab(tabID))
         case .archivedTab:
-            guard case .paletteCommitMove(let commitMove) = ranked.primary.move else { return nil }
-            return Self(
-                id: ranked.id, title: row.title,
-                subtitle: host ?? (row.subtitle.isEmpty ? nil : row.subtitle),
-                symbol: "archivebox", faviconData: faviconData,
-                kind: row.kind, action: .commitDirect(commitMove.commit)
-            )
-
+            guard case .paletteCommitMove(let move) = ranked.primary.move else { return nil }
+            return item(
+                row.title, host ?? (row.subtitle.isEmpty ? nil : row.subtitle), "archivebox", faviconData,
+                .commitDirect(move.commit))
         case .openAddress, .search, .searchSuggestion, .history:
-            let fallbackInput = row.address ?? row.title
-            let symbol: String =
-                switch row.kind {
-                case .openAddress: "globe"
-                case .history: "clock"
-                default: "magnifyingglass"
-                }
-            let subtitle: String? = (row.kind == .history) ? host : nil
+            let fallback = row.address ?? row.title
+            let symbol = row.kind == .openAddress ? "globe" : (row.kind == .history ? "clock" : "magnifyingglass")
             let action: OrbitPaletteNavigationAction =
-                if case .paletteCommitMove(let commitMove) = ranked.primary.move {
-                    .commitPick(commitMove.commit, fallbackInput: fallbackInput)
+                if case .paletteCommitMove(let move) = ranked.primary.move {
+                    .commitPick(move.commit, fallbackInput: fallback)
                 } else {
-                    .openAddress(fallbackInput)
+                    .openAddress(fallback)
                 }
-            return Self(
-                id: ranked.id, title: row.title, subtitle: subtitle,
-                symbol: symbol, faviconData: faviconData, kind: row.kind, action: action
-            )
-
+            return item(row.title, row.kind == .history ? host : nil, symbol, faviconData, action)
         default:
             return nil
         }
@@ -112,60 +81,44 @@ struct OrbitPaletteNavigationItem: Identifiable {
 
     @MainActor
     func isAllowed(
-        spaces: [SpaceModel],
-        shownSpace: SpaceModel?,
-        isSpaceLocked: (SpaceModel) -> Bool
+        spaces: [SpaceModel], shownSpace: SpaceModel?, isSpaceLocked: (SpaceModel) -> Bool
     ) -> Bool {
         guard let shownSpace, !isSpaceLocked(shownSpace) else { return false }
         let lockedSpaces = spaces.filter(isSpaceLocked)
         let unlockedSpaces = spaces.filter { !isSpaceLocked($0) }
         let lockedIDs = Set(lockedSpaces.map(\.id))
+        func isTabAllowed(_ tabID: UUID) -> Bool {
+            shownSpace.shownTab(tabID) != nil
+                || !lockedSpaces.contains { $0.tabs.model(tabID) != nil || $0.folders.model(tabID) != nil }
+        }
+        func isHistoryAllowed(_ url: String) -> Bool {
+            kind != .history
+                || unlockedSpaces.contains { $0.groupHistory.contains { $0.url == url } }
+                || !lockedSpaces.contains { $0.groupHistory.contains { $0.url == url } }
+        }
 
         switch action {
         case .switchToTab(let tabID):
-            return shownSpace.shownTab(tabID) != nil
-                || !lockedSpaces.contains { candidate in
-                    candidate.tabs.model(tabID) != nil || candidate.folders.model(tabID) != nil
-                }
+            return isTabAllowed(tabID)
         case .switchToSpace(let targetSpaceID, let commit):
             return !lockedIDs.contains(targetSpaceID) && !lockedIDs.contains(commit.origin.spaceID)
         case .commitDirect(let commit), .commitPick(let commit, _):
             guard !lockedIDs.contains(commit.origin.spaceID) else { return false }
             switch commit.target {
-            case .paletteArchiveTarget(let archiveTarget):
-                return !lockedSpaces.contains { candidate in
-                    candidate.archive.entries.contains { $0.tab.id == archiveTarget.tabID }
-                }
-            case .paletteTabTarget(let tabTarget):
-                return shownSpace.shownTab(tabTarget.tabID) != nil
-                    || !lockedSpaces.contains { candidate in
-                        candidate.tabs.model(tabTarget.tabID) != nil || candidate.folders.model(tabTarget.tabID) != nil
-                    }
-            case .paletteSpaceTarget(let spaceTarget):
-                return !lockedIDs.contains(spaceTarget.spaceID)
-            case .paletteAddressTarget(let addressTarget):
-                guard kind == .history else { return true }
-                return Self.isHistoryURLAllowed(
-                    addressTarget.address, lockedSpaces: lockedSpaces, unlockedSpaces: unlockedSpaces)
+            case .paletteArchiveTarget(let target):
+                return !lockedSpaces.contains { $0.archive.entries.contains { $0.tab.id == target.tabID } }
+            case .paletteTabTarget(let target):
+                return isTabAllowed(target.tabID)
+            case .paletteSpaceTarget(let target):
+                return !lockedIDs.contains(target.spaceID)
+            case .paletteAddressTarget(let target):
+                return isHistoryAllowed(target.address)
             }
         case .openAddress(let address):
-            guard kind == .history else { return true }
-            return Self.isHistoryURLAllowed(address, lockedSpaces: lockedSpaces, unlockedSpaces: unlockedSpaces)
+            return isHistoryAllowed(address)
         case .copyText:
             return true
         }
-    }
-
-    @MainActor
-    private static func isHistoryURLAllowed(
-        _ url: String,
-        lockedSpaces: [SpaceModel],
-        unlockedSpaces: [SpaceModel]
-    ) -> Bool {
-        if unlockedSpaces.contains(where: { $0.groupHistory.contains { $0.url == url } }) {
-            return true
-        }
-        return !lockedSpaces.contains(where: { $0.groupHistory.contains { $0.url == url } })
     }
 }
 
@@ -181,10 +134,8 @@ final class OrbitPaletteSearchEngine {
     private var rankedOrigin: PaletteOrigin?
     private var displayRevision = 0
 
-    /// Updated on every settled query for `rows(for:)` without invalidating SwiftUI
-    /// when the displayed rows, completion, and origin did not change.
+    /// Updated on every settled query without invalidating SwiftUI when visible state is unchanged.
     @ObservationIgnored private var lastQueryText: String = ""
-    /// The last suggestions a provider gave, and the words they were for.
     @ObservationIgnored private var answered: (text: String, suggestions: [String]) = ("", [])
     @ObservationIgnored private var lastRequest:
         (text: String, origin: PaletteOrigin, allowsCompletion: Bool, allowsRemoteSuggestions: Bool)?
@@ -194,10 +145,7 @@ final class OrbitPaletteSearchEngine {
     // MARK: - Actions
 
     func clear() {
-        sequence &+= 1
-        task?.cancel()
-        task = nil
-        lastRequest = nil
+        cancel()
         answered = ("", [])
         lastQueryText = ""
         if rankedOrigin != nil { rankedOrigin = nil }
@@ -213,39 +161,26 @@ final class OrbitPaletteSearchEngine {
     }
 
     func queryLocation(
-        text: String,
-        windowID: UUID,
-        spaceID: UUID,
-        tabID: UUID?,
-        pageID: UUID?,
-        core: OhmKernel,
-        allowsCompletion: Bool,
-        allowsRemoteSuggestions: Bool = true
+        text: String, windowID: UUID, spaceID: UUID, tabID: UUID?, pageID: UUID?, core: OhmKernel,
+        allowsCompletion: Bool, allowsRemoteSuggestions: Bool = true
     ) {
         let origin = PaletteOrigin(
-            windowID: windowID, spaceID: spaceID,
-            tabID: tabID, pageID: pageID, surface: .location
-        )
+            windowID: windowID, spaceID: spaceID, tabID: tabID, pageID: pageID, surface: .location)
         query(
-            text: text, origin: origin, core: core,
-            allowsCompletion: allowsCompletion, allowsRemoteSuggestions: allowsRemoteSuggestions
-        )
+            text: text, origin: origin, core: core, allowsCompletion: allowsCompletion,
+            allowsRemoteSuggestions: allowsRemoteSuggestions)
     }
 
     // A key event can arrive before ranking finishes for the new field value.
-    func rows(for text: String) -> [PaletteRankedRow] {
-        text == lastQueryText ? rankedRows : []
-    }
+    func rows(for text: String) -> [PaletteRankedRow] { text == lastQueryText ? rankedRows : [] }
 
-    /// Keep the panel mounted during a prefix edit. These rows are for
-    /// display only. Resolve every action through rows(for:) with live text.
+    /// Keep the panel mounted during a prefix edit; resolve actions through rows(for:) with live text.
     func displayRows(for text: String, origin: PaletteOrigin) -> [PaletteRankedRow] {
         _ = displayRevision
         guard rankedOrigin == origin else { return [] }
         return Self.isEdit(text, of: lastQueryText) ? rankedRows : rows(for: text)
     }
 
-    /// Whether `text` only adds to or takes from the end of `earlier`.
     private static func isEdit(_ text: String, of earlier: String) -> Bool {
         !text.isEmpty && !earlier.isEmpty && (text.hasPrefix(earlier) || earlier.hasPrefix(text))
     }
@@ -267,10 +202,7 @@ final class OrbitPaletteSearchEngine {
     }
 
     func query(
-        text: String,
-        origin: PaletteOrigin,
-        core: OhmKernel,
-        allowsCompletion: Bool,
+        text: String, origin: PaletteOrigin, core: OhmKernel, allowsCompletion: Bool,
         allowsRemoteSuggestions: Bool = true
     ) {
         let request = (text, origin, allowsCompletion, allowsRemoteSuggestions)
@@ -279,27 +211,19 @@ final class OrbitPaletteSearchEngine {
         sequence &+= 1
         let revision = sequence
         task?.cancel()
-
         let earlier = Self.isEdit(text, of: answered.text) && origin == rankedOrigin ? answered.suggestions : []
 
         @Sendable func rank(with remote: PaletteRemoteReply? = nil) async -> PaletteFrame? {
             let match = PaletteMatches(
-                origin: origin,
-                text: text,
-                narrowing: .paletteUnfiltered(PaletteUnfiltered()),
-                allowsCompletion: allowsCompletion,
-                pasteboard: nil,
-                remote: remote,
-                pageFacts: nil
-            )
+                origin: origin, text: text, narrowing: .paletteUnfiltered(PaletteUnfiltered()),
+                allowsCompletion: allowsCompletion, pasteboard: nil, remote: remote, pageFacts: nil)
             return await Task.detached(priority: .userInitiated) { try? core.query(match) }.value
         }
 
         task = Task { [weak self] in
             let initial = await rank()
             let address = allowsRemoteSuggestions ? initial?.suggestionAddress : nil
-            // What was suggested before the last letter stays until there is an answer for this one, so the list
-            // doesn't shrink and grow with every key.
+            // Retain the prior suggestions until the new reply lands so the list does not flicker.
             var frame = initial
             if let address, !earlier.isEmpty {
                 frame = await rank(with: PaletteRemoteReply(address: address, suggestions: earlier)) ?? initial
@@ -317,18 +241,13 @@ final class OrbitPaletteSearchEngine {
             let suggestions = await Self.suggestions(from: url, core: core)
             guard !Task.isCancelled, revision == self.sequence else { return }
             self.answered = (text, suggestions)
-            if suggestions.isEmpty && earlier.isEmpty {
+            guard suggestions != earlier else {
                 self.task = nil
                 return
             }
-            if !suggestions.isEmpty && suggestions == earlier {
-                self.task = nil
-                return
-            }
-            frame = initial
-            if !suggestions.isEmpty {
-                frame = await rank(with: PaletteRemoteReply(address: address, suggestions: suggestions)) ?? initial
-            }
+            frame =
+                suggestions.isEmpty
+                ? initial : await rank(with: PaletteRemoteReply(address: address, suggestions: suggestions)) ?? initial
             guard !Task.isCancelled, revision == self.sequence else { return }
             self.task = nil
             self.show(frame, for: text, origin: origin)
@@ -346,12 +265,9 @@ final class OrbitPaletteSearchEngine {
         if !sameOrigin { rankedOrigin = origin }
         if !sameRows { rankedRows = nextRows }
         if !sameCompletion { inlineCompletion = nextCompletion }
-        if sameOrigin && sameRows && sameCompletion && !wasPrefixEdit && !nextRows.isEmpty {
-            displayRevision &+= 1
-        }
+        if sameOrigin && sameRows && sameCompletion && !wasPrefixEdit && !nextRows.isEmpty { displayRevision &+= 1 }
     }
 
-    /// What the provider at `url` suggests, or nothing when it doesn't answer.
     private nonisolated static func suggestions(from url: URL, core: OhmKernel) async -> [String] {
         guard let data = try? await BrowserSearchSuggestionClient.shared.response(from: url), !data.isEmpty,
             data.count <= BrowserSearchSuggestionClient.maximumResponseByteCount

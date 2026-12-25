@@ -1,36 +1,21 @@
 import SwiftUI
 import UIKit
 
-/// What a page's sign-in field offers above the keyboard: saved passwords,
-/// passkeys and codes, an account from elsewhere the person signs in to the
-/// site with, or a strong password Ohm makes to the site's rules and saves.
-/// The system matches no site for an app without Apple's browser entitlement,
-/// so Ohm does. On iPad they are items of the system's own bar over the
-/// keyboard, which stays when a keyboard is attached; iPhone has no such bar,
-/// and gets Ohm's. A password the page signed in with is offered to be saved.
-///
-/// The page reports its fields and nothing more, and every rule is checked
-/// again when something fills.
+/// Offers saved logins, passkeys, codes, provider sign-ins, and strong passwords above the keyboard,
+/// re-checking every origin, Space-lock, and private-browsing rule at fill time.
 @MainActor
 final class MobilePageAutofill: PageAutofilling {
     // MARK: - Types
 
-    /// What the bar holds for the focused field.
     enum Offer: Equatable {
-        /// The accounts that sign in here, best first.
         case accounts([AutofillAccount])
-        /// A password Ohm makes.
         case newPassword
     }
 
     // MARK: - Static Variables
 
     private static let margin: CGFloat = 8
-    /// How often the field is looked at while the bar shows, since a page
-    /// doesn't say that the person went to a field that is no sign-in's.
     private static let watchInterval = Duration.milliseconds(500)
-    /// Whether the field that asked still holds the focus. The first look
-    /// remembers it.
     private static let focusScript = """
         let field = document.activeElement;
         while (field?.shadowRoot?.activeElement) field = field.shadowRoot.activeElement;
@@ -42,13 +27,11 @@ final class MobilePageAutofill: PageAutofilling {
     // MARK: - Variables
 
     private(set) weak var page: MobileBrowserPage?
-    /// Answers whether to save a password in the person's place, in tests.
     var answersInPlace: ((SavePasswordQuestion, @escaping @MainActor (SavePasswordQuestion.Answer) -> Void) -> Void)?
     private(set) var offer: Offer? { didSet { placeBar() } }
     var strongPassword: AutofillStrongPassword?
     var authenticator: any BrowserDeviceAuthenticating = SystemBrowserDeviceAuthenticator()
     var passkeyAuthenticator: any BrowserDeviceAuthenticating = SystemBrowserDeviceAuthenticator()
-    /// A page often asks after its field took the focus, so the bar follows.
     var passkeyRequest: PasskeyChoiceRequest? {
         didSet {
             guard passkeyRequest?.id != oldValue?.id, let request = page?.credentialState.fillRequest else { return }
@@ -60,21 +43,16 @@ final class MobilePageAutofill: PageAutofilling {
     private var requestID: UUID?
     private var candidateID: UUID?
     private var bar: UIView?
-    /// The offer among the items of the system's bar over an iPad's keyboard.
     private var group: UIBarButtonItemGroup?
     private var isFilling = false
     private var loading: Task<Void, Never>?
 
     // MARK: - Initializers
 
-    init(page: MobileBrowserPage) {
-        self.page = page
-    }
+    init(page: MobileBrowserPage) { self.page = page }
 
     // MARK: - Actions - Following
 
-    /// Follows the page's requests, submitted passwords and sign-ins from now
-    /// on.
     func start() {
         signIn.start()
         followState()
@@ -125,18 +103,15 @@ final class MobilePageAutofill: PageAutofilling {
     private func found(for request: BrowserCredentialFillRequest, from browser: BrowserStore) async -> Offer? {
         if takesNewPassword(request) { return .newPassword }
         let accounts =
-            if request.codeFields != nil {
-                await codeAccounts(for: request, from: browser)
-            } else {
-                AutofillAccount.ranked(
-                    await passkeys(for: request).map { AutofillAccount($0) }
-                        + logins(for: request, from: browser).map { AutofillAccount($0) }
-                        + providerSignIns(for: request, from: browser).map { AutofillAccount($0) }, for: request)
-            }
+            request.codeFields != nil
+            ? await codeAccounts(for: request, from: browser)
+            : AutofillAccount.ranked(
+                await passkeys(for: request).map(AutofillAccount.init)
+                    + logins(for: request, from: browser).map { AutofillAccount($0) }
+                    + providerSignIns(for: request, from: browser).map { AutofillAccount($0) }, for: request)
         return accounts.isEmpty ? nil : .accounts(accounts)
     }
 
-    /// Whether `request` asks for a password that is not made yet.
     private func takesNewPassword(_ request: BrowserCredentialFillRequest) -> Bool {
         request.codeFields == nil && request.passwordKind == .new
     }
@@ -148,17 +123,11 @@ final class MobilePageAutofill: PageAutofilling {
 
     // MARK: - Actions - Rules
 
-    /// The store whose logins `request` may be offered now, or nil when none
-    /// may: the field is in another site's frame or asks for something else,
-    /// the window is private, or the Space is locked or keeps no passwords.
     func store(offering request: BrowserCredentialFillRequest) -> BrowserStore? {
-        guard !request.isCrossOriginFrame, request.origin == request.topLevelOrigin
-        else { return nil }
+        guard !request.isCrossOriginFrame, request.origin == request.topLevelOrigin else { return nil }
         return openStore
     }
 
-    /// The store of the page's Space while its passwords may be used: not in
-    /// a private window, nor in a Space that is locked or keeps none.
     var openStore: BrowserStore? {
         guard let page, page.credentialSession.isEnabled,
             let browser = page.linkDestinationHost.browser ?? page.host?.browser, !browser.isPrivateBrowsing,
@@ -170,8 +139,6 @@ final class MobilePageAutofill: PageAutofilling {
 
     // MARK: - Actions - Filling
 
-    /// Signs in with `account`: with its passkey, password or code, once the
-    /// person verified themselves, or with its provider, who asks who they are.
     func take(_ account: AutofillAccount) async {
         guard !isFilling, let request = page?.credentialState.fillRequest else { return }
         isFilling = true
@@ -185,13 +152,11 @@ final class MobilePageAutofill: PageAutofilling {
             }
             hide()
         } catch BrowserCredentialSensitiveAccessError.authenticationDenied {
-            // The person changed their mind.
         } catch {
             postFailure()
         }
     }
 
-    /// Fills a password Ohm makes and saves for the form.
     func takeStrongPassword() async {
         guard !isFilling, let request = page?.credentialState.fillRequest, takesNewPassword(request) else { return }
         isFilling = true
@@ -209,7 +174,6 @@ final class MobilePageAutofill: PageAutofilling {
             BrowserNotice(message: String(localized: "Couldn’t fill this page."), systemImage: "key.fill"))
     }
 
-    /// No agent reads a page on iPhone or iPad.
     func keepFromAgents(_ secret: String) {}
 
     // MARK: - Actions - Bar
@@ -226,19 +190,16 @@ final class MobilePageAutofill: PageAutofilling {
             self.group = group
             return
         }
-        let content = UIHostingConfiguration {
+        let view = UIHostingConfiguration {
             MobileAutofillBar(
                 offer: offer,
                 take: { [weak self] account in Task { await self?.take(account) } },
                 takeStrongPassword: { [weak self] in Task { await self?.takeStrongPassword() } })
         }
-        .margins(.all, 0)
-        let view = content.makeContentView()
+        .margins(.all, 0).makeContentView()
         view.backgroundColor = .clear
         view.translatesAutoresizingMaskIntoConstraints = false
         webView.addSubview(view)
-        // With a keyboard of its own attached, Ohm's toolbar stays where the
-        // system's keyboard would be.
         let aboveKeyboard = view.bottomAnchor.constraint(
             equalTo: webView.keyboardLayoutGuide.topAnchor, constant: -Self.margin)
         aboveKeyboard.priority = .defaultHigh
@@ -246,14 +207,12 @@ final class MobilePageAutofill: PageAutofilling {
             view.leadingAnchor.constraint(equalTo: webView.safeAreaLayoutGuide.leadingAnchor),
             view.trailingAnchor.constraint(equalTo: webView.safeAreaLayoutGuide.trailingAnchor),
             view.bottomAnchor.constraint(
-                lessThanOrEqualTo: webView.bottomAnchor,
-                constant: -webView.obscuredContentInsets.bottom - Self.margin),
+                lessThanOrEqualTo: webView.bottomAnchor, constant: -webView.obscuredContentInsets.bottom - Self.margin),
             aboveKeyboard,
         ])
         bar = view
     }
 
-    /// The best account by its name, and a menu of all where there are more.
     private func items(for offer: Offer) -> [UIBarButtonItem] {
         guard case .accounts(let accounts) = offer, let best = accounts.first else {
             return [
@@ -264,10 +223,8 @@ final class MobilePageAutofill: PageAutofilling {
             ]
         }
         func action(_ account: AutofillAccount) -> UIAction {
-            UIAction(
-                title: account.title, subtitle: account.detail, image: UIImage(systemName: account.mark.symbol)
-            ) { [weak self] _ in
-                Task { await self?.take(account) }
+            UIAction(title: account.title, subtitle: account.detail, image: UIImage(systemName: account.mark.symbol)) {
+                [weak self] _ in Task { await self?.take(account) }
             }
         }
         guard accounts.count > 1 else { return [item(action(best))] }
@@ -277,7 +234,6 @@ final class MobilePageAutofill: PageAutofilling {
         return [item(action(best)), more]
     }
 
-    /// An item with its words beside its symbol, where the bar shows one or the other.
     private func item(_ action: UIAction) -> UIBarButtonItem {
         var look = UIButton.Configuration.plain()
         look.image = action.image
@@ -292,14 +248,9 @@ final class MobilePageAutofill: PageAutofilling {
         return UIBarButtonItem(customView: button)
     }
 
-    /// Takes the bar away.
-    func hide() {
-        offer = nil
-    }
+    func hide() { offer = nil }
 }
 
-/// The offered accounts side by side, best first; more than fit scroll. A new
-/// password's field has a strong password in their place.
 private struct MobileAutofillBar: View {
     // MARK: - Variables
 
@@ -313,9 +264,7 @@ private struct MobileAutofillBar: View {
                 switch offer {
                 case .accounts(let accounts):
                     ForEach(accounts, id: \.id) { account in
-                        capsule(account.mark.symbol) {
-                            take(account)
-                        } label: {
+                        capsule(account.mark.symbol, action: { take(account) }) {
                             VStack(alignment: .leading, spacing: 0) {
                                 Text(verbatim: account.title).font(.subheadline.weight(.medium))
                                 Text(verbatim: account.detail).font(.caption).foregroundStyle(.secondary)
@@ -330,10 +279,8 @@ private struct MobileAutofillBar: View {
             }
             .padding(.horizontal, 12)
         }
-        .scrollClipDisabled()
-        .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
-        .accessibilityElement(children: .contain)
-        .accessibilityLabel("AutoFill")
+        .scrollClipDisabled().scrollBounceBehavior(.basedOnSize, axes: .horizontal)
+        .accessibilityElement(children: .contain).accessibilityLabel("AutoFill")
         .accessibilityIdentifier("ohm-autofill-bar")
     }
 
@@ -345,12 +292,9 @@ private struct MobileAutofillBar: View {
                 Image(systemName: symbol).font(.body.weight(.semibold))
                 label.lineLimit(1)
             }
-            .padding(.horizontal, 14)
-            .frame(height: 46)
-            .contentShape(.capsule)
+            .padding(.horizontal, 14).frame(height: 46).contentShape(.capsule)
         }
-        .buttonStyle(.plain)
-        .glassEffect(.regular.interactive(), in: .capsule)
+        .buttonStyle(.plain).glassEffect(.regular.interactive(), in: .capsule)
         .accessibilityHint("Fills this page")
     }
 }
