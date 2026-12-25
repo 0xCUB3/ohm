@@ -122,15 +122,15 @@ public actor PiHarness: WarmSessionHarness {
           if (!path) return allowRoot;
           if (path !== path.trim()) return false;
           if (/^file:/i.test(path) || path.includes("://")) return false;
-          const variants = new Set([path]);
-          if (path.startsWith("@")) variants.add(path.slice(1));
-          for (const base of [...variants]) {
-            variants.add(base.normalize("NFD"));
-            variants.add(base.replace(/[\\u00A0\\u2000-\\u200A\\u202F\\u205F\\u3000]/g, " "));
-            variants.add(base.replace(/'/g, "\\u2019"));
-            variants.add(base.replace(/\\u2019/g, "'"));
-            variants.add(base.replace(/ (AM|PM)\\b/g, "\\u202F$1"));
-          }
+          const forms = (p) => {
+            const nfd = p.normalize("NFD");
+            return [p, p.replace(/ (AM|PM)\\./gi, "\\u202F$1."), nfd, p.replace(/'/g, "\\u2019"), nfd.replace(/'/g, "\\u2019")];
+          };
+          const variants = new Set(
+            [path, path.replace(/^@/, "")]
+              .flatMap((p) => [p, p.replace(/[\\u00A0\\u2000-\\u200A\\u202F\\u205F\\u3000]/g, " ")])
+              .flatMap(forms)
+          );
           for (const v of variants) {
             if (!v || /^file:/i.test(v) || v.includes("://") || !checkOne(v, allowRoot)) return false;
           }

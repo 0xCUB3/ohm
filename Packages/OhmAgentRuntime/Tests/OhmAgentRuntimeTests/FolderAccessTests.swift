@@ -327,7 +327,12 @@ struct FolderAccessTests {
             at: workspace.appendingPathComponent("dangling.txt"),
             withDestinationURL: outside.appendingPathComponent("escaped.txt"))
         try "secret".write(to: outside.appendingPathComponent("target.txt"), atomically: true, encoding: .utf8)
-        for linkName in [" notes.txt", "notes2.txt ", "@notes3.txt", "it\u{2019}s.txt"] {
+        try FileManager.default.createDirectory(
+            at: workspace.appendingPathComponent("x AM", isDirectory: true), withIntermediateDirectories: true)
+        for linkName in [
+            " notes.txt", "notes2.txt ", "@notes3.txt", "it\u{2019}s.txt",
+            "b 9\u{202F}am.png", "c 9\u{202F}AM.png", "d it\u{2019}s.txt", "x AM/f 9\u{202F}AM.png",
+        ] {
             try FileManager.default.createSymbolicLink(
                 at: workspace.appendingPathComponent(linkName),
                 withDestinationURL: outside.appendingPathComponent("target.txt"))
@@ -357,6 +362,10 @@ struct FolderAccessTests {
               trailingSpaceWrite: await probe("write", { path: "notes2.txt " }),
               atPrefixWrite: await probe("write", { path: "@notes3.txt" }),
               curlyApostropheRead: await probe("read", { path: "it's.txt" }),
+              lowerAmEdit: await probe("edit", { path: "b 9 am.png" }),
+              nbspAmRead: await probe("read", { path: "c 9\\u00A0AM.png" }),
+              nbspCurlyEdit: await probe("edit", { path: "d\\u00A0it's.txt" }),
+              folderAmEdit: await probe("edit", { path: "x AM/f 9 AM.png" }),
               traversalWrite: await probe("write", { path: "../outside/p.txt" }),
               bashCall: await probe("bash", { command: "echo hi" }),
             };
@@ -387,6 +396,10 @@ struct FolderAccessTests {
         #expect((autoOut["trailingSpaceWrite"] as? [String: Bool]) == ["prompted": true, "blocked": true])
         #expect((autoOut["atPrefixWrite"] as? [String: Bool]) == ["prompted": true, "blocked": true])
         #expect((autoOut["curlyApostropheRead"] as? [String: Bool]) == ["prompted": true, "blocked": true])
+        #expect((autoOut["lowerAmEdit"] as? [String: Bool]) == ["prompted": true, "blocked": true])
+        #expect((autoOut["nbspAmRead"] as? [String: Bool]) == ["prompted": true, "blocked": true])
+        #expect((autoOut["nbspCurlyEdit"] as? [String: Bool]) == ["prompted": true, "blocked": true])
+        #expect((autoOut["folderAmEdit"] as? [String: Bool]) == ["prompted": true, "blocked": true])
         #expect((autoOut["traversalWrite"] as? [String: Bool]) == ["prompted": true, "blocked": true])
         #expect((autoOut["bashCall"] as? [String: Bool]) == ["prompted": true, "blocked": true])
 
