@@ -6,9 +6,7 @@ import OhmCore
 import Security
 import Synchronization
 
-private func trimmedNonEmpty(_ raw: String?) -> String? {
-    SubprocessLifecycle.sanitizedNonEmpty(raw)
-}
+private func trimmedNonEmpty(_ raw: String?) -> String? { SubprocessLifecycle.sanitizedNonEmpty(raw) }
 
 private func isMissingFileError(_ error: Error) -> Bool {
     let ns = error as NSError
@@ -21,8 +19,7 @@ private func isMissingFileError(_ error: Error) -> Bool {
 
 private func posixLockError(_ code: Int32, path: String, label: String, action: String) -> NSError {
     NSError(
-        domain: NSPOSIXErrorDomain,
-        code: Int(code),
+        domain: NSPOSIXErrorDomain, code: Int(code),
         userInfo: [
             NSFilePathErrorKey: path,
             NSLocalizedDescriptionKey: "Failed to \(action) \(label) lock: \(String(cString: strerror(code)))",
@@ -31,11 +28,8 @@ private func posixLockError(_ code: Int32, path: String, label: String, action: 
 
 @discardableResult
 private func withFileLock<T>(
-    at lockURL: URL,
-    createDirectory: Bool = true,
-    label: String = "file",
-    directoryAttributes: [FileAttributeKey: Any]? = nil,
-    _ body: () throws -> T
+    at lockURL: URL, createDirectory: Bool = true, label: String = "file",
+    directoryAttributes: [FileAttributeKey: Any]? = nil, _ body: () throws -> T
 ) throws -> T {
     guard lockURL.isFileURL else { return try body() }
     let dir = lockURL.deletingLastPathComponent()
@@ -56,6 +50,10 @@ private func withFileLock<T>(
         throw posixLockError(errno, path: lockURL.path, label: label, action: "acquire")
     }
     return try body()
+}
+
+private func removeIfPresent(_ url: URL) throws {
+    do { try FileManager.default.removeItem(at: url) } catch  where isMissingFileError(error) {}
 }
 
 public enum AntigravityProfileSupport {
@@ -98,27 +96,21 @@ public enum AntigravityProfileSupport {
         (baseDirectory ?? defaultBaseDirectory)
             .appendingPathComponent("providers/antigravity/\(sanitizedInstanceSegment(instanceID))", isDirectory: true)
     }
-
     public static func acpDirectory(for profileDir: URL) -> URL {
         profileDir.appendingPathComponent("antigravity-acp", isDirectory: true)
     }
-
     public static func settingsFileURL(for profileDir: URL) -> URL {
         acpDirectory(for: profileDir).appendingPathComponent("settings.json")
     }
-
     public static func tokenFileURL(for profileDir: URL) -> URL {
         acpDirectory(for: profileDir).appendingPathComponent("antigravity-oauth-token")
     }
-
     public static func signedOutMarkerURL(for profileDir: URL) -> URL {
         acpDirectory(for: profileDir).appendingPathComponent(".signed-out")
     }
-
     public static func lockFileURL(for profileDir: URL) -> URL {
         profileDir.appendingPathComponent(".profile.lock")
     }
-
     public static func globalTokenFileURL(
         userHomeDirectory: URL = FileManager.default.homeDirectoryForCurrentUser
     ) -> URL {
@@ -145,27 +137,17 @@ public enum AntigravityProfileSupport {
     /// and the user has not explicitly signed out of this Ohm profile.
     @discardableResult
     public static func prepareProfile(
-        instanceID: String,
-        authMethod: String? = nil,
-        gcpProject: String? = nil,
-        gcpLocation: String? = nil,
-        baseDirectory: URL? = nil,
-        userHomeDirectory: URL = FileManager.default.homeDirectoryForCurrentUser
+        instanceID: String, authMethod: String? = nil, gcpProject: String? = nil, gcpLocation: String? = nil,
+        baseDirectory: URL? = nil, userHomeDirectory: URL = FileManager.default.homeDirectoryForCurrentUser
     ) -> URL {
         prepareProfileDirectory(
-            profileDirectory(for: instanceID, baseDirectory: baseDirectory),
-            authMethod: authMethod,
-            gcpProject: gcpProject,
-            gcpLocation: gcpLocation,
-            userHomeDirectory: userHomeDirectory)
+            profileDirectory(for: instanceID, baseDirectory: baseDirectory), authMethod: authMethod,
+            gcpProject: gcpProject, gcpLocation: gcpLocation, userHomeDirectory: userHomeDirectory)
     }
 
     @discardableResult
     public static func prepareProfileDirectory(
-        _ profileDir: URL,
-        authMethod: String? = nil,
-        gcpProject: String? = nil,
-        gcpLocation: String? = nil,
+        _ profileDir: URL, authMethod: String? = nil, gcpProject: String? = nil, gcpLocation: String? = nil,
         userHomeDirectory: URL = FileManager.default.homeDirectoryForCurrentUser
     ) -> URL {
         do {
@@ -175,11 +157,7 @@ public enum AntigravityProfileSupport {
                     do {
                         try fm.createDirectory(at: dir, withIntermediateDirectories: true, attributes: dirAttrs)
                         try fm.setAttributes(dirAttrs, ofItemAtPath: dir.path)
-                    } catch {
-                        logger.error(
-                            "Failed to prepare Antigravity directory \(dir.path, privacy: .public): \(error.localizedDescription, privacy: .public)"
-                        )
-                    }
+                    } catch { logError("prepare Antigravity directory \(dir.path)", error) }
                 }
                 if let data = settingsJSONData(
                     authMethod: normalizedAuthMethod(authMethod), gcpProject: gcpProject, gcpLocation: gcpLocation)
@@ -190,8 +168,7 @@ public enum AntigravityProfileSupport {
                 let globalTokenURL = globalTokenFileURL(userHomeDirectory: userHomeDirectory)
                 if !fm.fileExists(atPath: tokenURL.path),
                     !fm.fileExists(atPath: signedOutMarkerURL(for: profileDir).path),
-                    fm.fileExists(atPath: globalTokenURL.path),
-                    let data = try? Data(contentsOf: globalTokenURL)
+                    fm.fileExists(atPath: globalTokenURL.path), let data = try? Data(contentsOf: globalTokenURL)
                 {
                     writePrivate(data, to: tokenURL, label: "global token")
                 }
@@ -212,11 +189,7 @@ public enum AntigravityProfileSupport {
                     try? fm.createSymbolicLink(at: dest, withDestinationURL: source)
                 }
             }
-        } catch {
-            logger.error(
-                "Failed to lock Antigravity profile \(profileDir.path, privacy: .public): \(error.localizedDescription, privacy: .public)"
-            )
-        }
+        } catch { logError("lock Antigravity profile \(profileDir.path)", error) }
         return profileDir
     }
 
@@ -230,23 +203,18 @@ public enum AntigravityProfileSupport {
             let markerURL = signedOutMarkerURL(for: profileDir)
             try Data().write(to: markerURL, options: .atomic)
             try fm.setAttributes(fileAttrs, ofItemAtPath: markerURL.path)
-            do {
-                try fm.removeItem(at: tokenFileURL(for: profileDir))
-            } catch  where isMissingFileError(error) {}
+            try removeIfPresent(tokenFileURL(for: profileDir))
         }
     }
 
     public static func clearSignedOutMarkerOrThrow(profileDir: URL) throws {
         try withProfileLock(profileDir, createDirectory: false) {
-            do {
-                try FileManager.default.removeItem(at: signedOutMarkerURL(for: profileDir))
-            } catch  where isMissingFileError(error) {}
+            try removeIfPresent(signedOutMarkerURL(for: profileDir))
         }
     }
 
     public static func normalizedAuthMethod(_ raw: String?) -> String {
-        let valid = trimmedNonEmpty(raw).flatMap(AntigravityAuthMethod.init(rawValue:))
-        return (valid ?? .oauthPersonal).rawValue
+        (trimmedNonEmpty(raw).flatMap(AntigravityAuthMethod.init(rawValue:)) ?? .oauthPersonal).rawValue
     }
 
     public static func arguments(profileDir: URL, baseArguments: [String] = ["acp"]) -> [String] {
@@ -256,45 +224,35 @@ public enum AntigravityProfileSupport {
     }
 
     public static func environment(
-        profileDir: URL,
-        authMethod: String? = nil,
-        apiKey: String? = nil,
+        profileDir: URL, authMethod: String? = nil, apiKey: String? = nil,
         baseEnvironment: [String: String] = ProcessInfo.processInfo.environment
     ) -> [String: String] {
         let method = normalizedAuthMethod(authMethod)
-        var env: [String: String] = [
-            "GEMINI_HOME": profileDir.path,
-            "AGY_ACP_FORCE_FILE_STORAGE": "1",
-            "AGY_CLI_DISABLE_AUTO_UPDATE": "true",
-            "PYTHONUNBUFFERED": "1",
+        var env = [
+            "GEMINI_HOME": profileDir.path, "AGY_ACP_FORCE_FILE_STORAGE": "1",
+            "AGY_CLI_DISABLE_AUTO_UPDATE": "true", "PYTHONUNBUFFERED": "1",
         ]
         if method == AntigravityAuthMethod.oauthPersonal.rawValue {
             env["SSH_CONNECTION"] = trimmedNonEmpty(baseEnvironment["SSH_CONNECTION"]) ?? "127.0.0.1 0 127.0.0.1 0"
             env["AGY_CLI_FORCE_FILE_TOKEN_STORAGE"] = "1"
         }
-        if let cleanKey = trimmedNonEmpty(apiKey) {
-            if method == AntigravityAuthMethod.geminiAPIKey.rawValue {
-                env["GEMINI_API_KEY"] = cleanKey
-            } else if method == AntigravityAuthMethod.agentPlatform.rawValue {
-                env["GOOGLE_API_KEY"] = cleanKey
-            }
+        if method == AntigravityAuthMethod.geminiAPIKey.rawValue, let key = trimmedNonEmpty(apiKey) {
+            env["GEMINI_API_KEY"] = key
+        } else if method == AntigravityAuthMethod.agentPlatform.rawValue, let key = trimmedNonEmpty(apiKey) {
+            env["GOOGLE_API_KEY"] = key
         }
         return env
     }
 
     public static func probeAuth(
-        profileDir: URL,
-        authMethod: String? = nil,
-        gcpProject: String? = nil,
-        gcpLocation: String? = nil,
-        hasAPIKey: Bool = false,
-        userHomeDirectory: URL = FileManager.default.homeDirectoryForCurrentUser
+        profileDir: URL, authMethod: String? = nil, gcpProject: String? = nil, gcpLocation: String? = nil,
+        hasAPIKey: Bool = false, userHomeDirectory: URL = FileManager.default.homeDirectoryForCurrentUser
     ) -> (status: HarnessAuthStatus, detail: String?) {
         let fm = FileManager.default
         let method = AntigravityAuthMethod(rawValue: normalizedAuthMethod(authMethod)) ?? .oauthPersonal
         let checkToken = {
             // Signed-out marker is authoritative even if a stale profile token file remains.
-            if fm.fileExists(atPath: signedOutMarkerURL(for: profileDir).path) { return false }
+            guard !fm.fileExists(atPath: signedOutMarkerURL(for: profileDir).path) else { return false }
             return fm.fileExists(atPath: tokenFileURL(for: profileDir).path)
                 || fm.fileExists(atPath: globalTokenFileURL(userHomeDirectory: userHomeDirectory).path)
         }
@@ -302,27 +260,27 @@ public enum AntigravityProfileSupport {
         do {
             hasToken = try withProfileLock(profileDir, createDirectory: false, checkToken)
         } catch {
-            logger.error(
-                "Failed to lock Antigravity profile for auth probe: \(error.localizedDescription, privacy: .public)")
+            logError("lock Antigravity profile for auth probe", error)
             hasToken = checkToken()
         }
         switch method {
-        case .geminiAPIKey:
-            return hasAPIKey ? (.configured, "API key") : (.unauthenticated, nil)
+        case .geminiAPIKey: return hasAPIKey ? (.configured, "API key") : (.unauthenticated, nil)
         case .agentPlatform:
             if hasAPIKey { return (.configured, "API key") }
             if let project = trimmedNonEmpty(gcpProject), trimmedNonEmpty(gcpLocation) != nil {
                 return (.configured, "Vertex AI · \(project)")
             }
             return (.unauthenticated, nil)
-        case .oauthBusiness:
-            return hasToken ? (.authenticated, "Gemini Enterprise") : (.unauthenticated, nil)
-        case .oauthPersonal:
-            return hasToken ? (.authenticated, "Google account") : (.unauthenticated, nil)
+        case .oauthBusiness: return hasToken ? (.authenticated, "Gemini Enterprise") : (.unauthenticated, nil)
+        case .oauthPersonal: return hasToken ? (.authenticated, "Google account") : (.unauthenticated, nil)
         }
     }
 
     // MARK: - Helpers
+
+    private static func logError(_ message: String, _ error: Error) {
+        logger.error("Failed to \(message, privacy: .public): \(error.localizedDescription, privacy: .public)")
+    }
 
     private static func withProfileLock<T>(
         _ profileDir: URL, createDirectory: Bool = true, _ body: () throws -> T
@@ -339,11 +297,7 @@ public enum AntigravityProfileSupport {
         do {
             try data.write(to: url, options: .atomic)
             try FileManager.default.setAttributes(fileAttrs, ofItemAtPath: url.path)
-        } catch {
-            logger.error(
-                "Failed to write Antigravity \(label, privacy: .public): \(error.localizedDescription, privacy: .public)"
-            )
-        }
+        } catch { logError("write Antigravity \(label)", error) }
     }
 }
 
@@ -365,8 +319,7 @@ public enum ProviderSecretStoreError: LocalizedError, Sendable, Equatable {
 
     public var errorDescription: String? {
         switch self {
-        case .keychainFailure(let operation, let status):
-            return "Keychain \(operation) failed (OSStatus \(status))."
+        case .keychainFailure(let operation, let status): "Keychain \(operation) failed (OSStatus \(status))."
         }
     }
 }
@@ -384,17 +337,14 @@ public final class KeychainProviderSecretStore: ProviderSecretStore {
 
     private let service: String
 
-    public init(service: String = KeychainProviderSecretStore.defaultService) {
-        self.service = service
-    }
+    public init(service: String = KeychainProviderSecretStore.defaultService) { self.service = service }
 
     public func read(for providerID: String) -> String? {
         var query = baseQuery(for: providerID)
         query[kSecReturnData as String] = true
         query[kSecMatchLimit as String] = kSecMatchLimitOne
         var result: AnyObject?
-        guard SecItemCopyMatching(query as CFDictionary, &result) == errSecSuccess,
-            let data = result as? Data
+        guard SecItemCopyMatching(query as CFDictionary, &result) == errSecSuccess, let data = result as? Data
         else { return nil }
         return trimmedNonEmpty(String(data: data, encoding: .utf8))
     }
@@ -430,8 +380,7 @@ public final class KeychainProviderSecretStore: ProviderSecretStore {
 
     private func baseQuery(for providerID: String) -> [String: Any] {
         [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: service,
+            kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service,
             kSecAttrAccount as String: providerID,
         ]
     }
@@ -442,22 +391,13 @@ public final class KeychainProviderSecretStore: ProviderSecretStore {
 public final class InMemoryProviderSecretStore: ProviderSecretStore {
     private let secrets: Mutex<[String: String]>
 
-    public init(initial: [String: String] = [:]) {
-        self.secrets = Mutex(initial)
-    }
-
-    public func read(for providerID: String) -> String? {
-        secrets.withLock { $0[providerID] }
-    }
-
+    public init(initial: [String: String] = [:]) { self.secrets = Mutex(initial) }
+    public func read(for providerID: String) -> String? { secrets.withLock { $0[providerID] } }
     public func write(_ secret: String?, for providerID: String) throws {
         let trimmed = trimmedNonEmpty(secret)
         secrets.withLock { $0[providerID] = trimmed }
     }
-
-    public func delete(for providerID: String) throws {
-        secrets.withLock { _ = $0.removeValue(forKey: providerID) }
-    }
+    public func delete(for providerID: String) throws { secrets.withLock { _ = $0.removeValue(forKey: providerID) } }
 }
 
 public struct DiscoveredHarness: Sendable, Codable, Equatable, Identifiable {
@@ -483,24 +423,12 @@ public struct DiscoveredHarness: Sendable, Codable, Equatable, Identifiable {
     public let listedModels: [HarnessListedModel]
 
     public init(
-        name: String,
-        executablePath: String,
-        authStatus: HarnessAuthStatus,
-        providerID: String? = nil,
-        baseKindID: String? = nil,
-        version: String? = nil,
-        authDetail: String? = nil,
-        customArguments: [String]? = nil,
-        displayNameOverride: String? = nil,
-        authMethod: String? = nil,
-        homePath: String? = nil,
-        gcpProject: String? = nil,
-        gcpLocation: String? = nil,
-        hasAPIKey: Bool = false,
-        extraEnvironment: [String: String] = [:],
-        strippedEnvironmentKeys: Set<String> = [],
-        profileDirectoryPath: String? = nil,
-        listedModels: [HarnessListedModel] = []
+        name: String, executablePath: String, authStatus: HarnessAuthStatus, providerID: String? = nil,
+        baseKindID: String? = nil, version: String? = nil, authDetail: String? = nil, customArguments: [String]? = nil,
+        displayNameOverride: String? = nil, authMethod: String? = nil, homePath: String? = nil,
+        gcpProject: String? = nil, gcpLocation: String? = nil, hasAPIKey: Bool = false,
+        extraEnvironment: [String: String] = [:], strippedEnvironmentKeys: Set<String> = [],
+        profileDirectoryPath: String? = nil, listedModels: [HarnessListedModel] = []
     ) {
         self.name = name
         self.providerID = providerID ?? HarnessProviderDescriptor.canonicalID(for: name)
@@ -545,27 +473,21 @@ public struct DiscoveredHarness: Sendable, Codable, Equatable, Identifiable {
     /// whether a cached transport can safely be reused across turns.
     public func runtimeFingerprint(credentialEpoch: Int = 0) -> HarnessRuntimeFingerprint {
         var hasher = SHA256()
+        func feed(_ text: String, separator: UInt8) {
+            var copy = text
+            copy.withUTF8 { hasher.update(bufferPointer: UnsafeRawBufferPointer($0)) }
+            var byte = separator
+            withUnsafeBytes(of: &byte) { hasher.update(bufferPointer: $0) }
+        }
         for key in extraEnvironment.keys.sorted() {
-            hasher.update(data: Data(key.utf8))
-            hasher.update(data: Data([0]))
-            hasher.update(data: Data((extraEnvironment[key] ?? "").utf8))
-            hasher.update(data: Data([0xFF]))
+            feed(key, separator: 0)
+            feed(extraEnvironment[key] ?? "", separator: 0xFF)
         }
-        for key in strippedEnvironmentKeys.sorted() {
-            hasher.update(data: Data(key.utf8))
-            hasher.update(data: Data([0xFE]))
-        }
+        for key in strippedEnvironmentKeys.sorted() { feed(key, separator: 0xFE) }
         return HarnessRuntimeFingerprint(
-            providerID: providerID,
-            credentialEpoch: credentialEpoch,
-            executablePath: executablePath,
-            authMethod: authMethod,
-            homePath: homePath,
-            customArguments: customArguments,
-            gcpProject: gcpProject,
-            gcpLocation: gcpLocation,
-            hasAPIKey: hasAPIKey,
-            environmentDigest: Data(hasher.finalize()))
+            providerID: providerID, credentialEpoch: credentialEpoch, executablePath: executablePath,
+            authMethod: authMethod, homePath: homePath, customArguments: customArguments, gcpProject: gcpProject,
+            gcpLocation: gcpLocation, hasAPIKey: hasAPIKey, environmentDigest: Data(hasher.finalize()))
     }
 
     /// Constructs the on-demand CLI transport for this harness so `OhmMacAskBackend`, `ohm`, and `ohmd` share one factory.
@@ -600,8 +522,8 @@ public struct DiscoveredHarness: Sendable, Codable, Equatable, Identifiable {
                 let profileDir =
                     profileDirectoryPath.flatMap { $0.isEmpty ? nil : $0 }.map {
                         AntigravityProfileSupport.prepareProfileDirectory(
-                            URL(fileURLWithPath: $0, isDirectory: true),
-                            authMethod: authMethod, gcpProject: gcpProject, gcpLocation: gcpLocation)
+                            URL(fileURLWithPath: $0, isDirectory: true), authMethod: authMethod,
+                            gcpProject: gcpProject, gcpLocation: gcpLocation)
                     }
                     ?? AntigravityProfileSupport.prepareProfile(
                         instanceID: providerID, authMethod: authMethod, gcpProject: gcpProject, gcpLocation: gcpLocation
@@ -733,6 +655,8 @@ public enum HarnessDiscovery {
     ]
     private static let diskCacheURL = AntigravityProfileSupport.defaultBaseDirectory.appendingPathComponent(
         "harness-catalog-cache.json")
+    private static let diskDecoder = JSONDecoder()
+    private static let diskEncoder = JSONEncoder()
     private static let diskCacheState = Mutex<(loaded: Bool, cache: DiskCache)>((false, DiskCache()))
     private static let pathCache = Mutex<[String: (rcStamp: String, entries: [String])]>([:])
     private static let versionCache = Mutex<[String: (version: String?, expiresAt: Date)]>([:])
@@ -755,11 +679,8 @@ public enum HarnessDiscovery {
     }
 
     public static func scan(
-        homeDirectory: URL = FileManager.default.homeDirectoryForCurrentUser,
-        pathEntriesOverride: [String]? = nil,
-        customBinaryPaths: [String: String] = [:],
-        checkAuth: Bool = true,
-        useCache: Bool = true
+        homeDirectory: URL = FileManager.default.homeDirectoryForCurrentUser, pathEntriesOverride: [String]? = nil,
+        customBinaryPaths: [String: String] = [:], checkAuth: Bool = true, useCache: Bool = true
     ) -> HarnessDiscoveryReport {
         let home = homeDirectory.standardizedFileURL
         let shell = resolveLoginShell()
@@ -813,8 +734,7 @@ public enum HarnessDiscovery {
             pathCache.withLock { $0[pathKey]?.entries }
             ?? diskEntries.paths[pathKey].flatMap { $0.rcStamp == stamp ? $0.entries : nil }
             ?? assumedPATH(homeDirectory: home)
-        let harnesses = locate(in: pathEntries, homeDirectory: home, customBinaryPaths: customBinaryPaths).map {
-            item in
+        let harnesses = locate(in: pathEntries, homeDirectory: home, customBinaryPaths: customBinaryPaths).map { item in
             let key = knownKey(item)
             if let known = lastKnown.withLock({ $0[key] }) { return known }
             if let cached = diskEntries.entries[key], BinaryStamp(path: item.path)?.matches(cached) == true {
@@ -851,8 +771,7 @@ public enum HarnessDiscovery {
     }
 
     public static func captureLoginPATH(
-        shell: String = resolveLoginShell(),
-        homeDirectory: URL = FileManager.default.homeDirectoryForCurrentUser,
+        shell: String = resolveLoginShell(), homeDirectory: URL = FileManager.default.homeDirectoryForCurrentUser,
         useCache: Bool = true
     ) -> [String] {
         let home = homeDirectory.standardizedFileURL
@@ -893,10 +812,7 @@ public enum HarnessDiscovery {
     }
 
     public static func probeAuth(
-        providerID: String,
-        executablePath: String,
-        pathEntries: [String],
-        homePath: String? = nil
+        providerID: String, executablePath: String, pathEntries: [String], homePath: String? = nil
     ) -> (status: HarnessAuthStatus, detail: String?) {
         var env = environment(pathEntries: pathEntries)
         let expandedHome = expandTildePath(homePath)
@@ -911,8 +827,7 @@ public enum HarnessDiscovery {
         case "antigravity":
             return AntigravityProfileSupport.probeAuth(
                 profileDir: AntigravityProfileSupport.profileDirectory(for: providerID))
-        default:
-            return (.unknown, nil)
+        default: return (.unknown, nil)
         }
         do throws(ProbeFailure) {
             let result = try probe(
@@ -925,12 +840,9 @@ public enum HarnessDiscovery {
     }
 
     public static func expandTildePath(
-        _ raw: String?,
-        homeDirectory: URL = FileManager.default.homeDirectoryForCurrentUser
+        _ raw: String?, homeDirectory: URL = FileManager.default.homeDirectoryForCurrentUser
     ) -> String? {
-        guard let trimmed = trimmedNonEmpty(raw) else { return nil }
-        if trimmed == "~" { return homeDirectory.path }
-        return trimmed.hasPrefix("~/") ? homeDirectory.path + String(trimmed.dropFirst()) : trimmed
+        trimmedNonEmpty(raw).map { SubprocessLifecycle.expandingTilde($0, home: homeDirectory.path) }
     }
 
     public static func parseAuthDetail(providerID: String, output: String) -> String? {
@@ -946,8 +858,7 @@ public enum HarnessDiscovery {
             let line = trimmed.split(whereSeparator: \.isNewline).first.map(String.init) ?? trimmed
             guard let range = line.range(of: "Logged in using ", options: .caseInsensitive) else { return nil }
             return trimmedNonEmpty(String(line[range.upperBound...]))
-        default:
-            return nil
+        default: return nil
         }
     }
 
@@ -958,10 +869,7 @@ public enum HarnessDiscovery {
     }
 
     static func probe(
-        executable: String,
-        arguments: [String],
-        environment: [String: String]? = nil,
-        input: Data? = nil,
+        executable: String, arguments: [String], environment: [String: String]? = nil, input: Data? = nil,
         timeoutSeconds: TimeInterval
     ) throws(ProbeFailure) -> (exitCode: Int32, output: String) {
         let child: SubprocessLifecycle.SpawnedChild
@@ -983,85 +891,78 @@ public enum HarnessDiscovery {
         let pid = child.pid
         let outFD = child.stdout
         defer { close(outFD) }
-        guard SubprocessLifecycle.setNonBlocking(fd: outFD) else {
+        func failTimedOut() -> ProbeFailure {
             SubprocessLifecycle.terminateProcessGroup(pid: pid)
             SubprocessLifecycle.reap(pid: pid, blocking: true)
-            throw .timedOut
+            return .timedOut
         }
+        guard SubprocessLifecycle.setNonBlocking(fd: outFD) else { throw failTimedOut() }
 
         let maxOutputBytes = 2 * 1024 * 1024
         var output = Data()
-        var readBuf = [UInt8](repeating: 0, count: 8192)
         var stdoutOpen = true
         let clock = ContinuousClock()
         let deadline = SubprocessLifecycle.deadline(after: timeoutSeconds)
-
-        func drain(until limit: ContinuousClock.Instant) {
-            while stdoutOpen {
-                let n = readBuf.withUnsafeMutableBytes { Darwin.read(outFD, $0.baseAddress, $0.count) }
-                if n > 0 {
-                    let remaining = maxOutputBytes - output.count
-                    if remaining > 0 { output.append(contentsOf: readBuf[..<min(n, remaining)]) }
-                    if clock.now >= limit { break }
-                } else if n < 0, errno == EINTR {
-                    continue
-                } else if n < 0, errno == EAGAIN || errno == EWOULDBLOCK {
-                    break
-                } else {
-                    stdoutOpen = false
+        let status: Int32 = try withUnsafeTemporaryAllocation(of: UInt8.self, capacity: 8192) {
+            (readBuf) throws(ProbeFailure) in
+            func drain(until limit: ContinuousClock.Instant) {
+                while stdoutOpen {
+                    let n = Darwin.read(outFD, readBuf.baseAddress, readBuf.count)
+                    if n > 0 {
+                        let remaining = maxOutputBytes - output.count
+                        if remaining > 0 { output.append(contentsOf: readBuf[..<min(n, remaining)]) }
+                        if clock.now >= limit { break }
+                    } else if n < 0, errno == EINTR {
+                        continue
+                    } else if n < 0, errno == EAGAIN || errno == EWOULDBLOCK {
+                        break
+                    } else {
+                        stdoutOpen = false
+                    }
                 }
             }
-        }
-        func pollOnce(until limit: ContinuousClock.Instant, cap: Int64) -> Int32 {
-            var pfd = pollfd(fd: outFD, events: Int16(POLLIN), revents: 0)
-            return Darwin.poll(&pfd, 1, SubprocessLifecycle.remainingMilliseconds(until: limit, cap: cap))
-        }
+            func pollOnce(until limit: ContinuousClock.Instant, cap: Int64) -> Int32 {
+                var pfd = pollfd(fd: outFD, events: Int16(POLLIN), revents: 0)
+                return Darwin.poll(&pfd, 1, SubprocessLifecycle.remainingMilliseconds(until: limit, cap: cap))
+            }
+            func pollAndDrain(until limit: ContinuousClock.Instant, cap: Int64) -> Int32 {
+                let ready = pollOnce(until: limit, cap: cap)
+                if ready > 0 { drain(until: limit) } else if ready < 0, errno != EINTR { stdoutOpen = false }
+                return ready
+            }
 
-        var reapedStatus: Int32?
-        while reapedStatus == nil {
-            if clock.now >= deadline {
-                SubprocessLifecycle.terminateProcessGroup(pid: pid)
-                SubprocessLifecycle.reap(pid: pid, blocking: true)
-                throw .timedOut
+            var reapedStatus: Int32?
+            while reapedStatus == nil {
+                if clock.now >= deadline { throw failTimedOut() }
+                if stdoutOpen {
+                    _ = pollAndDrain(until: deadline, cap: 50)
+                } else {
+                    let ms = min(10, SubprocessLifecycle.remainingMilliseconds(until: deadline, cap: 50))
+                    usleep(useconds_t(ms) * 1000)
+                }
+                var waitStatus: Int32 = 0
+                let waited = waitpid(pid, &waitStatus, WNOHANG)
+                if waited == pid {
+                    reapedStatus = waitStatus
+                } else if waited < 0, errno != EINTR {
+                    break
+                }
             }
-            if stdoutOpen {
-                let ready = pollOnce(until: deadline, cap: 50)
-                if ready > 0 { drain(until: deadline) } else if ready < 0, errno != EINTR { stdoutOpen = false }
-            } else {
-                usleep(useconds_t(min(10, SubprocessLifecycle.remainingMilliseconds(until: deadline, cap: 50))) * 1000)
-            }
-            var status: Int32 = 0
-            let waited = waitpid(pid, &status, WNOHANG)
-            if waited == pid {
-                reapedStatus = status
-            } else if waited < 0, errno != EINTR {
-                break
-            }
-        }
-        guard let status = reapedStatus else {
-            SubprocessLifecycle.terminateProcessGroup(pid: pid)
-            SubprocessLifecycle.reap(pid: pid, blocking: true)
-            throw .timedOut
-        }
-        // Child exited before EOF (or with buffered output remaining): drain briefly without hanging on descendants.
-        let drainDeadline = clock.now.advanced(by: .milliseconds(20))
-        while stdoutOpen, clock.now < drainDeadline {
-            drain(until: drainDeadline)
-            if !stdoutOpen || clock.now >= drainDeadline { break }
-            let ready = pollOnce(until: drainDeadline, cap: 20)
-            if ready > 0 {
+            guard let reapedStatus else { throw failTimedOut() }
+            // Child exited before EOF (or with buffered output remaining): drain briefly without hanging on descendants.
+            let drainDeadline = clock.now.advanced(by: .milliseconds(20))
+            while stdoutOpen, clock.now < drainDeadline {
                 drain(until: drainDeadline)
-            } else if ready == 0 || errno != EINTR {
-                if ready == 0 { break }
-                stdoutOpen = false
+                if !stdoutOpen || clock.now >= drainDeadline { break }
+                if pollAndDrain(until: drainDeadline, cap: 20) == 0 { break }
             }
+            return reapedStatus
         }
         // Terminate before marking reaped so any descendant holding stdout open is cleaned up.
         SubprocessLifecycle.terminateProcessGroup(pid: pid)
         SubprocessLifecycle.reap(pid: pid)
         let signal = status & 0x7F
-        let exitCode = signal == 0 ? ((status >> 8) & 0xFF) : (128 + signal)
-        return (exitCode, String(decoding: output, as: UTF8.self))
+        return (signal == 0 ? ((status >> 8) & 0xFF) : (128 + signal), String(decoding: output, as: UTF8.self))
     }
 
     // MARK: - Helpers
@@ -1078,15 +979,12 @@ public enum HarnessDiscovery {
     private static func knownKey(_ item: Located) -> String { "\(item.descriptor.id)|\(item.path)" }
 
     private static func loadDiskCacheIfNeeded() {
-        let needsLoad = diskCacheState.withLock { !$0.loaded }
-        guard needsLoad else { return }
+        guard diskCacheState.withLock({ !$0.loaded }) else { return }
         var cache =
-            (try? Data(contentsOf: diskCacheURL)).flatMap { try? JSONDecoder().decode(DiskCache.self, from: $0) }
+            (try? Data(contentsOf: diskCacheURL)).flatMap { try? diskDecoder.decode(DiskCache.self, from: $0) }
             ?? DiskCache()
         cache.prune(now: Date())
-        diskCacheState.withLock { state in
-            if !state.loaded { state = (true, cache) }
-        }
+        diskCacheState.withLock { if !$0.loaded { $0 = (true, cache) } }
     }
 
     private static func updateDiskCache(_ mutate: (inout DiskCache) -> Void) {
@@ -1096,9 +994,9 @@ public enum HarnessDiscovery {
             state.cache.prune(now: Date())
             return state.cache
         }
-        guard let data = try? JSONEncoder().encode(snapshot) else { return }
-        let dir = diskCacheURL.deletingLastPathComponent()
-        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        guard let data = try? diskEncoder.encode(snapshot) else { return }
+        try? FileManager.default.createDirectory(
+            at: diskCacheURL.deletingLastPathComponent(), withIntermediateDirectories: true)
         try? PrivateFile.replace(diskCacheURL, with: data)
     }
 
@@ -1113,8 +1011,7 @@ public enum HarnessDiscovery {
                     environment: ProcessInfo.processInfo.environment.merging(["TERM": "dumb"]) { $1 },
                     timeoutSeconds: timeout)
                 let parts = answer?.output.components(separatedBy: mark) ?? []
-                let path = parts.count > 2 ? trimmedNonEmpty(parts[parts.count - 2]) : nil
-                if let path { return path }
+                if parts.count > 2, let path = trimmedNonEmpty(parts[parts.count - 2]) { return path }
             }
         }
         return nil
@@ -1159,12 +1056,8 @@ public enum HarnessDiscovery {
     }
 
     private static func discoverHarnesses(
-        in pathEntries: [String],
-        homeDirectory: URL,
-        customBinaryPaths: [String: String],
-        checkAuth: Bool,
-        useCache: Bool,
-        allowsDiskCache: Bool
+        in pathEntries: [String], homeDirectory: URL, customBinaryPaths: [String: String], checkAuth: Bool,
+        useCache: Bool, allowsDiskCache: Bool
     ) -> [DiscoveredHarness] {
         let found = locate(in: pathEntries, homeDirectory: homeDirectory, customBinaryPaths: customBinaryPaths)
         guard checkAuth, !found.isEmpty else {
@@ -1391,15 +1284,14 @@ public final class LocalProviderSettingsService: @unchecked Sendable {
     public static let catalogProviderIDs: [String] = [
         "codex", "claude", "antigravity", "pi", "opencode", "cursor", "grok", "kiro", "muse", "fx",
     ]
+    private static let catalogProviderIDSet = Set(catalogProviderIDs)
 
     public static var catalogEntries: [RemoteProviderCatalogEntry] {
         catalogProviderIDs.compactMap { id in
             guard let descriptor = builtInDescriptor(id) else { return nil }
             return RemoteProviderCatalogEntry(
-                id: id,
-                title: displayTitle(for: id, fallback: descriptor.displayName),
-                symbol: descriptor.symbolName,
-                defaultBinary: descriptor.binaryCandidates.first ?? id,
+                id: id, title: displayTitle(for: id, fallback: descriptor.displayName),
+                symbol: descriptor.symbolName, defaultBinary: descriptor.binaryCandidates.first ?? id,
                 defaultArguments: defaultArguments(for: id, descriptor: descriptor),
                 supportsCustomArguments: descriptor.supportsCustomArguments)
         }
@@ -1435,8 +1327,7 @@ public final class LocalProviderSettingsService: @unchecked Sendable {
     // MARK: - Initializers
 
     public init(
-        storageURL: URL = LocalProviderSettingsService.defaultStorageURL,
-        antigravityBaseDirectory: URL? = nil,
+        storageURL: URL = LocalProviderSettingsService.defaultStorageURL, antigravityBaseDirectory: URL? = nil,
         userHomeDirectory: URL = FileManager.default.homeDirectoryForCurrentUser,
         secretStore: (any ProviderSecretStore)? = nil,
         scanOverride: (@Sendable ([String: String], Bool) -> HarnessDiscoveryReport)? = nil
@@ -1489,9 +1380,7 @@ public final class LocalProviderSettingsService: @unchecked Sendable {
     public func apply(_ patch: RemoteProviderSettingsPatch, forceRefresh: Bool = false)
         -> RemoteProviderSettingsSnapshot
     {
-        do {
-            return try applyOrThrow(patch, forceRefresh: forceRefresh)
-        } catch {
+        do { return try applyOrThrow(patch, forceRefresh: forceRefresh) } catch {
             Self.logger.error(
                 "Failed to apply provider settings patch: \(error.localizedDescription, privacy: .public)")
             return snapshot(forceRefresh: forceRefresh)
@@ -1512,8 +1401,9 @@ public final class LocalProviderSettingsService: @unchecked Sendable {
                     if let write = change.secretWrite {
                         let previous = secretStore.read(for: write.providerID)
                         try secretStore.write(write.value, for: write.providerID)
-                        let wasUnmigrated = unmigratedPlaintextProviderIDs.remove(write.providerID) != nil
-                        writtenSecret = (write.providerID, previous, wasUnmigrated)
+                        writtenSecret = (
+                            write.providerID, previous, unmigratedPlaintextProviderIDs.remove(write.providerID) != nil
+                        )
                     }
                     do {
                         try writeConfigUnlocked(config)
@@ -1658,7 +1548,7 @@ public final class LocalProviderSettingsService: @unchecked Sendable {
 
     private static func customPaths(in config: MacProviderSettingsData) -> [String: String] {
         config.providers.reduce(into: [:]) { result, pair in
-            if catalogProviderIDs.contains(pair.key), let trimmed = trimmedNonEmpty(pair.value.customBinaryPath) {
+            if catalogProviderIDSet.contains(pair.key), let trimmed = trimmedNonEmpty(pair.value.customBinaryPath) {
                 result[pair.key] = trimmed
             }
         }
@@ -1698,24 +1588,30 @@ public final class LocalProviderSettingsService: @unchecked Sendable {
     }
 
     private static func applyFields(of patch: RemoteProviderSettingsPatch, to entry: inout ProviderUserConfig) {
-        if let v = patch.displayNameOverride { entry.displayNameOverride = trimmedNonEmpty(v) }
-        if let v = patch.defaultModelID { entry.defaultModelID = trimmedNonEmpty(v) }
-        if let v = patch.defaultEffortID { entry.defaultEffortID = trimmedNonEmpty(v) }
-        if let v = patch.customBinaryPath { entry.customBinaryPath = trimmedNonEmpty(v) }
+        func assign(_ dst: inout String?, _ src: String?) { if let src { dst = trimmedNonEmpty(src) } }
+        assign(&entry.displayNameOverride, patch.displayNameOverride)
+        assign(&entry.defaultModelID, patch.defaultModelID)
+        assign(&entry.defaultEffortID, patch.defaultEffortID)
+        assign(&entry.customBinaryPath, patch.customBinaryPath)
         if let v = patch.customArguments { entry.customArguments = v.isEmpty ? nil : v }
-        if let v = patch.authMethod { entry.authMethod = trimmedNonEmpty(v) }
-        if let v = patch.homePath { entry.homePath = trimmedNonEmpty(v) }
-        if let v = patch.gcpProject { entry.gcpProject = trimmedNonEmpty(v) }
-        if let v = patch.gcpLocation { entry.gcpLocation = trimmedNonEmpty(v) }
-        if let v = patch.apiKey { entry.apiKey = trimmedNonEmpty(v) }
+        assign(&entry.authMethod, patch.authMethod)
+        assign(&entry.homePath, patch.homePath)
+        assign(&entry.gcpProject, patch.gcpProject)
+        assign(&entry.gcpLocation, patch.gcpLocation)
+        assign(&entry.apiKey, patch.apiKey)
+    }
+
+    private static func effectiveAuthMethod(baseKindID: String, raw: String?) -> String? {
+        baseKindID == "antigravity" ? AntigravityProfileSupport.normalizedAuthMethod(raw) : raw
+    }
+
+    private static func homeEnvKey(for baseKindID: String) -> String? {
+        baseKindID == "codex" ? "CODEX_HOME" : baseKindID == "claude" ? "CLAUDE_CONFIG_DIR" : nil
     }
 
     private func resolvedHarness(
-        id: String,
-        userConfig: ProviderUserConfig,
-        discoveredByID: [String: DiscoveredHarness],
-        discoveryPATH: [String] = [],
-        asksAgents: Bool = true
+        id: String, userConfig: ProviderUserConfig, discoveredByID: [String: DiscoveredHarness],
+        discoveryPATH: [String] = [], asksAgents: Bool = true
     ) -> DiscoveredHarness? {
         let baseKindID = userConfig.baseKindID ?? id
         let validCustomPath = HarnessDiscovery.expandTildePath(
@@ -1728,9 +1624,7 @@ public final class LocalProviderSettingsService: @unchecked Sendable {
         let profileDir =
             baseKindID == "antigravity"
             ? AntigravityProfileSupport.profileDirectory(for: id, baseDirectory: antigravityBaseDirectory) : nil
-        let effectiveAuthMethod =
-            baseKindID == "antigravity"
-            ? AntigravityProfileSupport.normalizedAuthMethod(userConfig.authMethod) : userConfig.authMethod
+        let effectiveAuthMethod = Self.effectiveAuthMethod(baseKindID: baseKindID, raw: userConfig.authMethod)
         let expandedHome = HarnessDiscovery.expandTildePath(userConfig.homePath, homeDirectory: userHomeDirectory)
         let (extraEnv, strippedKeys): ([String: String], Set<String>) =
             if let profileDir {
@@ -1739,8 +1633,8 @@ public final class LocalProviderSettingsService: @unchecked Sendable {
                         profileDir: profileDir, authMethod: effectiveAuthMethod, apiKey: userConfig.apiKey),
                     AntigravityProfileSupport.strippedEnvironmentKeys
                 )
-            } else if let expandedHome, baseKindID == "codex" || baseKindID == "claude" {
-                ([baseKindID == "codex" ? "CODEX_HOME" : "CLAUDE_CONFIG_DIR": expandedHome], [])
+            } else if let expandedHome, let envKey = Self.homeEnvKey(for: baseKindID) {
+                ([envKey: expandedHome], [])
             } else {
                 ([:], [])
             }
@@ -1751,7 +1645,7 @@ public final class LocalProviderSettingsService: @unchecked Sendable {
                     profileDir: profileDir, authMethod: effectiveAuthMethod, gcpProject: userConfig.gcpProject,
                     gcpLocation: userConfig.gcpLocation, hasAPIKey: hasAPIKey, userHomeDirectory: userHomeDirectory)
             } else if let base {
-                if scanOverride == nil, baseKindID == "codex" || baseKindID == "claude", let expandedHome {
+                if scanOverride == nil, Self.homeEnvKey(for: baseKindID) != nil, let expandedHome {
                     homeSignIn(
                         baseKindID, executablePath: executablePath, home: expandedHome, discoveryPATH: discoveryPATH,
                         asksAgent: asksAgents)
@@ -1775,7 +1669,8 @@ public final class LocalProviderSettingsService: @unchecked Sendable {
             } ?? (base != nil ? (userConfig.customArguments ?? base?.customArguments) : rawBaseArgs)
 
         let name =
-            baseKindID == "custom" ? URL(fileURLWithPath: executablePath).lastPathComponent : (base?.name ?? baseKindID)
+            baseKindID == "custom"
+            ? URL(fileURLWithPath: executablePath).lastPathComponent : (base?.name ?? baseKindID)
         return DiscoveredHarness(
             name: name, executablePath: executablePath, authStatus: resolvedAuth.status, providerID: id,
             baseKindID: baseKindID, version: base?.version, authDetail: resolvedAuth.detail,
@@ -1788,9 +1683,7 @@ public final class LocalProviderSettingsService: @unchecked Sendable {
     }
 
     private func buildSnapshot(
-        config: MacProviderSettingsData,
-        report: HarnessDiscoveryReport,
-        asksAgents: Bool = true,
+        config: MacProviderSettingsData, report: HarnessDiscoveryReport, asksAgents: Bool = true,
         isRefreshing: Bool = false
     ) -> RemoteProviderSettingsSnapshot {
         let byID = Dictionary(report.harnesses.map { ($0.providerID, $0) }, uniquingKeysWith: { first, _ in first })
@@ -1812,51 +1705,38 @@ public final class LocalProviderSettingsService: @unchecked Sendable {
                         } ?? false
                     return catalogModels.map { model in
                         let isDefault = hasSavedMatch ? (model.id == userConfig.defaultModelID) : model.isDefault
-                        let effortID = (isDefault ? userConfig.defaultEffortID : nil) ?? model.defaultEffort.rawValue
+                        let effort = (isDefault ? userConfig.defaultEffortID : nil) ?? model.defaultEffort.rawValue
                         return RemoteProviderModel(
                             id: model.id, title: model.name,
                             efforts: model.efforts.map { RemoteProviderEffort(id: $0.rawValue, title: $0.title) },
-                            defaultEffortID: effortID, isDefault: isDefault)
+                            defaultEffortID: effort, isDefault: isDefault)
                     }
                 } ?? []
             let baseTitle = Self.displayTitle(for: baseKindID, fallback: descriptor?.displayName ?? "Custom ACP")
-            let isBuiltInInstalled = Self.catalogProviderIDs.contains(id) && byID[id] != nil
-            let effectiveAuthMethod =
-                baseKindID == "antigravity"
-                ? AntigravityProfileSupport.normalizedAuthMethod(userConfig.authMethod) : userConfig.authMethod
+            let isBuiltInInstalled = Self.catalogProviderIDSet.contains(id) && byID[id] != nil
             let status = RemoteProviderStatus(
                 id: id, baseKindID: baseKindID,
                 title: trimmedNonEmpty(userConfig.displayNameOverride) ?? baseTitle,
                 displayNameOverride: userConfig.displayNameOverride,
                 symbol: descriptor?.symbolName ?? "terminal",
-                isInstalled: resolved != nil, isEnabled: userConfig.isEnabled,
-                version: resolved?.version,
-                authStatus: (resolved?.authStatus ?? .unavailable).rawValue,
-                authDetail: resolved?.authDetail,
-                signInHint: descriptor?.signInHint,
-                detectedBinaryPath: resolved?.executablePath,
+                isInstalled: resolved != nil, isEnabled: userConfig.isEnabled, version: resolved?.version,
+                authStatus: (resolved?.authStatus ?? .unavailable).rawValue, authDetail: resolved?.authDetail,
+                signInHint: descriptor?.signInHint, detectedBinaryPath: resolved?.executablePath,
                 customBinaryPath: userConfig.customBinaryPath,
                 defaultArguments: descriptor.map { Self.defaultArguments(for: baseKindID, descriptor: $0) } ?? [],
                 customArguments: userConfig.customArguments,
                 supportsCustomArguments: descriptor?.supportsCustomArguments ?? true,
                 isRemovable: userConfig.isAdded || !isBuiltInInstalled,
-                defaultModelID: userConfig.defaultModelID,
-                defaultEffortID: userConfig.defaultEffortID,
-                authMethod: effectiveAuthMethod,
-                homePath: userConfig.homePath,
-                gcpProject: userConfig.gcpProject,
-                gcpLocation: userConfig.gcpLocation,
-                hasAPIKey: trimmedNonEmpty(userConfig.apiKey) != nil,
-                models: models)
+                defaultModelID: userConfig.defaultModelID, defaultEffortID: userConfig.defaultEffortID,
+                authMethod: Self.effectiveAuthMethod(baseKindID: baseKindID, raw: userConfig.authMethod),
+                homePath: userConfig.homePath, gcpProject: userConfig.gcpProject, gcpLocation: userConfig.gcpLocation,
+                hasAPIKey: trimmedNonEmpty(userConfig.apiKey) != nil, models: models)
             titleModels += catalog.titleModels(of: status, listed: listed)
             return status
         }
         return RemoteProviderSettingsSnapshot(
-            checkedAt: Date(),
-            defaultProviderID: config.defaultProviderID,
-            providers: statuses,
-            catalog: Self.catalogEntries,
-            isRefreshing: isRefreshing,
+            checkedAt: Date(), defaultProviderID: config.defaultProviderID, providers: statuses,
+            catalog: Self.catalogEntries, isRefreshing: isRefreshing,
             // The cheapest first where catalogs have prices, else as each provider ranks its own.
             titleModels: titleModels.enumerated().sorted { ($0.element.cost, $0.offset) < ($1.element.cost, $1.offset) }
                 .map(\.element.model),
@@ -1914,8 +1794,7 @@ public final class LocalProviderSettingsService: @unchecked Sendable {
     {
         var decoded: MacProviderSettingsData
         do {
-            let data = try Data(contentsOf: storageURL)
-            decoded = try configDecoder.decode(MacProviderSettingsData.self, from: data)
+            decoded = try configDecoder.decode(MacProviderSettingsData.self, from: Data(contentsOf: storageURL))
         } catch  where isMissingFileError(error) {
             return MacProviderSettingsData()
         } catch {
@@ -1970,10 +1849,9 @@ public final class LocalProviderSettingsService: @unchecked Sendable {
         try FileManager.default.createDirectory(
             at: storageURL.deletingLastPathComponent(), withIntermediateDirectories: true)
         var scrubbed = config
-        for id in Array(scrubbed.providers.keys) {
+        for (id, entry) in config.providers {
             if unmigratedPlaintextProviderIDs.contains(id) {
-                let rawKey = scrubbed.providers[id]?.apiKey ?? ""
-                scrubbed.providers[id]?.apiKey = migrateLegacyKey(id: id, rawKey: rawKey).scrubbedKey
+                scrubbed.providers[id]?.apiKey = migrateLegacyKey(id: id, rawKey: entry.apiKey ?? "").scrubbedKey
             } else {
                 scrubbed.providers[id]?.apiKey = nil
             }
