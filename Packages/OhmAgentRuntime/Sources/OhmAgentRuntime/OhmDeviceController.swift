@@ -668,7 +668,7 @@ public actor OhmDeviceController: OhmDeviceSurfaceProvider {
             }
         }
         let transferredKey = try transferDockLeaseIfSoleOwner(matching: device.id, to: owner)
-        let persistedKey = await verifiedPersistedLockKey(for: device, extra: [id])
+        let persistedKey = try await verifiedPersistedLockKey(for: device, extra: [id])
         let canonicalLockKey =
             transferredKey
             ?? existingLeaseEntry(matching: device.id)?.1.lockKey
@@ -1068,7 +1068,7 @@ public actor OhmDeviceController: OhmDeviceSurfaceProvider {
         return actualAVD == expectedAVD ? .matched : .mismatched(actual: actualAVD)
     }
 
-    private func verifiedPersistedLockKey(for device: OhmDeviceInfo, extra: [String] = []) async -> String? {
+    private func verifiedPersistedLockKey(for device: OhmDeviceInfo, extra: [String] = []) async throws -> String? {
         let candidates = Self.lockCandidates(for: device, extra: extra)
         for url in findPersistedLockURLs(matching: candidates) {
             guard let record = readLock(at: url), let lockKey = record.lockKey else { continue }
@@ -1080,7 +1080,12 @@ public actor OhmDeviceController: OhmDeviceSurfaceProvider {
                     try? FileManager.default.removeItem(at: url)
                 }
             case .unavailable:
-                continue
+                if record.pid != currentPID && isProcessAlive(record.pid) {
+                    throw OhmDeviceError.deviceLocked(deviceID: device.id, ownerPID: record.pid, lockPath: url.path)
+                }
+                throw OhmDeviceError.commandFailed(
+                    command: "device_lock", exitCode: 1,
+                    stderr: "Could not verify persisted AVD lock for '\(device.id)' via adb.")
             }
         }
         return nil
@@ -1279,7 +1284,7 @@ public actor OhmDeviceController: OhmDeviceSurfaceProvider {
             activeLeases[device.id]?.lastReleasedAt = nil
             return
         }
-        let persistedKey = await verifiedPersistedLockKey(for: device)
+        let persistedKey = try await verifiedPersistedLockKey(for: device)
         let canonicalLockKey =
             existingLeaseEntry(matching: device.id)?.1.lockKey
             ?? persistedKey

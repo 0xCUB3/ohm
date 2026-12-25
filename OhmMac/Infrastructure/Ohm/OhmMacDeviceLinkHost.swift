@@ -639,7 +639,7 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
                         "Your Mac can’t use this Space. Unlock it there, or sync Spaces with your Mac, then try again."
                 ))
         chat.turns = [turn]
-        return detail(chat)
+        return detail(chat, includeLiveSecretPrompts: false)
     }
 
     static func openPages(in core: OhmKernel) -> [(id: UUID, address: String)] {
@@ -727,7 +727,8 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
         return true
     }
 
-    private func summary(_ thread: BrowserAskThread) -> RemoteChatSessionSummary {
+    private func summary(_ thread: BrowserAskThread, includeLiveSecretPrompts: Bool = true) -> RemoteChatSessionSummary
+    {
         var summary = RemoteChatSessionSummary(
             id: thread.id, title: thread.title, spaceName: "",
             preview: thread.isRunning ? "" : String((thread.turns.last?.reply ?? "").prefix(160)),
@@ -743,8 +744,9 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
         summary.settledAt = thread.settledAt
         summary.isUnread = thread.hasUnread
         summary.takesUnlocking = Self.takesUnlocking(thread, in: application.browser.core)
-        let awaitingSecret = thread.hasPendingSecretPrompt || ask()?.pendingSecretPrompts[thread.id] != nil
-        summary.hasPendingSecretPrompt = awaitingSecret ? true : nil
+        let livePending =
+            includeLiveSecretPrompts && isShareableThread(thread) && ask()?.pendingSecretPrompts[thread.id] != nil
+        summary.hasPendingSecretPrompt = (thread.hasPendingSecretPrompt || livePending) ? true : nil
         return summary
     }
 
@@ -758,7 +760,7 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
         return try? DeviceLinkCodec.encode(turn)
     }
 
-    private func detail(_ thread: BrowserAskThread) -> RemoteChatSessionDetail {
+    private func detail(_ thread: BrowserAskThread, includeLiveSecretPrompts: Bool = true) -> RemoteChatSessionDetail {
         var messages: [RemoteChatMessage] = []
         messages.reserveCapacity(thread.turns.count * 2)
         for turn in thread.turns {
@@ -774,7 +776,9 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
                 .init(id: Self.promptID(turn.id), role: "user", text: turn.prompt, timestamp: turn.startedAt))
             messages.append(reply)
         }
-        return RemoteChatSessionDetail(session: summary(thread), messages: messages).boundedForTransport()
+        return RemoteChatSessionDetail(
+            session: summary(thread, includeLiveSecretPrompts: includeLiveSecretPrompts), messages: messages
+        ).boundedForTransport()
     }
 
     private static func approval(_ a: BrowserAskApproval) -> RemoteChatApproval {

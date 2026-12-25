@@ -1115,6 +1115,15 @@ struct OhmDeviceControllerTests {
         #expect(await controller.isOwnedBoot("emulator-5554"))
         #expect(!(await tracker.commands.contains { $0.suffix(3) == ["input", "keyevent", "KEYCODE_HOME"] }))
 
+        // A second controller must also reject act instead of bypassing the unverifiable persisted AVD lock.
+        let otherController = makeController(
+            dir: dir, fileExists: { $0.hasSuffix("/adb") || $0.hasSuffix("/emulator") },
+            isProcessAlive: { _ in true }, currentPID: getpid() + 1, runner: runner)
+        await #expect(throws: OhmDeviceError.self) {
+            try await otherController.act(deviceID: "emulator-5554", action: .button(.home), owner: "owner-b")
+        }
+        #expect(!(await tracker.commands.contains { $0.suffix(3) == ["input", "keyevent", "KEYCODE_HOME"] }))
+
         // closeDevice during transient adb failure must not kill the emulator or drop ownership.
         let closed = try await controller.closeDevice(id: "emulator-5554", owner: "owner-a", forceShutdown: true)
         #expect(!closed)
