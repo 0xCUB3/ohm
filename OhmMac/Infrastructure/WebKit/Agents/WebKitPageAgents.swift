@@ -3,19 +3,13 @@ import Carbon.HIToolbox
 import Foundation
 import WebKit
 
-/// What an agent the person allowed does in WebKit's pages. Its scripts run
-/// in a content world of their own, which neither the page nor Ohm's
-/// bridges see, or in the page's world when the person lets agents run
-/// scripts there. Input is delivered directly to the page's `WKWebView`
-/// through native AppKit events (`NSEvent` / `NSTextInputClient`) when the
-/// view sits in a window, falling back to synthetic DOM events only while
-/// detached (always reporting `trusted: false`). Activity observation runs
-/// in the isolated agent world without modifying the page's `console`.
+/// Runs agent scripts, input, and activity observation in WebKit pages using
+/// native AppKit events while attached to a window and synthetic DOM events
+/// while detached (reporting `trusted: false`).
 @MainActor
 final class WebKitPageAgents {
     // MARK: - Types
 
-    /// What an agent watching one page kept of its activity.
     struct Activity {
         var console: [PageConsoleMessage] = []
         var network: [PageNetworkRequest] = []
@@ -44,13 +38,12 @@ final class WebKitPageAgents {
 
     // MARK: - Static Variables
 
-    /// The world agents' scripts and activity observer run in.
     static let agentWorld = WKContentWorld.world(name: "Ohm.Agent")
-    /// The most console messages and requests a page keeps.
     static let maximumKept = 500
     static let maximumText = 4096
     private static let handlerName = "ohmAgentActivity"
     private static let removeUserScriptSelector = NSSelectorFromString("_removeUserScript:")
+    private static let framesSelector = NSSelectorFromString("_frames:")
     private static let maxPerKeystrokeTypeLength = 32
     private static let clickApproachSteps = 2
     private static let clickApproachStepDelay: Duration = .milliseconds(3)
@@ -59,20 +52,81 @@ final class WebKitPageAgents {
     private static let keyHoldDelay: Duration = .milliseconds(3)
     private static let typeKeystrokeGapDelay: Duration = .milliseconds(1)
 
+    private static let namedKeys: [String: VirtualKey] = {
+        func fnKey(_ code: Int, _ scalar: Int, modifiers: NSEvent.ModifierFlags = .function) -> VirtualKey {
+            VirtualKey(code, String(UnicodeScalar(scalar)!), modifiers: modifiers)
+        }
+        let arrows: NSEvent.ModifierFlags = [.numericPad, .function]
+        return [
+            "Enter": VirtualKey(kVK_Return, "\r"),
+            "Tab": VirtualKey(kVK_Tab, "\t"),
+            "Escape": VirtualKey(kVK_Escape, "\u{1b}"),
+            "Backspace": VirtualKey(kVK_Delete, "\u{7f}"),
+            "Delete": fnKey(kVK_ForwardDelete, NSDeleteFunctionKey),
+            " ": VirtualKey(kVK_Space, " "),
+            "ArrowUp": fnKey(kVK_UpArrow, NSUpArrowFunctionKey, modifiers: arrows),
+            "ArrowDown": fnKey(kVK_DownArrow, NSDownArrowFunctionKey, modifiers: arrows),
+            "ArrowLeft": fnKey(kVK_LeftArrow, NSLeftArrowFunctionKey, modifiers: arrows),
+            "ArrowRight": fnKey(kVK_RightArrow, NSRightArrowFunctionKey, modifiers: arrows),
+            "Home": fnKey(kVK_Home, NSHomeFunctionKey),
+            "End": fnKey(kVK_End, NSEndFunctionKey),
+            "PageUp": fnKey(kVK_PageUp, NSPageUpFunctionKey),
+            "PageDown": fnKey(kVK_PageDown, NSPageDownFunctionKey),
+            "F1": fnKey(kVK_F1, NSF1FunctionKey), "F2": fnKey(kVK_F2, NSF2FunctionKey),
+            "F3": fnKey(kVK_F3, NSF3FunctionKey), "F4": fnKey(kVK_F4, NSF4FunctionKey),
+            "F5": fnKey(kVK_F5, NSF5FunctionKey), "F6": fnKey(kVK_F6, NSF6FunctionKey),
+            "F7": fnKey(kVK_F7, NSF7FunctionKey), "F8": fnKey(kVK_F8, NSF8FunctionKey),
+            "F9": fnKey(kVK_F9, NSF9FunctionKey), "F10": fnKey(kVK_F10, NSF10FunctionKey),
+            "F11": fnKey(kVK_F11, NSF11FunctionKey), "F12": fnKey(kVK_F12, NSF12FunctionKey),
+        ]
+    }()
+
+    private static let characterKeys: [Character: VirtualKey] = {
+        var map: [Character: VirtualKey] = [
+            "\r": VirtualKey(kVK_Return, "\r"),
+            "\n": VirtualKey(kVK_Return, "\r"),
+            "\t": VirtualKey(kVK_Tab, "\t"),
+            " ": VirtualKey(kVK_Space, " "),
+        ]
+        let letters: [(Character, Int)] = [
+            ("a", kVK_ANSI_A), ("b", kVK_ANSI_B), ("c", kVK_ANSI_C), ("d", kVK_ANSI_D), ("e", kVK_ANSI_E),
+            ("f", kVK_ANSI_F), ("g", kVK_ANSI_G), ("h", kVK_ANSI_H), ("i", kVK_ANSI_I), ("j", kVK_ANSI_J),
+            ("k", kVK_ANSI_K), ("l", kVK_ANSI_L), ("m", kVK_ANSI_M), ("n", kVK_ANSI_N), ("o", kVK_ANSI_O),
+            ("p", kVK_ANSI_P), ("q", kVK_ANSI_Q), ("r", kVK_ANSI_R), ("s", kVK_ANSI_S), ("t", kVK_ANSI_T),
+            ("u", kVK_ANSI_U), ("v", kVK_ANSI_V), ("w", kVK_ANSI_W), ("x", kVK_ANSI_X), ("y", kVK_ANSI_Y),
+            ("z", kVK_ANSI_Z),
+        ]
+        for (lower, code) in letters {
+            let lowString = String(lower)
+            let upper = Character(lowString.uppercased())
+            map[lower] = VirtualKey(code, lowString, lowString)
+            map[upper] = VirtualKey(code, String(upper), lowString, modifiers: .shift)
+        }
+        let pairs: [(Int, Character, Character)] = [
+            (kVK_ANSI_0, "0", ")"), (kVK_ANSI_1, "1", "!"), (kVK_ANSI_2, "2", "@"), (kVK_ANSI_3, "3", "#"),
+            (kVK_ANSI_4, "4", "$"), (kVK_ANSI_5, "5", "%"), (kVK_ANSI_6, "6", "^"), (kVK_ANSI_7, "7", "&"),
+            (kVK_ANSI_8, "8", "*"), (kVK_ANSI_9, "9", "("), (kVK_ANSI_Minus, "-", "_"), (kVK_ANSI_Equal, "=", "+"),
+            (kVK_ANSI_LeftBracket, "[", "{"), (kVK_ANSI_RightBracket, "]", "}"), (kVK_ANSI_Backslash, "\\", "|"),
+            (kVK_ANSI_Semicolon, ";", ":"), (kVK_ANSI_Quote, "'", "\""), (kVK_ANSI_Comma, ",", "<"),
+            (kVK_ANSI_Period, ".", ">"), (kVK_ANSI_Slash, "/", "?"), (kVK_ANSI_Grave, "`", "~"),
+        ]
+        for (code, base, shifted) in pairs {
+            let baseString = String(base)
+            map[base] = VirtualKey(code, baseString, baseString)
+            map[shifted] = VirtualKey(code, String(shifted), baseString, modifiers: .shift)
+        }
+        return map
+    }()
+
     // MARK: - Variables
 
     private unowned let pages: WebKitEnginePages
     private let present: @MainActor (EnginePresentation) -> Void
-    /// The activity each watched page kept, by page.
     private var activities: [UUID: Activity] = [:]
-    /// The activity observer user script currently installed per page.
     private var observerScripts: [UUID: WKUserScript] = [:]
     private var handlers: [UUID: WebKitAgentActivityHandler] = [:]
-    /// Where each page an agent holds lives while no window shows it.
     private var stages: [UUID: WebKitAgentStage] = [:]
-    /// How many of an agent's scripts and inputs run in each page now, or ended a moment ago.
     private var acting: [UUID: Int] = [:]
-    /// Last CSS viewport point delivered by pointer input for each page.
     private var lastPointerPoints: [UUID: PagePoint] = [:]
 
     // MARK: - Initializers
@@ -133,9 +187,8 @@ final class WebKitPageAgents {
             isARepeat: isARepeat, keyCode: keyCode)
     }
 
-    /// Builds a pixel-unit continuous scroll `NSEvent` anchored to `windowPoint` in `window`.
-    /// Uses Quartz/AppKit wheel sign (negative `wheelDeltaY` scrolls down, negative `wheelDeltaX` scrolls right)
-    /// and leaves `phase` / `momentumPhase` empty so `BrowserDesktopWebView` never starts back-swipe tracking.
+    /// Builds a continuous pixel-unit scroll event anchored at `windowPoint`,
+    /// leaving `phase` and `momentumPhase` empty so back-swipe never triggers.
     static func scrollEvent(
         wheelDeltaX: Double, wheelDeltaY: Double, at windowPoint: NSPoint, in window: NSWindow
     ) -> NSEvent? {
@@ -144,16 +197,10 @@ final class WebKitPageAgents {
         guard
             let cgEvent = CGEvent(
                 scrollWheelEvent2Source: CGEventSource(stateID: .privateState),
-                units: .pixel,
-                wheelCount: 2,
-                wheel1: Int32(clampedDY.rounded()),
-                wheel2: Int32(clampedDX.rounded()),
-                wheel3: 0)
+                units: .pixel, wheelCount: 2,
+                wheel1: Int32(clampedDY.rounded()), wheel2: Int32(clampedDX.rounded()), wheel3: 0)
         else { return nil }
-        // `NSEvent(cgEvent:)` leaves `windowNumber` at 0 for synthesized private-source events,
-        // so AppKit reads `locationInWindow` straight from `cgEvent.location` flipped against the
-        // primary screen height. Store `windowPoint` there so `webView.convert(event.locationInWindow, from: nil)`
-        // always hits the intended viewport point even on secondary displays or offset windows.
+        // Flip against primary screen height so AppKit recovers `windowPoint` on any display.
         let mainScreenHeight = NSScreen.screens.first?.frame.height ?? CGDisplayBounds(CGMainDisplayID()).height
         cgEvent.location = CGPoint(x: windowPoint.x, y: mainScreenHeight - windowPoint.y)
         cgEvent.setIntegerValueField(.scrollWheelEventIsContinuous, value: 1)
@@ -161,9 +208,9 @@ final class WebKitPageAgents {
         cgEvent.setIntegerValueField(.scrollWheelEventPointDeltaAxis2, value: Int64(clampedDX.rounded()))
         cgEvent.setDoubleValueField(.scrollWheelEventFixedPtDeltaAxis1, value: clampedDY)
         cgEvent.setDoubleValueField(.scrollWheelEventFixedPtDeltaAxis2, value: clampedDX)
-        cgEvent.setIntegerValueField(.mouseEventWindowUnderMousePointer, value: Int64(window.windowNumber))
-        cgEvent.setIntegerValueField(
-            .mouseEventWindowUnderMousePointerThatCanHandleThisEvent, value: Int64(window.windowNumber))
+        let windowNumber = Int64(window.windowNumber)
+        cgEvent.setIntegerValueField(.mouseEventWindowUnderMousePointer, value: windowNumber)
+        cgEvent.setIntegerValueField(.mouseEventWindowUnderMousePointerThatCanHandleThisEvent, value: windowNumber)
         return NSEvent(cgEvent: cgEvent)
     }
 
@@ -193,16 +240,13 @@ final class WebKitPageAgents {
 
     // MARK: - Actions - Frames
 
-    /// The page's frames whose site its own scripts can't reach, outermost first.
+    /// Cross-origin frames in the page, outermost first.
     func frames(in pageID: UUID) async -> [any EnginePageFrame] {
-        guard let page = pages.page(pageID), let webView = page.webView as WKWebView?,
-            webView.responds(to: Self.framesSelector)
-        else { return [] }
-        /// WebKit answers on the main thread, where the tree stays.
+        guard let page = pages.page(pageID), page.webView.responds(to: Self.framesSelector) else { return [] }
+        let webView = page.webView
         struct Tree: @unchecked Sendable { let root: NSObject? }
         let root = await withCheckedContinuation { (continuation: CheckedContinuation<Tree, Never>) in
             let answer: @convention(block) (NSObject?) -> Void = { continuation.resume(returning: Tree(root: $0)) }
-            // `perform` would take the nothing this returns for an object, and keep the view alive.
             unsafeBitCast(webView.method(for: Self.framesSelector), to: AskFrames.self)(
                 webView, Self.framesSelector, answer)
         }.root
@@ -215,9 +259,7 @@ final class WebKitPageAgents {
                 let frame = WebKitPageFrame(
                     info: info, origin: origin, url: info.request.url?.absoluteString,
                     ancestors: ancestors, webView: webView)
-                if origin != Self.origin(of: parent) {
-                    found.append(frame)
-                }
+                if origin != Self.origin(of: parent) { found.append(frame) }
                 nextAncestors.append(frame)
             }
             for child in node.value(forKey: "childFrames") as? [NSObject] ?? [] {
@@ -229,7 +271,6 @@ final class WebKitPageAgents {
     }
 
     private typealias AskFrames = @convention(c) (WKWebView, Selector, @convention(block) (NSObject?) -> Void) -> Void
-    private static let framesSelector = NSSelectorFromString("_frames:")
 
     private static func origin(of frame: WKFrameInfo) -> String {
         let origin = frame.securityOrigin
@@ -240,116 +281,94 @@ final class WebKitPageAgents {
     // MARK: - Actions - Input
 
     func click(_ request: ClickPage) -> Bool {
-        guard let page = pages.page(request.pageID) else { return false }
-        stages[request.pageID]?.ensureStaged()
-        guard page.webView.window != nil else {
-            return synthesize(
-                request.pageID, request.inputID,
-                [
-                    "kind": "click", "x": request.point.x, "y": request.point.y, "button": request.button.rawValue,
-                    "count": request.count, "modifiers": request.modifiers.rawValue,
-                ])
-        }
-        beginActing(in: request.pageID)
-        Task { @MainActor [weak self] in
-            defer { self?.endActing(in: request.pageID) }
-            let delivered = await self?.performNativeClick(request) ?? false
-            self?.present(
-                .pageInputDelivered(
-                    PageInputDelivered(
-                        pageID: request.pageID, inputID: request.inputID, delivered: delivered, trusted: delivered)))
-        }
-        return true
+        deliverAsync(
+            request.pageID, request.inputID,
+            fallback: [
+                "kind": "click", "x": request.point.x, "y": request.point.y, "button": request.button.rawValue,
+                "count": request.count, "modifiers": request.modifiers.rawValue,
+            ]
+        ) { await $0.performNativeClick(request) }
     }
 
     func hover(_ request: HoverPage) -> Bool {
-        guard let page = pages.page(request.pageID) else { return false }
-        stages[request.pageID]?.ensureStaged()
-        guard let window = page.webView.window else {
-            return synthesize(
-                request.pageID, request.inputID, ["kind": "hover", "x": request.point.x, "y": request.point.y])
+        deliverSync(
+            request.pageID, request.inputID,
+            fallback: ["kind": "hover", "x": request.point.x, "y": request.point.y]
+        ) { page, window in
+            let delivered = dispatchMouseMove(to: request.point, in: page.webView, window: window)
+            if delivered { lastPointerPoints[request.pageID] = request.point }
+            return delivered
         }
-        beginActing(in: request.pageID)
-        defer { endActing(in: request.pageID) }
-        let delivered = dispatchMouseMove(to: request.point, in: page.webView, window: window)
-        if delivered { lastPointerPoints[request.pageID] = request.point }
-        present(
-            .pageInputDelivered(
-                PageInputDelivered(
-                    pageID: request.pageID, inputID: request.inputID, delivered: delivered, trusted: delivered)))
-        return true
     }
 
     func scroll(_ request: ScrollPage) -> Bool {
-        guard let page = pages.page(request.pageID) else { return false }
-        stages[request.pageID]?.ensureStaged()
-        guard let window = page.webView.window else {
-            return synthesize(
-                request.pageID, request.inputID,
-                [
-                    "kind": "scroll", "x": request.point.x, "y": request.point.y, "dx": request.deltaX,
-                    "dy": request.deltaY,
-                ])
-        }
-        beginActing(in: request.pageID)
-        defer { endActing(in: request.pageID) }
-        let viewPoint = Self.viewPoint(fromCSS: request.point, in: page.webView)
-        let windowPoint = page.webView.convert(viewPoint, to: nil)
-        let delivered: Bool
-        if let event = Self.scrollEvent(
-            wheelDeltaX: -request.deltaX, wheelDeltaY: -request.deltaY, at: windowPoint, in: window)
-        {
+        deliverSync(
+            request.pageID, request.inputID,
+            fallback: [
+                "kind": "scroll", "x": request.point.x, "y": request.point.y, "dx": request.deltaX,
+                "dy": request.deltaY,
+            ]
+        ) { page, window in
+            let windowPoint = page.webView.convert(Self.viewPoint(fromCSS: request.point, in: page.webView), to: nil)
+            guard
+                let event = Self.scrollEvent(
+                    wheelDeltaX: -request.deltaX, wheelDeltaY: -request.deltaY, at: windowPoint, in: window)
+            else { return false }
             page.webView.scrollWheel(with: event)
-            delivered = true
-        } else {
-            delivered = false
+            return true
         }
-        present(
-            .pageInputDelivered(
-                PageInputDelivered(
-                    pageID: request.pageID, inputID: request.inputID, delivered: delivered, trusted: delivered)))
-        return true
     }
 
     func type(_ request: TypeInPage) -> Bool {
-        guard let page = pages.page(request.pageID) else { return false }
-        stages[request.pageID]?.ensureStaged()
-        guard page.webView.window != nil else {
-            return synthesize(request.pageID, request.inputID, ["kind": "type", "text": request.text])
+        deliverAsync(request.pageID, request.inputID, fallback: ["kind": "type", "text": request.text]) {
+            await $0.performNativeType(request)
         }
-        beginActing(in: request.pageID)
+    }
+
+    func press(_ request: PressKeyInPage) -> Bool {
+        deliverAsync(
+            request.pageID, request.inputID,
+            fallback: [
+                "kind": "key", "key": request.key.key, "code": request.key.code, "keyCode": request.key.keyCode,
+                "text": request.key.text ?? "", "modifiers": request.modifiers.rawValue,
+            ]
+        ) { await $0.performNativePress(request) }
+    }
+
+    private func deliverSync(
+        _ pageID: UUID, _ inputID: UUID, fallback: [String: Any],
+        action: (WebKitEnginePage, NSWindow) -> Bool
+    ) -> Bool {
+        guard let page = pages.page(pageID) else { return false }
+        stages[pageID]?.ensureStaged()
+        guard let window = page.webView.window else { return synthesize(pageID, inputID, fallback) }
+        beginActing(in: pageID)
+        defer { endActing(in: pageID) }
+        let delivered = action(page, window)
+        reportInput(pageID, inputID, delivered: delivered, trusted: delivered)
+        return true
+    }
+
+    private func deliverAsync(
+        _ pageID: UUID, _ inputID: UUID, fallback: [String: Any],
+        action: @escaping @MainActor (WebKitPageAgents) async -> Bool
+    ) -> Bool {
+        guard let page = pages.page(pageID) else { return false }
+        stages[pageID]?.ensureStaged()
+        guard page.webView.window != nil else { return synthesize(pageID, inputID, fallback) }
+        beginActing(in: pageID)
         Task { @MainActor [weak self] in
-            defer { self?.endActing(in: request.pageID) }
-            let delivered = await self?.performNativeType(request) ?? false
-            self?.present(
-                .pageInputDelivered(
-                    PageInputDelivered(
-                        pageID: request.pageID, inputID: request.inputID, delivered: delivered, trusted: delivered)))
+            defer { self?.endActing(in: pageID) }
+            guard let self else { return }
+            let delivered = await action(self)
+            reportInput(pageID, inputID, delivered: delivered, trusted: delivered)
         }
         return true
     }
 
-    func press(_ request: PressKeyInPage) -> Bool {
-        guard let page = pages.page(request.pageID) else { return false }
-        stages[request.pageID]?.ensureStaged()
-        guard page.webView.window != nil else {
-            return synthesize(
-                request.pageID, request.inputID,
-                [
-                    "kind": "key", "key": request.key.key, "code": request.key.code, "keyCode": request.key.keyCode,
-                    "text": request.key.text ?? "", "modifiers": request.modifiers.rawValue,
-                ])
-        }
-        beginActing(in: request.pageID)
-        Task { @MainActor [weak self] in
-            defer { self?.endActing(in: request.pageID) }
-            let delivered = await self?.performNativePress(request) ?? false
-            self?.present(
-                .pageInputDelivered(
-                    PageInputDelivered(
-                        pageID: request.pageID, inputID: request.inputID, delivered: delivered, trusted: delivered)))
-        }
-        return true
+    private func reportInput(_ pageID: UUID, _ inputID: UUID, delivered: Bool, trusted: Bool) {
+        let result = PageInputDelivered(pageID: pageID, inputID: inputID, delivered: delivered, trusted: trusted)
+        present(.pageInputDelivered(result))
     }
 
     private func performNativeClick(_ request: ClickPage) async -> Bool {
@@ -368,80 +387,56 @@ final class WebKitPageAgents {
                 x: start.x + (request.point.x - start.x) * fraction,
                 y: start.y + (request.point.y - start.y) * fraction)
             _ = dispatchMouseMove(to: point, in: webView, window: window)
-            if step < Self.clickApproachSteps {
-                try? await Task.sleep(for: Self.clickApproachStepDelay)
-            }
+            if step < Self.clickApproachSteps { try? await Task.sleep(for: Self.clickApproachStepDelay) }
         }
         lastPointerPoints[request.pageID] = request.point
         guard let window = webView.window ?? (initialWindow.isVisible ? initialWindow : nil) else { return false }
-        if window.firstResponder !== webView {
-            window.makeFirstResponder(webView)
-        }
-        let viewPoint = Self.viewPoint(fromCSS: request.point, in: webView)
-        let windowPoint = webView.convert(viewPoint, to: nil)
+        if window.firstResponder !== webView { window.makeFirstResponder(webView) }
+        let windowPoint = webView.convert(Self.viewPoint(fromCSS: request.point, in: webView), to: nil)
         let modifiers = Self.nsModifiers(from: request.modifiers)
-        let downType: NSEvent.EventType
-        let upType: NSEvent.EventType
-        switch request.button {
-        case .primary:
-            downType = .leftMouseDown
-            upType = .leftMouseUp
-        case .secondary:
-            downType = .rightMouseDown
-            upType = .rightMouseUp
-        case .middle:
-            downType = .otherMouseDown
-            upType = .otherMouseUp
-        }
+        let (downType, upType): (NSEvent.EventType, NSEvent.EventType) =
+            switch request.button {
+            case .primary: (.leftMouseDown, .leftMouseUp)
+            case .secondary: (.rightMouseDown, .rightMouseUp)
+            case .middle: (.otherMouseDown, .otherMouseUp)
+            }
         let count = max(1, request.count)
         for click in 1...count {
-            guard let activeWindow = webView.window else { return false }
-            guard
+            guard let activeWindow = webView.window,
                 let down = Self.mouseEvent(
                     type: downType, location: windowPoint, in: activeWindow, modifierFlags: modifiers,
                     clickCount: click, pressure: 1)
             else { return false }
             Self.deliverMouse(down, to: webView, button: request.button)
             try? await Task.sleep(for: Self.clickHoldDelay)
-            guard let upWindow = webView.window else { return false }
-            guard
+            guard let upWindow = webView.window,
                 let up = Self.mouseEvent(
                     type: upType, location: windowPoint, in: upWindow, modifierFlags: modifiers,
                     clickCount: click, pressure: 0)
             else { return false }
             Self.deliverMouse(up, to: webView, button: request.button)
-            if click < count {
-                try? await Task.sleep(for: Self.multiClickGapDelay)
-            }
+            if click < count { try? await Task.sleep(for: Self.multiClickGapDelay) }
         }
         return true
     }
 
     private func performNativeType(_ request: TypeInPage) async -> Bool {
-        guard let page = pages.page(request.pageID), let window = page.webView.window else { return false }
+        guard let page = pages.page(request.pageID), page.webView.window != nil else { return false }
         let webView = page.webView
         if request.text.isEmpty { return true }
         let isShortASCII =
             request.text.count <= Self.maxPerKeystrokeTypeLength
-            && request.text.allSatisfy { character in
-                character.isASCII && ((character >= " " && character <= "~") || "\n\r\t".contains(character))
-            }
+            && request.text.allSatisfy { $0.isASCII && (($0 >= " " && $0 <= "~") || "\n\r\t".contains($0)) }
         if isShortASCII {
             for (index, character) in request.text.enumerated() {
-                guard let activeWindow = webView.window,
-                    let key = Self.virtualKey(forCharacter: character)
+                guard let activeWindow = webView.window, let key = Self.characterKeys[character],
+                    await dispatchVirtualKey(key, modifiers: key.extraModifiers, in: webView, window: activeWindow)
                 else { return false }
-                let delivered = await dispatchVirtualKey(
-                    key, modifiers: key.extraModifiers, in: webView, window: activeWindow)
-                guard delivered else { return false }
-                if index + 1 < request.text.count {
-                    try? await Task.sleep(for: Self.typeKeystrokeGapDelay)
-                }
+                if index + 1 < request.text.count { try? await Task.sleep(for: Self.typeKeystrokeGapDelay) }
             }
             return true
         }
         guard let inputClient = webView as? NSTextInputClient else { return false }
-        _ = window
         inputClient.insertText(request.text, replacementRange: NSRange(location: NSNotFound, length: 0))
         return true
     }
@@ -478,8 +473,7 @@ final class WebKitPageAgents {
     }
 
     private func dispatchMouseMove(to point: PagePoint, in webView: WKWebView, window: NSWindow) -> Bool {
-        let viewPoint = Self.viewPoint(fromCSS: point, in: webView)
-        let windowPoint = webView.convert(viewPoint, to: nil)
+        let windowPoint = webView.convert(Self.viewPoint(fromCSS: point, in: webView), to: nil)
         guard let event = Self.mouseEvent(type: .mouseMoved, location: windowPoint, in: window) else { return false }
         webView.mouseMoved(with: event)
         return true
@@ -498,154 +492,9 @@ final class WebKitPageAgents {
     }
 
     private static func virtualKey(for key: PageKey) -> VirtualKey? {
-        switch key.key {
-        case "Enter": return VirtualKey(kVK_Return, "\r")
-        case "Tab": return VirtualKey(kVK_Tab, "\t")
-        case "Escape": return VirtualKey(kVK_Escape, "\u{1b}")
-        case "Backspace": return VirtualKey(kVK_Delete, "\u{7f}")
-        case "Delete":
-            return VirtualKey(kVK_ForwardDelete, String(UnicodeScalar(NSDeleteFunctionKey)!), modifiers: .function)
-        case " ":
-            return VirtualKey(kVK_Space, " ")
-        case "ArrowUp":
-            return VirtualKey(
-                kVK_UpArrow, String(UnicodeScalar(NSUpArrowFunctionKey)!), modifiers: [.numericPad, .function])
-        case "ArrowDown":
-            return VirtualKey(
-                kVK_DownArrow, String(UnicodeScalar(NSDownArrowFunctionKey)!), modifiers: [.numericPad, .function])
-        case "ArrowLeft":
-            return VirtualKey(
-                kVK_LeftArrow, String(UnicodeScalar(NSLeftArrowFunctionKey)!), modifiers: [.numericPad, .function])
-        case "ArrowRight":
-            return VirtualKey(
-                kVK_RightArrow, String(UnicodeScalar(NSRightArrowFunctionKey)!), modifiers: [.numericPad, .function])
-        case "Home":
-            return VirtualKey(kVK_Home, String(UnicodeScalar(NSHomeFunctionKey)!), modifiers: .function)
-        case "End":
-            return VirtualKey(kVK_End, String(UnicodeScalar(NSEndFunctionKey)!), modifiers: .function)
-        case "PageUp":
-            return VirtualKey(kVK_PageUp, String(UnicodeScalar(NSPageUpFunctionKey)!), modifiers: .function)
-        case "PageDown":
-            return VirtualKey(kVK_PageDown, String(UnicodeScalar(NSPageDownFunctionKey)!), modifiers: .function)
-        case "F1": return VirtualKey(kVK_F1, String(UnicodeScalar(NSF1FunctionKey)!), modifiers: .function)
-        case "F2": return VirtualKey(kVK_F2, String(UnicodeScalar(NSF2FunctionKey)!), modifiers: .function)
-        case "F3": return VirtualKey(kVK_F3, String(UnicodeScalar(NSF3FunctionKey)!), modifiers: .function)
-        case "F4": return VirtualKey(kVK_F4, String(UnicodeScalar(NSF4FunctionKey)!), modifiers: .function)
-        case "F5": return VirtualKey(kVK_F5, String(UnicodeScalar(NSF5FunctionKey)!), modifiers: .function)
-        case "F6": return VirtualKey(kVK_F6, String(UnicodeScalar(NSF6FunctionKey)!), modifiers: .function)
-        case "F7": return VirtualKey(kVK_F7, String(UnicodeScalar(NSF7FunctionKey)!), modifiers: .function)
-        case "F8": return VirtualKey(kVK_F8, String(UnicodeScalar(NSF8FunctionKey)!), modifiers: .function)
-        case "F9": return VirtualKey(kVK_F9, String(UnicodeScalar(NSF9FunctionKey)!), modifiers: .function)
-        case "F10": return VirtualKey(kVK_F10, String(UnicodeScalar(NSF10FunctionKey)!), modifiers: .function)
-        case "F11": return VirtualKey(kVK_F11, String(UnicodeScalar(NSF11FunctionKey)!), modifiers: .function)
-        case "F12": return VirtualKey(kVK_F12, String(UnicodeScalar(NSF12FunctionKey)!), modifiers: .function)
-        default:
-            guard key.key.count == 1, let character = key.key.first else { return nil }
-            return virtualKey(forCharacter: character)
-        }
-    }
-
-    private static func virtualKey(forCharacter character: Character) -> VirtualKey? {
-        switch character {
-        case "\r", "\n": return VirtualKey(kVK_Return, "\r")
-        case "\t": return VirtualKey(kVK_Tab, "\t")
-        case " ": return VirtualKey(kVK_Space, " ")
-        case "a", "A":
-            return VirtualKey(kVK_ANSI_A, String(character), "a", modifiers: character.isUppercase ? .shift : [])
-        case "b", "B":
-            return VirtualKey(kVK_ANSI_B, String(character), "b", modifiers: character.isUppercase ? .shift : [])
-        case "c", "C":
-            return VirtualKey(kVK_ANSI_C, String(character), "c", modifiers: character.isUppercase ? .shift : [])
-        case "d", "D":
-            return VirtualKey(kVK_ANSI_D, String(character), "d", modifiers: character.isUppercase ? .shift : [])
-        case "e", "E":
-            return VirtualKey(kVK_ANSI_E, String(character), "e", modifiers: character.isUppercase ? .shift : [])
-        case "f", "F":
-            return VirtualKey(kVK_ANSI_F, String(character), "f", modifiers: character.isUppercase ? .shift : [])
-        case "g", "G":
-            return VirtualKey(kVK_ANSI_G, String(character), "g", modifiers: character.isUppercase ? .shift : [])
-        case "h", "H":
-            return VirtualKey(kVK_ANSI_H, String(character), "h", modifiers: character.isUppercase ? .shift : [])
-        case "i", "I":
-            return VirtualKey(kVK_ANSI_I, String(character), "i", modifiers: character.isUppercase ? .shift : [])
-        case "j", "J":
-            return VirtualKey(kVK_ANSI_J, String(character), "j", modifiers: character.isUppercase ? .shift : [])
-        case "k", "K":
-            return VirtualKey(kVK_ANSI_K, String(character), "k", modifiers: character.isUppercase ? .shift : [])
-        case "l", "L":
-            return VirtualKey(kVK_ANSI_L, String(character), "l", modifiers: character.isUppercase ? .shift : [])
-        case "m", "M":
-            return VirtualKey(kVK_ANSI_M, String(character), "m", modifiers: character.isUppercase ? .shift : [])
-        case "n", "N":
-            return VirtualKey(kVK_ANSI_N, String(character), "n", modifiers: character.isUppercase ? .shift : [])
-        case "o", "O":
-            return VirtualKey(kVK_ANSI_O, String(character), "o", modifiers: character.isUppercase ? .shift : [])
-        case "p", "P":
-            return VirtualKey(kVK_ANSI_P, String(character), "p", modifiers: character.isUppercase ? .shift : [])
-        case "q", "Q":
-            return VirtualKey(kVK_ANSI_Q, String(character), "q", modifiers: character.isUppercase ? .shift : [])
-        case "r", "R":
-            return VirtualKey(kVK_ANSI_R, String(character), "r", modifiers: character.isUppercase ? .shift : [])
-        case "s", "S":
-            return VirtualKey(kVK_ANSI_S, String(character), "s", modifiers: character.isUppercase ? .shift : [])
-        case "t", "T":
-            return VirtualKey(kVK_ANSI_T, String(character), "t", modifiers: character.isUppercase ? .shift : [])
-        case "u", "U":
-            return VirtualKey(kVK_ANSI_U, String(character), "u", modifiers: character.isUppercase ? .shift : [])
-        case "v", "V":
-            return VirtualKey(kVK_ANSI_V, String(character), "v", modifiers: character.isUppercase ? .shift : [])
-        case "w", "W":
-            return VirtualKey(kVK_ANSI_W, String(character), "w", modifiers: character.isUppercase ? .shift : [])
-        case "x", "X":
-            return VirtualKey(kVK_ANSI_X, String(character), "x", modifiers: character.isUppercase ? .shift : [])
-        case "y", "Y":
-            return VirtualKey(kVK_ANSI_Y, String(character), "y", modifiers: character.isUppercase ? .shift : [])
-        case "z", "Z":
-            return VirtualKey(kVK_ANSI_Z, String(character), "z", modifiers: character.isUppercase ? .shift : [])
-        case "0": return VirtualKey(kVK_ANSI_0, "0")
-        case ")": return VirtualKey(kVK_ANSI_0, ")", "0", modifiers: .shift)
-        case "1": return VirtualKey(kVK_ANSI_1, "1")
-        case "!": return VirtualKey(kVK_ANSI_1, "!", "1", modifiers: .shift)
-        case "2": return VirtualKey(kVK_ANSI_2, "2")
-        case "@": return VirtualKey(kVK_ANSI_2, "@", "2", modifiers: .shift)
-        case "3": return VirtualKey(kVK_ANSI_3, "3")
-        case "#": return VirtualKey(kVK_ANSI_3, "#", "3", modifiers: .shift)
-        case "4": return VirtualKey(kVK_ANSI_4, "4")
-        case "$": return VirtualKey(kVK_ANSI_4, "$", "4", modifiers: .shift)
-        case "5": return VirtualKey(kVK_ANSI_5, "5")
-        case "%": return VirtualKey(kVK_ANSI_5, "%", "5", modifiers: .shift)
-        case "6": return VirtualKey(kVK_ANSI_6, "6")
-        case "^": return VirtualKey(kVK_ANSI_6, "^", "6", modifiers: .shift)
-        case "7": return VirtualKey(kVK_ANSI_7, "7")
-        case "&": return VirtualKey(kVK_ANSI_7, "&", "7", modifiers: .shift)
-        case "8": return VirtualKey(kVK_ANSI_8, "8")
-        case "*": return VirtualKey(kVK_ANSI_8, "*", "8", modifiers: .shift)
-        case "9": return VirtualKey(kVK_ANSI_9, "9")
-        case "(": return VirtualKey(kVK_ANSI_9, "(", "9", modifiers: .shift)
-        case "-": return VirtualKey(kVK_ANSI_Minus, "-")
-        case "_": return VirtualKey(kVK_ANSI_Minus, "_", "-", modifiers: .shift)
-        case "=": return VirtualKey(kVK_ANSI_Equal, "=")
-        case "+": return VirtualKey(kVK_ANSI_Equal, "+", "=", modifiers: .shift)
-        case "[": return VirtualKey(kVK_ANSI_LeftBracket, "[")
-        case "{": return VirtualKey(kVK_ANSI_LeftBracket, "{", "[", modifiers: .shift)
-        case "]": return VirtualKey(kVK_ANSI_RightBracket, "]")
-        case "}": return VirtualKey(kVK_ANSI_RightBracket, "}", "]", modifiers: .shift)
-        case "\\": return VirtualKey(kVK_ANSI_Backslash, "\\")
-        case "|": return VirtualKey(kVK_ANSI_Backslash, "|", "\\", modifiers: .shift)
-        case ";": return VirtualKey(kVK_ANSI_Semicolon, ";")
-        case ":": return VirtualKey(kVK_ANSI_Semicolon, ":", ";", modifiers: .shift)
-        case "'": return VirtualKey(kVK_ANSI_Quote, "'")
-        case "\"": return VirtualKey(kVK_ANSI_Quote, "\"", "'", modifiers: .shift)
-        case ",": return VirtualKey(kVK_ANSI_Comma, ",")
-        case "<": return VirtualKey(kVK_ANSI_Comma, "<", ",", modifiers: .shift)
-        case ".": return VirtualKey(kVK_ANSI_Period, ".")
-        case ">": return VirtualKey(kVK_ANSI_Period, ">", ".", modifiers: .shift)
-        case "/": return VirtualKey(kVK_ANSI_Slash, "/")
-        case "?": return VirtualKey(kVK_ANSI_Slash, "?", "/", modifiers: .shift)
-        case "`": return VirtualKey(kVK_ANSI_Grave, "`")
-        case "~": return VirtualKey(kVK_ANSI_Grave, "~", "`", modifiers: .shift)
-        default: return nil
-        }
+        if let named = namedKeys[key.key] { return named }
+        guard key.key.count == 1, let character = key.key.first else { return nil }
+        return characterKeys[character]
     }
 
     // MARK: - Actions - Activity
@@ -656,8 +505,6 @@ final class WebKitPageAgents {
             stopObserving(page)
             return true
         }
-        // A popup shares its opener's controller, whose handlers it must
-        // leave alone.
         guard page.ownsUserContentController else { return false }
         let controller = page.webView.configuration.userContentController
         if activities[request.pageID] == nil { activities[request.pageID] = Activity() }
@@ -694,9 +541,6 @@ final class WebKitPageAgents {
 
     // MARK: - Actions - Rendering
 
-    /// Keeps the page live for the agent as though a window showed it, on a
-    /// stage of its own at the size the agent asks for, until the agent lets
-    /// it go; see `WebKitAgentStage`.
     func hold(_ request: HoldPageRendering) -> Bool {
         guard request.held else {
             stages.removeValue(forKey: request.pageID)?.end()
@@ -710,8 +554,6 @@ final class WebKitPageAgents {
         return true
     }
 
-    /// Keeps nothing more of `page`, which is closing. A stage still there would take the view back as it leaves its
-    /// window, and keep both for as long as Ohm runs.
     func leave(_ page: WebKitEnginePage) {
         stages.removeValue(forKey: page.id)?.end()
         stopObserving(page)
@@ -720,13 +562,11 @@ final class WebKitPageAgents {
 
     // MARK: - Actions - Acting
 
-    /// Whether an agent, not the person, is what the page `pageID` answers to
-    /// now, so what it opens never comes to the front.
     func isActing(in pageID: UUID) -> Bool { acting[pageID] != nil }
 
     private func beginActing(in pageID: UUID) { acting[pageID, default: 0] += 1 }
 
-    /// A page may open another a moment after the press that asked for it.
+    /// Keep acting briefly so popups opened right after input stay backgrounded.
     private func endActing(in pageID: UUID) {
         Task { @MainActor [weak self] in
             try? await Task.sleep(for: .seconds(1))
@@ -747,9 +587,7 @@ final class WebKitPageAgents {
         if handler != nil {
             controller.removeScriptMessageHandler(forName: Self.handlerName, contentWorld: Self.agentWorld)
         }
-        if let script {
-            Self.removeUserScript(script, from: controller)
-        }
+        if let script { Self.removeUserScript(script, from: controller) }
     }
 
     private static func removeUserScript(_ script: WKUserScript, from controller: WKUserContentController) {
@@ -760,7 +598,9 @@ final class WebKitPageAgents {
         let others = controller.userScripts.filter { $0 !== script }
         controller.removeAllUserScripts()
         let kept = controller.userScripts
-        others.filter { candidate in !kept.contains { $0 === candidate } }.forEach(controller.addUserScript)
+        for candidate in others where !kept.contains(where: { $0 === candidate }) {
+            controller.addUserScript(candidate)
+        }
     }
 
     private func synthesize(_ pageID: UUID, _ inputID: UUID, _ input: [String: Any]) -> Bool {
@@ -772,9 +612,7 @@ final class WebKitPageAgents {
                 (try? await page.webView.callAsyncJavaScript(
                     Self.inputSource, arguments: ["input": input], in: nil, contentWorld: Self.agentWorld))
                 as? Bool ?? false
-            self?.present(
-                .pageInputDelivered(
-                    PageInputDelivered(pageID: pageID, inputID: inputID, delivered: delivered, trusted: false)))
+            self?.reportInput(pageID, inputID, delivered: delivered, trusted: false)
         }
         return true
     }
@@ -787,7 +625,6 @@ final class WebKitPageAgents {
 
     // MARK: - Actions - Values
 
-    /// A script's value as JSON, or JSON null for one with no JSON form.
     private static func json(_ value: Any?) -> String {
         guard let value, !(value is NSNull),
             let data = try? JSONSerialization.data(withJSONObject: value, options: [.fragmentsAllowed])
@@ -795,7 +632,6 @@ final class WebKitPageAgents {
         return String(decoding: data, as: UTF8.self)
     }
 
-    /// What a script threw, as its message says.
     private static func message(of error: any Error) -> String {
         let info = (error as NSError).userInfo
         let message = info["WKJavaScriptExceptionMessage"] as? String ?? error.localizedDescription
@@ -804,8 +640,6 @@ final class WebKitPageAgents {
 
     // MARK: - Static Variables - Scripts
 
-    /// Delivers one piece of input as the DOM events the person's own would
-    /// cause, at a point in the viewport or to the focused element.
     private static let inputSource = #"""
         const modifiers = input.modifiers || 0;
         const keys = { shiftKey: !!(modifiers & 1), ctrlKey: !!(modifiers & 2), altKey: !!(modifiers & 4), metaKey: !!(modifiers & 8) };
@@ -894,9 +728,6 @@ final class WebKitPageAgents {
         return false;
         """#
 
-    /// Reports uncaught errors, unhandled rejections and resource timings to
-    /// the agent watching the page. Runs strictly in the isolated agent world
-    /// without patching `.page` `console.*` or exposing globals to page scripts.
     private static let observerSource = #"""
         (() => {
           if (globalThis.__ohmAgentObserverInstalled) return;
@@ -916,7 +747,6 @@ final class WebKitPageAgents {
         """#
 }
 
-/// A frame of another site in a WebKit page.
 private struct WebKitPageFrame: EnginePageFrame {
     let info: WKFrameInfo
     let origin: String
