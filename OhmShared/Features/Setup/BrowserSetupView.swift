@@ -77,6 +77,9 @@ struct BrowserSetupView: View {
     @State private var syncsWithICloud = true
     @State private var syncsPasswords = true
     @State private var previouslyPairedIDs: Set<UUID> = []
+    @State private var syncExchangeError: String?
+    @State private var failedSyncDeviceID: UUID?
+    @State private var isRetryingSync = false
     #if os(macOS)
         @State private var showsBrowserImport = false
     #endif
@@ -111,7 +114,7 @@ struct BrowserSetupView: View {
         .onChange(of: ohm.intelligence?.deviceLink.linking) { _, next in
             let hasNewPair =
                 ohm.intelligence?.deviceLink.paired.contains { !previouslyPairedIDs.contains($0.id) } == true
-            if step == .linking, next == .idle, !hasNewPair {
+            if step == .linking, next == .idle, !hasNewPair, syncExchangeError == nil {
                 withAnimation(.easeInOut(duration: 0.2)) { step = .welcome }
             }
         }
@@ -150,11 +153,51 @@ struct BrowserSetupView: View {
         }
     }
 
+    @ViewBuilder
     private var linkingStep: some View {
-        BrowserDeviceLinkingView(deviceLink: ohm.activate().deviceLink, onLinked: finishAfterLink)
-            .environment(\.colorScheme, .dark)
-            .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
-            .frame(maxWidth: Self.cardWidth, maxHeight: 380)
+        if let syncExchangeError {
+            syncFailureCard(message: syncExchangeError)
+        } else {
+            BrowserDeviceLinkingView(deviceLink: ohm.activate().deviceLink, onLinked: finishAfterLink)
+                .environment(\.colorScheme, .dark)
+                .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+                .frame(maxWidth: Self.cardWidth, maxHeight: 380)
+        }
+    }
+
+    private func syncFailureCard(message: String) -> some View {
+        card {
+            Image(systemName: "exclamationmark.triangle")
+                .font(.system(size: 36, weight: .light))
+                .foregroundStyle(OhmStatusTone.danger.color)
+            Text("Couldn’t Sync")
+                .font(.title2.weight(.semibold))
+            Text(verbatim: message)
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
+            VStack(spacing: 12) {
+                Button(action: retrySyncExchange) {
+                    Group {
+                        if isRetryingSync {
+                            ProgressView().controlSize(.small)
+                        } else {
+                            Text("Retry")
+                        }
+                    }
+                    .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.large)
+                .disabled(isRetryingSync)
+
+                Button("Start Fresh", action: beginFresh)
+                    .buttonStyle(.bordered)
+                    .controlSize(.large)
+                    .frame(maxWidth: .infinity)
+                    .disabled(isRetryingSync)
+            }
+        }
     }
 
     private var spaceStep: some View {
@@ -247,6 +290,8 @@ struct BrowserSetupView: View {
 
     private func restoreFromSync() {
         guard !isCheckingCloud else { return }
+        syncExchangeError = nil
+        failedSyncDeviceID = nil
         isCheckingCloud = true
         Task {
             let outcome = await sync.cloud.restoreFromCloud()
@@ -264,12 +309,52 @@ struct BrowserSetupView: View {
 
     private func finishAfterLink() async {
         let deviceLink = ohm.activate().deviceLink
-        let linked = deviceLink.paired.first { !previouslyPairedIDs.contains($0.id) } ?? deviceLink.paired.first
-        if let linked { try? await deviceLink.exchangeAfterLink(linked.id) }
-        onComplete()
+        guard
+            let linked = deviceLink.paired.first(where: { !previouslyPairedIDs.contains($0.id) })
+                ?? deviceLink.paired.first
+        else {
+            failedSyncDeviceID = nil
+            syncExchangeError = String(localized: "No linked device was found to sync from.")
+            return
+        }
+        await performSyncExchange(with: linked.id, using: deviceLink)
+    }
+
+    private func retrySyncExchange() {
+        guard !isRetryingSync else { return }
+        let deviceLink = ohm.activate().deviceLink
+        guard
+            let targetID = failedSyncDeviceID
+                ?? deviceLink.paired.first(where: { !previouslyPairedIDs.contains($0.id) })?.id
+                ?? deviceLink.paired.first?.id
+        else {
+            previouslyPairedIDs = Set(deviceLink.paired.map(\.id))
+            syncExchangeError = nil
+            deviceLink.startLinking()
+            return
+        }
+        isRetryingSync = true
+        Task {
+            defer { isRetryingSync = false }
+            await performSyncExchange(with: targetID, using: deviceLink)
+        }
+    }
+
+    private func performSyncExchange(with deviceID: UUID, using deviceLink: DeviceLinkSessionStore) async {
+        do {
+            try await deviceLink.exchangeAfterLink(deviceID)
+            syncExchangeError = nil
+            failedSyncDeviceID = nil
+            onComplete()
+        } catch {
+            failedSyncDeviceID = deviceID
+            syncExchangeError = error.localizedDescription
+        }
     }
 
     private func beginFresh() {
+        syncExchangeError = nil
+        failedSyncDeviceID = nil
         if let space = browser.shownSpace, spaceName.isEmpty {
             spaceName = space.settings.name
             spaceSymbol = space.settings.symbol

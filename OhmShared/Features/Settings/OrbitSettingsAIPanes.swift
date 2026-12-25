@@ -80,7 +80,7 @@ struct OrbitAIMemorySettingsPane: View {
                 }
                 .onChange(of: macs.scope) { scopeWarning = nil }
                 .onChange(of: focusedProviderID) { _, id in if id != nil { chosenScope = .thisMac } }
-                .task { refreshSchedules() }
+                .task(id: scheduleVisibilityKey) { refreshSchedules() }
                 .sheet(isPresented: $showsMemory) {
                     if let memory = ohm?.intelligence?.memory { memorySheet(memory) }
                 }
@@ -250,20 +250,36 @@ struct OrbitAIMemorySettingsPane: View {
             }
         }
 
+        private var scheduleVisibilityKey: Set<UUID> {
+            Set(
+                browser.core.state.workspaces.values
+                    .filter { !$0.kind.isPrivate }
+                    .flatMap(\.spaces.models)
+                    .filter {
+                        !$0.requiresAuthentication || browser.core.state.spaceAccess[$0.id]?.isUnlocked == true
+                    }
+                    .map(\.id))
+        }
+
+        private var visibleScheduledTasks: [OhmScheduledTask] {
+            scheduledTasks.filter(isTaskSpaceVisible)
+        }
+
         private var scheduleCountLabel: String {
-            let active = scheduledTasks.count(where: \.enabled)
+            let tasks = visibleScheduledTasks
+            let active = tasks.count(where: \.enabled)
             if active > 0 { return String(localized: "\(active) active") }
-            return scheduledTasks.isEmpty
-                ? String(localized: "None") : String(localized: "\(scheduledTasks.count) paused")
+            return tasks.isEmpty ? String(localized: "None") : String(localized: "\(tasks.count) paused")
         }
 
         private var schedulesSheet: some View {
-            OrbitSettingsSheet {
+            let tasks = visibleScheduledTasks
+            return OrbitSettingsSheet {
                 OrbitSettingsCaption(failure: scheduleError)
-                List { ForEach(scheduledTasks) { scheduleRow($0) } }
-                    .orbitSettingsList(empty: scheduledTasks.isEmpty ? "No scheduled tasks" : nil)
+                List { ForEach(tasks) { scheduleRow($0) } }
+                    .orbitSettingsList(empty: tasks.isEmpty ? "No scheduled tasks" : nil)
             } actions: {
-                if !scheduledTasks.isEmpty { OrbitSettingsCaption(Text(verbatim: scheduleCountLabel)) }
+                if !tasks.isEmpty { OrbitSettingsCaption(Text(verbatim: scheduleCountLabel)) }
             }
         }
 
@@ -332,6 +348,29 @@ struct OrbitAIMemorySettingsPane: View {
             }
         }
 
+        private func isTaskSpaceVisible(_ task: OhmScheduledTask) -> Bool {
+            guard let ask = ohm?.intelligence?.ask else { return false }
+            if let spaceID = task.ownerSpaceID {
+                if ask.isPrivateSpace?(spaceID) == true { return false }
+                if let workspace = browser.core.state.workspaces.values.first(where: {
+                    $0.spaces.model(spaceID) != nil
+                }) {
+                    if workspace.kind.isPrivate { return false }
+                    if let space = workspace.spaces.model(spaceID),
+                        space.requiresAuthentication,
+                        browser.core.state.spaceAccess[spaceID]?.isUnlocked != true
+                    {
+                        return false
+                    }
+                }
+                if ask.isSpaceLocked?(spaceID) == true { return false }
+            }
+            if let boundThreadID = task.boundThreadID, let thread = ask.threadMetadata(boundThreadID) {
+                return ask.isVisible(thread)
+            }
+            return true
+        }
+
         private func withScheduleStore(_ action: (OhmScheduledTaskStore) throws -> Void) {
             let liveStore = ohm?.intelligence?.ask.scheduledTaskStore
             let store = liveStore ?? OhmScheduledTaskStore()
@@ -342,13 +381,32 @@ struct OrbitAIMemorySettingsPane: View {
             } catch {
                 scheduleError = error.localizedDescription
             }
-            scheduledTasks = store.allTasks()
+            scheduledTasks = store.allTasks().filter(isTaskSpaceVisible)
         }
 
         private func refreshSchedules() { withScheduleStore { _ in } }
 
-        private func toggleSchedule(_ task: OhmScheduledTask) {
+        private func mutateSchedule(_ task: OhmScheduledTask, _ action: (OhmScheduledTaskStore) throws -> Void) {
+            guard isTaskSpaceVisible(task) else {
+                scheduleError = String(localized: "This task’s Space is locked.")
+                refreshSchedules()
+                return
+            }
             withScheduleStore { store in
+                guard
+                    let current = store.task(
+                        id: task.id, ownerThreadID: task.ownerThreadID, ownerSpaceID: task.ownerSpaceID),
+                    isTaskSpaceVisible(current)
+                else {
+                    scheduleError = String(localized: "This task’s Space is locked.")
+                    return
+                }
+                try action(store)
+            }
+        }
+
+        private func toggleSchedule(_ task: OhmScheduledTask) {
+            mutateSchedule(task) { store in
                 if task.enabled {
                     try store.pause(id: task.id, ownerThreadID: task.ownerThreadID, ownerSpaceID: task.ownerSpaceID)
                 } else {
@@ -358,7 +416,7 @@ struct OrbitAIMemorySettingsPane: View {
         }
 
         private func deleteSchedule(_ task: OhmScheduledTask) {
-            withScheduleStore { store in
+            mutateSchedule(task) { store in
                 try store.delete(id: task.id, ownerThreadID: task.ownerThreadID, ownerSpaceID: task.ownerSpaceID)
             }
         }

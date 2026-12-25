@@ -436,32 +436,50 @@ final class OhmMacExternalAgentHost {
         return OhmJSON.string(await dispatchDeviceControl(action: action, params: params))
     }
 
+    private static var hasPersistedSchedules: Bool {
+        guard let attrs = try? FileManager.default.attributesOfItem(atPath: OhmScheduledTaskStore.defaultStoreURL.path),
+            let size = (attrs[.size] as? NSNumber)?.uint64Value
+        else { return false }
+        return size > 2
+    }
+
+    private func liveScheduledTaskStore(activateIfPersisted: Bool) -> OhmScheduledTaskStore? {
+        if let existing = application.intelligence?.ask.scheduledTaskStore { return existing }
+        guard activateIfPersisted, Self.hasPersistedSchedules else { return nil }
+        return application.ohm.activate().ask.scheduledTaskStore
+    }
+
     private func controlSchedule(_ params: [String: Any]) async -> [String: Any] {
         func fail(_ error: String) -> [String: Any] { ["ok": false, "error": error] }
         let verb = (params["verb"] as? String) ?? "list"
-        let visibleSpaceIDs = Set(OhmOhmBrowserBridge(application: application).spaces().map(\.id))
-        let isVisible: (OhmScheduledTask) -> Bool = { task in
-            task.ownerSpaceID.map(visibleSpaceIDs.contains) ?? true
-        }
-        let store = OhmScheduledTaskStore(delivering: { [weak self] task in
-            await MainActor.run {
-                guard let self, let ask = self.application.intelligence?.ask,
-                    let threadID = task.boundThreadID, ask.visibleThread(threadID) != nil
-                else { return false }
-                return ask.deliverScheduledWake(
-                    taskID: task.id.uuidString, title: task.title, prompt: task.prompt, in: threadID,
-                    steerIfRunning: task.sendMode == .auto)
+        let bridge = OhmOhmBrowserBridge(application: application)
+        let visibleSpaces = bridge.spaces()
+        let visibleSpaceIDs = Set(visibleSpaces.map(\.id))
+        let isVisible: (OhmScheduledTask) -> Bool = { [weak self] task in
+            if let spaceID = task.ownerSpaceID, !visibleSpaceIDs.contains(spaceID) { return false }
+            if let boundThreadID = task.boundThreadID,
+                let ask = self?.application.intelligence?.ask,
+                let thread = ask.threadMetadata(boundThreadID)
+            {
+                return ask.isVisible(thread)
             }
-        })
-        store.loadIfNeeded()
+            return true
+        }
         switch verb {
         case "list":
+            guard let store = liveScheduledTaskStore(activateIfPersisted: true) else {
+                return ["ok": true, "tasks": [] as [Any]]
+            }
             let visible = store.allTasks().filter(isVisible)
             return ["ok": true, "tasks": OhmJSON.object(visible)]
         case "create":
             guard let title = params["title"] as? String, !title.isEmpty,
                 let prompt = params["prompt"] as? String, !prompt.isEmpty
             else { return fail("schedule create requires title and prompt.") }
+            let freshSession = (params["freshSession"] as? Bool) ?? true
+            guard freshSession else {
+                return fail("schedule create requires freshSession=true when no thread is bound.")
+            }
             let scheduleType = (params["scheduleType"] as? String) ?? ""
             let schedule: OhmTaskSchedule
             switch scheduleType {
@@ -483,27 +501,55 @@ final class OhmMacExternalAgentHost {
             default:
                 return fail("scheduleType must be interval, fixed_time, or once.")
             }
+            let activeShownSpace = bridge.activeBrowser?.shownSpace
+            if let activeShownSpace, !visibleSpaceIDs.contains(activeShownSpace.id) {
+                return fail("Switch to an unlocked, non-private Space before creating a scheduled task.")
+            }
+            guard let spaceID = activeShownSpace?.id ?? bridge.workingSpace?.id ?? visibleSpaces.first?.id else {
+                return fail("No unlocked, non-private Space is available for this scheduled task.")
+            }
             if !schedule.isOnce, OhmAskTrust.saved.dial == .ask {
                 let ok = await confirmDeviceControl(
                     summary: "Create recurring scheduled task “\(title)”",
                     site: String(localized: "Scheduled Tasks"), isUndoable: true)
                 guard ok else { return fail("Cancelled in Ohm.") }
             }
-            let spaceID = OhmOhmBrowserBridge(application: application).activeBrowser?.shownSpace.flatMap {
-                visibleSpaceIDs.contains($0.id) ? $0.id : nil
-            }
+            let enabled = (params["enabled"] as? Bool) ?? true
+            let workspacePath = params["workspacePath"] as? String
+            let ask = application.ohm.activate().ask
             do {
-                let created = try store.create(
-                    title: title, prompt: prompt, schedule: schedule, enabled: (params["enabled"] as? Bool) ?? true,
-                    ownerSpaceID: spaceID, freshSession: (params["freshSession"] as? Bool) ?? true,
-                    workspacePath: params["workspacePath"] as? String)
+                let created: OhmScheduledTask
+                if let live = ask.scheduledTaskStore {
+                    created = try live.create(
+                        title: title, prompt: prompt, schedule: schedule, enabled: enabled,
+                        ownerSpaceID: spaceID, freshSession: freshSession,
+                        workspacePath: workspacePath)
+                } else {
+                    // Stage disabled so the bootstrap store never arms a timer before the live store takes over.
+                    let bootstrap = OhmScheduledTaskStore(delivering: { _ in false })
+                    let staged = try bootstrap.create(
+                        title: title, prompt: prompt, schedule: schedule, enabled: false,
+                        ownerSpaceID: spaceID, freshSession: freshSession,
+                        workspacePath: workspacePath)
+                    bootstrap.stopTimer()
+                    guard let live = ask.scheduledTaskStore else {
+                        return fail("Couldn’t activate the scheduled task store.")
+                    }
+                    created =
+                        enabled
+                        ? try live.resume(
+                            id: staged.id, ownerThreadID: staged.ownerThreadID, ownerSpaceID: staged.ownerSpaceID)
+                        : staged
+                }
                 return ["ok": true, "task": OhmJSON.object(created), "id": created.id.uuidString]
             } catch { return fail(error.localizedDescription) }
         case "pause", "resume", "delete", "run_now":
             guard let rawID = params["id"] as? String, let id = UUID(uuidString: rawID) else {
                 return fail("Missing or invalid task UUID.")
             }
-            guard let existing = store.allTasks().first(where: { $0.id == id }), isVisible(existing) else {
+            guard let store = liveScheduledTaskStore(activateIfPersisted: true),
+                let existing = store.allTasks().first(where: { $0.id == id }), isVisible(existing)
+            else {
                 return fail("Scheduled task not found.")
             }
             do {
@@ -748,12 +794,16 @@ final class OhmMacExternalAgentHost {
                     ? String(localized: "Let “\(peer.name)” run Ask on this Mac and answer for you")
                     : String(localized: "Let “\(peer.name)” only see tabs and read Ask")
                 if let err = await confirm(summary, opensMac: access == .askAndTabs) { return err }
-                await deviceLink.setAccess(access, for: peer.id)
+                guard await deviceLink.setAccess(access, for: peer.id) else {
+                    return fail(deviceLink.problem ?? "Failed to save Device Link change.")
+                }
             }
             return ["ok": true, "device": peer.name, "access": access.rawValue]
         case "revoke":
             if let err = await confirm(String(localized: "Remove linked device “\(peer.name)”")) { return err }
-            await deviceLink.revoke(peer.id)
+            guard await deviceLink.revoke(peer.id) else {
+                return fail(deviceLink.problem ?? "Failed to save Device Link change.")
+            }
             return ["ok": true, "revoked": peer.id.uuidString, "name": peer.name]
         case "tabs":
             do {
