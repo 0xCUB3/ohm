@@ -126,6 +126,9 @@ private struct OrbitAgentBeadsPopover: View {
     let controller: OrbitAgentBeadsController
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    /// The popover's own window, by identity so the popover doesn't keep it alive.
+    @State private var window: ObjectIdentifier?
+    @State private var isOnScreen = true
 
     // MARK: - Body
 
@@ -177,6 +180,16 @@ private struct OrbitAgentBeadsPopover: View {
         }
         .font(.system(size: 13))
         .frame(width: 340)
+        .environment(\.orbitAgentTimersRun, isOnScreen)
+        .background {
+            BrowserMacWindowAttachment(
+                attach: { window = ObjectIdentifier($0) }, focusChanged: { _ in }, close: {})
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didChangeOcclusionStateNotification)) { note in
+            guard let changed = note.object as? NSWindow, ObjectIdentifier(changed) == window else { return }
+            let isVisible = changed.occlusionState.contains(.visible)
+            if isOnScreen != isVisible { isOnScreen = isVisible }
+        }
     }
 
     // MARK: - Actions
@@ -609,6 +622,11 @@ private struct OrbitAgentActivity: View {
     }
 }
 
+extension EnvironmentValues {
+    /// Whether the window the timers are in shows on screen. They stand still while it doesn't.
+    @Entry fileprivate var orbitAgentTimersRun = true
+}
+
 /// How long a chat has worked or waited, or worked in the end.
 private struct OrbitAgentTimer: View {
     // MARK: - Variables
@@ -617,14 +635,16 @@ private struct OrbitAgentTimer: View {
     /// When it began to wait, or an agent began to work.
     var since: Date?
 
+    @Environment(\.orbitAgentTimersRun) private var isRunning
+
     // MARK: - Body
 
     var body: some View {
         Group {
             if let since {
-                TimelineView(.periodic(from: .now, by: 1)) { label($0.date.timeIntervalSince(since)) }
+                ticking { label($0.timeIntervalSince(since)) }
             } else if let turn, turn.state.isRunning {
-                TimelineView(.periodic(from: .now, by: 1)) { label(turn.worked(until: $0.date)) }
+                ticking { label(turn.worked(until: $0)) }
             } else if let turn, let end = turn.finishedAt {
                 label(turn.worked(until: end))
             }
@@ -632,6 +652,15 @@ private struct OrbitAgentTimer: View {
         .monospacedDigit()
         .foregroundStyle(.tertiary)
         .fixedSize()
+    }
+
+    @ViewBuilder
+    private func ticking(_ label: @escaping (Date) -> Text) -> some View {
+        if isRunning {
+            TimelineView(.periodic(from: .now, by: 1)) { label($0.date) }
+        } else {
+            label(.now)
+        }
     }
 
     // MARK: - Actions

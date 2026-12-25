@@ -383,7 +383,7 @@ struct BrowserLocationButton: View {
         .onGeometryChange(for: Bool.self) {
             inSidebar || $0.size.width >= 240
         } action: {
-            isRoomy = $0
+            if isRoomy != $0 { isRoomy = $0 }
         }
         .overlay(alignment: .bottomLeading) {
             BrowserLoadingBar(page: page).frame(height: 2).padding(.horizontal, inSidebar ? 6 : 10)

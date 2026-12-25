@@ -561,8 +561,8 @@ struct OrbitMacShellView: View {
         .onGeometryChange(for: CGRect.self) {
             $0.frame(in: .named(shellSpace))
         } action: {
-            detail.frame = $0
-            arrivalWidth = nil
+            if detail.frame != $0 { detail.frame = $0 }
+            if arrivalWidth != nil { arrivalWidth = nil }
         }
         // The hosted window's titlebar is transparent and takes no toolbar background of its own. The page's color stays
         // with the page, or a sidebar's glass would show it too.

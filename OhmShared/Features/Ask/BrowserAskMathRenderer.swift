@@ -629,9 +629,20 @@ struct BrowserAskDisplayMathBlock: View {
         ("align*", "aligned"), ("align", "aligned"), ("gather*", "gather"),
         ("gathered", "gather"), ("dcases", "cases"), ("rcases", "cases"),
     ].flatMap { [("\\begin{\($0.0)}", "\\begin{\($0.1)}"), ("\\end{\($0.0)}", "\\end{\($0.1)}")] }
-    private static let macroAliases: [(String, String)] = [
-        ("\\operatorname{", "\\mathrm{"), ("\\boldsymbol{", "\\bm{"),
-        ("\\mathbbm{", "\\mathbb{"), ("\\iff", "\\Longleftrightarrow"),
+    /// What SwiftUIMath typesets in place of each macro it doesn't know, by the macro's whole name.
+    private static let macroAliases: [Substring: String] = [
+        "varnothing": #"\emptyset"#, "smallsetminus": #"\setminus"#, "dots": #"\ldots"#,
+        "iff": #"\Longleftrightarrow"#, "impliedby": #"\Longleftarrow"#,
+        "coloneqq": ":=", "eqqcolon": "=:", "leqslant": #"\leq"#, "geqslant": #"\geq"#,
+        "subsetneq": #"\subset"#, "supsetneq": #"\supset"#,
+        "nsubseteq": #"\not\subseteq"#, "nsupseteq": #"\not\supseteq"#,
+        "longmapsto": #"\mapsto"#, "hookrightarrow": #"\rightarrow"#, "twoheadrightarrow": #"\rightarrow"#,
+        "rightharpoonup": #"\rightarrow"#, "therefore": #"\text{∴}"#, "because": #"\text{∵}"#,
+        "blacksquare": #"\square"#, "qed": #"\square"#, "dbinom": #"\binom"#, "tbinom": #"\binom"#,
+        "operatorname": #"\mathrm"#, "operatorname*": #"\mathrm"#, "boldsymbol": #"\bm"#,
+        "mathbbm": #"\mathbb"#, "mathscr": #"\mathcal"#, "lvert": "|", "rvert": "|", "lVert": #"\|"#, "rVert": #"\|"#,
+        // The space TeX sets around a binary operator, and not `\,`, whose comma would split a wide equation.
+        "bmod": #"\>\mathrm{mod}\>"#, "notag": "", "nonumber": "",
     ]
     private static let commaSeparators = [
         ",\\qquad", ", \\qquad", ",\\quad", ", \\quad", ",\\;", ", \\;",
@@ -762,10 +773,21 @@ struct BrowserAskDisplayMathBlock: View {
         }
         for (from, to) in envAliasPairs { out = out.replacingOccurrences(of: from, with: to) }
         out = convertArrayEnvironmentsToMatrix(out)
-        for (from, to) in macroAliases { out = out.replacingOccurrences(of: from, with: to) }
+        out = replaceMacros(in: out)
         LaTeXScanner.replaceAll("\\boxed", in: &out, keepArgument: true)
         LaTeXScanner.replaceAll("\\tag", in: &out, keepArgument: false)
         return out.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    /// Reads one command at a time, so neither a longer name such as `\bigcup` nor the text after a `\\` is taken for a
+    /// macro. A delimiter's size goes and the delimiter stays, except for `.`, which stands for none.
+    private static func replaceMacros(in text: String) -> String {
+        text.replacing(
+            /\\(?:(?<size>(?:[bB]igg?[lrm]?|middle)(?![A-Za-z])(?:\s*\.)?)|(?<name>operatorname\*|[A-Za-z]+)|.)/
+        ) { command in
+            if command.size != nil { return "" }
+            return command.name.flatMap { macroAliases[$0] } ?? String(command.0)
+        }
     }
 
     /// Splits a wide equation on top-level spacing/comma separators outside environments and delimiters.

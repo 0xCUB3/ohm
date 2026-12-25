@@ -312,7 +312,7 @@ struct OrbitAskComposerView: View {
             .onGeometryChange(for: CGFloat.self) {
                 $0.size.height
             } action: {
-                composerCardHeight = $0
+                if abs(composerCardHeight - $0) > 0.5 { composerCardHeight = $0 }
             }
             .overlay(alignment: presentsCommandListBelow ? .top : .bottom) {
                 if showsSuggestions, !rows.isEmpty, composerCardHeight > 0 {

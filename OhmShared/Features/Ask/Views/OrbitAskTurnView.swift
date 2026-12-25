@@ -172,9 +172,11 @@ struct OrbitAskTurnView: View, Equatable {
         .environment(\.orbitAskLinks, ask.links(of: turn, in: thread))
         .environment(\.orbitAskPace, pace?.isComing(turn) == true ? pace : nil)
         .onChange(of: latest, initial: true) {
-            guard running != nil || latest.state.isRunning else { return }
-            withAnimation(turn.shape == latest.shape || reduceMotion ? nil : OrbitAskWorkTimelineView.motion) {
-                running = latest.state.isRunning ? latest : nil
+            let next = latest.state.isRunning ? latest : nil
+            if running != next {
+                withAnimation(turn.shape == latest.shape || reduceMotion ? nil : OrbitAskWorkTimelineView.motion) {
+                    running = next
+                }
             }
             pace?.follow(latest)
         }
