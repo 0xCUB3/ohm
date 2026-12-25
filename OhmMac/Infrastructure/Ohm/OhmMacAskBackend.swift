@@ -157,9 +157,9 @@ final class OhmMacAskBackend: BrowserAskBackend {
         self.memory = memory
         self.maxWarmIdleTransports = max(0, maxWarmIdleTransports)
         self.savedSessions = sessionArchive.read() ?? [:]
-        // Only allocate/arm persistent reactive stores when state already exists on disk.
+        // Only allocate/arm persistent reactive stores when non-empty state exists on disk.
         // PR watches are loaded after `installCancellationGenerationProvider` so restored watches pin cleanly.
-        if FileManager.default.fileExists(atPath: OhmScheduledTaskStore.defaultStoreURL.path) {
+        if Self.hasNonEmptyStore(at: OhmScheduledTaskStore.defaultStoreURL) {
             _ = scheduledTaskStore()
         }
         credentialsObserver = NotificationCenter.default.addObserver(
@@ -305,6 +305,7 @@ final class OhmMacAskBackend: BrowserAskBackend {
             let task = Task { @MainActor in
                 if let prior {
                     if prior.sawTerminal {
+                        prior.task.cancel()
                         await prior.task.value
                     } else {
                         await self.threadHosts[request.threadID]?.server.cancelAllInFlightRequests()
@@ -562,64 +563,50 @@ final class OhmMacAskBackend: BrowserAskBackend {
         guard canContinue(threadID: request.threadID, turnID: request.turnID), browser.allowsMemory(origin.access)
         else { return }
         let pageExcerpt: PrefetchedPageExcerpt?
+        let bundle: MemoryBundle
+        var prompt: String
         if !origin.access.isPrivateSpace && isPageSpaceAllowed(), let prefetchTask {
-            pageExcerpt = await prefetchTask.value
+            (pageExcerpt, bundle, prompt) = await (prefetchTask.value, bundleTask, promptTask)
         } else {
             prefetchTask?.cancel()
             pageExcerpt = nil
+            (bundle, prompt) = await (bundleTask, promptTask)
         }
         guard canContinue(threadID: request.threadID, turnID: request.turnID), browser.allowsMemory(origin.access)
         else { return }
-        let bundle = await bundleTask
-        guard canContinue(threadID: request.threadID, turnID: request.turnID), browser.allowsMemory(origin.access)
-        else { return }
         continuation.yield(.memoryUsed(spaceID: origin.spaceID, receipts: bundle.receipts.map(Self.receipt)))
-        var prompt = await promptTask
         var besideCommand = request.command.map { String(prompt.dropFirst($0.count)) }
-        guard canContinue(threadID: request.threadID, turnID: request.turnID), browser.allowsMemory(origin.access)
-        else { return }
         let canRunHooks = !origin.access.isPrivateSpace && browser.trust(of: request.threadID).dial != .look
         if canRunHooks, pendingStopHookRetryThreads.remove(request.threadID) == nil {
             stopHookRetryCount[request.threadID] = 0
         }
-        let hooks = hooksEngine()
-        if canRunHooks, needsHandoff, let workspacePath = request.workspacePath {
-            let startDecision = await hooks.runHooks(
-                event: .sessionStart, workspacePath: workspacePath, harnessKind: active.transport.kind,
-                payload: ["thread_id": request.threadID.uuidString, "turn_id": request.turnID.uuidString])
-            guard canContinue(threadID: request.threadID, turnID: request.turnID) else { return }
-            if !startDecision.allowed {
-                sawTerminal = true
-                continuation.yield(.failed(startDecision.blockReason ?? "Blocked by SessionStart hook."))
-                return
+        if canRunHooks, let hooks = hooksIfConfigured() {
+            let basePayload = ["thread_id": request.threadID.uuidString, "turn_id": request.turnID.uuidString]
+            var hookRuns: [(OhmHookEvent, String?, [String: String])] = []
+            if needsHandoff, let workspacePath = request.workspacePath {
+                hookRuns.append((.sessionStart, workspacePath, basePayload))
             }
-            if let extra = startDecision.injectedContext {
-                prompt = "\(extra)\n\n\(prompt)"
-                besideCommand = besideCommand.map { "\(extra)\n\n\($0)" }
+            if !request.prompt.isEmpty {
+                var payload = basePayload
+                payload["prompt"] = request.prompt
+                hookRuns.append((.userPromptSubmit, request.workspacePath, payload))
             }
-            for failure in startDecision.failures {
-                Self.logger.warning("SessionStart hook: \(failure, privacy: .public)")
-            }
-        }
-        if canRunHooks, !request.prompt.isEmpty {
-            let submitDecision = await hooks.runHooks(
-                event: .userPromptSubmit, workspacePath: request.workspacePath, harnessKind: active.transport.kind,
-                payload: [
-                    "thread_id": request.threadID.uuidString, "turn_id": request.turnID.uuidString,
-                    "prompt": request.prompt,
-                ])
-            guard canContinue(threadID: request.threadID, turnID: request.turnID) else { return }
-            if !submitDecision.allowed {
-                sawTerminal = true
-                continuation.yield(.failed(submitDecision.blockReason ?? "Blocked by UserPromptSubmit hook."))
-                return
-            }
-            if let extra = submitDecision.injectedContext {
-                prompt = "\(extra)\n\n\(prompt)"
-                besideCommand = besideCommand.map { "\(extra)\n\n\($0)" }
-            }
-            for failure in submitDecision.failures {
-                Self.logger.warning("UserPromptSubmit hook: \(failure, privacy: .public)")
+            for (event, workspacePath, payload) in hookRuns {
+                let decision = await hooks.runHooks(
+                    event: event, workspacePath: workspacePath, harnessKind: active.transport.kind, payload: payload)
+                guard canContinue(threadID: request.threadID, turnID: request.turnID) else { return }
+                if !decision.allowed {
+                    sawTerminal = true
+                    continuation.yield(.failed(decision.blockReason ?? "Blocked by \(event.rawValue) hook."))
+                    return
+                }
+                if let extra = decision.injectedContext {
+                    prompt = "\(extra)\n\n\(prompt)"
+                    besideCommand = besideCommand.map { "\(extra)\n\n\($0)" }
+                }
+                for failure in decision.failures {
+                    Self.logger.warning("\(event.rawValue, privacy: .public) hook: \(failure, privacy: .public)")
+                }
             }
         }
         let kept = transports[request.threadID].flatMap {
@@ -668,7 +655,7 @@ final class OhmMacAskBackend: BrowserAskBackend {
             ? nil
             : browser.readPage(
                 address: request.page?.address, tabID: targetTabID, spaceID: request.page?.spaceID ?? origin.spaceID)
-        if let readPage { continuation.yield(.pageRead(await browser.measuringMedia(of: readPage))) }
+        if let readPage { continuation.yield(.pageRead(readPage)) }
         var sawOutput = false
         var savedSession = false
         var pageSteps: [String: UUID?] = [:]
@@ -729,18 +716,19 @@ final class OhmMacAskBackend: BrowserAskBackend {
                     transport: active.transport, sessionID: active.sessionID,
                     isPrivateSpace: origin.access.isPrivateSpace)
                 if !isSaved { removeSavedSession(for: request.threadID) }
-                let liveOrigin = browser.memoryOrigin(for: request)
-                let canRunStopHooks =
-                    !origin.access.isPrivateSpace && !liveOrigin.access.isPrivateSpace
-                    && browser.trust(of: request.threadID).dial != .look
-                if canRunStopHooks {
+                let isSilent = text.isEmpty && request.command != nil
+                continuation.yield(.completed(isSilent ? String(localized: "Done.") : text))
+                if !origin.access.isPrivateSpace, browser.trust(of: request.threadID).dial != .look,
+                    let hooks = hooksIfConfigured(),
+                    !hooks.matchingHooks(event: .stop, workspacePath: nil, harnessKind: active.transport.kind).isEmpty,
+                    !browser.memoryOrigin(for: request).access.isPrivateSpace
+                {
                     let stopDecision = await hooks.runHooks(
                         event: .stop, workspacePath: request.workspacePath, harnessKind: active.transport.kind,
                         payload: ["thread_id": request.threadID.uuidString, "turn_id": request.turnID.uuidString])
                     for failure in stopDecision.failures {
                         Self.logger.warning("Stop hook: \(failure, privacy: .public)")
                     }
-                    guard canContinue(threadID: request.threadID, turnID: request.turnID) else { return }
                     if !stopDecision.allowed {
                         let reason = stopDecision.blockReason ?? "Stop hook requested continuation."
                         let attempt = stopHookRetryCount[request.threadID, default: 0] + 1
@@ -765,11 +753,17 @@ final class OhmMacAskBackend: BrowserAskBackend {
                         stopHookRetryCount[request.threadID] = 0
                     }
                 }
-                if let readPage { continuation.yield(.pageRead(await browser.measuringMedia(of: readPage))) }
-                let checked = await checkingVisuals(in: text, harness: session.harness, model: request.modelID)
-                guard canContinue(threadID: request.threadID, turnID: request.turnID) else { return }
-                let isSilent = checked.isEmpty && request.command != nil
-                continuation.yield(.completed(isSilent ? String(localized: "Done.") : checked))
+                guard !Task.isCancelled else { return }
+                if let readPage {
+                    let measured = await browser.measuringMedia(of: readPage)
+                    if measured != readPage, !Task.isCancelled { continuation.yield(.pageRead(measured)) }
+                }
+                if text.contains("ohm-visual"), !Task.isCancelled {
+                    let checked = await checkingVisuals(in: text, harness: session.harness, model: request.modelID)
+                    if checked != text, !Task.isCancelled {
+                        continuation.yield(.reply(checked, messageID: nil))
+                    }
+                }
             case .failed(let message):
                 sawTerminal = true
                 if active.transport.kind == .acp, !sawOutput { removeSavedSession(for: request.threadID) }
@@ -1288,11 +1282,30 @@ final class OhmMacAskBackend: BrowserAskBackend {
 
     // MARK: - Actions - Reactive Engines & Secrets
 
-    private func hooksEngine() -> OhmHooksEngine {
-        if let existing = hooksEngineStorage { return existing }
+    private func hooksIfConfigured() -> OhmHooksEngine? {
+        if let existing = hooksEngineStorage { return existing.snapshot().hooks.isEmpty ? nil : existing }
+        let home = FileManager.default.homeDirectoryForCurrentUser.path as NSString
+        guard
+            FileManager.default.fileExists(atPath: home.appendingPathComponent(".claude/settings.json"))
+                || FileManager.default.fileExists(atPath: home.appendingPathComponent(".ohm/hooks.json"))
+        else { return nil }
         let created = OhmHooksEngine()
         hooksEngineStorage = created
-        return created
+        return created.snapshot().hooks.isEmpty ? nil : created
+    }
+
+    nonisolated static func hasPersistedBackgroundWork(
+        scheduledTasksURL: URL = OhmScheduledTaskStore.defaultStoreURL,
+        prWatchesURL: URL = OhmPullRequestWatcher.defaultStoreURL
+    ) -> Bool {
+        hasNonEmptyStore(at: scheduledTasksURL) || hasNonEmptyStore(at: prWatchesURL)
+    }
+
+    nonisolated private static func hasNonEmptyStore(at url: URL) -> Bool {
+        guard let attrs = try? FileManager.default.attributesOfItem(atPath: url.path),
+            let size = (attrs[.size] as? NSNumber)?.uint64Value
+        else { return false }
+        return size > 2
     }
 
     private func processWatcher() -> OhmProcessWatcher {
@@ -1308,7 +1321,7 @@ final class OhmMacAskBackend: BrowserAskBackend {
         currentCancellationGeneration = provider
         if let existing = pullRequestWatcherStorage {
             pinUnpinnedPRWatches(in: existing)
-        } else if FileManager.default.fileExists(atPath: OhmPullRequestWatcher.defaultStoreURL.path) {
+        } else if Self.hasNonEmptyStore(at: OhmPullRequestWatcher.defaultStoreURL) {
             _ = pullRequestWatcher()
         }
     }

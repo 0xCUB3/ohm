@@ -389,6 +389,61 @@ final class AskSessionStoreLazyArchiveTests: XCTestCase {
         XCTAssertEqual(freshThread.workspacePath, workspace.path)
         XCTAssertTrue(freshThread.turns.last?.prompt.contains("Run check") == true)
     }
+
+    func testLoadColdTurnsDoesNotStallBehindBusyArchiveQueue() throws {
+        let threads = makeThreads(count: 10)
+        archive.write(threads)
+        let store = makeStore()
+        let cold = try XCTUnwrap(store.threads.last)
+        XCTAssertTrue(cold.isCold)
+
+        let started = DispatchSemaphore(value: 0)
+        let release = DispatchSemaphore(value: 0)
+        OhmLocalArchiveQueue.queue.async {
+            started.signal()
+            _ = release.wait(timeout: .now() + 5)
+        }
+        XCTAssertEqual(started.wait(timeout: .now() + 2), .success)
+        defer { release.signal() }
+
+        XCTAssertEqual(store.thread(cold.id)?.turns.first?.prompt, "Prompt 9")
+    }
+
+    func testPostYieldReplyAndPageReadApplyAfterCompletion() async throws {
+        let backend = LazyArchiveStubBackend(ready: true)
+        let store = makeStore(local: backend)
+        await store.refreshProviders()
+
+        let thread = store.startThread(in: UUID())
+        store.send("Draw chart", in: thread.id)
+        await backend.waitForRun()
+
+        backend.emit(.completed("Draft visual"), for: thread.id)
+        try await Task.sleep(for: .milliseconds(20))
+        let doneTurn = try XCTUnwrap(store.thread(thread.id)?.turns.first)
+        XCTAssertEqual(doneTurn.state, .done)
+        XCTAssertEqual(doneTurn.reply, "Draft visual")
+
+        let measured = BrowserAskReadPage(address: "https://example.com", tabID: nil, spaceID: nil, mediaSeconds: 42)
+        backend.emit(.pageRead(measured), for: thread.id)
+        backend.emit(.reply("Repaired visual", messageID: nil), for: thread.id)
+        backend.finish(for: thread.id)
+        try await Task.sleep(for: .milliseconds(20))
+
+        let updated = try XCTUnwrap(store.thread(thread.id)?.turns.first)
+        XCTAssertEqual(updated.reply, "Repaired visual")
+        XCTAssertEqual(updated.readPage?.mediaSeconds, 42)
+    }
+
+    func testHasPersistedBackgroundWorkDetectsNonEmptyStores() throws {
+        let schedules = dir.appending(path: "schedules.json")
+        let watches = dir.appending(path: "pr-watches.json")
+        XCTAssertFalse(OhmMacAskBackend.hasPersistedBackgroundWork(scheduledTasksURL: schedules, prWatchesURL: watches))
+        try Data("[]".utf8).write(to: schedules)
+        XCTAssertFalse(OhmMacAskBackend.hasPersistedBackgroundWork(scheduledTasksURL: schedules, prWatchesURL: watches))
+        try Data("[{}]".utf8).write(to: watches)
+        XCTAssertTrue(OhmMacAskBackend.hasPersistedBackgroundWork(scheduledTasksURL: schedules, prWatchesURL: watches))
+    }
 }
 
 @MainActor

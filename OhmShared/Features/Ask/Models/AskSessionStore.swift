@@ -81,7 +81,7 @@ final class AskSessionStore {
     // MARK: - Static Variables
 
     private static let maxHydratedThreads = 8
-    private static let deltaBatchInterval: Duration = .milliseconds(100)
+    private static let deltaBatchInterval: Duration = .milliseconds(16)
     private static let agentTabLife: Duration = .seconds(15 * 60)
     private static let stepsSaveDelay: Duration = .seconds(1)
     private static let prewarmDebounce: Duration = .milliseconds(150)
@@ -2327,8 +2327,15 @@ final class AskSessionStore {
 
     private func apply(_ event: BrowserAskEvent, to turnID: UUID, in id: UUID) {
         guard let index = threadIndex(id),
-            _threads[index].turns.first(where: { $0.id == turnID })?.state.isRunning == true
+            let state = _threads[index].turns.first(where: { $0.id == turnID })?.state
         else { return }
+        let updatesSettled: Bool =
+            switch event {
+            case .pageRead: state == .done
+            case .reply(_, nil): state == .done
+            default: false
+            }
+        guard state.isRunning || updatesSettled else { return }
         switch event {
         case .textDelta(let text): setTurn(turnID, in: id, syncsShell: false) { $0.reply += text }
         case .reply(let text, let messageID):
@@ -2674,23 +2681,28 @@ final class AskSessionStore {
                 !self.prefetchingThreadIDs.contains(id)
             else { return }
             self.hoverPrefetchTask = nil
-            self.prefetchingThreadIDs.insert(id)
-            let url = self.threadArchive(for: id).url
-            self.archiveQueue.async { [weak self] in
-                let result = Result { try Self.readChecked(BrowserAskThread.self, from: url).turns }
-                Task { @MainActor [weak self] in
-                    guard let self else { return }
-                    self.prefetchingThreadIDs.remove(id)
-                    guard let latest = self.threadMetadata(id), latest.isCold,
-                        !self.dirtyThreadIDs.contains(id)
-                    else { return }
-                    switch result {
-                    case .success(let turns):
-                        self.failedHydrationThreadIDs.remove(id)
-                        self.cacheColdTurns(turns, for: id)
-                    case .failure:
-                        self.failedHydrationThreadIDs.insert(id)
-                    }
+            self.scheduleAsyncHydration(for: id, from: self.threadArchive(for: id).url, hydrate: false)
+        }
+    }
+
+    private func scheduleAsyncHydration(for id: UUID, from url: URL, hydrate: Bool) {
+        guard !prefetchingThreadIDs.contains(id) else { return }
+        prefetchingThreadIDs.insert(id)
+        archiveQueue.async { [weak self] in
+            let result = Result { try Self.readChecked(BrowserAskThread.self, from: url).turns }
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                self.prefetchingThreadIDs.remove(id)
+                guard let latest = self.threadMetadata(id), latest.isCold,
+                    !self.dirtyThreadIDs.contains(id)
+                else { return }
+                switch result {
+                case .success(let turns):
+                    self.failedHydrationThreadIDs.remove(id)
+                    self.cacheColdTurns(turns, for: id)
+                    if hydrate { self.hydrateInPlace(id, evict: false) }
+                case .failure:
+                    self.failedHydrationThreadIDs.insert(id)
                 }
             }
         }
@@ -2717,9 +2729,12 @@ final class AskSessionStore {
             return cached
         }
         let url = threadArchive(for: id).url
-        let result = archiveQueue.sync {
-            Result { try Self.readChecked(BrowserAskThread.self, from: url).turns }
+        // Per-thread files are written atomically, so skip `archiveQueue.sync` unless this file has a queued write.
+        guard !OhmLocalArchiveQueue.hasPending(url) else {
+            scheduleAsyncHydration(for: id, from: url, hydrate: true)
+            return nil
         }
+        let result = Result { try Self.readChecked(BrowserAskThread.self, from: url).turns }
         switch result {
         case .success(let turns):
             failedHydrationThreadIDs.remove(id)

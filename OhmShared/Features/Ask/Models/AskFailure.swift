@@ -41,9 +41,12 @@ struct AskFailure: Sendable {
             remedy: .chooseAnotherModel
         ) { String(localized: "\($0) declined this request.") },
         Kind(
-            pattern: #"overloaded|rate[ _-]?limit|too many requests|\b(429|5\d\d)\b|service unavailable|bad gateway"#
-                + #"|internal server error|connection|network|offline|econn|enotfound|etimedout|request timed out"#
-                + #"|fetch failed|stream disconnected|socket hang up"#,
+            pattern: #"overloaded|rate[ _-]?limit|too many requests|\b(429|529)\b"#,
+            remedy: .chooseAnotherModel, passesByItself: true
+        ) { String(localized: "\($0) is overloaded right now.") },
+        Kind(
+            pattern: #"\b5\d\d\b|service unavailable|bad gateway|internal server error|connection|network|offline"#
+                + #"|econn|enotfound|etimedout|request timed out|fetch failed|stream disconnected|socket hang up"#,
             remedy: .tryAgain, passesByItself: true
         ) { String(localized: "\($0) can’t be reached right now.") },
     ]

@@ -411,7 +411,8 @@ final class BrowserAskArchiveTests: XCTestCase {
     func testAFailureSaysWhoFailedAndWhatHelps() {
         let cases: [(String, AskFailure.Remedy, Bool)] = [
             ("Sign in to Claude Code with `claude auth login` or check Settings → Providers.", .signIn, false),
-            (#"API Error: 529 {"type":"overloaded_error","message":"Overloaded"}"#, .tryAgain, true),
+            (#"API Error: 529 {"type":"overloaded_error","message":"Overloaded"}"#, .chooseAnotherModel, true),
+            ("HTTP 429 Too Many Requests: rate limit exceeded", .chooseAnotherModel, true),
             ("stream disconnected before completion: error sending request", .tryAgain, true),
             ("Claude AI usage limit reached|1766430000", .chooseAnotherModel, false),
             (
