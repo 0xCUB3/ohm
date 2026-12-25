@@ -1019,17 +1019,10 @@ public actor ACPHarness: WarmSessionHarness {
         let home = FileManager.default.homeDirectoryForCurrentUser.path
         for raw in candidates {
             let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !trimmed.isEmpty, !trimmed.contains("\0") else { return false }
-            let pathText: String
-            if let schemeEnd = trimmed.range(of: "://") {
-                let scheme = trimmed[..<schemeEnd.lowerBound].lowercased()
-                guard scheme == "file", let url = URL(string: trimmed),
-                    url.host == nil || url.host == "" || url.host == "localhost", !url.path.isEmpty
-                else { return false }
-                pathText = url.path
-            } else {
-                pathText = SubprocessLifecycle.expandingTilde(trimmed, home: home)
-            }
+            guard !trimmed.isEmpty, !trimmed.contains("\0"),
+                !trimmed.lowercased().hasPrefix("file:"), !trimmed.contains("://")
+            else { return false }
+            let pathText = SubprocessLifecycle.expandingTilde(trimmed, home: home)
             if pathText.split(separator: "/", omittingEmptySubsequences: false).contains("..") { return false }
             let targetURL =
                 pathText.hasPrefix("/")

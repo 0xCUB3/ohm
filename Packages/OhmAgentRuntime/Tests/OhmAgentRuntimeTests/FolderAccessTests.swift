@@ -218,6 +218,8 @@ struct FolderAccessTests {
             ["kind": "edit", "rawInput": ["path": "../secret.txt"]],
             ["kind": "edit", "rawInput": ["path": escapeFile]],
             ["kind": "write", "rawInput": ["path": danglingLink.path]],
+            ["kind": "write", "rawInput": ["path": "file://\(insideFile)"]],
+            ["kind": "write", "rawInput": ["path": "file:/etc/passwd"]],
             ["kind": "move", "rawInput": ["from": insideFile, "to": outsideFile]],
             ["kind": "edit", "rawInput": ["path": insideFile, "command": "rm -rf /"]],
             ["kind": "edit", "locations": [["path": insideFile]], "rawInput": ["path": outsideFile]],
