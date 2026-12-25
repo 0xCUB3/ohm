@@ -273,10 +273,11 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
         touchAgentTab(id)
         opening.insert(id)
         defer { opening.remove(id) }
+        let opened = try? page(id)
         if !background { _ = await focusTab(id: id) }
-        if let page = try? page(id) {
-            await settle(page)
-            if background, page.committedNavigationCount == 0, page.live.failure != nil {
+        if let opened {
+            await settle(opened)
+            if background, opened.committedNavigationCount == 0, opened.live.failure != nil {
                 _ = await closeTab(id: id)
                 throw BrowserBridgeError.navigationFailed("\(url.absoluteString) did not load.")
             }
@@ -1412,7 +1413,7 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
     func consoleEntries(tabID: UUID, level: AgentConsoleLevel?, limit: Int, clear: Bool) async throws
         -> [AgentConsoleEntry]
     {
-        let log = try observedEnginePage(tabID).console(after: consoleRead[tabID] ?? 0)
+        let log = try page(tabID, reading: true).enginePage.console(after: consoleRead[tabID] ?? 0)
         guard !log.messages.isEmpty else { return [] }
         if clear, let last = log.messages.last { consoleRead[tabID] = last.sequence }
         let knownSecrets = application.vault.recentSecrets(forTab: tabID)
@@ -1429,7 +1430,7 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
     func networkEntries(tabID: UUID, statusMin: Int?, urlContains: String?, limit: Int, clear: Bool) async throws
         -> [AgentNetworkEntry]
     {
-        let log = try observedEnginePage(tabID).network(after: networkRead[tabID] ?? 0)
+        let log = try page(tabID, reading: true).enginePage.network(after: networkRead[tabID] ?? 0)
         guard !log.requests.isEmpty else { return [] }
         if clear, let last = log.requests.last { networkRead[tabID] = last.sequence }
         let knownSecrets = application.vault.recentSecrets(forTab: tabID)
@@ -1719,17 +1720,12 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
             }
             held[tabID] = hold
         }
-        return page
-    }
-
-    private func observedEnginePage(_ tabID: UUID) throws -> EnginePage {
-        let enginePage = try page(tabID, reading: true).enginePage
         if observed[tabID] != enginePage.id, enginePage.observeActivity(true) {
             observed[tabID] = enginePage.id
             consoleRead[tabID] = nil
             networkRead[tabID] = nil
         }
-        return enginePage
+        return page
     }
 
     private func desk(_ tabID: UUID, _ page: BrowserPage) -> OhmPageDesk {

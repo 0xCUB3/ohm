@@ -234,4 +234,28 @@ final class OhmHiddenCopyTests: XCTestCase {
         XCTAssertEqual(order().count, count)
         bridge.release()
     }
+
+    /// Activity observation starts when an agent opens or touches a page, so
+    /// errors thrown during initial load are present on the first console read.
+    func testAgentPageCapturesLoadTimeConsoleErrorBeforeFirstRead() async throws {
+        let fixture = try Fixture()
+        let bridge = OhmOhmBrowserBridge(application: fixture.application)
+        let server = try await Server(
+            html: "<title>Broken</title><script>throw new Error('boot-boom');</script><main><p>Loaded</p></main>")
+        defer { server.listener.cancel() }
+        let tab = try await bridge.openTab(url: server.url, background: true)
+        defer { bridge.release() }
+        var captured = false
+        let deadline = ContinuousClock.now + .seconds(3)
+        while ContinuousClock.now < deadline {
+            let entries = try await bridge.consoleEntries(tabID: tab.id, level: nil, limit: 20, clear: false)
+            if entries.contains(where: { $0.message.contains("boot-boom") }) {
+                captured = true
+                break
+            }
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        XCTAssertTrue(captured, "Expected initial load error to be recorded before the first browser_console read.")
+        _ = await bridge.closeTab(id: tab.id)
+    }
 }
