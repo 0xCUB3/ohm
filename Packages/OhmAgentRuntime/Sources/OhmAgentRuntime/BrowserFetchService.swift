@@ -657,11 +657,15 @@ public enum BrowserFetchService {
         return URL(string: sanitized, encodingInvalidCharacters: false) ?? URL(string: sanitized)
     }
 
+    public static func containsChallengeMarker(in html: String) -> Bool {
+        let head = html.prefix(64_000).lowercased()
+        return botChallengeMarkers.contains { head.contains($0) }
+    }
+
     static func isBotChallenge(status: Int, mitigatedHeader: String?, body: Data) -> Bool {
         guard status == 403 || status == 429 || status == 503 else { return false }
         if mitigatedHeader != nil { return true }
-        let head = String(decoding: body.prefix(64_000), as: UTF8.self).lowercased()
-        return botChallengeMarkers.contains { head.contains($0) }
+        return containsChallengeMarker(in: String(decoding: body.prefix(64_000), as: UTF8.self))
     }
 
     // MARK: - Grep & Paging

@@ -47,6 +47,13 @@ extension OhmOhmBrowserBridge {
         }
     }
 
+    /// Returns `.check` when a human-verification challenge is active on screen, without requiring vault credentials.
+    func challengeNeed(tabID: UUID) async -> SignInNeed? {
+        let page = TabSignIn(tabID: tabID, bridge: self)
+        guard page.canLook, await page.hasHumanChallenge() else { return nil }
+        return .check
+    }
+
     /// The saved way in to the site of a page nobody is signed in on, in a few words, or nil.
     func signInHint(tabID: UUID) async -> String? {
         guard !browser.isPrivateBrowsing else { return nil }
@@ -127,6 +134,15 @@ private final class TabSignIn: AgentSignInPage {
         return AgentSignIn.Look(
             url: url, isAtProvider: page.corePage.signInStage == .away,
             parts: Set(found.compactMap { $0.value ? AgentSignIn.Look.Part(rawValue: $0.key) : nil }))
+    }
+
+    func hasHumanChallenge() async -> Bool {
+        guard let page = try? page(),
+            let found = try? await page.credentialMainFrameEvaluator?(
+                "return globalThis.__ohmCredentialBridge?.humanChallenge() ?? null;", [:]) as? [String: Any],
+            let kind = found["kind"] as? String
+        else { return false }
+        return !kind.isEmpty
     }
 
     func press(_ button: AgentSignInButton) async -> Bool {

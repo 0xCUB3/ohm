@@ -283,6 +283,8 @@ struct BrowserFetchServiceUpgradeTests {
     @Test func botChallengesAskForABrowserTabAndPlainErrorsDoNot() {
         let challenge = Data(
             "<html><head><title>Just a moment...</title></head><script src=\"/cdn-cgi/challenge-platform/h/b\">".utf8)
+        #expect(BrowserFetchService.containsChallengeMarker(in: String(decoding: challenge, as: UTF8.self)))
+        #expect(!BrowserFetchService.containsChallengeMarker(in: "<html><body>Normal page</body></html>"))
         #expect(BrowserFetchService.isBotChallenge(status: 403, mitigatedHeader: nil, body: challenge))
         #expect(BrowserFetchService.isBotChallenge(status: 503, mitigatedHeader: "challenge", body: Data()))
         #expect(!BrowserFetchService.isBotChallenge(status: 403, mitigatedHeader: nil, body: Data("Forbidden".utf8)))

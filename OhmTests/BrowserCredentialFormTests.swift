@@ -247,6 +247,108 @@ final class BrowserCredentialFormTests: XCTestCase {
             received.contains(where: { ($0["event"] as? String) == "key" && ($0["key"] as? String) == "dismiss" }))
     }
 
+    func testIsolatedBridgeDetectsHumanChallengesReadOnlyAndClearsOnceSolved() async throws {
+        // Plain page reports no challenge.
+        let clean = try await credentialBridgeWebView(
+            html: "<!doctype html><html><head><title>Article</title></head><body><p>Hello</p></body></html>")
+        let cleanChallenge = try await humanChallenge(in: clean)
+        XCTAssertNil(cleanChallenge)
+
+        // Cloudflare Turnstile interstitial is detected without any sign-in form.
+        let turnstile = try await credentialBridgeWebView(
+            html: """
+                <!doctype html>
+                <html>
+                  <head>
+                    <title>Just a moment...</title>
+                    <script src="/cdn-cgi/challenge-platform/h/b/orchestrate/chl_page/v1"></script>
+                  </head>
+                  <body>
+                    <div id="challenge-running" style="width: 300px; height: 80px;">Checking your browser</div>
+                    <input type="hidden" name="cf-turnstile-response" value="">
+                  </body>
+                </html>
+                """)
+        let turnstileChallenge = try await humanChallenge(in: turnstile)
+        XCTAssertEqual(turnstileChallenge?["kind"] as? String, "turnstile")
+        let stepBefore = try await signInStep(in: turnstile)
+        XCTAssertEqual(stepBefore?["check"] as? Bool, true)
+
+        // Once the person passes the check and the response token is populated, detection clears to null.
+        _ = try await turnstile.callAsyncJavaScript(
+            "document.querySelector('[name=cf-turnstile-response]').value = 'solved-token'; return true;",
+            arguments: [:],
+            in: nil,
+            contentWorld: .page
+        )
+        let turnstileAfter = try await humanChallenge(in: turnstile)
+        XCTAssertNil(turnstileAfter)
+        let stepAfter = try await signInStep(in: turnstile)
+        XCTAssertEqual(stepAfter?["check"] as? Bool, false)
+
+        // Visible reCAPTCHA challenge frame is reported and tiny/hidden frames are ignored.
+        let recaptcha = try await credentialBridgeWebView(
+            html: """
+                <!doctype html>
+                <html>
+                  <body>
+                    <iframe id="cap" src="https://www.google.com/recaptcha/api2/bframe?k=1"
+                      style="width: 300px; height: 400px; border: 0;"></iframe>
+                  </body>
+                </html>
+                """)
+        let recaptchaChallenge = try await humanChallenge(in: recaptcha)
+        XCTAssertEqual(recaptchaChallenge?["kind"] as? String, "recaptcha")
+        _ = try await recaptcha.callAsyncJavaScript(
+            "document.querySelector('#cap').style.display = 'none'; return true;",
+            arguments: [:],
+            in: nil,
+            contentWorld: .page
+        )
+        let recaptchaAfter = try await humanChallenge(in: recaptcha)
+        XCTAssertNil(recaptchaAfter)
+
+        // Visible hCaptcha challenge frame is reported as hcaptcha.
+        let hcaptcha = try await credentialBridgeWebView(
+            html: """
+                <!doctype html>
+                <html>
+                  <body>
+                    <iframe src="https://newassets.hcaptcha.com/captcha/v1/abc/static/hcaptcha.html#frame=challenge"
+                      style="width: 300px; height: 200px; border: 0;"></iframe>
+                  </body>
+                </html>
+                """)
+        let hcaptchaChallenge = try await humanChallenge(in: hcaptcha)
+        XCTAssertEqual(hcaptchaChallenge?["kind"] as? String, "hcaptcha")
+    }
+
+    private func humanChallenge(in webView: WKWebView) async throws -> [String: Any]? {
+        let value = try await webView.callAsyncJavaScript(
+            "return JSON.stringify(globalThis.__ohmCredentialBridge?.humanChallenge() ?? null);",
+            arguments: [:],
+            in: nil,
+            contentWorld: BrowserCredentialContentBridge.contentWorld
+        )
+        let json = try XCTUnwrap(value as? String)
+        if json == "null" { return nil }
+        let data = try XCTUnwrap(json.data(using: .utf8))
+        return try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+    }
+
+    private func signInStep(in webView: WKWebView) async throws -> [String: Any]? {
+        let value = try await webView.callAsyncJavaScript(
+            "return JSON.stringify(globalThis.__ohmCredentialBridge?.signInStep() ?? null);",
+            arguments: [:],
+            in: nil,
+            contentWorld: BrowserCredentialContentBridge.contentWorld
+        )
+        let json = try XCTUnwrap(value as? String)
+        if json == "null" { return nil }
+        let data = try XCTUnwrap(json.data(using: .utf8))
+        return try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+    }
+
     private func credentialBridgeWebView(
         html: String,
         receive: @escaping @MainActor (WKScriptMessage) -> Void = { _ in }

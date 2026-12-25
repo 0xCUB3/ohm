@@ -379,7 +379,8 @@
     }
     return roots;
   };
-  const everywhere = (selector) => everyRoot().flatMap((root) => Array.from(root.querySelectorAll(selector)));
+  const queryRoots = (roots, selector) => roots.flatMap((root) => Array.from(root.querySelectorAll(selector)));
+  const everywhere = (selector) => queryRoots(everyRoot(), selector);
 
   const isShown = (element) => {
     const rect = element.getBoundingClientRect();
@@ -496,9 +497,54 @@
     ].reduce((found, test) => found || controls.find(test), null) || null;
   };
 
-  const checks = "iframe[src*='recaptcha/api2/bframe'], iframe[src*='recaptcha/enterprise/bframe'], iframe[src*='hcaptcha.com'][src*='challenge'], iframe[src*='challenges.cloudflare.com'], iframe[src*='arkoselabs'], iframe[src*='funcaptcha']";
+  const checks = "iframe[src*='recaptcha/api2/bframe'], iframe[src*='recaptcha/enterprise/bframe'], iframe[src*='hcaptcha.com'][src*='challenge'], iframe[src*='challenges.cloudflare.com'], iframe[src*='arkoselabs'], iframe[src*='funcaptcha'], iframe[src*='captcha-delivery.com'], iframe[src*='px-captcha']";
   // What a check keeps its answer in once the person passed it.
   const checkAnswers = "[name='cf-turnstile-response'], [name^='g-recaptcha-response'], [name='h-captcha-response'], [name='fc-token']";
+  const hasCheckAnswer = (roots) =>
+    queryRoots(roots, checkAnswers).some((field) => typeof field.value === "string" && field.value.trim().length > 0);
+  const checkFrameKind = (frame) => {
+    const src = (frame.getAttribute("src") || "").toLowerCase();
+    if (src.includes("challenges.cloudflare.com")) return "turnstile";
+    if (src.includes("recaptcha")) return "recaptcha";
+    if (src.includes("hcaptcha.com")) return "hcaptcha";
+    if (src.includes("arkoselabs") || src.includes("funcaptcha")) return "arkose";
+    if (src.includes("captcha-delivery.com")) return "datadome";
+    if (src.includes("px-captcha")) return "perimeterx";
+    return "interstitial";
+  };
+  // Read-only detection of active human-verification widgets or interstitials.
+  // Never clicks, focuses, solves, or mutates any challenge element.
+  const activeCheck = (roots = everyRoot()) => {
+    if (hasCheckAnswer(roots)) return null;
+    for (const frame of queryRoots(roots, checks)) {
+      if (isShown(frame) && frame.getBoundingClientRect().height > 40) {
+        return { kind: checkFrameKind(frame) };
+      }
+    }
+    const title = textOf(document.title).toLowerCase();
+    const isCloudflareTitle = /^just a moment\.{0,3}$/.test(title)
+      || title.includes("attention required! | cloudflare");
+    const hasCloudflareScript = Boolean(document.querySelector("script[src*='/cdn-cgi/challenge-platform']"));
+    const hasCloudflareContainer = queryRoots(
+      roots, "#cf-challenge-running, #challenge-stage, #cf-please-wait, [id^='cf-chl-widget']"
+    ).some(isShown);
+    const hasChallengeForm = queryRoots(roots, "#challenge-running, #challenge-form").some(isShown);
+    if (hasCloudflareContainer
+        || (hasCloudflareScript && (isCloudflareTitle || hasChallengeForm))
+        || (isCloudflareTitle && hasChallengeForm)) {
+      return { kind: "turnstile" };
+    }
+    if (queryRoots(roots, "#px-captcha").some((el) => isShown(el) && el.getBoundingClientRect().height > 40)) {
+      return { kind: "perimeterx" };
+    }
+    if (queryRoots(roots, "#dd_captcha_container").some((el) => isShown(el) && el.getBoundingClientRect().height > 40)) {
+      return { kind: "datadome" };
+    }
+    if (queryRoots(roots, "iframe[src*='_incapsula_resource']").some(isShown)) {
+      return { kind: "interstitial" };
+    }
+    return null;
+  };
   const passkeyNames = /passkey|security key|face id|touch id|windows hello|パスキー|密钥登录|通行密钥|패스키|clé d.accès|llave de acceso|clave de acceso|chave de acesso|passkey|zugangsschlüssel/i;
   // Whether this document was told to go on once already.
   let hasReturned = false;
@@ -520,8 +566,7 @@
     const username = inputs.some((input) => !isPassword(input) && !isCodeField(input) && (isSignInField(input)
       || asks && (input.type === "email" || /user|email|login|account|identifier/i.test([input.name, input.id].join(" ")))));
     return { asks: asks || username && password, offersWayOut, username, password, code,
-      check: !Array.from(document.querySelectorAll(checkAnswers)).some((field) => field.value)
-        && Array.from(document.querySelectorAll(checks)).some((frame) => isShown(frame) && frame.offsetHeight > 40),
+      check: Boolean(activeCheck()),
       passkey: Boolean(passkeyButton()) };
   };
 
@@ -830,6 +875,9 @@
     },
     signInStep() {
       return document.readyState === "loading" ? null : signInStep();
+    },
+    humanChallenge() {
+      return document.readyState === "loading" ? null : activeCheck();
     },
     // Presses what leads on from here: to the page's sign-in, past the form
     // it shows, to a passkey, or through what a provider asks again of a

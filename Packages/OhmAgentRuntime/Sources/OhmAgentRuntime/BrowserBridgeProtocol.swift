@@ -609,6 +609,7 @@ public protocol OhmBrowserBridge: Sendable {
     /// Never returns secrets.
     func signIn(tabID: UUID, _ turn: SignInTurn) async throws -> SignInOutcome
     func isWaiting(for need: SignInNeed, tabID: UUID) async -> Bool?
+    func challengeNeed(tabID: UUID) async -> SignInNeed?
     func signInHint(tabID: UUID) async -> String?
     /// Never returns the generated password.
     func vaultNewPassword(tabID: UUID, account: String?) async throws -> VaultFillResult
@@ -626,6 +627,7 @@ extension OhmBrowserBridge {
         throw BrowserBridgeError.unsupportedAction("browser_sign_in")
     }
     public func isWaiting(for need: SignInNeed, tabID: UUID) async -> Bool? { nil }
+    public func challengeNeed(tabID: UUID) async -> SignInNeed? { nil }
     public func signInHint(tabID: UUID) async -> String? { nil }
     public func vaultNewPassword(tabID: UUID, account: String?) async throws -> VaultFillResult {
         throw BrowserBridgeError.unsupportedAction("vault_new_password")

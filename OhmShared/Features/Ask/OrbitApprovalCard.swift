@@ -55,9 +55,13 @@ struct OrbitApprovalCard: View {
     private var isRemoteHost: Bool { thread.hostDeviceID != nil }
     private var isResolving: Bool { ask.answerDeliveries[approval.id] == .sending || isSubmittingCode }
     private var opensSettings: Bool { approval.app?.opensSettings == true }
+    private var isHumanCheck: Bool {
+        approval.kind == .action && approval.signInNeed == .check && !approval.asksToSignIn
+    }
+    private var waitsForPerson: Bool { approval.asksToSignIn || isHumanCheck }
     private var isRemoteCodePrompt: Bool { isRemoteHost && approval.asksToSignIn && approval.signInNeed == .code }
     private var canOpenRemotePage: Bool {
-        isRemoteHost && (approval.canTakeover || approval.asksToSignIn) && approval.kind == .action
+        isRemoteHost && (approval.canTakeover || waitsForPerson) && approval.kind == .action
     }
     private var showsRemotePreview: Bool { canOpenRemotePage && !isRemoteCodePrompt && !approval.isPayment }
     private var remotePreviewData: Data? {
@@ -84,6 +88,7 @@ struct OrbitApprovalCard: View {
         return count > 1 ? String(localized: "1 of \(count)") : nil
     }
     private var prompt: String {
+        if isHumanCheck { return String(localized: "Verify you’re human") }
         guard approval.kind == .workspaceWrite, let folder else { return approval.summary }
         return String(localized: "Allow access to \(folder)?")
     }
@@ -109,13 +114,15 @@ struct OrbitApprovalCard: View {
         case .workspaceMissing: return isRemoteHost ? String(localized: "Allow") : String(localized: "Choose Folder…")
         case .action where approval.app != nil:
             return opensSettings ? String(localized: "Continue") : String(localized: "Allow")
+        case .action where isHumanCheck:
+            return trimmedNonEmpty(approval.actionVerb) ?? String(localized: "Continue")
         case .action:
             return trimmedNonEmpty(approval.actionVerb)
                 ?? (approval.fieldDiffs.isEmpty ? String(localized: "Allow") : String(localized: "Confirm"))
         }
     }
     private var canTakeOver: Bool {
-        !approval.asksToSignIn && approval.kind == .action && approval.app == nil && thread.boundTabID != nil
+        !waitsForPerson && approval.kind == .action && approval.app == nil && thread.boundTabID != nil
     }
     private var needsPath: Bool { showsPathEntry || (isRemoteHost && approval.kind == .workspaceMissing) }
     private var path: String { trimmedNonEmpty(typedPath) ?? "" }
@@ -228,12 +235,12 @@ struct OrbitApprovalCard: View {
                 Button("Never") { if canAnswer() { ask.neverAllow(approval.id) } }
             }
             Spacer(minLength: 0)
-            Button(approval.asksToSignIn ? "Not Now" : "Don’t Allow") { answer(false) }
+            Button(waitsForPerson ? "Not Now" : "Don’t Allow") { answer(false) }
                 .accessibilityIdentifier("\(accessibilityPrefix)-skip")
             if canOpenRemotePage {
                 Button("Open Page", systemImage: "macwindow", action: openRemotePage)
                     .accessibilityIdentifier("\(accessibilityPrefix)-open-page")
-            } else if !isRemoteHost, approval.asksToSignIn, let tabID = approval.tabID, let onOpenLocalTab {
+            } else if !isRemoteHost, waitsForPerson, let tabID = approval.tabID, let onOpenLocalTab {
                 Button("Open Page", systemImage: "macwindow") { onOpenLocalTab(tabID) }
                     .accessibilityIdentifier("\(accessibilityPrefix)-open-page")
             }
