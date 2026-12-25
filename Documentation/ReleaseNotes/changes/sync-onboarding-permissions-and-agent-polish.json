@@ -83,6 +83,54 @@
       "category": "new",
       "message": "Ask now supports on-device Apple Intelligence on macOS 26 and iOS 26 with no CLI setup or API keys, keeping on-device chats local and letting iPhone and iPad run Ask even without a paired Mac.",
       "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "subagents-sidebar-and-waiting-mode",
+      "category": "improved",
+      "message": "Delegated subagents now stay tucked inside their parent chat instead of cluttering the sidebar or search results, while standalone launched chats keep showing normally. Parent chats show a compact Waiting bar with live elapsed time, Details, and Stop controls across Mac, iPhone, and iPad.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "faster-subagent-handoffs-and-clean-wake-dividers",
+      "category": "improved",
+      "message": "Subagent delegation now exposes model capabilities up front and delivers full subagent summaries directly in wakeups, avoiding redundant polling turns and removing raw Markdown headings from wake dividers.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "fast-remote-ask-image-thumbnails",
+      "category": "improved",
+      "message": "Images shared from a paired Mac in Ask chats now load using compact, display-sized single-piece thumbnails with deduplicated transfers while keeping full-resolution originals available for Quick Look, Copy, and Save.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "cross-mac-ask-file-preview-sheet",
+      "category": "new",
+      "message": "Clicking linked source and text files in Ask replies now streams allowed files from a paired Mac and opens a native preview sheet with line numbers, syntax highlighting, line-range focus, and in-file search.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "mac-ask-streaming-scroll-smoothness",
+      "category": "fixed",
+      "message": "Fixed jitter when scrolling up or down during active Ask streaming on Mac, keeping scroll position disengaged cleanly until you scroll back to the bottom.",
+      "platforms": ["mac"]
+    },
+    {
+      "id": "native-agents-popover-and-ask-sidebar",
+      "category": "improved",
+      "message": "Refined the Agents toolbar popover, mobile Agents sheet, and Ask sidebar with compact native rows, clearer live step and subagent insight, and cleaner macOS 26 hierarchy.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "live-page-done-resumes-waiting-chat",
+      "category": "fixed",
+      "message": "Tapping Done in Live Page takeover now reliably resumes waiting sign-in handoffs and collapses the inline preview card once the turn finishes so the reply stays in view.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "active-device-ask-notification-routing",
+      "category": "improved",
+      "message": "Ask notifications now route to the Mac or device you are actively using instead of alerting every paired device at once, dismiss across devices once viewed or answered, and reliably open the exact chat when clicked.",
+      "platforms": ["mac", "ios"]
     }
   ]
 }
