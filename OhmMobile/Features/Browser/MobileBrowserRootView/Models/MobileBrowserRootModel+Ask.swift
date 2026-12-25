@@ -84,6 +84,9 @@ extension MobileBrowserRootModel {
     }
     func openChat(_ thread: BrowserAskThread) {
         guard let askStore, askStore.isVisible(thread), let spaceID = askStore.spaceID(of: thread) else { return }
+        if let requested = askStore.requestedChatID, requested != thread.id, requested != thread.remoteSessionID {
+            askStore.requestedChatID = nil
+        }
         let goesThere = spaceID != browser.shownSpace?.id
         if goesThere {
             selectSpace(spaceID)
@@ -116,11 +119,16 @@ extension MobileBrowserRootModel {
         if let space = lockedSpace(of: chat) { return selectSpace(space.id) }
         ask.requestedChatID = nil
         send(.close)
-        if let tabID = chat.boundTabID, let spaceID = browser.core.state.spaceID(forTab: tabID) {
-            selectSpace(spaceID)
-            selectTab(tabID)
-            openChat(chat)
-            send(.ask(attachingPage: nil))
+        if let tabID = chat.boundTabID, let spaceID = browser.core.state.spaceID(forTab: tabID),
+            spaceID == ask.spaceID(of: chat)
+        {
+            if spaceID != browser.shownSpace?.id {
+                openChat(chat)
+            } else {
+                selectTab(tabID)
+                openChat(chat)
+                if browser.shownTab?.nativeView != .ask { startAsking() }
+            }
             send(.focusChanged(false))
         } else {
             openChat(chat)
@@ -129,6 +137,7 @@ extension MobileBrowserRootModel {
     }
 
     func startNewChat() {
+        askStore?.requestedChatID = nil
         send(.newThread)
         askStore?.showNew(in: browser.shownSpace?.id)
         send(.attachPage(attachesPageByDefault))

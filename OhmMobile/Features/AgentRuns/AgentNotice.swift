@@ -68,10 +68,11 @@ enum AgentNotice {
         content.subtitle = subtitle(for: run, among: runs)
         content.body = run.words.isEmpty ? words(for: run.state) : run.words
         content.threadIdentifier = run.id.uuidString
+        let hidden = isRedacted(run)
         content.categoryIdentifier =
             if run.question?.takesYesOrNo == true {
                 questionCategory
-            } else if run.state == .finished || run.state == .failed {
+            } else if !hidden, run.state == .finished || run.state == .failed {
                 followUpCategory
             } else {
                 ""
@@ -114,12 +115,15 @@ enum AgentNotice {
         (content.userInfo[runKey] as? String).flatMap { try? JSONDecoder().decode(AgentRun.self, from: Data($0.utf8)) }
     }
 
+    /// Whether `run` carries no private content, as for a Space that takes unlocking.
+    static func isRedacted(_ run: AgentRun) -> Bool {
+        run.title.isEmpty && run.words.isEmpty && run.workspaceName == nil
+            && (run.question?.summary.isEmpty ?? true)
+    }
+
     /// Distinguishes redacted (locked-Space) notifications from unredacted ones so locking a Space clears old text.
     private static func deliveryKey(of run: AgentRun) -> String {
-        let isRedacted =
-            run.title.isEmpty && run.words.isEmpty && run.workspaceName == nil
-            && (run.question?.summary.isEmpty ?? true)
-        return isRedacted ? "\(run.callID)#hidden" : run.callID
+        isRedacted(run) ? "\(run.callID)#hidden" : run.callID
     }
 
     /// The notifications on screen, by identifier, and what each calls for. A push nobody got to word names nothing.

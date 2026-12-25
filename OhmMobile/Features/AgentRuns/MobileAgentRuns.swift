@@ -8,6 +8,37 @@ import UserNotifications
 /// from there.
 @MainActor
 final class MobileAgentRuns {
+    // MARK: - Types
+
+    private struct ChatAction {
+        let failureSuffix: String
+        let lockedMessage: String
+        let secretMessage: String
+        let unhydratedMessage: String
+        let unreachableMessage: (String) -> String
+        let needsTurns: (BrowserAskThread) -> Bool
+
+        static var reply: ChatAction {
+            ChatAction(
+                failureSuffix: "replyFailed",
+                lockedMessage: String(localized: "Unlock the Space in Ohm to reply."),
+                secretMessage: String(localized: "Open Ohm to enter the requested private input."),
+                unhydratedMessage: String(localized: "Open Ohm to reply to this chat."),
+                unreachableMessage: { String(localized: "\($0) couldn’t be reached. Open Ohm to reply.") },
+                needsTurns: { !$0.hasTurns || $0.isCold })
+        }
+
+        static var stop: ChatAction {
+            ChatAction(
+                failureSuffix: "stopFailed",
+                lockedMessage: String(localized: "Unlock the Space in Ohm to stop this chat."),
+                secretMessage: String(localized: "Open Ohm to respond to the private prompt."),
+                unhydratedMessage: String(localized: "Open Ohm to stop this chat."),
+                unreachableMessage: { String(localized: "\($0) couldn’t be reached. Open Ohm to stop it.") },
+                needsTurns: { $0.runningTurn == nil })
+        }
+    }
+
     // MARK: - Static Variables
 
     /// The one the app delegate reaches, since iOS makes the delegate before the app.
@@ -78,6 +109,7 @@ final class MobileAgentRuns {
         Self.current = self
         AgentAnswerIntent.answer = { [weak self] run, isAllowed in await self?.answer(run, isAllowed: isAllowed) }
         AgentStopIntent.stop = { [weak self] run in await self?.stop(run) }
+        OhmMobileDelegate.drainPendingActions(into: self)
     }
 
     // MARK: - Actions - Following
@@ -120,6 +152,8 @@ final class MobileAgentRuns {
 
     /// Reads what iCloud says now and brings everything on screen in line.
     func refresh() async {
+        let backgroundTask = MobileBackgroundTask(named: "Refresh agent runs")
+        defer { backgroundTask.end() }
         let delivered = await AgentNotice.delivered()
         guard usesCloud(), let cloud, let runs = try? await cloud.runs() else { return }
         ohm.activateIfLinked()
@@ -187,9 +221,35 @@ final class MobileAgentRuns {
         return ask.isViewedOnScreen(chat.id)
     }
 
+    /// Routes a notification tap directly into Ask and syncs the run's Mac if the chat isn't loaded locally yet.
+    /// Returns false when no window scene exists yet so the caller can fall back to opening `run.link`.
+    @discardableResult
+    func open(_ run: AgentRun) async -> Bool {
+        let ask = ohm.activate().ask
+        ask.requestedChatID = run.id
+        if ask.chat(of: run.id) == nil {
+            await syncMissingChat(run.id, on: run.macID)
+            guard ask.chat(of: run.id) != nil else { return true }
+        }
+        return UIApplication.shared.connectedScenes.contains { $0 is UIWindowScene }
+    }
+
+    /// Syncs a requested chat that wasn't loaded locally and clears `requestedChatID` if it still isn't found.
+    func syncMissingChat(_ chatID: UUID, on macID: UUID? = nil) async {
+        let backgroundTask = MobileBackgroundTask(named: "Sync requested agent chat")
+        defer { backgroundTask.end() }
+        let ask = ohm.activate().ask
+        await syncChat(chatID, on: macID, in: ask)
+        if ask.chat(of: chatID) == nil, ask.requestedChatID == chatID {
+            ask.requestedChatID = nil
+        }
+    }
+
     /// Gives the person's answer to the run's Mac, by iCloud when it can't be reached. One neither can take is said.
     func answer(_ run: AgentRun, isAllowed: Bool) async {
         guard let question = run.question, question.takesYesOrNo else { return }
+        let backgroundTask = MobileBackgroundTask(named: "Answer agent question")
+        defer { backgroundTask.end() }
         let bridge = ohm.activate().deviceLink.bridge
         var isDelivered = await ohm.activate().ask.answer(question.id, isAllowed: isAllowed, on: run.macID)
         if !isDelivered, usesCloud(), let cloud, let answer = await bridge.sign(question.id, isAllowed: isAllowed) {
@@ -199,50 +259,125 @@ final class MobileAgentRuns {
             answered.insert(run.callID)
             return await refresh()
         }
-        let content = UNMutableNotificationContent()
-        content.title = run.title.isEmpty ? String(localized: "Ask") : run.title
-        content.body = String(localized: "\(run.macName) didn’t get your answer. Open Ohm to try again.")
-        content.sound = .default
-        try? await UNUserNotificationCenter.current().add(
-            UNNotificationRequest(identifier: run.callID, content: content, trigger: nil))
+        await notifyFailure(
+            for: run, identifier: run.callID,
+            body: String(localized: "\(macLabel(for: run)) didn’t get your answer. Open Ohm to try again."))
     }
 
     /// Sends a quick reply or follow-up message from a notification directly to the run's chat on its Mac.
     func sendReply(_ text: String, to run: AgentRun) async {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
+        let backgroundTask = MobileBackgroundTask(named: "Send agent reply")
+        defer { backgroundTask.end() }
         let ask = ohm.activate().ask
-        var chat = ask.chat(of: run.id)
-        if chat == nil {
-            await ask.syncChats(with: run.macID)
-            chat = ask.chat(of: run.id)
-        }
-        guard let chat else {
-            let content = UNMutableNotificationContent()
-            content.title = run.title.isEmpty ? String(localized: "Ask") : run.title
-            content.body = String(localized: "\(run.macName) couldn’t be reached. Open Ohm to reply.")
-            content.sound = .default
-            try? await UNUserNotificationCenter.current().add(
-                UNNotificationRequest(identifier: "\(run.callID)/replyFailed", content: content, trigger: nil))
+        let action = ChatAction.reply
+        let failureID = "\(run.callID)/\(action.failureSuffix)"
+        guard let chat = await prepareChat(for: run, in: ask, action: action) else { return }
+        let previousTurnID = chat.turns.last?.id
+        ask.send(trimmed, in: chat.id)
+        guard let sentTurn = ask.threadMetadata(chat.id)?.turns.last, sentTurn.id != previousTurnID else {
+            await notifyFailure(
+                for: run, identifier: failureID,
+                body: String(localized: "\(macLabel(for: run)) didn’t get your reply. Open Ohm to try again."))
             return
         }
-        ask.send(trimmed, in: chat.id)
+        // Wait briefly so immediate dispatch failures surface instead of marking a dropped reply delivered.
+        for _ in 0..<25 {
+            guard let state = ask.threadMetadata(chat.id)?.turns.first(where: { $0.id == sentTurn.id })?.state else {
+                break
+            }
+            if state != .running {
+                if state.failureMessage != nil || state == .stopped {
+                    await notifyFailure(
+                        for: run, identifier: failureID,
+                        body: String(localized: "\(macLabel(for: run)) didn’t get your reply. Open Ohm to try again."))
+                    return
+                }
+                break
+            }
+            try? await Task.sleep(for: .milliseconds(100))
+        }
         answered.insert(run.callID)
         await refresh()
     }
 
     /// Stops a running chat on its Mac from the Live Activity.
     func stop(_ run: AgentRun) async {
+        let backgroundTask = MobileBackgroundTask(named: "Stop agent run")
+        defer { backgroundTask.end() }
         let ask = ohm.activate().ask
-        var chat = ask.chat(of: run.id)
-        if chat == nil {
-            await ask.syncChats(with: run.macID)
-            chat = ask.chat(of: run.id)
-        }
-        guard let chat else { return }
-        if chat.runningTurn == nil { await ask.loadTurns(of: chat.id) }
+        guard let chat = await prepareChat(for: run, in: ask, action: .stop) else { return }
         ask.stop(chat.id, turn: run.turnID)
         await refresh()
+    }
+
+    private func prepareChat(
+        for run: AgentRun, in ask: AskSessionStore, action: ChatAction
+    ) async -> BrowserAskThread? {
+        let failureID = "\(run.callID)/\(action.failureSuffix)"
+        var chat = ask.chat(of: run.id)
+        if chat == nil {
+            await syncChat(run.id, on: run.macID, in: ask)
+            chat = ask.chat(of: run.id)
+        }
+        guard let initial = chat else {
+            await notifyFailure(for: run, identifier: failureID, body: action.unreachableMessage(macLabel(for: run)))
+            return nil
+        }
+        if let reason = blockedReason(for: initial, in: ask, action: action) {
+            await notifyFailure(for: run, identifier: failureID, body: reason)
+            return nil
+        }
+        if initial.isCold { ask.hydrateInPlace(initial.id) }
+        if let current = ask.threadMetadata(initial.id), action.needsTurns(current) {
+            await ask.loadTurns(of: current.id)
+        }
+        guard let hydrated = ask.threadMetadata(initial.id), !hydrated.isCold else {
+            await notifyFailure(for: run, identifier: failureID, body: action.unhydratedMessage)
+            return nil
+        }
+        if let reason = blockedReason(for: hydrated, in: ask, action: action) {
+            await notifyFailure(for: run, identifier: failureID, body: reason)
+            return nil
+        }
+        return hydrated
+    }
+
+    private func syncChat(_ chatID: UUID, on macID: UUID?, in ask: AskSessionStore) async {
+        if let macID, macID != UUID(uuid: UUID_NULL) {
+            await ask.syncChats(with: macID)
+            return
+        }
+        for mac in ask.deviceLink.pairedMacs {
+            await ask.syncChats(with: mac.id)
+            if ask.chat(of: chatID) != nil { return }
+        }
+    }
+
+    private func blockedReason(for chat: BrowserAskThread, in ask: AskSessionStore, action: ChatAction) -> String? {
+        if isLocked(chat, in: ask) || !ask.isVisible(chat) { return action.lockedMessage }
+        if chat.hasPendingSecretPrompt { return action.secretMessage }
+        return nil
+    }
+
+    private func isLocked(_ chat: BrowserAskThread, in ask: AskSessionStore) -> Bool {
+        let lookup = ask.spaceIDForTab ?? { _ in nil }
+        let spaces = chat.touchedSpaceIDs(spaceIDForTab: lookup).union([ask.spaceID(of: chat)])
+        return chat.takesUnlocking || spaces.contains { $0.map(requiresUnlocking) ?? false }
+    }
+
+    private func macLabel(for run: AgentRun) -> String {
+        run.macName.isEmpty ? String(localized: "Your Mac") : run.macName
+    }
+
+    private func notifyFailure(for run: AgentRun, identifier: String, body: String) async {
+        let content = UNMutableNotificationContent()
+        content.title = run.title.isEmpty ? String(localized: "Ask") : run.title
+        content.body = body
+        content.sound = .default
+        try? await UNUserNotificationCenter.current().add(
+            UNNotificationRequest(identifier: identifier, content: content, trigger: nil))
     }
 
     // MARK: - Mutators
@@ -251,9 +386,7 @@ final class MobileAgentRuns {
         ask.threads.filter { $0.hostDeviceID == mac.id }.compactMap { chat in
             var run = AgentRun(
                 chat,
-                isHidden: chat.takesUnlocking
-                    || chat.touchedSpaceIDs(spaceIDForTab: ask.spaceIDForTab ?? { _ in nil })
-                        .contains { $0.map(requiresUnlocking) ?? false },
+                isHidden: isLocked(chat, in: ask),
                 isWatched: ask.isViewedOnScreen(chat.id))
             run?.macID = mac.id
             run?.macName = mac.name
