@@ -558,7 +558,12 @@ final class OhmMacComputer: Sendable {
     private func scroll(_ arguments: Arguments, hand: ComputerHand<OhmMacComputerScreen>) throws -> String {
         let target: OhmMacComputerScreen.Element?
         if let ref = arguments["ref"]?.stringValue {
-            target = try hand.element(ref)
+            let resolved = try hand.element(ref)
+            guard hand.screen.owns(resolved) else {
+                let targetDesc = hand.screen.targetWindowID.map { "windowId \($0)" } ?? "the leased window"
+                throw BrowserBridgeError.scriptError("Element \(ref) is outside \(targetDesc).")
+            }
+            target = resolved
         } else if arguments["x"] != nil || arguments["y"] != nil {
             let point = try place(arguments, "ref", "x", "y", in: hand)
             guard let hit = hand.screen.element(at: point) else {

@@ -1673,9 +1673,8 @@ final class OhmAskApprovalRouter {
         events: AsyncStream<BrowserAskEvent>.Continuation
     ) async -> Bool {
         guard !Task.isCancelled, isRunning(threadID, turnID) else { return false }
-        if let folder = request.folder {
-            let gate = trust(threadID).permissions.folder(true, isPrivateSpace: false)
-            guard gate.asks else { return gate.changes }
+        if request.folder != nil {
+            if let decision = trust(threadID).permissions.escalatedFolderApprovalDecision { return decision }
         } else if let question = request.computer {
             switch ComputerAppGrants.saved.decision(
                 for: question, hasFullAccess: trust(threadID).dial == .handsFree)

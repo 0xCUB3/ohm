@@ -87,7 +87,8 @@ struct ACPGuardTests {
             }
             #expect(agent.log.isEmpty)
             let full = HarnessRequest(
-                prompt: "/go", model: "b", reasoningEffort: .max, workingDirectory: folder, permissionMode: .fullAccess)
+                prompt: "/go", model: "b", reasoningEffort: .max, workingDirectory: folder,
+                policyContext: AgentPolicyContext(trustDialMode: .handsFree), permissionMode: .fullAccess)
             #expect(
                 await run(agent.transport(id), full)
                     == .completed(finalText: #"{"effortLevel": "xhigh", "model": "b"}"#))
@@ -103,8 +104,9 @@ struct ACPGuardTests {
         let chat = UUID()
         func request(_ prompt: String, _ mode: HarnessPermissionMode = .guardMode) -> HarnessRequest {
             HarnessRequest(
-                sessionID: chat, prompt: prompt, workingDirectory: folder, permissionMode: mode, mcpSocketPath: "/x",
-                persistSession: true)
+                sessionID: chat, prompt: prompt, workingDirectory: folder,
+                policyContext: AgentPolicyContext(trustDialMode: mode == .fullAccess ? .handsFree : .ask),
+                permissionMode: mode, mcpSocketPath: "/x", persistSession: true)
         }
         _ = await run(agent.transport("opencode"), request("first"), request(" \n/boom"))
         let environment = try #require(agent.log.first?["env"] as? [String: String])

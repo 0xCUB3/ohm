@@ -86,13 +86,29 @@ public actor PiHarness: WarmSessionHarness {
     static let extensionSource = """
         import { realpathSync } from "node:fs";
         import { homedir } from "node:os";
-        import { resolve, sep } from "node:path";
+        import { dirname, join, resolve, sep } from "node:path";
         const access = process.env.OHM_PI_ACCESS;
         const folder = realpathSync(process.cwd());
-        const isInside = (path) => {
-          let place = resolve(folder, String(path ?? ".").replace(/^@/, "").replace(/^~(?=$|\\/)/, homedir()));
-          try { place = realpathSync(place); } catch {}
-          return place === folder || place.startsWith(folder + sep);
+        const canonicalize = (target) => {
+          let cursor = target;
+          const tail = [];
+          while (true) {
+            try {
+              const real = realpathSync(cursor);
+              return tail.length ? join(real, ...tail.reverse()) : real;
+            } catch {
+              const parent = dirname(cursor);
+              if (parent === cursor) return target;
+              tail.push(cursor.slice(parent.endsWith(sep) ? parent.length : parent.length + 1));
+              cursor = parent;
+            }
+          }
+        };
+        const isInside = (path, allowRoot = true) => {
+          if (typeof path !== "string" || !path.trim()) return allowRoot;
+          const expanded = resolve(folder, path.replace(/^@/, "").replace(/^~(?=$|\\/)/, homedir()));
+          const place = canonicalize(expanded);
+          return allowRoot ? (place === folder || place.startsWith(folder + sep)) : place.startsWith(folder + sep);
         };
         export default function (pi) {
           pi.on("tool_call", async ({ toolName, input }, ctx) => {
@@ -100,8 +116,9 @@ public actor PiHarness: WarmSessionHarness {
             const off = { block: true, reason: toolName + " is off in Ohm. Use Ohm's own tools." };
             if (access === "\(HarnessPermissionMode.guardMode.rawValue)" || /^mcp__|_mcp_resource/.test(toolName)) return off;
             if (access === "\(HarnessPermissionMode.fullAccess.rawValue)") return;
-            if (["read", "grep", "find", "ls"].includes(toolName) && isInside(input?.path)) return;
+            if (["read", "grep", "find", "ls"].includes(toolName) && isInside(input?.path ?? ".", true)) return;
             if (access !== "\(HarnessPermissionMode.askInFolder.rawValue)") return { block: true, reason: "Read only: you can read the folder and change nothing." };
+            if (["edit", "write"].includes(toolName) && typeof input?.path === "string" && isInside(input.path, false)) return;
             if (await ctx.ui.confirm("\(questionTitle)", JSON.stringify({ toolName, input }))) return;
             return { block: true, reason: "The user didn't allow this. Don't try it another way." };
           });

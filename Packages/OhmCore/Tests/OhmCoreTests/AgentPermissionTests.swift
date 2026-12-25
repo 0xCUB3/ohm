@@ -73,6 +73,9 @@ struct AgentPermissionTests {
                 #expect(!none.reads && !none.changes && !none.asks)
             }
         }
+        #expect(AgentPermissions(mode: .handsFree).escalatedFolderApprovalDecision == true)
+        #expect(AgentPermissions(mode: .look).escalatedFolderApprovalDecision == false)
+        #expect(AgentPermissions(mode: .ask).escalatedFolderApprovalDecision == nil)
     }
 }
 

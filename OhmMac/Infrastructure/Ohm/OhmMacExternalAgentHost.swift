@@ -641,8 +641,13 @@ final class OhmMacExternalAgentHost {
                         summary: String(localized: "Start a chat in folder “\(folderName)”"),
                         site: canonical, isUndoable: true, opensMac: true)
                     guard ok else { return fail("Cancelled in Ohm.") }
+                    guard let approved = await OhmWorkspaceService().approveUserSelectedFolder(canonical) else {
+                        return fail("Folder '\(rawFolder)' could not be approved on this Mac.")
+                    }
+                    workspacePath = approved
+                } else {
+                    workspacePath = canonical
                 }
-                workspacePath = canonical
             }
             let thread = ask.startThread(in: spaceID, workspacePath: workspacePath, select: false)
             if workspacePath != nil {

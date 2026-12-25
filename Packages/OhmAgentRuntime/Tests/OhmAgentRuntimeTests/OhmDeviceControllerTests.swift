@@ -1225,6 +1225,13 @@ struct OhmDeviceControllerTests {
             context: AgentPolicyContext(trustDialMode: .ask, approvalHandler: { _ in true }))
         #expect(!approvedUpgrade.isError)
         #expect(approvedUpgrade.contentJSON.contains("\"interval\""))
+        let declinedPromptEdit = await dispatcher.dispatch(
+            AgentToolCall(
+                id: "s7", name: "schedule_task",
+                argumentsJSON: #"{"action":"update","id":"\#(onceID)","prompt":"changed"}"#),
+            context: decliningAuto)
+        #expect(declinedPromptEdit.isError)
+        #expect(askedUpgrade.withLock { $0 }.count == 3)
 
         let blockedAct = await dispatcher.dispatch(
             AgentToolCall(

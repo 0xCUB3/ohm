@@ -1675,7 +1675,8 @@ final class AskSessionStore {
                             $0.attachedPage?.hasUnresolvedSpaceContent == true
                         } == true)
                     let hasUnresolvedSpace =
-                        allSpaceIDs.contains(nil) || hasUnresolvedBoundTab || hasUnresolvedPageContent
+                        request.spaceID == nil || allSpaceIDs.contains(nil) || hasUnresolvedBoundTab
+                        || hasUnresolvedPageContent
                     let privateSpace = knownSpaceIDs.contains { isPrivateSpace($0) }
                     let lockedSpace = knownSpaceIDs.contains { isSpaceLocked($0) }
                     let hasLocalFolder = request.workspacePath?.isEmpty == false

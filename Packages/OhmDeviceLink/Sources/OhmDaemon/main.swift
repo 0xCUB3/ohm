@@ -729,9 +729,10 @@ private actor HeadlessAgentRunner {
         _ request: AgentApprovalRequest, sessionID: UUID, turnID: UUID, turnWireID: String, messageID: UUID
     ) async -> Bool {
         guard !Task.isCancelled, sessions[sessionID]?.activeTurnID == turnID else { return false }
-        if request.folder != nil {
-            let gate = OhmDaemonMain.currentPermissions().folder(true, isPrivateSpace: false)
-            guard gate.asks else { return gate.changes }
+        if request.folder != nil,
+            let decision = OhmDaemonMain.currentPermissions().escalatedFolderApprovalDecision
+        {
+            return decision
         }
         let approvalID = request.requestID
         let wire = RemoteChatApproval(

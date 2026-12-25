@@ -431,6 +431,12 @@ final class AskOrchestrationTests: XCTestCase {
         await local.waitForRun(threadID: selectionThread.id)
         XCTAssertNil(remote.lastRequest(for: selectionThread.id))
 
+        // Plain thread with nil Space ownership must fail closed and stay local.
+        let nilSpaceThread = store.startThread(in: nil)
+        store.send("No space", in: nilSpaceThread.id)
+        await local.waitForRun(threadID: nilSpaceThread.id)
+        XCTAssertNil(remote.lastRequest(for: nilSpaceThread.id))
+
         // Control: a plain thread in the verified unlocked non-private Space does offload.
         let verifiedThread = store.startThread(in: spaceID)
         store.send("Safe offload", in: verifiedThread.id)

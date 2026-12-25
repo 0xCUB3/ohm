@@ -244,18 +244,21 @@ final class WebKitAgentStageTests: XCTestCase {
         XCTAssertNil(
             OhmMacComputerScreen.pickWindow(
                 [first], frame: \.frame, title: \.title, matching: rect, title: "Notes"))
+        let untitled = StubWindow(id: 3, frame: rect, title: nil)
         XCTAssertNil(
             OhmMacComputerScreen.pickWindow(
-                [StubWindow(id: 3, frame: rect, title: nil)], frame: \.frame, title: \.title,
-                matching: rect, title: "Secrets"))
+                [untitled], frame: \.frame, title: \.title, matching: rect, title: "Secrets"))
         XCTAssertEqual(
             OhmMacComputerScreen.pickWindow(
                 [first], frame: \.frame, title: \.title, matching: rect, title: "Secrets"),
             first)
+        XCTAssertNil(
+            OhmMacComputerScreen.pickWindow(
+                [first], frame: \.frame, title: \.title, matching: rect, title: nil))
         XCTAssertEqual(
             OhmMacComputerScreen.pickWindow(
-                [first], frame: \.frame, title: \.title, matching: rect, title: nil),
-            first)
+                [untitled], frame: \.frame, title: \.title, matching: rect, title: nil),
+            untitled)
     }
 
     func testDecodeChildrenDistinguishesEmptyFromAXErrors() {

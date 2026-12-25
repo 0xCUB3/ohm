@@ -98,6 +98,16 @@ public struct AgentPermissions: Sendable, Equatable {
 
     public var hasFullAccess: Bool { mode == .handsFree }
 
+    /// Decision for a harness approval request escalated from a folder-bound chat:
+    /// Full Access approves, Read only denies, and Auto returns `nil` so the host prompts the person.
+    public var escalatedFolderApprovalDecision: Bool? {
+        switch mode {
+        case .handsFree: true
+        case .look: false
+        case .ask: nil
+        }
+    }
+
     /// What an agent's own tools may do in the folder of its chat, when it has one.
     public func folder(_ hasFolder: Bool, isPrivateSpace: Bool) -> AgentFolderGate {
         var gate = AgentFolderGate()

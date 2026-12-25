@@ -308,11 +308,25 @@ struct OhmMacComputerScreen: ComputerScreen {
         return Self.actions(of: element.native).contains(name) && Self.performAction(name, on: element)
     }
 
+    func owns(_ element: Element) -> Bool {
+        guard let targetWindowID else { return true }
+        guard let elementWindow = Self.window(of: element) else { return false }
+        if let getWindow = Self.axWindowID {
+            var windowID: CGWindowID = 0
+            if getWindow(elementWindow.native, &windowID) == .success {
+                return windowID == targetWindowID
+            }
+        }
+        return listed(elementWindow)?.id == targetWindowID
+    }
+
     func reveal(_ element: Element) -> Bool {
-        AXUIElementPerformAction(element.native, "AXScrollToVisible" as CFString) == .success
+        guard owns(element) else { return false }
+        return AXUIElementPerformAction(element.native, "AXScrollToVisible" as CFString) == .success
     }
 
     func scroll(_ element: Element, _ direction: ComputerDirection) -> Bool {
+        guard owns(element) else { return false }
         let axis =
             direction == .left || direction == .right ? kAXHorizontalScrollBarAttribute : kAXVerticalScrollBarAttribute
         let bar = Self.element(element.native, axis)
@@ -915,6 +929,8 @@ struct OhmMacComputerScreen: ComputerScreen {
         guard same.count == 1, let candidate = same.first else { return nil }
         if let wanted {
             guard title(candidate) == wanted else { return nil }
+        } else {
+            guard (title(candidate) ?? "").isEmpty else { return nil }
         }
         return candidate
     }

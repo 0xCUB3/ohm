@@ -2117,7 +2117,8 @@ public actor AgentToolDispatcher {
                 throw Self.blocked("Scheduled task not found or belongs to another thread or Space.")
             }
             let schedule = args["scheduleType"] != nil ? try Self.parseTaskSchedule(args) : nil
-            if let schedule, !schedule.isOnce {
+            let effectiveSchedule = schedule ?? existing.schedule
+            if !effectiveSchedule.isOnce {
                 let title = Self.str("title", args) ?? existing.title
                 let prompt = Self.str("prompt", args) ?? existing.prompt
                 try await authorizeRecurringSchedule(title: title, prompt: prompt, verb: "Update", context: context)

@@ -217,8 +217,16 @@ public actor ACPHarness: WarmSessionHarness {
         "Ohm can't stop \(displayName) from changing files or running commands, so it only runs in Full Access, in a folder you choose."
     }
 
+    private nonisolated static func effectiveACPMode(for request: HarnessRequest) -> HarnessPermissionMode {
+        let mode = request.effectivePermissionMode
+        if mode == .fullAccess, request.policyContext.trustDialMode != .handsFree {
+            return .askInFolder
+        }
+        return mode
+    }
+
     private nonisolated func canRun(_ request: HarnessRequest) -> Bool {
-        guardSetup != nil || request.effectivePermissionMode == .fullAccess
+        guardSetup != nil || Self.effectiveACPMode(for: request) == .fullAccess
     }
 
     public func start(request: HarnessRequest) async -> AsyncStream<HarnessEvent> {
@@ -358,15 +366,15 @@ public actor ACPHarness: WarmSessionHarness {
     private nonisolated func spawnAgent(
         for request: HarnessRequest
     ) -> Result<SubprocessLifecycle.PersistentChild, SubprocessLifecycle.SpawnError> {
-        let mode = request.effectivePermissionMode
-        let allowSkipPermissions = mode == .fullAccess && request.policyContext.trustDialMode == .handsFree
+        let acpMode = Self.effectiveACPMode(for: request)
+        let allowSkipPermissions = acpMode == .fullAccess
         return SubprocessLifecycle.spawnPersistentChild(
             // The person can give an agent arguments of their own, but not this one outside Full Access.
             arguments: [executablePath]
                 + arguments.filter { allowSkipPermissions || !$0.contains("dangerously-skip-permissions") },
             environment: Self.childEnvironment(
                 nonce: request.mcpNonce,
-                extraEnvironment: extraEnvironment.merging(guardSetup?.environment(mode) ?? [:]) { $1 },
+                extraEnvironment: extraEnvironment.merging(guardSetup?.environment(acpMode) ?? [:]) { $1 },
                 strippedEnvironmentKeys: strippedEnvironmentKeys),
             workingDirectory: request.spawnDirectory)
     }
@@ -403,10 +411,21 @@ public actor ACPHarness: WarmSessionHarness {
             ohmExecutablePath: ohmExecutablePath, ohmMCPBaseArgs: ohmMCPBaseArgs,
             socketPath: request.mcpSocketPath, nonce: request.mcpNonce)
         let cwd = request.spawnDirectory.path
+        let acpMode = Self.effectiveACPMode(for: request)
+        let sessionPermissionMode: HarnessPermissionMode =
+            switch acpMode {
+            case .fullAccess: .fullAccess
+            case .askInFolder: .askInFolder
+            case .guardMode, .readFolder: .guardMode
+            }
         if loadSupported, let resumeID {
             do throws(CallError) {
                 let loaded = try await call(
-                    "session/load", ["sessionId": resumeID, "cwd": cwd, "mcpServers": mcpServers],
+                    "session/load",
+                    [
+                        "sessionId": resumeID, "cwd": cwd, "mcpServers": mcpServers,
+                        "permissionMode": sessionPermissionMode.rawValue,
+                    ],
                     on: &connection, in: turn)
                 return WarmSession(
                     key: key, connection: connection, sessionID: Self.sessionID(in: loaded) ?? resumeID,
@@ -416,12 +435,6 @@ public actor ACPHarness: WarmSessionHarness {
                 await forgetSession(request.sessionID)
             }
         }
-        let sessionPermissionMode: HarnessPermissionMode =
-            if request.effectivePermissionMode == .fullAccess {
-                request.policyContext.trustDialMode == .handsFree ? .fullAccess : .askInFolder
-            } else {
-                .guardMode
-            }
         let sessionParams: [String: Any] = [
             "cwd": cwd, "mcpServers": mcpServers,
             "permissionMode": sessionPermissionMode.rawValue,
@@ -463,7 +476,7 @@ public actor ACPHarness: WarmSessionHarness {
     }
 
     private nonisolated func applyGuard(to session: inout WarmSession, in turn: TurnContext) async throws(CallError) {
-        guard turn.request.effectivePermissionMode != .fullAccess, let mode = guardSetup?.mode else { return }
+        guard Self.effectiveACPMode(for: turn.request) != .fullAccess, let mode = guardSetup?.mode else { return }
         do throws(CallError) {
             _ = try await call(
                 "session/set_mode", ["sessionId": session.sessionID, "modeId": mode], on: &session.connection, in: turn)

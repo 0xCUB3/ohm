@@ -253,9 +253,24 @@ struct FolderAccessTests {
             prompt: "go", workingDirectory: folder,
             policyContext: AgentPolicyContext(trustDialMode: .ask, approvalHandler: { _ in false }),
             permissionMode: .fullAccess, mcpSocketPath: "/tmp/ohm.sock")
-        let harness = ACPHarness(
+        let unguarded = ACPHarness(
             executablePath: script, arguments: ["--dangerously-skip-permissions"], guardSetup: nil)
-        _ = await run(harness, autoReq)
+        let unguardedEvent = await run(unguarded, autoReq)
+        guard case .failed = unguardedEvent else {
+            Issue.record("Expected unguarded ACP agent to fail in Auto, got \(String(describing: unguardedEvent))")
+            return
+        }
+        let guardModeSeen = Mutex<HarnessPermissionMode?>(nil)
+        let guarded = ACPHarness(
+            executablePath: script, arguments: ["--dangerously-skip-permissions"],
+            guardSetup: ACPGuard(
+                mode: nil,
+                environment: { mode in
+                    guardModeSeen.withLock { $0 = mode }
+                    return ["OHM_TEST_GUARD_MODE": mode.rawValue]
+                }))
+        _ = await run(guarded, autoReq)
+        #expect(guardModeSeen.withLock { $0 } == .askInFolder)
         let entries = try String(contentsOf: logFile, encoding: .utf8)
             .split(whereSeparator: \.isNewline)
             .compactMap { OhmJSON.parseObject(String($0)) }
