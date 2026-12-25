@@ -114,13 +114,22 @@ enum AgentNotice {
         (content.userInfo[runKey] as? String).flatMap { try? JSONDecoder().decode(AgentRun.self, from: Data($0.utf8)) }
     }
 
+    /// Distinguishes redacted (locked-Space) notifications from unredacted ones so locking a Space clears old text.
+    private static func deliveryKey(of run: AgentRun) -> String {
+        let isRedacted =
+            run.title.isEmpty && run.words.isEmpty && run.workspaceName == nil
+            && (run.question?.summary.isEmpty ?? true)
+        return isRedacted ? "\(run.callID)#hidden" : run.callID
+    }
+
     /// The notifications on screen, by identifier, and what each calls for. A push nobody got to word names nothing.
     static func delivered() async -> [String: String?] {
         let shown = await UNUserNotificationCenter.current().deliveredNotifications().filter {
             run(of: $0.request.content) != nil || $0.request.trigger is UNPushNotificationTrigger
         }
         return Dictionary(
-            shown.map { ($0.request.identifier, run(of: $0.request.content)?.callID) }, uniquingKeysWith: { $1 })
+            shown.map { ($0.request.identifier, run(of: $0.request.content).map(deliveryKey(of:))) },
+            uniquingKeysWith: { $1 })
     }
 
     /// Takes away those of `shown` that no longer call according to `runs`, seen or answered on whichever device, and has
@@ -128,10 +137,11 @@ enum AgentNotice {
     /// for old. One that names nothing stays while anything calls.
     static func clear(_ shown: [String: String?], except runs: [AgentRun]) async {
         let center = UNUserNotificationCenter.current()
-        let calls = Set(runs.filter { $0.calls && !$0.isWatched }.map(\.callID))
-        let over = shown.filter { _, call in call.map { !calls.contains($0) } ?? calls.isEmpty }
+        let activeRuns = runs.filter { $0.calls && !$0.isWatched }
+        let keys = Set(activeRuns.map(deliveryKey(of:)))
+        let over = shown.filter { _, key in key.map { !keys.contains($0) } ?? keys.isEmpty }
         center.removeDeliveredNotifications(withIdentifiers: Array(over.keys))
-        try? await center.setBadgeCount(calls.count)
+        try? await center.setBadgeCount(activeRuns.count)
     }
 
     private static func words(for state: AgentRun.State) -> String {

@@ -148,7 +148,7 @@ final class MobileAgentRuns {
         let next = Task {
             await earlier?.value
             await AgentNotice.clear(delivered, except: runs)
-            let alreadyShown = Set(delivered.values.compactMap(\.self))
+            let alreadyShown = Set(delivered.values.compactMap { $0?.split(separator: "#").first.map(String.init) })
             let center = UNUserNotificationCenter.current()
             for run in due where !isShowing(run) && !alreadyShown.contains(run.callID) {
                 let content = UNMutableNotificationContent()

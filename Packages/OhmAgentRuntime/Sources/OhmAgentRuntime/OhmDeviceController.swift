@@ -875,12 +875,11 @@ public actor OhmDeviceController: OhmDeviceSurfaceProvider {
                 device.platform == .android, device.id.hasPrefix("emulator-")
             {
                 let expectedAVD = String(lockKey.dropFirst(4))
-                if let adb = androidToolchain().adbPath,
+                guard let adb = androidToolchain().adbPath,
                     let nameOut = try? await commandRunner(adb, ["-s", device.id, "emu", "avd", "name"], nil),
                     nameOut.exitCode == 0,
-                    let actualAVD = Self.parseAdbAVDName(nameOut.stdoutString),
-                    actualAVD != expectedAVD
-                {
+                    Self.parseAdbAVDName(nameOut.stdoutString) == expectedAVD
+                else {
                     try? FileManager.default.removeItem(at: url)
                     return false
                 }
