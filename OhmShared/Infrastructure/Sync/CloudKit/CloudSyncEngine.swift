@@ -56,25 +56,12 @@ actor BrowserCloudSyncEngine {
 
     func start() async {
         isStopped = false
-        guard !transport.awaitsAccountDecision else {
-            await updateStatus(.pausedForAccountConfirmation)
-            return
-        }
-        do {
-            try await send(SettleCloudOverwrite())
-        } catch {
-            await updateStatus(.failed(Self.describe(error)))
-            return
-        }
+        guard !transport.awaitsAccountDecision else { return await updateStatus(.pausedForAccountConfirmation) }
+        do { try await send(SettleCloudOverwrite()) } catch { return await updateStatus(.failed(Self.describe(error))) }
         guard !isStopped else { return }
         let syncEngine = initializedEngine()
         if transport.requiresFullPull {
-            do {
-                _ = try await pullFromICloud()
-            } catch {
-                await updateStatus(.failed(Self.describe(error)))
-                return
-            }
+            do { _ = try await pullFromICloud() } catch { return await updateStatus(.failed(Self.describe(error))) }
         }
         if transport.engineState == nil {
             syncEngine.state.add(pendingDatabaseChanges: codec.zones.map { .saveZone($0) })
@@ -97,10 +84,7 @@ actor BrowserCloudSyncEngine {
 
     func syncNow() async throws {
         guard !isStopped else { throw CancellationError() }
-        guard !transport.awaitsAccountDecision else {
-            await updateStatus(.pausedForAccountConfirmation)
-            return
-        }
+        guard !transport.awaitsAccountDecision else { return await updateStatus(.pausedForAccountConfirmation) }
         try await exchange(on: initializedEngine())
     }
 
@@ -110,14 +94,10 @@ actor BrowserCloudSyncEngine {
             if transport.requiresFullPull { _ = try await pullFromICloud() }
             try await syncEngine.fetchChanges(.init(scope: .zoneIDs(codec.zoneIDs)))
             guard !isStopped else { throw CancellationError() }
-            guard !transport.awaitsAccountDecision else {
-                await updateStatus(.pausedForAccountConfirmation)
-                return
-            }
+            guard !transport.awaitsAccountDecision else { return await updateStatus(.pausedForAccountConfirmation) }
             try throwIfEventFailed()
             guard !transport.requiresFullPull else {
-                throw BrowserCloudSyncError.remoteChangeNotApplied(
-                    String(localized: "Pull from iCloud to recover an incomplete download."))
+                throw remoteError(String(localized: "Pull from iCloud to recover an incomplete download."))
             }
             await enqueueLocalChanges(on: syncEngine)
             try await syncEngine.sendChanges(.init(scope: .zoneIDs(codec.zoneIDs)))
@@ -128,35 +108,32 @@ actor BrowserCloudSyncEngine {
 
     func pullFromICloud() async throws -> Int {
         guard !isStopped, !transport.awaitsAccountDecision, !isPullingSnapshot else {
-            throw BrowserCloudSyncError.remoteChangeNotApplied(String(localized: "Sync is paused."))
+            throw remoteError(String(localized: "Sync is paused."))
         }
         isPullingSnapshot = true
         defer { isPullingSnapshot = false }
         return try await runSync {
             let snapshot = try await BrowserCloudSnapshotLoader(database: database(), codec: codec).load()
             guard snapshot.unreadable == 0 else {
-                throw BrowserCloudSyncError.remoteChangeNotApplied(
+                throw remoteError(
                     String(
                         localized: "Some iCloud records could not be read. Update Ohm on all devices and try again."))
             }
-            let records = snapshot.records
             guard !isStopped, !transport.awaitsAccountDecision else {
-                throw BrowserCloudSyncError.remoteChangeNotApplied(
-                    String(localized: "The iCloud account changed during the download."))
+                throw remoteError(String(localized: "The iCloud account changed during the download."))
             }
-            try await mergeDownloadedRecords(records, isFullSnapshot: true)
+            try await mergeDownloadedRecords(snapshot.records, isFullSnapshot: true)
             guard !transport.requiresFullPull else {
-                throw BrowserCloudSyncError.remoteChangeNotApplied(
-                    String(localized: "Some incoming changes still need to be recovered."))
+                throw remoteError(String(localized: "Some incoming changes still need to be recovered."))
             }
             eventFailureDescription = nil
             isPullingSnapshot = false
             let syncEngine = initializedEngine()
             await enqueueLocalChanges(on: syncEngine)
-            await activityHandler?(.fetched(recordCount: records.count))
+            await activityHandler?(.fetched(recordCount: snapshot.records.count))
             try await syncEngine.sendChanges(.init(scope: .zoneIDs(codec.zoneIDs)))
             try throwIfEventFailed()
-            return records.count
+            return snapshot.records.count
         }
     }
 
@@ -184,8 +161,7 @@ actor BrowserCloudSyncEngine {
                 ? try await deliver(MergeCloudSnapshot(records: records))
                 : try await deliver(MergeSyncRecords(records: records))
             guard !isStopped, !transport.awaitsAccountDecision else {
-                throw BrowserCloudSyncError.remoteChangeNotApplied(
-                    String(localized: "Sync stopped while applying downloaded content."))
+                throw remoteError(String(localized: "Sync stopped while applying downloaded content."))
             }
         } catch {
             _ = try? await send(FinishCloudMerge(mergeID: merge, succeeded: false, fullSnapshot: isFullSnapshot))
@@ -241,15 +217,15 @@ actor BrowserCloudSyncEngine {
         }
         await core.settleSync()
         let saves = changes.compactMap { change -> CKRecord.ID? in
-            guard case .saveRecord(let id) = change else { return nil }
-            return id
+            if case .saveRecord(let id) = change { return id }
+            return nil
         }
         let source = BrowserCloudUploadSource(core: core, codec: codec, saves: saves)
         do { try await source.prepare() } catch { return nil }
         guard canMakeUploadBatch, let kept = try? core.query(CloudFieldsOf(recordNames: saves.map(\.recordName))) else {
             return nil
         }
-        let systemFields = Dictionary(kept.records.map { ($0.recordName, $0) }, uniquingKeysWith: { _, last in last })
+        let systemFields = kept.records.reduce(into: [String: CloudRecordFields]()) { $0[$1.recordName] = $1 }
         // Keep the codec copy in `batch` so the Sendable closure never collides with `self.codec` in Swift 6.2.
         let batch = BrowserCloudUploadBatch(codec: codec, systemFields: systemFields, syncEngine: syncEngine)
         return await CKSyncEngine.RecordZoneChangeBatch(pendingChanges: changes) { recordID in
@@ -259,14 +235,14 @@ actor BrowserCloudSyncEngine {
 
     private func initializedEngine() -> CKSyncEngine {
         if let engine { return engine }
-        var configuration = CKSyncEngine.Configuration(
+        var config = CKSyncEngine.Configuration(
             database: database(),
             stateSerialization: transport.engineState.flatMap {
                 try? decoder.decode(CKSyncEngine.State.Serialization.self, from: $0)
             },
             delegate: self)
-        configuration.automaticallySync = automaticallySync
-        let result = CKSyncEngine(configuration)
+        config.automaticallySync = automaticallySync
+        let result = CKSyncEngine(config)
         engine = result
         return result
     }
@@ -311,8 +287,10 @@ actor BrowserCloudSyncEngine {
         changes = CloudFieldChanges()
     }
 
+    private func remoteError(_ message: String) -> BrowserCloudSyncError { .remoteChangeNotApplied(message) }
+
     private func throwIfEventFailed() throws {
-        if let failure = eventFailureDescription { throw BrowserCloudSyncError.remoteChangeNotApplied(failure) }
+        if let failure = eventFailureDescription { throw remoteError(failure) }
     }
 
     private static func describe(_ error: any Error) -> String {
@@ -325,8 +303,7 @@ actor BrowserCloudSyncEngine {
         guard !transport.awaitsAccountDecision else { return }
         // Read each record independently so one unreadable payload cannot forfeit the whole batch.
         var records: [SyncRecord] = []
-        var unreadable = 0
-        var fromNewerBuild = 0
+        var (unreadable, fromNewerBuild) = (0, 0)
         var fields = CloudFieldChanges()
         for modification in event.modifications where codec.contains(modification.record.recordID.zoneID) {
             fields.update(with: modification.record)
@@ -351,7 +328,6 @@ actor BrowserCloudSyncEngine {
             await activityHandler?(
                 .skippedRecords(count: unreadable + fromNewerBuild, requiresAppUpdate: fromNewerBuild > 0))
         }
-
         for deletion in event.deletions where codec.contains(deletion.recordID.zoneID) {
             fields.remove(recordName: deletion.recordID.recordName)
             if codec.reference(for: deletion.recordID) != nil {
@@ -405,7 +381,6 @@ actor BrowserCloudSyncEngine {
         if !uploaded.isEmpty, !transport.requiresFullPull {
             await activityHandler?(.uploaded(recordCount: uploaded.count))
         }
-
         for failure in event.failedRecordSaves {
             let recordID = failure.record.recordID
             guard codec.contains(recordID.zoneID) else { continue }
@@ -472,7 +447,6 @@ struct CloudFieldChanges {
 
     private(set) var updated: [String: CloudRecordFields] = [:]
     private(set) var removed: Set<String> = []
-
     var isEmpty: Bool { updated.isEmpty && removed.isEmpty }
 
     // MARK: - Actions - Changes

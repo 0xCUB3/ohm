@@ -1,15 +1,8 @@
 import AppKit
 import Observation
 
-/// The application's menu bar: Ohm's commands in AppKit menus, laid out as
-/// the core's `ShortcutMenu`s lay them out, which act on the key browser
-/// window, around AppKit's own application, Edit, Window and Help menus. A
-/// page's context menu stays its engine's own.
-///
-/// The menus show the commands the device offers, as the read model says: a
-/// command whose feature neither the default engine nor an engine a page is
-/// open on supports is hidden, and it appears once such a page opens. The page
-/// a command acts on enables it through its own engine.
+/// The application's AppKit menu bar, laid out from `ShortcutMenu` around AppKit's application, Edit, Window,
+/// and Help menus. Visibility follows the engines offered by the read model.
 @MainActor
 final class BrowserMacMenuBar: NSObject, NSMenuDelegate, NSMenuItemValidation {
     // MARK: - Types
@@ -24,69 +17,47 @@ final class BrowserMacMenuBar: NSObject, NSMenuDelegate, NSMenuItemValidation {
     private unowned let shell: BrowserMacShell
     private let shortcuts: BrowserShortcutStore
     private let state: CoreState
-    /// Each command's item, whose chord and visibility follow the read model,
-    /// with the title it was made with.
     private var commandItems: [(command: ShortcutCommand, item: NSMenuItem, title: String)] = []
-    /// The menus that hold commands, whose separators follow what is offered.
     private var commandMenus: [NSMenu] = []
-    /// The Page menu, which ends with a row for each engine the shown page
-    /// can move to.
     private weak var pageMenu: NSMenu?
-    /// The Page menu's engine rows as last built, with their separator.
     private var engineItems: [NSMenuItem] = []
-    /// The History menu, which shows recent visits from the active Space.
     private weak var historyMenu: NSMenu?
-    /// The History menu's dynamic recent-visit rows, with their separator.
     private var recentHistoryItems: [NSMenuItem] = []
-    /// The symbol each row shows, made into an image only once its menu
-    /// first opens, so launch draws none for menus nobody opens.
+    /// Symbols converted to images only when their menu first opens.
     private var pendingSymbols: [ObjectIdentifier: String] = [:]
 
     // MARK: - Initializers
 
     init(shell: BrowserMacShell, shortcuts: BrowserShortcutStore, state: CoreState) {
-        self.shell = shell
-        self.shortcuts = shortcuts
-        self.state = state
+        (self.shell, self.shortcuts, self.state) = (shell, shortcuts, state)
     }
 
     // MARK: - Actions - Installation
 
-    /// Makes these menus the application's: the application menu, then the
-    /// core's menus of Ohm's commands in the core's order, with AppKit's
-    /// Edit menu after File, then Window and Help. AppKit's own items join the
-    /// core's menus where the Mac keeps them: full screen ends View.
     func install() {
         let bar = BrowserMacMainMenu()
         bar.shell = shell
         applicationMenu(in: bar)
         for menu in ShortcutMenu.all {
             let items = submenu(String(localized: menu.title), in: bar)
-            if menu == .page {
-                pageMenu = items
-            }
             let groups: [[ShortcutCommand]]
             if menu == .page {
-                let editFindCommands: Set<ShortcutCommand> = [.findInPage, .findNext, .findPrevious]
-                groups = menu.groups
-                    .map { $0.filter { !editFindCommands.contains($0) } }
-                    .filter { !$0.isEmpty }
+                pageMenu = items
+                let editFind: Set<ShortcutCommand> = [.findInPage, .findNext, .findPrevious]
+                groups = menu.groups.map { $0.filter { !editFind.contains($0) } }.filter { !$0.isEmpty }
             } else {
                 groups = menu.groups
             }
             commands(groups, in: items)
             if menu == .view {
                 items.addItem(.separator())
-                let deviceItem = NSMenuItem(
-                    title: String(localized: "Device Simulator"),
-                    action: #selector(toggleDeviceSimulator(_:)), keyEquivalent: "")
-                setSymbol("iphone", of: deviceItem)
-                deviceItem.target = self
+                let deviceItem = makeItem(
+                    String(localized: "Device Simulator"), #selector(toggleDeviceSimulator(_:)), symbol: "iphone")
                 items.addItem(deviceItem)
                 items.addItem(.separator())
                 standard(
-                    String(localized: "Enter Full Screen"), #selector(NSWindow.toggleFullScreen(_:)), key: "f",
-                    modifiers: [.command, .control], in: items)
+                    String(localized: "Enter Full Screen"), #selector(NSWindow.toggleFullScreen(_:)),
+                    key: "f", modifiers: [.command, .control], in: items)
             }
             if menu == .file { editMenu(in: bar) }
             if menu == .navigate { historySubmenu(in: bar) }
@@ -109,8 +80,8 @@ final class BrowserMacMenuBar: NSObject, NSMenuDelegate, NSMenuItemValidation {
         app.addItem(.separator())
         standard(String(localized: "Hide Ohm"), #selector(NSApplication.hide(_:)), key: "h", in: app, target: NSApp)
         standard(
-            String(localized: "Hide Others"), #selector(NSApplication.hideOtherApplications(_:)), key: "h",
-            modifiers: [.command, .option], in: app, target: NSApp)
+            String(localized: "Hide Others"), #selector(NSApplication.hideOtherApplications(_:)),
+            key: "h", modifiers: [.command, .option], in: app, target: NSApp)
         standard(
             String(localized: "Show All"), #selector(NSApplication.unhideAllApplications(_:)), in: app, target: NSApp)
         app.addItem(.separator())
@@ -122,18 +93,15 @@ final class BrowserMacMenuBar: NSObject, NSMenuDelegate, NSMenuItemValidation {
         bar.editMenu = edit
         standard(String(localized: "Undo"), BrowserMacWindowUndo.undo, key: "z", in: edit, target: self)
         standard(
-            String(localized: "Redo"), BrowserMacWindowUndo.redo, key: "z", modifiers: [.command, .shift], in: edit,
-            target: self)
+            String(localized: "Redo"), BrowserMacWindowUndo.redo, key: "z", modifiers: [.command, .shift],
+            in: edit, target: self)
         edit.addItem(.separator())
         standard(String(localized: "Cut"), #selector(NSText.cut(_:)), key: "x", in: edit)
         standard(String(localized: "Copy"), #selector(NSText.copy(_:)), key: "c", in: edit)
         standard(String(localized: "Paste"), #selector(NSText.paste(_:)), key: "v", in: edit)
-        let pasteAsPlainText = NSMenuItem(
-            title: String(localized: "Paste and Match Style"), action: #selector(pasteAsPlainText(_:)),
-            keyEquivalent: "v")
-        setSymbol("clipboard", of: pasteAsPlainText)
-        pasteAsPlainText.target = self
-        pasteAsPlainText.keyEquivalentModifierMask = [.command, .option, .shift]
+        let pasteAsPlainText = makeItem(
+            String(localized: "Paste and Match Style"), #selector(pasteAsPlainText(_:)), key: "v",
+            modifiers: [.command, .option, .shift], symbol: "clipboard")
         edit.addItem(pasteAsPlainText)
         // ⇧⌘V pastes without formatting too, the shortcut many people know for it.
         let alias = NSMenuItem(title: pasteAsPlainText.title, action: pasteAsPlainText.action, keyEquivalent: "v")
@@ -149,14 +117,7 @@ final class BrowserMacMenuBar: NSObject, NSMenuDelegate, NSMenuItemValidation {
     private func historySubmenu(in bar: NSMenu) {
         let menu = submenu(String(localized: "History"), in: bar)
         historyMenu = menu
-        let showItem = NSMenuItem(
-            title: String(localized: "Show History"),
-            action: #selector(showHistory(_:)),
-            keyEquivalent: ""
-        )
-        setSymbol("clock", of: showItem)
-        showItem.target = self
-        menu.addItem(showItem)
+        menu.addItem(makeItem(String(localized: "Show History"), #selector(showHistory(_:)), symbol: "clock"))
     }
 
     private func windowMenu(in bar: NSMenu) {
@@ -165,8 +126,8 @@ final class BrowserMacMenuBar: NSObject, NSMenuDelegate, NSMenuItemValidation {
         standard(String(localized: "Zoom"), #selector(NSWindow.performZoom(_:)), in: window)
         window.addItem(.separator())
         standard(
-            String(localized: "Bring All to Front"), #selector(NSApplication.arrangeInFront(_:)), in: window,
-            target: NSApp)
+            String(localized: "Bring All to Front"), #selector(NSApplication.arrangeInFront(_:)),
+            in: window, target: NSApp)
         NSApp.windowsMenu = window
     }
 
@@ -199,16 +160,12 @@ final class BrowserMacMenuBar: NSObject, NSMenuDelegate, NSMenuItemValidation {
         return true
     }
 
-    /// Edit › Undo or Redo as the window's own action names it when it comes
-    /// first (see `BrowserMacWindowUndo`), and otherwise as the responder
-    /// AppKit would send it to validates and names it.
     private func validateUndo(_ item: NSMenuItem) -> Bool {
         if let windowUndo = BrowserMacWindowUndo(item.action, in: NSApp.keyWindow) {
             item.title = windowUndo.title
             return true
         }
-        item.title =
-            item.action == BrowserMacWindowUndo.redo ? String(localized: "Redo") : String(localized: "Undo")
+        item.title = item.action == BrowserMacWindowUndo.redo ? String(localized: "Redo") : String(localized: "Undo")
         guard let action = item.action, let target = NSApp.target(forAction: action, to: nil, from: item) else {
             return false
         }
@@ -217,10 +174,7 @@ final class BrowserMacMenuBar: NSObject, NSMenuDelegate, NSMenuItemValidation {
         return true
     }
 
-    /// The Quit menu item, which may ask the person first.
-    @objc private func quit(_ item: NSMenuItem) {
-        shell.confirmPersonsQuit()
-    }
+    @objc private func quit(_ item: NSMenuItem) { shell.confirmPersonsQuit() }
 
     @objc private func toggleDeviceSimulator(_ item: NSMenuItem) {
         NotificationCenter.default.post(name: .orbitDeviceDockToggle, object: nil)
@@ -231,16 +185,8 @@ final class BrowserMacMenuBar: NSObject, NSMenuDelegate, NSMenuItemValidation {
         shell.perform(command)
     }
 
-    /// Edit › Undo: the window's own action when it comes first, and
-    /// otherwise the focused responder's, as AppKit sends it.
-    @objc private func undo(_ item: NSMenuItem) {
-        undoOrRedo(item)
-    }
-
-    /// Edit › Redo, routed as Undo is.
-    @objc private func redo(_ item: NSMenuItem) {
-        undoOrRedo(item)
-    }
+    @objc private func undo(_ item: NSMenuItem) { undoOrRedo(item) }
+    @objc private func redo(_ item: NSMenuItem) { undoOrRedo(item) }
 
     private func undoOrRedo(_ item: NSMenuItem) {
         if let windowUndo = BrowserMacWindowUndo(item.action, in: NSApp.keyWindow) {
@@ -250,19 +196,14 @@ final class BrowserMacMenuBar: NSObject, NSMenuDelegate, NSMenuItemValidation {
         }
     }
 
-    /// Pastes as plain text into the focused field or page, whichever selector
-    /// that responder takes.
     @objc private func pasteAsPlainText(_ item: NSMenuItem) {
         BrowserPlainTextPaste(for: focusedResponder)?.perform()
     }
 
-    private var focusedResponder: NSResponder? {
-        (NSApp.keyWindow ?? NSApp.mainWindow)?.firstResponder
-    }
+    private var focusedResponder: NSResponder? { (NSApp.keyWindow ?? NSApp.mainWindow)?.firstResponder }
 
     @objc private func runApplicationAction(_ item: NSMenuItem) {
-        guard let action = item.representedObject as? BrowserMacApplicationAction else { return }
-        action.perform(in: shell)
+        (item.representedObject as? BrowserMacApplicationAction)?.perform(in: shell)
     }
 
     @objc private func chooseEngine(_ item: NSMenuItem) {
@@ -270,65 +211,44 @@ final class BrowserMacMenuBar: NSObject, NSMenuDelegate, NSMenuItemValidation {
         shell.pageActions?.chooseEngine(choice)
     }
 
-    @objc private func showHistory(_ item: NSMenuItem) {
-        shell.perform(.showHistory)
-    }
+    @objc private func showHistory(_ item: NSMenuItem) { shell.perform(.showHistory) }
 
     @objc private func openHistoryItem(_ item: NSMenuItem) {
         guard let entry = item.representedObject as? HistoryMenuEntry,
-            let actions = shell.activeActions,
-            !actions.browser.isPrivateBrowsing,
-            let space = actions.browser.shownSpace,
-            space.id == entry.spaceID,
-            !actions.spaceAccess.isLocked(space)
+            let actions = shell.activeActions, !actions.browser.isPrivateBrowsing,
+            let space = actions.browser.shownSpace, space.id == entry.spaceID, !actions.spaceAccess.isLocked(space),
+            actions.browser.openNewTab(url: entry.url, matching: BrowserSpaceRuntimeAssignment(space: space)) != nil
         else { return }
-        guard actions.browser.openNewTab(url: entry.url, matching: BrowserSpaceRuntimeAssignment(space: space)) != nil
-        else {
-            return
-        }
         actions.pages.select()
     }
 
     private func refreshRecentHistory() {
         guard let historyMenu else { return }
-        for item in recentHistoryItems { historyMenu.removeItem(item) }
-        recentHistoryItems = []
-        guard let actions = shell.activeActions,
-            !actions.browser.isPrivateBrowsing,
-            let space = actions.browser.shownSpace,
-            !actions.spaceAccess.isLocked(space)
-        else { return }
-        var seen = Set<String>()
-        var recent: [(title: String, entry: HistoryMenuEntry)] = []
-        for entry in space.groupHistory {
-            guard seen.insert(entry.url).inserted,
-                let url = URL(string: entry.url),
-                url.webScheme != nil
-            else { continue }
-            let trimmedTitle = entry.title.trimmingCharacters(in: .whitespacesAndNewlines)
-            let label = trimmedTitle.isEmpty ? (url.host() ?? entry.url) : trimmedTitle
-            recent.append((label, HistoryMenuEntry(url: url, spaceID: space.id)))
-            if recent.count >= 10 { break }
+        var items: [NSMenuItem] = []
+        if let actions = shell.activeActions, !actions.browser.isPrivateBrowsing,
+            let space = actions.browser.shownSpace, !actions.spaceAccess.isLocked(space)
+        {
+            var seen = Set<String>()
+            for entry in space.groupHistory {
+                guard seen.insert(entry.url).inserted, let url = URL(string: entry.url), url.webScheme != nil else {
+                    continue
+                }
+                let trimmed = entry.title.trimmingCharacters(in: .whitespacesAndNewlines)
+                let item = NSMenuItem(
+                    title: trimmed.isEmpty ? (url.host() ?? entry.url) : trimmed,
+                    action: #selector(openHistoryItem(_:)), keyEquivalent: "")
+                item.image = NSImage(systemSymbolName: "clock", accessibilityDescription: nil)
+                item.target = self
+                item.representedObject = HistoryMenuEntry(url: url, spaceID: space.id)
+                items.append(item)
+                if items.count >= 10 { break }
+            }
         }
-        guard !recent.isEmpty else { return }
-        recentHistoryItems.append(.separator())
-        for itemEntry in recent {
-            let item = NSMenuItem(
-                title: itemEntry.title,
-                action: #selector(openHistoryItem(_:)),
-                keyEquivalent: ""
-            )
-            item.image = NSImage(systemSymbolName: "clock", accessibilityDescription: nil)
-            item.target = self
-            item.representedObject = itemEntry.entry
-            recentHistoryItems.append(item)
-        }
-        for item in recentHistoryItems { historyMenu.addItem(item) }
+        replace(&recentHistoryItems, in: historyMenu, with: items)
     }
 
     // MARK: - Actions - Read model
 
-    /// Follows each command's chord and whether the device offers it.
     private func observeReadModel() {
         withObservationTracking {
             refreshBindings()
@@ -349,14 +269,13 @@ final class BrowserMacMenuBar: NSObject, NSMenuDelegate, NSMenuItemValidation {
         refreshAlternates()
     }
 
-    /// Folds each Option alternate into the item before it, as Clear All Tabs
-    /// shows in place of Clear Other Tabs while Option is held. AppKit folds
-    /// an item only while its keys are the other's with Option added, so one
-    /// whose keys a person changed shows on its own.
+    /// Folds each Option alternate into the item before it when keys match plus Option.
     private func refreshAlternates() {
         for (command, item, _) in commandItems where command.isOptionAlternate {
-            guard let menu = item.menu, menu.index(of: item) > 0 else { continue }
-            let previous = menu.items[menu.index(of: item) - 1]
+            guard let menu = item.menu else { continue }
+            let index = menu.index(of: item)
+            guard index > 0 else { continue }
+            let previous = menu.items[index - 1]
             let modifiers = previous.keyEquivalentModifierMask
             item.isAlternate =
                 !item.keyEquivalent.isEmpty && item.keyEquivalent == previous.keyEquivalent
@@ -364,34 +283,25 @@ final class BrowserMacMenuBar: NSObject, NSMenuDelegate, NSMenuItemValidation {
         }
     }
 
-    /// Ends the Page menu with the rows for the shown page's engine.
     private func refreshEngineRows() {
         guard let pageMenu else { return }
-        for item in engineItems { pageMenu.removeItem(item) }
-        let rows = shell.pageActions?.pageEngineRows ?? []
-        engineItems = rows.isEmpty ? [] : [.separator()]
-        for row in rows {
+        let items = (shell.pageActions?.pageEngineRows ?? []).map { row in
             let item = NSMenuItem(title: row.title, action: #selector(chooseEngine(_:)), keyEquivalent: "")
             item.image = NSImage(systemSymbolName: row.symbol, accessibilityDescription: nil)
             item.state = row.isOn == true ? .on : .off
             item.target = self
             item.representedObject = row.choice
-            engineItems.append(item)
+            return item
         }
-        for item in engineItems { pageMenu.addItem(item) }
+        replace(&engineItems, in: pageMenu, with: items)
     }
 
-    /// Names each command in `menu` as the key window calls it now, such as
-    /// Reader's Show or Hide, and otherwise as its item was made.
     private func refreshTitles(in menu: NSMenu) {
         for (command, item, title) in commandItems where item.menu === menu {
             item.title = shell.actions(for: command)?.menuTitle(of: command).map { String(localized: $0) } ?? title
         }
     }
 
-    /// Hides each command the device does not offer, which also takes its
-    /// chord out of key equivalent matching, then each separator left leading
-    /// a menu, following another or ending it.
     private func refreshOffers() {
         for (command, item, _) in commandItems {
             item.isHidden = !command.isOffered(in: state) || BrowserMacCommand.of(command)?.isOfferedInMenuBar == false
@@ -408,8 +318,12 @@ final class BrowserMacMenuBar: NSObject, NSMenuDelegate, NSMenuItemValidation {
 
     // MARK: - Actions - Items
 
-    /// Adds an item for each command of `groups`, with a separator between
-    /// one group and the next.
+    private func replace(_ current: inout [NSMenuItem], in menu: NSMenu, with items: [NSMenuItem]) {
+        for item in current { menu.removeItem(item) }
+        current = items.isEmpty ? [] : [.separator()] + items
+        for item in current { menu.addItem(item) }
+    }
+
     private func commands(_ groups: [[ShortcutCommand]], in menu: NSMenu) {
         for (index, group) in groups.enumerated() {
             if index > 0 { menu.addItem(.separator()) }
@@ -417,33 +331,23 @@ final class BrowserMacMenuBar: NSObject, NSMenuDelegate, NSMenuItemValidation {
         }
     }
 
-    /// Adds an item for `command`, named `title` or as the command names
-    /// itself in menus.
     private func command(_ command: ShortcutCommand, titled title: String? = nil, in menu: NSMenu) {
         if !commandMenus.contains(where: { $0 === menu }) { commandMenus.append(menu) }
         let title = title ?? String(localized: command.menuTitle ?? command.title)
-        let item = NSMenuItem(title: title, action: #selector(runCommand(_:)), keyEquivalent: "")
-        setSymbol(command.symbol, of: item)
-        item.target = self
+        let item = makeItem(title, #selector(runCommand(_:)), symbol: command.symbol)
         item.representedObject = command
         menu.addItem(item)
         commandItems.append((command, item, title))
     }
 
     private func applicationItem(_ action: BrowserMacApplicationAction, in menu: NSMenu) {
-        let item = NSMenuItem(
-            title: action.title(in: shell), action: #selector(runApplicationAction(_:)),
-            keyEquivalent: action.keyEquivalent)
-        item.keyEquivalentModifierMask = action.modifiers
-        setSymbol(action.symbol, of: item)
-        item.target = self
+        let item = makeItem(
+            action.title(in: shell), #selector(runApplicationAction(_:)),
+            key: action.keyEquivalent, modifiers: action.modifiers, symbol: action.symbol)
         item.representedObject = action
         menu.addItem(item)
     }
 
-    /// The Edit menu's text submenus, which AppKit's responder chain answers
-    /// for the field or page that has focus. Find and finding again use Ohm's
-    /// own find bar; the rest act on a text view's own find.
     private func textItems(in edit: NSMenu) {
         let find = submenu(String(localized: "Find"), in: edit)
         command(.findInPage, titled: String(localized: "Find…"), in: find)
@@ -452,8 +356,8 @@ final class BrowserMacMenuBar: NSObject, NSMenuDelegate, NSMenuItemValidation {
         // Command-E archives a tab in Ohm, so the selection has no chord.
         textFinder(String(localized: "Use Selection for Find"), .setSearchString, in: find)
         standard(
-            String(localized: "Jump to Selection"), #selector(NSResponder.centerSelectionInVisibleArea(_:)), key: "j",
-            in: find)
+            String(localized: "Jump to Selection"), #selector(NSResponder.centerSelectionInVisibleArea(_:)),
+            key: "j", in: find)
 
         let spelling = submenu(String(localized: "Spelling and Grammar"), in: edit)
         standard(
@@ -471,50 +375,50 @@ final class BrowserMacMenuBar: NSObject, NSMenuDelegate, NSMenuItemValidation {
             String(localized: "Correct Spelling Automatically"),
             #selector(NSTextView.toggleAutomaticSpellingCorrection(_:)), in: spelling)
 
-        let substitutions = submenu(String(localized: "Substitutions"), in: edit)
+        let subs = submenu(String(localized: "Substitutions"), in: edit)
         standard(
-            String(localized: "Show Substitutions"), #selector(NSTextView.orderFrontSubstitutionsPanel(_:)),
-            in: substitutions)
-        substitutions.addItem(.separator())
+            String(localized: "Show Substitutions"), #selector(NSTextView.orderFrontSubstitutionsPanel(_:)), in: subs)
+        subs.addItem(.separator())
+        standard(String(localized: "Smart Copy/Paste"), #selector(NSTextView.toggleSmartInsertDelete(_:)), in: subs)
         standard(
-            String(localized: "Smart Copy/Paste"), #selector(NSTextView.toggleSmartInsertDelete(_:)), in: substitutions)
+            String(localized: "Smart Quotes"), #selector(NSTextView.toggleAutomaticQuoteSubstitution(_:)), in: subs)
         standard(
-            String(localized: "Smart Quotes"), #selector(NSTextView.toggleAutomaticQuoteSubstitution(_:)),
-            in: substitutions)
+            String(localized: "Smart Dashes"), #selector(NSTextView.toggleAutomaticDashSubstitution(_:)), in: subs)
         standard(
-            String(localized: "Smart Dashes"), #selector(NSTextView.toggleAutomaticDashSubstitution(_:)),
-            in: substitutions)
+            String(localized: "Smart Links"), #selector(NSTextView.toggleAutomaticLinkDetection(_:)), in: subs)
         standard(
-            String(localized: "Smart Links"), #selector(NSTextView.toggleAutomaticLinkDetection(_:)), in: substitutions)
+            String(localized: "Data Detectors"), #selector(NSTextView.toggleAutomaticDataDetection(_:)), in: subs)
         standard(
-            String(localized: "Data Detectors"), #selector(NSTextView.toggleAutomaticDataDetection(_:)),
-            in: substitutions)
-        standard(
-            String(localized: "Text Replacement"), #selector(NSTextView.toggleAutomaticTextReplacement(_:)),
-            in: substitutions)
+            String(localized: "Text Replacement"), #selector(NSTextView.toggleAutomaticTextReplacement(_:)), in: subs)
 
-        let transformations = submenu(String(localized: "Transformations"), in: edit)
-        standard(String(localized: "Make Upper Case"), #selector(NSResponder.uppercaseWord(_:)), in: transformations)
-        standard(String(localized: "Make Lower Case"), #selector(NSResponder.lowercaseWord(_:)), in: transformations)
-        standard(String(localized: "Capitalize"), #selector(NSResponder.capitalizeWord(_:)), in: transformations)
+        let transforms = submenu(String(localized: "Transformations"), in: edit)
+        standard(String(localized: "Make Upper Case"), #selector(NSResponder.uppercaseWord(_:)), in: transforms)
+        standard(String(localized: "Make Lower Case"), #selector(NSResponder.lowercaseWord(_:)), in: transforms)
+        standard(String(localized: "Capitalize"), #selector(NSResponder.capitalizeWord(_:)), in: transforms)
 
         let speech = submenu(String(localized: "Speech"), in: edit)
         standard(String(localized: "Start Speaking"), #selector(NSTextView.startSpeaking(_:)), in: speech)
         standard(String(localized: "Stop Speaking"), #selector(NSTextView.stopSpeaking(_:)), in: speech)
     }
 
-    /// Adds an item that asks the focused text view's own find for `action`.
     private func textFinder(_ title: String, _ action: NSTextFinder.Action, in menu: NSMenu) {
         standard(title, #selector(NSResponder.performTextFinderAction(_:)), in: menu)
         menu.items.last?.tag = action.rawValue
     }
 
-    /// Shows `symbol` on `item` once its menu first opens.
-    private func setSymbol(_ symbol: String?, of item: NSMenuItem) {
-        pendingSymbols[ObjectIdentifier(item)] = symbol
+    private func makeItem(
+        _ title: String, _ action: Selector, key: String = "",
+        modifiers: NSEvent.ModifierFlags = .command, symbol: String?
+    ) -> NSMenuItem {
+        let item = NSMenuItem(title: title, action: action, keyEquivalent: key)
+        item.keyEquivalentModifierMask = modifiers
+        item.target = self
+        setSymbol(symbol, of: item)
+        return item
     }
 
-    /// Makes the images of `menu`'s rows that have not shown yet.
+    private func setSymbol(_ symbol: String?, of item: NSMenuItem) { pendingSymbols[ObjectIdentifier(item)] = symbol }
+
     private func loadSymbols(in menu: NSMenu) {
         guard !pendingSymbols.isEmpty else { return }
         for item in menu.items {
@@ -532,7 +436,6 @@ final class BrowserMacMenuBar: NSObject, NSMenuDelegate, NSMenuItemValidation {
         return menu
     }
 
-    /// Adds an item AppKit's responder chain answers, or `target` when given.
     private func standard(
         _ title: String, _ action: Selector, key: String = "", modifiers: NSEvent.ModifierFlags = .command,
         in menu: NSMenu, target: AnyObject? = nil

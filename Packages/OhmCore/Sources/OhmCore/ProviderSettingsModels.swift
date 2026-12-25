@@ -29,17 +29,9 @@ public enum AntigravityAuthMethod: String, CaseIterable, Codable, Sendable, Iden
         }
     }
 
-    public var usesBrowser: Bool {
-        self == .oauthPersonal || self == .oauthBusiness
-    }
-
-    public var supportsAPIKey: Bool {
-        self == .geminiAPIKey || self == .agentPlatform
-    }
-
-    public var supportsGCP: Bool {
-        self == .oauthBusiness || self == .agentPlatform
-    }
+    public var usesBrowser: Bool { self == .oauthPersonal || self == .oauthBusiness }
+    public var supportsAPIKey: Bool { self == .geminiAPIKey || self == .agentPlatform }
+    public var supportsGCP: Bool { self == .oauthBusiness || self == .agentPlatform }
 }
 
 /// Persisted per-provider configuration on a Mac (`Application Support/Ohm/Ask/providers.json`).
@@ -64,33 +56,16 @@ public struct ProviderUserConfig: Codable, Sendable, Equatable {
     public var isAdded: Bool
 
     public init(
-        isEnabled: Bool = true,
-        baseKindID: String? = nil,
-        displayNameOverride: String? = nil,
-        defaultModelID: String? = nil,
-        defaultEffortID: String? = nil,
-        customBinaryPath: String? = nil,
-        customArguments: [String]? = nil,
-        authMethod: String? = nil,
-        homePath: String? = nil,
-        gcpProject: String? = nil,
-        gcpLocation: String? = nil,
-        apiKey: String? = nil,
-        isAdded: Bool = false
+        isEnabled: Bool = true, baseKindID: String? = nil, displayNameOverride: String? = nil,
+        defaultModelID: String? = nil, defaultEffortID: String? = nil, customBinaryPath: String? = nil,
+        customArguments: [String]? = nil, authMethod: String? = nil, homePath: String? = nil,
+        gcpProject: String? = nil, gcpLocation: String? = nil, apiKey: String? = nil, isAdded: Bool = false
     ) {
-        self.isEnabled = isEnabled
-        self.baseKindID = baseKindID
-        self.displayNameOverride = displayNameOverride
-        self.defaultModelID = defaultModelID
-        self.defaultEffortID = defaultEffortID
-        self.customBinaryPath = customBinaryPath
-        self.customArguments = customArguments
-        self.authMethod = authMethod
-        self.homePath = homePath
-        self.gcpProject = gcpProject
-        self.gcpLocation = gcpLocation
-        self.apiKey = apiKey
-        self.isAdded = isAdded
+        (self.isEnabled, self.baseKindID, self.displayNameOverride) = (isEnabled, baseKindID, displayNameOverride)
+        (self.defaultModelID, self.defaultEffortID) = (defaultModelID, defaultEffortID)
+        (self.customBinaryPath, self.customArguments, self.authMethod) = (customBinaryPath, customArguments, authMethod)
+        (self.homePath, self.gcpProject, self.gcpLocation) = (homePath, gcpProject, gcpLocation)
+        (self.apiKey, self.isAdded) = (apiKey, isAdded)
     }
 
     public init(from decoder: Decoder) throws {
@@ -115,21 +90,17 @@ public struct ProviderUserConfig: Codable, Sendable, Equatable {
 public struct MacProviderSettingsData: Codable, Sendable, Equatable {
     public var defaultProviderID: String?
     public var providers: [String: ProviderUserConfig]
-    /// Preserves display order for user-added / custom provider instances.
+    /// Display order for user-added / custom provider instances.
     public var addedOrder: [String]
     /// Who names the chats this Mac runs; nil until the person chooses.
     public var titleChoice: ChatTitleChoice?
 
     public init(
-        defaultProviderID: String? = nil,
-        providers: [String: ProviderUserConfig] = [:],
-        addedOrder: [String] = [],
-        titleChoice: ChatTitleChoice? = nil
+        defaultProviderID: String? = nil, providers: [String: ProviderUserConfig] = [:],
+        addedOrder: [String] = [], titleChoice: ChatTitleChoice? = nil
     ) {
-        self.defaultProviderID = defaultProviderID
-        self.providers = providers
-        self.addedOrder = addedOrder
-        self.titleChoice = titleChoice
+        (self.defaultProviderID, self.providers, self.addedOrder, self.titleChoice) =
+            (defaultProviderID, providers, addedOrder, titleChoice)
     }
 
     public init(from decoder: Decoder) throws {
@@ -151,19 +122,11 @@ public struct RemoteProviderCatalogEntry: Codable, Sendable, Equatable, Identifi
     public let supportsCustomArguments: Bool
 
     public init(
-        id: String,
-        title: String,
-        symbol: String,
-        defaultBinary: String,
-        defaultArguments: [String] = [],
-        supportsCustomArguments: Bool = true
+        id: String, title: String, symbol: String, defaultBinary: String,
+        defaultArguments: [String] = [], supportsCustomArguments: Bool = true
     ) {
-        self.id = id
-        self.title = title
-        self.symbol = symbol
-        self.defaultBinary = defaultBinary
-        self.defaultArguments = defaultArguments
-        self.supportsCustomArguments = supportsCustomArguments
+        (self.id, self.title, self.symbol, self.defaultBinary) = (id, title, symbol, defaultBinary)
+        (self.defaultArguments, self.supportsCustomArguments) = (defaultArguments, supportsCustomArguments)
     }
 }
 
@@ -172,8 +135,7 @@ public struct RemoteProviderEffort: Codable, Sendable, Equatable, Identifiable {
     public let title: String
 
     public init(id: String, title: String) {
-        self.id = id
-        self.title = title
+        (self.id, self.title) = (id, title)
     }
 }
 
@@ -185,21 +147,15 @@ public struct RemoteProviderModel: Codable, Sendable, Equatable, Identifiable {
     public let isDefault: Bool
 
     public init(
-        id: String,
-        title: String,
-        efforts: [RemoteProviderEffort] = [],
-        defaultEffortID: String? = nil,
-        isDefault: Bool = false
+        id: String, title: String, efforts: [RemoteProviderEffort] = [],
+        defaultEffortID: String? = nil, isDefault: Bool = false
     ) {
-        self.id = id
-        self.title = title
-        self.efforts = efforts
-        self.defaultEffortID = defaultEffortID
-        self.isDefault = isDefault
+        (self.id, self.title, self.efforts, self.defaultEffortID, self.isDefault) =
+            (id, title, efforts, defaultEffortID, isDefault)
     }
 }
 
-/// How an agent's CLI on a Mac stands, the one state Settings shows. Sent by raw value.
+/// How an agent's CLI on a Mac stands, sent by raw value.
 public enum HarnessAuthStatus: String, Sendable, Codable, Equatable {
     case authenticated
     case configured
@@ -212,7 +168,7 @@ public enum HarnessAuthStatus: String, Sendable, Codable, Equatable {
     case timedOut
     case unknown
 
-    /// Whether the agent said something, where the others only mean it is worth asking again.
+    /// Whether the agent answered, where the others only mean it is worth asking again.
     public var isAnswer: Bool { self != .unknown && self != .timedOut }
 
     /// Whether a turn can start with it, as far as anyone knows.
@@ -234,7 +190,8 @@ public enum HarnessAuthStatus: String, Sendable, Codable, Equatable {
             case .timedOut: "Installed · Didn't answer in time"
             case .unknown: "Installed"
             }
-        return [title, detail].compactMap { $0?.isEmpty == false ? $0 : nil }.joined(separator: " · ")
+        guard let detail, !detail.isEmpty else { return title }
+        return "\(title) · \(detail)"
     }
 }
 
@@ -268,57 +225,26 @@ public struct RemoteProviderStatus: Codable, Sendable, Equatable, Identifiable {
     public let models: [RemoteProviderModel]
 
     public init(
-        id: String,
-        baseKindID: String? = nil,
-        title: String,
-        displayNameOverride: String? = nil,
-        symbol: String,
-        isInstalled: Bool,
-        isEnabled: Bool,
-        version: String? = nil,
-        authStatus: String = "unknown",
-        authDetail: String? = nil,
-        signInHint: String? = nil,
-        detectedBinaryPath: String? = nil,
-        customBinaryPath: String? = nil,
-        defaultArguments: [String] = [],
-        customArguments: [String]? = nil,
-        supportsCustomArguments: Bool = false,
-        isRemovable: Bool = false,
-        defaultModelID: String? = nil,
-        defaultEffortID: String? = nil,
-        authMethod: String? = nil,
-        homePath: String? = nil,
-        gcpProject: String? = nil,
-        gcpLocation: String? = nil,
-        hasAPIKey: Bool = false,
-        models: [RemoteProviderModel] = []
+        id: String, baseKindID: String? = nil, title: String, displayNameOverride: String? = nil, symbol: String,
+        isInstalled: Bool, isEnabled: Bool, version: String? = nil, authStatus: String = "unknown",
+        authDetail: String? = nil, signInHint: String? = nil, detectedBinaryPath: String? = nil,
+        customBinaryPath: String? = nil, defaultArguments: [String] = [], customArguments: [String]? = nil,
+        supportsCustomArguments: Bool = false, isRemovable: Bool = false, defaultModelID: String? = nil,
+        defaultEffortID: String? = nil, authMethod: String? = nil, homePath: String? = nil, gcpProject: String? = nil,
+        gcpLocation: String? = nil, hasAPIKey: Bool = false, models: [RemoteProviderModel] = []
     ) {
-        self.id = id
-        self.baseKindID = baseKindID ?? id
-        self.title = title
-        self.displayNameOverride = displayNameOverride
-        self.symbol = symbol
-        self.isInstalled = isInstalled
-        self.isEnabled = isEnabled
-        self.version = version
-        self.authStatus = authStatus
-        self.authDetail = authDetail
-        self.signInHint = signInHint
-        self.detectedBinaryPath = detectedBinaryPath
-        self.customBinaryPath = customBinaryPath
-        self.defaultArguments = defaultArguments
-        self.customArguments = customArguments
-        self.supportsCustomArguments = supportsCustomArguments
-        self.isRemovable = isRemovable
-        self.defaultModelID = defaultModelID
-        self.defaultEffortID = defaultEffortID
-        self.authMethod = authMethod
-        self.homePath = homePath
-        self.gcpProject = gcpProject
-        self.gcpLocation = gcpLocation
-        self.hasAPIKey = hasAPIKey
-        self.models = models
+        (self.id, self.baseKindID, self.title, self.displayNameOverride, self.symbol) =
+            (id, baseKindID ?? id, title, displayNameOverride, symbol)
+        (self.isInstalled, self.isEnabled, self.version, self.authStatus) =
+            (isInstalled, isEnabled, version, authStatus)
+        (self.authDetail, self.signInHint, self.detectedBinaryPath, self.customBinaryPath) =
+            (authDetail, signInHint, detectedBinaryPath, customBinaryPath)
+        (self.defaultArguments, self.customArguments, self.supportsCustomArguments, self.isRemovable) =
+            (defaultArguments, customArguments, supportsCustomArguments, isRemovable)
+        (self.defaultModelID, self.defaultEffortID, self.authMethod, self.homePath) =
+            (defaultModelID, defaultEffortID, authMethod, homePath)
+        (self.gcpProject, self.gcpLocation, self.hasAPIKey, self.models) =
+            (gcpProject, gcpLocation, hasAPIKey, models)
     }
 
     public init(from decoder: Decoder) throws {
@@ -365,39 +291,16 @@ public struct RemoteProviderStatus: Codable, Sendable, Equatable, Identifiable {
         models.first { $0.id == defaultModelID } ?? models.first(where: \.isDefault) ?? models.first
     }
 
-    public var isReadyToRun: Bool {
-        isEnabled && state.isReady
-    }
+    public var isReadyToRun: Bool { isEnabled && state.isReady }
 
-    /// Returns a copy with host-local filesystem paths, custom arguments, auth details, and cloud project IDs stripped.
+    /// Copy with host-local filesystem paths, custom arguments, auth details, and cloud project IDs stripped.
     public func redactedForRemote() -> RemoteProviderStatus {
         RemoteProviderStatus(
-            id: id,
-            baseKindID: baseKindID,
-            title: title,
-            displayNameOverride: displayNameOverride,
-            symbol: symbol,
-            isInstalled: isInstalled,
-            isEnabled: isEnabled,
-            version: version,
-            authStatus: authStatus,
-            authDetail: nil,
-            signInHint: signInHint,
-            detectedBinaryPath: nil,
-            customBinaryPath: nil,
-            defaultArguments: defaultArguments,
-            customArguments: nil,
-            supportsCustomArguments: supportsCustomArguments,
-            isRemovable: isRemovable,
-            defaultModelID: defaultModelID,
-            defaultEffortID: defaultEffortID,
-            authMethod: authMethod,
-            homePath: nil,
-            gcpProject: nil,
-            gcpLocation: nil,
-            hasAPIKey: hasAPIKey,
-            models: models
-        )
+            id: id, baseKindID: baseKindID, title: title, displayNameOverride: displayNameOverride, symbol: symbol,
+            isInstalled: isInstalled, isEnabled: isEnabled, version: version, authStatus: authStatus,
+            signInHint: signInHint, defaultArguments: defaultArguments,
+            supportsCustomArguments: supportsCustomArguments, isRemovable: isRemovable, defaultModelID: defaultModelID,
+            defaultEffortID: defaultEffortID, authMethod: authMethod, hasAPIKey: hasAPIKey, models: models)
     }
 }
 
@@ -413,8 +316,7 @@ public struct AskPermissions: Codable, Sendable, Equatable {
     }
 
     public init(dial: TrustDialMode, editsFiles: Bool) {
-        self.dial = dial
-        self.editsFiles = editsFiles
+        (self.dial, self.editsFiles) = (dial, editsFiles)
     }
 }
 
@@ -424,33 +326,23 @@ public struct RemoteProviderSettingsSnapshot: Codable, Sendable, Equatable {
     public let defaultProviderID: String?
     public let providers: [RemoteProviderStatus]
     public let catalog: [RemoteProviderCatalogEntry]
-    /// Whether the Mac answered with what it last knew and is still checking
-    /// its agents, so asking again soon returns more. Nil from an older Mac.
+    /// True while answering with cached status and still probing; nil from older Macs.
     public let isRefreshing: Bool?
-    /// The models that can name a chat, the one Automatic uses first. Nil
-    /// from an older Mac.
+    /// Models that can name a chat, Automatic first; nil from older Macs.
     public let titleModels: [ChatTitleModel]?
-    /// Who names the chats the Mac runs. Nil from an older Mac.
+    /// Who names the chats the Mac runs; nil from older Macs.
     public let titleChoice: ChatTitleChoice?
-    /// How far the Mac lets its agents go. Nil from an older Mac, and from one without Ohm open.
+    /// How far the Mac lets its agents go; nil from older Macs or when Ohm is closed.
     public private(set) var permissions: AskPermissions?
 
     public init(
-        checkedAt: Date = Date(),
-        defaultProviderID: String? = nil,
-        providers: [RemoteProviderStatus] = [],
-        catalog: [RemoteProviderCatalogEntry] = [],
-        isRefreshing: Bool? = nil,
-        titleModels: [ChatTitleModel]? = nil,
-        titleChoice: ChatTitleChoice? = nil
+        checkedAt: Date = Date(), defaultProviderID: String? = nil, providers: [RemoteProviderStatus] = [],
+        catalog: [RemoteProviderCatalogEntry] = [], isRefreshing: Bool? = nil,
+        titleModels: [ChatTitleModel]? = nil, titleChoice: ChatTitleChoice? = nil
     ) {
-        self.checkedAt = checkedAt
-        self.defaultProviderID = defaultProviderID
-        self.providers = providers
-        self.catalog = catalog
-        self.isRefreshing = isRefreshing
-        self.titleModels = titleModels
-        self.titleChoice = titleChoice
+        (self.checkedAt, self.defaultProviderID, self.providers, self.catalog) =
+            (checkedAt, defaultProviderID, providers, catalog)
+        (self.isRefreshing, self.titleModels, self.titleChoice) = (isRefreshing, titleModels, titleChoice)
     }
 
     public init(from decoder: Decoder) throws {
@@ -471,9 +363,7 @@ public struct RemoteProviderSettingsSnapshot: Codable, Sendable, Equatable {
         return snapshot
     }
 
-    /// The changes that would set this Mac up as `base` is, one for each provider that differs, one for chat titles
-    /// and one for permissions. Leaves out what only `base` has, and everything that belongs to one Mac alone, such
-    /// as accounts, keys and paths.
+    /// Patches that match this Mac to `base` (providers, chat titles, permissions), omitting Mac-local fields.
     public func patches(toMatch base: RemoteProviderSettingsSnapshot) -> [RemoteProviderSettingsPatch] {
         var patches: [RemoteProviderSettingsPatch] = []
         for provider in providers where provider.isInstalled {
@@ -501,34 +391,27 @@ public struct RemoteProviderSettingsSnapshot: Codable, Sendable, Equatable {
         return patches
     }
 
-    /// This snapshot from a Mac still checking its agents, with what it hasn't checked yet as `known` last had it, so
-    /// nothing the Mac offers disappears or changes while it looks.
+    /// Fills unchecked entries from `known` while the Mac is still refreshing.
     public func filled(from known: RemoteProviderSettingsSnapshot?) -> RemoteProviderSettingsSnapshot {
         guard isRefreshing == true, let known else { return self }
-        let knownByID = Dictionary(known.providers.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        var knownByID: [String: RemoteProviderStatus] = [:]
+        for provider in known.providers where knownByID[provider.id] == nil { knownByID[provider.id] = provider }
         let found = Set(providers.map(\.id))
         return RemoteProviderSettingsSnapshot(
-            checkedAt: checkedAt,
-            defaultProviderID: defaultProviderID,
+            checkedAt: checkedAt, defaultProviderID: defaultProviderID,
             providers: providers.map { $0.authStatus == "unknown" ? knownByID[$0.id] ?? $0 : $0 }
                 + known.providers.filter { !found.contains($0.id) },
-            catalog: catalog,
-            isRefreshing: true,
-            titleModels: titleModels?.isEmpty == false ? titleModels : known.titleModels,
-            titleChoice: titleChoice
+            catalog: catalog, isRefreshing: true,
+            titleModels: titleModels?.isEmpty == false ? titleModels : known.titleModels, titleChoice: titleChoice
         ).with(permissions)
     }
 
-    /// Returns a copy safe to send over Device Link without leaking host paths, auth details, or cloud project IDs.
+    /// Copy safe to send over Device Link without leaking host paths, auth details, or cloud project IDs.
     public func redactedForRemote() -> RemoteProviderSettingsSnapshot {
         RemoteProviderSettingsSnapshot(
-            checkedAt: checkedAt,
-            defaultProviderID: defaultProviderID,
-            providers: providers.map { $0.redactedForRemote() },
-            catalog: catalog,
-            isRefreshing: isRefreshing,
-            titleModels: titleModels,
-            titleChoice: titleChoice
+            checkedAt: checkedAt, defaultProviderID: defaultProviderID,
+            providers: providers.map { $0.redactedForRemote() }, catalog: catalog,
+            isRefreshing: isRefreshing, titleModels: titleModels, titleChoice: titleChoice
         ).with(permissions)
     }
 }
@@ -536,9 +419,7 @@ public struct RemoteProviderSettingsSnapshot: Codable, Sendable, Equatable {
 public struct RemoteProviderSettingsRequest: Codable, Sendable, Equatable {
     public let forceRefresh: Bool
 
-    public init(forceRefresh: Bool = false) {
-        self.forceRefresh = forceRefresh
-    }
+    public init(forceRefresh: Bool = false) { self.forceRefresh = forceRefresh }
 }
 
 /// Minimal patch applied to a Mac's provider settings locally or over `OhmDeviceLink`.
@@ -567,60 +448,36 @@ public struct RemoteProviderSettingsPatch: Codable, Sendable, Equatable {
     public var gcpLocation: String?
     /// Write-only API key update; empty string clears the stored key, nil leaves unchanged.
     public var apiKey: String?
-    /// Adds a provider instance of this catalog kind (`codex`, `claude`, `antigravity`, `pi`, `opencode`, `cursor`, `grok`, `kiro`, `muse`, `fx`, or `custom`).
+    /// Adds a provider instance of this catalog kind.
     public var addProviderKindID: String?
-    /// When true, removes the user-added or custom provider instance `providerID`.
+    /// Removes the user-added or custom provider instance `providerID`.
     public var removeProvider: Bool?
-    /// When true, clears display name, custom binary path, arguments, and model/effort overrides for `providerID`.
+    /// Clears display name, custom binary path, arguments, and model/effort overrides for `providerID`.
     public var resetProvider: Bool?
 
     public init(
-        defaultProviderID: String? = nil,
-        providerID: String? = nil,
-        isEnabled: Bool? = nil,
-        displayNameOverride: String? = nil,
-        defaultModelID: String? = nil,
-        defaultEffortID: String? = nil,
-        titleChoice: ChatTitleChoice? = nil,
-        trustDial: TrustDialMode? = nil,
-        editsFiles: Bool? = nil,
-        customBinaryPath: String? = nil,
-        customArguments: [String]? = nil,
-        authMethod: String? = nil,
-        homePath: String? = nil,
-        gcpProject: String? = nil,
-        gcpLocation: String? = nil,
-        apiKey: String? = nil,
-        addProviderKindID: String? = nil,
-        removeProvider: Bool? = nil,
-        resetProvider: Bool? = nil
+        defaultProviderID: String? = nil, providerID: String? = nil, isEnabled: Bool? = nil,
+        displayNameOverride: String? = nil, defaultModelID: String? = nil, defaultEffortID: String? = nil,
+        titleChoice: ChatTitleChoice? = nil, trustDial: TrustDialMode? = nil, editsFiles: Bool? = nil,
+        customBinaryPath: String? = nil, customArguments: [String]? = nil, authMethod: String? = nil,
+        homePath: String? = nil, gcpProject: String? = nil, gcpLocation: String? = nil, apiKey: String? = nil,
+        addProviderKindID: String? = nil, removeProvider: Bool? = nil, resetProvider: Bool? = nil
     ) {
-        self.defaultProviderID = defaultProviderID
-        self.providerID = providerID
-        self.isEnabled = isEnabled
-        self.displayNameOverride = displayNameOverride
-        self.defaultModelID = defaultModelID
-        self.defaultEffortID = defaultEffortID
-        self.titleChoice = titleChoice
-        self.trustDial = trustDial
-        self.editsFiles = editsFiles
-        self.customBinaryPath = customBinaryPath
-        self.customArguments = customArguments
-        self.authMethod = authMethod
-        self.homePath = homePath
-        self.gcpProject = gcpProject
-        self.gcpLocation = gcpLocation
-        self.apiKey = apiKey
-        self.addProviderKindID = addProviderKindID
-        self.removeProvider = removeProvider
-        self.resetProvider = resetProvider
+        (self.defaultProviderID, self.providerID, self.isEnabled, self.displayNameOverride) =
+            (defaultProviderID, providerID, isEnabled, displayNameOverride)
+        (self.defaultModelID, self.defaultEffortID, self.titleChoice, self.trustDial, self.editsFiles) =
+            (defaultModelID, defaultEffortID, titleChoice, trustDial, editsFiles)
+        (self.customBinaryPath, self.customArguments, self.authMethod, self.homePath) =
+            (customBinaryPath, customArguments, authMethod, homePath)
+        (self.gcpProject, self.gcpLocation, self.apiKey) = (gcpProject, gcpLocation, apiKey)
+        (self.addProviderKindID, self.removeProvider, self.resetProvider) =
+            (addProviderKindID, removeProvider, resetProvider)
     }
 
     /// True when this patch changes runtime, credential, or enablement fields that invalidate warm sessions.
     public var affectsRuntime: Bool {
-        customBinaryPath != nil || customArguments != nil || authMethod != nil
-            || apiKey != nil || homePath != nil || gcpProject != nil || gcpLocation != nil
-            || resetProvider == true || isEnabled == false
+        customBinaryPath != nil || customArguments != nil || authMethod != nil || apiKey != nil || homePath != nil
+            || gcpProject != nil || gcpLocation != nil || resetProvider == true || isEnabled == false
     }
 
     /// `current` with this patch's permissions in place of its own.
@@ -631,25 +488,23 @@ public struct RemoteProviderSettingsPatch: Codable, Sendable, Equatable {
     /// The rest of the patch, which the Mac's provider settings keep.
     public var withoutPermissions: RemoteProviderSettingsPatch {
         var patch = self
-        patch.trustDial = nil
-        patch.editsFiles = nil
+        (patch.trustDial, patch.editsFiles) = (nil, nil)
         return patch
     }
 
     /// Host-local fields present in this patch that must never be modified over Device Link.
     public var localOnlyRemoteFields: [String] {
-        [
-            ("customBinaryPath", customBinaryPath != nil),
-            ("customArguments", customArguments != nil),
-            ("homePath", homePath != nil),
-            ("apiKey", apiKey != nil),
-            ("addProviderKindID", addProviderKindID != nil),
-            ("removeProvider", removeProvider != nil),
-            ("authMethod", authMethod != nil),
-            ("gcpProject", gcpProject != nil),
-            ("gcpLocation", gcpLocation != nil),
-            ("resetProvider", resetProvider == true),
-        ]
-        .compactMap { $0.1 ? $0.0 : nil }
+        var fields: [String] = []
+        if customBinaryPath != nil { fields.append("customBinaryPath") }
+        if customArguments != nil { fields.append("customArguments") }
+        if homePath != nil { fields.append("homePath") }
+        if apiKey != nil { fields.append("apiKey") }
+        if addProviderKindID != nil { fields.append("addProviderKindID") }
+        if removeProvider != nil { fields.append("removeProvider") }
+        if authMethod != nil { fields.append("authMethod") }
+        if gcpProject != nil { fields.append("gcpProject") }
+        if gcpLocation != nil { fields.append("gcpLocation") }
+        if resetProvider == true { fields.append("resetProvider") }
+        return fields
     }
 }

@@ -2,11 +2,8 @@ import AppKit
 import Foundation
 import OhmMemory
 
-/// Opt-in, 100% event-driven macOS menu bar watcher for Ohm's Persistent Activity Timeline.
-///
-/// Stays completely idle (no `NSStatusItem`, no workspace observers, no SQLite opens) until the person opts in.
-/// When active, observes app switches after a short settle delay, enforces `ActivityWatcherGate` before every
-/// capture, scrubs all secrets before touching SQLite, and retains zero image buffers in memory.
+/// Opt-in, event-driven menu bar watcher for Ohm's Persistent Activity Timeline.
+/// Stays idle until opted in, enforces `ActivityWatcherGate` before every capture, and retains no images.
 @MainActor
 final class OhmMenuBarWatcher: NSObject {
     // MARK: - Static Variables
@@ -17,11 +14,9 @@ final class OhmMenuBarWatcher: NSObject {
     // MARK: - Variables
 
     let store: ActivityMemoryStore
-
     /// Supplies live Private Space and Locked Space state from Ohm's active window before every capture.
     var browserPrivacyProvider: (@MainActor () -> (isPrivateSpace: Bool, isLockedSpace: Bool))?
-
-    /// Opens Ohm Settings directly to the Ask & Memory pane when the person chooses "Settings…" from the menu.
+    /// Opens Ohm Settings directly to the Ask & Memory pane from the menu.
     var onOpenSettings: (@MainActor () -> Void)?
 
     private let defaults: UserDefaults
@@ -37,15 +32,11 @@ final class OhmMenuBarWatcher: NSObject {
     private var preferenceObservers: [(center: NotificationCenter, token: NSObjectProtocol)] = []
     private var cachedObservationCount = 0
     private var isStarted = false
-
     private var isPaused: Bool { gate.paused }
 
     // MARK: - Initializers
 
-    init(
-        store: ActivityMemoryStore = .shared,
-        defaults: UserDefaults = ActivityWatcherPreferences.sharedDefaults
-    ) {
+    init(store: ActivityMemoryStore = .shared, defaults: UserDefaults = ActivityWatcherPreferences.sharedDefaults) {
         self.store = store
         self.defaults = defaults
         preferences = ActivityWatcherPreferences.load(from: defaults)
@@ -55,92 +46,67 @@ final class OhmMenuBarWatcher: NSObject {
 
     // MARK: - Actions - Lifecycle
 
-    /// Begins observing preference changes and activates the menu bar item / workspace hooks if opted in.
     func start() {
         guard !isStarted else { return }
         isStarted = true
         preferences = ActivityWatcherPreferences.load(from: defaults)
         applyPreferencesToGate()
-
         preferenceObservers = [
-            observe(NotificationCenter.default, name: ActivityWatcherPreferences.didChangeNotification) { [weak self] in
+            observe(.default, name: ActivityWatcherPreferences.didChangeNotification) { [weak self] in
                 self?.reloadPreferences()
             },
             observe(DistributedNotificationCenter.default(), name: ActivityWatcherPreferences.didChangeNotification) {
-                [weak self] in
-                self?.reloadPreferences()
+                [weak self] in self?.reloadPreferences()
             },
         ]
-
         syncPresentationAndObservers()
     }
 
-    /// Stops all observation, removes the menu bar item, and closes SQLite cleanly.
     func stop() {
         isStarted = false
         cancelAllTasks()
         removeObservers(&systemObservers)
         removeObservers(&preferenceObservers)
         removeStatusItem()
-        gate.closeStore()
-        let store = store
-        Task { await store.relieveMemoryPressure() }
+        releaseStore()
     }
 
-    /// Releases SQLite handles and cached statements under system memory pressure.
     func relieveMemoryPressure() async {
         gate.closeStore()
         await store.relieveMemoryPressure()
     }
 
-    /// Updates Ohm's active Space privacy state immediately when the person switches spaces or windows.
     func updateBrowserPrivacyState(isPrivateSpace: Bool, isLockedSpace: Bool) {
-        gate.updateEnvironment(
-            screenLocked: gate.screenLocked,
-            screenAsleep: gate.screenAsleep,
-            isPrivateSpace: isPrivateSpace,
-            isLockedSpace: isLockedSpace
-        )
-        if isPrivateSpace || isLockedSpace {
-            cancelCaptureTasks()
-        }
+        updateGate(privateSpace: isPrivateSpace, lockedSpace: isLockedSpace)
+        if isPrivateSpace || isLockedSpace { cancelCaptureTasks() }
         updateStatusIcon()
     }
 
-    /// Reloads persisted preferences after Settings changes.
     func reloadPreferences() {
         let updated = ActivityWatcherPreferences.load(from: defaults)
         let wasEnabled = preferences.isEnabled
         preferences = updated
-        if !updated.isEnabled {
-            clearPauseTimer()
-        }
+        if !updated.isEnabled { clearPauseTimer() }
         applyPreferencesToGate(paused: updated.isEnabled ? gate.paused : false)
         syncPresentationAndObservers()
-        if !wasEnabled && updated.isEnabled {
-            scheduleSettleCapture()
-        }
+        if !wasEnabled && updated.isEnabled { scheduleSettleCapture() }
     }
 
     // MARK: - Actions - Menu Bar
 
     private func syncPresentationAndObservers() {
-        let shouldShowStatusItem = preferences.isEnabled || preferences.showsMenuBarItem
-        if shouldShowStatusItem {
+        if preferences.isEnabled || preferences.showsMenuBarItem {
             installStatusItemIfNeeded()
             updateStatusIcon()
         } else {
             removeStatusItem()
         }
-
         if preferences.isEnabled {
             installSystemObserversIfNeeded()
         } else {
             cancelAllTasks()
             removeObservers(&systemObservers)
-            gate.closeStore()
-            let store = store
-            Task { await store.relieveMemoryPressure() }
+            releaseStore()
         }
     }
 
@@ -150,42 +116,33 @@ final class OhmMenuBarWatcher: NSObject {
         let menu = NSMenu()
         menu.delegate = self
         item.menu = menu
-        statusItem = item
-        statusMenu = menu
+        (statusItem, statusMenu) = (item, menu)
         updateStatusIcon()
     }
 
     private func removeStatusItem() {
         guard let item = statusItem else { return }
         NSStatusBar.system.removeStatusItem(item)
-        statusItem = nil
-        statusMenu = nil
+        (statusItem, statusMenu) = (nil, nil)
     }
 
     private func updateStatusIcon() {
         guard let button = statusItem?.button else { return }
-        let isEffectivelyActive =
-            preferences.isEnabled
-            && !gate.paused
-            && !gate.screenLocked
-            && !gate.screenAsleep
-            && !gate.isPrivateSpace
-            && !gate.isLockedSpace
-        let symbolName = isEffectivelyActive ? "eye" : "eye.slash"
+        let active =
+            preferences.isEnabled && !gate.paused && !gate.screenLocked && !gate.screenAsleep
+            && !gate.isPrivateSpace && !gate.isLockedSpace
         let description =
-            isEffectivelyActive
+            active
             ? String(localized: "Ohm Activity Watcher Active")
             : String(localized: "Ohm Activity Watcher Paused")
-        let image = NSImage(systemSymbolName: symbolName, accessibilityDescription: description)
+        let image = NSImage(systemSymbolName: active ? "eye" : "eye.slash", accessibilityDescription: description)
         image?.isTemplate = true
         button.image = image
         button.toolTip = statusHeadline
     }
 
     private var statusHeadline: String {
-        if !preferences.isEnabled {
-            return String(localized: "Activity Watcher — Off")
-        }
+        if !preferences.isEnabled { return String(localized: "Activity Watcher — Off") }
         if gate.paused {
             if let pausedUntil {
                 let formatted = pausedUntil.formatted(date: .omitted, time: .shortened)
@@ -193,33 +150,22 @@ final class OhmMenuBarWatcher: NSObject {
             }
             return String(localized: "Activity Watcher — Paused")
         }
-        if gate.isPrivateSpace {
-            return String(localized: "Activity Watcher — Private Space")
-        }
-        if gate.isLockedSpace {
-            return String(localized: "Activity Watcher — Locked Space")
-        }
+        if gate.isPrivateSpace { return String(localized: "Activity Watcher — Private Space") }
+        if gate.isLockedSpace { return String(localized: "Activity Watcher — Locked Space") }
         return String(localized: "Activity Watcher — Active")
     }
 
     private func rebuildMenu(_ menu: NSMenu) {
         menu.removeAllItems()
-
-        addMenuItem(
-            menu,
-            title: statusHeadline,
-            symbol: (preferences.isEnabled && !gate.paused) ? "eye" : "eye.slash",
-            enabled: false
-        )
+        let activeIcon = (preferences.isEnabled && !gate.paused) ? "eye" : "eye.slash"
+        addMenuItem(menu, title: statusHeadline, symbol: activeIcon, enabled: false)
         menu.addItem(.separator())
 
         if preferences.isEnabled {
+            let toggleTitle = isPaused ? String(localized: "Resume") : String(localized: "Pause")
             addMenuItem(
-                menu,
-                title: isPaused ? String(localized: "Resume") : String(localized: "Pause"),
-                symbol: isPaused ? "play.circle" : "pause.circle",
-                action: #selector(togglePause)
-            )
+                menu, title: toggleTitle, symbol: isPaused ? "play.circle" : "pause.circle",
+                action: #selector(togglePause))
             addMenuItem(
                 menu, title: String(localized: "Pause for 15 Minutes"), symbol: "clock",
                 action: #selector(pauseForFifteenMinutes))
@@ -232,8 +178,7 @@ final class OhmMenuBarWatcher: NSObject {
                 action: #selector(captureNow))
         } else {
             addMenuItem(
-                menu, title: String(localized: "Turn On Activity Watcher"), symbol: "eye",
-                action: #selector(turnOn))
+                menu, title: String(localized: "Turn On Activity Watcher"), symbol: "eye", action: #selector(turnOn))
             menu.addItem(.separator())
         }
 
@@ -245,7 +190,6 @@ final class OhmMenuBarWatcher: NSObject {
         addClearHistorySubmenu(menu, enabled: cachedObservationCount > 0)
         menu.addItem(.separator())
         addMenuItem(menu, title: String(localized: "Settings…"), symbol: "gearshape", action: #selector(openSettings))
-
         if preferences.isEnabled || preferences.showsMenuBarItem {
             addMenuItem(menu, title: String(localized: "Turn Off"), symbol: "power", action: #selector(turnOff))
         }
@@ -257,13 +201,11 @@ final class OhmMenuBarWatcher: NSObject {
             submenu, title: String(localized: "Last 10 Minutes"), symbol: "clock",
             action: #selector(clearLastTenMinutes))
         addMenuItem(
-            submenu, title: String(localized: "Last Hour"), symbol: "hourglass",
-            action: #selector(clearLastHour))
+            submenu, title: String(localized: "Last Hour"), symbol: "hourglass", action: #selector(clearLastHour))
         addMenuItem(submenu, title: String(localized: "Today"), symbol: "calendar", action: #selector(clearToday))
         submenu.addItem(.separator())
         addMenuItem(
-            submenu, title: String(localized: "All History"), symbol: "trash.fill",
-            action: #selector(clearAllHistory))
+            submenu, title: String(localized: "All History"), symbol: "trash.fill", action: #selector(clearAllHistory))
         let parent = makeMenuItem(title: String(localized: "Clear History"), symbol: "trash", enabled: enabled)
         parent.submenu = enabled ? submenu : nil
         menu.addItem(parent)
@@ -290,34 +232,20 @@ final class OhmMenuBarWatcher: NSObject {
     // MARK: - Actions - Menu Handlers
 
     @objc private func turnOn() {
-        preferences.isEnabled = true
-        preferences.showsMenuBarItem = true
+        (preferences.isEnabled, preferences.showsMenuBarItem) = (true, true)
         preferences.save(to: defaults)
     }
 
     @objc private func togglePause() {
         clearPauseTimer()
         applyPreferencesToGate(paused: !gate.paused)
-        if gate.paused {
-            cancelCaptureTasks()
-        } else {
-            scheduleSettleCapture()
-        }
+        if gate.paused { cancelCaptureTasks() } else { scheduleSettleCapture() }
         updateStatusIcon()
     }
 
-    @objc private func pauseForFifteenMinutes() {
-        pause(for: .seconds(15 * 60))
-    }
-
-    @objc private func pauseForOneHour() {
-        pause(for: .seconds(60 * 60))
-    }
-
-    @objc private func captureNow() {
-        captureFrontmost()
-    }
-
+    @objc private func pauseForFifteenMinutes() { pause(for: .seconds(15 * 60)) }
+    @objc private func pauseForOneHour() { pause(for: .seconds(60 * 60)) }
+    @objc private func captureNow() { captureFrontmost() }
     @objc private func clearLastTenMinutes() { clearHistory(since: Date().addingTimeInterval(-10 * 60)) }
     @objc private func clearLastHour() { clearHistory(since: Date().addingTimeInterval(-60 * 60)) }
     @objc private func clearToday() { clearHistory(since: Calendar.current.startOfDay(for: Date())) }
@@ -328,11 +256,8 @@ final class OhmMenuBarWatcher: NSObject {
         Task {
             if let cutoff { _ = try? await store.clear(since: cutoff) } else { _ = try? await store.clear() }
             let remaining = cutoff == nil ? 0 : ((try? await store.stats().rowCount) ?? 0)
-            await MainActor.run {
-                self.cachedObservationCount = remaining
-                NotificationCenter.default.post(
-                    name: ActivityWatcherPreferences.historyDidChangeNotification, object: nil)
-            }
+            cachedObservationCount = remaining
+            NotificationCenter.default.post(name: ActivityWatcherPreferences.historyDidChangeNotification, object: nil)
         }
     }
 
@@ -343,8 +268,7 @@ final class OhmMenuBarWatcher: NSObject {
 
     @objc private func turnOff() {
         clearPauseTimer()
-        preferences.isEnabled = false
-        preferences.showsMenuBarItem = false
+        (preferences.isEnabled, preferences.showsMenuBarItem) = (false, false)
         applyPreferencesToGate(paused: false)
         preferences.save(to: defaults)
     }
@@ -353,31 +277,27 @@ final class OhmMenuBarWatcher: NSObject {
         clearPauseTimer()
         applyPreferencesToGate(paused: true)
         cancelCaptureTasks()
-        let seconds = Double(duration.components.seconds)
-        pausedUntil = Date().addingTimeInterval(seconds)
+        pausedUntil = Date().addingTimeInterval(Double(duration.components.seconds))
         updateStatusIcon()
         pauseTimerTask = Task { @MainActor [weak self] in
             try? await Task.sleep(for: duration)
             guard let self, !Task.isCancelled else { return }
-            self.pausedUntil = nil
-            self.applyPreferencesToGate(paused: false)
-            self.updateStatusIcon()
-            self.scheduleSettleCapture()
+            pausedUntil = nil
+            applyPreferencesToGate(paused: false)
+            updateStatusIcon()
+            scheduleSettleCapture()
         }
     }
 
     private func clearPauseTimer() {
         pauseTimerTask?.cancel()
-        pauseTimerTask = nil
-        pausedUntil = nil
+        (pauseTimerTask, pausedUntil) = (nil, nil)
     }
 
     // MARK: - Actions - System Observers
 
     private func observe(
-        _ center: NotificationCenter,
-        name: Notification.Name,
-        handler: @escaping @MainActor () -> Void
+        _ center: NotificationCenter, name: Notification.Name, handler: @escaping @MainActor () -> Void
     ) -> (center: NotificationCenter, token: NSObjectProtocol) {
         let token = center.addObserver(forName: name, object: nil, queue: .main) { _ in
             Task { @MainActor in handler() }
@@ -420,15 +340,8 @@ final class OhmMenuBarWatcher: NSObject {
     }
 
     private func handleScreenChange(locked: Bool, asleep: Bool) {
-        gate.updateEnvironment(
-            screenLocked: locked,
-            screenAsleep: asleep,
-            isPrivateSpace: gate.isPrivateSpace,
-            isLockedSpace: gate.isLockedSpace
-        )
-        if locked || asleep {
-            cancelCaptureTasks()
-        }
+        updateGate(locked: locked, asleep: asleep)
+        if locked || asleep { cancelCaptureTasks() }
         updateStatusIcon()
     }
 
@@ -440,78 +353,59 @@ final class OhmMenuBarWatcher: NSObject {
         settleTask = Task { @MainActor [weak self] in
             try? await Task.sleep(for: Self.settleDelay)
             guard let self, !Task.isCancelled else { return }
-            self.captureFrontmost()
+            captureFrontmost()
         }
     }
 
     private func refreshPrivacyState() {
         guard let privacy = browserPrivacyProvider?() else { return }
+        updateGate(privateSpace: privacy.isPrivateSpace, lockedSpace: privacy.isLockedSpace)
+    }
+
+    private func updateGate(
+        locked: Bool? = nil, asleep: Bool? = nil, privateSpace: Bool? = nil, lockedSpace: Bool? = nil
+    ) {
         gate.updateEnvironment(
-            screenLocked: gate.screenLocked,
-            screenAsleep: gate.screenAsleep,
-            isPrivateSpace: privacy.isPrivateSpace,
-            isLockedSpace: privacy.isLockedSpace
-        )
+            screenLocked: locked ?? gate.screenLocked, screenAsleep: asleep ?? gate.screenAsleep,
+            isPrivateSpace: privateSpace ?? gate.isPrivateSpace, isLockedSpace: lockedSpace ?? gate.isLockedSpace)
     }
 
     private func captureFrontmost() {
         refreshPrivacyState()
         updateStatusIcon()
-
         guard let metadata = ActivitySnapshotReader.readFrontmostMetadata() else { return }
         let excluded = ActivityWatcherExclusion.isExcluded(
-            bundleID: metadata.bundleID,
-            appName: metadata.appName,
-            url: metadata.url,
-            userExcludedBundleIDs: preferences.excludedApps,
-            userExcludedDomains: preferences.excludedDomains
-        )
+            bundleID: metadata.bundleID, appName: metadata.appName, url: metadata.url,
+            userExcludedBundleIDs: preferences.excludedApps, userExcludedDomains: preferences.excludedDomains)
         let secureInput = ActivitySnapshotReader.isSecureInputActive()
         let screenRecordingGranted = ActivitySnapshotReader.hasScreenRecordingPermission()
-
         guard
             gate.evaluateCapture(
-                secureInputActive: secureInput,
-                excluded: excluded,
-                screenRecordingGranted: screenRecordingGranted
-            )
-        else {
-            return
-        }
+                secureInputActive: secureInput, excluded: excluded, screenRecordingGranted: screenRecordingGranted)
+        else { return }
 
         let allowScreenText = gate.lastScreenTextAllowed
         let retentionDays = preferences.retentionPeriod.days
         let store = store
-
         captureTask?.cancel()
         captureTask = Task(priority: .utility) { [weak self] in
             var ocrText = ""
             if allowScreenText, let windowID = metadata.windowID {
-                ocrText = await ActivitySnapshotReader.recognizeWindowText(
-                    windowID: windowID, pid: metadata.pid)
+                ocrText = await ActivitySnapshotReader.recognizeWindowText(windowID: windowID, pid: metadata.pid)
             }
             guard !Task.isCancelled else { return }
-
             // Re-verify privacy state on the main actor after OCR before writing anything to SQLite.
             let stillPermitted = await MainActor.run { () -> Bool in
                 guard let self else { return false }
                 self.refreshPrivacyState()
                 return self.gate.evaluateCapture(
                     secureInputActive: ActivitySnapshotReader.isSecureInputActive(),
-                    excluded: excluded,
-                    screenRecordingGranted: screenRecordingGranted
-                )
+                    excluded: excluded, screenRecordingGranted: screenRecordingGranted)
             }
             guard stillPermitted, !Task.isCancelled else { return }
-
             let observation = ActivityObservation(
-                timestamp: Date(),
-                bundleID: metadata.bundleID,
-                appName: metadata.appName,
-                windowTitle: metadata.windowTitle,
-                url: metadata.url,
-                summaryText: ocrText
-            )
+                timestamp: Date(), bundleID: metadata.bundleID, appName: metadata.appName,
+                windowTitle: metadata.windowTitle, url: metadata.url, summaryText: ocrText)
             if (try? await store.record(observation, retentionDays: retentionDays)) != nil {
                 await MainActor.run {
                     NotificationCenter.default.post(
@@ -523,17 +417,20 @@ final class OhmMenuBarWatcher: NSObject {
 
     private func applyPreferencesToGate(paused: Bool? = nil) {
         gate.configure(
-            enabled: preferences.isEnabled,
-            paused: paused ?? gate.paused,
-            screenTextEnabled: preferences.screenTextCaptureEnabled
-        )
+            enabled: preferences.isEnabled, paused: paused ?? gate.paused,
+            screenTextEnabled: preferences.screenTextCaptureEnabled)
+    }
+
+    private func releaseStore() {
+        gate.closeStore()
+        let store = store
+        Task { await store.relieveMemoryPressure() }
     }
 
     private func cancelCaptureTasks() {
         settleTask?.cancel()
-        settleTask = nil
         captureTask?.cancel()
-        captureTask = nil
+        (settleTask, captureTask) = (nil, nil)
     }
 
     private func cancelAllTasks() {
@@ -550,13 +447,8 @@ extension OhmMenuBarWatcher: NSMenuDelegate {
         rebuildMenu(menu)
         let store = store
         Task {
-            let count = (try? await store.stats().rowCount) ?? 0
-            await MainActor.run {
-                self.cachedObservationCount = count
-                if self.statusMenu === menu {
-                    self.rebuildMenu(menu)
-                }
-            }
+            cachedObservationCount = (try? await store.stats().rowCount) ?? 0
+            if statusMenu === menu { rebuildMenu(menu) }
         }
     }
 }
