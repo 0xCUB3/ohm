@@ -14,7 +14,6 @@ struct OrbitDeviceSurfaceView: NSViewRepresentable {
     let device: OhmDeviceInfo
     var isActive: Bool = true
     var onInputFeedback: ((OhmDeviceActionResult) -> Void)?
-
     func makeNSView(context: Context) -> OrbitDeviceSurfaceHostView { OrbitDeviceSurfaceHostView(frame: .zero) }
     func updateNSView(_ view: OrbitDeviceSurfaceHostView, context: Context) {
         view.configure(controller: controller, device: device, isActive: isActive, onInputFeedback: onInputFeedback)
@@ -51,40 +50,27 @@ final class OrbitDeviceSurfaceHostView: NSView {
     private var lastSurfaceSeed: UInt32 = 0
     private var lastFrameHash: UInt64 = 0
     private var lastContentSize: CGSize = .zero
-    private var lastInteractionAt: ContinuousClock.Instant?
-    private var lastFrameChangeAt: ContinuousClock.Instant?
+    private var lastInteractionAt, lastFrameChangeAt: ContinuousClock.Instant?
     private var surfaceTimer: DispatchSourceTimer?
     private var fallbackTask: Task<Void, Never>?
     private var captureGeneration: UInt64 = 0
     private var occlusionObserver: NSObjectProtocol?
     private var dragStart: (point: NSPoint, time: ContinuousClock.Instant)?
     private var currentIntervalNs: UInt64 = 0
-
     override var acceptsFirstResponder: Bool { true }
-
     private var shouldRender: Bool {
-        guard isActive, device?.isBooted == true, controller != nil, let window, !isHiddenOrHasHiddenAncestor
-        else { return false }
-        return window.occlusionState.contains(.visible)
+        isActive && device?.isBooted == true && controller != nil && !isHiddenOrHasHiddenAncestor
+            && window?.occlusionState.contains(.visible) == true
     }
-
-    private var effectiveContentSize: CGSize {
-        lastContentSize.width > 0 && lastContentSize.height > 0 ? lastContentSize : (device?.screenSize ?? .zero)
-    }
-
     private var targetIntervalNs: UInt64 {
         let now = ContinuousClock.now
-        if let lastInteractionAt, lastInteractionAt.duration(to: now) < Self.interactionBoost {
-            return Self.activeIntervalNs
-        }
-        if let lastFrameChangeAt, lastFrameChangeAt.duration(to: now) < Self.frameChangeHold {
-            return Self.changingIntervalNs
-        }
+        if let t = lastInteractionAt, t.duration(to: now) < Self.interactionBoost { return Self.activeIntervalNs }
+        if let t = lastFrameChangeAt, t.duration(to: now) < Self.frameChangeHold { return Self.changingIntervalNs }
         return Self.idleIntervalNs
     }
-
     private var deviceContentRect: CGRect {
-        let s = effectiveContentSize
+        let s =
+            lastContentSize.width > 0 && lastContentSize.height > 0 ? lastContentSize : (device?.screenSize ?? .zero)
         guard s.width > 0, s.height > 0, bounds.width > 0, bounds.height > 0 else { return bounds }
         let k = min(bounds.width / s.width, bounds.height / s.height)
         return CGRect(
@@ -102,10 +88,8 @@ final class OrbitDeviceSurfaceHostView: NSView {
         surfaceLayer.actions = ["contents": NSNull(), "bounds": NSNull(), "position": NSNull()]
         layer?.addSublayer(surfaceLayer)
     }
-
     @available(*, unavailable)
     required init?(coder: NSCoder) { nil }
-
     isolated deinit { tearDown() }
 
     // MARK: - Actions - Lifecycle & Visibility
@@ -123,14 +107,12 @@ final class OrbitDeviceSurfaceHostView: NSView {
         updateRenderLoop()
     }
     override func mouseDragged(with event: NSEvent) { noteInteraction() }
-
     override func viewWillMove(toWindow newWindow: NSWindow?) {
         occlusionObserver.map(NotificationCenter.default.removeObserver)
         occlusionObserver = nil
         if newWindow == nil { stopRendering(releaseSurface: true) }
         super.viewWillMove(toWindow: newWindow)
     }
-
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
         if let window {
@@ -140,15 +122,12 @@ final class OrbitDeviceSurfaceHostView: NSView {
         }
         updateRenderLoop()
     }
-
     /// Cancels timers, cancels fallback polling, detaches observers, and releases any bound `IOSurface`.
     func tearDown() {
         occlusionObserver.map(NotificationCenter.default.removeObserver)
         occlusionObserver = nil
         stopRendering(releaseSurface: true)
-        controller = nil
-        device = nil
-        onInputFeedback = nil
+        (controller, device, onInputFeedback) = (nil, nil, nil)
     }
 
     // MARK: - Actions - Rendering & Pacing
@@ -156,7 +135,8 @@ final class OrbitDeviceSurfaceHostView: NSView {
     private func updateRenderLoop() {
         guard shouldRender else { return stopRendering(releaseSurface: true) }
         guard bindIOSurfaceIfAvailable() else {
-            cancelSurfaceTimer()
+            surfaceTimer?.cancel()
+            (surfaceTimer, currentIntervalNs) = (nil, 0)
             return startFallbackLoopIfNeeded()
         }
         cancelFallbackLoop()
@@ -171,14 +151,13 @@ final class OrbitDeviceSurfaceHostView: NSView {
                 currentSurface = nil
                 return false
             }
-            let sameSurface = currentSurface.map(IOSurfaceGetID) == IOSurfaceGetID(surface)
+            let same = currentSurface.map(IOSurfaceGetID) == IOSurfaceGetID(surface)
             let seed = IOSurfaceGetSeed(surface)
-            if !sameSurface || seed != lastSurfaceSeed {
-                currentSurface = surface
-                lastSurfaceSeed = seed
+            if !same || seed != lastSurfaceSeed {
+                (currentSurface, lastSurfaceSeed) = (surface, seed)
                 lastContentSize = CGSize(width: IOSurfaceGetWidth(surface), height: IOSurfaceGetHeight(surface))
-                if sameSurface { lastFrameChangeAt = .now }
-                presentOnLayer(surface, forceRefresh: sameSurface)
+                if same { lastFrameChangeAt = .now }
+                presentOnLayer(surface, forceRefresh: same)
             }
             return true
         #else
@@ -207,13 +186,10 @@ final class OrbitDeviceSurfaceHostView: NSView {
     }
 
     private func pollIOSurfaceTick() {
-        guard shouldRender else { return stopRendering(releaseSurface: true) }
-        guard bindIOSurfaceIfAvailable() else {
-            cancelSurfaceTimer()
-            return startFallbackLoopIfNeeded()
+        updateRenderLoop()
+        if targetIntervalNs != currentIntervalNs, let timer = surfaceTimer {
+            scheduleTimer(timer, intervalNs: targetIntervalNs)
         }
-        let next = targetIntervalNs
-        if next != currentIntervalNs, let timer = surfaceTimer { scheduleTimer(timer, intervalNs: next) }
     }
 
     private func cancelFallbackLoop() {
@@ -224,71 +200,59 @@ final class OrbitDeviceSurfaceHostView: NSView {
 
     private func startFallbackLoopIfNeeded() {
         guard fallbackTask == nil, let controller, let device else { return }
-        let deviceID = device.id
-        let isAppleSimulator = device.platform.isAppleSimulator
+        let (deviceID, isAppleSimulator) = (device.id, device.platform.isAppleSimulator)
         captureGeneration &+= 1
-        let generation = captureGeneration
+        let gen = captureGeneration
         fallbackTask = Task { @MainActor [weak self] in
             var ticks = 0
-            while !Task.isCancelled, let self, self.captureGeneration == generation, self.shouldRender {
+            while !Task.isCancelled, let self, self.captureGeneration == gen, self.shouldRender {
                 ticks += 1
                 if isAppleSimulator, ticks % 60 == 0, self.bindIOSurfaceIfAvailable() {
-                    if self.captureGeneration == generation { self.fallbackTask = nil }
+                    if self.captureGeneration == gen { self.fallbackTask = nil }
                     return self.startSurfaceTimer()
                 }
                 if let image = try? await controller.captureFrame(for: deviceID),
-                    !Task.isCancelled, self.captureGeneration == generation, self.shouldRender
+                    !Task.isCancelled, self.captureGeneration == gen, self.shouldRender
                 {
-                    let hash = Self.sampleHash(of: image)
-                    let size = CGSize(width: image.width, height: image.height)
+                    let (hash, size) = (Self.sampleHash(of: image), CGSize(width: image.width, height: image.height))
                     if hash != self.lastFrameHash || size != self.lastContentSize {
                         if self.lastFrameHash != 0 { self.lastFrameChangeAt = .now }
-                        self.lastFrameHash = hash
-                        self.lastContentSize = size
+                        (self.lastFrameHash, self.lastContentSize) = (hash, size)
                         self.presentOnLayer(image, forceRefresh: false)
                     }
                 }
-                guard !Task.isCancelled, self.captureGeneration == generation, self.shouldRender else { break }
+                guard !Task.isCancelled, self.captureGeneration == gen, self.shouldRender else { break }
                 try? await Task.sleep(for: .nanoseconds(max(Self.changingIntervalNs, self.targetIntervalNs)))
             }
-            if let self, self.captureGeneration == generation { self.fallbackTask = nil }
+            if let self, self.captureGeneration == gen { self.fallbackTask = nil }
         }
     }
 
     private func presentOnLayer(_ contents: Any?, forceRefresh: Bool) {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        // Reassigning the same IOSurface pointer is a no-op in CALayer; clearing inside one
-        // transaction makes WindowServer sample the updated seed without flashing a blank frame.
+        // Clearing inside one transaction makes WindowServer sample an updated IOSurface seed without blanking.
         if forceRefresh { surfaceLayer.contents = nil }
         surfaceLayer.contents = contents
         CATransaction.commit()
     }
 
-    private func cancelSurfaceTimer() {
-        surfaceTimer?.cancel()
-        surfaceTimer = nil
-        currentIntervalNs = 0
-    }
-
     private func stopRendering(releaseSurface: Bool) {
-        cancelSurfaceTimer()
+        surfaceTimer?.cancel()
+        (surfaceTimer, currentIntervalNs) = (nil, 0)
         cancelFallbackLoop()
         guard releaseSurface else { return }
         #if canImport(IOSurface)
             currentSurface = nil
         #endif
-        lastSurfaceSeed = 0
-        lastFrameHash = 0
+        (lastSurfaceSeed, lastFrameHash) = (0, 0)
         presentOnLayer(nil, forceRefresh: false)
     }
 
     private static func sampleHash(of image: CGImage) -> UInt64 {
         var hash: UInt64 = 14_695_981_039_346_656_037
-        func mix(_ value: UInt64) { hash = (hash ^ value) &* 1_099_511_628_211 }
-        mix(UInt64(image.width))
-        mix(UInt64(image.height))
-        mix(UInt64(image.bytesPerRow))
+        func mix(_ v: UInt64) { hash = (hash ^ v) &* 1_099_511_628_211 }
+        [UInt64(image.width), UInt64(image.height), UInt64(image.bytesPerRow)].forEach(mix)
         guard let data = image.dataProvider?.data, let ptr = CFDataGetBytePtr(data) else { return hash }
         let length = CFDataGetLength(data)
         for offset in stride(from: 0, to: length, by: max(1, length / 64)) { mix(UInt64(ptr[offset])) }
@@ -310,9 +274,7 @@ final class OrbitDeviceSurfaceHostView: NSView {
         dragStart = nil
         let end = convert(event.locationInWindow, from: nil)
         noteInteraction()
-        guard let p1 = normalizedDevicePoint(for: start.point), let p2 = normalizedDevicePoint(for: end) else {
-            return
-        }
+        guard let p1 = normalizedDevicePoint(for: start.point), let p2 = normalizedDevicePoint(for: end) else { return }
         if hypot(end.x - start.point.x, end.y - start.point.y) < 8 {
             dispatchAction(.tap(xNorm: Double(p1.x), yNorm: Double(p1.y)))
         } else {
@@ -320,8 +282,7 @@ final class OrbitDeviceSurfaceHostView: NSView {
             let ms = Int(c.seconds * 1000 + c.attoseconds / 1_000_000_000_000_000)
             dispatchAction(
                 .swipe(
-                    durationMs: max(80, min(1500, ms)),
-                    xNorm: Double(p1.x), yNorm: Double(p1.y),
+                    durationMs: max(80, min(1500, ms)), xNorm: Double(p1.x), yNorm: Double(p1.y),
                     endXNorm: Double(p2.x), endYNorm: Double(p2.y)))
         }
     }
@@ -339,16 +300,16 @@ final class OrbitDeviceSurfaceHostView: NSView {
 
     private func noteInteraction() {
         lastInteractionAt = .now
-        let next = targetIntervalNs
-        if let timer = surfaceTimer, next < currentIntervalNs { scheduleTimer(timer, intervalNs: next) }
+        if let timer = surfaceTimer, targetIntervalNs < currentIntervalNs {
+            scheduleTimer(timer, intervalNs: targetIntervalNs)
+        }
     }
 
-    private func normalizedDevicePoint(for viewPoint: NSPoint) -> CGPoint? {
-        let rect = deviceContentRect
-        guard rect.width > 0, rect.height > 0 else { return nil }
-        let nx = min(max((viewPoint.x - rect.minX) / rect.width, 0), 1)
-        let ny = min(max(1.0 - ((viewPoint.y - rect.minY) / rect.height), 0), 1)
-        return CGPoint(x: nx, y: ny)
+    private func normalizedDevicePoint(for pt: NSPoint) -> CGPoint? {
+        let r = deviceContentRect
+        guard r.width > 0, r.height > 0 else { return nil }
+        return CGPoint(
+            x: min(max((pt.x - r.minX) / r.width, 0), 1), y: min(max(1 - (pt.y - r.minY) / r.height, 0), 1))
     }
 
     private func dispatchAction(_ action: OhmDeviceAction) {
@@ -367,15 +328,12 @@ final class OrbitDeviceSurfaceHostView: NSView {
         controller: OhmDeviceController, device: OhmDeviceInfo, isActive: Bool,
         onInputFeedback: ((OhmDeviceActionResult) -> Void)?
     ) {
-        let changedDevice = self.device?.id != device.id || self.device?.isBooted != device.isBooted
-        self.controller = controller
-        self.device = device
-        self.isActive = isActive
-        self.onInputFeedback = onInputFeedback
-        if changedDevice {
-            lastContentSize = device.screenSize ?? .zero
-            lastInteractionAt = nil
-            lastFrameChangeAt = nil
+        let changed = self.device?.id != device.id || self.device?.isBooted != device.isBooted
+        (self.controller, self.device, self.isActive, self.onInputFeedback) = (
+            controller, device, isActive, onInputFeedback
+        )
+        if changed {
+            (lastContentSize, lastInteractionAt, lastFrameChangeAt) = (device.screenSize ?? .zero, nil, nil)
             stopRendering(releaseSurface: true)
         }
         updateRenderLoop()
