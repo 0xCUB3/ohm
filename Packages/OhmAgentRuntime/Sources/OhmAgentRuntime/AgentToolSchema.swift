@@ -3747,6 +3747,7 @@ public actor AgentToolDispatcher {
         _ tab: AgentTabSummary, returnSnapshot: Bool, returnRead: Bool, bridge: any OhmBrowserBridge,
         context: AgentPolicyContext
     ) async throws -> String {
+        if Task.isCancelled { return try encodeCodable(tab) }
         try await waitForHumanChallengeIfPresent(tabID: tab.id, context: context)
         guard returnSnapshot || returnRead, !context.isPrivateSpace else { return try encodeCodable(tab) }
         var dict = OhmJSON.object(tab) as? [String: Any] ?? [:]
