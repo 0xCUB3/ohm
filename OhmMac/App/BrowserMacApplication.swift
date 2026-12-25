@@ -53,7 +53,9 @@ final class BrowserMacApplication {
             }
             if let self {
                 made.deviceLink.attachSync(core: self.browser.core)
-                if !BrowserLaunchEnvironment.current.requiresIsolation { made.ask.followLinkedMacs() }
+                if !BrowserLaunchEnvironment.current.requiresIsolation, OhmAIFeatures.shared.isEnabled {
+                    made.ask.followLinkedMacs()
+                }
             }
             return made
         }
@@ -395,6 +397,7 @@ final class BrowserMacApplication {
             startMenuBarWatcher()
             commandLineHost?.start()
             ohm.resumeHostingIfChosen()
+            ohm.intelligence?.ask.followLinkedMacs()
             ohm.wakeBackgroundWorkIfNeeded()
         } else {
             OhmMenuBarWatcher.shared.stop()

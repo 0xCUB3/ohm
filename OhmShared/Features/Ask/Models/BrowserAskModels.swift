@@ -1413,6 +1413,8 @@ protocol BrowserAskBackend: AnyObject {
     #if os(macOS)
         @MainActor
         var liveScheduledTaskStore: OhmScheduledTaskStore? { get }
+        @MainActor
+        func resumeBackgroundWork()
     #endif
 }
 
@@ -1420,6 +1422,8 @@ extension BrowserAskBackend {
     #if os(macOS)
         @MainActor
         var liveScheduledTaskStore: OhmScheduledTaskStore? { nil }
+        @MainActor
+        func resumeBackgroundWork() {}
     #endif
     @discardableResult
     func answerWorkspace(approvalID: UUID, allowed: Bool, chosenWorkspacePath _: String?, hostDeviceID: UUID?) async

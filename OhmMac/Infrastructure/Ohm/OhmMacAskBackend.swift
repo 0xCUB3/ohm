@@ -931,7 +931,9 @@ final class OhmMacAskBackend: BrowserAskBackend {
         approvals.deny()
         secretRouter.cancel()
         processWatcherStorage?.stop()
+        processWatcherStorage = nil
         pullRequestWatcherStorage?.stop()
+        pullRequestWatcherStorage = nil
         scheduledTaskStoreStorage?.stopTimer()
         scheduledTaskStoreStorage = nil
         for entry in turnTasks.values { entry.task.cancel() }
@@ -1303,7 +1305,10 @@ final class OhmMacAskBackend: BrowserAskBackend {
     private func processWatcher() -> OhmProcessWatcher {
         if let existing = processWatcherStorage { return existing }
         let created = OhmProcessWatcher { [weak self] event in
-            Task { @MainActor [weak self] in await self?.handleWatchedJobEvent(event) }
+            Task { @MainActor [weak self] in
+                guard OhmAIFeatures.shared.isEnabled else { return }
+                await self?.handleWatchedJobEvent(event)
+            }
         }
         processWatcherStorage = created
         return created
@@ -1313,7 +1318,17 @@ final class OhmMacAskBackend: BrowserAskBackend {
         currentCancellationGeneration = provider
         if let existing = pullRequestWatcherStorage {
             pinUnpinnedPRWatches(in: existing)
-        } else if Self.hasNonEmptyStore(at: OhmPullRequestWatcher.defaultStoreURL) {
+        } else if OhmAIFeatures.shared.isEnabled, Self.hasNonEmptyStore(at: OhmPullRequestWatcher.defaultStoreURL) {
+            _ = pullRequestWatcher()
+        }
+    }
+
+    func resumeBackgroundWork() {
+        guard OhmAIFeatures.shared.isEnabled else { return }
+        if Self.hasNonEmptyStore(at: OhmScheduledTaskStore.defaultStoreURL) {
+            _ = scheduledTaskStore()
+        }
+        if Self.hasNonEmptyStore(at: OhmPullRequestWatcher.defaultStoreURL) {
             _ = pullRequestWatcher()
         }
     }
@@ -1339,7 +1354,10 @@ final class OhmMacAskBackend: BrowserAskBackend {
     private func pullRequestWatcher() -> OhmPullRequestWatcher {
         if let existing = pullRequestWatcherStorage { return existing }
         let created = OhmPullRequestWatcher { [weak self] event in
-            Task { @MainActor [weak self] in await self?.handlePRWatchEvent(event) }
+            Task { @MainActor [weak self] in
+                guard OhmAIFeatures.shared.isEnabled else { return }
+                await self?.handlePRWatchEvent(event)
+            }
         }
         created.loadIfNeeded()
         pullRequestWatcherStorage = created

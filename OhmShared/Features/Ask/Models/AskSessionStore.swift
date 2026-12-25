@@ -183,6 +183,7 @@ final class AskSessionStore {
     var localHostDisplayName: String { Self.hostName() }
     #if os(macOS)
         var scheduledTaskStore: OhmScheduledTaskStore? { local?.liveScheduledTaskStore }
+        func resumeBackgroundWork() { local?.resumeBackgroundWork() }
     #endif
     var hostAccessGrantCommand: String {
         let escaped = localHostDisplayName.replacingOccurrences(of: "'", with: "'\\''")

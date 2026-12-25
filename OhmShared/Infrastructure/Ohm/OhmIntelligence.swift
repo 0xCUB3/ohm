@@ -250,7 +250,7 @@ final class OhmIntelligenceHost {
         func wakeBackgroundWorkIfNeeded() {
             guard OhmAIFeatures.shared.isEnabled, !BrowserLaunchEnvironment.current.requiresIsolation else { return }
             guard OhmMacAskBackend.hasPersistedBackgroundWork() else { return }
-            _ = activate().ask.scheduledTaskStore
+            activate().ask.resumeBackgroundWork()
         }
     #endif
     func suspendForAIDisabled() async {
