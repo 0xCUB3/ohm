@@ -221,6 +221,7 @@ private struct OrbitPasswordRowValue<Value: View, Accessory: View>: View {
     @ViewBuilder let label: Value
     @ViewBuilder let accessory: Accessory
 
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var hasCopied = false
 
     // MARK: - Initializers
@@ -262,9 +263,9 @@ private struct OrbitPasswordRowValue<Value: View, Accessory: View>: View {
             } else {
                 OrbitSettingsPlatform.copyToPasteboard(value)
             }
-            withAnimation { hasCopied = true }
+            withAnimation(OhmMotion.resolved(OhmMotion.micro, reduceMotion: reduceMotion)) { hasCopied = true }
             try? await Task.sleep(for: .seconds(1.2))
-            withAnimation { hasCopied = false }
+            withAnimation(OhmMotion.resolved(OhmMotion.micro, reduceMotion: reduceMotion)) { hasCopied = false }
         }
     }
 }

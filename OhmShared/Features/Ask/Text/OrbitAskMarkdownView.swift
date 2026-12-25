@@ -188,6 +188,7 @@ private struct OrbitAskDetailsView: View {
     @Environment(\.orbitAskQuoting) private var quoting
     @Environment(\.orbitAskSource) private var source
     @Environment(\.orbitAskPlaces) private var places
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var isOpen: Bool { places?.isOpen(summary, of: source?.turnID) == true }
 
@@ -197,7 +198,9 @@ private struct OrbitAskDetailsView: View {
         VStack(alignment: .leading, spacing: metrics.paragraphSpacing) {
             Button {
                 holdPlace()
-                withAnimation(.smooth(duration: 0.22)) { places?.toggle(summary, of: source?.turnID) }
+                withAnimation(OhmMotion.resolved(OhmMotion.chrome, reduceMotion: reduceMotion)) {
+                    places?.toggle(summary, of: source?.turnID)
+                }
             } label: {
                 HStack(spacing: 6) {
                     OrbitAskChevron(isOpen: isOpen)

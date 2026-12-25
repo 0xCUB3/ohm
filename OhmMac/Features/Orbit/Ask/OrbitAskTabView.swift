@@ -138,7 +138,7 @@ private struct OrbitAskTabContent: View, Equatable {
     private static let defaultHistoryWidth = 270.0
     static let readingWidth: CGFloat = 736
     private static let dockTransition: AnyTransition =
-        .scale(scale: CGFloat(DesignMotion.entranceScale), anchor: .bottom).combined(with: .opacity)
+        .scale(scale: OhmMotion.entranceScale, anchor: .bottom).combined(with: .opacity)
 
     // MARK: - Types
 
@@ -357,7 +357,7 @@ private struct OrbitAskTabContent: View, Equatable {
                     OrbitAskKept(key: conversationKey) { conversation(in: room, items: items) }.equatable()
                 }
             }
-            .animation(reduceMotion ? nil : .snappy(duration: 0.22), value: inlineHistory)
+            .animation(OhmMotion.resolved(OhmMotion.chrome, reduceMotion: reduceMotion), value: inlineHistory)
             .onChange(of: inlineHistory) { _, _ in header.showsThreadList = false }
         }
         .environment(\.orbitAskVisualTabs, visualTabs).environment(\.orbitAskFileOpener, fileOpener)
@@ -376,10 +376,10 @@ private struct OrbitAskTabContent: View, Equatable {
                     .overlay { shape.strokeBorder(Color(nsColor: .separatorColor).opacity(0.6), lineWidth: 0.5) }
                     .shadow(color: .black.opacity(0.36), radius: 36, y: 14).padding(28)
                 }
-                .transition(.scale(scale: CGFloat(DesignMotion.entranceScale)).combined(with: .opacity)).zIndex(20)
+                .transition(reduceMotion ? .opacity : OhmMotion.inPlaceTransition).zIndex(20)
             }
         }
-        .animation(reduceMotion ? nil : .snappy(duration: 0.24), value: ask.activeTakeover?.id)
+        .animation(OhmMotion.resolved(OhmMotion.morph, reduceMotion: reduceMotion), value: ask.activeTakeover?.id)
         .task(id: remoteSurfaceLoadKey) { await followRemoteSurfaces() }
         .onAppear {
             fileOpener.present = { [model] url, link in
@@ -657,7 +657,8 @@ private struct OrbitAskTabContent: View, Equatable {
                             approvalDock
                         }
                         .frame(maxWidth: isDrawer ? .infinity : width)
-                        .animation(.spring(duration: 0.3, bounce: 0.1), value: working?.id)
+                        .animation(
+                            OhmMotion.resolved(OhmMotion.chrome, reduceMotion: reduceMotion), value: working?.id)
                         composerBar().frame(maxWidth: isDrawer ? .infinity : width)
                     }
                     // The chat slides over as one piece, laid out for the room it ends up with.
@@ -670,7 +671,7 @@ private struct OrbitAskTabContent: View, Equatable {
                         .id(thread.id).transition(.move(edge: .trailing).combined(with: .opacity))
                     }
                 }
-                .animation(.spring(duration: 0.35, bounce: 0.1), value: room.showsPages)
+                .animation(OhmMotion.resolved(OhmMotion.chrome, reduceMotion: reduceMotion), value: room.showsPages)
             }
         }
     }
@@ -814,7 +815,7 @@ private struct OrbitAskTabContent: View, Equatable {
     private var historyButton: some View {
         Button("Recent Chats", systemImage: "clock.arrow.circlepath") { header.showsThreadList.toggle() }
             .help("Recent Chats").accessibilityIdentifier("orbit-ask-drawer-threads")
-            .popover(isPresented: Bindable(header).showsThreadList, arrowEdge: .bottom) {
+            .ohmPopover(isPresented: Bindable(header).showsThreadList, arrowEdge: .bottom) {
                 threadPopover(selected: activeThreadID)
             }
     }

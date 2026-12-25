@@ -36,7 +36,7 @@ struct OrbitTopbarView: View {
     /// Preserves tab widths while closing under the pointer so the next close button lands under it.
     @State private var heldCount: Int?
 
-    private var motion: Animation? { reduceMotion ? nil : OrbitTokens.tabMotion }
+    private var motion: Animation? { OhmMotion.resolved(OhmMotion.tabs, reduceMotion: reduceMotion) }
     var supportsInlineEditing: Bool { Self.supportsInlineEditing(in: model) }
     var needsStrip: Bool { Self.needsStrip(in: model) }
 
@@ -358,7 +358,7 @@ private struct OrbitCompactAddressPill: View {
                 BrowserTabCloseButton(tab: tab, space: space, model: model, isShown: true).transition(.opacity)
             }
         }
-        .onHover { hovering in withAnimation(OrbitTokens.hoverFade) { isHovered = hovering } }
+        .onHover { hovering in withAnimation(OhmMotion.hoverFade) { isHovered = hovering } }
         .contextMenu {
             OrbitTabContextMenuContent(tab: tab, space: space, model: model, isInStrip: true)
             Divider()
@@ -481,7 +481,7 @@ struct OrbitDownloadsButton: View {
                 ) {
                     model.chrome.isDownloadsPresented = !model.chrome.isDownloadsPresented && unlockedSpace != nil
                 }
-                .labelStyle(.iconOnly).help("Downloads").popover(isPresented: isPresented, arrowEdge: arrowEdge) {
+                .labelStyle(.iconOnly).help("Downloads").ohmPopover(isPresented: isPresented, arrowEdge: arrowEdge) {
                     popover
                 }
             }

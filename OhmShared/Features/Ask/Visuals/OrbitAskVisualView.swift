@@ -94,7 +94,7 @@ struct OrbitAskVisualView: View {
             width = nextWidth
             if isVisible { model.moved(isNear: true, width: nextWidth) }
         }
-        .animation(reduceMotion ? nil : .smooth(duration: 0.35), value: block.isComplete)
+        .animation(OhmMotion.resolved(OhmMotion.morph, reduceMotion: reduceMotion), value: block.isComplete)
         .sheet(item: $sheet) { page in
             OrbitAskVisualSheet(
                 block: block, theme: theme, page: page, model: model, hasMoments: host.videoPage() != nil
@@ -126,7 +126,11 @@ struct OrbitAskVisualView: View {
                 }
             }
         }
-        .animation(reduceMotion || model.phase == .waiting ? nil : .smooth(duration: 0.35), value: model.phase)
+        .animation(
+            OhmMotion.resolved(
+                OhmMotion.morph, reduceMotion: reduceMotion || model.phase == .waiting),
+            value: model.phase
+        )
         // The model moves the height itself, outside the fade's animation.
         .frame(height: model.height ?? reservedHeight, alignment: .top)
         .clipped()

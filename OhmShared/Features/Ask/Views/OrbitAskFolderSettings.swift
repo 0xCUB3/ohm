@@ -80,17 +80,13 @@ struct OrbitAskFolderSettings: View {
                     Button(model?.title ?? provider?.title ?? String(localized: "Same as Other Chats")) {
                         showsModels = true
                     }
-                    .popover(isPresented: $showsModels) {
-                        OrbitAskModelPicker(
-                            providers: ask.providers(for: folder.hostID), selectedProviderID: settings.providerID,
-                            selectedModelID: settings.modelID
-                        ) { provider, model in
-                            settings.providerID = provider.id
-                            settings.modelID = model.id
-                            settings.effortID = model.defaultEffortID
+                    #if os(macOS)
+                        .ohmPopover(isPresented: $showsModels, arrowEdge: .bottom) { modelPicker }
+                    #else
+                        .popover(isPresented: $showsModels) {
+                            modelPicker.presentationCompactAdaptation(.popover)
                         }
-                        .presentationCompactAdaptation(.popover)
-                    }
+                    #endif
                     if settings.providerID != nil {
                         Button("Same as Other Chats", systemImage: "xmark.circle.fill") {
                             (settings.providerID, settings.modelID, settings.effortID) = (nil, nil, nil)
@@ -149,6 +145,15 @@ struct OrbitAskFolderSettings: View {
     }
 
     // MARK: - Actions
+
+    private var modelPicker: some View {
+        OrbitAskModelPicker(
+            providers: ask.providers(for: folder.hostID), selectedProviderID: settings.providerID,
+            selectedModelID: settings.modelID
+        ) { provider, model in
+            (settings.providerID, settings.modelID, settings.effortID) = (provider.id, model.id, model.defaultEffortID)
+        }
+    }
 
     private func save() {
         isSaving = true

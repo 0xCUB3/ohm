@@ -32,7 +32,7 @@ struct OrbitAskTableView: View {
             .onGeometryChange(for: CGFloat.self, of: \.size.width) { width = $0 }
             .overlay(alignment: .topTrailing) {
                 #if os(macOS)
-                    copyMenu.opacity(isHovered ? 1 : 0).animation(.easeOut(duration: 0.14), value: isHovered)
+                    copyMenu.opacity(isHovered ? 1 : 0).animation(OhmMotion.hoverFade, value: isHovered)
                 #endif
             }
             .contentShape(Rectangle())

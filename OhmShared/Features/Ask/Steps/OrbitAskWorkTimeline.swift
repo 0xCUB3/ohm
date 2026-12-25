@@ -35,14 +35,14 @@ struct OrbitAskWorkTimelineView: View, Equatable {
 
     // MARK: - Static Variables
 
-    static let motion = Animation.smooth(duration: 0.26)
+    static let motion = OhmMotion.chrome
 
     /// Crisp, clipped top-anchored reveal for expanding and collapsing tool cards.
     static func reveal(reduceMotion: Bool) -> AnyTransition {
         reduceMotion
             ? .opacity
             : .asymmetric(
-                insertion: .opacity.combined(with: .scale(scale: CGFloat(DesignMotion.entranceScale), anchor: .top)),
+                insertion: .opacity.combined(with: .scale(scale: OhmMotion.entranceScale, anchor: .top)),
                 removal: .opacity)
     }
 
@@ -330,6 +330,6 @@ struct OrbitAskWorkTimelineView: View, Equatable {
     }
     private func toggle(_ change: () -> Void) {
         holdPlace()
-        withAnimation(reduceMotion ? nil : Self.motion, change)
+        withAnimation(OhmMotion.resolved(OhmMotion.chrome, reduceMotion: reduceMotion), change)
     }
 }

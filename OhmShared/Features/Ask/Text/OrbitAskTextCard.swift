@@ -112,6 +112,7 @@ struct OrbitAskScrollingText: View {
     var hasMargins = false
 
     @Environment(\.accessibilityReduceTransparency) private var isOpaque
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var cut = OrbitAskText.Cut()
     @State private var natural: CGFloat = 0
     /// The height the person gave it, and the one it had as they started to.
@@ -151,7 +152,7 @@ struct OrbitAskScrollingText: View {
             endPoint: edge == .top ? .bottom : .top
         )
         .frame(height: Self.fade)
-        .animation(.easeOut(duration: 0.15), value: isCut)
+        .animation(OhmMotion.resolved(OhmMotion.hoverFade, reduceMotion: reduceMotion), value: isCut)
     }
 
     private var handle: some View {

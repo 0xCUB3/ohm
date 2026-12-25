@@ -488,11 +488,13 @@ struct OrbitAskTranscriptScrollView<Content: View>: View {
                 if let finder, finder.isShown {
                     OrbitAskFindBar(finder: finder).padding(8)
                         .transition(
-                            .opacity.combined(
-                                with: .scale(scale: CGFloat(DesignMotion.entranceScale), anchor: .topTrailing)))
+                            reduceMotion
+                                ? .opacity
+                                : .opacity.combined(with: .scale(scale: OhmMotion.entranceScale, anchor: .topTrailing))
+                        )
                 }
             }
-            .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: finder?.isShown)
+            .animation(OhmMotion.resolved(OhmMotion.chrome, reduceMotion: reduceMotion), value: finder?.isShown)
             .onChange(of: scrollToBottomTrigger) {
                 keeper.open()
                 goToLatest(proxy, animated: false)
@@ -501,13 +503,10 @@ struct OrbitAskTranscriptScrollView<Content: View>: View {
                 if !isFollowing {
                     jumpToBottomButton { goToLatest(proxy, animated: !reduceMotion) }
                         .padding(.trailing, 14).padding(.bottom, bottomInset + 10)
-                        .transition(
-                            reduceMotion
-                                ? .opacity
-                                : .opacity.combined(with: .scale(scale: CGFloat(DesignMotion.entranceScale))))
+                        .transition(reduceMotion ? .opacity : OhmMotion.inPlaceTransition)
                 }
             }
-            .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: isFollowing)
+            .animation(OhmMotion.resolved(OhmMotion.micro, reduceMotion: reduceMotion), value: isFollowing)
             .environment(\.orbitAskHoldPlace, OrbitAskHoldPlace(chat: keeper) { if isFollowing { move(to: .above) } })
         }
     }

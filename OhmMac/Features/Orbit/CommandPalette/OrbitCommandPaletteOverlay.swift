@@ -85,6 +85,9 @@ struct OrbitCommandPaletteOverlay: View {
     @Environment(\.browserMacWindows) private var windows
     @Environment(\.layoutDirection) private var layoutDirection
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private var paletteTransition: AnyTransition { reduceMotion ? .opacity : OhmMotion.inPlaceTransition }
 
     private var floating: Bool { verticalPage != nil }
     private var showingHistory: Bool { model.chrome.commandPaletteMode == .history && activeMode == .search }
@@ -173,17 +176,20 @@ struct OrbitCommandPaletteOverlay: View {
                             if !usesToolbar {
                                 addressField(flatRows: flatRows, completion: completion)
                                     .frame(width: field.width, height: field.height)
-                                    .offset(x: field.minX, y: field.minY)
+                                    .transition(paletteTransition).offset(x: field.minX, y: field.minY)
                             }
                             if !sections.isEmpty {
                                 suggestionList(sections: sections, flatRows: flatRows, maxHeight: maxH)
-                                    .frame(width: drop.width).offset(x: drop.minX, y: drop.minY)
+                                    .frame(width: drop.width).transition(paletteTransition)
+                                    .offset(x: drop.minX, y: drop.minY)
                             }
                         }
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                    .animation(OhmMotion.resolved(OhmMotion.morph, reduceMotion: reduceMotion), value: sections.isEmpty)
                     .orbitEscapeMonitor(isActive: controller.isPresented) { controller.dismiss() }
                 }
+                .transition(.opacity)
                 .onAppear { syncOnOpen(flatReset: true) }
                 .onChange(of: controller.query) { _, newValue in
                     setFlag(
@@ -200,6 +206,7 @@ struct OrbitCommandPaletteOverlay: View {
             }
         }
         .onChange(of: model.browser.shownSpace?.id) { _, _ in refreshForSpaceChange() }
+        .animation(OhmMotion.resolved(OhmMotion.morph, reduceMotion: reduceMotion), value: controller.isPresented)
         .onChange(of: model.selectedSpaceIsLocked, initial: true) { _, locked in
             if locked { clearAndDismissForLock() }
         }
@@ -251,6 +258,7 @@ struct OrbitCommandPaletteOverlay: View {
                 .allowsHitTesting(false)
         }
         .shadow(color: .black.opacity(colorScheme == .dark ? 0.32 : 0.15), radius: 18, y: 6)
+        .transition(paletteTransition)
         .frame(width: window.width, alignment: .center).offset(x: area.midX - window.width / 2, y: top)
     }
 

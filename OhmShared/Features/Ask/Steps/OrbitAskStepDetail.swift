@@ -237,6 +237,7 @@ private struct OrbitAskFoldingText: View {
     let lineHeight: CGFloat
     var lines = 4
 
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var isOpen = false
     @State private var height: CGFloat = 0
 
@@ -253,7 +254,7 @@ private struct OrbitAskFoldingText: View {
                 .clipped()
             if isLong {
                 Button(isOpen ? "Show Less" : "Show More") {
-                    withAnimation(.smooth(duration: 0.22)) { isOpen.toggle() }
+                    withAnimation(OhmMotion.resolved(OhmMotion.chrome, reduceMotion: reduceMotion)) { isOpen.toggle() }
                 }
                 .buttonStyle(.plain)
                 .font(.orbitAsk(11.5, weight: .medium, iOS: .caption))
