@@ -3,8 +3,7 @@ import OhmCore
 
 // MARK: - Remote Agent Surfaces & Live Page Takeover DTOs
 
-/// Lightweight descriptor of a browser tab or native app window owned by a hosted Ask thread.
-/// Never carries raw host PIDs, CGWindowIDs, or arbitrary host tabs outside the thread.
+/// Descriptor of a browser tab or native app window owned by a hosted Ask thread.
 public struct RemoteAgentSurface: Identifiable, Codable, Sendable, Equatable, Hashable {
     public enum Kind: String, Codable, Sendable, Hashable {
         case tab
@@ -22,25 +21,13 @@ public struct RemoteAgentSurface: Identifiable, Codable, Sendable, Equatable, Ha
     public let previewJPEG: Data?
 
     public init(
-        id: UUID,
-        kind: Kind,
-        title: String,
-        siteHost: String? = nil,
-        urlString: String? = nil,
-        bundleID: String? = nil,
-        isWorking: Bool = false,
-        isAgentTab: Bool = false,
-        previewJPEG: Data? = nil
+        id: UUID, kind: Kind, title: String, siteHost: String? = nil, urlString: String? = nil,
+        bundleID: String? = nil, isWorking: Bool = false, isAgentTab: Bool = false, previewJPEG: Data? = nil
     ) {
-        self.id = id
-        self.kind = kind
-        self.title = title
-        self.siteHost = siteHost
-        self.urlString = urlString
-        self.bundleID = bundleID
-        self.isWorking = isWorking
-        self.isAgentTab = isAgentTab
-        self.previewJPEG = previewJPEG
+        (
+            self.id, self.kind, self.title, self.siteHost, self.urlString, self.bundleID, self.isWorking,
+            self.isAgentTab, self.previewJPEG
+        ) = (id, kind, title, siteHost, urlString, bundleID, isWorking, isAgentTab, previewJPEG)
     }
 }
 
@@ -49,17 +36,14 @@ public struct RemoteAgentSurfacesRequest: Codable, Sendable, Equatable {
     public let includePreviews: Bool
 
     public init(chatID: UUID, includePreviews: Bool = true) {
-        self.chatID = chatID
-        self.includePreviews = includePreviews
+        (self.chatID, self.includePreviews) = (chatID, includePreviews)
     }
 }
 
 public struct RemoteAgentSurfacesResponse: Codable, Sendable, Equatable {
     public let surfaces: [RemoteAgentSurface]
 
-    public init(surfaces: [RemoteAgentSurface]) {
-        self.surfaces = surfaces
-    }
+    public init(surfaces: [RemoteAgentSurface]) { self.surfaces = surfaces }
 }
 
 public struct RemoteCloseSurfaceRequest: Codable, Sendable, Equatable {
@@ -67,8 +51,7 @@ public struct RemoteCloseSurfaceRequest: Codable, Sendable, Equatable {
     public let surfaceID: UUID
 
     public init(chatID: UUID, surfaceID: UUID) {
-        self.chatID = chatID
-        self.surfaceID = surfaceID
+        (self.chatID, self.surfaceID) = (chatID, surfaceID)
     }
 }
 
@@ -80,9 +63,7 @@ public enum TakeoverTargetRef: Codable, Sendable, Equatable, Hashable {
 
     public var chatID: UUID {
         switch self {
-        case .approval(let chatID, _): chatID
-        case .surface(let chatID, _): chatID
-        case .chat(let chatID): chatID
+        case .approval(let chatID, _), .surface(let chatID, _), .chat(let chatID): chatID
         }
     }
 }
@@ -93,16 +74,10 @@ public struct TakeoverOpenRequest: Codable, Sendable, Equatable {
     public let viewportHeight: Int
     public let prefersH264: Bool
 
-    public init(
-        target: TakeoverTargetRef,
-        viewportWidth: Int,
-        viewportHeight: Int,
-        prefersH264: Bool = true
-    ) {
-        self.target = target
-        self.viewportWidth = viewportWidth
-        self.viewportHeight = viewportHeight
-        self.prefersH264 = prefersH264
+    public init(target: TakeoverTargetRef, viewportWidth: Int, viewportHeight: Int, prefersH264: Bool = true) {
+        (self.target, self.viewportWidth, self.viewportHeight, self.prefersH264) = (
+            target, viewportWidth, viewportHeight, prefersH264
+        )
     }
 }
 
@@ -120,42 +95,30 @@ public struct TakeoverOpenResponse: Codable, Sendable, Equatable {
     public let initialCredits: Int
 
     public init(
-        takeoverID: UUID,
-        geometryGeneration: Int,
-        contentWidth: Int,
-        contentHeight: Int,
-        siteHost: String,
-        title: String,
-        hostName: String,
-        isWaitingApproval: Bool,
-        signInNeed: SignInNeed? = nil,
-        targetKind: RemoteAgentSurface.Kind = .tab,
-        initialCredits: Int = TakeoverWire.maxUnackedFrames
+        takeoverID: UUID, geometryGeneration: Int, contentWidth: Int, contentHeight: Int, siteHost: String,
+        title: String, hostName: String, isWaitingApproval: Bool, signInNeed: SignInNeed? = nil,
+        targetKind: RemoteAgentSurface.Kind = .tab, initialCredits: Int = TakeoverWire.maxUnackedFrames
     ) {
-        self.takeoverID = takeoverID
-        self.geometryGeneration = geometryGeneration
-        self.contentWidth = contentWidth
-        self.contentHeight = contentHeight
-        self.siteHost = siteHost
-        self.title = title
-        self.hostName = hostName
-        self.isWaitingApproval = isWaitingApproval
-        self.signInNeed = signInNeed
-        self.targetKind = targetKind
-        self.initialCredits = initialCredits
+        (
+            self.takeoverID, self.geometryGeneration, self.contentWidth, self.contentHeight, self.siteHost, self.title,
+            self.hostName, self.isWaitingApproval, self.signInNeed, self.targetKind, self.initialCredits
+        ) = (
+            takeoverID, geometryGeneration, contentWidth, contentHeight, siteHost, title, hostName, isWaitingApproval,
+            signInNeed, targetKind, initialCredits
+        )
     }
 }
 
 /// Device-independent modifier bitmask carried on takeover input events.
 public struct TakeoverModifiers: OptionSet, Codable, Sendable, Equatable, Hashable {
-    public let rawValue: UInt64
-
-    public init(rawValue: UInt64) { self.rawValue = rawValue }
-
     public static let shift = Self(rawValue: 1 << 0)
     public static let control = Self(rawValue: 1 << 1)
     public static let option = Self(rawValue: 1 << 2)
     public static let command = Self(rawValue: 1 << 3)
+
+    public let rawValue: UInt64
+
+    public init(rawValue: UInt64) { self.rawValue = rawValue }
 }
 
 /// One human input event normalized in top-left `[0, 1]` coordinates relative to the streamed target.
@@ -181,35 +144,22 @@ public struct TakeoverInputEvent: Codable, Sendable, Equatable {
     public let modifiers: UInt64
     public let text: String?
 
-    public init(
-        kind: Kind,
-        u: Double? = nil,
-        v: Double? = nil,
-        button: Int? = nil,
-        clickCount: Int? = nil,
-        deltaX: Double? = nil,
-        deltaY: Double? = nil,
-        keyCode: UInt16? = nil,
-        modifiers: TakeoverModifiers = [],
-        text: String? = nil
-    ) {
-        self.kind = kind
-        self.u = u
-        self.v = v
-        self.button = button
-        self.clickCount = clickCount
-        self.deltaX = deltaX
-        self.deltaY = deltaY
-        self.keyCode = keyCode
-        self.modifiers = modifiers.rawValue
-        self.text = text
-    }
-
     public var modifierSet: TakeoverModifiers { TakeoverModifiers(rawValue: modifiers) }
 
     public var hasValidNormalizedPoint: Bool {
         guard let u, let v else { return false }
         return u.isFinite && v.isFinite && u >= 0.0 && u <= 1.0 && v >= 0.0 && v <= 1.0
+    }
+
+    public init(
+        kind: Kind, u: Double? = nil, v: Double? = nil, button: Int? = nil, clickCount: Int? = nil,
+        deltaX: Double? = nil, deltaY: Double? = nil, keyCode: UInt16? = nil, modifiers: TakeoverModifiers = [],
+        text: String? = nil
+    ) {
+        (self.kind, self.u, self.v, self.button, self.clickCount, self.deltaX, self.deltaY, self.keyCode) = (
+            kind, u, v, button, clickCount, deltaX, deltaY, keyCode
+        )
+        (self.modifiers, self.text) = (modifiers.rawValue, text)
     }
 }
 
@@ -223,21 +173,13 @@ public struct TakeoverUpdateRequest: Codable, Sendable, Equatable {
     public let requestKeyFrame: Bool
 
     public init(
-        takeoverID: UUID,
-        geometryGeneration: Int,
-        ackedFrameSequence: Int? = nil,
-        viewportWidth: Int? = nil,
-        viewportHeight: Int? = nil,
-        events: [TakeoverInputEvent] = [],
-        requestKeyFrame: Bool = false
+        takeoverID: UUID, geometryGeneration: Int, ackedFrameSequence: Int? = nil, viewportWidth: Int? = nil,
+        viewportHeight: Int? = nil, events: [TakeoverInputEvent] = [], requestKeyFrame: Bool = false
     ) {
-        self.takeoverID = takeoverID
-        self.geometryGeneration = geometryGeneration
-        self.ackedFrameSequence = ackedFrameSequence
-        self.viewportWidth = viewportWidth
-        self.viewportHeight = viewportHeight
-        self.events = events
-        self.requestKeyFrame = requestKeyFrame
+        (
+            self.takeoverID, self.geometryGeneration, self.ackedFrameSequence, self.viewportWidth, self.viewportHeight,
+            self.events, self.requestKeyFrame
+        ) = (takeoverID, geometryGeneration, ackedFrameSequence, viewportWidth, viewportHeight, events, requestKeyFrame)
     }
 }
 
@@ -248,15 +190,11 @@ public struct TakeoverUpdateResponse: Codable, Sendable, Equatable {
     public let rejectedStaleGeometry: Bool
 
     public init(
-        accepted: Bool,
-        geometryGeneration: Int,
-        textInputFocused: Bool = false,
-        rejectedStaleGeometry: Bool = false
+        accepted: Bool, geometryGeneration: Int, textInputFocused: Bool = false, rejectedStaleGeometry: Bool = false
     ) {
-        self.accepted = accepted
-        self.geometryGeneration = geometryGeneration
-        self.textInputFocused = textInputFocused
-        self.rejectedStaleGeometry = rejectedStaleGeometry
+        (self.accepted, self.geometryGeneration, self.textInputFocused, self.rejectedStaleGeometry) = (
+            accepted, geometryGeneration, textInputFocused, rejectedStaleGeometry
+        )
     }
 }
 
@@ -266,9 +204,7 @@ public struct TakeoverSubmitCodeRequest: Codable, Sendable, Equatable {
     public let code: String
 
     public init(chatID: UUID, approvalID: UUID, code: String) {
-        self.chatID = chatID
-        self.approvalID = approvalID
-        self.code = code
+        (self.chatID, self.approvalID, self.code) = (chatID, approvalID, code)
     }
 }
 
@@ -277,8 +213,7 @@ public struct TakeoverSubmitCodeResponse: Codable, Sendable, Equatable {
     public let errorMessage: String?
 
     public init(accepted: Bool, errorMessage: String? = nil) {
-        self.accepted = accepted
-        self.errorMessage = errorMessage
+        (self.accepted, self.errorMessage) = (accepted, errorMessage)
     }
 }
 
@@ -287,15 +222,12 @@ public struct TakeoverStopRequest: Codable, Sendable, Equatable {
     public let personDone: Bool
 
     public init(takeoverID: UUID, personDone: Bool = false) {
-        self.takeoverID = takeoverID
-        self.personDone = personDone
+        (self.takeoverID, self.personDone) = (takeoverID, personDone)
     }
 }
 
 public enum TakeoverFrameEncoding: String, Codable, Sendable, Equatable {
-    /// Length-prefixed AVCC H.264 access unit (with `sps` & `pps` carried on keyframes).
     case h264AVCC
-    /// Compact JPEG snapshot fallback for fast initial paint or low-rate still screens.
     case jpeg
 }
 
@@ -313,29 +245,16 @@ public struct TakeoverFrameEvent: Codable, Sendable, Equatable {
     public let textInputFocused: Bool
 
     public init(
-        takeoverID: UUID,
-        sequence: Int,
-        geometryGeneration: Int,
-        encoding: TakeoverFrameEncoding,
-        isKeyFrame: Bool,
-        width: Int,
-        height: Int,
-        sps: Data? = nil,
-        pps: Data? = nil,
-        payload: Data,
-        textInputFocused: Bool = false
+        takeoverID: UUID, sequence: Int, geometryGeneration: Int, encoding: TakeoverFrameEncoding, isKeyFrame: Bool,
+        width: Int, height: Int, sps: Data? = nil, pps: Data? = nil, payload: Data, textInputFocused: Bool = false
     ) {
-        self.takeoverID = takeoverID
-        self.sequence = sequence
-        self.geometryGeneration = geometryGeneration
-        self.encoding = encoding
-        self.isKeyFrame = isKeyFrame
-        self.width = width
-        self.height = height
-        self.sps = sps
-        self.pps = pps
-        self.payload = payload
-        self.textInputFocused = textInputFocused
+        (
+            self.takeoverID, self.sequence, self.geometryGeneration, self.encoding, self.isKeyFrame, self.width,
+            self.height, self.sps, self.pps, self.payload, self.textInputFocused
+        ) = (
+            takeoverID, sequence, geometryGeneration, encoding, isKeyFrame, width, height, sps, pps, payload,
+            textInputFocused
+        )
     }
 }
 
@@ -357,9 +276,7 @@ public struct TakeoverEndedEvent: Codable, Sendable, Equatable {
     public let message: String?
 
     public init(takeoverID: UUID, reason: TakeoverEndReason, message: String? = nil) {
-        self.takeoverID = takeoverID
-        self.reason = reason
-        self.message = message
+        (self.takeoverID, self.reason, self.message) = (takeoverID, reason, message)
     }
 }
 
@@ -380,21 +297,14 @@ public enum TakeoverWire {
 
     public static func encodeFrame(_ frame: TakeoverFrameEvent) throws -> LinkStreamEvent {
         LinkStreamEvent(
-            capability: capabilityID,
-            sessionID: frame.takeoverID,
-            kind: frameKind,
-            payload: try DeviceLinkCodec.encode(frame),
-            sequence: frame.sequence
-        )
+            capability: capabilityID, sessionID: frame.takeoverID, kind: frameKind,
+            payload: try DeviceLinkCodec.encode(frame), sequence: frame.sequence)
     }
 
     public static func encodeEnded(_ ended: TakeoverEndedEvent) throws -> LinkStreamEvent {
         LinkStreamEvent(
-            capability: capabilityID,
-            sessionID: ended.takeoverID,
-            kind: endedKind,
-            payload: try DeviceLinkCodec.encode(ended)
-        )
+            capability: capabilityID, sessionID: ended.takeoverID, kind: endedKind,
+            payload: try DeviceLinkCodec.encode(ended))
     }
 
     public static func decode(_ event: LinkStreamEvent) -> TakeoverStreamEvent? {
@@ -404,8 +314,7 @@ public enum TakeoverWire {
             return (try? DeviceLinkCodec.decode(TakeoverFrameEvent.self, from: event.payload)).map { .frame($0) }
         case endedKind:
             return (try? DeviceLinkCodec.decode(TakeoverEndedEvent.self, from: event.payload)).map { .ended($0) }
-        default:
-            return nil
+        default: return nil
         }
     }
 }
@@ -418,29 +327,21 @@ public struct TakeoverCreditWindow: Sendable, Equatable {
     public private(set) var lastSentSequence: Int = 0
     public private(set) var lastAckedSequence: Int = 0
     public private(set) var needsKeyFrame: Bool = true
-
     public var inFlightCount: Int { max(0, lastSentSequence - lastAckedSequence) }
     public var hasCredit: Bool { inFlightCount < maxInFlight }
 
     // MARK: - Initializers
 
-    public init(maxInFlight: Int = TakeoverWire.maxUnackedFrames) {
-        self.maxInFlight = max(1, maxInFlight)
-    }
+    public init(maxInFlight: Int = TakeoverWire.maxUnackedFrames) { self.maxInFlight = max(1, maxInFlight) }
 
     // MARK: - Actions
 
     public mutating func acknowledge(_ sequence: Int) {
-        if sequence > lastAckedSequence {
-            lastAckedSequence = min(sequence, lastSentSequence)
-        }
+        if sequence > lastAckedSequence { lastAckedSequence = min(sequence, lastSentSequence) }
     }
 
-    public mutating func requestKeyFrame() {
-        needsKeyFrame = true
-    }
+    public mutating func requestKeyFrame() { needsKeyFrame = true }
 
-    /// Consumes one send credit and returns the next frame sequence if budget allows.
     public mutating func consumeCredit(isKeyFrame: Bool) -> Int? {
         guard hasCredit else { return nil }
         lastSentSequence += 1
@@ -457,15 +358,13 @@ extension DeviceLinkClient {
     ) async throws -> RemoteAgentSurfacesResponse {
         try await call(
             TakeoverWire.capabilityID, "surfaces",
-            RemoteAgentSurfacesRequest(chatID: chatID, includePreviews: includePreviews),
-            timeout: 8.0)
+            RemoteAgentSurfacesRequest(chatID: chatID, includePreviews: includePreviews), timeout: 8.0)
     }
 
     public func closeRemoteSurface(chatID: UUID, surfaceID: UUID) async throws -> Bool {
         try await call(
             TakeoverWire.capabilityID, "closeSurface",
-            RemoteCloseSurfaceRequest(chatID: chatID, surfaceID: surfaceID),
-            timeout: 8.0)
+            RemoteCloseSurfaceRequest(chatID: chatID, surfaceID: surfaceID), timeout: 8.0)
     }
 
     public func openTakeover(_ request: TakeoverOpenRequest) async throws -> TakeoverOpenResponse {
@@ -485,8 +384,6 @@ extension DeviceLinkClient {
     }
 
     public func subscribeTakeoverEvents(takeoverID: UUID) async -> AsyncStream<TakeoverStreamEvent> {
-        await mapEvents(capability: TakeoverWire.capabilityID, sessionID: takeoverID) {
-            TakeoverWire.decode($0)
-        }
+        await mapEvents(capability: TakeoverWire.capabilityID, sessionID: takeoverID) { TakeoverWire.decode($0) }
     }
 }
