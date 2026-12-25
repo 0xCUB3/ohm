@@ -203,19 +203,8 @@ final class AskSessionStore {
     @ObservationIgnored let takeover: AskTakeoverController
 
     // Lazy persistence and bounded LRU state (all observation-ignored to avoid SwiftUI update loops).
-    nonisolated private static let archiveQueue = DispatchQueue(label: "ohm.ask.archive", qos: .userInitiated)
-    private var archiveQueue: DispatchQueue { Self.archiveQueue }
-    nonisolated private static let archiveEncoder: JSONEncoder = {
-        let encoder = JSONEncoder()
-        encoder.dateEncodingStrategy = .iso8601
-        encoder.outputFormatting = [.withoutEscapingSlashes]
-        return encoder
-    }()
-    nonisolated private static let archiveDecoder: JSONDecoder = {
-        let decoder = JSONDecoder()
-        decoder.dateDecodingStrategy = .iso8601
-        return decoder
-    }()
+    nonisolated private static var archiveQueue: DispatchQueue { OhmLocalArchiveQueue.queue }
+    private var archiveQueue: DispatchQueue { OhmLocalArchiveQueue.queue }
     @ObservationIgnored private var dirtyThreadIDs: Set<UUID> = []
     @ObservationIgnored private var deletedThreadIDs: Set<UUID> = []
     @ObservationIgnored private var persistedThreadIDs: Set<UUID> = []
@@ -2659,9 +2648,9 @@ final class AskSessionStore {
     }
 
     private struct SaveBatch: Sendable {
-        var writes: [(id: UUID, url: URL, version: UInt64, thread: BrowserAskThread)]
-        var deletes: [(id: UUID, url: URL, version: UInt64)]
-        var index: (url: URL, version: UInt64, snapshot: AskThreadIndex)?
+        var writes: [(id: UUID, url: URL, version: UInt64, turn: Int, thread: BrowserAskThread)]
+        var deletes: [(id: UUID, url: URL, version: UInt64, turn: Int)]
+        var index: (url: URL, version: UInt64, turn: Int, snapshot: AskThreadIndex)?
     }
 
     private struct SaveOutcome: Sendable {
@@ -2675,10 +2664,8 @@ final class AskSessionStore {
     }
 
     nonisolated private static func writeChecked<Value: Encodable>(_ value: Value, to url: URL) throws {
-        let encoded = try archiveEncoder.encode(value)
-        guard let data = SecretRedactor.redactStrings(inJSON: encoded) else {
-            throw CocoaError(.fileWriteUnknown, userInfo: [NSFilePathErrorKey: url.path])
-        }
+        let encoded = try OhmLocalArchiveQueue.encoder.encode(value)
+        let data = OhmLocalArchiveQueue.redactJSONStrings(encoded)
         try FileManager.default.createDirectory(
             at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
         try data.write(to: url, options: .atomic)
@@ -2686,29 +2673,36 @@ final class AskSessionStore {
 
     nonisolated private static func readChecked<Value: Decodable>(_ type: Value.Type, from url: URL) throws -> Value {
         let data = try Data(contentsOf: url)
-        return try archiveDecoder.decode(type, from: data)
+        return try OhmLocalArchiveQueue.decoder.decode(type, from: data)
     }
 
     private func makeSaveBatch(forceAllDirty: Bool) -> SaveBatch? {
-        var writes: [(id: UUID, url: URL, version: UInt64, thread: BrowserAskThread)] = []
+        var writes: [(id: UUID, url: URL, version: UInt64, turn: Int, thread: BrowserAskThread)] = []
         for id in dirtyThreadIDs {
             guard let index = threadIndex(id), !threads[index].isCold, !failedHydrationThreadIDs.contains(id) else {
                 continue
             }
             let version = threadEditVersion[id, default: 0]
             if !forceAllDirty, queuedThreadVersion[id] == version { continue }
-            writes.append((id: id, url: threadArchive(for: id).url, version: version, thread: threads[index].archived))
+            let url = threadArchive(for: id).url
+            writes.append(
+                (
+                    id: id, url: url, version: version, turn: OhmLocalArchiveQueue.nextTurn(for: url),
+                    thread: threads[index].archived
+                ))
         }
-        var deletes: [(id: UUID, url: URL, version: UInt64)] = []
+        var deletes: [(id: UUID, url: URL, version: UInt64, turn: Int)] = []
         for id in deletedThreadIDs {
             let version = threadEditVersion[id, default: 0]
             if !forceAllDirty, queuedThreadVersion[id] == version { continue }
-            deletes.append((id: id, url: threadArchive(for: id).url, version: version))
+            let url = threadArchive(for: id).url
+            deletes.append((id: id, url: url, version: version, turn: OhmLocalArchiveQueue.nextTurn(for: url)))
         }
-        let index: (url: URL, version: UInt64, snapshot: AskThreadIndex)?
+        let index: (url: URL, version: UInt64, turn: Int, snapshot: AskThreadIndex)?
         if indexDirty, forceAllDirty || queuedIndexVersion != indexEditVersion {
             index = (
                 url: indexArchive.url, version: indexEditVersion,
+                turn: OhmLocalArchiveQueue.nextTurn(for: indexArchive.url),
                 snapshot: AskThreadIndex(threads: threads.map(AskThreadSummary.init(of:)))
             )
         } else {
@@ -2722,6 +2716,7 @@ final class AskSessionStore {
         var outcome = SaveOutcome()
         let fm = FileManager.default
         for item in batch.deletes {
+            defer { OhmLocalArchiveQueue.markCompleted(item.url, turn: item.turn) }
             do {
                 if fm.fileExists(atPath: item.url.path) {
                     try fm.removeItem(at: item.url)
@@ -2732,6 +2727,7 @@ final class AskSessionStore {
             }
         }
         for item in batch.writes {
+            defer { OhmLocalArchiveQueue.markCompleted(item.url, turn: item.turn) }
             do {
                 try writeChecked(item.thread, to: item.url)
                 outcome.written.append((id: item.id, version: item.version))
@@ -2740,6 +2736,7 @@ final class AskSessionStore {
             }
         }
         if let index = batch.index {
+            defer { OhmLocalArchiveQueue.markCompleted(index.url, turn: index.turn) }
             outcome.indexAttemptedVersion = index.version
             do {
                 try writeChecked(index.snapshot, to: index.url)

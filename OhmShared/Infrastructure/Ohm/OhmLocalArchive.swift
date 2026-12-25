@@ -85,7 +85,7 @@ struct OhmLocalArchive<Value: Codable & Sendable>: Sendable {
 }
 
 /// Serial queue, shared codecs, and direct JSON string redaction for local archives.
-private enum OhmLocalArchiveQueue {
+enum OhmLocalArchiveQueue {
     static let queue = DispatchQueue(label: "ohm.local-archive", qos: .userInitiated)
     static let encoder: JSONEncoder = {
         let encoder = JSONEncoder()
