@@ -9,6 +9,11 @@ extension AskSessionStore {
 
     /// Follows whichever Macs are linked from now on, as a Mac does while Ask is in use.
     func followLinkedMacs() {
+        guard OhmAIFeatures.shared.isEnabled else {
+            followed?.task.cancel()
+            followed = nil
+            return
+        }
         let macs = withObservationTracking {
             deviceLink.pairedMacs.map(\.id)
         } onChange: { [weak self] in
@@ -28,11 +33,15 @@ extension AskSessionStore {
 
     private func follow(_ mac: UUID) async {
         var tries = 0
-        while !Task.isCancelled {
+        while !Task.isCancelled, OhmAIFeatures.shared.isEnabled {
             if let changes = await remote.chatChanges(on: mac) {
                 tries = 0
+                guard OhmAIFeatures.shared.isEnabled else { break }
                 await syncChats(with: mac)
-                for await _ in changes { await syncChats(with: mac) }
+                for await _ in changes {
+                    guard OhmAIFeatures.shared.isEnabled else { break }
+                    await syncChats(with: mac)
+                }
             }
             try? await Task.sleep(for: Self.remoteRetryDelays[min(tries, Self.remoteRetryDelays.count - 1)])
             tries += 1

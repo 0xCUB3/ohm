@@ -225,6 +225,7 @@ final class MobileAgentRuns {
     /// Returns false when no window scene exists yet so the caller can fall back to opening `run.link`.
     @discardableResult
     func open(_ run: AgentRun) async -> Bool {
+        guard OhmAIFeatures.shared.isEnabled else { return true }
         let ask = ohm.activate().ask
         ask.requestedChatID = run.id
         if ask.chat(of: run.id) == nil {
@@ -236,6 +237,7 @@ final class MobileAgentRuns {
 
     /// Syncs a requested chat that wasn't loaded locally and clears `requestedChatID` if it still isn't found.
     func syncMissingChat(_ chatID: UUID, on macID: UUID? = nil) async {
+        guard OhmAIFeatures.shared.isEnabled else { return }
         let backgroundTask = MobileBackgroundTask(named: "Sync requested agent chat")
         defer { backgroundTask.end() }
         let ask = ohm.activate().ask
@@ -247,6 +249,7 @@ final class MobileAgentRuns {
 
     /// Gives the person's answer to the run's Mac, by iCloud when it can't be reached. One neither can take is said.
     func answer(_ run: AgentRun, isAllowed: Bool) async {
+        guard OhmAIFeatures.shared.isEnabled else { return }
         guard let question = run.question, question.takesYesOrNo else { return }
         let backgroundTask = MobileBackgroundTask(named: "Answer agent question")
         defer { backgroundTask.end() }
@@ -266,6 +269,7 @@ final class MobileAgentRuns {
 
     /// Sends a quick reply or follow-up message from a notification directly to the run's chat on its Mac.
     func sendReply(_ text: String, to run: AgentRun) async {
+        guard OhmAIFeatures.shared.isEnabled else { return }
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
         let backgroundTask = MobileBackgroundTask(named: "Send agent reply")

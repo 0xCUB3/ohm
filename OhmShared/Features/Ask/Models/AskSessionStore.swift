@@ -2083,6 +2083,8 @@ final class AskSessionStore {
     }
 
     func shutdown() async {
+        followed?.task.cancel()
+        followed = nil
         cancelScheduledPrewarm(clearDraftReservation: true)
         for task in titleTasks.values { task.cancel() }
         titleTasks.removeAll()
