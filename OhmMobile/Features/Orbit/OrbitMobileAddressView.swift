@@ -43,6 +43,7 @@ struct OrbitMobileAddressView: View {
     private struct Offer {
         var completion: AddressCompletion?
         var sections: [OrbitMobileAddressSuggestions.Section] = []
+        var showsLibrary = false
     }
 
     // MARK: - Static Variables
@@ -90,9 +91,10 @@ struct OrbitMobileAddressView: View {
         guard !isAsking else { return Offer() }
         let suggestions = suggestions
         let completion = suggestions.completion
-        return Offer(completion: completion, sections: suggestions.sections(with: completion))
+        return Offer(
+            completion: completion, sections: suggestions.sections(with: completion),
+            showsLibrary: !suggestions.isSearching && !model.browser.isPrivateBrowsing)
     }
-    private var showsLibrary: Bool { !suggestions.isSearching && !model.browser.isPrivateBrowsing }
 
     // MARK: - Body
 
@@ -141,13 +143,13 @@ struct OrbitMobileAddressView: View {
                 NavigationStack {
                     compactContent(offer)
                         .safeAreaBar(edge: .bottom, spacing: 0) { Color.clear.frame(height: compactBarHeight) }
-                        .toolbar(showsLibrary ? .visible : .hidden, for: .navigationBar)
+                        .toolbar(offer.showsLibrary ? .visible : .hidden, for: .navigationBar)
                         .containerBackground(
                             Color(uiColor: offer.sections.isEmpty ? .systemGroupedBackground : .systemBackground),
                             for: .navigation
                         )
                         .navigationBarTitleDisplayMode(.inline)
-                        .toolbar { if showsLibrary { ToolbarItem(placement: .principal) { libraryPicker } } }
+                        .toolbar { if offer.showsLibrary { ToolbarItem(placement: .principal) { libraryPicker } } }
                 }
             }
         }
@@ -158,8 +160,7 @@ struct OrbitMobileAddressView: View {
 
     @ViewBuilder private func compactContent(_ offer: Offer) -> some View {
         if offer.sections.isEmpty {
-            libraryContent.scrollDismissesKeyboard(.interactively)
-                .background(Color(uiColor: .systemGroupedBackground))
+            libraryContent.scrollDismissesKeyboard(.interactively).background(Color(uiColor: .systemGroupedBackground))
         } else {
             suggestionList(offer.sections).background(Color(uiColor: .systemBackground))
         }
@@ -212,8 +213,7 @@ struct OrbitMobileAddressView: View {
             .modifier(OrbitMobileFieldHandover(progress: isOpen ? 1 : 0, isArrival: true))
             .dynamicTypeSize(OrbitMobileTokens.barTextLimit)
         }
-        .padding(.top, 8).padding(.bottom, presentation.isKeyboardShown && isOpen ? 8 : 0)
-        .frame(maxWidth: .infinity)
+        .padding(.top, 8).padding(.bottom, presentation.isKeyboardShown && isOpen ? 8 : 0).frame(maxWidth: .infinity)
         .animation(reduceMotion ? nil : OrbitMobileTokens.tabMotion, value: presentation.isKeyboardShown)
     }
 
@@ -248,11 +248,9 @@ struct OrbitMobileAddressView: View {
                     }
                     .frame(width: openWidth).clipShape(.rect(cornerRadius: Self.cardRadius))
                     .background(
-                        Color(uiColor: .systemBackground).opacity(0.85),
-                        in: .rect(cornerRadius: Self.cardRadius)
+                        Color(uiColor: .systemBackground).opacity(0.85), in: .rect(cornerRadius: Self.cardRadius)
                     )
-                    .glassEffect(.regular, in: .rect(cornerRadius: Self.cardRadius))
-                    .opacity(isOpen ? 1 : 0)
+                    .glassEffect(.regular, in: .rect(cornerRadius: Self.cardRadius)).opacity(isOpen ? 1 : 0)
                 }
                 .environment(\.colorScheme, model.barScheme ?? colorScheme)
                 .modifier(OrbitMobileFieldHandover(progress: isOpen ? 1 : 0, isArrival: true))
@@ -345,8 +343,7 @@ struct OrbitMobileAddressView: View {
                     ForEach(sections) { section in
                         Text(verbatim: section.title).font(.subheadline.weight(.semibold)).foregroundStyle(.secondary)
                             .padding(.horizontal, 16).padding(.bottom, 6)
-                            .padding(.top, section.id == sections.first?.id ? 4 : 16)
-                            .accessibilityAddTraits(.isHeader)
+                            .padding(.top, section.id == sections.first?.id ? 4 : 16).accessibilityAddTraits(.isHeader)
                         ForEach(section.rows) { row in suggestionRow(row, isSelected: row.id == selectedID).id(row.id) }
                     }
                 }
@@ -433,15 +430,17 @@ private struct OrbitMobileSearchField: View {
     private var text: String { model.presentation.search?.text ?? lastText }
 
     var body: some View {
-        HStack(spacing: 4) {
+        let text = text
+        return HStack(spacing: 4) {
             TextField(
                 "Search or enter website name",
                 text: Binding(
                     get: { text },
-                    set: {
-                        guard $0 != text else { return }
-                        completes = $0.count > text.count || model.presentation.search?.selectsAddress == true
-                        model.send(.typedSearch($0))
+                    set: { next in
+                        let current = self.text
+                        guard next != current else { return }
+                        completes = next.count > current.count || model.presentation.search?.selectsAddress == true
+                        model.send(.typedSearch(next))
                     }),
                 selection: $selection
             )

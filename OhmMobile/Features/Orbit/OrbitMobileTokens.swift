@@ -98,8 +98,8 @@ struct OrbitMobileWebHostRepresentable: UIViewRepresentable {
         update(host, coordinator: context.coordinator)
         return host
     }
-    func updateUIView(_ host: MobileBrowserWebHostView, context: Context) {
-        update(host, coordinator: context.coordinator)
+    func updateUIView(_ view: MobileBrowserWebHostView, context: Context) {
+        update(view, coordinator: context.coordinator)
     }
     static func dismantleUIView(_ host: MobileBrowserWebHostView, coordinator: Coordinator) {
         host.detach(stopsLoading: false)
@@ -272,15 +272,13 @@ struct OrbitMobilePeekOverlay: View {
             {
                 let progress = min(1, max(0, peekDragOffset / 240))
                 ZStack {
-                    Color.black.opacity(0.32 * (1 - progress * 0.6)).ignoresSafeArea()
-                        .onTapGesture { dismiss(request) }
+                    Color.black.opacity(0.32 * (1 - progress * 0.6)).ignoresSafeArea().onTapGesture { dismiss(request) }
                     GeometryReader { proxy in
                         let isCompact = proxy.size.width < 600
                         let width = isCompact ? proxy.size.width - 24 : min(proxy.size.width * 0.85, 920)
                         let height = proxy.size.height * (isCompact ? 0.82 : 0.88)
                         HStack(alignment: .top, spacing: 10) {
-                            peekCard(request: request, space: space)
-                                .frame(width: width, height: height)
+                            peekCard(request: request, space: space).frame(width: width, height: height)
                                 .clipShape(.rect(cornerRadius: 12, style: .continuous))
                                 .background {
                                     RoundedRectangle(cornerRadius: 12, style: .continuous)
@@ -320,10 +318,7 @@ struct OrbitMobilePeekOverlay: View {
             .keyboardShortcut(.cancelAction)
         let expand = OrbitMobileCircleIconButton(
             systemImage: "arrow.up.left.and.arrow.down.right", label: isCompact ? "Open as Tab" : "Expand to Tab"
-        ) {
-            promoteHapticCount += 1
-            promote(request, in: space, split: false)
-        }
+        ) { promote(request, in: space, split: false, haptic: true) }
         return GlassEffectContainer(spacing: 8) {
             if isCompact {
                 HStack(spacing: 8) {
@@ -368,8 +363,7 @@ struct OrbitMobilePeekOverlay: View {
                             if dy > 80 || vy > 600 {
                                 dismiss(request)
                             } else if dy < -72 || vy < -600 {
-                                promoteHapticCount += 1
-                                promote(request, in: space, split: false)
+                                promote(request, in: space, split: false, haptic: true)
                             }
                         }
                 )
@@ -394,7 +388,8 @@ struct OrbitMobilePeekOverlay: View {
         }
     }
 
-    private func promote(_ request: BrowserPeekRequest, in space: SpaceModel, split: Bool) {
+    private func promote(_ request: BrowserPeekRequest, in space: SpaceModel, split: Bool, haptic: Bool = false) {
+        if haptic { promoteHapticCount += 1 }
         let targetURL = activeLease?.page?.live.displayURL ?? request.url
         let sourceTabID = browser.shownTab?.id ?? request.sourceTabID
         coordinator.dismissPeek(request)

@@ -20,22 +20,25 @@ final class EngineAnswer {
 final class OhmKernel {
     // MARK: - Types
 
+    typealias Handler<Event> = @MainActor (Event) -> Void
+
     /// Weakly retains subscribers for one kind of core event while their owner lives.
     @MainActor
     final class Followers<Event> {
         private struct Follower {
             weak var owner: AnyObject?
-            let handler: @MainActor (Event) -> Void
+            let handler: Handler<Event>
         }
 
         private var followers: [Follower] = []
 
-        func follow(_ owner: AnyObject, _ handler: @escaping @MainActor (Event) -> Void) {
+        func follow(_ owner: AnyObject, _ handler: @escaping Handler<Event>) {
             followers.removeAll { $0.owner == nil }
             followers.append(Follower(owner: owner, handler: handler))
         }
 
         func send(_ events: [Event]) {
+            guard !followers.isEmpty, !events.isEmpty else { return }
             followers.removeAll { $0.owner == nil }
             let alive = followers
             for event in events { for follower in alive { follower.handler(event) } }
@@ -55,12 +58,10 @@ final class OhmKernel {
     @ObservationIgnored nonisolated let handle: UInt64
     @ObservationIgnored private let wake = CoreWakeRelay()
     private let changeFollowers = Followers<[Change]>()
-    private let appearanceFollowers = Followers<DeviceAppearance>()
     @ObservationIgnored var saveWaiters: [(revision: Int64, continuation: CheckedContinuation<Void, Never>)] = []
     private let cloudDeliveryFollowers = Followers<Void>()
     private let sitePermissionFollowers = Followers<SitePermissionsChanged>()
     private let siteZoomFollowers = Followers<SiteZoomChanged>()
-    private let notificationAccessFollowers = Followers<Void>()
     private let promptFollowers = Followers<any CorePromptChange>()
     private let downloadFollowers = Followers<DownloadState>()
     private let downloadStartFollowers = Followers<DownloadStarted>()
@@ -72,10 +73,10 @@ final class OhmKernel {
     private let windowAdoptionFollowers = Followers<OfferedWindowAdopted>()
     private let transientCloseFollowers = Followers<TransientPageClosed>()
     private let providerSignInFollowers = Followers<SignedInWithProvider>()
-    @ObservationIgnored private var closeWaiters: [UUID: @MainActor (Bool) -> Void] = [:]
+    @ObservationIgnored private var closeWaiters: [UUID: Handler<Bool>] = [:]
     @ObservationIgnored private(set) var isQuitting = false
-    @ObservationIgnored private var dataDeletionWaiters: [UUID: @MainActor (Bool) -> Void] = [:]
-    @ObservationIgnored private var websiteDataWaiters: [UUID: @MainActor (WebsiteDataRead?) -> Void] = [:]
+    @ObservationIgnored private var dataDeletionWaiters: [UUID: Handler<Bool>] = [:]
+    @ObservationIgnored private var websiteDataWaiters: [UUID: Handler<WebsiteDataRead?>] = [:]
     #if DEBUG || OHM_TEST_FIXTURES
         @ObservationIgnored var batchApplied: (([Change]) -> Void)?
     #endif
@@ -139,8 +140,7 @@ final class OhmKernel {
     // MARK: - Actions - Closing
 
     func prepareToClose(
-        _ request: some CloseRequest, refused: (@MainActor (Rejection) -> Void)? = nil,
-        completion: @escaping @MainActor (Bool) -> Void
+        _ request: some CloseRequest, refused: Handler<Rejection>? = nil, completion: @escaping Handler<Bool>
     ) {
         let quits = request.quits
         if quits { isQuitting = true }
@@ -152,12 +152,12 @@ final class OhmKernel {
             try send(request)
         } catch {
             let waiter = closeWaiters.removeValue(forKey: request.requestID)
-            guard let refused else {
+            if let refused {
+                if quits { isQuitting = false }
+                refused(error)
+            } else {
                 waiter?(false)
-                return
             }
-            if quits { isQuitting = false }
-            refused(error)
         }
     }
 
@@ -171,8 +171,7 @@ final class OhmKernel {
     }
 
     private func awaitRequest<T: Sendable>(
-        _ request: some Intent, id: UUID,
-        waiters: ReferenceWritableKeyPath<OhmKernel, [UUID: @MainActor (T) -> Void]>,
+        _ request: some Intent, id: UUID, waiters: ReferenceWritableKeyPath<OhmKernel, [UUID: Handler<T>]>,
         fallback: T, onRefused: ((Rejection) -> Void)? = nil
     ) async -> T {
         await withCheckedContinuation { continuation in
@@ -274,24 +273,22 @@ final class OhmKernel {
         var batch = CoreChangeBatch()
         for change in changes { change.apply(to: self, in: &batch) }
         state.finishBatch()
-        if batch.notificationAccessChanged { notificationAccessFollowers.send([()]) }
         if !batch.pageRecords.isEmpty { engines.recordsApplied(batch.pageRecords) }
-        if !batch.permissionChanges.isEmpty { sitePermissionFollowers.send(batch.permissionChanges) }
-        if !batch.siteZoomChanges.isEmpty { siteZoomFollowers.send(batch.siteZoomChanges) }
-        if !batch.prompts.isEmpty { promptFollowers.send(batch.prompts) }
-        if !batch.downloads.isEmpty { downloadFollowers.send(batch.downloads) }
-        if !batch.startedDownloads.isEmpty { downloadStartFollowers.send(batch.startedDownloads) }
-        if !batch.unloadedPages.isEmpty { unloadFollowers.send(batch.unloadedPages) }
-        if !batch.putAwayPages.isEmpty { putAwayFollowers.send(batch.putAwayPages) }
+        sitePermissionFollowers.send(batch.permissionChanges)
+        siteZoomFollowers.send(batch.siteZoomChanges)
+        promptFollowers.send(batch.prompts)
+        downloadFollowers.send(batch.downloads)
+        downloadStartFollowers.send(batch.startedDownloads)
+        unloadFollowers.send(batch.unloadedPages)
+        putAwayFollowers.send(batch.putAwayPages)
         // Rehost on the new engine before notifying followers.
         if !batch.movedPages.isEmpty { engines.pagesMoved(batch.movedPages) }
-        if !batch.rehostedPages.isEmpty { rehostFollowers.send(batch.rehostedPages) }
-        if !batch.adoptedPages.isEmpty { adoptionFollowers.send(batch.adoptedPages) }
-        if !batch.broughtForward.isEmpty { broughtForwardFollowers.send(batch.broughtForward) }
-        if !batch.adoptedWindows.isEmpty { windowAdoptionFollowers.send(batch.adoptedWindows) }
-        if !batch.closedTransientPages.isEmpty { transientCloseFollowers.send(batch.closedTransientPages) }
-        if !batch.providerSignIns.isEmpty { providerSignInFollowers.send(batch.providerSignIns) }
-        if let appearance = batch.deviceAppearance { appearanceFollowers.send([appearance]) }
+        rehostFollowers.send(batch.rehostedPages)
+        adoptionFollowers.send(batch.adoptedPages)
+        broughtForwardFollowers.send(batch.broughtForward)
+        windowAdoptionFollowers.send(batch.adoptedWindows)
+        transientCloseFollowers.send(batch.closedTransientPages)
+        providerSignInFollowers.send(batch.providerSignIns)
         if !changes.isEmpty { changeFollowers.send([changes]) }
         #if DEBUG || OHM_TEST_FIXTURES
             batchApplied?(changes)
@@ -304,66 +301,43 @@ final class OhmKernel {
         for read in batch.websiteDataRead { websiteDataWaiters.removeValue(forKey: read.requestID)?(read) }
     }
 
-    func followSitePermissions(_ owner: AnyObject, _ handler: @escaping @MainActor (SitePermissionsChanged) -> Void) {
+    func followSitePermissions(_ owner: AnyObject, _ handler: @escaping Handler<SitePermissionsChanged>) {
         sitePermissionFollowers.follow(owner, handler)
     }
-
-    func followSiteZoom(_ owner: AnyObject, _ handler: @escaping @MainActor (SiteZoomChanged) -> Void) {
+    func followSiteZoom(_ owner: AnyObject, _ handler: @escaping Handler<SiteZoomChanged>) {
         siteZoomFollowers.follow(owner, handler)
     }
-
-    func followNotificationAccess(_ owner: AnyObject, _ handler: @escaping @MainActor () -> Void) {
-        notificationAccessFollowers.follow(owner) { _ in handler() }
-    }
-
     func followPrompts(_ host: some CorePromptHost) {
-        promptFollowers.follow(host) { [weak host] prompt in
-            guard let host else { return }
-            prompt.present(on: host)
-        }
+        promptFollowers.follow(host) { [weak host] prompt in if let host { prompt.present(on: host) } }
     }
-
-    func followDownloads(_ owner: AnyObject, _ handler: @escaping @MainActor (DownloadState) -> Void) {
+    func followDownloads(_ owner: AnyObject, _ handler: @escaping Handler<DownloadState>) {
         downloadFollowers.follow(owner, handler)
     }
-
-    func followStartedDownloads(_ owner: AnyObject, _ handler: @escaping @MainActor (DownloadStarted) -> Void) {
+    func followStartedDownloads(_ owner: AnyObject, _ handler: @escaping Handler<DownloadStarted>) {
         downloadStartFollowers.follow(owner, handler)
     }
-
-    func followUnloadedPages(_ owner: AnyObject, _ handler: @escaping @MainActor (PageUnloaded) -> Void) {
+    func followUnloadedPages(_ owner: AnyObject, _ handler: @escaping Handler<PageUnloaded>) {
         unloadFollowers.follow(owner, handler)
     }
-
-    func followPutAwayPages(_ owner: AnyObject, _ handler: @escaping @MainActor (TabPagePutAway) -> Void) {
+    func followPutAwayPages(_ owner: AnyObject, _ handler: @escaping Handler<TabPagePutAway>) {
         putAwayFollowers.follow(owner, handler)
     }
-
-    func followRehostedPages(_ owner: AnyObject, _ handler: @escaping @MainActor (PageRehosted) -> Void) {
+    func followRehostedPages(_ owner: AnyObject, _ handler: @escaping Handler<PageRehosted>) {
         rehostFollowers.follow(owner, handler)
     }
-
-    func followProviderSignIns(_ owner: AnyObject, _ handler: @escaping @MainActor (SignedInWithProvider) -> Void) {
+    func followProviderSignIns(_ owner: AnyObject, _ handler: @escaping Handler<SignedInWithProvider>) {
         providerSignInFollowers.follow(owner, handler)
     }
-
-    func followAdoptedPages(_ owner: AnyObject, _ handler: @escaping @MainActor (OfferedPageAdopted) -> Void) {
+    func followAdoptedPages(_ owner: AnyObject, _ handler: @escaping Handler<OfferedPageAdopted>) {
         adoptionFollowers.follow(owner, handler)
     }
-
-    func followAdoptedWindows(_ owner: AnyObject, _ handler: @escaping @MainActor (OfferedWindowAdopted) -> Void) {
+    func followAdoptedWindows(_ owner: AnyObject, _ handler: @escaping Handler<OfferedWindowAdopted>) {
         windowAdoptionFollowers.follow(owner, handler)
     }
-
-    func followClosedTransientPages(
-        _ owner: AnyObject, _ handler: @escaping @MainActor (TransientPageClosed) -> Void
-    ) {
+    func followClosedTransientPages(_ owner: AnyObject, _ handler: @escaping Handler<TransientPageClosed>) {
         transientCloseFollowers.follow(owner, handler)
     }
-
-    func followWindowsBroughtForward(
-        _ owner: AnyObject, _ handler: @escaping @MainActor (WindowBroughtForward) -> Void
-    ) {
+    func followWindowsBroughtForward(_ owner: AnyObject, _ handler: @escaping Handler<WindowBroughtForward>) {
         broughtForwardFollowers.follow(owner, handler)
     }
 
@@ -436,12 +410,16 @@ final class OhmKernel {
     }
 
     nonisolated static func buildBug(_ status: ohm_status_t, _ action: String) -> Never {
-        let names = [
-            OHM_INVALID_MESSAGE: "INVALID_MESSAGE", OHM_INVALID_HANDLE: "INVALID_HANDLE",
-            OHM_VERSION_MISMATCH: "VERSION_MISMATCH", OHM_INTERNAL_ERROR: "INTERNAL_ERROR",
-            OHM_INVALID_ARGUMENT: "INVALID_ARGUMENT", OHM_LIMIT_EXCEEDED: "LIMIT_EXCEEDED",
-        ]
-        let name = names[status] ?? "status \(status)"
+        let name: String =
+            switch status {
+            case OHM_INVALID_MESSAGE: "INVALID_MESSAGE"
+            case OHM_INVALID_HANDLE: "INVALID_HANDLE"
+            case OHM_VERSION_MISMATCH: "VERSION_MISMATCH"
+            case OHM_INTERNAL_ERROR: "INTERNAL_ERROR"
+            case OHM_INVALID_ARGUMENT: "INVALID_ARGUMENT"
+            case OHM_LIMIT_EXCEEDED: "LIMIT_EXCEEDED"
+            default: "status \(status)"
+            }
         preconditionFailure(
             "The core could not \(action): \(name). The app and its core were built from different contracts; rebuild both."
         )
@@ -480,10 +458,7 @@ private final class CoreWakeRelay: Sendable {
 
     func schedule() {
         let teardownHandle = stateLock.withLock { destroyHandle }
-        if teardownHandle != 0 {
-            drainFinalChanges(handle: teardownHandle)
-            return
-        }
+        if teardownHandle != 0 { return drainFinalChanges(handle: teardownHandle) }
         guard !isScheduled.exchange(true, ordering: .acquiringAndReleasing) else { return }
         DispatchQueue.main.async { [self] in
             isScheduled.store(false, ordering: .releasing)
