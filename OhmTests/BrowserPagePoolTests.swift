@@ -48,10 +48,15 @@ final class BrowserPagePoolTests: XCTestCase {
         if #available(macOS 15.4, *) {
             XCTAssertNil(configuration.webExtensionController)
         }
-        // Order of script install is not the contract; page-world shims use a per-install handshake nonce.
-        let pageWorldScripts = scriptSources.filter {
+        // Order of script install is not the contract; page-world shims pair a per-install handshake preamble
+        // with a static shared body so WebKit can cache compiled bytecode across tabs.
+        let pageWorldPreambles = scriptSources.filter {
             ($0.contains("ohm-popup-hs-") && !$0.contains("__ohmBlockedPopupRelayInstalled"))
                 || ($0.contains("ohm-geo-hs-") && !$0.contains("__ohmGeolocationRelayInstalled"))
+        }
+        let pageWorldBodies = scriptSources.filter {
+            ($0.contains("ohm-popup-init") && !$0.contains("ohm-popup-hs-"))
+                || ($0.contains("ohm-geo-init") && !$0.contains("ohm-geo-hs-"))
         }
         let requiredSources = [
             BrowserPictureInPictureScript.source, WebKitMediaActivityBridge.source,
@@ -70,10 +75,13 @@ final class BrowserPagePoolTests: XCTestCase {
             "Private pages allow browsing bridges, including link pulls and ad blocking, without credential or "
                 + "extension scripts. Local note rendering attaches lazily on file navigations."
         )
-        XCTAssertEqual(scriptSources.count, 11)
-        XCTAssertEqual(pageWorldScripts.count, 2)
+        XCTAssertEqual(scriptSources.count, 13)
+        XCTAssertEqual(pageWorldPreambles.count, 2)
+        XCTAssertEqual(pageWorldBodies.count, 2)
         XCTAssertTrue(
-            pageWorldScripts.allSatisfy { !$0.contains("messageHandlers") && !$0.contains("globalThis.__ohm") })
+            (pageWorldPreambles + pageWorldBodies).allSatisfy {
+                !$0.contains("messageHandlers") && !$0.contains("globalThis.__ohm")
+            })
 
         present(pool, tab: secondTab.id, in: secondSpace.id)
         let secondStore = try XCTUnwrap(pool.activePage).webView.configuration.websiteDataStore
