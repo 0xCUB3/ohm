@@ -852,4 +852,55 @@ struct OhmWorkspaceServiceTests {
         #expect(detached.exitCode == 0)
         #expect(Date().timeIntervalSince(start) < 2.5)
     }
+
+    @Test("workspace_run kills backgrounded descendants in the process group on normal exit")
+    func sandboxedRunKillsDescendantsOnExit() async throws {
+        let box = try Sandbox()
+        defer { box.remove() }
+        let root = try box.folder("Projects/app")
+        box.store.approve(root)
+        let dispatcher = box.dispatcher()
+        await dispatcher.workspaceService.setPreboundWorkspace(root)
+
+        let run = await call(dispatcher, "workspace_run", ["command": "(sleep 0.3; echo leaked > leak.txt) & echo ok"])
+        #expect(!run.isError)
+        #expect(run.json["exitCode"] as? Int == 0)
+        #expect((run.json["stdout"] as? String ?? "").contains("ok"))
+        try await Task.sleep(for: .milliseconds(500))
+        #expect(!FileManager.default.fileExists(atPath: root + "/leak.txt"))
+    }
+
+    @Test("workspace_write refuses full overwrite after truncated default read while oldText edit still works")
+    func writeRefusesOverwriteAfterTruncatedRead() async throws {
+        let box = try Sandbox()
+        defer { box.remove() }
+        let line = String(repeating: "a", count: 99) + "\n"
+        let original = "MARKER_START\n" + String(repeating: line, count: 550) + "MARKER_END\n"
+        #expect(original.utf8.count > OhmWorkspaceService.maxDefaultReadBytes)
+        let root = try box.folder("Projects/app", files: ["large.txt": original])
+        box.store.approve(root)
+        let dispatcher = box.dispatcher()
+        await dispatcher.workspaceService.setPreboundWorkspace(root)
+
+        let read = await call(dispatcher, "workspace_read", ["path": "large.txt"])
+        #expect(read.json["truncated"] as? Bool == true)
+        let snapshot = try #require(await dispatcher.workspaceService.fileSnapshots[root + "/large.txt"])
+        #expect(!snapshot.isComplete)
+
+        let overwrite = await call(dispatcher, "workspace_write", ["path": "large.txt", "content": "short"])
+        #expect(overwrite.isError)
+        #expect(errorText(overwrite) == WorkspaceError.partialReadBeforeOverwrite("large.txt").description)
+        #expect(try String(contentsOfFile: root + "/large.txt", encoding: .utf8) == original)
+
+        let edited = await call(
+            dispatcher, "workspace_write",
+            ["path": "large.txt", "oldText": "MARKER_START", "newText": "MARKER_UPDATED"])
+        #expect(!edited.isError)
+        let afterEdit = try String(contentsOfFile: root + "/large.txt", encoding: .utf8)
+        #expect(afterEdit.hasPrefix("MARKER_UPDATED\n") && afterEdit.hasSuffix("MARKER_END\n"))
+
+        let overwriteAfterEdit = await call(dispatcher, "workspace_write", ["path": "large.txt", "content": "short"])
+        #expect(overwriteAfterEdit.isError)
+        #expect(errorText(overwriteAfterEdit) == WorkspaceError.partialReadBeforeOverwrite("large.txt").description)
+    }
 }

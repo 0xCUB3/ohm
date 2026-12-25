@@ -648,7 +648,8 @@ public enum SubprocessLifecycle {
         stdinData: Data? = nil,
         timeoutSeconds: TimeInterval,
         maxOutputBytes: Int = 64 * 1024,
-        headBytes: Int? = nil
+        headBytes: Int? = nil,
+        terminateProcessGroupOnExit: Bool = false
     ) async -> CapturedResult {
         if Task.isCancelled { return .failure(cancelled: true) }
         let pidBox = LivePIDBox()
@@ -690,13 +691,31 @@ public enum SubprocessLifecycle {
                     var timedOut = false
                     var cancelled = false
                     while true {
-                        let waited = waitpid(child.pid, &status, WNOHANG)
-                        if waited == child.pid || (waited < 0 && errno == ECHILD) {
-                            if waited < 0 { status = 0 }
-                            markExited(child.pid)
-                            break
+                        if terminateProcessGroupOnExit {
+                            var info = siginfo_t()
+                            let peeked = waitid(P_PID, id_t(child.pid), &info, WEXITED | WNOHANG | WNOWAIT)
+                            if peeked == 0 && info.si_pid == child.pid {
+                                status =
+                                    info.si_code == CLD_EXITED
+                                    ? (info.si_status & 0xff) << 8 : info.si_status & 0x7f
+                                terminateProcessGroup(pid: child.pid)
+                                break
+                            }
+                            if peeked < 0 && errno == ECHILD {
+                                status = 0
+                                markExited(child.pid)
+                                break
+                            }
+                            if peeked < 0 && errno == EINTR { continue }
+                        } else {
+                            let waited = waitpid(child.pid, &status, WNOHANG)
+                            if waited == child.pid || (waited < 0 && errno == ECHILD) {
+                                if waited < 0 { status = 0 }
+                                markExited(child.pid)
+                                break
+                            }
+                            if waited < 0 && errno == EINTR { continue }
                         }
-                        if waited < 0 && errno == EINTR { continue }
                         if cancelledFlag.withLock({ $0 }) {
                             cancelled = true
                             terminateProcessGroup(pid: child.pid)
@@ -710,7 +729,7 @@ public enum SubprocessLifecycle {
                         usleep(10_000)
                     }
                     pidBox.clear(ifMatching: child.pid)
-                    if timedOut || cancelled {
+                    if timedOut || cancelled || terminateProcessGroupOnExit {
                         stdout.stopReading()
                         stderr.stopReading()
                     }

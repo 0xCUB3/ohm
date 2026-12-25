@@ -194,6 +194,11 @@ private struct HeldFileLock: Sendable {
     let fd: Int32
     let owner, path: String
 }
+private enum AVDVerification: Sendable, Equatable {
+    case matched
+    case mismatched(actual: String)
+    case unavailable
+}
 
 // `Darwin.flock` resolves to `struct flock` in Swift; bind libc `flock(2)` directly.
 @_silgen_name("flock")
@@ -652,12 +657,15 @@ public actor OhmDeviceController: OhmDeviceSurfaceProvider {
     public func openDevice(id: String, owner: String = "default") async throws -> OhmDeviceOpenResult {
         let device = try await requireDevice(id: id, allowCached: false)
         if Self.isUnsupportedPhysicalApple(device) { throw Self.unsupportedOpen(device) }
-        if let (existingID, existingLease) = existingLeaseEntry(matching: device.id),
-            !(await matchesExpectedAVD(lockKey: existingLease.lockKey, device: device))
-        {
-            clearDeviceState(id: existingID, lockKey: existingLease.lockKey)
-            activeLeases.removeValue(forKey: existingID)
-            releaseLocks(existingID, existingLease.lockKey)
+        if let (existingID, existingLease) = existingLeaseEntry(matching: device.id) {
+            switch await verifyExpectedAVD(lockKey: existingLease.lockKey, device: device) {
+            case .matched, .unavailable:
+                break
+            case .mismatched:
+                clearDeviceState(id: existingID, lockKey: existingLease.lockKey)
+                activeLeases.removeValue(forKey: existingID)
+                releaseLocks(existingID, existingLease.lockKey)
+            }
         }
         let transferredKey = try transferDockLeaseIfSoleOwner(matching: device.id, to: owner)
         let persistedKey = await verifiedPersistedLockKey(for: device, extra: [id])
@@ -830,10 +838,15 @@ public actor OhmDeviceController: OhmDeviceSurfaceProvider {
         let isOwned = bootedByOhm.contains(key) || bootedByOhm.contains(updated.lockKey)
         if isOwned && (forceShutdown || !updated.hasAnyHolder) {
             let didShutdown: Bool
-            if let device = try? await requireDevice(id: key),
-                await matchesExpectedAVD(lockKey: updated.lockKey, device: device)
-            {
-                didShutdown = await shutdownDevice(device)
+            if let device = try? await requireDevice(id: key) {
+                switch await verifyExpectedAVD(lockKey: updated.lockKey, device: device) {
+                case .matched:
+                    didShutdown = await shutdownDevice(device)
+                case .mismatched:
+                    didShutdown = false
+                case .unavailable:
+                    return false
+                }
             } else {
                 didShutdown = false
             }
@@ -880,11 +893,19 @@ public actor OhmDeviceController: OhmDeviceSurfaceProvider {
         if device == nil { device = try? await requireDevice(id: targetID) }
         var didShutdown = false
         if let device {
-            if let lockKey = record.lockKey, !(await matchesExpectedAVD(lockKey: lockKey, device: device)) {
-                try? FileManager.default.removeItem(at: url)
-                return false
+            if let lockKey = record.lockKey {
+                switch await verifyExpectedAVD(lockKey: lockKey, device: device) {
+                case .matched:
+                    didShutdown = await shutdownDevice(device)
+                case .mismatched:
+                    try? FileManager.default.removeItem(at: url)
+                    return false
+                case .unavailable:
+                    return false
+                }
+            } else {
+                didShutdown = await shutdownDevice(device)
             }
-            didShutdown = await shutdownDevice(device)
         }
         clearDeviceState(id: device?.id ?? targetID, lockKey: record.lockKey ?? id)
         if targetID != id { clearDeviceState(id: id, lockKey: record.lockKey ?? id) }
@@ -913,10 +934,15 @@ public actor OhmDeviceController: OhmDeviceSurfaceProvider {
             bootedByOhm.contains(id) || bootedByOhm.contains(lockKey)
         else { return }
         cancelIdleShutdown(for: id)
-        if let device = try? await requireDevice(id: id),
-            await matchesExpectedAVD(lockKey: lockKey, device: device)
-        {
-            await shutdownDevice(device)
+        if let device = try? await requireDevice(id: id) {
+            switch await verifyExpectedAVD(lockKey: lockKey, device: device) {
+            case .matched:
+                await shutdownDevice(device)
+            case .mismatched:
+                break
+            case .unavailable:
+                return
+            }
         }
         clearDeviceState(id: id, lockKey: lockKey)
         activeLeases.removeValue(forKey: id)
@@ -1029,29 +1055,33 @@ public actor OhmDeviceController: OhmDeviceSurfaceProvider {
         findPersistedLockURLs(matching: candidates).first
     }
 
-    private func matchesExpectedAVD(lockKey: String, device: OhmDeviceInfo) async -> Bool {
+    private func verifyExpectedAVD(lockKey: String, device: OhmDeviceInfo) async -> AVDVerification {
         guard lockKey.hasPrefix("avd:"), device.platform == .android, device.id.hasPrefix("emulator-") else {
-            return true
+            return .matched
         }
         let expectedAVD = String(lockKey.dropFirst(4))
         guard let adb = androidToolchain().adbPath,
             let nameOut = try? await commandRunner(adb, ["-s", device.id, "emu", "avd", "name"], nil),
-            nameOut.exitCode == 0
-        else { return false }
-        return Self.parseAdbAVDName(nameOut.stdoutString) == expectedAVD
+            nameOut.exitCode == 0,
+            let actualAVD = Self.parseAdbAVDName(nameOut.stdoutString)
+        else { return .unavailable }
+        return actualAVD == expectedAVD ? .matched : .mismatched(actual: actualAVD)
     }
 
     private func verifiedPersistedLockKey(for device: OhmDeviceInfo, extra: [String] = []) async -> String? {
         let candidates = Self.lockCandidates(for: device, extra: extra)
         for url in findPersistedLockURLs(matching: candidates) {
-            guard let record = readLock(at: url) else { continue }
-            if let lockKey = record.lockKey, !(await matchesExpectedAVD(lockKey: lockKey, device: device)) {
+            guard let record = readLock(at: url), let lockKey = record.lockKey else { continue }
+            switch await verifyExpectedAVD(lockKey: lockKey, device: device) {
+            case .matched:
+                return lockKey
+            case .mismatched:
                 if record.pid == currentPID || !isProcessAlive(record.pid) {
                     try? FileManager.default.removeItem(at: url)
                 }
+            case .unavailable:
                 continue
             }
-            return record.lockKey
         }
         return nil
     }
@@ -1212,10 +1242,23 @@ public actor OhmDeviceController: OhmDeviceSurfaceProvider {
 
     private func ensureLeaseForAction(device: OhmDeviceInfo, owner: String) async throws {
         if let lease = activeLeases[device.id] {
-            if !(await matchesExpectedAVD(lockKey: lease.lockKey, device: device)) {
+            switch await verifyExpectedAVD(lockKey: lease.lockKey, device: device) {
+            case .matched:
+                break
+            case .mismatched(let actual):
+                let expectedAVD = String(lease.lockKey.dropFirst(4))
                 clearDeviceState(id: device.id, lockKey: lease.lockKey)
                 activeLeases.removeValue(forKey: device.id)
                 releaseLocks(device.id, lease.lockKey)
+                throw OhmDeviceError.commandFailed(
+                    command: "device_act", exitCode: 1,
+                    stderr:
+                        "Android emulator '\(device.id)' now hosts AVD '\(actual)' instead of expected '\(expectedAVD)'; re-open the target device."
+                )
+            case .unavailable:
+                throw OhmDeviceError.commandFailed(
+                    command: "device_act", exitCode: 1,
+                    stderr: "Could not verify running AVD identity for '\(device.id)' via adb.")
             }
         }
         if let lease = activeLeases[device.id] {

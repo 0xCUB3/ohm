@@ -805,7 +805,7 @@ struct NewMCPToolTests {
     }
 
     @Test(
-        "Compact external MCP catalog serves core tools, omits false annotations, and supports tool_search + tool_call"
+        "Compact external MCP catalog serves core tools, omits false annotations on read-only tools, and supports tool_search + tool_call"
     )
     func compactExternalMCPCatalogAndAnnotations() async throws {
         try await withTempDir("ext-compact") { dir in
@@ -825,7 +825,10 @@ struct NewMCPToolTests {
             #expect(names == AgentToolCatalog.coreToolNames.intersection(AgentToolCatalog.mcpToolNames))
             #expect(!names.contains("delegate_task") && !names.contains("browser_console"))
             let openTool = try #require(tools.first { $0["name"] as? String == "browser_open" })
-            #expect(openTool["annotations"] == nil)
+            let openAnnotations = try #require(openTool["annotations"] as? [String: Any])
+            #expect(openAnnotations["readOnlyHint"] == nil)
+            #expect(openAnnotations["destructiveHint"] as? Bool == false)
+            #expect(openAnnotations["openWorldHint"] as? Bool == false)
             let tabsTool = try #require(tools.first { $0["name"] as? String == "browser_tabs" })
             let tabsAnnotations = try #require(tabsTool["annotations"] as? [String: Any])
             #expect(tabsAnnotations["readOnlyHint"] as? Bool == true)

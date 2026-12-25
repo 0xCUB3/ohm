@@ -74,8 +74,9 @@ public struct FileFingerprint: Sendable, Equatable, Codable {
     public let version: Version
     public let sha256: String
     public let truncated: Bool
+    public let isComplete: Bool
 
-    init(_ info: stat, bytes: Data) {
+    init(_ info: stat, bytes: Data, isComplete: Bool = true) {
         version = Version(info)
         let digest = SHA256.hash(data: bytes.prefix(OhmWorkspaceService.maxReadBytes))
         var hex = [UInt8]()
@@ -86,6 +87,11 @@ public struct FileFingerprint: Sendable, Equatable, Codable {
         }
         sha256 = String(decoding: hex, as: UTF8.self)
         truncated = bytes.count > OhmWorkspaceService.maxReadBytes
+        self.isComplete = isComplete && !truncated
+    }
+
+    public func matchesContent(of other: FileFingerprint) -> Bool {
+        version == other.version && sha256 == other.sha256 && truncated == other.truncated
     }
 }
 
@@ -136,6 +142,7 @@ public enum WorkspaceError: Error, Sendable, Equatable, CustomStringConvertible 
     case conflict
     case deletedSinceRead
     case readBeforeOverwrite(String)
+    case partialReadBeforeOverwrite(String)
     case workspaceReplaced(String)
     case existingProjectNotFound
     case sandboxUnavailable
@@ -160,6 +167,8 @@ public enum WorkspaceError: Error, Sendable, Equatable, CustomStringConvertible 
         case .deletedSinceRead: "Conflict: file was deleted on disk since last read."
         case .readBeforeOverwrite(let path):
             "Read \(path) with workspace_read (or pass expectedSha256) before overwriting it."
+        case .partialReadBeforeOverwrite(let path):
+            "\(path) was only partially read with workspace_read. Edit it with oldText/newText, or read the full file with startLine/endLine (or pass expectedSha256) before overwriting it."
         case .workspaceReplaced(let path): "The workspace folder \(path) was moved or replaced; locate it again."
         case .existingProjectNotFound:
             "The existing-project lookup found no folder, so workspace_create won't make a new one in its place. "
@@ -517,17 +526,18 @@ public actor OhmWorkspaceService {
             throw WorkspaceError.notFound(path)
         }
         let bytes = try Self.readPrefix(file, limit: Self.maxReadBytes + 1, raw: path)
-        let fingerprint = FileFingerprint(info, bytes: bytes)
+        let baseFingerprint = FileFingerprint(info, bytes: bytes)
         let absolute = root + "/" + components.joined(separator: "/")
-        fileSnapshots[absolute] = fingerprint
         var content = String(decoding: bytes.prefix(Self.maxReadBytes), as: UTF8.self)
         let lines = content.split(separator: "\n", omittingEmptySubsequences: false)
-        var truncated = fingerprint.truncated
+        var truncated = baseFingerprint.truncated
         var nextStartLine: Int?
+        let isComplete: Bool
         if startLine != nil || endLine != nil {
             let first = max(1, startLine ?? 1) - 1
             let last = min(endLine ?? lines.count, lines.count)
             content = first < last ? lines[first..<last].joined(separator: "\n") : ""
+            isComplete = !baseFingerprint.truncated && first == 0 && last >= lines.count
         } else {
             let hasMoreLines = lines.count > Self.maxDefaultReadLines
             let joined = hasMoreLines ? lines[..<Self.maxDefaultReadLines].joined(separator: "\n") : content
@@ -542,7 +552,10 @@ public actor OhmWorkspaceService {
                 truncated = true
                 nextStartLine = Self.maxDefaultReadLines + 1
             }
+            isComplete = !truncated
         }
+        let fingerprint = FileFingerprint(info, bytes: bytes, isComplete: isComplete)
+        fileSnapshots[absolute] = fingerprint
         return WorkspaceReadResult(
             path: absolute, relativePath: components.joined(separator: "/"), content: content,
             sha256: fingerprint.sha256, lineCount: lines.count, truncated: truncated, nextStartLine: nextStartLine)
@@ -592,8 +605,11 @@ public actor OhmWorkspaceService {
             guard snapshot != nil || expected != nil else { throw WorkspaceError.readBeforeOverwrite(path) }
             let bytes = try Self.readPrefix(file, limit: Self.maxReadBytes + 1, raw: path)
             let fingerprint = FileFingerprint(info, bytes: bytes)
-            if let snapshot, snapshot != fingerprint { throw WorkspaceError.conflict }
+            if let snapshot, !snapshot.matchesContent(of: fingerprint) { throw WorkspaceError.conflict }
             if let expected, expected != fingerprint.sha256 { throw WorkspaceError.conflict }
+            if oldText == nil, expected == nil, let snapshot, !snapshot.isComplete {
+                throw WorkspaceError.partialReadBeforeOverwrite(path)
+            }
             current = (info, bytes)
         } else if snapshot != nil || expected != nil {
             throw WorkspaceError.deletedSinceRead
@@ -624,7 +640,8 @@ public actor OhmWorkspaceService {
         }
 
         let written = try Self.replaceAtomically(name, in: parent, with: data, replacing: current?.info, raw: path)
-        let fingerprint = FileFingerprint(written, bytes: data.prefix(Self.maxReadBytes + 1))
+        let isComplete = oldText == nil ? data.count <= Self.maxReadBytes : (snapshot?.isComplete ?? false)
+        let fingerprint = FileFingerprint(written, bytes: data.prefix(Self.maxReadBytes + 1), isComplete: isComplete)
         fileSnapshots[absolute] = fingerprint
         return WorkspaceWriteResult(
             path: absolute, relativePath: components.joined(separator: "/"), sha256: fingerprint.sha256,
@@ -1294,7 +1311,8 @@ public actor OhmWorkspaceService {
             environment: sandboxEnvironment(workspace: directory, temporary: scratch),
             timeoutSeconds: timeout,
             maxOutputBytes: outputCap,
-            headBytes: headBytes)
+            headBytes: headBytes,
+            terminateProcessGroupOnExit: true)
         guard res.spawnError == nil else { throw WorkspaceError.io("Could not start the command") }
         guard !res.cancelled, !Task.isCancelled else { throw WorkspaceError.cancelled }
         return WorkspaceRunResult(

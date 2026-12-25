@@ -220,9 +220,16 @@ public enum OhmMCPProtocol {
                 "inputSchema": schema,
             ]
             var annotations: [String: Any] = [:]
-            if def.isReadOnly { annotations["readOnlyHint"] = true }
-            if def.isDestructive { annotations["destructiveHint"] = true }
-            if def.isIdempotent { annotations["idempotentHint"] = true }
+            if def.isReadOnly {
+                annotations["readOnlyHint"] = true
+                if def.isDestructive { annotations["destructiveHint"] = true }
+                if def.isIdempotent { annotations["idempotentHint"] = true }
+            } else {
+                // MCP defaults destructiveHint and openWorldHint to true when omitted.
+                annotations["destructiveHint"] = def.isDestructive
+                annotations["openWorldHint"] = false
+                if def.isIdempotent { annotations["idempotentHint"] = true }
+            }
             if !annotations.isEmpty { tool["annotations"] = annotations }
             return tool
         }

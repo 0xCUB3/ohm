@@ -1037,6 +1037,92 @@ struct OhmDeviceControllerTests {
         #expect(!(await tracker.commands.contains { $0.suffix(2) == ["emu", "kill"] }))
     }
 
+    @Test("act rejects mismatched reused Android serial without sending input to the new AVD")
+    func androidReusedSerialActRejectsMismatchWithoutSendingInput() async throws {
+        let dir = tempDir()
+        let tracker = CommandTracker()
+        let isBooted = TestFlag()
+        let currentAVD = TestIDs()
+        currentAVD.append("Alpha")
+        let runner: @Sendable (String, [String], Data?) async throws -> OhmCommandOutput = { exe, args, _ in
+            await tracker.record([exe] + args)
+            let active = currentAVD.values.last ?? "Alpha"
+            if args == ["devices", "-l"] {
+                let body =
+                    isBooted.value
+                    ? "List of devices attached\nemulator-5554 device model:\(active)\n"
+                    : "List of devices attached\n"
+                return self.output(body)
+            }
+            if args == ["-list-avds"] { return self.output("Alpha\nBeta\n") }
+            if args == ["-s", "emulator-5554", "emu", "avd", "name"] { return self.output("\(active)\nOK\n") }
+            if args == ["-s", "emulator-5554", "shell", "getprop", "sys.boot_completed"] { return self.output("1\n") }
+            return self.output()
+        }
+        let controller = OhmDeviceController(
+            runDirectoryURL: dir, commandRunner: runner,
+            detachedLauncher: { _, _ in isBooted.set(true) },
+            fileExists: { $0.hasSuffix("/adb") || $0.hasSuffix("/emulator") },
+            isProcessAlive: { _ in true }, currentPID: getpid())
+        let opened = try await controller.openDevice(id: "avd:Alpha", owner: "owner-a")
+        #expect(opened.device.id == "emulator-5554" && opened.bootedByOhm)
+
+        // Alpha exits and Beta takes emulator-5554.
+        currentAVD.append("Beta")
+        await #expect(throws: OhmDeviceError.self) {
+            try await controller.act(deviceID: "emulator-5554", action: .button(.home), owner: "owner-b")
+        }
+        #expect(await !controller.hasActiveLease(for: "emulator-5554"))
+        #expect(await !controller.isOwnedBoot("emulator-5554"))
+        #expect(!(await tracker.commands.contains { $0.suffix(3) == ["input", "keyevent", "KEYCODE_HOME"] }))
+    }
+
+    @Test("Transient adb failure during act throws and preserves lease and owned boot state")
+    func androidTransientAdbFailurePreservesOwnership() async throws {
+        let dir = tempDir()
+        let tracker = CommandTracker()
+        let isBooted = TestFlag()
+        let adbFails = TestFlag()
+        let runner: @Sendable (String, [String], Data?) async throws -> OhmCommandOutput = { exe, args, _ in
+            await tracker.record([exe] + args)
+            if args == ["devices", "-l"] {
+                let body =
+                    isBooted.value
+                    ? "List of devices attached\nemulator-5554 device model:Alpha\n"
+                    : "List of devices attached\n"
+                return self.output(body)
+            }
+            if args == ["-list-avds"] { return self.output("Alpha\n") }
+            if args == ["-s", "emulator-5554", "emu", "avd", "name"] {
+                return adbFails.value ? self.output(exitCode: 1) : self.output("Alpha\nOK\n")
+            }
+            if args == ["-s", "emulator-5554", "shell", "getprop", "sys.boot_completed"] { return self.output("1\n") }
+            return self.output()
+        }
+        let controller = OhmDeviceController(
+            runDirectoryURL: dir, commandRunner: runner,
+            detachedLauncher: { _, _ in isBooted.set(true) },
+            fileExists: { $0.hasSuffix("/adb") || $0.hasSuffix("/emulator") },
+            isProcessAlive: { _ in true }, currentPID: getpid())
+        let opened = try await controller.openDevice(id: "avd:Alpha", owner: "owner-a")
+        #expect(opened.device.id == "emulator-5554" && opened.bootedByOhm)
+
+        adbFails.set(true)
+        await #expect(throws: OhmDeviceError.self) {
+            try await controller.act(deviceID: "emulator-5554", action: .button(.home), owner: "owner-a")
+        }
+        #expect(await controller.hasActiveLease(for: "emulator-5554"))
+        #expect(await controller.isOwnedBoot("emulator-5554"))
+        #expect(!(await tracker.commands.contains { $0.suffix(3) == ["input", "keyevent", "KEYCODE_HOME"] }))
+
+        // closeDevice during transient adb failure must not kill the emulator or drop ownership.
+        let closed = try await controller.closeDevice(id: "emulator-5554", owner: "owner-a", forceShutdown: true)
+        #expect(!closed)
+        #expect(await controller.hasActiveLease(for: "emulator-5554"))
+        #expect(await controller.isOwnedBoot("emulator-5554"))
+        #expect(!(await tracker.commands.contains { $0.suffix(2) == ["emu", "kill"] }))
+    }
+
     private func makeTestImageData(type uti: String) -> Data {
         let ctx = CGContext(
             data: nil, width: 2, height: 2, bitsPerComponent: 8, bytesPerRow: 0,
