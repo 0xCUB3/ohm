@@ -549,22 +549,29 @@ extension MobileBrowserRootModel {
         tabID: UUID?, supportsHandwriting: Bool, to thread: BrowserAskThread, in askStore: AskSessionStore,
         afterSubmit: () -> Void
     ) -> Bool {
-        let tabs = tabSources(askStore.attachedTabs(for: thread.id)).filter { $0.id != page?.tabID }
+        let restoredPage = page ?? askStore.attachedPage(for: thread.id)
+        let tabs = tabSources(askStore.attachedTabs(for: thread.id)).filter { $0.id != restoredPage?.tabID }
         let quotes = askStore.quotes(for: thread.id)
-        var context: BrowserAskPageContext? = page
-        if !tabs.isEmpty || !quotes.isEmpty {
-            var built = page ?? BrowserAskPageContext(link: nil, title: "")
+        let elements = askStore.elements(for: thread.id)
+        let mergedAttachments = attachments.isEmpty ? askStore.attachments(for: thread.id) : attachments
+        var context: BrowserAskPageContext? = restoredPage
+        if !tabs.isEmpty || !quotes.isEmpty || !elements.isEmpty {
+            var built = restoredPage ?? BrowserAskPageContext(link: nil, title: "")
             if !tabs.isEmpty { built.sources = tabs }
             if !quotes.isEmpty { built.quotes = quotes }
+            if !elements.isEmpty { built.elements = elements }
             context = built
         }
         guard
             askStore.submit(
-                prompt: prompt, steer: steer, in: thread.id, page: context, attachments: attachments,
+                prompt: prompt, steer: steer, in: thread.id, page: context, attachments: mergedAttachments,
                 boundTabID: browser.shownTab?.nativeView == .ask ? nil : tabID,
                 supportsHandwriting: supportsHandwriting)
         else { return false }
         askStore.setQuotes([], for: thread.id)
+        askStore.setElements([], for: thread.id)
+        if attachments.isEmpty { askStore.setAttachments([], for: thread.id) }
+        if page == nil { askStore.setAttachedPage(nil, for: thread.id) }
         afterSubmit()
         askStore.show(thread.id)
         return true
