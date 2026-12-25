@@ -439,4 +439,91 @@ public sealed unsafe class ContractCodecTests {
         Assert.Throws<WireFormatException>(() => new WireReader(new byte[] { 7 }).ReadEnum(7));
         Assert.Throws<WireFormatException>(() => new WireReader(BitConverter.GetBytes(double.NaN)).ReadDate());
     }
+
+    [Fact]
+    public void PeekTagMatchesReadTagWithoutCopying() {
+        int[] validTags = [0, 1, 127, 128, 16383, 16384, int.MaxValue];
+        foreach (int tag in validTags) {
+            byte[] encoded = AppClient.Encode(writer => writer.WriteTag(tag));
+            Assert.Equal(tag, WireReader.PeekTag(encoded));
+            Assert.Equal(tag, new WireReader(encoded).ReadTag());
+        }
+
+        Assert.Equal(-1, WireReader.PeekTag([]));
+        Assert.Equal(-1, WireReader.PeekTag([0x80]));
+        Assert.Equal(-1, WireReader.PeekTag([0x80, 0x00]));
+        Assert.Equal(-1, WireReader.PeekTag([0x80, 0x80, 0x80, 0x80, 0x08]));
+        Assert.Equal(-1, WireReader.PeekTag([0x80, 0x80, 0x80, 0x80, 0x80]));
+    }
+
+    [Fact]
+    public void PooledWireReaderIsZeroCopyAndReentrant() {
+        byte[] payload = AppClient.Encode(writer => {
+            writer.WriteInt32(42);
+            writer.WriteString("hello");
+        });
+        byte[] nested = AppClient.Encode(writer => writer.WriteString("inner"));
+
+        fixed (byte* payloadPtr = payload)
+        fixed (byte* nestedPtr = nested) {
+            var outer = WireReader.Rent(payloadPtr, payload.Length);
+            try {
+                Assert.Equal(42, outer.ReadInt32());
+                var inner = WireReader.Rent(nestedPtr, nested.Length);
+                try {
+                    Assert.NotSame(outer, inner);
+                    Assert.Equal("inner", inner.ReadString());
+                    inner.EnsureEnd();
+                } finally {
+                    inner.Return();
+                }
+                Assert.Equal("hello", outer.ReadString());
+                outer.EnsureEnd();
+            } finally {
+                outer.Return();
+            }
+        }
+    }
+
+    [Fact]
+    public void PooledWireWriterReusesWithinCapAndDropsOversizedBuffers() {
+        var first = WireWriter.Rent();
+        first.WriteString("small");
+        first.Return(clear: true);
+
+        var reused = WireWriter.Rent();
+        Assert.Same(first, reused);
+        Assert.Equal(0, reused.WrittenSpan.Length);
+
+        var nested = WireWriter.Rent();
+        Assert.NotSame(reused, nested);
+        nested.WriteBytes(new byte[WireWriter.MaximumRetainedCapacity + 1024]);
+        Assert.True(nested.Capacity > WireWriter.MaximumRetainedCapacity);
+        nested.Return(clear: false);
+
+        var afterDrop = WireWriter.Rent();
+        Assert.NotSame(nested, afterDrop);
+        Assert.True(afterDrop.Capacity <= WireWriter.MaximumRetainedCapacity);
+        afterDrop.Return(clear: false);
+        reused.Return(clear: false);
+    }
+
+    [Fact]
+    public void SensitivityClassificationProtectsSecretsAndSkipsLargeNonSecretQueries() {
+        Assert.True(Exports.IsSensitiveIntent(new AnswerAuthentication(Guid.NewGuid(), null)));
+        Assert.True(Exports.IsSensitiveIntent(new AnswerScriptDialog(Guid.NewGuid(), true, "secret")));
+        Assert.True(Exports.IsSensitiveIntent(new AnswerDownloadDestination(Guid.NewGuid(), "/tmp/a")));
+        Assert.True(Exports.IsSensitiveIntent(new MergeSyncRecords([])));
+        Assert.False(Exports.IsSensitiveIntent(new AcknowledgeDownloads(Guid.NewGuid())));
+
+        Assert.True(Exports.IsSensitiveQuery(new CredentialExport([], "ohm", "today")));
+        Assert.True(Exports.IsSensitiveQuery(new StrongPassword(new PasswordRequirements(null, null, null), PasswordStyle.Grouped)));
+        Assert.True(Exports.IsSensitiveQuery(new CardDetails("4111")));
+        Assert.True(Exports.IsSensitiveQuery(new OneTimeCode(
+            new OneTimeCodeSetup("JBSWY3DPEHPK3PXP", "Ohm", "user", OneTimeCodeAlgorithm.Sha1, 6, 30, OneTimeCodeStyle.Numeric),
+            0)));
+        Assert.False(Exports.IsSensitiveQuery(new ContentRuleListSource("easylist")));
+        Assert.False(Exports.IsSensitiveQuery(new DocumentCosmetics(Guid.NewGuid(), "https://example.test", "https://example.test", true, [], [], [])));
+        Assert.False(Exports.IsSensitiveQuery(new PageScriptlets(Guid.NewGuid(), "https://example.test", "https://example.test")));
+    }
 }

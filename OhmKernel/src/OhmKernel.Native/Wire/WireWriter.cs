@@ -6,18 +6,50 @@ namespace OhmKernel.Native;
 
 /// Writes the positional contract wire format that `WireReader` reads.
 public sealed class WireWriter {
+    #region Static Variables
+
+    /// The largest backing buffer a pooled writer keeps after returning.
+    internal const int MaximumRetainedCapacity = 256 * 1024;
+
+    [ThreadStatic]
+    private static WireWriter? cached;
+
+    #endregion
+
     #region Variables
 
     private readonly ArrayBufferWriter<byte> buffer = new();
 
     public ReadOnlySpan<byte> WrittenSpan => buffer.WrittenSpan;
 
+    internal int Capacity => buffer.Capacity;
+
     #endregion
 
-    #region Actions - Clearing
+    #region Actions - Pooling and Clearing
 
     /// Zeroes what was written and starts over.
     public void Clear() => buffer.Clear();
+
+    /// Starts over without zeroing what was written.
+    public void Reset() => buffer.ResetWrittenCount();
+
+    /// Borrows this thread's cached writer when available, otherwise allocates
+    /// a fresh one so re-entrant calls never share a buffer.
+    internal static WireWriter Rent() {
+        var writer = cached;
+        if (writer is null) return new WireWriter();
+        cached = null;
+        return writer;
+    }
+
+    /// Resets the writer, zeroing written bytes when `clear` is set, and
+    /// retains it on this thread only while its buffer stays within the cap.
+    internal void Return(bool clear) {
+        if (clear) buffer.Clear();
+        else buffer.ResetWrittenCount();
+        if (buffer.Capacity <= MaximumRetainedCapacity) cached = this;
+    }
 
     #endregion
 

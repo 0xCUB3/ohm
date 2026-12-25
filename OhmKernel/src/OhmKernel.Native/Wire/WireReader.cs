@@ -9,8 +9,8 @@ namespace OhmKernel.Native;
 /// bytes in RFC 4122 order; dates and durations are f64 seconds, dates since
 /// 1 January 2001. Every length is checked against the bytes that remain, and
 /// anything malformed throws `WireFormatException`.
-public sealed class WireReader(ReadOnlyMemory<byte> bytes) {
-    #region Variables
+public sealed unsafe class WireReader {
+    #region Static Variables
 
     public static readonly DateTimeOffset ReferenceDate = new(2001, 1, 1, 0, 0, 0, TimeSpan.Zero);
 
@@ -19,9 +19,57 @@ public sealed class WireReader(ReadOnlyMemory<byte> bytes) {
 
     private static readonly UTF8Encoding StrictUtf8 = new(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true);
 
+    [ThreadStatic]
+    private static WireReader? cached;
+
+    #endregion
+
+    #region Variables
+
+    private ReadOnlyMemory<byte> bytes;
+    private byte* pointer;
+    private int length;
     private int position;
 
-    public int Remaining => bytes.Length - position;
+    public int Remaining => length - position;
+
+    #endregion
+
+    #region Initializers
+
+    public WireReader(ReadOnlyMemory<byte> bytes) {
+        this.bytes = bytes;
+        length = bytes.Length;
+    }
+
+    private WireReader() { }
+
+    #endregion
+
+    #region Actions - Pooling
+
+    /// Borrows a reader backed directly by caller-owned native memory without
+    /// copying. The caller keeps `bytes` alive until `Return` runs.
+    internal static WireReader Rent(byte* bytes, int length) {
+        var reader = cached;
+        if (reader is not null) cached = null;
+        else reader = new WireReader();
+        reader.bytes = default;
+        reader.pointer = bytes;
+        reader.length = length;
+        reader.position = 0;
+        return reader;
+    }
+
+    /// Detaches from the backing memory and returns the reader to this
+    /// thread's cache.
+    internal void Return() {
+        bytes = default;
+        pointer = null;
+        length = 0;
+        position = 0;
+        cached = this;
+    }
 
     #endregion
 
@@ -33,11 +81,19 @@ public sealed class WireReader(ReadOnlyMemory<byte> bytes) {
     /// The tag a message starts with, read without consuming anything, or -1
     /// when its first bytes are not a tag.
     public static int PeekTag(ReadOnlySpan<byte> prefix) {
-        try {
-            return new WireReader(prefix.ToArray()).ReadTag();
-        } catch (Exception error) when (error is WireFormatException or OverflowException) {
-            return -1;
+        if (prefix.IsEmpty) return -1;
+        ulong value = 0;
+        for (int shift = 0, index = 0; shift < 35 && index < prefix.Length; shift += 7, index++) {
+            byte next = prefix[index];
+            ulong bits = (ulong)(next & 0x7f);
+            if (shift == 28 && bits > 0x07) return -1;
+            value |= bits << shift;
+            if ((next & 0x80) == 0) {
+                if (next == 0 && shift > 0) return -1;
+                return (int)value;
+            }
         }
+        return -1;
     }
 
     /// A list's count. Every element occupies at least one byte.
@@ -87,10 +143,12 @@ public sealed class WireReader(ReadOnlyMemory<byte> bytes) {
         return value <= maximum ? value : throw new WireFormatException($"The {what} {value} exceeds {maximum}.");
     }
 
-    private ReadOnlySpan<byte> Take(int length) {
-        if (length > Remaining) throw new WireFormatException("Truncated message.");
-        var span = bytes.Span.Slice(position, length);
-        position += length;
+    private ReadOnlySpan<byte> Take(int count) {
+        if (count > Remaining) throw new WireFormatException("Truncated message.");
+        var span = pointer != null
+            ? new ReadOnlySpan<byte>(pointer + position, count)
+            : bytes.Span.Slice(position, count);
+        position += count;
         return span;
     }
 
