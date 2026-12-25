@@ -574,6 +574,7 @@ struct OhmDeviceControllerTests {
             artifactsDirectory: dir,
             deviceController: makeController(dir: dir, runner: { _, _, _ in self.output(exitCode: 1) }),
             scheduledTaskStore: OhmScheduledTaskStore(storeURL: dir.appendingPathComponent("tasks.json")))
+        await dispatcher.setReactiveWatcherProviders(threadID: UUID(), processWatcher: nil, pullRequestWatcher: nil)
 
         let devList = await dispatcher.dispatch(AgentToolCall(id: "d1", name: "device_list", argumentsJSON: "{}"))
         #expect(!devList.isError && devList.contentJSON.contains("\"devices\""))

@@ -137,7 +137,7 @@ public struct SecretPromptResponse: Sendable {
 public protocol AgentThreadLifecycleHost: Sendable {
     func forkThread(sourceThreadID: UUID, title: String?) async throws -> String
     func mergeBackThread(sourceThreadID: UUID, targetThreadID: UUID, summary: String) async throws -> String
-    func handoffThreadToWorktree(branch: String) async throws -> String
+    func handoffThreadToWorktree(branch: String) async throws -> (path: String, branch: String)
     func registerBackgroundTask(id: String, source: String, title: String) async
     func completeBackgroundTask(id: String, outcome: String, summary: String, wakePrompt: String?) async
     func unregisterBackgroundTask(id: String) async
@@ -1337,8 +1337,8 @@ public actor AgentToolDispatcher {
             return Self.json(["ok": true, "targetThreadID": mergedID])
         case "worktree_handoff":
             let branch = try Self.req("branch", args)
-            let path = try await requireThreadLifecycleHost(context: context).handoffThreadToWorktree(branch: branch)
-            return Self.json(["ok": true, "worktreePath": path, "branch": branch])
+            let result = try await requireThreadLifecycleHost(context: context).handoffThreadToWorktree(branch: branch)
+            return Self.json(["ok": true, "worktreePath": result.path, "branch": result.branch])
         case AgentToolCatalog.requestSecretToolName: return try await executeRequestSecret(args: args, context: context)
         case "device_list", "device_open", "device_snapshot", "device_act", "device_logs", "device_screenshot",
             "device_close":

@@ -616,9 +616,9 @@ private final class StubLifecycleHost: AgentOrchestrationHost, AgentThreadLifecy
         events.withLock { $0.append("merge") }
         return targetThreadID.uuidString
     }
-    func handoffThreadToWorktree(branch: String) async throws -> String {
+    func handoffThreadToWorktree(branch: String) async throws -> (path: String, branch: String) {
         events.withLock { $0.append("handoff:\(branch)") }
-        return "/tmp/worktree"
+        return ("/tmp/worktree", "ohm/\(branch)")
     }
     func registerBackgroundTask(id: String, source: String, title: String) async {}
     func completeBackgroundTask(id: String, outcome: String, summary: String, wakePrompt: String?) async {}

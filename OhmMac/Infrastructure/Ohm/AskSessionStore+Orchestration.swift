@@ -716,9 +716,9 @@ private final class StoreOrchestrationHost: AgentOrchestrationHost, AgentThreadL
         }
     }
 
-    func handoffThreadToWorktree(branch: String) async throws -> String {
+    func handoffThreadToWorktree(branch: String) async throws -> (path: String, branch: String) {
         guard let store else { throw AgentDelegationError.unavailable }
-        return try await store.handoffThreadToWorktree(parentThreadID, branch: branch).path
+        return try await store.handoffThreadToWorktree(parentThreadID, branch: branch)
     }
 
     func registerBackgroundTask(id: String, source: String, title: String) async {
