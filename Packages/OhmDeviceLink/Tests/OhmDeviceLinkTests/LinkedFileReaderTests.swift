@@ -370,6 +370,12 @@ struct LinkedFileReaderTests {
                 #expect(LinkedFileReader.piece(for: request, shown: [path]) == nil)
             }
         }
+        let hugeOutsideCSV = sibling.appending(path: "export.csv")
+        try Data(repeating: UInt8(ascii: "a"), count: 2 * 1024 * 1024 + 128).write(to: hugeOutsideCSV)
+        let csvRequest = ChatFileRequest(sessionID: UUID(), path: hugeOutsideCSV.path)
+        #expect(
+            LinkedFileReader.piece(for: csvRequest, shown: [hugeOutsideCSV.path], workspacePath: workspace.path) == nil)
+        #expect(LinkedFileReader.piece(for: csvRequest, shown: [hugeOutsideCSV.path]) == nil)
     }
 
     @Test("Peer thumbnail dimensions are bounded before decoding")

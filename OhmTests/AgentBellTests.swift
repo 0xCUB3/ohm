@@ -48,21 +48,17 @@ final class AgentBellTests: XCTestCase {
     @MainActor
     func testNoticeExtensionReceivesInitialAndChangedAISetting() throws {
         let appName = UUID().uuidString
-        let noticeName = UUID().uuidString
         let app = try XCTUnwrap(UserDefaults(suiteName: appName))
-        let notices = try XCTUnwrap(UserDefaults(suiteName: noticeName))
-        defer {
-            app.removePersistentDomain(forName: appName)
-            notices.removePersistentDomain(forName: noticeName)
-        }
+        defer { app.removePersistentDomain(forName: appName) }
         let key = OhmAIFeatures.storageKey
         app.set(false, forKey: key)
-        let features = OhmAIFeatures(defaults: app, noticeDefaults: notices)
-        XCTAssertEqual(notices.object(forKey: key) as? Bool, false)
+        var synced: [Bool] = []
+        let features = OhmAIFeatures(defaults: app, onSyncNoticePreference: { synced.append($0) })
+        XCTAssertEqual(synced, [false])
         features.setEnabled(true)
-        XCTAssertTrue(notices.bool(forKey: key))
+        XCTAssertEqual(synced, [false, true])
         features.isEnabled = false
-        XCTAssertFalse(notices.bool(forKey: key))
+        XCTAssertEqual(synced, [false, true, false])
         XCTAssertFalse(app.bool(forKey: key))
     }
 

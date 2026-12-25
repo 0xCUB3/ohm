@@ -1,5 +1,6 @@
 import Foundation
 import Observation
+
 #if os(iOS)
     import Security
 #endif
@@ -11,7 +12,7 @@ import Observation
 final class OhmAIFeatures {
     // MARK: - Static Variables
 
-    static let shared = OhmAIFeatures(syncsNoticePreference: true)
+    static let shared = OhmAIFeatures(onSyncNoticePreference: writeSharedNoticePreference)
     static let storageKey = "ohm.ai.enabled"
     private static let sharedPreferenceService = "app.ohm.browser.preferences"
 
@@ -23,21 +24,21 @@ final class OhmAIFeatures {
             if (defaults.object(forKey: Self.storageKey) as? Bool ?? true) != isEnabled {
                 defaults.set(isEnabled, forKey: Self.storageKey)
             }
-            if syncsNoticePreference { Self.writeSharedNoticePreference(isEnabled) }
+            onSyncNoticePreference?(isEnabled)
         }
     }
 
-    @ObservationIgnored private let syncsNoticePreference: Bool
+    @ObservationIgnored private let onSyncNoticePreference: (@MainActor (Bool) -> Void)?
     @ObservationIgnored private let defaults: UserDefaults
     @ObservationIgnored nonisolated(unsafe) private var defaultsObserver: (any NSObjectProtocol)?
 
     // MARK: - Initializers
 
-    init(defaults: UserDefaults = .standard, syncsNoticePreference: Bool = false) {
-        self.syncsNoticePreference = syncsNoticePreference
+    init(defaults: UserDefaults = .standard, onSyncNoticePreference: (@MainActor (Bool) -> Void)? = nil) {
+        self.onSyncNoticePreference = onSyncNoticePreference
         self.defaults = defaults
         self.isEnabled = defaults.object(forKey: Self.storageKey) as? Bool ?? true
-        if syncsNoticePreference { Self.writeSharedNoticePreference(isEnabled) }
+        onSyncNoticePreference?(isEnabled)
         defaultsObserver = NotificationCenter.default.addObserver(
             forName: UserDefaults.didChangeNotification, object: nil, queue: .main
         ) { [weak self] _ in
@@ -53,7 +54,7 @@ final class OhmAIFeatures {
 
     func setEnabled(_ enabled: Bool) {
         if isEnabled == enabled {
-            if syncsNoticePreference { Self.writeSharedNoticePreference(enabled) }
+            onSyncNoticePreference?(enabled)
         } else {
             isEnabled = enabled
         }

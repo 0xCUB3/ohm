@@ -190,18 +190,20 @@ public enum LinkedFileReader {
             ?? CGImageSourceCreateWithURL(URL(fileURLWithPath: path) as CFURL, nil).flatMap(CGImageSourceGetType)
             .flatMap { UTType($0 as String)?.conforms(to: .image) } ?? false
         let isPDF = type?.conforms(to: .pdf) == true && hasPDFHeader(descriptor: descriptor)
-        let isDocument =
-            isPDF || type.map { fileType in previewableDocumentTypes.contains { fileType.conforms(to: $0) } } == true
         let isKnownTextType = type.map { fileType in sendableTextTypes.contains { fileType.conforms(to: $0) } } == true
         let isKnownCodeExtension = ChatFileLink(target: path)?.isCodeOrText == true
-        let isText =
-            fileSize >= 0 && fileSize <= maxTextFileSize && (isKnownTextType || isKnownCodeExtension)
-            && !hasNullBytes(descriptor: descriptor)
-        if isText {
+        let isTextLike = isKnownTextType || isKnownCodeExtension
+        if isTextLike {
             guard let workspacePath, let workspace = canonicalPath(workspacePath),
                 path == workspace || path.hasPrefix(workspace + "/")
             else { return nil }
         }
+        let isText =
+            isTextLike && fileSize >= 0 && fileSize <= maxTextFileSize && !hasNullBytes(descriptor: descriptor)
+        let isDocument =
+            !isTextLike
+            && (isPDF
+                || type.map { fileType in previewableDocumentTypes.contains { fileType.conforms(to: $0) } } == true)
         let isAudiovisual = type?.conforms(to: .audiovisualContent) == true
         return File(
             handle: handle, size: fileSize,
