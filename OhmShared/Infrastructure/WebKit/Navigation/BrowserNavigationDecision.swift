@@ -22,6 +22,9 @@ struct BrowserNavigationDecision: Equatable, Sendable {
         decisionHandler(.cancel)
     }
     private static let multiPartTLDSuffixes: Set<String> = ["co", "com", "org", "net", "gov", "edu", "ac"]
+    private static let multiPartPublicSuffixes: Set<String> = [
+        "ne.jp", "co.jp", "or.jp", "go.jp", "ac.jp", "ed.jp", "gr.jp", "lg.jp",
+    ]
     private static let sharedHostingSuffixes: Set<String> = [
         "github.io",
         "pages.dev",
@@ -31,12 +34,27 @@ struct BrowserNavigationDecision: Equatable, Sendable {
         "appspot.com",
         "cloudfront.net",
         "amazonaws.com",
+        "s3.amazonaws.com",
         "firebaseapp.com",
         "web.app",
         "azurewebsites.net",
+        "azurestaticapps.net",
         "fly.dev",
         "onrender.com",
         "workers.dev",
+        "blogspot.com",
+        "wordpress.com",
+        "tumblr.com",
+        "wixsite.com",
+        "webflow.io",
+        "squarespace.com",
+        "notion.site",
+        "myshopify.com",
+        "glitch.me",
+        "replit.app",
+        "repl.co",
+        "supabase.co",
+        "r2.dev",
     ]
 
     // MARK: - Types
@@ -158,14 +176,25 @@ struct BrowserNavigationDecision: Equatable, Sendable {
             return host
         }
         let baseDomain = labels.suffix(2).joined(separator: ".")
-        if sharedHostingSuffixes.contains(baseDomain) {
+        if sharedHostingSuffixes.contains(baseDomain)
+            || (labels.count >= 3
+                && sharedHostingSuffixes.contains(labels.suffix(3).joined(separator: ".")))
+        {
             return host
         }
-        if labels.count >= 3,
-            let last = labels.last, last.count == 2,
-            multiPartTLDSuffixes.contains(String(labels[labels.count - 2]))
-        {
-            return labels.suffix(3).joined(separator: ".")
+        if labels.count >= 3 {
+            let secondLevel = String(labels[labels.count - 2])
+            if secondLevel == "blogspot" {
+                return host
+            }
+            if multiPartPublicSuffixes.contains(baseDomain)
+                || (labels.last?.count == 2 && multiPartTLDSuffixes.contains(secondLevel))
+            {
+                if labels.count >= 4, labels[labels.count - 3] == "blogspot" {
+                    return host
+                }
+                return labels.suffix(3).joined(separator: ".")
+            }
         }
         return baseDomain
     }

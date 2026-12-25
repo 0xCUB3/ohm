@@ -150,6 +150,37 @@ final class BrowserNavigationPolicyTests: XCTestCase {
                 as: try XCTUnwrap(URL(string: "https://b.vercel.app/"))
             )
         )
+        let distinctTenantPairs = [
+            ("https://a.blogspot.com/", "https://b.blogspot.com/"),
+            ("https://a.blogspot.jp/", "https://b.blogspot.jp/"),
+            ("https://a.blogspot.co.uk/", "https://b.blogspot.co.uk/"),
+            ("https://a.wordpress.com/", "https://b.wordpress.com/"),
+            ("https://a.azurestaticapps.net/", "https://b.azurestaticapps.net/"),
+            ("https://a.s3.amazonaws.com/", "https://b.s3.amazonaws.com/"),
+            ("https://a.ne.jp/", "https://b.ne.jp/"),
+            ("https://a.co.jp/", "https://b.co.jp/"),
+        ]
+        for (lhs, rhs) in distinctTenantPairs {
+            XCTAssertFalse(
+                BrowserNavigationDecision.sameRegistrableSite(
+                    try XCTUnwrap(URL(string: lhs)),
+                    as: try XCTUnwrap(URL(string: rhs))
+                ),
+                "\(lhs) and \(rhs) must not match as the same registrable site"
+            )
+        }
+        XCTAssertTrue(
+            BrowserNavigationDecision.sameRegistrableSite(
+                try XCTUnwrap(URL(string: "https://sub.a.ne.jp/")),
+                as: try XCTUnwrap(URL(string: "https://a.ne.jp/"))
+            )
+        )
+        XCTAssertTrue(
+            BrowserNavigationDecision.sameRegistrableSite(
+                try XCTUnwrap(URL(string: "https://go.io/")),
+                as: try XCTUnwrap(URL(string: "https://www.go.io/"))
+            )
+        )
         XCTAssertEqual(
             BrowserNavigationDecision.classify(
                 url: youtubeWWW,
