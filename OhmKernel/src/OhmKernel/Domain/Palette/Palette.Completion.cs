@@ -157,12 +157,14 @@ public sealed partial class Palette {
         match.Text.Contains("://", StringComparison.Ordinal) || match.Candidate.Scheme == WebScheme.Https.Name
             ? match.Text : $"{match.Candidate.Scheme}://{match.Text}";
 
-    /// Whether `candidate` may complete inline: a tab's address always, and
-    /// a history address the person typed or used heavily before memory began.
+    /// Whether `candidate` may complete inline: a tab's address always, any
+    /// visited history address in a non-private Space (including links clicked
+    /// from search engines or opened externally), and in a private window only
+    /// addresses explicitly typed.
     private bool Completes(AddressCandidate candidate) {
         if (candidate.Source != AddressCandidate.HistorySource) return true;
-        if (context.Memory.WasTyped(candidate.Authority, context.Now)) return true;
-        return candidate.Visits >= 4 && candidate.FirstVisited is { } first && first < context.Memory.Since;
+        if (!context.IsPrivate) return true;
+        return context.Memory.WasTyped(candidate.Authority, context.Now);
     }
 
     private IEnumerable<AddressCandidate> CompletionCandidates() {

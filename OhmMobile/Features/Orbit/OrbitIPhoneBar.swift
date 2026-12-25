@@ -310,8 +310,10 @@ private struct OrbitIPhoneBackButton: View {
         let page = model.selectedPage
         Button(action: { model.selectedPage?.goBack() }) {
             Image(systemName: "chevron.left").font(.title3.weight(.medium))
-                .frame(width: width, height: height).contentShape(.rect)
+                .frame(width: width, height: height)
         }
+        .frame(width: width, height: height)
+        .contentShape(.rect)
         .buttonStyle(.plain).disabled(page?.live.canGoBack != true)
         .accessibilityLabel("Back")
         .contextMenu { if let page { OrbitMobileHistoryItems(model: model, page: page, isForward: false) } }
@@ -326,8 +328,10 @@ private struct OrbitIPhoneForwardButton: View {
         let page = model.selectedPage
         Button(action: { model.selectedPage?.goForward() }) {
             Image(systemName: "chevron.right").font(.title3.weight(.medium))
-                .frame(width: width, height: height).contentShape(.rect)
+                .frame(width: width, height: height)
         }
+        .frame(width: width, height: height)
+        .contentShape(.rect)
         .buttonStyle(.plain).disabled(page?.live.canGoForward != true)
         .accessibilityLabel("Forward")
         .contextMenu { if let page { OrbitMobileHistoryItems(model: model, page: page, isForward: true) } }
