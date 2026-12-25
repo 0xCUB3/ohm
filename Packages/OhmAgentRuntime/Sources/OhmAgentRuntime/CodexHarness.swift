@@ -31,6 +31,7 @@ public actor CodexHarness: WarmSessionHarness {
 
     struct WarmKey: WarmSessionKey {
         let permissionMode: HarnessPermissionMode
+        let sandboxMode: CodexSandboxMode
         let approvalPolicy: String
         let workingDirPath: String
         let mcpSocketPath: String?
@@ -41,6 +42,7 @@ public actor CodexHarness: WarmSessionHarness {
 
         init(request: HarnessRequest) {
             permissionMode = request.effectivePermissionMode
+            sandboxMode = request.codexSandboxMode
             approvalPolicy = CodexHarness.desiredApprovalPolicy(for: request)
             workingDirPath = request.spawnDirectory.path
             (mcpSocketPath, mcpNonce) = (request.mcpSocketPath, request.mcpNonce)
@@ -588,7 +590,8 @@ public actor CodexHarness: WarmSessionHarness {
     static func desiredApprovalPolicy(for request: HarnessRequest) -> String {
         let mode = request.effectivePermissionMode
         let asks =
-            mode == .askInFolder
+            request.codexSandboxMode == .workspaceWrite
+            || mode == .askInFolder
             || (mode == .guardMode && !request.policyContext.isPrivateSpace
                 && request.policyContext.trustDialMode != .look)
         return asks && request.policyContext.approvalHandler != nil ? "on-request" : "never"
@@ -722,7 +725,7 @@ public actor CodexHarness: WarmSessionHarness {
                 if reqMethod.contains("requestApproval") {
                     let reqParams = obj["params"] as? [String: Any]
                     let accept: Bool
-                    if request.effectivePermissionMode == .fullAccess {
+                    if request.codexSandboxMode == .fullAccess {
                         accept = true
                     } else if !Self.supportedApprovalMethods.contains(reqMethod) {
                         accept = reqMethod.lowercased().contains("mcp") && Self.isOhmMCPApproval(reqParams)
@@ -1106,10 +1109,11 @@ public actor CodexHarness: WarmSessionHarness {
         ]
         if !request.persistSession && !isResuming { args.append("--ephemeral") }
         appendCommonOverrides(to: &args, for: request)
-        if request.effectivePermissionMode == .fullAccess {
+        let sandbox = request.codexSandboxMode
+        if sandbox == .fullAccess {
             args.append("--dangerously-bypass-approvals-and-sandbox")
         } else {
-            args += isResuming ? ["-c", "sandbox_mode=\"read-only\""] : ["--sandbox", "read-only"]
+            args += isResuming ? ["-c", "sandbox_mode=\"\(sandbox.rawValue)\""] : ["--sandbox", sandbox.rawValue]
             if request.effectivePermissionMode == .readFolder { args.append("--ignore-rules") }
             if request.usesLeanProfile {
                 appendLeanGuardOverrides(
@@ -1147,7 +1151,7 @@ public actor CodexHarness: WarmSessionHarness {
     ) -> (method: String, params: [String: Any]) {
         var threadParams: [String: Any] = [
             "cwd": request.spawnDirectory.path,
-            "sandbox": request.effectivePermissionMode == .fullAccess ? "danger-full-access" : "read-only",
+            "sandbox": request.codexSandboxMode.rawValue,
             "approvalPolicy": desiredApprovalPolicy(for: request),
             "config": ["features.concurrent_reasoning_summaries": true, "model_reasoning_summary": "auto"],
         ]

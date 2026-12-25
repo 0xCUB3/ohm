@@ -56,12 +56,70 @@ struct FolderAccessTests {
         #expect(question.actionSummary == "Change notes.md" && question.folder == folder.path)
     }
 
-    @Test("Codex runs directly in an attached folder in Auto without prompting for file changes")
+    @Test("Codex runs sandboxed to workspace-write in Auto and only bypasses the sandbox in Full Access")
     func codexFileChange() async throws {
         defer { try? FileManager.default.removeItem(at: folder) }
-        #expect(request(.ask).effectivePermissionMode == .fullAccess)
-        #expect(request(.handsFree).effectivePermissionMode == .fullAccess)
-        #expect(request(.look).effectivePermissionMode == .readFolder)
+        let auto = request(.ask)
+        let autoNoHandler = request(.ask, handler: nil)
+        let full = request(.handsFree)
+        let look = request(.look)
+        #expect(auto.codexSandboxMode == .workspaceWrite)
+        #expect(autoNoHandler.codexSandboxMode == .workspaceWrite)
+        #expect(full.codexSandboxMode == .fullAccess)
+        #expect(look.codexSandboxMode == .readOnly)
+
+        let autoArgs = CodexHarness.buildArguments(executablePath: "codex", request: auto)
+        #expect(value(of: "--sandbox", in: autoArgs) == "workspace-write")
+        #expect(!autoArgs.contains("--dangerously-bypass-approvals-and-sandbox"))
+        let autoResumeArgs = CodexHarness.buildArguments(
+            executablePath: "codex", request: auto, overrideResumeID: "thread-1")
+        #expect(autoResumeArgs.contains(#"sandbox_mode="workspace-write""#))
+        #expect(!autoResumeArgs.contains("--dangerously-bypass-approvals-and-sandbox"))
+        let (_, autoParams) = CodexHarness.appServerThreadParams(
+            request: auto, baseInstructions: nil, resumeThreadID: nil)
+        #expect(autoParams["sandbox"] as? String == "workspace-write")
+        #expect(autoParams["approvalPolicy"] as? String == "on-request")
+        let (_, autoNoHandlerParams) = CodexHarness.appServerThreadParams(
+            request: autoNoHandler, baseInstructions: nil, resumeThreadID: nil)
+        #expect(autoNoHandlerParams["sandbox"] as? String == "workspace-write")
+        #expect(autoNoHandlerParams["approvalPolicy"] as? String == "never")
+
+        let fullArgs = CodexHarness.buildArguments(executablePath: "codex", request: full)
+        #expect(fullArgs.contains("--dangerously-bypass-approvals-and-sandbox"))
+        let (_, fullParams) = CodexHarness.appServerThreadParams(
+            request: full, baseInstructions: nil, resumeThreadID: nil)
+        #expect(fullParams["sandbox"] as? String == "danger-full-access")
+
+        let (_, lookParams) = CodexHarness.appServerThreadParams(
+            request: look, baseInstructions: nil, resumeThreadID: nil)
+        #expect(lookParams["sandbox"] as? String == "read-only")
+        #expect(lookParams["approvalPolicy"] as? String == "never")
+
+        // In Auto, app-server approval requests consult the handler rather than auto-accepting.
+        let script = try agent(
+            """
+            def say(value): print(json.dumps(value), flush=True)
+            for raw in sys.stdin:
+                message = json.loads(raw)
+                method = message.get("method")
+                if method == "initialize": say({"id": message["id"], "result": {}})
+                if method == "thread/start": say({"id": message["id"], "result": {"thread": {"id": "t"}, "sandbox": message["params"]["sandbox"]}})
+                if method == "turn/start":
+                    say({"id": message["id"], "result": {"turn": {"id": "u"}}})
+                    say({"method": "item/started", "params": {"item": {"type": "fileChange", "id": "i", "changes": [{"path": "/work/notes.md", "kind": {"type": "add"}}]}}})
+                    say({"id": 90, "method": "item/fileChange/requestApproval", "params": {"itemId": "i", "grantRoot": None}})
+                if message.get("id") == 90:
+                    say({"method": "item/completed", "params": {"item": {"type": "agentMessage", "id": "m", "text": message["result"]["decision"]}}})
+                    say({"method": "turn/completed", "params": {"turn": {"status": "completed"}}})
+            """)
+        let asked = Mutex<[AgentApprovalRequest]>([])
+        let approvalRequest = request(.ask) { question in
+            asked.withLock { $0.append(question) }
+            return false
+        }
+        let last = await run(CodexHarness(executablePath: script, mode: .appServer), approvalRequest)
+        #expect(last == .completed(finalText: "decline"))
+        #expect(asked.withLock { $0 }.first?.actionSummary.contains("/work/notes.md") == true)
     }
 
     @Test("Codex in Read only leaves out the commands the person always allows in it")

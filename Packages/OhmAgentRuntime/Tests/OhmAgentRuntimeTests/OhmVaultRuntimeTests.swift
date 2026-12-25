@@ -24,7 +24,11 @@ struct OhmVaultRuntimeTests {
         }
 
         func activeTabID() async -> UUID? { tabID }
-        func closeTab(id: UUID) async -> Bool { true }
+        private(set) var closedTabIDs: [UUID] = []
+        func closeTab(id: UUID) async -> Bool {
+            closedTabIDs.append(id)
+            return true
+        }
         func focusTab(id: UUID) async -> Bool { true }
         func snapshot(tabID: UUID, interactiveOnly: Bool, showHidden: Bool, selector: String?) async throws
             -> AgentSnapshotResult
@@ -268,5 +272,34 @@ struct OhmVaultRuntimeTests {
                 approvalHandler: { _ in false }))
         #expect(declined.isError)
         #expect(await declineBridge.actCount == 0)
+    }
+
+    @Test("Cancelling browser_open during a human challenge closes the opened tab and detaches it")
+    func cancelDuringHumanChallengeClosesOpenedTab() async {
+        let bridge = MockVaultBridge()
+        await bridge.setChallengeSequence([.check])
+        let dispatcher = AgentToolDispatcher(bridge: bridge)
+        let (waitReady, markWaiting) = AsyncStream<Void>.makeStream()
+        let started = Task {
+            let context = AgentPolicyContext(
+                isPrivateSpace: false, trustDialMode: .handsFree,
+                approvalHandler: { _ in
+                    markWaiting.yield()
+                    markWaiting.finish()
+                    try? await Task.sleep(for: .seconds(60))
+                    return false
+                })
+            return await dispatcher.dispatch(
+                AgentToolCall(
+                    name: "browser_open",
+                    argumentsJSON: #"{"url":"https://example.com/verify","returnSnapshot":false}"#),
+                context: context)
+        }
+        for await _ in waitReady { break }
+        started.cancel()
+        let result = await started.value
+        #expect(result.isError)
+        #expect(await bridge.closedTabIDs == [bridge.tabID])
+        #expect(!(await dispatcher.attachedTabIDs.contains(bridge.tabID)))
     }
 }

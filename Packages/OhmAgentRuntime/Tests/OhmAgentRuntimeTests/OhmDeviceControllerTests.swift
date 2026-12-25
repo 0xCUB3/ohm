@@ -2,6 +2,7 @@ import CoreGraphics
 import Darwin
 import Foundation
 import ImageIO
+import Synchronization
 import Testing
 
 @testable import OhmAgentRuntime
@@ -1185,6 +1186,45 @@ struct OhmDeviceControllerTests {
         let listed = await dispatcher.dispatch(
             AgentToolCall(id: "s2", name: "schedule_task", argumentsJSON: #"{"action":"list"}"#))
         #expect(listed.contentJSON.contains("Check"))
+
+        // Updating a one-shot task to recurring must request Auto approval and refuse if declined.
+        let onceCreated = await dispatcher.dispatch(
+            AgentToolCall(
+                id: "s3", name: "schedule_task",
+                argumentsJSON:
+                    #"{"action":"create","title":"Once","prompt":"ping once","scheduleType":"once","runAt":"2030-01-01T00:00:00Z"}"#
+            ),
+            context: AgentPolicyContext(trustDialMode: .ask))
+        #expect(!onceCreated.isError)
+        let onceID = try #require(OhmJSON.parseObject(onceCreated.contentJSON)?["id"] as? String)
+        let askedUpgrade = Mutex<[AgentApprovalRequest]>([])
+        let decliningAuto = AgentPolicyContext(
+            trustDialMode: .ask,
+            approvalHandler: { request in
+                askedUpgrade.withLock { $0.append(request) }
+                return false
+            })
+        for recurringArgs in [
+            #"{"action":"update","id":"\#(onceID)","scheduleType":"interval","everySeconds":60}"#,
+            #"{"action":"update","id":"\#(onceID)","scheduleType":"fixed_time","hour":9,"minute":0}"#,
+        ] {
+            let declined = await dispatcher.dispatch(
+                AgentToolCall(id: "s4", name: "schedule_task", argumentsJSON: recurringArgs),
+                context: decliningAuto)
+            #expect(declined.isError)
+        }
+        #expect(askedUpgrade.withLock { $0 }.count == 2)
+        let afterDecline = await dispatcher.dispatch(
+            AgentToolCall(id: "s5", name: "schedule_task", argumentsJSON: #"{"action":"list"}"#))
+        #expect(afterDecline.contentJSON.contains("\"once\""))
+        let approvedUpgrade = await dispatcher.dispatch(
+            AgentToolCall(
+                id: "s6", name: "schedule_task",
+                argumentsJSON:
+                    #"{"action":"update","id":"\#(onceID)","scheduleType":"interval","everySeconds":120}"#),
+            context: AgentPolicyContext(trustDialMode: .ask, approvalHandler: { _ in true }))
+        #expect(!approvedUpgrade.isError)
+        #expect(approvedUpgrade.contentJSON.contains("\"interval\""))
 
         let blockedAct = await dispatcher.dispatch(
             AgentToolCall(

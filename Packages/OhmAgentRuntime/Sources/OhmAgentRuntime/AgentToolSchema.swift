@@ -2032,6 +2032,18 @@ public actor AgentToolDispatcher {
         }
         return canonical
     }
+    private func authorizeRecurringSchedule(
+        title: String, prompt: String, verb: String, context: AgentPolicyContext
+    ) async throws {
+        let permissions = await context.currentPermissions()
+        guard permissions.mode == .ask else { return }
+        try await authorize(
+            AgentApprovalRequest(
+                toolName: "schedule_task", domain: "",
+                actionSummary: "\(verb) recurring scheduled task “\(title)”",
+                reversibility: .ohmCanUndo, detail: prompt, kind: .command),
+            asksAlways: true, context: context)
+    }
     private func executeScheduleTask(args: [String: Any], context: AgentPolicyContext) async throws -> String {
         try requireNonPrivate(context)
         let store = await resolvedScheduledTaskStore()
@@ -2086,15 +2098,7 @@ public actor AgentToolDispatcher {
             let title = try Self.req("title", args)
             let prompt = try Self.req("prompt", args)
             if !schedule.isOnce {
-                let permissions = await context.currentPermissions()
-                if permissions.mode == .ask {
-                    try await authorize(
-                        AgentApprovalRequest(
-                            toolName: "schedule_task", domain: "",
-                            actionSummary: "Create recurring scheduled task “\(title)”",
-                            reversibility: .ohmCanUndo, detail: prompt, kind: .command),
-                        asksAlways: true, context: context)
-                }
+                try await authorizeRecurringSchedule(title: title, prompt: prompt, verb: "Create", context: context)
             }
             let sendMode: OhmScheduledTaskSendMode =
                 try Self.optionalEnumArg("sendMode", in: args, error: "sendMode must be 'queue' or 'auto'") ?? .queue
@@ -2109,7 +2113,15 @@ public actor AgentToolDispatcher {
                     workspacePath: workspacePath))
         case "update":
             let id = try requireOwnedTaskID(args, in: store, threadID: threadID, spaceID: spaceID)
+            guard let existing = store.task(id: id, ownerThreadID: threadID, ownerSpaceID: spaceID) else {
+                throw Self.blocked("Scheduled task not found or belongs to another thread or Space.")
+            }
             let schedule = args["scheduleType"] != nil ? try Self.parseTaskSchedule(args) : nil
+            if let schedule, !schedule.isOnce {
+                let title = Self.str("title", args) ?? existing.title
+                let prompt = Self.str("prompt", args) ?? existing.prompt
+                try await authorizeRecurringSchedule(title: title, prompt: prompt, verb: "Update", context: context)
+            }
             let sendMode: OhmScheduledTaskSendMode? = try Self.optionalEnumArg(
                 "sendMode", in: args, error: "sendMode must be 'queue' or 'auto'")
             let workspace = try await validatedTaskWorkspace(Self.str("workspacePath", args))
@@ -3748,7 +3760,13 @@ public actor AgentToolDispatcher {
         context: AgentPolicyContext
     ) async throws -> String {
         if Task.isCancelled { return try encodeCodable(tab) }
-        try await waitForHumanChallengeIfPresent(tabID: tab.id, context: context)
+        do {
+            try await waitForHumanChallengeIfPresent(tabID: tab.id, context: context)
+        } catch is CancellationError {
+            _ = await bridge.closeTab(id: tab.id)
+            forgetClosedTab(tab.id)
+            throw CancellationError()
+        }
         guard returnSnapshot || returnRead, !context.isPrivateSpace else { return try encodeCodable(tab) }
         var dict = OhmJSON.object(tab) as? [String: Any] ?? [:]
         if returnSnapshot,

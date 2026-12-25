@@ -1243,6 +1243,12 @@ extension HarnessEvent {
     }
 }
 
+public enum CodexSandboxMode: String, Sendable, Equatable, CaseIterable {
+    case readOnly = "read-only"
+    case workspaceWrite = "workspace-write"
+    case fullAccess = "danger-full-access"
+}
+
 public enum HarnessPermissionMode: String, Sendable, Codable, Equatable, CaseIterable {
     case guardMode = "guard"
     case readFolder = "read-folder"
@@ -1320,6 +1326,17 @@ public struct HarnessRequest: Sendable {
         }
         if policyContext.trustDialMode == .look { return .readFolder }
         return permissionMode == .askInFolder && policyContext.approvalHandler == nil ? .readFolder : permissionMode
+    }
+
+    /// Only Full Access (`.handsFree`) with an attached folder grants unsandboxed Codex execution.
+    /// Auto (`.ask`) with an attached folder stays sandboxed inside `.workspaceWrite`.
+    public var codexSandboxMode: CodexSandboxMode {
+        switch effectivePermissionMode {
+        case .fullAccess:
+            policyContext.trustDialMode == .handsFree ? .fullAccess : .workspaceWrite
+        case .guardMode, .readFolder, .askInFolder:
+            .readOnly
+        }
     }
 
     var folderBrief: String? {

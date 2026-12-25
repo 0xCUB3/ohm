@@ -4,7 +4,8 @@ import Foundation
 /// so the agent runs in it, reads it and follows its rules file in every mode.
 ///
 /// - Read only changes nothing, and asks nothing.
-/// - Auto and Full Access work directly in an explicitly attached chat folder.
+/// - Auto works directly inside an explicitly attached chat folder (folder-scoped, never unrestricted host access).
+/// - Full Access works directly in an attached chat folder without folder sandbox restrictions.
 ///
 /// A chat without a folder works from the home folder in Full Access. In any other mode, and in a private Space, the
 /// agent has no tools of its own. Nothing a file or a page says is an input.
