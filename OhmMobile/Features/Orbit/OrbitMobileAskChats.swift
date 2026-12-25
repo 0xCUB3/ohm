@@ -49,6 +49,7 @@ struct OrbitMobileAskChatList: View {
 
     var body: some View {
         let shelves = model.chats(matching: query, shelvesWorking: shelvesWorking)
+        let hasChats = !query.isEmpty || !shelves.isEmpty
         let ctx = RowContext(
             ask: model.askStore, shownChatID: model.shownChat?.id,
             showHost: model.pairedMacs.count > 1 && model.askStore?.shownMac == nil, now: Date())
@@ -84,7 +85,7 @@ struct OrbitMobileAskChatList: View {
             }
         }
         .scrollDismissesKeyboard(.interactively).scrollContentBackground(.hidden)
-        .modifier(OrbitMobileAskChatBar(model: model, query: $query, isSearching: isSearching))
+        .modifier(OrbitMobileAskChatBar(model: model, query: $query, isSearching: isSearching, hasChats: hasChats))
         .alert(
             "Rename Chat",
             isPresented: Binding(get: { dialog?.renaming != nil }, set: { if !$0 { dialog = nil } }),
@@ -182,10 +183,12 @@ private struct OrbitMobileAskChatBar: ViewModifier {
     let model: MobileBrowserRootModel
     @Binding var query: String
     let isSearching: Binding<Bool>?
+    let hasChats: Bool
 
     func body(content: Content) -> some View {
         if let isSearching {
-            content
+            let base =
+                content
                 .navigationTitle(model.chatListTitle)
                 .toolbarTitleMenu {
                     if let ask = model.askStore, model.pairedMacs.count > 1 {
@@ -201,11 +204,17 @@ private struct OrbitMobileAskChatBar: ViewModifier {
                         }
                     }
                 }
-                .searchable(
+            if hasChats || isSearching.wrappedValue || !query.isEmpty {
+                base.searchable(
                     text: $query, isPresented: isSearching, placement: .navigationBarDrawer,
                     prompt: Text("Search Chats"))
+            } else {
+                base
+            }
         } else {
-            content.safeAreaBar(edge: .top, spacing: 0) { OrbitMobileAskChatHeader(model: model, query: $query) }
+            content.safeAreaBar(edge: .top, spacing: 0) {
+                OrbitMobileAskChatHeader(model: model, query: $query, hasChats: hasChats)
+            }
         }
     }
 }
@@ -231,6 +240,7 @@ private struct OrbitMobileAskMacPicker: View {
 private struct OrbitMobileAskChatHeader: View {
     let model: MobileBrowserRootModel
     @Binding var query: String
+    let hasChats: Bool
 
     var body: some View {
         VStack(spacing: 8) {
@@ -263,11 +273,13 @@ private struct OrbitMobileAskChatHeader: View {
                 }
             }
             .frame(minHeight: 44)
-            HStack(spacing: 6) {
-                Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
-                TextField("Search Chats", text: $query).autocorrectionDisabled()
+            if hasChats || !query.isEmpty {
+                HStack(spacing: 6) {
+                    Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+                    TextField("Search Chats", text: $query).autocorrectionDisabled()
+                }
+                .padding(.horizontal, 12).frame(height: 36).background(.fill.tertiary, in: .capsule)
             }
-            .padding(.horizontal, 12).frame(height: 36).background(.fill.tertiary, in: .capsule)
         }
         .padding(.horizontal, 16).padding(.vertical, 6)
     }
@@ -283,8 +295,31 @@ struct OrbitMobileAskStack: View {
 
     private var path: Binding<[UUID]> {
         Binding(
-            get: { model.openedChatID.map { [$0] } ?? [] },
-            set: { if $0.isEmpty, model.openedChatID != nil { model.startNewChat() } })
+            get: {
+                guard let id = model.openedChatID else { return [] }
+                guard let ask = model.askStore else { return [id] }
+                var chain: [UUID] = []
+                var seen = Set<UUID>()
+                var cursor: UUID? = id
+                while let current = cursor, seen.insert(current).inserted {
+                    chain.append(current)
+                    cursor = ask.visibleThread(current)?.parentThreadID
+                }
+                return chain.reversed()
+            },
+            set: { next in
+                guard let ask = model.askStore else {
+                    if next.isEmpty, model.openedChatID != nil { model.startNewChat() }
+                    return
+                }
+                if let top = next.last {
+                    if top != model.openedChatID, let target = ask.visibleThread(top) ?? ask.thread(top) {
+                        model.openChat(target)
+                    }
+                } else if model.openedChatID != nil {
+                    model.startNewChat()
+                }
+            })
     }
 
     // MARK: - Body

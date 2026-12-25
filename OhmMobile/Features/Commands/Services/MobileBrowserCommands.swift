@@ -107,30 +107,6 @@ private struct MobileBrowserCommandMenu: View {
 /// The menu's item for a command: its title and symbol, the platform's action
 /// and the person's chord, enabled while the window can run it.
 private struct MobileBrowserCommandButton: View {
-    // MARK: - Types
-
-    private struct Alias {
-        let command: ShortcutCommand
-        let title: LocalizedStringResource
-        let shortcut: KeyboardShortcut
-    }
-
-    // MARK: - Static Variables
-
-    /// Second chords for commands the table already carries; the store holds
-    /// exactly one binding per command, so these stay literal to preserve
-    /// ⌘←/→ and ⇧⌘[/] on iPad hardware keyboards when a person rebinds them.
-    private static let aliases: [ShortcutCommand: [Alias]] = [
-        .back: [.init(command: .back, title: "Back (Arrow)", shortcut: .init(.leftArrow))],
-        .forward: [.init(command: .forward, title: "Forward (Arrow)", shortcut: .init(.rightArrow))],
-        .nextTab: [
-            .init(
-                command: .previousTab, title: "Previous Tab (Bracket)",
-                shortcut: .init("[", modifiers: [.command, .shift])),
-            .init(command: .nextTab, title: "Next Tab (Bracket)", shortcut: .init("]", modifiers: [.command, .shift])),
-        ],
-    ]
-
     // MARK: - Variables
 
     let command: ShortcutCommand
@@ -146,26 +122,45 @@ private struct MobileBrowserCommandButton: View {
             Button("New Window", systemImage: command.symbol) { openWindow(value: MobileWindowRequest()) }
                 .keyboardShortcut(shortcuts.keyboardShortcut(for: command))
         } else if let action = MobileBrowserCommand.all[command] {
-            button(
-                command, title: action.menuTitle(context) ?? command.menuTitle ?? command.title,
-                shortcut: shortcuts.keyboardShortcut(for: command))
-            ForEach(Self.aliases[command] ?? [], id: \.shortcut) {
-                button($0.command, title: $0.title, shortcut: $0.shortcut)
+            let isEnabled = context.flatMap { action.isEnabled($0) } == true
+            Button(action.menuTitle(context) ?? command.menuTitle ?? command.title, systemImage: command.symbol) {
+                if let context { action.run(context) }
             }
+            .keyboardShortcut(shortcuts.keyboardShortcut(for: command))
+            .disabled(!isEnabled)
         }
     }
+}
 
-    // MARK: - Actions - Subviews
+/// Registers secondary hardware-keyboard chords (`⌘←/→`, `⇧⌘[/]`) outside the visible menu bar.
+struct MobileBrowserShortcutAliases: View {
+    // MARK: - Variables
 
-    private func button(
-        _ command: ShortcutCommand, title: LocalizedStringResource, shortcut: KeyboardShortcut?
-    ) -> some View {
-        let action = MobileBrowserCommand.all[command]
-        let isEnabled = context.flatMap { action?.isEnabled($0) } == true
-        return Button(title, systemImage: command.symbol) {
-            if let context { action?.run(context) }
+    let model: MobileBrowserRootModel
+    let isComposing: Bool
+
+    // MARK: - Body
+
+    var body: some View {
+        ZStack {
+            if !isComposing {
+                Button("Back") { model.selectedPage?.goBack() }
+                    .keyboardShortcut(.leftArrow)
+                    .disabled(model.selectedPage?.live.canGoBack != true)
+                Button("Forward") { model.selectedPage?.goForward() }
+                    .keyboardShortcut(.rightArrow)
+                    .disabled(model.selectedPage?.live.canGoForward != true)
+            }
+            Button("Previous Tab") { _ = model.showNeighbor(-1) }
+                .keyboardShortcut("[", modifiers: [.command, .shift])
+                .disabled(model.selectedSpaceIsLocked || model.neighboringTabs.count < 2)
+            Button("Next Tab") { _ = model.showNeighbor(1) }
+                .keyboardShortcut("]", modifiers: [.command, .shift])
+                .disabled(model.selectedSpaceIsLocked || model.neighboringTabs.count < 2)
         }
-        .keyboardShortcut(shortcut)
-        .disabled(!isEnabled)
+        .frame(width: 0, height: 0)
+        .opacity(0)
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
     }
 }

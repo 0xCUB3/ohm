@@ -15,6 +15,7 @@ private struct OrbitMobileAgentBeads: View {
     let model: MobileBrowserRootModel
 
     @Environment(OhmIntelligenceHost.self) private var ohm: OhmIntelligenceHost?
+    @Environment(\.dismiss) private var dismiss
 
     private var isBlocked: Bool {
         model.browser.isPrivateBrowsing || model.selectedSpaceIsLocked
@@ -93,6 +94,7 @@ struct OrbitMobileAgentsSheet: View {
     let model: MobileBrowserRootModel
 
     @Environment(OhmIntelligenceHost.self) private var ohm: OhmIntelligenceHost?
+    @Environment(\.dismiss) private var dismiss
 
     private var ask: AskSessionStore? { ohm?.intelligence?.ask }
 
@@ -130,9 +132,13 @@ struct OrbitMobileAgentsSheet: View {
             }
             .navigationTitle("Agents")
             .toolbar {
-                ToolbarItem(placement: .confirmationAction) {
+                ToolbarItem(placement: .topBarLeading) {
                     Button("Open Ask", action: model.openAskTab)
                         .disabled(isBlocked)
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Done") { dismiss() }
+                        .keyboardShortcut(.cancelAction)
                 }
             }
         }

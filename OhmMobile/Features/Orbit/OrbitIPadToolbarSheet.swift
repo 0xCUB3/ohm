@@ -185,8 +185,5 @@ struct OrbitIPadToolbarSheet: View {
 
     private func reset() {
         arrangement.reset()
-        for item in unpinnedExtensions {
-            pin(item, true)
-        }
     }
 }

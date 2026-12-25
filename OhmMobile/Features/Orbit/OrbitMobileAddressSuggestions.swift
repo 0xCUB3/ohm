@@ -40,10 +40,15 @@ struct OrbitMobileAddressSuggestions {
     private var canAsk: Bool { model.presentation.conversation != nil }
     var isSearching: Bool { model.presentation.search?.typed != nil && !trimmedText.isEmpty }
 
+    private var autocompleteText: String { Self.strippingSchemeForAutocomplete(text) }
+
     var completion: AddressCompletion? {
         guard completes, isSearching, !model.selectedSpaceIsLocked, let space = browser.shownSpace else { return nil }
-        if let found = engine.inlineCompletion, !found.suffix.isEmpty, found.typed.lowercased() == text.lowercased() {
-            return found
+        let query = autocompleteText
+        if let found = engine.inlineCompletion, !found.suffix.isEmpty,
+            found.typed.lowercased() == query.lowercased()
+        {
+            return AddressCompletion(typed: text, suffix: found.suffix, accepted: found.accepted)
         }
         return OrbitPaletteCompletionHelper.inlineCompletion(
             for: text, historyURLs: space.groupHistory.map(\.url), tabURLs: space.tabs.models.compactMap(\.url))
@@ -76,7 +81,8 @@ struct OrbitMobileAddressSuggestions {
         let raw = trimmedText
         let (spaces, shownSpace) = (browser.spaceModels, browser.shownSpace)
         let items = engine.mappedNavigationItems(
-            for: text, origin: origin, favicons: browser.core.state.favicons, includeFolders: false, limit: 12)
+            for: autocompleteText, origin: origin, favicons: browser.core.state.favicons, includeFolders: false,
+            limit: 12)
         var library: [OrbitPaletteNavigationItem] = []
         var guesses: [OrbitPaletteNavigationItem] = []
         for item in items
@@ -125,9 +131,18 @@ struct OrbitMobileAddressSuggestions {
         guard isSearching, !trimmedText.hasPrefix(">"), !trimmedText.hasPrefix("?"), !model.selectedSpaceIsLocked,
             let origin
         else { return engine.clear() }
+        let queryText = autocompleteText
+        guard !queryText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return engine.clear() }
         engine.query(
-            text: text, origin: origin, core: browser.core, allowsCompletion: true,
+            text: queryText, origin: origin, core: browser.core, allowsCompletion: true,
             allowsRemoteSuggestions: !browser.isPrivateBrowsing)
+    }
+
+    private static func strippingSchemeForAutocomplete(_ input: String) -> String {
+        let lower = input.lowercased()
+        if lower.hasPrefix("https://") { return String(input.dropFirst(8)) }
+        if lower.hasPrefix("http://") { return String(input.dropFirst(7)) }
+        return input
     }
 
     private static func looksLikeAddress(_ input: String) -> Bool {
@@ -145,7 +160,10 @@ struct OrbitMobileAddressSuggestions {
     }
 
     private func findRow(_ query: String) -> [Row] {
-        guard model.selectedPage != nil else { return [] }
+        guard browser.shownTab?.surface == .webPage,
+            let page = model.selectedPage,
+            page.live.displayURL != nil
+        else { return [] }
         return [
             Row(id: "find", symbol: "text.page.badge.magnifyingglass", title: String(localized: "Find “\(query)”")) {
                 model.findOnPage(query)
@@ -191,7 +209,9 @@ struct OrbitMobileAddressSuggestions {
                 })
         }
         if let toggleLayout {
-            rows.append(cmd("layout", "sidebar.left", String(localized: "Toggle Topbar / Sidebar")) { toggleLayout() })
+            let title =
+                model.showsSidebar ? String(localized: "Hide Sidebar") : String(localized: "Show Sidebar")
+            rows.append(cmd("layout", "sidebar.left", title) { toggleLayout() })
         }
         if let page = model.selectedPage {
             rows.append(
@@ -242,7 +262,8 @@ struct OrbitMobileAddressSuggestions {
     private func commitPick(_ commit: CommitPalettePick, leavingFor spaceID: UUID? = nil) {
         guard !isLocked(commit.origin.spaceID), spaceID.map(isLocked) != true,
             commit.origin.spaceID == browser.selectedSpaceID,
-            spaceID != nil || commit.origin.tabID == browser.shownTab?.id, commit.text == text
+            spaceID != nil || commit.origin.tabID == browser.shownTab?.id,
+            commit.text == text || commit.text == autocompleteText
         else { return model.send(.close) }
         model.send(.opened)
         guard (try? browser.core.send(commit)) != nil else { return }

@@ -79,7 +79,7 @@ struct OrbitMobileAskConversation: View {
                 pairingPrompt
             } else if let ask, let chat = chatID.flatMap(ask.thread), !chat.turns.isEmpty {
                 VStack(spacing: 0) {
-                    if let parent = chat.parentThreadID.flatMap(ask.visibleThread) {
+                    if horizontalSizeClass == .regular, let parent = chat.parentThreadID.flatMap(ask.visibleThread) {
                         Button {
                             model.openChat(parent)
                         } label: {
@@ -214,7 +214,18 @@ struct OrbitMobileAskConversation: View {
                 }
             } footer: {
                 OrbitMobileRemoteSurfaceSlot(thread: chat, ask: ask)
-                OrbitAskHandoffRow.pendingTransition(for: chat, ask: ask)
+                if chat.hasPendingSecretPrompt, chat.hostDeviceID != nil {
+                    let macName = ask.hostName(for: chat.hostDeviceID)
+                    Label {
+                        Text("Waiting for private input on \(macName)")
+                    } icon: {
+                        Image(systemName: "lock.fill")
+                    }
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.top, 4)
+                }
                 OrbitAskWaitingForBackgroundRow(
                     thread: chat, ask: ask,
                     onOpenChat: { if let child = ask.visibleThread($0) { model.openChat(child) } })

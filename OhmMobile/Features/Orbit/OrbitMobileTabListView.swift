@@ -126,8 +126,8 @@ struct OrbitMobileTabMenu: View {
                     }
                 }
                 Button(
-                    tab.placement == .pinned ? "Unpin Favorite" : "Pin to Favorites",
-                    systemImage: tab.placement == .pinned ? "star.slash" : "star"
+                    tab.placement == .pinned ? "Unpin" : "Pin",
+                    systemImage: tab.placement == .pinned ? "pin.slash" : "pin"
                 ) { _ = try? browser.togglePin(tab.id) }
             }
             if tab.surface == .webPage { Section { pageItems(in: space) } }
@@ -205,7 +205,9 @@ struct OrbitMobileDeviceTabCard: ViewModifier {
 
 /// Rounded Favorites tile grid shown only when pinned favorites exist.
 struct OrbitFavoritesGridView: View {
-    private static let columns = Array(repeating: GridItem(.flexible(), spacing: 6), count: 4)
+    private static let columns = Array(
+        repeating: GridItem(.flexible(minimum: 44, maximum: 88), spacing: 8), count: 4)
+    private static let maxGridWidth: CGFloat = 4 * 88 + 3 * 8
     let model: MobileBrowserRootModel
     let onSelect: (UUID) -> Void
     private var favorites: [TabStateModel] {
@@ -214,7 +216,7 @@ struct OrbitFavoritesGridView: View {
 
     var body: some View {
         if !favorites.isEmpty {
-            LazyVGrid(columns: Self.columns, spacing: 6) {
+            LazyVGrid(columns: Self.columns, spacing: 8) {
                 ForEach(favorites) { tab in
                     let isSelected = tab.id == model.browser.shownTab?.id
                     Button(action: { onSelect(tab.id) }) {
@@ -227,13 +229,15 @@ struct OrbitFavoritesGridView: View {
                             activeRim: isSelected ? Color(uiColor: .separator) : nil)
                     }.buttonStyle(OrbitFavoriteTileButtonStyle(pressedScale: 0.97))
                         .contextMenu {
-                            Button("Unpin Favorite", systemImage: "star.slash") {
+                            Button("Unpin", systemImage: "pin.slash") {
                                 _ = try? model.browser.togglePin(tab.id)
                             }.labelStyle(.titleAndIcon)
                         }.accessibilityLabel(Text(tab.displayTitle))
                         .accessibilityAddTraits(isSelected ? .isSelected : [])
                 }
             }
+            .frame(maxWidth: Self.maxGridWidth)
+            .frame(maxWidth: .infinity, alignment: .center)
         }
     }
 }
@@ -410,10 +414,19 @@ struct OrbitMobileTabListRow: View, Equatable {
     // MARK: - Body
 
     var body: some View {
-        if entry.row.kind.opensList, let folder = space.folders.model(entry.row.id) {
-            folderRow(folder, depth: entry.depth)
+        let row = Group {
+            if entry.row.kind.opensList, let folder = space.folders.model(entry.row.id) {
+                folderRow(folder, depth: entry.depth)
+            } else {
+                leafRowView(entry.row, depth: entry.depth)
+            }
+        }
+        if usesExternalSelection {
+            row
         } else {
-            leafRowView(entry.row, depth: entry.depth)
+            row
+                .frame(maxWidth: OrbitMobileAskConversation.readingWidth, alignment: .leading)
+                .frame(maxWidth: .infinity, alignment: .center)
         }
     }
 

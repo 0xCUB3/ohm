@@ -348,7 +348,7 @@ struct OrbitMobileLibrarySheet<Content: View>: View {
                 .searchable(text: $query, prompt: Text(prompt))
                 .toolbar {
                     ToolbarItem(placement: .confirmationAction) {
-                        Button("Done", systemImage: "checkmark", action: dismiss)
+                        Button("Done", action: dismiss).keyboardShortcut(.cancelAction)
                     }
                 }
         }
@@ -413,13 +413,17 @@ private struct OrbitMobileLibraryRow: View {
         if let favicon,
             let image = OrbitFaviconCache.shared.image(for: favicon, targetPoints: 28, scale: displayScale)
         {
+            let needsLightBacking = colorScheme == .dark && OrbitFaviconCache.shared.isDarkMark(favicon)
             Image(uiImage: image)
                 .resizable()
                 .interpolation(.high)
                 .aspectRatio(contentMode: .fit)
+                .frame(width: 20, height: 20)
                 .frame(width: 28, height: 28)
-                .background { if colorScheme == .dark, OrbitFaviconCache.shared.isDarkMark(favicon) { Color.white } }
-                .clipShape(.rect(cornerRadius: 7, style: .continuous))
+                .background(
+                    needsLightBacking ? Color.white : Color(uiColor: .tertiarySystemFill),
+                    in: .rect(cornerRadius: 7, style: .continuous)
+                )
                 .accessibilityHidden(true)
         } else {
             fallbackBadge

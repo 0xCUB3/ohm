@@ -60,8 +60,10 @@ struct OrbitIPhoneShellView: View {
 
     private var pageBottomInset: CGFloat {
         guard !barIsOnTop else { return 0 }
+        let returnChipHeight: CGFloat =
+            (canAsk && model.returnChat != nil && bars != .field && bars != .hidden) ? 44 + 8 : 0
         return switch bars {
-        case .full, .field: OrbitMobileTokens.iphoneCapsuleHeight + 18
+        case .full, .field: OrbitMobileTokens.iphoneCapsuleHeight + 18 + returnChipHeight
         case .collapsed: OrbitMobileTokens.iphoneTuckedHeight + 12
         // The page leaves for its card, or gives its bottom to the keyboard.
         case .hidden: overview.phase.hidesPage ? OrbitMobileTokens.iphoneCapsuleHeight + 18 : 0
@@ -95,7 +97,7 @@ struct OrbitIPhoneShellView: View {
             .ignoresSafeArea(.container)
             .opacity(overview.phase.hidesPage ? 0 : 1)
             .allowsHitTesting(!overview.phase.hidesPage)
-            .accessibilityHidden(overview.phase.hidesPage)
+            .accessibilityHidden(overview.phase.isOpenOrOpening)
             .zIndex(2)
 
             if showsBar {
@@ -110,7 +112,7 @@ struct OrbitIPhoneShellView: View {
                     privateBrowsing: privateBrowsing
                 )
                 .frame(maxWidth: barIsOnTop ? .infinity : OrbitMobileTokens.iphoneBarWidth)
-                .padding(.horizontal, barIsOnTop ? 8 : 16)
+                .padding(.horizontal, barIsOnTop ? 8 : 12)
                 .padding(.vertical, barIsOnTop ? 10 : 0)
                 .background {
                     if barIsOnTop, activePage != nil, browser.shownTab?.surface == .webPage {

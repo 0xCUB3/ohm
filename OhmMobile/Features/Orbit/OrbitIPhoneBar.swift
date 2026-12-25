@@ -21,6 +21,7 @@ struct OrbitIPhoneBar: View {
     let isOnTop: Bool
     let privateBrowsing: MobilePrivateBrowsingSwitch
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.colorScheme) private var colorScheme
     @State private var width = OrbitMobileTokens.iphoneBarWidth
     @State private var labelWidths: [UUID: CGFloat] = [:]
     @State private var leadingControlWidth: CGFloat = 0
@@ -36,8 +37,16 @@ struct OrbitIPhoneBar: View {
     private var barHeight: CGFloat {
         isOnTop ? OrbitMobileTokens.ipadFieldHeight : OrbitMobileTokens.iphoneCapsuleHeight
     }
+    private var showsForward: Bool { model.selectedPage?.live.canGoForward == true }
+    private var leadingGroupWidth: CGFloat { showsForward ? barHeight * 2 - 8 : barHeight }
+    private var barGlass: Glass { OrbitMobileTokens.barGlass(for: colorScheme) }
     private var fullWidth: CGFloat {
-        isOnTop ? OrbitMobileTokens.landscapeFieldWidth : max(120, width - 2 * (barHeight + Self.spacing))
+        isOnTop
+            ? OrbitMobileTokens.landscapeFieldWidth
+            : max(120, width - leadingGroupWidth - barHeight - 2 * Self.spacing)
+    }
+    private var pillCenterOffset: CGFloat {
+        isOnTop ? 0 : (leadingGroupWidth - barHeight) / 2
     }
 
     private var showsChatReturnChip: Bool {
@@ -98,26 +107,28 @@ struct OrbitIPhoneBar: View {
     private var bottomBar: some View {
         ZStack(alignment: .bottom) {
             HStack {
-                sideButton(edge: 1) { OrbitIPhoneBackButton(model: model, size: barHeight) }
+                sideButton(edge: 1) { historyControls }
                 Spacer(minLength: 0)
-                sideButton(edge: -1) { tabsButton.glassEffect(.regular.interactive(), in: .circle) }
+                sideButton(edge: -1) { tabsButton.glassEffect(barGlass, in: .circle) }
             }
             addressPill
                 .modifier(
                     OrbitIPhoneAddressPillTuck(
                         scroll: scroll, bars: bars, isOnTop: isOnTop, fullWidth: fullWidth, labelWidth: shownLabelWidth)
                 )
+                .offset(x: pillCenterOffset * (1 - currentTuck))
                 .modifier(OrbitMobileFieldHandover(progress: bars == .field ? 1 : 0))
                 .animation(OhmMotion.resolved(OhmMotion.tabs, reduceMotion: reduceMotion), value: bars == .field)
         }
         .frame(height: barHeight, alignment: .bottom)
+        .animation(OhmMotion.resolved(OhmMotion.tabs, reduceMotion: reduceMotion), value: showsForward)
         .onGeometryChange(for: CGFloat.self, of: \.size.width) { width = $0 }
     }
 
     private var topBar: some View {
         ZStack {
             HStack {
-                OrbitIPhoneBackButton(model: model, size: barHeight)
+                historyControls
                 Spacer()
                 HStack(spacing: 0) {
                     if effectiveCanAsk {
@@ -129,10 +140,20 @@ struct OrbitIPhoneBar: View {
                     tabsButton
                 }
                 .labelStyle(.iconOnly).font(.title3).buttonStyle(.plain)
-                .glassEffect(.regular.interactive(), in: .capsule)
+                .glassEffect(barGlass, in: .capsule)
             }
             addressPill.frame(width: fullWidth)
         }
+    }
+
+    private var historyControls: some View {
+        HStack(spacing: 0) {
+            OrbitIPhoneBackButton(model: model, width: showsForward ? barHeight - 4 : barHeight, height: barHeight)
+            if showsForward {
+                OrbitIPhoneForwardButton(model: model, width: barHeight - 4, height: barHeight)
+            }
+        }
+        .glassEffect(barGlass, in: .capsule)
     }
 
     // MARK: - Actions - Buttons
@@ -177,19 +198,18 @@ struct OrbitIPhoneBar: View {
             label: label(slot, baseWidth: baseWidth, away: away)
         ) {
             if isShown {
-                HStack(spacing: 2) {
+                HStack(spacing: 0) {
                     HStack(spacing: 0) {
                         OrbitIPhonePageMenuButton(model: model, canAsk: effectiveCanAsk, height: barHeight)
                     }
                     .onGeometryChange(for: CGFloat.self, of: \.size.width) { leadingControlWidth = $0 }
                     Spacer(minLength: 0)
-                    HStack(spacing: 2) {
+                    HStack(spacing: 0) {
                         if effectiveCanAsk { OrbitMobileAgentBeadsPill(model: model) }
                         OrbitIPhoneReloadButton(model: model, canAsk: effectiveCanAsk && !isOnTop, height: barHeight)
                     }
                     .onGeometryChange(for: CGFloat.self, of: \.size.width) { trailingControlWidth = $0 }
                 }
-                .padding(.horizontal, 2)
             }
         } progress: {
             if isShown, let page = model.selectedPage { OrbitMobileLoadingProgress(page: page, height: 2.5) }
@@ -227,8 +247,8 @@ struct OrbitIPhoneBar: View {
         let isPlaceholder = isSpaceLocked || (slot.tab.map(OrbitMobileTokens.isStartSurface) ?? true)
         let activeWeight = (1 - min(1, away * 8)) * (1 - currentTuck)
         let pillWidth = away == 0 ? fullWidth : baseWidth
-        let leadingSafe = leadingControlWidth > 1 ? leadingControlWidth + 8 : 16
-        let trailingSafe = trailingControlWidth > 1 ? trailingControlWidth + 8 : 16
+        let leadingSafe = leadingControlWidth > 1 ? leadingControlWidth + 2 : 12
+        let trailingSafe = trailingControlWidth > 1 ? trailingControlWidth + 2 : 12
         let leadingInset = isPlaceholder ? 14 : 12 + (leadingSafe - 12) * activeWeight
         let trailingInset = isPlaceholder ? 14 + barHeight : 12 + (trailingSafe - 12) * activeWeight
         let availableWidth = max(40, pillWidth - leadingInset - trailingInset)
@@ -276,23 +296,40 @@ struct OrbitIPhoneBar: View {
 
 // MARK: - Parts
 
-private func barIcon(_ symbol: String, font: Font, width: CGFloat = 44, height: CGFloat) -> some View {
+private func barIcon(_ symbol: String, font: Font, width: CGFloat = 36, height: CGFloat) -> some View {
     Image(systemName: symbol).font(font).foregroundStyle(.primary).frame(width: width, height: height)
         .contentShape(.rect)
 }
 
 private struct OrbitIPhoneBackButton: View {
     let model: MobileBrowserRootModel
-    let size: CGFloat
+    let width: CGFloat
+    let height: CGFloat
     var body: some View {
         let page = model.selectedPage
         Button(action: { model.selectedPage?.goBack() }) {
             Image(systemName: "chevron.left").font(.title3.weight(.medium))
-                .frame(width: size, height: size).contentShape(.circle)
+                .frame(width: width, height: height).contentShape(.circle)
         }
         .buttonStyle(.plain).disabled(page?.live.canGoBack != true)
-        .glassEffect(.regular.interactive(), in: .circle).accessibilityLabel("Back")
+        .accessibilityLabel("Back")
         .contextMenu { if let page { OrbitMobileHistoryItems(model: model, page: page, isForward: false) } }
+    }
+}
+
+private struct OrbitIPhoneForwardButton: View {
+    let model: MobileBrowserRootModel
+    let width: CGFloat
+    let height: CGFloat
+    var body: some View {
+        let page = model.selectedPage
+        Button(action: { model.selectedPage?.goForward() }) {
+            Image(systemName: "chevron.right").font(.title3.weight(.medium))
+                .frame(width: width, height: height).contentShape(.circle)
+        }
+        .buttonStyle(.plain).disabled(page?.live.canGoForward != true)
+        .accessibilityLabel("Forward")
+        .contextMenu { if let page { OrbitMobileHistoryItems(model: model, page: page, isForward: true) } }
     }
 }
 
@@ -337,7 +374,8 @@ private struct OrbitIPhoneAddressLabel: View {
             }
             Text(
                 verbatim: isShown
-                    ? model.addressTitle : tab.map(model.addressTitle(for:)) ?? String(localized: "Search or Go")
+                    ? model.addressTitle
+                    : tab.map(model.addressTitle(for:)) ?? String(localized: "Search or enter website name")
             )
             .font(isPlaceholder ? .subheadline : .body).foregroundStyle(isPlaceholder ? .secondary : .primary)
             .lineLimit(1)
@@ -431,6 +469,7 @@ private struct OrbitIPhonePillShell<LabelContent: View, ControlsContent: View, P
     let label: LabelContent
     let controls: ControlsContent
     let progress: ProgressContent
+    @Environment(\.colorScheme) private var colorScheme
 
     init(
         scroll: OrbitWebViewScrollObserver,
@@ -478,7 +517,7 @@ private struct OrbitIPhonePillShell<LabelContent: View, ControlsContent: View, P
             if isShown, tuck == 0 { progress }
         }
         .clipShape(.capsule).contentShape(.capsule.inset(by: -8 * tuck))
-        .glassEffect(.regular.interactive(), in: .capsule)
+        .glassEffect(OrbitMobileTokens.barGlass(for: colorScheme), in: .capsule)
         .opacity(Double(min(1, max(0, width / barHeight - 1) * 2)))
         .offset(x: (position < 0 ? -1 : 1) * (metrics.pillWidth - width) / 2).allowsHitTesting(isShown)
     }
@@ -588,7 +627,6 @@ private struct OrbitIPhoneAddressMenu: View {
             }
         }
         if canAsk { Button("Ask Ohm", systemImage: "sparkles", action: model.startAsking) }
-        OrbitIPhoneSpacesSection(model: model)
         OrbitIPhoneCloseItems(model: model)
     }
 }
@@ -637,17 +675,7 @@ private struct OrbitIPhonePageMenuButton: View {
             let showsMark = showsMark(over: page)
             Menu {
                 OrbitMobileExtensionsMenuSection(model: model)
-                if page.live.canGoForward {
-                    Menu {
-                        OrbitMobileHistoryItems(model: model, page: page, isForward: true)
-                    } label: {
-                        Label("Forward", systemImage: "arrow.right")
-                    } primaryAction: {
-                        if model.selectedPage === page { page.goForward() }
-                    }
-                }
                 OrbitMobileTabMenu(tab: tab, model: model, onAskAboutPage: canAsk ? { model.startAsking() } : nil)
-                OrbitIPhoneSpacesSection(model: model)
             } label: {
                 barIcon(page.readerModeState.canToggle ? "line.3.horizontal" : "text.page", font: .body, height: height)
                     .overlay {

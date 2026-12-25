@@ -49,6 +49,7 @@ struct OrbitMobileTabOverview: View {
         }
         .opacity(overview.phase == .closed ? 0 : 1)
         .allowsHitTesting(overview.phase.isOpenOrOpening)
+        .accessibilityHidden(overview.phase == .closed)
         .accessibilityElement(children: .contain)
         .accessibilityAddTraits(overview.phase.isOpenOrOpening ? .isModal : [])
         .accessibilityAction(.escape) { if isSearching { endSearch() } else { overview.close() } }

@@ -60,9 +60,11 @@ final class OrbitIPadToolbarArrangement {
     static let shared = OrbitIPadToolbarArrangement()
 
     static let extensionPrefix = "extension."
-    static let defaultOrder: [String] = [BuiltIn.ask.rawValue, BuiltIn.newTab.rawValue, BuiltIn.spaces.rawValue]
+    static let defaultOrder: [String] = [
+        BuiltIn.share.rawValue, BuiltIn.ask.rawValue, BuiltIn.newTab.rawValue, BuiltIn.spaces.rawValue,
+    ]
     static let defaultHidden: Set<String> = [
-        BuiltIn.share.rawValue, BuiltIn.downloads.rawValue, BuiltIn.adBlocker.rawValue, BuiltIn.reader.rawValue,
+        BuiltIn.downloads.rawValue, BuiltIn.adBlocker.rawValue, BuiltIn.reader.rawValue,
     ]
     private static let orderKey = "orbit.ipad.toolbar.order"
     private static let hiddenKey = "orbit.ipad.toolbar.hiddenItems"

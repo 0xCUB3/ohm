@@ -327,7 +327,17 @@ struct BrowserSetupView: View {
         card {
             Text("Your Space").font(.title2.weight(.semibold))
             TextField("Name", text: $spaceName, prompt: Text("Personal"))
-                .textFieldStyle(.roundedBorder)
+                .textFieldStyle(.plain)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 10)
+                .background {
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .fill(Color.white.opacity(0.10))
+                }
+                .overlay {
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .strokeBorder(Color.white.opacity(0.18), lineWidth: 1)
+                }
             HStack(spacing: 12) {
                 ForEach(SpaceAccent.all, id: \.self) { accent in
                     let isSelected = accent == spaceAccent
@@ -363,18 +373,8 @@ struct BrowserSetupView: View {
                 #endif
                 passwordImportSection
             }
-            VStack(spacing: 10) {
-                stepButtons(back: .space, primary: "Continue") {
-                    withAnimation(stepAnimation) { step = .aiChoice }
-                }
-                if !didImportBrowser {
-                    Button("Skip for Now") {
-                        withAnimation(stepAnimation) { step = .aiChoice }
-                    }
-                    .buttonStyle(.plain)
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
-                }
+            stepButtons(back: .space, primary: "Continue") {
+                withAnimation(stepAnimation) { step = .aiChoice }
             }
         }
         #if os(macOS)
@@ -876,6 +876,7 @@ struct BrowserSetupView: View {
                 Toggle("Passwords", isOn: $syncsPasswords)
             }
             .toggleStyle(.switch)
+            .tint(.green)
             #if !os(macOS)
                 if aiEnabled {
                     Text("Link a Mac in Settings anytime to use local AI providers.")

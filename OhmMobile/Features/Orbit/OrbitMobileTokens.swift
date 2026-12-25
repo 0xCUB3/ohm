@@ -27,16 +27,22 @@ enum OrbitMobileTokens {
     static let iphoneTuckedDrop: CGFloat = 20
     static let landscapeBarHeight: CGFloat = 64
     static let landscapeFieldWidth: CGFloat = 318
-    static let iphoneBarWidth: CGFloat = 334
+    static let iphoneBarWidth: CGFloat = 362
     static let barTextLimit = ...DynamicTypeSize.xxxLarge
 
     // MARK: - Colors
 
-    private static let darkCanvas = UIColor(red: 24 / 255, green: 22 / 255, blue: 18 / 255, alpha: 1)
     private static let darkCardSurface = UIColor(red: 40 / 255, green: 37 / 255, blue: 31 / 255, alpha: 1)
-    static let canvas = UIColor { $0.userInterfaceStyle == .dark ? darkCanvas : .systemGroupedBackground }
+    private static let darkGlassTint = Color(red: 0.08, green: 0.08, blue: 0.09).opacity(0.55)
+    static let canvas: UIColor = .systemGroupedBackground
     static let cardSurface = UIColor {
         $0.userInterfaceStyle == .dark ? darkCardSurface : .secondarySystemGroupedBackground
+    }
+
+    /// Readable Liquid Glass style for chrome floating over webpages.
+    static func barGlass(for colorScheme: ColorScheme, interactive: Bool = true) -> Glass {
+        let base: Glass = colorScheme == .dark ? .regular.tint(darkGlassTint) : .regular
+        return interactive ? base.interactive() : base
     }
 
     // MARK: - Motion
@@ -253,18 +259,35 @@ struct OrbitMobileCircleIconButton: View {
     }
 }
 
+/// Hugs short content tightly while truncating labels wider than `maxWidth`.
+private struct OrbitChipWidthCap: Layout {
+    let maxWidth: CGFloat
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        guard let child = subviews.first else { return .zero }
+        let offered = min(proposal.width ?? maxWidth, maxWidth)
+        return child.sizeThatFits(ProposedViewSize(width: offered, height: proposal.height))
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        subviews.first?.place(at: bounds.origin, proposal: ProposedViewSize(bounds.size))
+    }
+}
+
 /// Liquid Glass capsule shown over a web tab opened or switched from an Ask chat for 1-tap return.
 struct OrbitMobileChatReturnChip: View {
     // MARK: - Static Variables
 
-    private static let height: CGFloat = 34
-    private static let maxTitleWidth: CGFloat = 180
+    private static let visualHeight: CGFloat = 36
+    private static let tapHeight: CGFloat = 44
+    private static let maxChipWidth: CGFloat = 248
 
     // MARK: - Variables
 
     let chat: BrowserAskThread
     let onReturn: () -> Void
     let onDismiss: () -> Void
+    @Environment(\.colorScheme) private var colorScheme
     @State private var hapticCount = 0
 
     private var namedTitle: String? {
@@ -277,48 +300,51 @@ struct OrbitMobileChatReturnChip: View {
     // MARK: - Body
 
     var body: some View {
-        HStack(spacing: 2) {
-            Button {
-                hapticCount += 1
-                onReturn()
-            } label: {
-                HStack(spacing: 6) {
-                    Image(systemName: "arrow.uturn.backward")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(.secondary)
-                    Image(systemName: "sparkles")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(Color.accentColor)
-                    Text(verbatim: title)
-                        .font(.subheadline.weight(.medium))
-                        .foregroundStyle(.primary)
-                        .lineLimit(1)
-                        .truncationMode(.tail)
-                        .frame(maxWidth: Self.maxTitleWidth, alignment: .leading)
+        OrbitChipWidthCap(maxWidth: Self.maxChipWidth) {
+            HStack(spacing: 0) {
+                Button {
+                    hapticCount += 1
+                    onReturn()
+                } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: "sparkles")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(Color.accentColor)
+                        Text(verbatim: title)
+                            .font(.subheadline.weight(.medium))
+                            .foregroundStyle(.primary)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                        Image(systemName: "arrow.up.right")
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(.secondary)
+                    }
+                    .padding(.leading, 12)
+                    .padding(.trailing, 6)
+                    .frame(height: Self.tapHeight)
+                    .contentShape(.rect)
                 }
-                .padding(.leading, 12)
-                .padding(.trailing, 4)
-                .frame(height: Self.height)
-                .contentShape(.rect)
-            }
-            .buttonStyle(.plain)
-            .hoverEffect(.highlight)
-            .accessibilityLabel(namedTitle.map { Text("Back to \($0)") } ?? Text("Back to Chat"))
+                .buttonStyle(.plain)
+                .hoverEffect(.highlight)
+                .accessibilityLabel(namedTitle.map { Text("Back to \($0)") } ?? Text("Back to Chat"))
 
-            Button("Dismiss", systemImage: "xmark") {
-                hapticCount += 1
-                onDismiss()
+                Button("Dismiss", systemImage: "xmark") {
+                    hapticCount += 1
+                    onDismiss()
+                }
+                .labelStyle(.iconOnly)
+                .font(.caption2.weight(.semibold))
+                .foregroundStyle(.secondary)
+                .frame(width: 34, height: Self.tapHeight)
+                .contentShape(.rect)
+                .buttonStyle(.plain)
+                .hoverEffect(.highlight)
             }
-            .labelStyle(.iconOnly)
-            .font(.caption2.weight(.semibold))
-            .foregroundStyle(.secondary)
-            .frame(width: 30, height: Self.height)
-            .contentShape(.circle)
-            .buttonStyle(.plain)
-            .hoverEffect(.highlight)
+            .padding(.trailing, 2)
+            .frame(height: Self.visualHeight)
+            .glassEffect(OrbitMobileTokens.barGlass(for: colorScheme), in: .capsule)
+            .frame(minHeight: Self.tapHeight)
         }
-        .padding(.trailing, 3)
-        .glassEffect(.regular.interactive(), in: .capsule)
         .sensoryFeedback(.selection, trigger: hapticCount)
         .accessibilityElement(children: .contain)
     }
@@ -328,14 +354,16 @@ struct OrbitMobileChatReturnChip: View {
 struct OrbitMobileWebTabReturnChip: View {
     // MARK: - Static Variables
 
-    private static let maxTitleWidth: CGFloat = 156
+    private static let maxChipWidth: CGFloat = 220
+    private static let tapHeight: CGFloat = 44
 
     // MARK: - Variables
 
     let tab: TabStateModel
     let favicons: FaviconAssets
-    var minHeight: CGFloat = 34
+    var minHeight: CGFloat = 36
     let action: () -> Void
+    @Environment(\.colorScheme) private var colorScheme
     @State private var hapticCount = 0
 
     private var title: String {
@@ -349,29 +377,31 @@ struct OrbitMobileWebTabReturnChip: View {
     // MARK: - Body
 
     var body: some View {
-        Button {
-            hapticCount += 1
-            action()
-        } label: {
-            HStack(spacing: 6) {
-                OrbitMobileTabFavicon(tab: tab, favicons: favicons, size: 16, cornerRadius: 4)
-                Text(verbatim: title)
-                    .font(.subheadline.weight(.medium))
-                    .foregroundStyle(.primary)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-                    .frame(maxWidth: Self.maxTitleWidth, alignment: .leading)
-                Image(systemName: "arrow.up.right")
-                    .font(.caption2.weight(.semibold))
-                    .foregroundStyle(.secondary)
+        OrbitChipWidthCap(maxWidth: Self.maxChipWidth) {
+            Button {
+                hapticCount += 1
+                action()
+            } label: {
+                HStack(spacing: 6) {
+                    OrbitMobileTabFavicon(tab: tab, favicons: favicons, size: 16, cornerRadius: 4)
+                    Text(verbatim: title)
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(.primary)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                    Image(systemName: "arrow.up.right")
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                }
+                .padding(.horizontal, 12)
+                .frame(minHeight: minHeight)
+                .glassEffect(OrbitMobileTokens.barGlass(for: colorScheme), in: .capsule)
+                .frame(minHeight: max(minHeight, Self.tapHeight))
+                .contentShape(.rect)
             }
-            .padding(.horizontal, 12)
-            .frame(minHeight: minHeight)
-            .contentShape(.capsule)
+            .buttonStyle(.plain)
+            .hoverEffect(.highlight)
         }
-        .buttonStyle(.plain)
-        .hoverEffect(.highlight)
-        .glassEffect(.regular.interactive(), in: .capsule)
         .sensoryFeedback(.selection, trigger: hapticCount)
         .accessibilityLabel(
             OrbitMobileTokens.displayHost(for: tab.url.flatMap(URL.init(string:))) == nil
