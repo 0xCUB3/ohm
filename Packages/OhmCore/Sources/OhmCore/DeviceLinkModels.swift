@@ -218,7 +218,7 @@ public struct ShareableTab: Identifiable, Codable, Sendable, Hashable {
 }
 
 /// Memory pressure state reported by a host Mac for offload and multi-Mac routing.
-public enum DeviceMemoryPressure: String, Codable, Sendable, Equatable, CaseIterable {
+public enum DeviceMemoryPressure: String, Codable, Sendable, Equatable, Hashable, CaseIterable {
     case normal
     case warning
     case critical
@@ -233,7 +233,7 @@ public enum DeviceMemoryPressure: String, Codable, Sendable, Equatable, CaseIter
 }
 
 /// Lightweight host health telemetry attached to existing Device Link responses.
-public struct DeviceHostLoad: Codable, Sendable, Equatable {
+public struct DeviceHostLoad: Codable, Sendable, Equatable, Hashable {
     public static let overloadLoadRatioThreshold = 0.85
 
     public var loadRatio: Double
