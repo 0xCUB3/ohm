@@ -510,12 +510,17 @@ struct OrbitSecretRequestCard: View {
             }
         }
         if let ttlSeconds, ttlSeconds > 0 {
-            let minutes = ttlSeconds / 60
-            let seconds = ttlSeconds % 60
-            if minutes > 0 && seconds == 0 {
-                parts.append("\(minutes)m TTL")
+            if ttlSeconds >= 60, ttlSeconds % 60 == 0 {
+                let minutes = ttlSeconds / 60
+                parts.append(
+                    minutes == 1
+                        ? String(localized: "Deleted after 1 minute")
+                        : String(localized: "Deleted after \(minutes) minutes"))
             } else {
-                parts.append("\(ttlSeconds)s TTL")
+                parts.append(
+                    ttlSeconds == 1
+                        ? String(localized: "Deleted after 1 second")
+                        : String(localized: "Deleted after \(ttlSeconds) seconds"))
             }
         }
         return parts.isEmpty ? nil : parts.joined(separator: " • ")

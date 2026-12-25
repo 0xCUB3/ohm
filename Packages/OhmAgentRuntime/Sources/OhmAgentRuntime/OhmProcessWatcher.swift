@@ -73,9 +73,15 @@ public enum OhmWatchedJobEvent: Sendable, Equatable {
 public final class OhmProcessWatcher: Sendable {
     // MARK: - Types
 
+    private struct DirectoryIdentity: Sendable, Equatable {
+        let dev: dev_t
+        let ino: ino_t
+    }
+
     private struct Entry {
         let job: OhmWatchedJob
         let deadline: Date?
+        let pinnedWorkspace: DirectoryIdentity?
     }
 
     private struct State {
@@ -94,6 +100,7 @@ public final class OhmProcessWatcher: Sendable {
     private static let maxBatchEvents = 32
     private static let alreadyExitedNote = "already exited"
     private static let outsideWorkspaceNote = "log path outside workspace"
+    private static let workspaceRootChangedNote = "workspace root changed"
 
     // MARK: - Variables
 
@@ -121,19 +128,20 @@ public final class OhmProcessWatcher: Sendable {
 
     /// Begins watching `job`; immediately emits `.completed` if its PID is invalid or already exited.
     public func watch(_ job: OhmWatchedJob) {
+        let pinnedWorkspace = job.authorizedWorkspacePath.flatMap(Self.realDirectoryIdentity)
         guard let validPID = OhmWatchedJob.validatedPID(Int(job.pid)) else {
-            let log = Self.readAuthorizedLogTail(for: job)
+            let log = Self.readAuthorizedLogTail(for: job, pinnedWorkspace: pinnedWorkspace)
             onEvent(
                 .completed(
                     job: job, exitCode: nil, logTail: log.tail,
-                    note: log.rejected ? Self.outsideWorkspaceNote : Self.alreadyExitedNote))
+                    note: log.rejectionNote ?? Self.alreadyExitedNote))
             return
         }
         let deadline = job.timeoutSeconds.flatMap { $0.isFinite ? job.startedAt.addingTimeInterval(max(0, $0)) : nil }
         let failureNote: String? = state.withLock { current in
             _ = removeLocked(id: job.id, state: &current)
             guard ensureKqueueLocked(&current) else { return "kqueue unavailable (errno \(errno))" }
-            current.entries[job.id] = Entry(job: job, deadline: deadline)
+            current.entries[job.id] = Entry(job: job, deadline: deadline, pinnedWorkspace: pinnedWorkspace)
             var ids = current.jobIDsByPID[validPID] ?? []
             let needsRegistration = ids.isEmpty
             ids.insert(job.id)
@@ -148,9 +156,8 @@ public final class OhmProcessWatcher: Sendable {
             return nil
         }
         if let failureNote {
-            let log = Self.readAuthorizedLogTail(for: job)
-            let note = log.rejected ? Self.outsideWorkspaceNote : failureNote
-            onEvent(.completed(job: job, exitCode: nil, logTail: log.tail, note: note))
+            let log = Self.readAuthorizedLogTail(for: job, pinnedWorkspace: pinnedWorkspace)
+            onEvent(.completed(job: job, exitCode: nil, logTail: log.tail, note: log.rejectionNote ?? failureNote))
         }
     }
 
@@ -261,7 +268,7 @@ public final class OhmProcessWatcher: Sendable {
     private func drainKqueueEvents() {
         var events = Array(repeating: kevent(), count: Self.maxBatchEvents)
         var zeroTimeout = timespec(tv_sec: 0, tv_nsec: 0)
-        var delivered: [(OhmWatchedJob, Int32?, String?)] = []
+        var delivered: [(OhmWatchedJob, DirectoryIdentity?, Int32?, String?)] = []
 
         while true {
             let kqueueFD = state.withLock { $0.kqueueFD }
@@ -281,18 +288,17 @@ public final class OhmProcessWatcher: Sendable {
                     let (exitCode, note) = Self.decodeExit(event)
                     for id in ids {
                         if let entry = current.entries.removeValue(forKey: id) {
-                            delivered.append((entry.job, exitCode, note))
+                            delivered.append((entry.job, entry.pinnedWorkspace, exitCode, note))
                         }
                     }
                 }
                 reconcileTimerLocked(&current)
             }
         }
-        for (job, exitCode, note) in delivered {
-            let log = Self.readAuthorizedLogTail(for: job)
+        for (job, pinnedWorkspace, exitCode, note) in delivered {
+            let log = Self.readAuthorizedLogTail(for: job, pinnedWorkspace: pinnedWorkspace)
             let finalNote =
-                log.rejected
-                ? (note.map { "\($0); \(Self.outsideWorkspaceNote)" } ?? Self.outsideWorkspaceNote) : note
+                log.rejectionNote.map { rejection in note.map { "\($0); \(rejection)" } ?? rejection } ?? note
             onEvent(.completed(job: job, exitCode: exitCode, logTail: log.tail, note: finalNote))
         }
     }
@@ -331,20 +337,21 @@ public final class OhmProcessWatcher: Sendable {
 
     private func handleTimeoutFired() {
         let reference = now()
-        let timedOutJobs: [OhmWatchedJob] = state.withLock { current in
-            let expired = current.entries.values.compactMap { entry -> OhmWatchedJob? in
+        let timedOutJobs: [(OhmWatchedJob, DirectoryIdentity?)] = state.withLock { current in
+            let expired = current.entries.values.compactMap { entry -> (OhmWatchedJob, DirectoryIdentity?)? in
                 guard let deadline = entry.deadline, deadline <= reference else { return nil }
-                return entry.job
+                return (entry.job, entry.pinnedWorkspace)
             }
-            for job in expired { _ = removeLocked(id: job.id, state: &current) }
+            for (job, _) in expired { _ = removeLocked(id: job.id, state: &current) }
             current.timeoutTimer?.cancel()
             current.timeoutTimer = nil
             current.armedDeadline = nil
             reconcileTimerLocked(&current)
             return expired
         }
-        for job in timedOutJobs {
-            onEvent(.timedOut(job: job, logTail: Self.readAuthorizedLogTail(for: job).tail))
+        for (job, pinnedWorkspace) in timedOutJobs {
+            let log = Self.readAuthorizedLogTail(for: job, pinnedWorkspace: pinnedWorkspace)
+            onEvent(.timedOut(job: job, logTail: log.tail))
         }
     }
 
@@ -379,23 +386,38 @@ public final class OhmProcessWatcher: Sendable {
         return false
     }
 
-    private static func readAuthorizedLogTail(for job: OhmWatchedJob) -> (tail: String?, rejected: Bool) {
-        guard let rawPath = job.logFilePath, !rawPath.isEmpty else { return (nil, false) }
-        guard !rawPath.contains("\0") else { return (nil, true) }
+    private static func realDirectoryIdentity(_ path: String) -> DirectoryIdentity? {
+        guard !path.isEmpty, !path.contains("\0") else { return nil }
+        var info = stat()
+        guard Darwin.lstat(path, &info) == 0, (info.st_mode & S_IFMT) == S_IFDIR else { return nil }
+        return DirectoryIdentity(dev: info.st_dev, ino: info.st_ino)
+    }
+
+    private static func readAuthorizedLogTail(
+        for job: OhmWatchedJob,
+        pinnedWorkspace: DirectoryIdentity?
+    ) -> (tail: String?, rejectionNote: String?) {
+        guard let rawPath = job.logFilePath, !rawPath.isEmpty else { return (nil, nil) }
+        guard !rawPath.contains("\0") else { return (nil, Self.outsideWorkspaceNote) }
+        if let workspacePath = job.authorizedWorkspacePath, !workspacePath.isEmpty {
+            guard let pinnedWorkspace, Self.realDirectoryIdentity(workspacePath) == pinnedWorkspace else {
+                return (nil, Self.workspaceRootChangedNote)
+            }
+        }
         let fd = Darwin.open(rawPath, O_RDONLY | O_NOFOLLOW | O_CLOEXEC)
         guard fd >= 0 else {
             let rejected =
                 errno == ELOOP
                 || !isCanonicalPathAuthorized(canonicalPath(rawPath), workspacePath: job.authorizedWorkspacePath)
-            return (nil, rejected)
+            return (nil, rejected ? Self.outsideWorkspaceNote : nil)
         }
         defer { _ = Darwin.close(fd) }
         var info = stat()
         guard Darwin.fstat(fd, &info) == 0, (info.st_mode & S_IFMT) == S_IFREG,
             let fdPath = resolvedPath(forFD: fd),
             isCanonicalPathAuthorized(fdPath, workspacePath: job.authorizedWorkspacePath)
-        else { return (nil, true) }
-        return (readLogTail(from: fd, fileSize: Int64(info.st_size)), false)
+        else { return (nil, Self.outsideWorkspaceNote) }
+        return (readLogTail(from: fd, fileSize: Int64(info.st_size)), nil)
     }
 
     private static func readLogTail(from fd: Int32, fileSize size: Int64) -> String? {

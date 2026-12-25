@@ -1293,6 +1293,14 @@ final class OhmMacAskBackend: BrowserAskBackend {
             Task { @MainActor [weak self] in await self?.handlePRWatchEvent(event) }
         }
         created.loadIfNeeded()
+        for watch in created.watches() {
+            if let gen = currentCancellationGeneration?(watch.threadID) {
+                prWatchGenerations[watch.id] = gen
+                if prWatchGenerationByThread[watch.threadID] == nil {
+                    prWatchGenerationByThread[watch.threadID] = gen
+                }
+            }
+        }
         pullRequestWatcherStorage = created
         return created
     }
@@ -1334,11 +1342,22 @@ final class OhmMacAskBackend: BrowserAskBackend {
     }
 
     private func handlePRWatchEvent(_ event: OhmPRWatchEvent) async {
-        let generation =
+        let trackedGeneration =
             (event.stopped
                 ? prWatchGenerations.removeValue(forKey: event.watch.id)
                 : prWatchGenerations[event.watch.id])
             ?? prWatchGenerationByThread[event.watch.threadID]
+        let generation: UInt64?
+        if let trackedGeneration {
+            generation = trackedGeneration
+        } else if let storeGeneration = currentCancellationGeneration?(event.watch.threadID) {
+            // Restored watches without an in-memory generation pin are rejected if the thread was stopped since restore.
+            if storeGeneration > 1 { return }
+            if !event.stopped { prWatchGenerations[event.watch.id] = storeGeneration }
+            generation = storeGeneration
+        } else {
+            generation = nil
+        }
         let outcome = event.stopped ? "stopped" : (event.bullets.first?.rawValue ?? "updated")
         let summary = "PR \(event.watch.repository)#\(event.watch.prNumber): \(event.summary)"
         if let enqueueWakeHandler {

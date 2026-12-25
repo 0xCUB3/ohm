@@ -215,6 +215,47 @@ final class AskSessionStoreLazyArchiveTests: XCTestCase {
         XCTAssertEqual(Set(reloaded.threads.map(\.id)), [threadA.id, threadB.id])
     }
 
+    func testMetadataOnlySaveDoesNotCommitIndexReferencingUnwrittenDirtyThread() async throws {
+        let store = makeStore()
+        let spaceID = UUID()
+        let threadA = store.startThread(in: spaceID)
+        store.update(threadA.id, content: true) {
+            $0.title = "Thread A"
+            $0.turns = [BrowserAskTurn(id: UUID(), prompt: "A", reply: "Done A", state: .done)]
+        }
+        store.saveNow()
+
+        let indexURL = dir.appending(path: "index.json")
+        let originalIndexData = try Data(contentsOf: indexURL)
+
+        let threadB = store.startThread(in: spaceID)
+        let blockerDir = store.threadArchive(for: threadB.id).url
+        try FileManager.default.createDirectory(at: blockerDir, withIntermediateDirectories: true)
+        try Data("keep".utf8).write(to: blockerDir.appending(path: "sentinel"))
+
+        store.update(threadB.id, content: true) {
+            $0.title = "Thread B"
+            $0.turns = [BrowserAskTurn(id: UUID(), prompt: "B", reply: "Done B", state: .done)]
+        }
+        // First async save queues threadB (which will fail because its path is a directory).
+        store.save()
+        // Subsequent metadata-only save runs immediately while threadB is still queued/unwritten.
+        store.update(threadA.id, content: false) { $0.title = "Thread A Renamed" }
+        store.save()
+
+        OhmLocalArchiveQueue.queue.sync {}
+        await Task.yield()
+        // Also verify a metadata-only save after the failed callback never commits index referencing threadB.
+        store.update(threadA.id, content: false) { $0.title = "Thread A Renamed Again" }
+        store.save()
+        OhmLocalArchiveQueue.queue.sync {}
+
+        XCTAssertTrue(store.isDirty(threadB.id))
+        XCTAssertEqual(try Data(contentsOf: indexURL), originalIndexData)
+        let savedIndex = try OhmLocalArchiveQueue.decoder.decode(AskThreadIndex.self, from: Data(contentsOf: indexURL))
+        XCTAssertFalse(savedIndex.threads.contains { $0.thread.id == threadB.id })
+    }
+
     func testStopRejectsLateDelegatedChildWake() async throws {
         let backend = LazyArchiveStubBackend(ready: true)
         let store = makeStore(local: backend)

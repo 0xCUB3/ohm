@@ -119,7 +119,7 @@ final class OrbitAskTurnPlaces {
     /// Pure read-only start index for the active tail window so `body` never mutates `@Observable` state.
     func visibleStartIndex(for turns: [BrowserAskTurn]) -> Int {
         guard turns.count > Self.tailWindowThreshold else { return 0 }
-        let limit = isNewThread(turns) ? Self.initialTailCount : (tailLimit ?? Self.initialTailCount)
+        let limit = isNewThread(turns) ? Self.initialTailCount : (tailLimit ?? turns.count)
         return max(0, turns.count - limit)
     }
 
@@ -151,8 +151,13 @@ final class OrbitAskTurnPlaces {
             lastStartIndex = max(0, turns.count - effectiveTailCount(total: turns.count))
         } else {
             pendingSlots.removeAll()
-            if turns.count > order.count, let limit = tailLimit, limit < order.count {
-                tailLimit = min(turns.count, limit + (turns.count - order.count))
+            if turns.count > order.count {
+                let delta = turns.count - order.count
+                if let limit = tailLimit {
+                    tailLimit = min(turns.count, limit + delta)
+                } else if turns.count > Self.tailWindowThreshold {
+                    tailLimit = min(turns.count, order.count + delta)
+                }
             }
         }
         order = turns.map(\.id)

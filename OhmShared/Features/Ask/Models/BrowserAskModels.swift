@@ -886,6 +886,8 @@ struct BrowserAskThread: Identifiable, Hashable, Sendable, Codable {
 
     /// Non-nil while this value is an evicted summary stub whose full turns stay on disk. Never encoded.
     var coldSummary: ColdSummary? = nil
+    /// Transient flag set while an ephemeral secret prompt is awaiting the user. Never encoded.
+    var hasPendingSecretPrompt = false
 
     var activeColdSummary: ColdSummary? {
         guard let summary = coldSummary else { return nil }
@@ -910,7 +912,7 @@ struct BrowserAskThread: Identifiable, Hashable, Sendable, Codable {
 
     var lifecycleState: BrowserAskLifecycleState {
         if hostDeviceID != nil, runningTurn?.isReconnecting == true { return .unreachable }
-        if pendingApproval != nil { return .needsInput }
+        if pendingApproval != nil || hasPendingSecretPrompt { return .needsInput }
         if isRunning { return .working }
         if settledAt != nil { return .settled }
         if !hasTurns { return .draft }
@@ -975,6 +977,7 @@ struct BrowserAskThread: Identifiable, Hashable, Sendable, Codable {
 
     var shortLiveSummary: String {
         if let pendingApproval { return pendingApproval.summary }
+        if hasPendingSecretPrompt { return String(localized: "Waiting for private input") }
         if leaseHeldByUser { return String(localized: "You took over") }
         if let summary = activeColdSummary {
             guard summary.turnCount > 0 else { return String(localized: "Ready") }

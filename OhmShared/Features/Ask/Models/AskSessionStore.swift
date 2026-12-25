@@ -210,6 +210,7 @@ final class AskSessionStore {
     @ObservationIgnored private var persistedThreadIDs: Set<UUID> = []
     @ObservationIgnored private var failedHydrationThreadIDs: Set<UUID> = []
     @ObservationIgnored private var prefetchingThreadIDs: Set<UUID> = []
+    @ObservationIgnored private var hoverPrefetchTask: Task<Void, Never>?
     @ObservationIgnored private var threadEditVersion: [UUID: UInt64] = [:]
     @ObservationIgnored private var queuedThreadVersion: [UUID: UInt64] = [:]
     @ObservationIgnored private var persistedThreadVersion: [UUID: UInt64] = [:]
@@ -850,6 +851,9 @@ final class AskSessionStore {
             pendingSecretPrompts[threadID] = prompt
         } else {
             pendingSecretPrompts.removeValue(forKey: threadID)
+        }
+        if let index = threadIndex(threadID), threads[index].hasPendingSecretPrompt != (prompt != nil) {
+            threads[index].hasPendingSecretPrompt = (prompt != nil)
         }
     }
 
@@ -2455,28 +2459,39 @@ final class AskSessionStore {
         dirtyThreadIDs.contains(id)
     }
 
-    /// Decodes a cold thread's turn archive asynchronously off the main thread into `coldReadCache`.
+    /// Debounces hover prefetches by 80 ms, then decodes a cold thread's turn archive off the main thread.
     func prefetchThread(_ id: UUID) {
+        hoverPrefetchTask?.cancel()
+        hoverPrefetchTask = nil
         guard let current = threadMetadata(id), current.isCold,
             coldReadCache[id] == nil, !failedHydrationThreadIDs.contains(id),
             !prefetchingThreadIDs.contains(id)
         else { return }
-        prefetchingThreadIDs.insert(id)
-        let url = threadArchive(for: id).url
-        archiveQueue.async { [weak self] in
-            let result = Result { try Self.readChecked(BrowserAskThread.self, from: url).turns }
-            Task { @MainActor [weak self] in
-                guard let self else { return }
-                self.prefetchingThreadIDs.remove(id)
-                guard let latest = self.threadMetadata(id), latest.isCold,
-                    !self.dirtyThreadIDs.contains(id)
-                else { return }
-                switch result {
-                case .success(let turns):
-                    self.failedHydrationThreadIDs.remove(id)
-                    self.cacheColdTurns(turns, for: id)
-                case .failure:
-                    self.failedHydrationThreadIDs.insert(id)
+        hoverPrefetchTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(80))
+            guard !Task.isCancelled, let self,
+                let latest = self.threadMetadata(id), latest.isCold,
+                self.coldReadCache[id] == nil, !self.failedHydrationThreadIDs.contains(id),
+                !self.prefetchingThreadIDs.contains(id)
+            else { return }
+            self.hoverPrefetchTask = nil
+            self.prefetchingThreadIDs.insert(id)
+            let url = self.threadArchive(for: id).url
+            self.archiveQueue.async { [weak self] in
+                let result = Result { try Self.readChecked(BrowserAskThread.self, from: url).turns }
+                Task { @MainActor [weak self] in
+                    guard let self else { return }
+                    self.prefetchingThreadIDs.remove(id)
+                    guard let latest = self.threadMetadata(id), latest.isCold,
+                        !self.dirtyThreadIDs.contains(id)
+                    else { return }
+                    switch result {
+                    case .success(let turns):
+                        self.failedHydrationThreadIDs.remove(id)
+                        self.cacheColdTurns(turns, for: id)
+                    case .failure:
+                        self.failedHydrationThreadIDs.insert(id)
+                    }
                 }
             }
         }
@@ -2698,8 +2713,9 @@ final class AskSessionStore {
             let url = threadArchive(for: id).url
             deletes.append((id: id, url: url, version: version, turn: OhmLocalArchiveQueue.nextTurn(for: url)))
         }
+        let allDirtyIncluded = dirtyThreadIDs.allSatisfy { id in writes.contains { $0.id == id } }
         let index: (url: URL, version: UInt64, turn: Int, snapshot: AskThreadIndex)?
-        if indexDirty, forceAllDirty || queuedIndexVersion != indexEditVersion {
+        if indexDirty, allDirtyIncluded, forceAllDirty || queuedIndexVersion != indexEditVersion {
             index = (
                 url: indexArchive.url, version: indexEditVersion,
                 turn: OhmLocalArchiveQueue.nextTurn(for: indexArchive.url),

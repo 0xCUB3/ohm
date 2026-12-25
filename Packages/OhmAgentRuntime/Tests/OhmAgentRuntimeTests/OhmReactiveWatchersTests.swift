@@ -193,6 +193,60 @@ struct OhmReactiveWatchersTests {
         }
     }
 
+    @Test("Rejects log read when workspace root directory is swapped or replaced with a symlink")
+    func processWatcherRejectsSwappedWorkspaceRoot() async throws {
+        try await withTempDir { parent in
+            let ws = parent.appendingPathComponent("ws", isDirectory: true)
+            let movedWS = parent.appendingPathComponent("ws-moved", isDirectory: true)
+            let decoyWS = parent.appendingPathComponent("decoy", isDirectory: true)
+            try FileManager.default.createDirectory(at: ws, withIntermediateDirectories: true)
+            try FileManager.default.createDirectory(at: decoyWS, withIntermediateDirectories: true)
+            let logURL = ws.appendingPathComponent("job.log")
+            let decoyLog = decoyWS.appendingPathComponent("job.log")
+            try "SECRET_DECOY".write(to: decoyLog, atomically: true, encoding: .utf8)
+
+            // Replace workspace root with a symlink to decoy directory.
+            try await withProcessWatcher { watcher, captured in
+                let proc = try runShell("sleep 0.15; exit 0")
+                defer { proc.waitUntilExit() }
+                watcher.watch(
+                    OhmWatchedJob(
+                        threadID: UUID(), pid: proc.processIdentifier, label: "symlink-swap",
+                        logFilePath: logURL.path, awaited: true, authorizedWorkspacePath: ws.path))
+                try FileManager.default.moveItem(at: ws, to: movedWS)
+                try FileManager.default.createSymbolicLink(atPath: ws.path, withDestinationPath: decoyWS.path)
+                #expect(await waitForEvent { captured.items.count == 1 })
+                if case .completed(_, _, let logTail, let note) = captured.items[0] {
+                    #expect(logTail == nil && (note?.contains("workspace root changed") == true))
+                } else {
+                    Issue.record("Expected completed event rejecting symlinked workspace root")
+                }
+            }
+
+            // Replace workspace root with a brand-new real directory (different inode).
+            try FileManager.default.removeItem(at: ws)
+            try FileManager.default.createDirectory(at: ws, withIntermediateDirectories: true)
+            let replacedLog = ws.appendingPathComponent("job.log")
+            try await withProcessWatcher { watcher, captured in
+                let proc = try runShell("sleep 0.15; exit 0")
+                defer { proc.waitUntilExit() }
+                watcher.watch(
+                    OhmWatchedJob(
+                        threadID: UUID(), pid: proc.processIdentifier, label: "dir-swap",
+                        logFilePath: replacedLog.path, awaited: true, authorizedWorkspacePath: ws.path))
+                try FileManager.default.removeItem(at: ws)
+                try FileManager.default.createDirectory(at: ws, withIntermediateDirectories: true)
+                try "NEW_DIR_SECRET".write(to: replacedLog, atomically: true, encoding: .utf8)
+                #expect(await waitForEvent { captured.items.count == 1 })
+                if case .completed(_, _, let logTail, let note) = captured.items[0] {
+                    #expect(logTail == nil && (note?.contains("workspace root changed") == true))
+                } else {
+                    Issue.record("Expected completed event rejecting replaced workspace directory")
+                }
+            }
+        }
+    }
+
     // MARK: - PR Watcher Tests
 
     @Test("PR watcher primes immediately and wakes on already-completed terminal checks")

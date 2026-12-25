@@ -70,7 +70,7 @@ extension OhmIntelligenceHost {
                         threadTitle: req.threadTitle,
                         providerName: req.providerName,
                         workspaceName: req.workspaceName,
-                        deliveryDescription: String(localized: "Temporary 0600 file"),
+                        deliveryDescription: nil,
                         ttlSeconds: req.ttlSeconds,
                         url: nil)
                 }

@@ -166,8 +166,16 @@ extension AskSessionStore {
         var worktreePath: String?
         var branch: String?
         if request.isolation == .worktree, host.isLocal, let repo = parent.workspacePath, !repo.isEmpty {
+            guard Self.isAuthorizedWorktreeSource(repo, parentWorkspace: parent.workspacePath) else {
+                throw AgentDelegationError.worktreeFailed("Source repository is not an authorized workspace.")
+            }
+            let parentGeneration = currentCancellationGeneration(for: parent.id)
             let created = try await AgentWorktreeManager.createWorktree(
                 repoPath: repo, taskID: taskID, title: title)
+            guard currentCancellationGeneration(for: parent.id) == parentGeneration else {
+                try? FileManager.default.removeItem(atPath: created.path)
+                throw AgentDelegationError.unavailable
+            }
             guard let authorizedPath = await OhmWorkspaceService().approveUserSelectedFolder(created.path) else {
                 throw AgentDelegationError.worktreeFailed("Created worktree path failed authorization.")
             }
@@ -356,10 +364,15 @@ extension AskSessionStore {
         guard let repoPath = current.workspacePath, !repoPath.isEmpty else {
             throw AgentDelegationError.worktreeFailed("Thread has no workspace folder.")
         }
+        let generation = currentCancellationGeneration(for: threadID)
         let created = try await AgentWorktreeManager.createWorktree(
             repoPath: repoPath,
             taskID: UUID(),
             title: branch)
+        guard currentCancellationGeneration(for: threadID) == generation else {
+            try? FileManager.default.removeItem(atPath: created.path)
+            throw AgentDelegationError.unavailable
+        }
         guard let authorizedPath = await OhmWorkspaceService().approveUserSelectedFolder(created.path) else {
             throw AgentDelegationError.worktreeFailed("Created worktree path failed authorization.")
         }
@@ -406,9 +419,26 @@ extension AskSessionStore {
         return URL(fileURLWithPath: path).resolvingSymlinksInPath().standardizedFileURL.path
     }
 
-    private static func workspacesMatch(_ lhs: String?, _ rhs: String) -> Bool {
-        guard let lhs = nonEmpty(lhs) else { return false }
-        return canonicalWorkspacePath(lhs) == canonicalWorkspacePath(rhs)
+    private static func isWorkspaceInside(_ path: String, root: String) -> Bool {
+        path == root || path.hasPrefix(root.hasSuffix("/") ? root : root + "/")
+    }
+
+    private static func isAuthorizedWorktreeSource(_ repoPath: String, parentWorkspace: String?) -> Bool {
+        guard !repoPath.contains("\0"), isFolder(repoPath) else { return false }
+        let canonicalRepo = canonicalWorkspacePath(repoPath)
+        if let parent = nonEmpty(parentWorkspace),
+            isWorkspaceInside(canonicalRepo, root: canonicalWorkspacePath(parent))
+        {
+            return true
+        }
+        return UserDefaultsWorkspaceApprovalStore().approvedPaths().contains { approved in
+            canonicalWorkspacePath(approved) == canonicalRepo
+        }
+    }
+
+    private static func workspacesMatch(_ boundPath: String?, _ taskPath: String) -> Bool {
+        guard let boundPath = nonEmpty(boundPath) else { return false }
+        return isWorkspaceInside(canonicalWorkspacePath(taskPath), root: canonicalWorkspacePath(boundPath))
     }
 
     func deliverScheduledTask(_ task: OhmScheduledTask) async -> Bool {
@@ -438,6 +468,7 @@ extension AskSessionStore {
                     $0.modelID = bound.modelID
                     $0.effortID = bound.effortID
                     $0.delegatedTrustCeiling = bound.delegatedTrustCeiling
+                    $0.isFolderAgents = bound.isFolderAgents
                 }
             }
             guard let target = thread(fresh.id), isVisible(target), sendBlocker(in: target) == nil else {
@@ -553,8 +584,16 @@ extension AskSessionStore {
         }
         var worktreePath: String?
         if request.isolation == .worktree, host.isLocal, let repo = folder {
+            guard Self.isAuthorizedWorktreeSource(repo, parentWorkspace: caller.workspacePath) else {
+                throw AgentDelegationError.worktreeFailed("Source repository is not an authorized workspace.")
+            }
+            let parentGeneration = currentCancellationGeneration(for: parentThreadID)
             let created = try await AgentWorktreeManager.createWorktree(
                 repoPath: repo, taskID: UUID(), title: request.title ?? request.message)
+            guard currentCancellationGeneration(for: parentThreadID) == parentGeneration else {
+                try? FileManager.default.removeItem(atPath: created.path)
+                throw AgentDelegationError.unavailable
+            }
             guard let authorizedPath = await OhmWorkspaceService().approveUserSelectedFolder(created.path) else {
                 throw AgentDelegationError.worktreeFailed("Created worktree path failed authorization.")
             }
