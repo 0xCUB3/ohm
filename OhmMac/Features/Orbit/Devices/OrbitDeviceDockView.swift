@@ -16,18 +16,26 @@ struct OrbitDeviceDockView: View {
     let controller: OhmDeviceController
     @Binding var activeDevice: OhmDeviceInfo?
     var isVisible: Bool = true
-    var onSendScreenshotToAsk: ((OhmDeviceScreenshotResult) -> Bool)?
+    var pendingRequestedDeviceID: String?
+    var openError: (deviceID: String, message: String)?
+    var onRetryOpen: ((String) -> Void)?
+    var onSendScreenshotToAsk: ((OhmDeviceScreenshotResult) async -> Bool)?
     var onClose: (() -> Void)?
 
     @State private var devices: [OhmDeviceInfo] = []
+    @State private var activeLeases: [String: [String]] = [:]
     @State private var isRefreshing = false
     @State private var bootingName: String?
     @State private var isCapturing = false
     @State private var orientationIndex = 0
     @State private var appearance: OhmDeviceAppearance = .light
+    @State private var appearanceByDevice: [String: OhmDeviceAppearance] = [:]
+    @State private var orientationIndexByDevice: [String: Int] = [:]
     @State private var status: (id: Int, text: String)?
     @State private var nextStatusID = 0
     @State private var canShutDown = false
+    @State private var hasAgentLease = false
+    @State private var lastLeaseRefreshID: String?
     private var hasBootedDevice: Bool { activeDevice?.isBooted == true }
 
     // MARK: - Body
@@ -40,6 +48,21 @@ struct OrbitDeviceDockView: View {
         }
         .background(Color(nsColor: .windowBackgroundColor))
         .task(id: isVisible) { if isVisible { await refreshDevices(forceRefresh: false) } }
+        .task(id: activeDevice?.id) {
+            syncDeviceControls(for: activeDevice)
+            guard let id = activeDevice?.id else {
+                (canShutDown, hasAgentLease, lastLeaseRefreshID) = (false, false, nil)
+                return
+            }
+            canShutDown = await controller.canShutDown(deviceID: id, owner: Self.leaseOwner)
+            hasAgentLease = activeLeases[id]?.contains(where: { $0 != Self.leaseOwner }) == true
+            if lastLeaseRefreshID != id {
+                lastLeaseRefreshID = id
+                let report = await controller.listDevices(forceRefresh: true)
+                guard !Task.isCancelled, activeDevice?.id == id else { return }
+                await applyDiscoveryReport(report, allowAutoSelect: false)
+            }
+        }
         .task(id: status?.id) {
             guard let id = status?.id else { return }
             try? await Task.sleep(for: .seconds(2.5))
@@ -53,17 +76,29 @@ struct OrbitDeviceDockView: View {
         let isDark = appearance == .dark
         return HStack(spacing: 2) {
             devicePicker
+            if hasBootedDevice, hasAgentLease {
+                Text("Agent")
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 6).padding(.vertical, 2)
+                    .background(.quaternary, in: Capsule())
+                    .help(Text("An agent holds the primary lease on this device."))
+            }
             Spacer(minLength: 4)
             dockButton("house", "Home", hasBootedDevice) { runAction(.button(.home)) }
             if activeDevice?.platform.isAndroid == true {
                 dockButton("rotate.right", "Rotate", hasBootedDevice) {
-                    orientationIndex = (orientationIndex + 1) % Self.orientations.count
-                    runAction(.rotate(Self.orientations[orientationIndex]))
+                    let next = (orientationIndex + 1) % Self.orientations.count
+                    orientationIndex = next
+                    if let id = activeDevice?.id { orientationIndexByDevice[id] = next }
+                    runAction(.rotate(Self.orientations[next]))
                 }
             }
             dockButton(isDark ? "sun.max" : "moon", isDark ? "Light Appearance" : "Dark Appearance", hasBootedDevice) {
-                appearance = isDark ? .light : .dark
-                runAction(.setAppearance(appearance))
+                let next: OhmDeviceAppearance = isDark ? .light : .dark
+                appearance = next
+                if let id = activeDevice?.id { appearanceByDevice[id] = next }
+                runAction(.setAppearance(next))
             }
             dockButton("camera.viewfinder", "Send Screenshot to Ask", hasBootedDevice && !isCapturing, captureToAsk)
             dockButton("xmark", "Close Device Dock", true, closeDock)
@@ -88,8 +123,23 @@ struct OrbitDeviceDockView: View {
                 Button("Refresh Devices", systemImage: "arrow.clockwise") {
                     Task { await refreshDevices(forceRefresh: true) }
                 }
-                if let d = activeDevice, d.isBooted, canShutDown {
-                    Button("Shut Down Device", systemImage: "power", role: .destructive) { shutdownActiveDevice(d) }
+                if let d = activeDevice, d.isBooted {
+                    Button(role: canShutDown ? .destructive : nil) {
+                        shutdownActiveDevice(d)
+                    } label: {
+                        Label(
+                            !canShutDown && hasAgentLease
+                                ? "Shut Down Device (Agent Active)" : "Shut Down Device",
+                            systemImage: "power")
+                    }
+                    .disabled(!canShutDown)
+                    .help(
+                        Text(
+                            canShutDown
+                                ? "Shut down this Ohm-owned device."
+                                : hasAgentLease
+                                    ? "An agent holds the primary lease on this device."
+                                    : "Ohm can only shut down devices it booted."))
                 }
             }
             .labelStyle(.titleAndIcon)
@@ -116,10 +166,23 @@ struct OrbitDeviceDockView: View {
 
     private var surfaceArea: some View {
         ZStack(alignment: .bottom) {
-            if let bootingName {
+            if let name = bootingName ?? pendingDeviceLabel {
                 VStack(spacing: 8) {
                     ProgressView().controlSize(.small)
-                    Text("Booting \(bootingName)…").font(.callout).foregroundStyle(.secondary)
+                    Text(bootingName != nil ? "Booting \(name)…" : "Opening \(name)…")
+                        .font(.callout).foregroundStyle(.secondary)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if let openError {
+                ContentUnavailableView {
+                    Label("Couldn’t Open Device", systemImage: "exclamationmark.triangle")
+                } description: {
+                    Text(openError.message)
+                } actions: {
+                    if let onRetryOpen {
+                        Button("Retry", systemImage: "arrow.clockwise") { onRetryOpen(openError.deviceID) }
+                            .labelStyle(.titleAndIcon)
+                    }
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if let device = activeDevice, device.isBooted, isVisible {
@@ -144,6 +207,11 @@ struct OrbitDeviceDockView: View {
         }
     }
 
+    private var pendingDeviceLabel: String? {
+        guard let pendingRequestedDeviceID else { return nil }
+        return devices.first(where: { $0.id == pendingRequestedDeviceID })?.name ?? pendingRequestedDeviceID
+    }
+
     private func dockButton(
         _ symbol: String, _ label: LocalizedStringKey, _ enabled: Bool, _ action: @escaping () -> Void
     ) -> some View {
@@ -164,11 +232,20 @@ struct OrbitDeviceDockView: View {
     private func refreshDevices(forceRefresh: Bool) async {
         isRefreshing = true
         defer { isRefreshing = false }
-        devices = await controller.listDevices(forceRefresh: forceRefresh).devices
+        let report = await controller.listDevices(forceRefresh: forceRefresh)
+        await applyDiscoveryReport(report, allowAutoSelect: true)
+    }
+
+    private func applyDiscoveryReport(_ report: OhmDeviceDiscoveryReport, allowAutoSelect: Bool) async {
+        devices = report.devices
+        activeLeases = report.activeLeases
         if let id = activeDevice?.id, let updated = devices.first(where: { $0.id == id }) {
             activeDevice = updated
             canShutDown = await controller.canShutDown(deviceID: id, owner: Self.leaseOwner)
-        } else if activeDevice == nil, let b = devices.first(where: { $0.isBooted && $0.platform != .iosPhysical }) {
+            hasAgentLease = activeLeases[id]?.contains(where: { $0 != Self.leaseOwner }) == true
+        } else if allowAutoSelect, activeDevice == nil, pendingRequestedDeviceID == nil, openError == nil,
+            let b = devices.first(where: { $0.isBooted && $0.platform != .iosPhysical })
+        {
             selectDevice(b)
         }
     }
@@ -182,9 +259,24 @@ struct OrbitDeviceDockView: View {
             if !device.isBooted { bootingName = device.name }
             defer { bootingName = nil }
             let result = try await controller.openOrAttach(id: device.id, owner: Self.leaseOwner, asViewer: true)
+            lastLeaseRefreshID = nil
             activeDevice = result.device
-            canShutDown = await controller.canShutDown(deviceID: result.device.id, owner: Self.leaseOwner)
-            await refreshDevices(forceRefresh: true)
+        }
+    }
+
+    private func syncDeviceControls(for device: OhmDeviceInfo?) {
+        guard let device else {
+            appearance = .light
+            orientationIndex = 0
+            return
+        }
+        appearance = appearanceByDevice[device.id] ?? .light
+        if let saved = orientationIndexByDevice[device.id] {
+            orientationIndex = saved
+        } else if let size = device.screenSize, size.width > size.height {
+            orientationIndex = 1
+        } else {
+            orientationIndex = 0
         }
     }
 
@@ -201,8 +293,8 @@ struct OrbitDeviceDockView: View {
         isCapturing = true
         perform {
             defer { isCapturing = false }
-            if onSendScreenshotToAsk?(try await controller.screenshot(deviceID: deviceID)) == true {
-                showStatus("Screenshot attached")
+            if await onSendScreenshotToAsk?(try await controller.screenshot(deviceID: deviceID)) == true {
+                showStatus(String(localized: "Screenshot attached"))
             }
         }
     }
@@ -210,7 +302,7 @@ struct OrbitDeviceDockView: View {
     private func shutdownActiveDevice(_ device: OhmDeviceInfo) {
         perform {
             try await controller.closeDevice(id: device.id, owner: Self.leaseOwner, forceShutdown: true)
-            (activeDevice, canShutDown) = (nil, false)
+            (activeDevice, canShutDown, hasAgentLease, lastLeaseRefreshID) = (nil, false, false, nil)
             await refreshDevices(forceRefresh: true)
         }
     }

@@ -169,6 +169,7 @@ enum OrbitPaletteBrowserCommands {
                 title: "Device Simulator",
                 symbol: "iphone",
                 keywords: ["simulator", "emulator", "ios", "android", "device", "iphone"],
+                shortcut: "⇧⌘D",
                 action: { [windowID = model.windowID] in
                     actions.chrome.dismissCommandPalette()
                     NotificationCenter.default.post(name: .orbitDeviceDockToggle, object: windowID)

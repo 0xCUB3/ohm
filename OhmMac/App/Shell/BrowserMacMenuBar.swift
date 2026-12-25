@@ -52,7 +52,8 @@ final class BrowserMacMenuBar: NSObject, NSMenuDelegate, NSMenuItemValidation {
             if menu == .view {
                 items.addItem(.separator())
                 let deviceItem = makeItem(
-                    String(localized: "Device Simulator"), #selector(toggleDeviceSimulator(_:)), symbol: "iphone")
+                    String(localized: "Device Simulator"), #selector(toggleDeviceSimulator(_:)),
+                    key: "d", modifiers: [.command, .shift], symbol: "iphone")
                 items.addItem(deviceItem)
                 items.addItem(.separator())
                 standard(

@@ -795,7 +795,7 @@ struct OrbitMacShellView: View {
         windows?.openSettings(destination ?? .general, for: assignment, in: model.windowID)
     }
 
-    private func attachDeviceScreenshotToAsk(_ shot: OhmDeviceScreenshotResult) -> Bool {
+    private func attachDeviceScreenshotToAsk(_ shot: OhmDeviceScreenshotResult) async -> Bool {
         guard canUseAsk, let ask = ohm?.activate().ask else {
             model.chrome.showNotice(
                 BrowserNotice(
@@ -812,7 +812,7 @@ struct OrbitMacShellView: View {
         let file = folder.appending(path: "Device Screenshot.\(ext)")
         let spaceID = model.browser.shownSpace?.id
         let chatID = currentChatID ?? spaceID
-        let writeTask = Task.detached(priority: .userInitiated) { () -> Bool in
+        let wrote = await Task.detached(priority: .userInitiated) { () -> Bool in
             do {
                 try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
                 try data.write(to: file, options: .atomic)
@@ -821,26 +821,23 @@ struct OrbitMacShellView: View {
                 try? FileManager.default.removeItem(at: folder)
                 return false
             }
-        }
-        Task { @MainActor in
-            let wrote = await writeTask.value
-            guard wrote else {
-                model.chrome.showNotice(
-                    BrowserNotice(
-                        message: String(localized: "Couldn’t save simulator screenshot."),
-                        systemImage: "exclamationmark.triangle"
-                    )
+        }.value
+        guard wrote else {
+            model.chrome.showNotice(
+                BrowserNotice(
+                    message: String(localized: "Couldn’t save simulator screenshot."),
+                    systemImage: "exclamationmark.triangle"
                 )
-                return
-            }
-            guard canUseAsk, model.browser.shownSpace?.id == spaceID else {
-                Task.detached(priority: .utility) { try? FileManager.default.removeItem(at: folder) }
-                return
-            }
-            if canShowAskDrawer, !isAskDrawerVisible { toggleAskDrawer() }
-            ask.setAttachments(ask.attachments(for: chatID) + [BrowserAskAttachment(fileURL: file)], for: chatID)
-            askFocusRequest &+= 1
+            )
+            return false
         }
+        guard canUseAsk, model.browser.shownSpace?.id == spaceID else {
+            Task.detached(priority: .utility) { try? FileManager.default.removeItem(at: folder) }
+            return false
+        }
+        if canShowAskDrawer, !isAskDrawerVisible { toggleAskDrawer() }
+        ask.setAttachments(ask.attachments(for: chatID) + [BrowserAskAttachment(fileURL: file)], for: chatID)
+        askFocusRequest &+= 1
         return true
     }
 }
@@ -1114,29 +1111,45 @@ private struct OrbitElementPickerBarHost: View {
 private struct OrbitDeviceDockHost: View {
     // MARK: - Static Variables
 
-    private static let dockWidth: CGFloat = 340
+    private static let defaultDockWidth = 340.0
+    private static let dockWidths: ClosedRange<Double> = 280...620
 
     // MARK: - Variables
 
     let model: BrowserRootModel
-    let onSendScreenshotToAsk: (OhmDeviceScreenshotResult) -> Bool
+    let onSendScreenshotToAsk: (OhmDeviceScreenshotResult) async -> Bool
 
+    @Environment(\.browserMacWindows) private var windows
+    @AppStorage("ohm.deviceDock.width") private var storedWidth = defaultDockWidth
+    @State private var liveWidth: Double?
     @State private var isPresented = false
     @State private var activeDevice: OhmDeviceInfo?
+    @State private var requestedDeviceID: String?
+    @State private var openError: (deviceID: String, message: String)?
     @State private var openGeneration: UInt64 = 0
+
+    private var displayedWidth: CGFloat {
+        let clamped = min(Self.dockWidths.upperBound, max(Self.dockWidths.lowerBound, storedWidth))
+        return CGFloat(liveWidth ?? clamped)
+    }
 
     var body: some View {
         HStack(spacing: 0) {
             if isPresented {
                 Divider()
+                    .overlay { dockResizeSeam }
+                    .zIndex(1)
                 OrbitDeviceDockView(
                     controller: OhmDeviceController.shared,
                     activeDevice: $activeDevice,
                     isVisible: isPresented && !model.selectedSpaceIsLocked,
+                    pendingRequestedDeviceID: requestedDeviceID,
+                    openError: openError,
+                    onRetryOpen: { openDock(deviceID: $0) },
                     onSendScreenshotToAsk: onSendScreenshotToAsk,
                     onClose: closeDock
                 )
-                .frame(width: Self.dockWidth)
+                .frame(width: displayedWidth)
             }
         }
         .onReceive(NotificationCenter.default.publisher(for: .orbitDeviceDockToggle)) { note in
@@ -1148,6 +1161,9 @@ private struct OrbitDeviceDockHost: View {
             let deviceID = (note.object as? String) ?? (note.userInfo?["deviceID"] as? String)
             openDock(deviceID: deviceID)
         }
+        .onChange(of: activeDevice?.id) { _, id in
+            if id != nil { openError = nil }
+        }
         .onChange(of: model.selectedSpaceIsLocked) { _, isLocked in
             if isLocked, isPresented { closeDock() }
         }
@@ -1156,27 +1172,87 @@ private struct OrbitDeviceDockHost: View {
 
     // MARK: - Actions
 
+    private var dockResizeSeam: OrbitResizeSeam {
+        let range = CGFloat(Self.dockWidths.lowerBound)...CGFloat(Self.dockWidths.upperBound)
+        let evalPanel: (CGFloat, CGFloat) -> OrbitResizePhysics.PanelEvaluation = { start, translation in
+            OrbitResizePhysics.evaluatePanelWidth(
+                start: start, translation: -translation, range: range, defaultWidth: Self.defaultDockWidth)
+        }
+        let makeEval: (OrbitResizePhysics.PanelEvaluation) -> OrbitResizeSeam.DragEvaluation = { panel in
+            OrbitResizeSeam.DragEvaluation(
+                panel: panel, accessibilityValue: "\(Int(panel.committedWidth.rounded())) points")
+        }
+        let clamped = min(Self.dockWidths.upperBound, max(Self.dockWidths.lowerBound, storedWidth))
+        return OrbitResizeSeam(
+            restingEvaluation: makeEval(evalPanel(CGFloat(clamped), 0)),
+            minimumDistance: 1,
+            adjustStep: 16,
+            accessibilityLabel: String(localized: "Resize Device Simulator"),
+            accessibilityIdentifier: "orbit-device-dock-seam",
+            anchor: { CGFloat(min(Self.dockWidths.upperBound, max(Self.dockWidths.lowerBound, storedWidth))) },
+            evaluate: { anchor, translation in makeEval(evalPanel(anchor, translation)) },
+            onDragChanged: { anchor, translation in liveWidth = Double(evalPanel(anchor, translation).visualWidth) },
+            onDragEnded: { anchor, translation, _, reduceMotion in
+                let panel = evalPanel(anchor, translation)
+                let commit = {
+                    liveWidth = nil
+                    if storedWidth != Double(panel.committedWidth) { storedWidth = Double(panel.committedWidth) }
+                }
+                if panel.zone == .minLimit || panel.zone == .maxLimit {
+                    withAnimation(reduceMotion ? nil : OrbitTokens.morphSpring, commit)
+                } else {
+                    commit()
+                }
+            },
+            onDragCancelled: { reduceMotion in
+                guard liveWidth != nil else { return }
+                withAnimation(reduceMotion ? nil : OrbitTokens.morphSpring) { liveWidth = nil }
+            },
+            onAdjust: { delta in
+                let next = min(Self.dockWidths.upperBound, max(Self.dockWidths.lowerBound, storedWidth + Double(delta)))
+                if storedWidth != next { storedWidth = next }
+            },
+            onDoubleClick: {
+                liveWidth = nil
+                storedWidth = Self.defaultDockWidth
+            }
+        )
+    }
+
     private func matchesWindow(_ targetWindowID: UUID?) -> Bool {
         if let targetWindowID { return targetWindowID == model.windowID }
-        return model.isWindowFocused
+        if model.isWindowFocused { return true }
+        guard let windows, let fallback = windows.activeBrowserWindow ?? NSApp.mainWindow else { return false }
+        return windows.browserWindowID(of: fallback) == model.windowID
     }
 
     private func openDock(deviceID: String?) {
+        let previousID = activeDevice?.id
         openGeneration &+= 1
         let generation = openGeneration
+        openError = nil
+        requestedDeviceID = deviceID?.isEmpty == false ? deviceID : nil
         isPresented = true
-        guard let deviceID, !deviceID.isEmpty else { return }
+        guard let deviceID = requestedDeviceID else { return }
         let shared = OhmDeviceController.shared
         Task {
-            guard
-                let result = try? await shared.openOrAttach(
-                    id: deviceID, owner: OrbitDeviceDockView.leaseOwner, asViewer: true
-                )
-            else { return }
-            if isPresented, openGeneration == generation {
-                activeDevice = result.device
-            } else {
-                await shared.releaseLease(deviceID: result.device.id, owner: OrbitDeviceDockView.leaseOwner)
+            if let previousID, previousID != deviceID {
+                await shared.releaseLease(deviceID: previousID, owner: OrbitDeviceDockView.leaseOwner)
+            }
+            do {
+                let result = try await shared.openOrAttach(
+                    id: deviceID, owner: OrbitDeviceDockView.leaseOwner, asViewer: true)
+                if isPresented, openGeneration == generation {
+                    activeDevice = result.device
+                    requestedDeviceID = nil
+                } else {
+                    await shared.releaseLease(deviceID: result.device.id, owner: OrbitDeviceDockView.leaseOwner)
+                }
+            } catch {
+                if isPresented, openGeneration == generation {
+                    requestedDeviceID = nil
+                    openError = (deviceID, error.localizedDescription)
+                }
             }
         }
     }
@@ -1186,6 +1262,8 @@ private struct OrbitDeviceDockHost: View {
         let previousDeviceID = activeDevice?.id
         isPresented = false
         activeDevice = nil
+        requestedDeviceID = nil
+        openError = nil
         if let previousDeviceID {
             Task {
                 await OhmDeviceController.shared.releaseLease(

@@ -30,6 +30,9 @@ final class OrbitDeviceSurfaceHostView: NSView {
     private static let activeIntervalNs: UInt64 = 16_666_667
     private static let changingIntervalNs: UInt64 = 33_333_333
     private static let idleIntervalNs: UInt64 = 1_000_000_000
+    private static let fallbackActiveIntervalNs: UInt64 = 150_000_000
+    private static let fallbackIdleIntervalNs: UInt64 = 1_500_000_000
+    private static let longPressThresholdMs = 450
     private static let interactionBoost: Duration = .milliseconds(1200)
     private static let frameChangeHold: Duration = .milliseconds(500)
     private static let logicalSpecialKeys: [UInt16: String] = [
@@ -57,6 +60,8 @@ final class OrbitDeviceSurfaceHostView: NSView {
     private var occlusionObserver: NSObjectProtocol?
     private var didActObserver: NSObjectProtocol?
     private var dragStart: (point: NSPoint, time: ContinuousClock.Instant)?
+    private var scrollAccum: (anchor: CGPoint, dx: CGFloat, dy: CGFloat)?
+    private var scrollFlushTask: Task<Void, Never>?
     private var currentIntervalNs: UInt64 = 0
     override var acceptsFirstResponder: Bool { true }
     private var shouldRender: Bool {
@@ -236,10 +241,17 @@ final class OrbitDeviceSurfaceHostView: NSView {
                     }
                 }
                 guard !Task.isCancelled, self.captureGeneration == gen, self.shouldRender else { break }
-                try? await Task.sleep(for: .nanoseconds(max(Self.changingIntervalNs, self.targetIntervalNs)))
+                let sleepNs = self.fallbackIntervalNs(isAppleSimulator: isAppleSimulator)
+                try? await Task.sleep(for: .nanoseconds(sleepNs))
             }
             if let self, self.captureGeneration == gen { self.fallbackTask = nil }
         }
+    }
+
+    private func fallbackIntervalNs(isAppleSimulator: Bool) -> UInt64 {
+        let base = targetIntervalNs
+        guard !isAppleSimulator else { return max(Self.changingIntervalNs, base) }
+        return base < Self.idleIntervalNs ? Self.fallbackActiveIntervalNs : Self.fallbackIdleIntervalNs
     }
 
     private func presentOnLayer(_ contents: Any?, forceRefresh: Bool) {
@@ -255,6 +267,8 @@ final class OrbitDeviceSurfaceHostView: NSView {
         surfaceTimer?.cancel()
         (surfaceTimer, currentIntervalNs) = (nil, 0)
         cancelFallbackLoop()
+        scrollFlushTask?.cancel()
+        (scrollFlushTask, scrollAccum) = (nil, nil)
         guard releaseSurface else { return }
         #if canImport(IOSurface)
             currentSurface = nil
@@ -269,7 +283,21 @@ final class OrbitDeviceSurfaceHostView: NSView {
         [UInt64(image.width), UInt64(image.height), UInt64(image.bytesPerRow)].forEach(mix)
         guard let data = image.dataProvider?.data, let ptr = CFDataGetBytePtr(data) else { return hash }
         let length = CFDataGetLength(data)
-        for offset in stride(from: 0, to: length, by: max(1, length / 64)) { mix(UInt64(ptr[offset])) }
+        let rowBytes = image.bytesPerRow
+        let height = max(1, image.height)
+        guard rowBytes >= 8, length >= rowBytes else {
+            for offset in stride(from: 0, to: length, by: max(1, length / 64)) { mix(UInt64(ptr[offset])) }
+            return hash
+        }
+        let samples = 64
+        let raw = UnsafeRawPointer(ptr)
+        let colSlots = (rowBytes - 8) / 8 + 1
+        for i in 0..<samples {
+            let row = (i * height) / samples
+            let offset = row * rowBytes + ((i * 73) % colSlots) * 8
+            guard offset + 8 <= length else { continue }
+            mix(raw.loadUnaligned(fromByteOffset: offset, as: UInt64.self))
+        }
         return hash
     }
 
@@ -289,16 +317,71 @@ final class OrbitDeviceSurfaceHostView: NSView {
         let end = convert(event.locationInWindow, from: nil)
         noteInteraction()
         guard let p1 = normalizedDevicePoint(for: start.point), let p2 = normalizedDevicePoint(for: end) else { return }
+        let c = start.time.duration(to: .now).components
+        let ms = Int(c.seconds * 1000 + c.attoseconds / 1_000_000_000_000_000)
         if hypot(end.x - start.point.x, end.y - start.point.y) < 8 {
-            dispatchAction(.tap(xNorm: Double(p1.x), yNorm: Double(p1.y)))
+            if ms >= Self.longPressThresholdMs {
+                dispatchAction(
+                    .longPress(
+                        durationMs: max(Self.longPressThresholdMs, min(3000, ms)),
+                        xNorm: Double(p1.x), yNorm: Double(p1.y)))
+            } else {
+                dispatchAction(.tap(xNorm: Double(p1.x), yNorm: Double(p1.y)))
+            }
         } else {
-            let c = start.time.duration(to: .now).components
-            let ms = Int(c.seconds * 1000 + c.attoseconds / 1_000_000_000_000_000)
             dispatchAction(
                 .swipe(
                     durationMs: max(80, min(1500, ms)), xNorm: Double(p1.x), yNorm: Double(p1.y),
                     endXNorm: Double(p2.x), endYNorm: Double(p2.y)))
         }
+    }
+
+    override func scrollWheel(with event: NSEvent) {
+        guard event.momentumPhase.isEmpty else { return }
+        if event.phase.contains(.cancelled) {
+            scrollFlushTask?.cancel()
+            (scrollFlushTask, scrollAccum) = (nil, nil)
+            return
+        }
+        let local = convert(event.locationInWindow, from: nil)
+        guard let anchor = normalizedDevicePoint(for: local) else { return }
+        let scale: CGFloat = event.hasPreciseScrollingDeltas ? 1 : 12
+        let dx = event.scrollingDeltaX * scale
+        let dy = event.scrollingDeltaY * scale
+        noteInteraction()
+        if var existing = scrollAccum {
+            existing.dx += dx
+            existing.dy += dy
+            scrollAccum = existing
+        } else {
+            scrollAccum = (anchor, dx, dy)
+        }
+        if event.phase.contains(.ended) || hypot(scrollAccum?.dx ?? 0, scrollAccum?.dy ?? 0) >= 240 {
+            flushScroll()
+        } else if scrollFlushTask == nil {
+            scrollFlushTask = Task { @MainActor [weak self] in
+                try? await Task.sleep(for: .milliseconds(90))
+                guard !Task.isCancelled else { return }
+                self?.flushScroll()
+            }
+        }
+    }
+
+    private func flushScroll() {
+        scrollFlushTask?.cancel()
+        scrollFlushTask = nil
+        guard let pending = scrollAccum else { return }
+        scrollAccum = nil
+        let distance = hypot(pending.dx, pending.dy)
+        let r = deviceContentRect
+        guard distance >= 6, r.width > 0, r.height > 0 else { return }
+        let endX = min(max(pending.anchor.x + pending.dx / r.width, 0), 1)
+        let endY = min(max(pending.anchor.y + pending.dy / r.height, 0), 1)
+        dispatchAction(
+            .swipe(
+                durationMs: max(140, min(350, Int(distance * 0.9))),
+                xNorm: Double(pending.anchor.x), yNorm: Double(pending.anchor.y),
+                endXNorm: Double(endX), endYNorm: Double(endY)))
     }
 
     override func keyDown(with event: NSEvent) {
