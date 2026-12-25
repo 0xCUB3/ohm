@@ -99,13 +99,11 @@ final class WebKitExtensionStore: NSObject, WebKitExtensionHosting {
         binding?.report(
             ExtensionsListed(
                 profileID: profileID,
-                extensions: profile.records.map { record in
+                extensions: profile.records.map { r in
                     InstalledExtension(
-                        id: record.id, name: record.name, version: record.version, description: record.summary,
-                        enabled: record.enabled, changeable: true,
-                        permissions: WKWebExtension.descriptions(of: record), fromWebStore: true,
-                        optionsURL: record.options, pinned: record.pinned, siteAccess: record.siteAccess,
-                        unavailableEngines: [])
+                        id: r.id, name: r.name, version: r.version, description: r.summary, enabled: r.enabled,
+                        changeable: true, permissions: WKWebExtension.descriptions(of: r), fromWebStore: true,
+                        optionsURL: r.options, pinned: r.pinned, siteAccess: r.siteAccess, unavailableEngines: [])
                 }))
     }
 
@@ -181,27 +179,31 @@ final class WebKitExtensionStore: NSObject, WebKitExtensionHosting {
         guard installs.isEmpty else { return }
         let folders = (try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? []
         packages.prune(keeping: folders.reduce(into: []) { $0.formUnion(WebKitExtensionProfile.packageNames(in: $1)) })
-        let liveIDs = Set(profiles.values.flatMap { $0.records.map(\.id) })
+        guard !icons.isEmpty else { return }
+        let liveIDs = profiles.values.reduce(into: Set<String>()) { ids, p in
+            for r in p.records { ids.insert(r.id) }
+        }
         icons = icons.filter { liveIDs.contains($0.key) }
     }
 
     // MARK: - Actions - Installs
 
     func download(_ command: DownloadExtension) {
-        let task = Task { [weak self, packages] in
-            do {
-                let package = try await packages.package(of: command.extensionID, at: command.package)
-                guard let self, self.installs[command.installID] != nil else { return }
-                self.installs[command.installID]?.package = package
-                self.binding?.report(
-                    ExtensionDownloaded(installID: command.installID, package: packages.file(package).path))
-            } catch {
-                self?.fail(
-                    command.installID, in: command.profileID,
-                    for: error is ChromeExtensionPackage.Failure ? .refused : .downloadFailed)
-            }
-        }
-        installs[command.installID] = Install(extensionID: command.extensionID, download: task)
+        installs[command.installID] = Install(
+            extensionID: command.extensionID,
+            download: Task { [weak self, packages] in
+                do {
+                    let package = try await packages.package(of: command.extensionID, at: command.package)
+                    guard let self, self.installs[command.installID] != nil else { return }
+                    self.installs[command.installID]?.package = package
+                    self.binding?.report(
+                        ExtensionDownloaded(installID: command.installID, package: packages.file(package).path))
+                } catch {
+                    self?.fail(
+                        command.installID, in: command.profileID,
+                        for: error is ChromeExtensionPackage.Failure ? .refused : .downloadFailed)
+                }
+            })
     }
 
     func install(_ command: InstallExtensionPackage) {
@@ -275,8 +277,12 @@ final class WebKitExtensionStore: NSObject, WebKitExtensionHosting {
     }
 
     private func update() async {
-        let versions = Dictionary(profiles.values.flatMap(\.records).map { ($0.id, $0.version) }) { first, second in
-            first.compare(second, options: .numeric) == .orderedAscending ? first : second
+        var versions: [String: String] = [:]
+        for profile in profiles.values {
+            for r in profile.records {
+                if let cur = versions[r.id], cur.compare(r.version, options: .numeric) == .orderedAscending { continue }
+                versions[r.id] = r.version
+            }
         }
         guard !versions.isEmpty else { return }
         for update in await WebKitExtensionPackages.updates(for: versions) {
@@ -326,9 +332,7 @@ extension WebKitExtensionStore: BrowserExtensionPlace {
     ) {
         guard !popup.closes(extensionID), let profile = opened(space.profileID) else { return }
         pages.personActed()
-        Task {
-            await started(profile).contexts[extensionID]?.performAction(for: profile.activeTab(in: pool))
-        }
+        Task { await started(profile).contexts[extensionID]?.performAction(for: profile.activeTab(in: pool)) }
     }
 
     func shownPopup(in pool: BrowserPlatformPagePool) -> String? { popup.shown(in: pool.presentationWindow) }
@@ -364,15 +368,11 @@ extension WebKitExtensionStore: BrowserExtensionPlace {
 extension WebKitExtensionStore: WKWebExtensionControllerDelegate {
     func webExtensionController(
         _ controller: WKWebExtensionController, openWindowsFor context: WKWebExtensionContext
-    ) -> [any WKWebExtensionWindow] {
-        profile(of: context)?.openWindows ?? []
-    }
+    ) -> [any WKWebExtensionWindow] { profile(of: context)?.openWindows ?? [] }
 
     func webExtensionController(
         _ controller: WKWebExtensionController, focusedWindowFor context: WKWebExtensionContext
-    ) -> (any WKWebExtensionWindow)? {
-        profile(of: context)?.openWindows.first
-    }
+    ) -> (any WKWebExtensionWindow)? { profile(of: context)?.openWindows.first }
 
     func webExtensionController(
         _ controller: WKWebExtensionController, openNewTabUsing configuration: WKWebExtension.TabConfiguration,
@@ -398,16 +398,12 @@ extension WebKitExtensionStore: WKWebExtensionControllerDelegate {
 
     func webExtensionController(
         _ controller: WKWebExtensionController, openOptionsPageFor context: WKWebExtensionContext
-    ) async throws {
-        if let url = context.optionsPageURL { pages.showIfPersonActed(url, of: context) }
-    }
+    ) async throws { if let url = context.optionsPageURL { pages.showIfPersonActed(url, of: context) } }
 
     func webExtensionController(
         _ controller: WKWebExtensionController, didUpdate action: WKWebExtension.Action,
         forExtensionContext context: WKWebExtensionContext
-    ) {
-        profile(of: context)?.actionChanged()
-    }
+    ) { profile(of: context)?.actionChanged() }
 
     func webExtensionController(
         _ controller: WKWebExtensionController, presentActionPopup action: WKWebExtension.Action,
@@ -432,11 +428,9 @@ extension WebKitExtensionStore: WKWebExtensionControllerDelegate {
         in tab: (any WKWebExtensionTab)?, for context: WKWebExtensionContext
     ) async -> (Set<WKWebExtension.Permission>, Date?) {
         let lines = WKWebExtension.descriptions(permissions: permissions, sites: [])
-        guard await allows(lines.isEmpty ? permissions.map(\.rawValue).sorted() : lines, for: context) else {
-            return ([], nil)
-        }
-        remember(permissions: Set(permissions.map(\.rawValue)), for: context)
-        return (permissions, nil)
+        return await grant(
+            permissions, lines: lines.isEmpty ? permissions.map(\.rawValue).sorted() : lines,
+            permissions: Set(permissions.lazy.map(\.rawValue)), for: context)
     }
 
     func webExtensionController(
@@ -444,23 +438,28 @@ extension WebKitExtensionStore: WKWebExtensionControllerDelegate {
         promptForPermissionMatchPatterns patterns: Set<WKWebExtension.MatchPattern>, in tab: (any WKWebExtensionTab)?,
         for context: WKWebExtensionContext
     ) async -> (Set<WKWebExtension.MatchPattern>, Date?) {
-        guard await allows(WKWebExtension.descriptions(permissions: [], sites: patterns), for: context) else {
-            return ([], nil)
-        }
-        remember(sites: Set(patterns.map(\.string)), for: context)
-        return (patterns, nil)
+        await grant(
+            patterns, lines: WKWebExtension.descriptions(permissions: [], sites: patterns),
+            sites: Set(patterns.lazy.map(\.string)), for: context)
     }
 
     func webExtensionController(
         _ controller: WKWebExtensionController, promptForPermissionToAccess urls: Set<URL>,
         in tab: (any WKWebExtensionTab)?, for context: WKWebExtensionContext
     ) async -> (Set<URL>, Date?) {
-        let hosts = Set(urls.compactMap { $0.host() })
+        let hosts = Set(urls.lazy.compactMap { $0.host() })
         guard !hosts.isEmpty else { return ([], nil) }
         let line = String(localized: "Read and change your data on \(hosts.sorted().formatted(.list(type: .and)))")
-        guard await allows([line], for: context) else { return ([], nil) }
-        remember(sites: Set(hosts.map { "*://\($0)/*" }), for: context)
-        return (urls, nil)
+        return await grant(urls, lines: [line], sites: Set(hosts.lazy.map { "*://\($0)/*" }), for: context)
+    }
+
+    private func grant<T: Hashable>(
+        _ items: Set<T>, lines: [String], permissions: Set<String> = [], sites: Set<String> = [],
+        for context: WKWebExtensionContext
+    ) async -> (Set<T>, Date?) {
+        guard await allows(lines, for: context) else { return ([], nil) }
+        remember(permissions: permissions, sites: sites, for: context)
+        return (items, nil)
     }
 
     private func allows(_ access: [String], for context: WKWebExtensionContext) async -> Bool {

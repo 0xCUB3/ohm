@@ -12,9 +12,7 @@ final class BrowserPageHost {
 
     // MARK: - Variables
 
-    @ObservationIgnored var runtimes: [UUID: BrowserTabRuntime] = [:] {
-        didSet { residencyChanged() }
-    }
+    @ObservationIgnored var runtimes: [UUID: BrowserTabRuntime] = [:] { didSet { residencyChanged() } }
     let residentTabIDs = ObservedSet<UUID>()
     var revision = 0
     let tabState: BrowserTabStateCoordinator
@@ -30,17 +28,18 @@ final class BrowserPageHost {
 
     // MARK: - Initializers
 
-    init(archive: (any BrowserTabStateArchiving)? = nil) {
-        tabState = BrowserTabStateCoordinator(archive: archive)
-    }
+    init(archive: (any BrowserTabStateArchiving)? = nil) { tabState = BrowserTabStateCoordinator(archive: archive) }
 
     // MARK: - Actions - Resident pages
 
     var residentPages: [BrowserPlatformPage] { runtimes.values.map(\.page) }
 
     var livePages: [BrowserPlatformPage] {
-        runtimes.values.flatMap(\.allPages) + transientLeases.values.compactMap { $0.value?.page }
-            + popupWindowPages.values
+        var pages = Array(popupWindowPages.values)
+        pages.reserveCapacity(pages.count + runtimes.count + transientLeases.count)
+        for runtime in runtimes.values { pages.append(contentsOf: runtime.allPages) }
+        for weakLease in transientLeases.values { if let page = weakLease.value?.page { pages.append(page) } }
+        return pages
     }
 
     // MARK: - Actions - Popup windows
@@ -51,10 +50,7 @@ final class BrowserPageHost {
         return true
     }
 
-    func takePopupWindowPage(_ pageID: UUID) -> BrowserPlatformPage? {
-        popupWindowPages.removeValue(forKey: pageID)
-    }
-
+    func takePopupWindowPage(_ pageID: UUID) -> BrowserPlatformPage? { popupWindowPages.removeValue(forKey: pageID) }
     func page(for tabID: UUID) -> BrowserPlatformPage? { runtimes[tabID]?.page }
 
     func page(matching assignment: BrowserTabRuntimeAssignment) -> BrowserPlatformPage? {
@@ -70,9 +66,7 @@ final class BrowserPageHost {
             && (page.spaceID == spaceID || showsTab(page.spaceID, tabID) && showsTab(spaceID, tabID))
     }
 
-    func tabID(for page: BrowserPlatformPage) -> UUID? {
-        runtimes.first { $0.value.page === page }?.key
-    }
+    func tabID(for page: BrowserPlatformPage) -> UUID? { runtimes.first { $0.value.page === page }?.key }
 
     func retain(_ page: BrowserPlatformPage, for tabID: UUID) {
         if let runtime = runtimes[tabID] {
@@ -94,7 +88,7 @@ final class BrowserPageHost {
     func reconcile(validTabIDs: Set<UUID>) {
         nativeTabs.reconcile(validTabIDs: validTabIDs)
         tabState.retainCopies(for: validTabIDs)
-        for tabID in Set(runtimes.keys).subtracting(validTabIDs) { evictPage(tabID, preservingTabState: false) }
+        for tabID in runtimes.keys.filter({ !validTabIDs.contains($0) }) { evictPage(tabID, preservingTabState: false) }
     }
 
     func reconcile(workspace: WorkspaceModel?, images: FaviconAssets) {
@@ -110,33 +104,33 @@ final class BrowserPageHost {
     }
 
     func reconcileCredentialAccess(in workspace: WorkspaceModel?) {
-        let enabledBySpaceID = Dictionary(
-            uniqueKeysWithValues: (workspace?.spaces.models ?? []).map {
+        let enabledBySpace = Dictionary(
+            uniqueKeysWithValues: (workspace?.spaces.models ?? []).lazy.map {
                 ($0.id, $0.settings.credentialPreferences.isEnabled)
             })
-        for page in runtimes.values.lazy.map(\.page) {
-            page.setCredentialAccessEnabled(enabledBySpaceID[page.spaceID] ?? false)
+        for runtime in runtimes.values {
+            runtime.page.setCredentialAccessEnabled(enabledBySpace[runtime.page.spaceID] ?? false)
         }
         pruneTransientLeases()
-        for lease in transientLeases.values.compactMap(\.value) {
-            lease.setCredentialAccessEnabled(enabledBySpaceID[lease.spaceID] ?? false)
+        for weakLease in transientLeases.values {
+            if let lease = weakLease.value { lease.setCredentialAccessEnabled(enabledBySpace[lease.spaceID] ?? false) }
         }
     }
 
     func reconcileTabIcons(in workspace: WorkspaceModel?, images: FaviconAssets) {
-        let tabsByID = Dictionary(
-            uniqueKeysWithValues: (workspace?.spaces.models ?? []).flatMap { $0.tabs.models.map { ($0.id, $0) } })
+        guard !runtimes.isEmpty, let spaces = workspace?.spaces.models else { return }
+        var tabsByID: [UUID: TabModel] = [:]
+        for space in spaces { for tab in space.tabs.models { tabsByID[tab.id] = tab } }
         for (tabID, runtime) in runtimes {
-            guard let tab = tabsByID[tabID] else { continue }
-            runtime.page.updateNavigationContext(tab: BrowserPageTab(tab, images: images))
+            if let tab = tabsByID[tabID] {
+                runtime.page.updateNavigationContext(tab: BrowserPageTab(tab, images: images))
+            }
         }
     }
 
     func defaultPageZoomDidChange(to zoom: CGFloat) {
         var visited: Set<ObjectIdentifier> = []
-        for page in livePages where visited.insert(ObjectIdentifier(page)).inserted {
-            page.applyDefaultPageZoom(zoom)
-        }
+        for page in livePages where visited.insert(ObjectIdentifier(page)).inserted { page.applyDefaultPageZoom(zoom) }
     }
 
     // MARK: - Actions - Tab state
@@ -149,8 +143,7 @@ final class BrowserPageHost {
     func flushPendingTabStateWrites() async { await tabState.flushPendingWrites() }
 
     func archiveTabState(for tabID: UUID) {
-        guard let page = runtimes[tabID]?.page else { return }
-        tabState.archivePage(page, for: tabID)
+        if let page = runtimes[tabID]?.page { tabState.archivePage(page, for: tabID) }
     }
 
     func archivedInteractionState(
@@ -203,9 +196,7 @@ final class BrowserPageHost {
             nativeTabs.remove(tabID)
             dropPresentation(tabID)
         }
-        if preservingTabState { archiveTabState(for: tabID) }
-        guard let runtime = runtimes.removeValue(forKey: tabID) else { return }
-        runtime.release(keepingState: preservingTabState)
+        guard removeRuntime(tabID, keepingState: preservingTabState) else { return }
         dropPresentation(tabID)
     }
 
@@ -238,9 +229,15 @@ final class BrowserPageHost {
     func evictPage(_ tabID: UUID, preservingTabState: Bool = true) {
         nativeTabs.remove(tabID)
         dropPresentation(tabID)
-        if preservingTabState { archiveTabState(for: tabID) }
-        guard let runtime = runtimes.removeValue(forKey: tabID) else { return }
-        runtime.release(keepingState: preservingTabState)
+        removeRuntime(tabID, keepingState: preservingTabState)
+    }
+
+    @discardableResult
+    private func removeRuntime(_ tabID: UUID, keepingState: Bool) -> Bool {
+        if keepingState { archiveTabState(for: tabID) }
+        guard let runtime = runtimes.removeValue(forKey: tabID) else { return false }
+        runtime.release(keepingState: keepingState)
+        return true
     }
 
     @discardableResult
@@ -250,7 +247,7 @@ final class BrowserPageHost {
             let runtime = runtimes.removeValue(forKey: tabID)
             dropPresentation(tabID)
             guard let runtime else { continue }
-            probes.append(contentsOf: runtime.allPages.map(BrowserSpaceDataReleaseProbe.init))
+            for page in runtime.allPages { probes.append(BrowserSpaceDataReleaseProbe(page)) }
             runtime.release(keepingState: kept.contains(tabID))
         }
         return probes
@@ -282,14 +279,12 @@ final class BrowserPageHost {
     // MARK: - Actions - Data
 
     func releasePages(of deletion: SpaceDeletionState) async {
-        let nativeTabIDs = nativeTabs.tabIDs(in: deletion.spaceID)
+        var tabIDs = nativeTabs.tabIDs(in: deletion.spaceID)
         nativeTabs.remove(in: deletion.spaceID)
-        let tabIDs = Set(
-            runtimes.compactMap { tabID, runtime in
-                runtime.page.spaceID == deletion.spaceID || deletion.erasing.contains(runtime.page.profileID)
-                    ? tabID : nil
-            }
-        ).union(nativeTabIDs)
+        for (tabID, runtime) in runtimes
+        where runtime.page.spaceID == deletion.spaceID || deletion.erasing.contains(runtime.page.profileID) {
+            tabIDs.insert(tabID)
+        }
         let probes = releasePages(for: tabIDs) + releaseTransientPages(in: deletion.spaceID)
         #if os(macOS)
             BrowserVisitedLinkStyler.remove(spaceID: deletion.spaceID)
@@ -313,7 +308,9 @@ final class BrowserPageHost {
     }
 
     func closePrivateBrowsingSession() {
-        releasePages(for: Set(runtimes.keys).union(nativeTabs.tabIDs))
+        var tabIDs = nativeTabs.tabIDs
+        tabIDs.formUnion(runtimes.keys)
+        releasePages(for: tabIDs)
         nativeTabs.reconcile(validTabIDs: [])
         releaseAllTransientPages()
     }
@@ -379,9 +376,7 @@ final class BrowserPageHost {
         return true
     }
 
-    func leases(_ page: BrowserPlatformPage) -> Bool {
-        transientLeases.values.contains { $0.value?.page === page }
-    }
+    func leases(_ page: BrowserPlatformPage) -> Bool { transientLeases.values.contains { $0.value?.page === page } }
 
     var liveTransientLeases: [BrowserPlatformTransientPageLease] {
         pruneTransientLeases()
@@ -407,12 +402,13 @@ final class BrowserPageHost {
     }
 
     func releaseAllTransientPages() {
-        for lease in transientLeases.values.compactMap(\.value) { lease.release() }
+        for weakLease in transientLeases.values { weakLease.value?.release() }
         transientLeases.removeAll()
         peekLeases.removeAll()
     }
 
     func pruneTransientLeases() {
+        guard transientLeases.values.contains(where: { $0.value == nil }) else { return }
         transientLeases = transientLeases.filter { $0.value.value != nil }
     }
 }

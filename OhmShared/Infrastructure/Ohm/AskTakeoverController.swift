@@ -28,15 +28,9 @@ struct AskRemoteSurface: Identifiable, Hashable, Sendable {
     let previewJPEG: Data?
 
     init(_ wire: RemoteAgentSurface) {
-        id = wire.id
-        kind = wire.kind == .app ? .app : .tab
-        title = wire.title
-        siteHost = wire.siteHost
-        urlString = wire.urlString
-        bundleID = wire.bundleID
-        isWorking = wire.isWorking
-        isAgentTab = wire.isAgentTab
-        previewJPEG = wire.previewJPEG
+        (id, kind, title, siteHost) = (wire.id, wire.kind == .app ? .app : .tab, wire.title, wire.siteHost)
+        (urlString, bundleID, isWorking) = (wire.urlString, wire.bundleID, wire.isWorking)
+        (isAgentTab, previewJPEG) = (wire.isAgentTab, wire.previewJPEG)
     }
 }
 
@@ -62,14 +56,8 @@ struct AskTakeoverRequest: Identifiable, Equatable, Sendable {
         id: UUID = UUID(), hostDeviceID: UUID, hostName: String, chatID: UUID, remoteSessionID: UUID,
         target: Target, title: String, siteHost: String, isManualTakeover: Bool = false
     ) {
-        self.id = id
-        self.hostDeviceID = hostDeviceID
-        self.hostName = hostName
-        self.chatID = chatID
-        self.remoteSessionID = remoteSessionID
-        self.target = target
-        self.title = title
-        self.siteHost = siteHost
+        (self.id, self.hostDeviceID, self.hostName, self.chatID) = (id, hostDeviceID, hostName, chatID)
+        (self.remoteSessionID, self.target, self.title, self.siteHost) = (remoteSessionID, target, title, siteHost)
         self.isManualTakeover = isManualTakeover
     }
 
@@ -106,7 +94,7 @@ struct AskTakeoverInput: Sendable {
     var text: String?
 
     fileprivate var wire: TakeoverInputEvent {
-        let wireKind: TakeoverInputEvent.Kind =
+        let k: TakeoverInputEvent.Kind =
             switch kind {
             case .pointerMove: .pointerMove
             case .pointerDown: .pointerDown
@@ -117,7 +105,7 @@ struct AskTakeoverInput: Sendable {
             case .text: .text
             }
         return TakeoverInputEvent(
-            kind: wireKind, u: u, v: v, button: button, clickCount: clickCount, deltaX: deltaX, deltaY: deltaY,
+            kind: k, u: u, v: v, button: button, clickCount: clickCount, deltaX: deltaX, deltaY: deltaY,
             keyCode: keyCode, modifiers: TakeoverModifiers(rawValue: modifiers), text: text)
     }
 }
@@ -137,8 +125,6 @@ final class AskTakeoverDecoder: @unchecked Sendable {
 
     // MARK: - Initializers
 
-    init() {}
-
     deinit { invalidate() }
 
     // MARK: - Actions
@@ -152,9 +138,7 @@ final class AskTakeoverDecoder: @unchecked Sendable {
 
     func invalidate() {
         let active = lock.withLock { () -> VTDecompressionSession? in
-            defer {
-                (session, formatDescription, lastSPS, lastPPS, lastDecoded) = (nil, nil, nil, nil, nil)
-            }
+            defer { (session, formatDescription, lastSPS, lastPPS, lastDecoded) = (nil, nil, nil, nil, nil) }
             return session
         }
         if let active {
@@ -170,48 +154,45 @@ final class AskTakeoverDecoder: @unchecked Sendable {
     private func decodeH264(_ frame: TakeoverFrameEvent) -> CGImage? {
         if frame.isKeyFrame, let sps = frame.sps, let pps = frame.pps { ensureSession(sps: sps, pps: pps) }
         let (activeSession, activeFormat) = lock.withLock { (session, formatDescription) }
-        let payloadCount = frame.payload.count
-        guard let activeSession, let activeFormat, payloadCount > 0 else { return nil }
+        let count = frame.payload.count
+        guard let activeSession, let activeFormat, count > 0 else { return nil }
 
         var blockBuffer: CMBlockBuffer?
-        guard
-            CMBlockBufferCreateWithMemoryBlock(
-                allocator: kCFAllocatorDefault, memoryBlock: nil, blockLength: payloadCount,
-                blockAllocator: kCFAllocatorDefault, customBlockSource: nil, offsetToData: 0,
-                dataLength: payloadCount, flags: 0, blockBufferOut: &blockBuffer) == kCMBlockBufferNoErr,
-            let blockBuffer,
-            frame.payload.withUnsafeBytes({ bytes -> OSStatus in
-                guard let base = bytes.baseAddress else { return -1 }
-                return CMBlockBufferReplaceDataBytes(
-                    with: base, blockBuffer: blockBuffer, offsetIntoDestination: 0, dataLength: payloadCount)
+        let blockStatus = CMBlockBufferCreateWithMemoryBlock(
+            allocator: kCFAllocatorDefault, memoryBlock: nil, blockLength: count, blockAllocator: kCFAllocatorDefault,
+            customBlockSource: nil, offsetToData: 0, dataLength: count, flags: 0, blockBufferOut: &blockBuffer)
+        guard blockStatus == kCMBlockBufferNoErr, let blockBuffer,
+            frame.payload.withUnsafeBytes({ bytes in
+                bytes.baseAddress.map {
+                    CMBlockBufferReplaceDataBytes(
+                        with: $0, blockBuffer: blockBuffer, offsetIntoDestination: 0, dataLength: count)
+                } ?? -1
             }) == kCMBlockBufferNoErr
         else { return nil }
 
         var sampleBuffer: CMSampleBuffer?
-        var sampleSize = payloadCount
+        var sampleSize = count
         var timing = CMSampleTimingInfo(
             duration: CMTime(value: 1, timescale: 30),
-            presentationTimeStamp: CMTime(value: Int64(frame.sequence), timescale: 30),
-            decodeTimeStamp: .invalid)
+            presentationTimeStamp: CMTime(value: Int64(frame.sequence), timescale: 30), decodeTimeStamp: .invalid)
         guard
             CMSampleBufferCreateReady(
                 allocator: kCFAllocatorDefault, dataBuffer: blockBuffer, formatDescription: activeFormat,
-                sampleCount: 1, sampleTimingEntryCount: 1, sampleTimingArray: &timing,
-                sampleSizeEntryCount: 1, sampleSizeArray: &sampleSize, sampleBufferOut: &sampleBuffer) == noErr,
-            let sampleBuffer
+                sampleCount: 1, sampleTimingEntryCount: 1, sampleTimingArray: &timing, sampleSizeEntryCount: 1,
+                sampleSizeArray: &sampleSize, sampleBufferOut: &sampleBuffer) == noErr, let sampleBuffer
         else { return nil }
 
         lock.withLock { lastDecoded = nil }
         var infoFlags = VTDecodeInfoFlags()
-        let decodeStatus = VTDecompressionSessionDecodeFrame(
+        let status = VTDecompressionSessionDecodeFrame(
             activeSession, sampleBuffer: sampleBuffer, flags: [], infoFlagsOut: &infoFlags
         ) { [weak self] status, _, imageBuffer, _, _ in
             guard let self, status == noErr, let imageBuffer else { return }
-            var cgImage: CGImage?
-            VTCreateCGImageFromCVPixelBuffer(imageBuffer, options: nil, imageOut: &cgImage)
-            if let cgImage { self.lock.withLock { self.lastDecoded = cgImage } }
+            var image: CGImage?
+            VTCreateCGImageFromCVPixelBuffer(imageBuffer, options: nil, imageOut: &image)
+            if let image { self.lock.withLock { self.lastDecoded = image } }
         }
-        guard decodeStatus == noErr else { return nil }
+        guard status == noErr else { return nil }
         VTDecompressionSessionWaitForAsynchronousFrames(activeSession)
         return lock.withLock {
             defer { lastDecoded = nil }
@@ -222,10 +203,7 @@ final class AskTakeoverDecoder: @unchecked Sendable {
     private func ensureSession(sps: Data, pps: Data) {
         let (matches, stale) = lock.withLock { () -> (Bool, VTDecompressionSession?) in
             if session != nil, lastSPS == sps, lastPPS == pps { return (true, nil) }
-            defer {
-                session = nil
-                formatDescription = nil
-            }
+            defer { (session, formatDescription) = (nil, nil) }
             return (false, session)
         }
         if matches { return }
@@ -238,25 +216,20 @@ final class AskTakeoverDecoder: @unchecked Sendable {
                     let ppsPtr = ppsRaw.bindMemory(to: UInt8.self).baseAddress
                 else { return -1 }
                 return CMVideoFormatDescriptionCreateFromH264ParameterSets(
-                    allocator: kCFAllocatorDefault, parameterSetCount: 2,
-                    parameterSetPointers: [spsPtr, ppsPtr], parameterSetSizes: [sps.count, pps.count],
-                    nalUnitHeaderLength: 4, formatDescriptionOut: &format)
+                    allocator: kCFAllocatorDefault, parameterSetCount: 2, parameterSetPointers: [spsPtr, ppsPtr],
+                    parameterSetSizes: [sps.count, pps.count], nalUnitHeaderLength: 4, formatDescriptionOut: &format)
             }
         }
         guard status == noErr, let format else { return }
-
-        let destAttrs: [CFString: Any] = [kCVPixelBufferPixelFormatTypeKey: kCVPixelFormatType_32BGRA]
         var created: VTDecompressionSession?
+        let attrs = [kCVPixelBufferPixelFormatTypeKey: kCVPixelFormatType_32BGRA] as CFDictionary
         guard
             VTDecompressionSessionCreate(
                 allocator: kCFAllocatorDefault, formatDescription: format, decoderSpecification: nil,
-                imageBufferAttributes: destAttrs as CFDictionary, outputCallback: nil,
-                decompressionSessionOut: &created) == noErr, let created
+                imageBufferAttributes: attrs, outputCallback: nil, decompressionSessionOut: &created) == noErr,
+            let created
         else { return }
-
-        lock.withLock {
-            (session, formatDescription, lastSPS, lastPPS) = (created, format, sps, pps)
-        }
+        lock.withLock { (session, formatDescription, lastSPS, lastPPS) = (created, format, sps, pps) }
     }
 }
 
@@ -302,17 +275,17 @@ final class AskTakeoverController {
     func refreshSurfaces(
         for threadID: UUID, remoteSessionID: UUID, hostDeviceID: UUID, includePreviews: Bool = true
     ) async {
-        guard
-            let wire = try? await bridge.remoteSurfaces(
-                chatID: remoteSessionID, on: hostDeviceID, includePreviews: includePreviews)
-        else { return }
-        remoteSurfacesByThread[threadID] = wire.map(AskRemoteSurface.init)
+        if let wire = try? await bridge.remoteSurfaces(
+            chatID: remoteSessionID, on: hostDeviceID, includePreviews: includePreviews)
+        {
+            remoteSurfacesByThread[threadID] = wire.map(AskRemoteSurface.init)
+        }
     }
 
     func closeSurface(_ surfaceID: UUID, in threadID: UUID, remoteSessionID: UUID, hostDeviceID: UUID) async {
         guard
-            (try? await bridge.closeRemoteSurface(
-                chatID: remoteSessionID, surfaceID: surfaceID, on: hostDeviceID)) == true
+            (try? await bridge.closeRemoteSurface(chatID: remoteSessionID, surfaceID: surfaceID, on: hostDeviceID))
+                == true
         else { return }
         remoteSurfacesByThread[threadID]?.removeAll { $0.id == surfaceID }
     }
@@ -326,12 +299,10 @@ final class AskTakeoverController {
         _ code: String, chatID: UUID, approvalID: UUID, hostDeviceID: UUID
     ) async -> (accepted: Bool, errorMessage: String?) {
         do {
-            let response = try await bridge.submitTakeoverCode(
+            let r = try await bridge.submitTakeoverCode(
                 TakeoverSubmitCodeRequest(chatID: chatID, approvalID: approvalID, code: code), on: hostDeviceID)
-            return (response.accepted, response.errorMessage)
-        } catch {
-            return (false, error.localizedDescription)
-        }
+            return (r.accepted, r.errorMessage)
+        } catch { return (false, error.localizedDescription) }
     }
 
     // MARK: - Actions - Live Page Session
@@ -354,9 +325,9 @@ final class AskTakeoverController {
                 guard !Task.isCancelled else { return }
                 (self.activeTakeoverID, self.geometryGeneration) = (response.takeoverID, response.geometryGeneration)
                 self.contentSize = CGSize(width: max(1, response.contentWidth), height: max(1, response.contentHeight))
-                self.siteHost = response.siteHost.isEmpty ? request.siteHost : response.siteHost
-                self.title = response.title.isEmpty ? request.title : response.title
-                self.hostName = response.hostName.isEmpty ? request.hostName : response.hostName
+                if !response.siteHost.isEmpty { self.siteHost = response.siteHost }
+                if !response.title.isEmpty { self.title = response.title }
+                if !response.hostName.isEmpty { self.hostName = response.hostName }
                 (self.isWaitingApproval, self.isOpening) = (response.isWaitingApproval, false)
                 self.startHeartbeat()
 
@@ -458,7 +429,9 @@ final class AskTakeoverController {
     }
 
     private func teardownLocalState() {
-        for task in [streamTask, heartbeatTask, flushTask] { task?.cancel() }
+        streamTask?.cancel()
+        heartbeatTask?.cancel()
+        flushTask?.cancel()
         (streamTask, heartbeatTask, flushTask) = (nil, nil, nil)
         pendingInputs.removeAll()
         (activeTakeoverID, activeHostDeviceID, currentImage) = (nil, nil, nil)

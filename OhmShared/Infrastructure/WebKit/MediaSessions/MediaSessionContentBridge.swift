@@ -51,215 +51,141 @@ enum BrowserMediaSessionContentBridge {
           __OHM_RELAY_PAGE_HANDSHAKE__
           const session = globalThis.navigator?.mediaSession;
           if (!session) return;
-          const maxArtworkSrc = \#(BrowserMediaSessionPageEventDecoder.maximumArtworkSourceCharacters);
-          const maxArtworkPx = \#(BrowserMediaSessionPageEventDecoder.maximumOversizeArtworkPixelSize);
-          const maxArtworkBytes = \#(BrowserMediaSessionPageEventDecoder.maximumArtworkBytes);
-          const maxArtworkInput = \#(BrowserMediaSessionPageEventDecoder.maximumArtworkInputBytes);
-          const maxArtworkURL = \#(BrowserMediaSessionPageEventDecoder.maximumArtworkDataURLCharacters);
-          const imageDataURLPattern = /^data:image\/(?:png|jpeg|webp);base64,/i;
-          const imageMimeTypes = new Set(["image/png", "image/jpeg", "image/webp"]);
-          const artworkProtocols = new Set(["http:", "https:", "blob:", "data:"]);
-          const mediaEvents = ["play", "playing", "pause", "ended", "emptied", "volumechange", "loadedmetadata"];
-          const previewEvents = new Set(["loadedmetadata", "play", "playing"]);
-          const activationKeys = new Set([" ", "Enter", "k", "K"]);
-          const holdMilliseconds = 2000;
-          const actionHandlers = new Map();
-          const knownElements = new Set();
-          const qualifiedElements = new Map();
-          const interacted = new WeakSet();
-          const observedRoots = new WeakSet();
-          const sounded = new WeakSet();
-          const previews = new WeakSet();
-          let documentIdentifier = randomName();
-          let sequence = 0, didObservePlayback = false, pageActive = true, scheduled = false;
-          let explicitPlaybackQualified = false, holdTimer = null, previewed = null;
-          let shown = { title: null, artist: null, album: null };
-          let shownArtworkGeneration = 0, shownArtworkDataURL = null;
-          let artworkGeneration = 0, artworkSource = null, artworkDataURL = null, artworkAbortController = null;
-          let lastPostedSignature = "";
+          const maxSrc = \#(BrowserMediaSessionPageEventDecoder.maximumArtworkSourceCharacters), maxPx = \#(BrowserMediaSessionPageEventDecoder.maximumOversizeArtworkPixelSize);
+          const maxBytes = \#(BrowserMediaSessionPageEventDecoder.maximumArtworkBytes), maxInput = \#(BrowserMediaSessionPageEventDecoder.maximumArtworkInputBytes), maxURL = \#(BrowserMediaSessionPageEventDecoder.maximumArtworkDataURLCharacters);
+          const dataURLRe = /^data:image\/(?:png|jpeg|webp);base64,/i, mimeTypes = new Set(["image/png", "image/jpeg", "image/webp"]);
+          const protocols = new Set(["http:", "https:", "blob:", "data:"]), previewEvents = new Set(["loadedmetadata", "play", "playing"]);
+          const mediaEvents = ["play", "playing", "pause", "ended", "emptied", "volumechange", "loadedmetadata"], activationKeys = new Set([" ", "Enter", "k", "K"]);
+          const actionHandlers = new Map(), knownElements = new Set(), qualifiedElements = new Map();
+          const interacted = new WeakSet(), observedRoots = new WeakSet(), sounded = new WeakSet(), previews = new WeakSet();
+          const observedRootList = new Set([document]), pendingRoots = new Set();
+          let documentIdentifier = randomName(), sequence = 0, didObservePlayback = false, pageActive = true, scheduled = false;
+          let explicitPlaybackQualified = false, holdTimer = null, previewed = null, observes = false, discoveryTimer = null;
+          let shown = { title: null, artist: null, album: null }, shownArtworkGeneration = 0, shownArtworkDataURL = null;
+          let artworkGeneration = 0, artworkSource = null, artworkDataURL = null, artworkAbort = null, lastPostedEmpty = false;
           \#(BrowserMediaPlayerPolicyScript.source)
 
-          const cleanText = value => {
-            if (typeof value !== "string") return null;
-            const trimmed = value.trim();
-            return trimmed && trimmed.length <= 512 ? trimmed : null;
-          };
+          const cleanText = v => { if (typeof v !== "string") return null; const t = v.trim(); return t && t.length <= 512 ? t : null; };
+          const hasSound = m => !m.muted && m.volume > 0;
+          const hasExplicitAudioSession = () => actionHandlers.has("play") && actionHandlers.has("pause") && !!cleanText(session.metadata?.title);
+          const toBlob = (c, type, q) => new Promise(r => c.toBlob(r, type, q));
+          const toDataURL = blob => new Promise(r => { const f = new FileReader(); f.onerror = () => r(null); f.onload = () => r(f.result); f.readAsDataURL(blob); });
           const selectedArtworkSource = () => {
-            const artwork = session.metadata?.artwork;
-            if (!Array.isArray(artwork)) return null;
-            let selected = null, selectedArea = -1;
-            for (const item of artwork) {
+            const list = session.metadata?.artwork;
+            if (!Array.isArray(list)) return null;
+            let best = null, bestArea = -1;
+            for (const item of list) {
               const src = item?.src;
-              if (typeof src !== "string" || src.length > maxArtworkSrc) continue;
-              const match = /^(\d+)x(\d+)$/i.exec(item?.sizes || "");
-              const area = match ? Number(match[1]) * Number(match[2]) : 0;
-              if (!selected || area > selectedArea) { selected = src; selectedArea = area; }
+              if (typeof src !== "string" || src.length > maxSrc) continue;
+              const m = /^(\d+)x(\d+)$/i.exec(item?.sizes || ""), area = m ? Number(m[1]) * Number(m[2]) : 0;
+              if (!best || area > bestArea) { best = src; bestArea = area; }
             }
-            return selected;
+            return best;
           };
-          const encodedArtworkBlob = (canvas, type, quality) =>
-            new Promise(resolve => canvas.toBlob(resolve, type, quality));
-          const artworkDataURLFromBlob = blob => new Promise(resolve => {
-            const reader = new FileReader();
-            reader.onerror = () => resolve(null);
-            reader.onload = () => resolve(reader.result);
-            reader.readAsDataURL(blob);
-          });
-          const boundedOversizeArtwork = async (sourceBlob, generation) => {
-            let bitmap;
-            try { bitmap = await createImageBitmap(sourceBlob); } catch (_) { return null; }
-            if (generation !== artworkGeneration) { bitmap.close?.(); return null; }
-            const scale = Math.min(1, maxArtworkPx / Math.max(bitmap.width, bitmap.height));
-            const canvas = document.createElement("canvas");
-            canvas.width = Math.max(1, Math.round(bitmap.width * scale));
-            canvas.height = Math.max(1, Math.round(bitmap.height * scale));
-            const context = canvas.getContext("2d", { alpha: true });
-            if (!context) { bitmap.close?.(); return null; }
-            context.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
-            bitmap.close?.();
-            let encoded = await encodedArtworkBlob(
-              canvas, sourceBlob.type === "image/jpeg" ? "image/jpeg" : "image/png", 0.92);
-            if (encoded?.size > maxArtworkBytes) encoded = await encodedArtworkBlob(canvas, "image/jpeg", 0.86);
-            return encoded?.size <= maxArtworkBytes ? encoded : null;
+          const boundedOversizeArtwork = async (blob, gen) => {
+            let bmp;
+            try { bmp = await createImageBitmap(blob); } catch (_) { return null; }
+            if (gen !== artworkGeneration) { bmp.close?.(); return null; }
+            const scale = Math.min(1, maxPx / Math.max(bmp.width, bmp.height)), canvas = document.createElement("canvas");
+            canvas.width = Math.max(1, Math.round(bmp.width * scale)); canvas.height = Math.max(1, Math.round(bmp.height * scale));
+            const ctx = canvas.getContext("2d", { alpha: true });
+            if (!ctx) { bmp.close?.(); return null; }
+            ctx.drawImage(bmp, 0, 0, canvas.width, canvas.height); bmp.close?.();
+            let enc = await toBlob(canvas, blob.type === "image/jpeg" ? "image/jpeg" : "image/png", 0.92);
+            if (enc?.size > maxBytes) enc = await toBlob(canvas, "image/jpeg", 0.86);
+            return enc?.size <= maxBytes ? enc : null;
           };
-          const readBoundedArtwork = async (response, generation) => {
-            const type = response.headers.get("content-type")?.split(";", 1)[0]?.toLowerCase();
-            if (!imageMimeTypes.has(type)) return;
-            const declaredLength = Number(response.headers.get("content-length"));
-            if (Number.isFinite(declaredLength) && declaredLength > maxArtworkInput) return;
-            const reader = response.body?.getReader();
-            if (!reader) return;
+          const readBoundedArtwork = async (res, gen) => {
+            const type = res.headers.get("content-type")?.split(";", 1)[0]?.toLowerCase();
+            const len = Number(res.headers.get("content-length")), reader = res.body?.getReader();
+            if (!mimeTypes.has(type) || (Number.isFinite(len) && len > maxInput) || !reader) return;
             const chunks = [];
-            let total = 0;
-            while (true) {
+            for (let total = 0; ;) {
               const part = await reader.read();
               if (part.done) break;
-              total += part.value.byteLength;
-              if (total > maxArtworkInput) { await reader.cancel(); return; }
+              if ((total += part.value.byteLength) > maxInput) { await reader.cancel(); return; }
               chunks.push(part.value);
             }
-            if (generation !== artworkGeneration) return;
+            if (gen !== artworkGeneration) return;
             const sourceBlob = new Blob(chunks, { type });
             // Pass ordinary artwork byte-for-byte; rasterize only when over the native payload bound.
-            const retainedBlob = sourceBlob.size <= maxArtworkBytes
-              ? sourceBlob : await boundedOversizeArtwork(sourceBlob, generation);
-            if (!retainedBlob || generation !== artworkGeneration) return;
-            const dataURL = await artworkDataURLFromBlob(retainedBlob);
-            if (generation !== artworkGeneration || typeof dataURL !== "string"
-                || dataURL.length > maxArtworkURL || !imageDataURLPattern.test(dataURL)) return;
+            const retained = sourceBlob.size <= maxBytes ? sourceBlob : await boundedOversizeArtwork(sourceBlob, gen);
+            if (!retained || gen !== artworkGeneration) return;
+            const dataURL = await toDataURL(retained);
+            if (gen !== artworkGeneration || typeof dataURL !== "string" || dataURL.length > maxURL || !dataURLRe.test(dataURL)) return;
             artworkDataURL = dataURL;
-            if (generation === shownArtworkGeneration) shownArtworkDataURL = dataURL;
+            if (gen === shownArtworkGeneration) shownArtworkDataURL = dataURL;
             post({});
           };
           const refreshArtwork = () => {
-            const source = selectedArtworkSource();
-            if (source === artworkSource) return;
-            artworkSource = source;
-            artworkDataURL = null;
-            artworkGeneration += 1;
-            artworkAbortController?.abort();
-            artworkAbortController = null;
-            if (!source) return;
-            if (imageDataURLPattern.test(source) && source.length <= maxArtworkURL) { artworkDataURL = source; return; }
+            const src = selectedArtworkSource();
+            if (src === artworkSource) return;
+            artworkSource = src; artworkDataURL = null; artworkGeneration += 1; artworkAbort?.abort(); artworkAbort = null;
+            if (!src) return;
+            if (dataURLRe.test(src) && src.length <= maxURL) { artworkDataURL = src; return; }
             let url;
-            try { url = new URL(source, globalThis.location.href); } catch (_) { return; }
-            if (!artworkProtocols.has(url.protocol)) return;
-            const generation = artworkGeneration;
-            artworkAbortController = new AbortController();
-            fetch(url, { credentials: "same-origin", mode: "cors", signal: artworkAbortController.signal })
-              .then(response => (response.ok && generation === artworkGeneration) ? readBoundedArtwork(response, generation) : undefined)
-              .catch(() => {});
+            try { url = new URL(src, globalThis.location.href); } catch (_) { return; }
+            if (!protocols.has(url.protocol)) return;
+            const gen = artworkGeneration; artworkAbort = new AbortController();
+            fetch(url, { credentials: "same-origin", mode: "cors", signal: artworkAbort.signal })
+              .then(r => (r.ok && gen === artworkGeneration) ? readBoundedArtwork(r, gen) : undefined).catch(() => {});
           };
 
-          const hasExplicitAudioSession = () =>
-            actionHandlers.has("play") && actionHandlers.has("pause") && !!cleanText(session.metadata?.title);
-          const mediaSource = element => element.currentSrc || element.src || "";
-          const hasSound = media => !media.muted && media.volume > 0;
-          const eligiblePlayer = element => {
-            if (!element.isConnected || element.ended) return false;
-            const hasControls = () => !isDecorative(element) && hasPlayerControls(element, interacted.has(element));
-            if (element instanceof HTMLVideoElement) {
-              return element.readyState >= 2 && element.videoWidth > 0 && element.videoHeight > 0 && hasControls();
-            }
-            return hasControls() || hasExplicitAudioSession();
+          const forgetDisconnected = () => { for (const el of knownElements) if (!el.isConnected) { knownElements.delete(el); qualifiedElements.delete(el); } };
+          const eligiblePlayer = el => {
+            if (!el.isConnected || el.ended) return false;
+            const controls = () => !isDecorative(el) && hasPlayerControls(el, interacted.has(el));
+            return el instanceof HTMLVideoElement ? el.readyState >= 2 && el.videoWidth > 0 && el.videoHeight > 0 && controls() : controls() || hasExplicitAudioSession();
           };
-          const currentPlayers = () => {
-            for (const element of knownElements) {
-              if (!element.isConnected) { knownElements.delete(element); qualifiedElements.delete(element); continue; }
-              if (previews.has(element)) { qualifiedElements.delete(element); continue; }
-              const source = mediaSource(element);
-              const prior = qualifiedElements.get(element);
-              if (prior && (prior.source !== source || prior.stream !== element.srcObject)) qualifiedElements.delete(element);
-              if (!eligiblePlayer(element)) { qualifiedElements.delete(element); continue; }
+          const syncPlayers = () => {
+            forgetDisconnected();
+            for (const el of knownElements) {
+              const source = el.currentSrc || el.src || "", prior = qualifiedElements.get(el);
+              if (previews.has(el) || !eligiblePlayer(el)) { qualifiedElements.delete(el); continue; }
+              if (prior && (prior.source !== source || prior.stream !== el.srcObject)) qualifiedElements.delete(el);
               // Video keeps PiP eligibility (muted intentional video counts); audio needs audible playback to start.
-              if (!element.paused && (element instanceof HTMLVideoElement || hasSound(element))) {
-                qualifiedElements.set(element, { source, stream: element.srcObject });
-              }
+              if (!el.paused && (el instanceof HTMLVideoElement || hasSound(el))) qualifiedElements.set(el, { source, stream: el.srcObject });
             }
-            return Array.from(qualifiedElements.keys());
+            return qualifiedElements;
           };
           const hasExplicitNonElementPlayback = () => {
-            if (didObservePlayback || knownElements.size > 0 || !hasExplicitAudioSession()) {
-              explicitPlaybackQualified = false;
-              return false;
-            }
+            if (didObservePlayback || knownElements.size > 0 || !hasExplicitAudioSession()) return (explicitPlaybackQualified = false);
             if (session.playbackState === "playing") explicitPlaybackQualified = true;
-            if (session.playbackState === "none") explicitPlaybackQualified = false;
+            else if (session.playbackState === "none") explicitPlaybackQualified = false;
             return explicitPlaybackQualified;
           };
-
           const show = () => {
-            clearTimeout(holdTimer);
-            holdTimer = null;
-            previewed = null;
-            const metadata = session.metadata;
-            shown = { title: cleanText(metadata?.title), artist: cleanText(metadata?.artist), album: cleanText(metadata?.album) };
-            shownArtworkGeneration = artworkGeneration;
-            shownArtworkDataURL = artworkDataURL;
+            clearTimeout(holdTimer); holdTimer = null; previewed = null;
+            const m = session.metadata;
+            shown = { title: cleanText(m?.title), artist: cleanText(m?.artist), album: cleanText(m?.album) };
+            shownArtworkGeneration = artworkGeneration; shownArtworkDataURL = artworkDataURL;
           };
           // Wait briefly so muted hover previews (e.g. YouTube thumbnails) do not overwrite metadata.
-          const hold = () => {
-            previewed = null;
-            if (holdTimer === null) holdTimer = setTimeout(() => { show(); post({}); }, holdMilliseconds);
-          };
+          const hold = () => { previewed = null; if (holdTimer === null) holdTimer = setTimeout(() => { show(); post({}); }, 2000); };
           const claim = (media, type) => {
             if (hasSound(media)) {
-              sounded.add(media);
-              previews.delete(media);
+              sounded.add(media); previews.delete(media);
               if (!media.paused && (holdTimer !== null || previewed === media)) show();
-            } else if (holdTimer !== null && media instanceof HTMLVideoElement && previewEvents.has(type)
-                && !sounded.has(media) && !interacted.has(media)) {
-              clearTimeout(holdTimer);
-              holdTimer = null;
-              previewed = media;
-              previews.add(media);
+            } else if (holdTimer !== null && media instanceof HTMLVideoElement && previewEvents.has(type) && !sounded.has(media) && !interacted.has(media)) {
+              clearTimeout(holdTimer); holdTimer = null; previewed = media; previews.add(media);
             }
           };
 
           const post = extra => {
             if (discoveryTimer !== null) flushDiscovery();
-            const players = currentPlayers();
-            const explicit = hasExplicitNonElementPlayback();
-            const active = pageActive && (players.length > 0 || explicit);
-            const playbackState = players.length
-              ? (players.some(element => !element.paused) ? "playing" : "paused")
-              : (explicit ? session.playbackState : "none");
-            const actions = new Set(actionHandlers.keys());
-            if (players.length) { actions.add("play"); actions.add("pause"); }
+            const players = syncPlayers(), count = players.size;
+            let playing = false, audible = false, muted = count > 0;
+            for (const el of players.keys()) { if (!el.paused) { playing = true; if (!el.ended && hasSound(el)) audible = true; } if (!el.muted) muted = false; }
+            const explicit = hasExplicitNonElementPlayback(), active = pageActive && (count > 0 || explicit);
+            const playbackState = count ? (playing ? "playing" : "paused") : (explicit ? session.playbackState : "none");
             const isEmpty = !active && !extra?.invalidated && !shown.title && !shown.artist && !shown.album
-              && !shownArtworkDataURL && playbackState === "none" && actions.size === 0;
-            if (isEmpty && lastPostedSignature === "empty") return;
-            lastPostedSignature = isEmpty ? "empty" : "";
-            sendToRelay({
-              version: 1, documentIdentifier, sequence: ++sequence,
-              location: String(globalThis.location.href).slice(0, 4096),
-              invalidated: false, active,
-              title: shown.title, artist: shown.artist, album: shown.album,
-              artworkDataURL: shownArtworkDataURL, playbackState,
-              audible: players.some(element => !element.paused && !element.ended && hasSound(element)),
-              muted: players.length > 0 && players.every(element => element.muted),
-              actions: Array.from(actions), ...extra
-            });
+              && !shownArtworkDataURL && playbackState === "none" && actionHandlers.size === 0 && count === 0;
+            if (isEmpty && lastPostedEmpty) return;
+            lastPostedEmpty = isEmpty;
+            const actions = Array.from(actionHandlers.keys());
+            if (count) for (const name of ["play", "pause"]) if (!actionHandlers.has(name)) actions.push(name);
+            sendToRelay({ version: 1, documentIdentifier, sequence: ++sequence, location: String(globalThis.location.href).slice(0, 4096),
+              invalidated: false, active, ...shown, artworkDataURL: shownArtworkDataURL, playbackState, audible, muted, actions, ...extra });
           };
 
           const findDescriptor = (object, name) => {
@@ -269,56 +195,44 @@ enum BrowserMediaSessionContentBridge {
             }
             return null;
           };
-          const sessionProto = Object.getPrototypeOf(session) || session;
-          const wrapProperty = property => {
-            const found = findDescriptor(sessionProto, property);
-            if (!found?.descriptor.get || !found.descriptor.set) return;
-            const { owner, descriptor } = found;
-            try {
-              Object.defineProperty(owner, property, {
-                configurable: descriptor.configurable, enumerable: descriptor.enumerable,
-                get() { return descriptor.get.call(this); },
-                set(value) {
-                  descriptor.set.call(this, value);
-                  if (this !== session) return;
-                  queueMicrotask(() => {
-                    if (property === "metadata") { refreshArtwork(); hold(); }
-                    post({});
-                  });
-                }
-              });
-            } catch (_) {}
+          const redefine = (owner, name, d, patch) => {
+            try { Object.defineProperty(owner, name, { configurable: d.configurable, enumerable: d.enumerable, ...patch }); } catch (_) {}
           };
+          const sessionProto = Object.getPrototypeOf(session) || session;
+          for (const property of ["metadata", "playbackState"]) {
+            const found = findDescriptor(sessionProto, property);
+            if (!found?.descriptor.get || !found.descriptor.set) continue;
+            const { owner, descriptor } = found;
+            redefine(owner, property, descriptor, {
+              get() { return descriptor.get.call(this); },
+              set(v) { descriptor.set.call(this, v); if (this === session) queueMicrotask(() => { if (property === "metadata") { refreshArtwork(); hold(); } post({}); }); }
+            });
+          }
           const setActionFound = findDescriptor(sessionProto, "setActionHandler");
           if (typeof setActionFound?.descriptor.value === "function") {
-            const { owner, descriptor } = setActionFound;
-            const nativeSetActionHandler = descriptor.value;
-            const observedSetActionHandler = function setActionHandler(action, handler) {
-              const result = Reflect.apply(nativeSetActionHandler, this, arguments);
+            const { owner, descriptor } = setActionFound, nativeSet = descriptor.value;
+            const wrapped = function setActionHandler(action, handler) {
+              const result = Reflect.apply(nativeSet, this, arguments);
               if (this === session && typeof action === "string") {
-                if (typeof handler === "function") actionHandlers.set(action, handler);
-                else actionHandlers.delete(action);
+                typeof handler === "function" ? actionHandlers.set(action, handler) : actionHandlers.delete(action);
                 queueMicrotask(() => post({}));
               }
               return result;
             };
-            try {
-              Object.defineProperty(observedSetActionHandler, "length", {
-                value: nativeSetActionHandler.length, configurable: true, enumerable: false, writable: false
-              });
-              Object.defineProperty(owner, "setActionHandler", {
-                configurable: descriptor.configurable, enumerable: descriptor.enumerable,
-                writable: descriptor.writable, value: observedSetActionHandler
-              });
-            } catch (_) {}
+            redefine(wrapped, "length", { configurable: true, enumerable: false }, { value: nativeSet.length, writable: false });
+            redefine(owner, "setActionHandler", descriptor, { writable: descriptor.writable, value: wrapped });
           }
-          wrapProperty("metadata");
-          wrapProperty("playbackState");
 
-          const schedule = () => {
-            if (scheduled) return;
-            scheduled = true;
-            setTimeout(() => { scheduled = false; post({}); }, 100);
+          const schedule = () => { if (!scheduled) { scheduled = true; setTimeout(() => { scheduled = false; post({}); }, 100); } };
+          // Observe mutations only once the page has a player, avoiding per-insertion cost on DOM-heavy pages.
+          const observerOptions = { childList: true, subtree: true, attributes: true, attributeFilter: ["controls", "src", "hidden", "inert", "aria-hidden", "role", "class", "style"] };
+          const syncObservation = () => {
+            for (const root of observedRootList) if (root !== document && !root.host?.isConnected) { observedRootList.delete(root); observedRoots.delete(root); }
+            const needed = knownElements.size > 0;
+            if (needed === observes) return;
+            observes = needed;
+            if (!needed) observer.disconnect();
+            else for (const root of observedRootList) observer.observe(root, observerOptions);
           };
           const observeMedia = event => {
             const media = event.target;
@@ -327,143 +241,66 @@ enum BrowserMediaSessionContentBridge {
             if (event.type === "emptied" || event.type === "ended") { qualifiedElements.delete(media); forgetDisconnected(); }
             if (event.type === "emptied") { sounded.delete(media); previews.delete(media); }
             claim(media, event.type);
-            if (knownElements.size < 32 || knownElements.has(media)) knownElements.add(media);
-            syncObservation();
-            post({});
+            if (knownElements.size < 32) knownElements.add(media);
+            syncObservation(); post({});
           };
-          // Observe mutations only once the page has a player, avoiding per-insertion cost on DOM-heavy pages.
-          const observerOptions = { childList: true, subtree: true, attributes: true,
-            attributeFilter: ["controls", "src", "hidden", "inert", "aria-hidden", "role", "class", "style"] };
-          const observedRootList = new Set([document]);
-          let observes = false;
-          const syncObservation = () => {
-            for (const root of observedRootList) {
-              if (root !== document && !root.host?.isConnected) { observedRootList.delete(root); observedRoots.delete(root); }
-            }
-            const needed = knownElements.size > 0;
-            if (needed === observes) return;
-            observes = needed;
-            if (!needed) observer.disconnect();
-            else for (const root of observedRootList) observer.observe(root, observerOptions);
-          };
-          const forgetDisconnected = () => {
-            for (const element of knownElements) {
-              if (!element.isConnected) { knownElements.delete(element); qualifiedElements.delete(element); }
-            }
-          };
+          const listenMedia = root => { for (const type of mediaEvents) root.addEventListener(type, observeMedia, { capture: true, passive: true }); };
           const enter = shadow => {
-            if (!observedRoots.has(shadow)) {
-              observedRoots.add(shadow);
-              observedRootList.add(shadow);
-              for (const type of mediaEvents) shadow.addEventListener(type, observeMedia, { capture: true, passive: true });
-              if (observes) observer.observe(shadow, observerOptions);
-            }
+            if (!observedRoots.has(shadow)) { observedRoots.add(shadow); observedRootList.add(shadow); listenMedia(shadow); if (observes) observer.observe(shadow, observerOptions); }
             discover(shadow);
           };
           const discover = root => {
             if (!root.querySelectorAll) return;
-            for (const element of root.querySelectorAll("video, audio")) {
-              if (knownElements.size >= 32) break;
-              knownElements.add(element);
-            }
+            for (const el of root.querySelectorAll("video, audio")) { if (knownElements.size >= 32) break; knownElements.add(el); }
             if (root instanceof HTMLMediaElement && knownElements.size < 32) knownElements.add(root);
             for (const host of shadowHosts(root)) enter(host.shadowRoot);
           };
           // Batch added DOM subtrees outside the page's mutation turn.
-          const pendingRoots = new Set();
-          let discoveryTimer = null;
-          const flushDiscovery = () => {
-            clearTimeout(discoveryTimer);
-            discoveryTimer = null;
-            const roots = Array.from(pendingRoots);
-            pendingRoots.clear();
-            forgetDisconnected();
-            for (const root of roots) if (root.isConnected) discover(root);
-            syncObservation();
-          };
+          const flushDiscovery = () => { clearTimeout(discoveryTimer); discoveryTimer = null; forgetDisconnected(); for (const r of pendingRoots) if (r.isConnected) discover(r); pendingRoots.clear(); syncObservation(); };
           const queueDiscovery = node => {
             if ((node.nodeType !== Node.ELEMENT_NODE && node !== document) || pendingRoots.has(document)) return;
-            if (pendingRoots.size >= 256) { pendingRoots.clear(); pendingRoots.add(document); }
-            else pendingRoots.add(node);
-            if (discoveryTimer !== null) return;
-            discoveryTimer = setTimeout(() => {
-              flushDiscovery();
-              if (knownElements.size || qualifiedElements.size) schedule();
-            }, 100);
+            if (pendingRoots.size >= 256) { pendingRoots.clear(); pendingRoots.add(document); } else pendingRoots.add(node);
+            if (discoveryTimer === null) discoveryTimer = setTimeout(() => { flushDiscovery(); if (knownElements.size || qualifiedElements.size) schedule(); }, 100);
           };
-          const observer = new MutationObserver(records => {
-            for (const record of records) for (const node of record.addedNodes) queueDiscovery(node);
-            schedule();
-          });
+          const observer = new MutationObserver(records => { for (const r of records) for (const n of r.addedNodes) queueDiscovery(n); schedule(); });
           if (document.readyState !== "loading") discover(document);
-          syncObservation();
+          syncObservation(); listenMedia(document);
           for (const type of ["DOMContentLoaded", "load"]) addEventListener(type, () => queueDiscovery(document), { once: true, passive: true });
-          for (const type of mediaEvents) document.addEventListener(type, observeMedia, { capture: true, passive: true });
           const observeInteraction = event => {
             if (!event.isTrusted || (event.type === "keydown" && !activationKeys.has(event.key))) return;
             const path = event.composedPath();
             // Walk only shadow roots along the event path instead of running a full XPath scan on every click.
-            if (!knownElements.size) {
-              let foundShadow = false;
-              for (const node of path) if (node instanceof ShadowRoot) { enter(node); foundShadow = true; }
-              if (foundShadow) syncObservation();
-            }
+            if (!knownElements.size) { let found = false; for (const n of path) if (n instanceof ShadowRoot) { enter(n); found = true; } if (found) syncObservation(); }
             for (const media of knownElements) {
-              for (let container = media, depth = 0; container && depth < 4; depth++, container = parentOf(container)) {
-                if (container === document.body || container === document.documentElement) break;
-                if (path.includes(container)) { interacted.add(media); break; }
+              for (let el = media, d = 0; el && d < 4; d++, el = parentOf(el)) {
+                if (el === document.body || el === document.documentElement) break;
+                if (path.includes(el)) { interacted.add(media); break; }
               }
             }
             if (knownElements.size || hasExplicitAudioSession()) schedule();
           };
-          document.addEventListener("pointerdown", observeInteraction, { capture: true, passive: true });
-          document.addEventListener("keydown", observeInteraction, { capture: true, passive: true });
-          const addressChanged = () => {
-            if (previewed) hold();
-            if (knownElements.size || explicitPlaybackQualified || hasExplicitAudioSession()) schedule();
-          };
-          addEventListener("popstate", addressChanged, { passive: true });
-          addEventListener("hashchange", addressChanged, { passive: true });
+          for (const type of ["pointerdown", "keydown"]) document.addEventListener(type, observeInteraction, { capture: true, passive: true });
+          const addressChanged = () => { if (previewed) hold(); if (knownElements.size || explicitPlaybackQualified || hasExplicitAudioSession()) schedule(); };
+          for (const type of ["popstate", "hashchange"]) addEventListener(type, addressChanged, { passive: true });
           addEventListener("resize", schedule, { passive: true });
           document.addEventListener("visibilitychange", schedule, { passive: true });
 
-          const receiveFromNative = message => {
+          startRelay(message => {
             if (!message || typeof message !== "object") return;
-            if (message.command === "activate") {
-              if (documentIdentifier !== message.documentIdentifier) { documentIdentifier = message.documentIdentifier; sequence = 0; }
-              pageActive = true;
-              post({});
-              return;
-            }
+            if (message.command === "activate") { if (documentIdentifier !== message.documentIdentifier) { documentIdentifier = message.documentIdentifier; sequence = 0; } pageActive = true; post({}); return; }
             if (message.command === "emit") { post({}); return; }
-            if (message.documentIdentifier !== documentIdentifier || !pageActive) return;
+            if (message.documentIdentifier !== documentIdentifier || !pageActive || (message.command !== "perform" && message.command !== "setMuted")) return;
+            const players = syncPlayers();
             if (message.command === "perform") {
-              const players = currentPlayers();
-              if (!players.length && !hasExplicitNonElementPlayback()) return;
-              const action = message.action;
-              const handler = actionHandlers.get(action);
+              if (!players.size && !hasExplicitNonElementPlayback()) return;
+              const action = message.action, handler = actionHandlers.get(action);
               if (typeof handler === "function") handler({ action });
-              else if (action === "play" || action === "pause") {
-                for (const element of players) {
-                  if (action === "play") element.play()?.catch(() => {});
-                  else element.pause();
-                }
-              } else return;
-              queueMicrotask(() => post({}));
-            } else if (message.command === "setMuted") {
-              const next = message.muted === true;
-              for (const element of currentPlayers()) { try { element.muted = next; } catch (_) {} }
-              queueMicrotask(() => post({}));
-            }
-          };
-
-          startRelay(receiveFromNative);
-          addEventListener("pagehide", () => {
-            pageActive = false;
-            artworkGeneration += 1;
-            artworkAbortController?.abort();
-            post({ invalidated: true, active: false });
+              else if (action === "play" || action === "pause") for (const el of players.keys()) action === "play" ? el.play()?.catch(() => {}) : el.pause();
+              else return;
+            } else { const next = message.muted === true; for (const el of players.keys()) { try { el.muted = next; } catch (_) {} } }
+            queueMicrotask(() => post({}));
           });
+          addEventListener("pagehide", () => { pageActive = false; artworkGeneration += 1; artworkAbort?.abort(); post({ invalidated: true, active: false }); });
           addEventListener("pageshow", () => { pageActive = true; schedule(); });
           queueMicrotask(() => { refreshArtwork(); show(); post({}); });
         })();
@@ -482,51 +319,38 @@ enum BrowserMediaPlayerPolicyScript {
             const hosts = [];
             for (const top of root instanceof ShadowRoot ? root.children : [root]) {
               const found = findElements.call(document, mayHost, top, null, XPathResult.ORDERED_NODE_SNAPSHOT_TYPE, null);
-              for (let index = 0; index < found.snapshotLength && hosts.length < 10000; index++) {
-                const element = found.snapshotItem(index);
-                if (element.shadowRoot) hosts.push(element);
-              }
+              for (let i = 0; i < found.snapshotLength && hosts.length < 10000; i++) { const el = found.snapshotItem(i); if (el.shadowRoot) hosts.push(el); }
             }
             return hosts;
           };
-          const parentOf = element => element.parentElement || element.getRootNode()?.host;
+          const parentOf = el => el.parentElement || el.getRootNode()?.host;
           // Callers that know the video plays with sound pass `passesPointer` so overlay players still count.
           const isDecorative = (video, passesPointer = false) => {
-            for (let element = video; element; element = parentOf(element)) {
-              const style = getComputedStyle(element);
-              if (element.hidden || element.inert || element.getAttribute("aria-hidden") === "true"
-                  || element.getAttribute("role") === "presentation" || element.getAttribute("role") === "none"
-                  || style.display === "none" || style.visibility !== "visible"
-                  || Number(style.opacity) === 0 || (!passesPointer && style.pointerEvents === "none")) return true;
+            for (let el = video; el; el = parentOf(el)) {
+              if (el.hidden || el.inert || el.getAttribute("aria-hidden") === "true" || el.getAttribute("role") === "presentation" || el.getAttribute("role") === "none") return true;
+              const style = getComputedStyle(el);
+              if (style.display === "none" || style.visibility !== "visible" || Number(style.opacity) === 0 || (!passesPointer && style.pointerEvents === "none")) return true;
             }
             return false;
           };
           const controlLabelPattern = /play|pause|mute|volume|fullscreen/i;
           const hasPlayerControls = (video, wasInteracted = false) => {
             if (video.controls) return true;
-            const videoRect = video.getBoundingClientRect();
-            const videoArea = videoRect.width * videoRect.height;
-            for (let container = parentOf(video), depth = 0; container && depth < 6; depth++, container = parentOf(container)) {
-              if (container === document.body || container === document.documentElement) break;
-              const bounds = container.getBoundingClientRect();
-              if (bounds.width * bounds.height > Math.max(videoArea * 6, 4000000)) break;
-              const exposed = control => {
-                for (let element = control; element && element !== container; element = parentOf(element)) {
-                  if (element.hidden || getComputedStyle(element).display === "none") return false;
-                }
-                return true;
-              };
-              const buttons = Array.from(container.querySelectorAll('button, [role="button"]')).filter(exposed);
-              if (buttons.length < 2) continue;
-              for (const control of container.querySelectorAll('input[type="range"], [role="slider"], progress')) {
-                if (exposed(control)) return true;
+            const rect = video.getBoundingClientRect(), videoArea = rect.width * rect.height;
+            for (let box = parentOf(video), d = 0; box && d < 6; d++, box = parentOf(box)) {
+              if (box === document.body || box === document.documentElement) break;
+              const b = box.getBoundingClientRect();
+              if (b.width * b.height > Math.max(videoArea * 6, 4000000)) break;
+              const exposed = c => { for (let el = c; el && el !== box; el = parentOf(el)) if (el.hidden || getComputedStyle(el).display === "none") return false; return true; };
+              let buttons = 0, labels = 0;
+              for (const btn of box.querySelectorAll('button, [role="button"]')) {
+                if (!exposed(btn)) continue;
+                buttons++;
+                if (wasInteracted && controlLabelPattern.test(`${btn.getAttribute("aria-label") || ""} ${btn.title || ""} ${btn.textContent || ""}`)) labels++;
               }
-              if (wasInteracted) {
-                let matches = 0;
-                for (const button of buttons) {
-                  if (controlLabelPattern.test(`${button.getAttribute("aria-label") || ""} ${button.title || ""} ${button.textContent || ""}`) && ++matches >= 2) return true;
-                }
-              }
+              if (buttons < 2) continue;
+              for (const c of box.querySelectorAll('input[type="range"], [role="slider"], progress')) if (exposed(c)) return true;
+              if (wasInteracted && labels >= 2) return true;
             }
             return false;
           };
