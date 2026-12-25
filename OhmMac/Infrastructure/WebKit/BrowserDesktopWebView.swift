@@ -62,6 +62,8 @@ final class BrowserDesktopWebView: WKWebView {
     private static let htmlTextNodeRegex = try! NSRegularExpression(pattern: #"(?<=>)(\s*)([^<]*?)(\s*)(?=<)"#)
     private static let externalDragLifetime: TimeInterval = 2.0
     private static let backSwipeEdgeReleaseDelay: Duration = .seconds(2)
+    private static let backSwipeDirectionDeadzone: CGFloat = 2
+    private static let backSwipeHorizontalRatio: CGFloat = 1.5
 
     // MARK: - Variables
 
@@ -74,6 +76,9 @@ final class BrowserDesktopWebView: WKWebView {
     /// Told each time the view joins or leaves a window, while an agent holds its page.
     var onWindowChange: (() -> Void)?
     private var wheelGestureStart: TimeInterval?
+    private var latchedBackSwipeDirection: CGFloat?
+    private var awaitingBackSwipeDirection = false
+    private var pendingBackSwipeDelta = CGPoint.zero
     private var backSwipeIndicator: BackSwipeIndicator?
     private var restoreBackSwipeEdge: (() -> Void)?
     private var backSwipeEdgeTimeout: Task<Void, Never>?
@@ -167,21 +172,28 @@ final class BrowserDesktopWebView: WKWebView {
     override func scrollWheel(with event: NSEvent) {
         if event.phase == .began {
             cancelBackSwipe()
-            if let direction = backSwipeDirection(for: event) {
-                wheelGestureStart = event.timestamp
-                reserveBackSwipeEdge(direction: direction)
-            }
+            awaitingBackSwipeDirection = true
+            latchBackSwipeIfNeeded(for: event)
+        } else if event.phase == .changed, awaitingBackSwipeDirection {
+            latchBackSwipeIfNeeded(for: event)
         }
         super.scrollWheel(with: event)
         if event.phase == .ended || event.phase == .cancelled {
-            wheelGestureStart = nil
-            releaseBackSwipeEdge()
+            awaitingBackSwipeDirection = false
+            pendingBackSwipeDelta = .zero
+            if backSwipeIndicator == nil {
+                cancelBackSwipe()
+            } else {
+                wheelGestureStart = nil
+            }
         }
     }
 
     func trackBackSwipe(_ event: NSEvent) {
-        guard event.timestamp == wheelGestureStart, let direction = backSwipeDirection(for: event),
-            backSwipeIndicator == nil, let host = superview as? BrowserWebHostView
+        guard let start = wheelGestureStart, let direction = latchedBackSwipeDirection,
+            event.timestamp >= start, event.phase == .began || event.phase == .changed,
+            canStartBackSwipe(for: event), backSwipeIndicator == nil,
+            let host = superview as? BrowserWebHostView
         else { return }
         let indicator = BackSwipeIndicator()
         backSwipeIndicator = indicator
@@ -202,35 +214,56 @@ final class BrowserDesktopWebView: WKWebView {
         }
     }
 
-    private func backSwipeDirection(for event: NSEvent) -> CGFloat? {
+    private func canStartBackSwipe(for event: NSEvent) -> Bool {
+        event.hasPreciseScrollingDeltas && event.momentumPhase.isEmpty
+            && NSEvent.isSwipeTrackingFromScrollEventsEnabled && allowsBackForwardNavigationGestures
+            && !canGoBack && menuHost?.canUseBackSwipeFallback == true
+    }
+
+    private func latchBackSwipeIfNeeded(for event: NSEvent) {
+        guard canStartBackSwipe(for: event) else {
+            awaitingBackSwipeDirection = false
+            pendingBackSwipeDelta = .zero
+            return
+        }
+        pendingBackSwipeDelta.x += event.scrollingDeltaX
+        pendingBackSwipeDelta.y += event.scrollingDeltaY
+        let absX = abs(pendingBackSwipeDelta.x)
+        let absY = abs(pendingBackSwipeDelta.y)
+        guard absX >= Self.backSwipeDirectionDeadzone || absY >= Self.backSwipeDirectionDeadzone else { return }
+        awaitingBackSwipeDirection = false
         let direction: CGFloat = userInterfaceLayoutDirection == .rightToLeft ? -1 : 1
-        guard event.phase == .began, event.hasPreciseScrollingDeltas, event.momentumPhase.isEmpty,
-            direction * event.scrollingDeltaX > abs(event.scrollingDeltaY),
-            NSEvent.isSwipeTrackingFromScrollEventsEnabled, allowsBackForwardNavigationGestures,
-            !canGoBack, menuHost?.canUseBackSwipeFallback == true
-        else { return nil }
-        return direction
+        let forwardDelta = direction * pendingBackSwipeDelta.x
+        pendingBackSwipeDelta = .zero
+        guard forwardDelta >= Self.backSwipeDirectionDeadzone, absX > absY * Self.backSwipeHorizontalRatio else {
+            return
+        }
+        wheelGestureStart = event.timestamp
+        latchedBackSwipeDirection = direction
+        reserveBackSwipeEdge(direction: direction)
     }
 
     /// Briefly disables rubber banding on the back edge so WebKit reports unused wheel events at page start.
     private func reserveBackSwipeEdge(direction: CGFloat) {
-        let edge = direction > 0 ? Self.leftRubberBandEdge : Self.rightRubberBandEdge
-        guard let edge, let page = webKitPageReference, edge.read(page) else { return }
-        edge.set(page, false)
-        restoreBackSwipeEdge = { [weak self] in
-            guard self?.webKitPageReference == page else { return }
-            edge.set(page, true)
+        if let edge = direction > 0 ? Self.leftRubberBandEdge : Self.rightRubberBandEdge,
+            let page = webKitPageReference, edge.read(page)
+        {
+            edge.set(page, false)
+            restoreBackSwipeEdge = { [weak self] in
+                guard self?.webKitPageReference == page else { return }
+                edge.set(page, true)
+            }
         }
         backSwipeEdgeTimeout?.cancel()
         backSwipeEdgeTimeout = Task { @MainActor [weak self] in
             do { try await Task.sleep(for: Self.backSwipeEdgeReleaseDelay) } catch { return }
-            self?.releaseBackSwipeEdge()
+            self?.cancelBackSwipe()
         }
         if let window {
             if let existing = backSwipeWindowResignObserver { NotificationCenter.default.removeObserver(existing) }
             backSwipeWindowResignObserver = NotificationCenter.default.addObserver(
                 forName: NSWindow.didResignKeyNotification, object: window, queue: .main
-            ) { [weak self] _ in MainActor.assumeIsolated { self?.releaseBackSwipeEdge() } }
+            ) { [weak self] _ in MainActor.assumeIsolated { self?.cancelBackSwipe() } }
         }
     }
 
@@ -255,7 +288,10 @@ final class BrowserDesktopWebView: WKWebView {
     }
 
     private func cancelBackSwipe() {
+        awaitingBackSwipeDirection = false
+        pendingBackSwipeDelta = .zero
         wheelGestureStart = nil
+        latchedBackSwipeDirection = nil
         releaseBackSwipeEdge()
         backSwipeIndicator?.removeFromSuperview()
         backSwipeIndicator = nil

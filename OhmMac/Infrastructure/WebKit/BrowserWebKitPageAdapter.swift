@@ -294,19 +294,12 @@ final class BrowserWebKitPageAdapter: BrowserPageEngineAdapter {
         observations.reserveCapacity(10)
         observations.append(
             webView.observe(\.url, options: [.initial, .new]) { [weak self] _, _ in
-                // WebKit publishes URL before finishing its back-forward-list
-                // mutation. Read the settled URL and list together on the next turn.
-                Task { @MainActor in
-                    guard let self else { return }
-                    let previous = self.documentURL
-                    let current = self.webView.url
-                    self.documentURL = current
-                    self.page?.receive(BrowserPageURLChanged(previous: previous, current: current))
-                    self.reporter?.stateChanged()
-                    self.reportMoveWithinDocument()
-                    if !self.webView.isLoading, current != nil {
-                        self.page?.topColor.settled()
-                    }
+                // Keep URL updates synchronous on the main actor so documentURL
+                // leads canGoBack, canGoForward, and isLoading notifications.
+                if Thread.isMainThread {
+                    MainActor.assumeIsolated { self?.handleURLChange() }
+                } else {
+                    Task { @MainActor [weak self] in self?.handleURLChange() }
                 }
             }
         )
@@ -378,6 +371,18 @@ final class BrowserWebKitPageAdapter: BrowserPageEngineAdapter {
                 MainActor.assumeIsolated { self?.page?.receive(BrowserPageHistoryChanged()) }
             }
         )
+    }
+
+    private func handleURLChange() {
+        let previous = documentURL
+        let current = webView.url
+        documentURL = current
+        page?.receive(BrowserPageURLChanged(previous: previous, current: current))
+        reporter?.stateChanged()
+        reportMoveWithinDocument()
+        if !webView.isLoading, current != nil {
+            page?.topColor.settled()
+        }
     }
 
     /// WebKit tells its delegate nothing about a move within the document,
