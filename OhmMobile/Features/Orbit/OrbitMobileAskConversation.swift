@@ -255,9 +255,10 @@ struct OrbitMobileAskConversation: View {
         .onAppear {
             fileOpener.present = { url, link in
                 if link.isCodeOrText {
-                    let hostName = chat.hostDeviceID != nil ? ask.host(of: chat)?.name : nil
+                    let mac = chat.hostDeviceID != nil ? ask.host(of: chat) : nil
                     previewedFile = OrbitAskPreviewedFile(
-                        url: url, link: link, hostName: hostName, isRemote: chat.hostDeviceID != nil)
+                        url: url, link: link, hostName: mac?.name, hostSymbol: mac?.symbol ?? "desktopcomputer",
+                        isRemote: chat.hostDeviceID != nil)
                 } else {
                     MobileBrowserFilePresenter().previewFile(url, page: link.page)
                 }

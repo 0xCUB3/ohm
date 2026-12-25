@@ -80,8 +80,20 @@ struct OrbitMobileOverviewSwitcher: View {
                 let count = isSelected && !isLocked ? OrbitUnboxedTabListView.openTabs(in: space).count : 0
                 HStack(spacing: 5) {
                     if isLocked { Image(systemName: "lock.fill").font(.caption) }
-                    Text(verbatim: count > 0 ? "\(space.settings.name), \(count)" : space.settings.name)
+                    Text(verbatim: space.settings.name)
+                    if count > 0 {
+                        Text(verbatim: "\(count)")
+                            .font(.footnote.weight(.medium))
+                            .foregroundStyle(.secondary)
+                            .monospacedDigit()
+                    }
                 }
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel(
+                    count > 0
+                        ? Text("\(space.settings.name), \(count) tabs")
+                        : Text(verbatim: space.settings.name)
+                )
             }
         }
     }

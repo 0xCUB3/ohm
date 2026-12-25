@@ -41,9 +41,12 @@ final class OrbitMobileCardFace: UIView {
         addSubview(clip)
 
         closeButton.configuration?.image = UIImage(
-            systemName: "xmark", withConfiguration: UIImage.SymbolConfiguration(pointSize: 11, weight: .semibold))
+            systemName: "xmark", withConfiguration: UIImage.SymbolConfiguration(pointSize: 10.5, weight: .semibold))
         closeButton.configuration?.baseForegroundColor = .secondaryLabel
-        closeButton.configuration?.background.backgroundColor = .secondarySystemBackground
+        closeButton.configuration?.background.visualEffect = UIBlurEffect(style: .systemChromeMaterial)
+        closeButton.configuration?.background.backgroundColor = .clear
+        closeButton.configuration?.background.strokeColor = UIColor.separator.withAlphaComponent(0.35)
+        closeButton.configuration?.background.strokeWidth = 0.5
         closeButton.configuration?.cornerStyle = .capsule
         closeButton.configuration?.contentInsets = .zero
         addSubview(closeButton)

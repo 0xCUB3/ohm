@@ -4,9 +4,10 @@ import SwiftUI
 struct OrbitSymbolGrid: View {
     // MARK: - Static Variables
 
-    private static let symbols = [
-        "house", "briefcase", "book", "graduationcap", "airplane", "cart", "hammer", "heart", "leaf", "music.note",
-        "gamecontroller", "star",
+    private static let symbols: [(name: String, label: String)] = [
+        ("house", "Home"), ("briefcase", "Work"), ("book", "Reading"), ("graduationcap", "School"),
+        ("airplane", "Travel"), ("cart", "Shopping"), ("hammer", "Projects"), ("heart", "Favorites"),
+        ("leaf", "Nature"), ("music.note", "Music"), ("gamecontroller", "Gaming"), ("star", "Star"),
     ]
     #if os(macOS)
         private static let height: CGFloat = 28
@@ -24,14 +25,15 @@ struct OrbitSymbolGrid: View {
     // MARK: - Body
 
     var body: some View {
-        let isKnown = selection.isEmpty || Self.symbols.contains(selection)
+        let isKnown = selection.isEmpty || Self.symbols.contains { $0.name == selection }
+        let items = isKnown ? Self.symbols : [(selection, Self.fallbackLabel(for: selection))] + Self.symbols.dropLast()
         LazyVGrid(columns: Self.gridColumns, spacing: 6) {
-            ForEach(isKnown ? Self.symbols : [selection] + Self.symbols.dropLast(), id: \.self) { name in
-                let isChosen = name == selection
+            ForEach(items, id: \.name) { item in
+                let isChosen = item.name == selection
                 Button {
-                    selection = name
+                    selection = item.name
                 } label: {
-                    Image(systemName: name)
+                    Image(systemName: item.name)
                         .frame(maxWidth: .infinity, minHeight: Self.height)
                         .foregroundStyle(isChosen ? AnyShapeStyle(.white) : AnyShapeStyle(.primary))
                         .background(
@@ -41,11 +43,17 @@ struct OrbitSymbolGrid: View {
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel(Text(verbatim: name))
+                .accessibilityLabel(Text(item.label))
                 .accessibilityAddTraits(isChosen ? .isSelected : [])
             }
         }
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Icon")
+    }
+
+    // MARK: - Actions - Helpers
+
+    private static func fallbackLabel(for symbolName: String) -> String {
+        symbolName.replacingOccurrences(of: ".", with: " ").localizedCapitalized
     }
 }
