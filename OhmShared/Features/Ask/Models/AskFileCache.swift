@@ -69,7 +69,7 @@ actor AskFileCache {
     /// file and resolution share a single in-flight transfer. It resumes where the last try stopped and starts over
     /// when the file has changed since.
     func file(
-        _ path: String, of chat: Chat, pixels: Int?, from fetch: Fetch,
+        _ path: String, of chat: Chat, pixels: Int?, from fetch: @escaping Fetch,
         onProgress: (@Sendable (_ received: Int, _ total: Int) -> Void)? = nil
     ) async -> Answer {
         let target = place(path, of: chat, pixels: pixels)
