@@ -26,6 +26,7 @@ struct BrowserStartPage<Favorites: View>: View {
 
     @Environment(OhmIntelligenceHost.self) private var ohm: OhmIntelligenceHost?
     @Environment(BrowserSync.self) private var sync: BrowserSync?
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @AppStorage("ohm.emptyPage.showsFavorites") private var storedShowsFavorites: Bool?
     @AppStorage("ohm.emptyPage.showsDeviceTabs") private var showsDevices = true
     @AppStorage("ohm.emptyPage.showsRecentlyClosedTabs") private var showsClosed = true
@@ -122,6 +123,7 @@ struct BrowserStartPage<Favorites: View>: View {
                         }
                     }
                     #if os(iOS)
+                        syncPill.frame(maxWidth: .infinity)
                         editButton.frame(maxWidth: .infinity)
                     #endif
                 }
@@ -135,32 +137,53 @@ struct BrowserStartPage<Favorites: View>: View {
             }
             #if os(macOS)
                 .background(Color(nsColor: .underPageBackgroundColor))
+                .overlay(alignment: .bottomLeading) { syncPill.padding(16) }
                 .overlay(alignment: .bottomTrailing) { editButton.padding(16) }
             #else
                 .safeAreaPadding(.bottom, bottomOverlayInset)
                 .background(Color(uiColor: .systemGroupedBackground))
             #endif
         }
+        .animation(OhmMotion.resolved(OhmMotion.chrome, reduceMotion: reduceMotion), value: sync?.state)
         .task(id: showsChats) {
             if showsChats && !access.isLocked(space) { _ = ohm?.activate() }
         }
     }
 
-    private var editButton: some View {
-        Button("Edit") { editing.toggle() }
-            .buttonStyle(.bordered)
-            .buttonBorderShape(.capsule)
-            .popover(isPresented: $editing) {
-                VStack(alignment: .leading, spacing: 12) {
-                    Toggle("Favorites", systemImage: "star", isOn: showsFavoritesBinding)
-                    Toggle("Tabs from Other Devices", systemImage: "macbook.and.iphone", isOn: $showsDevices)
-                    Toggle("Recently Closed Tabs", systemImage: "clock.arrow.circlepath", isOn: $showsClosed)
-                    Toggle("Recent Chats", systemImage: "bubble.left.and.bubble.right", isOn: $showsChats)
+    @ViewBuilder
+    private var syncPill: some View {
+        if let state = sync?.state, let text = state.text,
+            state == .syncing || state == .needsYou(.signInToICloud) || state.isStopped
+        {
+            HStack(spacing: 6) {
+                if state == .syncing {
+                    ProgressView().controlSize(.mini)
+                } else {
+                    Image(systemName: state == .needsYou(.signInToICloud) ? "icloud.slash" : "exclamationmark.icloud")
+                        .foregroundStyle(.secondary)
                 }
-                .padding()
-                .frame(width: 260)
-                .presentationCompactAdaptation(.popover)
+                Text(verbatim: text).font(.footnote).foregroundStyle(.secondary).lineLimit(1)
             }
+            .padding(.horizontal, 12).padding(.vertical, 6)
+            .background(.fill.tertiary, in: .capsule)
+            .transition(OhmMotion.inPlaceTransition)
+        }
+    }
+
+    private var editButton: some View {
+        let button = Button("Edit") { editing.toggle() }.buttonStyle(.bordered).buttonBorderShape(.capsule)
+        let content = VStack(alignment: .leading, spacing: 12) {
+            Toggle("Favorites", systemImage: "star", isOn: showsFavoritesBinding)
+            Toggle("Tabs from Other Devices", systemImage: "macbook.and.iphone", isOn: $showsDevices)
+            Toggle("Recently Closed Tabs", systemImage: "clock.arrow.circlepath", isOn: $showsClosed)
+            Toggle("Recent Chats", systemImage: "bubble.left.and.bubble.right", isOn: $showsChats)
+        }
+        .padding().frame(width: 260)
+        #if os(macOS)
+            return button.ohmPopover(isPresented: $editing, arrowEdge: .top) { content }
+        #else
+            return button.popover(isPresented: $editing) { content.presentationCompactAdaptation(.popover) }
+        #endif
     }
 
     // MARK: - Actions - Shortcuts

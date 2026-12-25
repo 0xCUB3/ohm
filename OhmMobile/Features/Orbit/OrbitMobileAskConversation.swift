@@ -31,6 +31,7 @@ struct OrbitMobileAskConversation: View {
     @Environment(OhmIntelligenceHost.self) private var ohm: OhmIntelligenceHost?
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var surfaceID = UUID()
     @State private var pace = OrbitAskPace()
     @State private var places = OrbitAskTurnPlaces()
@@ -219,7 +220,9 @@ struct OrbitMobileAskConversation: View {
         }
         .overlay(alignment: .bottom) {
             OrbitAskFileProgressBar(opener: fileOpener)
-                .animation(OrbitMobileTokens.pageMotion, value: fileOpener.state.isInlineLoading)
+                .animation(
+                    OhmMotion.resolved(OhmMotion.chrome, reduceMotion: reduceMotion),
+                    value: fileOpener.state.isInlineLoading)
         }
         .onAppear {
             fileOpener.present = { url, link in

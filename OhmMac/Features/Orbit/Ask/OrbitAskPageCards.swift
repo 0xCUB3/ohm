@@ -62,6 +62,7 @@ struct OrbitAskPageCards: View {
     let ask: AskSessionStore
     let items: [Item]
     let workingID: UUID?
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var agentTabCount: Int {
         items.count { if case .page(let page) = $0 { page.isAgents } else { false } }
@@ -76,7 +77,7 @@ struct OrbitAskPageCards: View {
     var body: some View {
         ScrollView(showsIndicators: false) {
             VStack(spacing: 14) {
-                ForEach(items) { item in card(item).transition(.scale(scale: 0.86).combined(with: .opacity)) }
+                ForEach(items) { item in card(item).transition(OhmMotion.inPlaceTransition) }
                 if !thread.isRunning, agentTabCount > 1 {
                     Button("Close All") { model.browser.closeAgentTabs(of: thread.id, keepingShown: false) }
                         .buttonStyle(.borderless)
@@ -86,7 +87,7 @@ struct OrbitAskPageCards: View {
                 }
             }
             .padding(12)
-            .animation(.spring(duration: 0.35, bounce: 0.15), value: items.map(\.id))
+            .animation(OhmMotion.resolved(OhmMotion.morph, reduceMotion: reduceMotion), value: items.map(\.id))
         }
         .frame(width: Self.width)
         .accessibilityIdentifier("orbit-ask-pages")
@@ -263,7 +264,7 @@ private struct OrbitAskCard<Picture: View, Icon: View>: View {
                 Text(verbatim: title).font(.subheadline).lineLimit(1)
             }.foregroundStyle(.secondary)
         }
-        .onHover { inside in withAnimation(OrbitTokens.hoverFade) { isHovered = inside } }
+        .onHover { inside in withAnimation(OhmMotion.hoverFade) { isHovered = inside } }
         .accessibilityElement(children: .combine).accessibilityLabel(Text(openLabel))
         .accessibilityAction(.default, open)
         .accessibilityActions { if let close { Button(close.label, action: close.action) } }
@@ -357,7 +358,7 @@ struct OrbitAskAppPicture: View {
         }
         .overlay { OhmAgentPointerView(mark: app.mark, size: pointerSize, stays: true) }
         .frame(width: size.width * scale, height: size.height * scale)
-        .animation(.easeOut(duration: 0.2), value: app.picture == nil)
+        .animation(OhmMotion.hoverFade, value: app.picture == nil)
         .task(id: Follow(window: app.window?.id, size: app.window?.bounds.size, phase: app.phase)) {
             await app.follow()
         }
@@ -426,7 +427,7 @@ struct OrbitAskWorkingCard: View {
             .contentShape(.rect(cornerRadius: 10))
         }
         .buttonStyle(.plain)
-        .onHover { inside in withAnimation(OrbitTokens.hoverFade) { isHovered = inside } }
+        .onHover { inside in withAnimation(OhmMotion.hoverFade) { isHovered = inside } }
         .help("Go to \(title)").accessibilityLabel(Text("Go to \(title)"))
         .accessibilityIdentifier("orbit-ask-working-card")
     }
@@ -493,7 +494,7 @@ struct OrbitAskPagePicture: View {
             let image = await page.coveredPicture(width: width),
             !Task.isCancelled, !model.spaceAccess.isLocked(entry.space)
         else { return }
-        withAnimation(picture == nil ? .easeOut(duration: 0.2) : nil) { picture = image }
+        withAnimation(picture == nil ? OhmMotion.hoverFade : nil) { picture = image }
     }
 
     private func page() -> BrowserPage? {

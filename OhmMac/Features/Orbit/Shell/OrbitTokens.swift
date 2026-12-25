@@ -38,23 +38,18 @@ enum OrbitTokens {
 
     // MARK: - Motion
 
-    // Movement belongs to the window; controls answer a little faster.
-    static let morphSpring = Animation.spring(duration: 0.22, bounce: 0)
-    /// What the pointer brings up on a tab, such as its close button.
-    static let hoverFade = Animation.easeInOut(duration: 0.15)
-    /// Tabs opening, closing and trading places, in every layout.
-    static let tabMotion = Animation.smooth(duration: 0.28)
-    /// What changes with a sidebar that opens or closes, for as long as AppKit takes to move one. Anything longer has
-    /// the page's pane laid out again and again once the sidebar is still.
-    static let paneMotion = Animation.easeInOut(duration: 0.23)
-    static let microSpring = Animation.spring(duration: 0.13, bounce: 0)
-    static let sidebarOpenSpring = morphSpring
-    static let selectorSpring = microSpring
-    static let floatAppearSpring = morphSpring
-    static let floatDismissSpring = microSpring
-    static let findBarAppearSpring = morphSpring
-    static let findBarDismissSpring = microSpring
-    static let disclosureSpring = morphSpring
+    static let morphSpring = OhmMotion.morph
+    static let hoverFade = OhmMotion.hoverFade
+    static let tabMotion = OhmMotion.tabs
+    static let paneMotion = OhmMotion.chrome
+    static let microSpring = OhmMotion.micro
+    static let sidebarOpenSpring = OhmMotion.chrome
+    static let selectorSpring = OhmMotion.micro
+    static let floatAppearSpring = OhmMotion.chrome
+    static let floatDismissSpring = OhmMotion.micro
+    static let findBarAppearSpring = OhmMotion.chrome
+    static let findBarDismissSpring = OhmMotion.micro
+    static let disclosureSpring = OhmMotion.chrome
 
     // MARK: - Atmospheric Glass Palette
 
@@ -72,36 +67,13 @@ enum OrbitTokens {
     }
 }
 
-// MARK: - Fluid Blur-Scale-Opacity Transitions & Dual-Stage Elevation
-
-/// Asymmetric blur + scale + opacity transition modifier (Radian-calibrated):
-/// floating surfaces enter with crisp scale + 4 pt Gaussian bloom and spring bounce,
-/// and exit faster with zero bounce and a gentle 5-6 pt blur-out.
-private struct OrbitFluidPopModifier: ViewModifier {
-    let scale: CGFloat
-    let blur: CGFloat
-    let opacity: Double
-    let anchor: UnitPoint
-
-    func body(content: Content) -> some View {
-        content
-            .scaleEffect(scale, anchor: anchor)
-            .blur(radius: blur)
-            .opacity(opacity)
-    }
-}
+// MARK: - Transitions & Elevation
 
 extension AnyTransition {
     static func orbitFluidPop(
         anchor: UnitPoint = .center, appearBlur: CGFloat = 4, dismissBlur: CGFloat = 5
     ) -> AnyTransition {
-        func away(_ blur: CGFloat) -> AnyTransition {
-            .modifier(
-                active: OrbitFluidPopModifier(
-                    scale: CGFloat(DesignMotion.entranceScale), blur: blur, opacity: 0, anchor: anchor),
-                identity: OrbitFluidPopModifier(scale: 1, blur: 0, opacity: 1, anchor: anchor))
-        }
-        return .asymmetric(insertion: away(appearBlur), removal: away(dismissBlur))
+        .scale(scale: OhmMotion.entranceScale, anchor: anchor).combined(with: .opacity)
     }
 }
 

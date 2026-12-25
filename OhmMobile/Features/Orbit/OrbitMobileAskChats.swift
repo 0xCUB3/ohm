@@ -75,7 +75,7 @@ struct OrbitMobileAskChatList: View {
         .listStyle(.sidebar).listSectionSpacing(.compact)
         .contentMargins(.horizontal, isBeside ? 12 : 0, for: .scrollContent)
         .transaction(value: query) { $0.animation = nil }
-        .animation(reduceMotion ? nil : .default, value: shelves.ids)
+        .animation(OhmMotion.resolved(OhmMotion.chrome, reduceMotion: reduceMotion), value: shelves.ids)
         .overlay {
             if shelves.isEmpty, query.isEmpty {
                 ContentUnavailableView("No Chats", systemImage: "bubble.left.and.text.bubble.right")

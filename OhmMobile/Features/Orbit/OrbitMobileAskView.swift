@@ -191,7 +191,8 @@ struct OrbitMobileAskPane: View {
             }
         }
         .clipped()
-        .animation(reduceMotion ? nil : OrbitMobileTokens.pageMotion, value: showsBeside ? nil : openedChatID)
+        .animation(
+            OhmMotion.resolved(OhmMotion.morph, reduceMotion: reduceMotion), value: showsBeside ? nil : openedChatID)
     }
 
     // MARK: - Actions - Subviews

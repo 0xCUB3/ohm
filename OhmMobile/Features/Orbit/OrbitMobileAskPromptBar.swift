@@ -675,7 +675,7 @@ struct OrbitMobilePromptOptions: View {
             from != to
         else { return }
         if respectsCooldown { dragMonitor.lastSwapAt = now }
-        withAnimation(reduceMotion ? nil : .spring(duration: 0.28, bounce: 0.12)) {
+        withAnimation(OhmMotion.resolved(OhmMotion.tabs, reduceMotion: reduceMotion)) {
             optionOrder.move(source, to: target)
         }
     }

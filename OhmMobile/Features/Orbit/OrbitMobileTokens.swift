@@ -41,10 +41,10 @@ enum OrbitMobileTokens {
 
     // MARK: - Motion
 
-    static let pageMotion = Animation.spring(response: 0.34, dampingFraction: 0.88)
-    static let tabMotion = Animation.smooth(duration: 0.28)
-    static let contentMotion = Animation.smooth(duration: 0.2)
-    static let entranceScale = CGFloat(DesignMotion.entranceScale)
+    static let pageMotion = OhmMotion.morph
+    static let tabMotion = OhmMotion.tabs
+    static let contentMotion = OhmMotion.hoverFade
+    static let entranceScale = OhmMotion.entranceScale
 
     // MARK: - Moving Pages
 
@@ -291,7 +291,8 @@ struct OrbitMobilePeekOverlay: View {
                                 }
                                 .offset(y: peekDragOffset * 0.85)
                                 .animation(
-                                    reduceMotion || peekDragOffset != 0 ? nil : OrbitMobileTokens.tabMotion,
+                                    OhmMotion.resolved(
+                                        OhmMotion.tabs, reduceMotion: reduceMotion || peekDragOffset != 0),
                                     value: peekDragOffset)
                             if !isCompact {
                                 peekControls(request: request, space: space, isCompact: false).padding(.top, 4)
@@ -303,7 +304,7 @@ struct OrbitMobilePeekOverlay: View {
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                     }
                 }
-                .transition(.opacity.combined(with: .scale(scale: OrbitMobileTokens.entranceScale)))
+                .transition(OhmMotion.inPlaceTransition)
                 .accessibilityElement(children: .contain).accessibilityAddTraits(.isModal)
                 .task(id: request.id) { prepareLease(for: request, in: space) }
             }

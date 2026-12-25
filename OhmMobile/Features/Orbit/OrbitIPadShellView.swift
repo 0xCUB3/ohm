@@ -98,7 +98,7 @@ struct OrbitIPadShellView: View {
                 .modifier(OrbitMobileDraggedPage(drag: overview.drag))
                 .background { OrbitMobileOverviewAnchor { overview.pageView = $0 } }
                 .padding(.top, stripHeight).ignoresSafeArea(isShowingAsk ? .container : .all, edges: .bottom)
-                .animation(reduceMotion ? nil : OrbitMobileTokens.tabMotion) {
+                .animation(OhmMotion.resolved(OhmMotion.tabs, reduceMotion: reduceMotion)) {
                     $0.modifier(OrbitMobileStripShift(shownHeight: stripHeight, height: stripHeight).ignoredByLayout())
                 }
                 .gesture(OrbitMobilePagePinch(page: model.selectedPage, drag: overview.drag))
@@ -111,7 +111,7 @@ struct OrbitIPadShellView: View {
                 }
             }
             .animation(
-                reduceMotion ? nil : OrbitMobileTokens.tabMotion,
+                OhmMotion.resolved(OhmMotion.tabs, reduceMotion: reduceMotion),
                 value: OrbitIPadStripState(entries: entries, pins: pins, shownID: browser.shownTab?.id)
             ).zIndex(2)
             if overview.phase != .closed || hasTabsReady {
@@ -490,7 +490,7 @@ private struct OrbitIPadLocationField: View {
         .overlay(alignment: .bottom) { if let page { OrbitMobileLoadingProgress(page: page, height: 2) } }
         .clipShape(.capsule).glassEffect(.regular.interactive(), in: .capsule)
         .modifier(OrbitMobileFieldHandover(progress: !inSidebar && isComposing ? 1 : 0))
-        .animation(reduceMotion ? OrbitMobileTokens.contentMotion : OrbitMobileTokens.tabMotion, value: isComposing)
+        .animation(reduceMotion ? OhmMotion.hoverFade : OhmMotion.tabs, value: isComposing)
         .background { if !inSidebar { OrbitMobileBarFieldAnchor(model: model) } }
     }
 
@@ -570,7 +570,7 @@ private struct OrbitIPadTabEntry: Identifiable {
         _ scroll: ScrollViewProxy, to id: UUID?, from old: UUID?, in entries: [Self], reduceMotion: Bool
     ) {
         guard let id else { return }
-        withAnimation(old == id || reduceMotion ? nil : OrbitMobileTokens.tabMotion) {
+        withAnimation(OhmMotion.resolved(OhmMotion.tabs, reduceMotion: old == id || reduceMotion)) {
             scroll.scrollTo(entries.first { $0.contains(id) }?.id ?? id)
         }
     }
@@ -687,7 +687,7 @@ private struct OrbitIPadCompactTabs: View {
         }
         .frame(width: max(180, barWidth), height: OrbitMobileTokens.ipadFieldHeight)
         .animation(
-            reduceMotion ? nil : OrbitMobileTokens.tabMotion,
+            OhmMotion.resolved(OhmMotion.tabs, reduceMotion: reduceMotion),
             value: OrbitIPadStripState(entries: entries, pins: pins, shownID: shownID))
     }
 }

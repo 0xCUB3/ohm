@@ -44,7 +44,7 @@ struct OrbitIPhoneBar: View {
         Group { if isOnTop { GlassEffectContainer(spacing: Self.spacing) { topBar } } else { bottomBar } }
             .dynamicTypeSize(OrbitMobileTokens.barTextLimit)
             .sensoryFeedback(.selection, trigger: browser.shownTab?.id) { _, _ in drag.isMoving }
-            .animation(OrbitMobileTokens.contentMotion) { $0.opacity(drag.hidesBar ? 0 : 1) }
+            .animation(OhmMotion.hoverFade) { $0.opacity(drag.hidesBar ? 0 : 1) }
             .modifier(
                 OrbitIPhoneBarDragGesture(scroll: scroll, bars: bars, isOnTop: isOnTop, gesture: dragGesture)
             )
@@ -66,7 +66,7 @@ struct OrbitIPhoneBar: View {
                         scroll: scroll, bars: bars, isOnTop: isOnTop, fullWidth: fullWidth, labelWidth: shownLabelWidth)
                 )
                 .modifier(OrbitMobileFieldHandover(progress: bars == .field ? 1 : 0))
-                .animation(reduceMotion ? nil : OrbitMobileTokens.tabMotion, value: bars == .field)
+                .animation(OhmMotion.resolved(OhmMotion.tabs, reduceMotion: reduceMotion), value: bars == .field)
         }
         .frame(height: barHeight, alignment: .bottom)
         .onGeometryChange(for: CGFloat.self, of: \.size.width) { width = $0 }
@@ -151,7 +151,7 @@ struct OrbitIPhoneBar: View {
     private func label(_ slot: OrbitMobilePageDrag.Slot, baseWidth: CGFloat, away: CGFloat) -> some View {
         Button(action: {
             if currentTuck >= 0.5 {
-                withAnimation(reduceMotion ? nil : OrbitMobileTokens.tabMotion) {
+                withAnimation(OhmMotion.resolved(OhmMotion.tabs, reduceMotion: reduceMotion)) {
                     model.send(.scrolled(isCollapsed: false))
                 }
             } else if isSpaceLocked {
@@ -647,7 +647,7 @@ struct OrbitMobileLoadingProgress: View {
             let progress = min(1, max(0.08, page.estimatedProgress))
             Rectangle().fill(Color(uiColor: .systemBlue)).frame(height: height)
                 .scaleEffect(x: progress, anchor: layoutDirection == .rightToLeft ? .trailing : .leading)
-                .animation(reduceMotion ? nil : OrbitMobileTokens.contentMotion, value: progress)
+                .animation(OhmMotion.resolved(OhmMotion.hoverFade, reduceMotion: reduceMotion), value: progress)
                 .allowsHitTesting(false).accessibilityHidden(true)
         }
     }

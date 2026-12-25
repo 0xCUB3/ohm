@@ -184,7 +184,7 @@ struct OrbitAskScratchpadView: View {
                 drawing: Binding(get: { store.drawing(for: key) }, set: { store.setDrawing($0, for: key) }),
                 box: canvasReference
             )
-            .frame(height: canvasHeight).animation(.smooth(duration: 0.2), value: canvasHeight)
+            .frame(height: canvasHeight).animation(OhmMotion.micro, value: canvasHeight)
             Divider()
             HStack(spacing: 8) {
                 Button("Clear", systemImage: "trash") {
