@@ -1018,11 +1018,10 @@ public actor ACPHarness: WarmSessionHarness {
         guard !candidates.isEmpty, let canonicalRoot = canonicalizeWithAncestors(folder) else { return false }
         let home = FileManager.default.homeDirectoryForCurrentUser.path
         for raw in candidates {
-            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !trimmed.isEmpty, !trimmed.contains("\0"),
-                !trimmed.lowercased().hasPrefix("file:"), !trimmed.contains("://")
+            guard !raw.isEmpty, raw == raw.trimmingCharacters(in: .whitespacesAndNewlines),
+                !raw.contains("\0"), !raw.lowercased().hasPrefix("file:"), !raw.contains("://")
             else { return false }
-            let pathText = SubprocessLifecycle.expandingTilde(trimmed, home: home)
+            let pathText = SubprocessLifecycle.expandingTilde(raw, home: home)
             if pathText.split(separator: "/", omittingEmptySubsequences: false).contains("..") { return false }
             let targetURL =
                 pathText.hasPrefix("/")

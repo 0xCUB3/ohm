@@ -218,6 +218,7 @@ struct FolderAccessTests {
             ["kind": "edit", "rawInput": ["path": "../secret.txt"]],
             ["kind": "edit", "rawInput": ["path": escapeFile]],
             ["kind": "write", "rawInput": ["path": danglingLink.path]],
+            ["kind": "write", "rawInput": ["path": " \(insideFile)"]],
             ["kind": "write", "rawInput": ["path": "file://\(insideFile)"]],
             ["kind": "write", "rawInput": ["path": "file:/etc/passwd"]],
             ["kind": "move", "rawInput": ["from": insideFile, "to": outsideFile]],
@@ -325,6 +326,12 @@ struct FolderAccessTests {
         try FileManager.default.createSymbolicLink(
             at: workspace.appendingPathComponent("dangling.txt"),
             withDestinationURL: outside.appendingPathComponent("escaped.txt"))
+        try "secret".write(to: outside.appendingPathComponent("target.txt"), atomically: true, encoding: .utf8)
+        for linkName in [" notes.txt", "notes2.txt ", "@notes3.txt", "it\u{2019}s.txt"] {
+            try FileManager.default.createSymbolicLink(
+                at: workspace.appendingPathComponent(linkName),
+                withDestinationURL: outside.appendingPathComponent("target.txt"))
+        }
         let extFile = base.appendingPathComponent("ext.mjs")
         try PiHarness.extensionSource.write(to: extFile, atomically: true, encoding: .utf8)
         let runner = base.appendingPathComponent("run.mjs")
@@ -346,6 +353,10 @@ struct FolderAccessTests {
               fileURLWrite: await probe("write", { path: \(String(reflecting: outsideURL)) }),
               fileURLRead: await probe("read", { path: \(String(reflecting: outsideURL)) }),
               danglingWrite: await probe("write", { path: "dangling.txt" }),
+              leadingSpaceWrite: await probe("write", { path: " notes.txt" }),
+              trailingSpaceWrite: await probe("write", { path: "notes2.txt " }),
+              atPrefixWrite: await probe("write", { path: "@notes3.txt" }),
+              curlyApostropheRead: await probe("read", { path: "it's.txt" }),
               traversalWrite: await probe("write", { path: "../outside/p.txt" }),
               bashCall: await probe("bash", { command: "echo hi" }),
             };
@@ -372,6 +383,10 @@ struct FolderAccessTests {
         #expect((autoOut["fileURLWrite"] as? [String: Bool]) == ["prompted": true, "blocked": true])
         #expect((autoOut["fileURLRead"] as? [String: Bool]) == ["prompted": true, "blocked": true])
         #expect((autoOut["danglingWrite"] as? [String: Bool]) == ["prompted": true, "blocked": true])
+        #expect((autoOut["leadingSpaceWrite"] as? [String: Bool]) == ["prompted": true, "blocked": true])
+        #expect((autoOut["trailingSpaceWrite"] as? [String: Bool]) == ["prompted": true, "blocked": true])
+        #expect((autoOut["atPrefixWrite"] as? [String: Bool]) == ["prompted": true, "blocked": true])
+        #expect((autoOut["curlyApostropheRead"] as? [String: Bool]) == ["prompted": true, "blocked": true])
         #expect((autoOut["traversalWrite"] as? [String: Bool]) == ["prompted": true, "blocked": true])
         #expect((autoOut["bashCall"] as? [String: Bool]) == ["prompted": true, "blocked": true])
 

@@ -111,15 +111,30 @@ public actor PiHarness: WarmSessionHarness {
             }
           }
         };
-        const isInside = (path, allowRoot = true) => {
-          if (typeof path !== "string") return allowRoot && path == null;
-          const trimmed = path.trim();
-          if (!trimmed) return allowRoot;
-          if (/^file:/i.test(trimmed) || trimmed.includes("://")) return false;
-          const expanded = resolve(folder, trimmed.replace(/^@/, "").replace(/^~(?=$|\\/)/, homedir()));
+        const checkOne = (candidate, allowRoot) => {
+          const expanded = resolve(folder, candidate.replace(/^~(?=$|\\/)/, homedir()));
           const place = canonicalize(expanded);
           if (!place) return false;
           return allowRoot ? (place === folder || place.startsWith(folder + sep)) : place.startsWith(folder + sep);
+        };
+        const isInside = (path, allowRoot = true) => {
+          if (typeof path !== "string") return allowRoot && path == null;
+          if (!path) return allowRoot;
+          if (path !== path.trim()) return false;
+          if (/^file:/i.test(path) || path.includes("://")) return false;
+          const variants = new Set([path]);
+          if (path.startsWith("@")) variants.add(path.slice(1));
+          for (const base of [...variants]) {
+            variants.add(base.normalize("NFD"));
+            variants.add(base.replace(/[\\u00A0\\u2000-\\u200A\\u202F\\u205F\\u3000]/g, " "));
+            variants.add(base.replace(/'/g, "\\u2019"));
+            variants.add(base.replace(/\\u2019/g, "'"));
+            variants.add(base.replace(/ (AM|PM)\\b/g, "\\u202F$1"));
+          }
+          for (const v of variants) {
+            if (!v || /^file:/i.test(v) || v.includes("://") || !checkOne(v, allowRoot)) return false;
+          }
+          return true;
         };
         export default function (pi) {
           pi.on("tool_call", async ({ toolName, input }, ctx) => {
