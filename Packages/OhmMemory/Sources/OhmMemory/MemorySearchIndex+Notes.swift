@@ -2,6 +2,7 @@ import CryptoKit
 import Darwin
 import Foundation
 import SQLite3
+import Synchronization
 
 // MARK: - Types
 
@@ -72,10 +73,12 @@ struct MemoryRouteCandidate: Sendable {
     var reason: MemoryDeliveryReceipt.MatchReason
     var lexicalRank: Double
     var isExternal: Bool = false
+    /// True when the caller freshly verified this candidate's stamp, root pin, and symlink status on disk.
+    var verifiedOnDisk: Bool = false
 
     /// Whether the file on disk still matches the stamp this candidate was indexed from.
     func isCurrentOnDisk(rootPrefix: String) -> Bool {
-        MemoryFileStamp.of(path: isExternal ? file : rootPrefix + file) == stamp
+        verifiedOnDisk || MemoryFileStamp.of(path: isExternal ? file : rootPrefix + file) == stamp
     }
 }
 
@@ -92,6 +95,7 @@ struct MemoryBlockRow: Sendable {
 extension MemorySearchIndex {
     private static let candidateColumns =
         "b.id, b.file, b.title, b.scope_label, b.kind, b.excerpt, b.token_cost, b.pin, b.updated_at, b.hit_count, f.dev, f.ino, f.size, f.mtime_ns, f.ctime_ns"
+    private static let batchedRouteSQLCache = Mutex<[Int: String]>([:])
     static let noteSchema = """
         CREATE TABLE IF NOT EXISTS files(path TEXT PRIMARY KEY, dev INTEGER NOT NULL, ino INTEGER NOT NULL, size INTEGER NOT NULL, mtime_ns INTEGER NOT NULL, ctime_ns INTEGER NOT NULL, digest TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS blocks(rid INTEGER PRIMARY KEY, id TEXT NOT NULL UNIQUE, owner TEXT NOT NULL, file TEXT NOT NULL, revision TEXT NOT NULL, kind TEXT NOT NULL, scope_json TEXT NOT NULL, scope_label TEXT NOT NULL, title TEXT NOT NULL, metadata_json TEXT NOT NULL, excerpt TEXT NOT NULL, token_cost INTEGER NOT NULL, pin INTEGER NOT NULL, muted INTEGER NOT NULL, approved INTEGER NOT NULL, updated_at REAL NOT NULL, expires_at REAL, hit_count INTEGER NOT NULL);
@@ -235,7 +239,7 @@ extension MemorySearchIndex {
     }
     /// Each owner gets its own external-content FTS5 table over `blocks` so BM25 statistics never cross Spaces.
     private func ftsTable(_ handle: OpaquePointer, for owner: MemoryOwner, create: Bool = false) throws -> String {
-        if let cached = ftsTableCache[owner] { return cached }
+        if let cached = ftsTableCache[owner], !cached.isEmpty { return cached }
         let name = "note_fts_" + MemoryVault.sha256Hex(Data(owner.rawValue.utf8)).prefix(16)
         if try knownFTSTable(handle, for: owner) == nil {
             guard create else { return name }
@@ -254,12 +258,17 @@ extension MemorySearchIndex {
 
     // MARK: - Reads
 
-    /// The FTS5 table already created for `owner`, if any.
+    /// The FTS5 table already created for `owner`, if any. Negative misses are cached as `""`.
     func knownFTSTable(_ handle: OpaquePointer, for owner: MemoryOwner) throws -> String? {
-        try queryRows(
+        if let cached = ftsTableCache[owner] {
+            return cached.isEmpty ? nil : cached
+        }
+        let name = try queryRows(
             handle, "SELECT fts FROM owners WHERE owner = ?", bind: { bindText($0, 1, owner.rawValue) },
             row: { textColumn($0, 0) }
         ).first
+        ftsTableCache[owner] = name ?? ""
+        return name
     }
     /// Every indexed file's stamp and digest, for incremental reconciliation.
     func fileStamps(isPrivateSpace: Bool) throws -> [String: (stamp: MemoryFileStamp, digest: String)] {
@@ -320,30 +329,19 @@ extension MemorySearchIndex {
         guard !owners.isEmpty else { return [] }
         let handle = try openIfNeeded()
         let nowSeconds = now.timeIntervalSince1970
-        let stmt = try preparedStatement(
-            handle,
-            "SELECT \(Self.candidateColumns) FROM routes r JOIN blocks b ON b.id = r.block_id AND b.owner = r.owner "
-                + "JOIN files f ON f.path = b.file WHERE r.owner = ?1 AND r.kind = ?2 AND r.key = ?3 "
-                + "AND b.approved = 1 AND b.muted = 0 AND (b.expires_at IS NULL OR b.expires_at > ?4) "
-                + "ORDER BY b.pin DESC, b.updated_at DESC, b.id LIMIT \(perKeyLimit)")
-        defer { reset(stmt) }
-        var candidates: [MemoryRouteCandidate] = []
-        for owner in owners {
-            for (route, reason) in keys {
-                sqlite3_reset(stmt)
-                bindText(stmt, 1, owner.rawValue)
-                bindText(stmt, 2, route.kind)
-                bindText(stmt, 3, route.key)
-                sqlite3_bind_double(stmt, 4, nowSeconds)
-                while sqlite3_step(stmt) == SQLITE_ROW {
-                    candidates.append(candidate(stmt, owner: owner, reason: reason, rank: 0))
-                }
-            }
-        }
+        var candidates = try batchedRouteCandidates(
+            handle, owners: owners, keys: keys, nowSeconds: nowSeconds, perKeyLimit: perKeyLimit)
         let plans = query.map { Self.matchPlans(for: $0, columns: "{title excerpt}") } ?? []
         guard !plans.isEmpty else { return candidates }
         for owner in owners {
-            guard let fts = try knownFTSTable(handle, for: owner) else { continue }
+            let fts: String
+            if let cached = ftsTableCache[owner] {
+                guard !cached.isEmpty else { continue }
+                fts = cached
+            } else {
+                guard let resolved = try knownFTSTable(handle, for: owner) else { continue }
+                fts = resolved
+            }
             let lexical = try preparedStatement(
                 handle,
                 "SELECT \(Self.candidateColumns), bm25(\(fts)) FROM \(fts) JOIN blocks b ON b.rid = \(fts).rowid "
@@ -368,15 +366,86 @@ extension MemorySearchIndex {
         }
         return candidates
     }
+    private static func batchedRouteSQL(ownerCount: Int, keyCount: Int) -> String {
+        let cacheKey = (ownerCount << 16) | keyCount
+        return batchedRouteSQLCache.withLock { cache in
+            if let existing = cache[cacheKey] { return existing }
+            let ownerPlaceholders = (0..<ownerCount).map { "?\(2 + $0)" }.joined(separator: ", ")
+            let keyBase = 2 + ownerCount
+            let keyPlaceholders = (0..<keyCount)
+                .map { "(?\(keyBase + $0 * 2), ?\(keyBase + $0 * 2 + 1))" }
+                .joined(separator: ", ")
+            let sql =
+                "SELECT r.owner, r.kind, r.key, \(candidateColumns) "
+                + "FROM routes r JOIN blocks b ON b.id = r.block_id AND b.owner = r.owner "
+                + "JOIN files f ON f.path = b.file "
+                + "WHERE r.owner IN (\(ownerPlaceholders)) "
+                + "AND (r.kind, r.key) IN (\(keyPlaceholders)) "
+                + "AND b.approved = 1 AND b.muted = 0 AND (b.expires_at IS NULL OR b.expires_at > ?1) "
+                + "ORDER BY b.pin DESC, b.updated_at DESC, b.id"
+            cache[cacheKey] = sql
+            return sql
+        }
+    }
+
+    private func batchedRouteCandidates(
+        _ handle: OpaquePointer,
+        owners: [MemoryOwner],
+        keys: [(route: MemoryRouteKey, reason: MemoryDeliveryReceipt.MatchReason)],
+        nowSeconds: Double,
+        perKeyLimit: Int
+    ) throws -> [MemoryRouteCandidate] {
+        guard !owners.isEmpty, !keys.isEmpty, perKeyLimit > 0 else { return [] }
+        let sql = Self.batchedRouteSQL(ownerCount: owners.count, keyCount: keys.count)
+        let stmt = try preparedStatement(handle, sql)
+        defer { reset(stmt) }
+        let keyBase = 2 + owners.count
+        sqlite3_bind_double(stmt, 1, nowSeconds)
+        for (ownerOffset, owner) in owners.enumerated() {
+            bindText(stmt, Int32(2 + ownerOffset), owner.rawValue)
+        }
+        for (keyOffset, entry) in keys.enumerated() {
+            let kindParam = Int32(keyBase + keyOffset * 2)
+            bindText(stmt, kindParam, entry.route.kind)
+            bindText(stmt, kindParam + 1, entry.route.key)
+        }
+        // Track per-(owner, route) counts using raw column bytes so skipped rows allocate zero Strings or dicts.
+        var counts = [Int](repeating: 0, count: owners.count * keys.count)
+        let keyCount = keys.count
+        var candidates: [MemoryRouteCandidate] = []
+        while sqlite3_step(stmt) == SQLITE_ROW {
+            guard let ownerIdx = owners.firstIndex(where: { columnMatches(stmt, col: 0, $0.rawValue) }),
+                let keyIdx = keys.firstIndex(where: {
+                    columnMatches(stmt, col: 1, $0.route.kind) && columnMatches(stmt, col: 2, $0.route.key)
+                })
+            else { continue }
+            let slot = ownerIdx * keyCount + keyIdx
+            guard counts[slot] < perKeyLimit else { continue }
+            counts[slot] += 1
+            candidates.append(candidate(stmt, offset: 3, owner: owners[ownerIdx], reason: keys[keyIdx].reason, rank: 0))
+        }
+        return candidates
+    }
+    private func columnMatches(_ stmt: OpaquePointer, col: Int32, _ value: String) -> Bool {
+        let byteCount = Int(sqlite3_column_bytes(stmt, col))
+        guard let ptr = sqlite3_column_text(stmt, col) else { return byteCount == 0 && value.isEmpty }
+        return value.utf8.withContiguousStorageIfAvailable { buffer in
+            buffer.count == byteCount && (byteCount == 0 || memcmp(ptr, buffer.baseAddress, byteCount) == 0)
+        } ?? (String(cString: ptr) == value)
+    }
     private func candidate(
-        _ stmt: OpaquePointer, owner: MemoryOwner, reason: MemoryDeliveryReceipt.MatchReason, rank: Double
+        _ stmt: OpaquePointer, offset: Int32 = 0, owner: MemoryOwner, reason: MemoryDeliveryReceipt.MatchReason,
+        rank: Double
     ) -> MemoryRouteCandidate {
         MemoryRouteCandidate(
-            id: textColumn(stmt, 0), owner: owner, file: textColumn(stmt, 1), title: textColumn(stmt, 2),
-            scopeLabel: textColumn(stmt, 3), kind: textColumn(stmt, 4), excerpt: textColumn(stmt, 5),
-            tokenCost: Int(sqlite3_column_int64(stmt, 6)), pin: sqlite3_column_int(stmt, 7) != 0,
-            updatedAt: sqlite3_column_double(stmt, 8), hitCount: Int(sqlite3_column_int64(stmt, 9)),
-            stamp: stampColumns(stmt, from: 10), reason: reason, lexicalRank: rank)
+            id: textColumn(stmt, offset), owner: owner, file: textColumn(stmt, offset + 1),
+            title: textColumn(stmt, offset + 2), scopeLabel: textColumn(stmt, offset + 3),
+            kind: textColumn(stmt, offset + 4), excerpt: textColumn(stmt, offset + 5),
+            tokenCost: Int(sqlite3_column_int64(stmt, offset + 6)),
+            pin: sqlite3_column_int(stmt, offset + 7) != 0,
+            updatedAt: sqlite3_column_double(stmt, offset + 8),
+            hitCount: Int(sqlite3_column_int64(stmt, offset + 9)),
+            stamp: stampColumns(stmt, from: offset + 10), reason: reason, lexicalRank: rank)
     }
 
     // MARK: - Statement helpers

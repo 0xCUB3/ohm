@@ -89,8 +89,8 @@ public actor MemoryRouter {
             let minimumCost = (receipts.isEmpty ? Self.fixedCost : 0) + 1
             if gate.budget - gate.spent < minimumCost { break }
             // Deliver only the revision that was indexed: a changed, replaced, or deleted file is skipped now and
-            // re-checked in the background.
-            let current = candidate.isCurrentOnDisk(rootPrefix: rootPrefix)
+            // re-checked in the background. External candidates verified during this turn skip the second lstat.
+            let current = candidate.verifiedOnDisk || candidate.isCurrentOnDisk(rootPrefix: rootPrefix)
             if !current, !candidate.isExternal { stale.append(candidate.file) }
             let entry = Self.render(candidate)
             let entryCost = Self.estimatedTokens(entry)
