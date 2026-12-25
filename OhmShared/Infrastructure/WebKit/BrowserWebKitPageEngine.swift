@@ -18,6 +18,12 @@ final class BrowserWebKitPageEngine: BrowserPageEngine {
     /// snapshot reports.
     @ObservationIgnored private(set) var knownMediaActivity: PageMediaActivity = []
     @ObservationIgnored private var stagedRequest: URLRequest?
+    private struct AppInitiatedWebNavigation {
+        var url: URL
+        let recordedAt: TimeInterval
+        var navigationID: ObjectIdentifier?
+    }
+
     private static let appInitiatedRedirectWindow: TimeInterval = 5.0
     /// Whether the web view runs `WebKitRestoredTraversalBridge`, which it
     /// takes on the first restore of saved history and removes once it leaves.
@@ -27,7 +33,7 @@ final class BrowserWebKitPageEngine: BrowserPageEngine {
     /// Recent app-initiated web load URL, kept briefly so same-site redirects
     /// (such as `youtube.com` -> `www.youtube.com`) keep download protection
     /// without widening `file:` scheme authorization.
-    @ObservationIgnored private var appInitiatedWebNavigation: (url: URL, recordedAt: TimeInterval)?
+    @ObservationIgnored private var appInitiatedWebNavigation: AppInitiatedWebNavigation?
     /// Whether the current history restore should trigger a fresh reload once
     /// its restored entry commits, so unloaded tabs refresh cached content.
     @ObservationIgnored private var reloadsAfterRestore = false
@@ -92,8 +98,8 @@ final class BrowserWebKitPageEngine: BrowserPageEngine {
 
     /// Removes the restored traversal bridge once the tab commits a document
     /// outside the history restored from saved session state.
-    func documentDidCommit() {
-        clearAppInitiatedRedirect()
+    func documentDidCommit(for navigation: WKNavigation? = nil) {
+        clearAppInitiatedRedirect(for: navigation)
         guard runsRestoredTraversalBridge else { return }
         if let current = webView.backForwardList.currentItem,
             restoredTraversalEntries.contains(ObjectIdentifier(current))
@@ -114,16 +120,34 @@ final class BrowserWebKitPageEngine: BrowserPageEngine {
     /// download protection. Non-web schemes such as `file:` are ignored.
     func recordAppInitiatedWebNavigation(_ url: URL) {
         guard url.webScheme != nil else { return }
-        appInitiatedWebNavigation = (url: url, recordedAt: ProcessInfo.processInfo.systemUptime)
+        appInitiatedWebNavigation = AppInitiatedWebNavigation(
+            url: url,
+            recordedAt: ProcessInfo.processInfo.systemUptime,
+            navigationID: nil
+        )
+    }
+
+    /// Associates a pending app-initiated redirect window with its `WKNavigation`
+    /// so a stale failure cannot clear a newer navigation's state.
+    func bindAppInitiatedNavigation(_ navigation: WKNavigation?) {
+        guard let navigation, var pending = appInitiatedWebNavigation, pending.navigationID == nil else { return }
+        pending.navigationID = ObjectIdentifier(navigation)
+        appInitiatedWebNavigation = pending
     }
 
     /// Extends active same-site redirect tracking when the server redirects.
-    func recordAppInitiatedRedirect(_ url: URL) {
-        guard let pending = appInitiatedWebNavigation,
+    func recordAppInitiatedRedirect(_ url: URL, for navigation: WKNavigation? = nil) {
+        guard var pending = appInitiatedWebNavigation,
             ProcessInfo.processInfo.systemUptime - pending.recordedAt <= Self.appInitiatedRedirectWindow,
             BrowserNavigationDecision.sameRegistrableSite(url, as: pending.url)
         else { return }
-        appInitiatedWebNavigation = (url: url, recordedAt: pending.recordedAt)
+        if let navigation {
+            let id = ObjectIdentifier(navigation)
+            if let pendingID = pending.navigationID, pendingID != id { return }
+            pending.navigationID = id
+        }
+        pending.url = url
+        appInitiatedWebNavigation = pending
     }
 
     /// True when `url` is a same-site web redirect from a recent app-initiated
@@ -137,7 +161,14 @@ final class BrowserWebKitPageEngine: BrowserPageEngine {
         return BrowserNavigationDecision.sameRegistrableSite(url, as: pending.url)
     }
 
-    func clearAppInitiatedRedirect() {
+    /// Clears app-initiated redirect tracking unconditionally when `navigation`
+    /// is nil, or only when it matches the tracked navigation identity.
+    func clearAppInitiatedRedirect(for navigation: WKNavigation? = nil) {
+        guard let navigation else {
+            appInitiatedWebNavigation = nil
+            return
+        }
+        guard appInitiatedWebNavigation?.navigationID == ObjectIdentifier(navigation) else { return }
         appInitiatedWebNavigation = nil
     }
 

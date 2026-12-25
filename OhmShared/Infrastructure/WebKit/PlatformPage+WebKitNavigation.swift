@@ -95,22 +95,24 @@ extension BrowserPlatformPage {
                 navigationHistory.recordLink(to: navigationAction.request.url, in: webView.backForwardList)
             }
             let url = navigationAction.request.url
-            if navigationAction.navigationType == .backForward,
-                let url,
-                scriptlets.reuseIfSameOrigin(for: url)
-            {
-                // Same-origin history traversal keeps the installed content
-                // rules and scriptlets without mutating WKUserContentController
-                // or running synchronous FFI inside decidePolicyFor.
-                decisionHandler(.allow)
-                return
-            }
+            let isBackForward = navigationAction.navigationType == .backForward
             // `prepareToLoad` already prepared this exact app-initiated URL
             // right before calling `webView.load`, so avoid repeating it.
             let alreadyPrepared = url != nil && url == appInitiatedURL
             let load: @MainActor () -> Void = { [self] in
                 if alreadyPrepared {
                     if let url, let contentRules { contentRules.navigating(to: url, in: webView) }
+                } else if isBackForward, let url, scriptlets.reuseIfSameOrigin(for: url) {
+                    // Always keep content-rule invalidation active while letting
+                    // same-origin history traversals skip redundant scriptlet FFI.
+                    if let contentRules { contentRules.navigating(to: url, in: webView) }
+                    if webKitPage?.ownsUserContentController == true {
+                        scriptlets.navigating(
+                            to: url,
+                            in: webView.configuration.userContentController,
+                            reuseIfSameOrigin: true
+                        )
+                    }
                 } else {
                     prepareForNavigation(to: url)
                 }

@@ -27,6 +27,7 @@ extension BrowserPage: WKNavigationDelegate {
         beginHostedWebNotificationNavigation()
         // WebKit accepted the navigation Ohm asked for, so the authorization
         // that came with it is spent.
+        webKitAdapter?.webKitPage.engine.bindAppInitiatedNavigation(navigation)
         consumeAppInitiatedURL()
         pendingServerTrustIdentity = nil
         credentialState.didStartNavigation()
@@ -54,7 +55,7 @@ extension BrowserPage: WKNavigationDelegate {
         committedNavigationCount += 1
         // A new document drops the supplements that described the old one; a
         // return to history keeps the entries the person may go forward to.
-        webKitAdapter?.webKitPage.engine.documentDidCommit()
+        webKitAdapter?.webKitPage.engine.documentDidCommit(for: navigation)
         navigationHistory.documentDidCommit(in: webView.backForwardList)
         refreshNavigationState()
         webKitAdapter?.webKitPage.resetAutomaticDownloads()
@@ -84,7 +85,7 @@ extension BrowserPage: WKNavigationDelegate {
         guard isCurrentNavigation(navigation),
             let redirectedURL = webView.url
         else { return }
-        webKitAdapter?.webKitPage.engine.recordAppInitiatedRedirect(redirectedURL)
+        webKitAdapter?.webKitPage.engine.recordAppInitiatedRedirect(redirectedURL, for: navigation)
         webKitAdapter?.reporter?.redirected(to: redirectedURL)
     }
 
@@ -333,7 +334,7 @@ extension BrowserPage: WKNavigationDelegate {
         withError error: any Error
     ) {
         webKitAdapter?.webKitPage.engine.cancelPendingRestoreReload()
-        webKitAdapter?.webKitPage.engine.clearAppInitiatedRedirect()
+        webKitAdapter?.webKitPage.engine.clearAppInitiatedRedirect(for: navigation)
         if isCurrentNavigation(navigation) {
             linkHover?.didFailNavigation()
             linkDrag?.didFinishNavigation()
@@ -352,7 +353,7 @@ extension BrowserPage: WKNavigationDelegate {
         withError error: any Error
     ) {
         webKitAdapter?.webKitPage.engine.cancelPendingRestoreReload()
-        webKitAdapter?.webKitPage.engine.clearAppInitiatedRedirect()
+        webKitAdapter?.webKitPage.engine.clearAppInitiatedRedirect(for: navigation)
         if isCurrentNavigation(navigation) {
             linkHover?.didFailNavigation()
             linkDrag?.didFinishNavigation()

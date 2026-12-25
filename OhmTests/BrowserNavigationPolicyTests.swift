@@ -108,6 +108,48 @@ final class BrowserNavigationPolicyTests: XCTestCase {
         XCTAssertTrue(BrowserNavigationDecision.sameRegistrableSite(youtubeWWW, as: youtubeRoot))
         XCTAssertFalse(BrowserNavigationDecision.sameRegistrableSite(evilURL, as: youtubeRoot))
         XCTAssertFalse(BrowserNavigationDecision.sameRegistrableSite(fileURL, as: youtubeRoot))
+        XCTAssertFalse(
+            BrowserNavigationDecision.sameRegistrableSite(
+                try XCTUnwrap(URL(string: "http://10.0.0.1/")),
+                as: try XCTUnwrap(URL(string: "http://10.0.0.2/"))
+            )
+        )
+        XCTAssertFalse(
+            BrowserNavigationDecision.sameRegistrableSite(
+                try XCTUnwrap(URL(string: "http://192.168.1.1/")),
+                as: try XCTUnwrap(URL(string: "http://10.0.1.1/"))
+            )
+        )
+        XCTAssertTrue(
+            BrowserNavigationDecision.sameRegistrableSite(
+                try XCTUnwrap(URL(string: "http://10.0.0.1/")),
+                as: try XCTUnwrap(URL(string: "http://10.0.0.1/path"))
+            )
+        )
+        XCTAssertFalse(
+            BrowserNavigationDecision.sameRegistrableSite(
+                try XCTUnwrap(URL(string: "http://[::1]/")),
+                as: try XCTUnwrap(URL(string: "http://[::2]/"))
+            )
+        )
+        XCTAssertFalse(
+            BrowserNavigationDecision.sameRegistrableSite(
+                try XCTUnwrap(URL(string: "http://a.localhost/")),
+                as: try XCTUnwrap(URL(string: "http://b.localhost/"))
+            )
+        )
+        XCTAssertFalse(
+            BrowserNavigationDecision.sameRegistrableSite(
+                try XCTUnwrap(URL(string: "https://a.github.io/")),
+                as: try XCTUnwrap(URL(string: "https://b.github.io/"))
+            )
+        )
+        XCTAssertFalse(
+            BrowserNavigationDecision.sameRegistrableSite(
+                try XCTUnwrap(URL(string: "https://a.vercel.app/")),
+                as: try XCTUnwrap(URL(string: "https://b.vercel.app/"))
+            )
+        )
         XCTAssertEqual(
             BrowserNavigationDecision.classify(
                 url: youtubeWWW,
@@ -130,6 +172,34 @@ final class BrowserNavigationPolicyTests: XCTestCase {
             ),
             .blockScheme
         )
+    }
+
+    @MainActor
+    func testStaleNavigationFailureDoesNotClearNewerRedirectState() throws {
+        let webView = WKWebView(frame: .init(x: 0, y: 0, width: 320, height: 240))
+        let engine = BrowserWebKitPageEngine(webView: webView)
+        let firstURL = try XCTUnwrap(URL(string: "https://example.com/"))
+        let secondURL = try XCTUnwrap(URL(string: "https://youtube.com/"))
+        let secondWWW = try XCTUnwrap(URL(string: "https://www.youtube.com/"))
+
+        let staleNav = try XCTUnwrap(webView.loadHTMLString("<title>One</title>", baseURL: nil))
+        engine.recordAppInitiatedWebNavigation(firstURL)
+        engine.bindAppInitiatedNavigation(staleNav)
+
+        // Newer navigation recorded before its WKNavigation is bound.
+        engine.recordAppInitiatedWebNavigation(secondURL)
+        engine.clearAppInitiatedRedirect(for: staleNav)
+        XCTAssertTrue(engine.matchesAppInitiatedRedirect(secondWWW))
+
+        // Newer navigation bound; stale failure still must not clear it.
+        let newerNav = try XCTUnwrap(webView.loadHTMLString("<title>Two</title>", baseURL: nil))
+        engine.bindAppInitiatedNavigation(newerNav)
+        engine.clearAppInitiatedRedirect(for: staleNav)
+        XCTAssertTrue(engine.matchesAppInitiatedRedirect(secondWWW))
+
+        // Failure matching the newer navigation clears its redirect state.
+        engine.clearAppInitiatedRedirect(for: newerNav)
+        XCTAssertFalse(engine.matchesAppInitiatedRedirect(secondWWW))
     }
 
     @MainActor

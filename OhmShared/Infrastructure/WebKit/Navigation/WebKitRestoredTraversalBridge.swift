@@ -41,18 +41,16 @@ enum WebKitRestoredTraversalBridge {
               return raw;
             }
           };
-          let restoredKeys = null;
-          const ensureRestoredKeys = () => {
-            if (!restoredKeys) {
-              try {
-                restoredKeys = new Set(navigation.entries().map((entry) => entry.key));
-              } catch (_) {
-                restoredKeys = new Set();
-              }
-            }
-            return restoredKeys;
-          };
-          let lastURL = normalizeURL(location.href);
+          // Capture restored keys eagerly at document start so entries pushed
+          // before the first traversal never leak into the restored set.
+          let restoredKeys;
+          try {
+            restoredKeys = new Set(navigation.entries().map((entry) => entry.key));
+          } catch (_) {
+            restoredKeys = new Set();
+          }
+          let previousURL = normalizeURL(location.href);
+          let lastURL = previousURL;
           let announced = null;
           let replaying = false;
           addListener.call(navigation, "navigate", (event) => {
@@ -67,10 +65,22 @@ enum WebKitRestoredTraversalBridge {
               }
             });
           });
-          addListener.call(navigation, "currententrychange", () => {
-            if (!replaying) {
-              lastURL = normalizeURL(location.href);
+          // currententrychange fires before popstate during a traversal; keep
+          // previousURL pointing at the departed URL so popstate can detect
+          // missed cross-URL traversals.
+          addListener.call(navigation, "currententrychange", (event) => {
+            if (replaying) {
+              return;
             }
+            const nextURL = normalizeURL(location.href);
+            if (event.navigationType === "push" || event.navigationType === "replace") {
+              previousURL = nextURL;
+            } else if (event.from?.url) {
+              previousURL = normalizeURL(event.from.url);
+            } else if (nextURL !== lastURL) {
+              previousURL = lastURL;
+            }
+            lastURL = nextURL;
           });
           let keepInDocument = null;
           const finish = () => {
@@ -91,7 +101,7 @@ enum WebKitRestoredTraversalBridge {
               replaying || !target || !current || current.id !== target.id
               || history.state !== null || navigation.transition
               || normalizeURL(location.href) !== target.url
-              || !ensureRestoredKeys().has(current.key)
+              || !restoredKeys.has(current.key)
             ) {
               return;
             }
@@ -124,14 +134,15 @@ enum WebKitRestoredTraversalBridge {
           channel.port1.onmessage = replay;
           addListener.call(globalThis, "popstate", (event) => {
             const currentURL = normalizeURL(location.href);
-            const sameDocument = currentURL === lastURL;
+            const sameDocument = currentURL === previousURL;
+            previousURL = currentURL;
             lastURL = currentURL;
             const wasMissed = !sameDocument && announced?.url !== currentURL;
             announced = null;
             const current = navigation.currentEntry;
             if (
               wasMissed && !event.defaultPrevented && event.state === null && history.state === null
-              && !navigation.transition && current && ensureRestoredKeys().has(current.key)
+              && !navigation.transition && current && restoredKeys.has(current.key)
             ) {
               missed = { id: current.id, url: currentURL };
               channel.port2.postMessage(null);

@@ -22,6 +22,22 @@ struct BrowserNavigationDecision: Equatable, Sendable {
         decisionHandler(.cancel)
     }
     private static let multiPartTLDSuffixes: Set<String> = ["co", "com", "org", "net", "gov", "edu", "ac"]
+    private static let sharedHostingSuffixes: Set<String> = [
+        "github.io",
+        "pages.dev",
+        "vercel.app",
+        "netlify.app",
+        "herokuapp.com",
+        "appspot.com",
+        "cloudfront.net",
+        "amazonaws.com",
+        "firebaseapp.com",
+        "web.app",
+        "azurewebsites.net",
+        "fly.dev",
+        "onrender.com",
+        "workers.dev",
+    ]
 
     // MARK: - Types
 
@@ -128,18 +144,30 @@ struct BrowserNavigationDecision: Equatable, Sendable {
     }
 
     private static func registrableDomain(of url: URL) -> String? {
-        guard let host = url.host()?.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: ".")),
+        guard
+            let host = url.host()?.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: ".[]")),
             !host.isEmpty
         else { return nil }
+        if host == "localhost" || host.hasSuffix(".localhost") || host.contains(":") {
+            return host
+        }
         let labels = host.split(separator: ".")
         guard labels.count >= 2 else { return host }
+        // Require exact host equality for IPv4 literals (and all-numeric dotted hosts).
+        if labels.allSatisfy({ !$0.isEmpty && $0.utf8.allSatisfy { (48...57).contains($0) } }) {
+            return host
+        }
+        let baseDomain = labels.suffix(2).joined(separator: ".")
+        if sharedHostingSuffixes.contains(baseDomain) {
+            return host
+        }
         if labels.count >= 3,
             let last = labels.last, last.count == 2,
             multiPartTLDSuffixes.contains(String(labels[labels.count - 2]))
         {
             return labels.suffix(3).joined(separator: ".")
         }
-        return labels.suffix(2).joined(separator: ".")
+        return baseDomain
     }
 
     /// Answers WebKit for `navigationAction` on `page`.
