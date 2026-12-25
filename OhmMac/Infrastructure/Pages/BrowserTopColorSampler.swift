@@ -33,6 +33,7 @@ final class BrowserTopColorSampler {
 
     private weak var page: BrowserPage?
     private var sampling: Task<Void, Never>?
+    private var sampledHost: String?
 
     // MARK: - Initializers
 
@@ -51,6 +52,7 @@ final class BrowserTopColorSampler {
     /// A new document arrived, which has drawn nothing yet.
     func committed() {
         cancel()
+        sampledHost = nil
         guard let site, let entry = Self.colors.object(forKey: site as NSString) else { return }
         receive(entry.color)
     }
@@ -59,7 +61,12 @@ final class BrowserTopColorSampler {
     func painted() { sample(after: .zero) }
 
     /// The document finished loading, or moved within itself.
-    func settled() { sample(after: Self.settling) }
+    func settled() {
+        if let site, site == sampledHost, Self.colors.object(forKey: site as NSString) != nil {
+            return
+        }
+        sample(after: Self.settling)
+    }
 
     // MARK: - Actions - Sampling
 
@@ -69,6 +76,7 @@ final class BrowserTopColorSampler {
             if delay > .zero { try? await Task.sleep(for: delay) }
             guard !Task.isCancelled, let self, let page = self.page,
                 page.nativeView.window != nil, !page.nativeView.isHiddenOrHasHiddenAncestor,
+                (page.nativeView as? BrowserDesktopWebView)?.isBackSwiping != true,
                 page.nativeView.bounds.width > 1
             else { return }
             let top = CGRect(x: 0, y: 0, width: page.nativeView.bounds.width, height: 1)
@@ -79,6 +87,7 @@ final class BrowserTopColorSampler {
             let color = Self.color(of: image)
             if let site = self.site {
                 Self.colors.setObject(Entry(color), forKey: site as NSString)
+                self.sampledHost = site
             }
             self.receive(color)
         }

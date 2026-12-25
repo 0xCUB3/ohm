@@ -18,9 +18,16 @@ final class BrowserWebKitPageEngine: BrowserPageEngine {
     /// snapshot reports.
     @ObservationIgnored private(set) var knownMediaActivity: PageMediaActivity = []
     @ObservationIgnored private var stagedRequest: URLRequest?
+    private static let appInitiatedRedirectWindow: TimeInterval = 5.0
     /// Whether the web view runs `WebKitRestoredTraversalBridge`, which it
-    /// takes on the first restore of saved history.
+    /// takes on the first restore of saved history and removes once it leaves.
     @ObservationIgnored private var runsRestoredTraversalBridge = false
+    /// Restored items the traversal bridge applies to; empty once left.
+    @ObservationIgnored private var restoredTraversalEntries: Set<ObjectIdentifier> = []
+    /// Recent app-initiated web load URL, kept briefly so same-site redirects
+    /// (such as `youtube.com` -> `www.youtube.com`) keep download protection
+    /// without widening `file:` scheme authorization.
+    @ObservationIgnored private var appInitiatedWebNavigation: (url: URL, recordedAt: TimeInterval)?
     /// Whether the current history restore should trigger a fresh reload once
     /// its restored entry commits, so unloaded tabs refresh cached content.
     @ObservationIgnored private var reloadsAfterRestore = false
@@ -71,11 +78,67 @@ final class BrowserWebKitPageEngine: BrowserPageEngine {
             WebKitRestoredTraversalBridge.install(in: webView.configuration.userContentController)
         }
         webView.interactionState = state
-        guard webView.backForwardList.currentItem != nil else { return false }
+        let list = webView.backForwardList
+        guard let current = list.currentItem else {
+            removeRestoredTraversalBridge()
+            return false
+        }
+        restoredTraversalEntries = Set((list.backList + [current] + list.forwardList).map(ObjectIdentifier.init))
         // WebKit restores interactionState from cache and drops a reload asked
         // before the restored entry commits, so wait for commit to refresh it.
         reloadsAfterRestore = true
         return true
+    }
+
+    /// Removes the restored traversal bridge once the tab commits a document
+    /// outside the history restored from saved session state.
+    func documentDidCommit() {
+        clearAppInitiatedRedirect()
+        guard runsRestoredTraversalBridge else { return }
+        if let current = webView.backForwardList.currentItem,
+            restoredTraversalEntries.contains(ObjectIdentifier(current))
+        {
+            return
+        }
+        removeRestoredTraversalBridge()
+    }
+
+    private func removeRestoredTraversalBridge() {
+        guard runsRestoredTraversalBridge else { return }
+        runsRestoredTraversalBridge = false
+        restoredTraversalEntries.removeAll()
+        WebKitRestoredTraversalBridge.remove(from: webView.configuration.userContentController)
+    }
+
+    /// Records a web-scheme app-initiated navigation for short-window redirect
+    /// download protection. Non-web schemes such as `file:` are ignored.
+    func recordAppInitiatedWebNavigation(_ url: URL) {
+        guard url.webScheme != nil else { return }
+        appInitiatedWebNavigation = (url: url, recordedAt: ProcessInfo.processInfo.systemUptime)
+    }
+
+    /// Extends active same-site redirect tracking when the server redirects.
+    func recordAppInitiatedRedirect(_ url: URL) {
+        guard let pending = appInitiatedWebNavigation,
+            ProcessInfo.processInfo.systemUptime - pending.recordedAt <= Self.appInitiatedRedirectWindow,
+            BrowserNavigationDecision.sameRegistrableSite(url, as: pending.url)
+        else { return }
+        appInitiatedWebNavigation = (url: url, recordedAt: pending.recordedAt)
+    }
+
+    /// True when `url` is a same-site web redirect from a recent app-initiated
+    /// load.
+    func matchesAppInitiatedRedirect(_ url: URL) -> Bool {
+        guard let pending = appInitiatedWebNavigation else { return false }
+        guard ProcessInfo.processInfo.systemUptime - pending.recordedAt <= Self.appInitiatedRedirectWindow else {
+            appInitiatedWebNavigation = nil
+            return false
+        }
+        return BrowserNavigationDecision.sameRegistrableSite(url, as: pending.url)
+    }
+
+    func clearAppInitiatedRedirect() {
+        appInitiatedWebNavigation = nil
     }
 
     /// Skips the post-restore reload when the restored entry would repost form

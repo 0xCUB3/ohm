@@ -43,6 +43,17 @@ extension BrowserPlatformPage {
         return UrlScheme.named(scheme) == .file
     }
 
+    /// True when `navigationAction` is a same-site main-frame `.other`
+    /// redirect following a recent app-initiated web navigation. Never grants
+    /// access to non-web schemes such as `file:`.
+    func isAppInitiatedRedirect(_ navigationAction: WKNavigationAction) -> Bool {
+        guard navigationAction.targetFrame?.isMainFrame == true,
+            navigationAction.navigationType == .other,
+            let url = navigationAction.request.url
+        else { return false }
+        return webKitEngine?.matchesAppInitiatedRedirect(url) == true
+    }
+
     /// Lets the core judge the link `navigationAction` follows, once WebKit may
     /// load it, and answers WebKit. Each platform says where the person
     /// activated the link and opens a modified click's tab.
@@ -84,6 +95,16 @@ extension BrowserPlatformPage {
                 navigationHistory.recordLink(to: navigationAction.request.url, in: webView.backForwardList)
             }
             let url = navigationAction.request.url
+            if navigationAction.navigationType == .backForward,
+                let url,
+                scriptlets.reuseIfSameOrigin(for: url)
+            {
+                // Same-origin history traversal keeps the installed content
+                // rules and scriptlets without mutating WKUserContentController
+                // or running synchronous FFI inside decidePolicyFor.
+                decisionHandler(.allow)
+                return
+            }
             // `prepareToLoad` already prepared this exact app-initiated URL
             // right before calling `webView.load`, so avoid repeating it.
             let alreadyPrepared = url != nil && url == appInitiatedURL

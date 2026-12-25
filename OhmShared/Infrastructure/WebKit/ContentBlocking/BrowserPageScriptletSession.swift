@@ -27,6 +27,8 @@ final class BrowserPageScriptletSession {
     private let scriptlets: @MainActor (_ site: URL, _ document: URL) -> DocumentScriptlets
     /// The page's site, once it navigates.
     private var site: URL?
+    /// The origin whose main-frame scriptlets are currently installed.
+    private var appliedOrigin: SiteOrigin?
     /// What the main frame's document runs.
     private var installed: [WKUserScript] = []
     /// What the frames of each host the page has shown run.
@@ -50,11 +52,22 @@ final class BrowserPageScriptletSession {
 
     // MARK: - Actions - Navigation
 
+    /// True when `url` shares the origin whose scriptlets are already applied,
+    /// letting same-origin `.backForward` navigations skip FFI and controller
+    /// mutations.
+    func reuseIfSameOrigin(for url: URL) -> Bool {
+        guard let origin = SiteOrigin(url: url), origin == appliedOrigin else { return false }
+        site = url
+        return true
+    }
+
     /// Gives a main-frame navigation to `url` the scriptlets of its site before
     /// the page loads it. The scripts already installed stay when the site's
     /// scriptlets are the same, as between two pages of one site.
-    func navigating(to url: URL, in controller: WKUserContentController) {
+    func navigating(to url: URL, in controller: WKUserContentController, reuseIfSameOrigin: Bool = false) {
+        if reuseIfSameOrigin, self.reuseIfSameOrigin(for: url) { return }
         site = url
+        appliedOrigin = SiteOrigin(url: url)
         let wanted = scripts(scriptlets(url, url))
         // Scripts the controller no longer holds, as after something removed
         // its user scripts, are no longer installed.

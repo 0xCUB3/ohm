@@ -70,6 +70,7 @@ final class BrowserDesktopWebView: WKWebView {
         pattern: #"(?<=>)(\s*)([^<]*?)(\s*)(?=<)"#
     )
     private static let externalDragLifetime: TimeInterval = 2.0
+    private static let backSwipeEdgeReleaseDelay: Duration = .seconds(2)
 
     // MARK: - Variables
 
@@ -84,8 +85,12 @@ final class BrowserDesktopWebView: WKWebView {
     private var wheelGestureStart: TimeInterval?
     private var backSwipeIndicator: BackSwipeIndicator?
     private var restoreBackSwipeEdge: (() -> Void)?
+    private var backSwipeEdgeTimeout: Task<Void, Never>?
+    private var backSwipeWindowResignObserver: NSObjectProtocol?
     private var pendingExternalLinkDrag: (url: URL, label: String?)?
     private var pendingExternalLinkDragTime: TimeInterval = 0
+
+    var isBackSwiping: Bool { wheelGestureStart != nil || backSwipeIndicator != nil }
 
     private var webKitPageReference: OpaquePointer? {
         let selector = Self.pageReferenceSelector
@@ -118,6 +123,7 @@ final class BrowserDesktopWebView: WKWebView {
             pendingExternalLinkDrag = nil
             linkHover?.invalidate()
             linkDrag?.detach()
+            cancelBackSwipe()
         }
         onWindowChange?()
     }
@@ -244,9 +250,30 @@ final class BrowserDesktopWebView: WKWebView {
             guard self?.webKitPageReference == page else { return }
             edge.set(page, true)
         }
+        backSwipeEdgeTimeout?.cancel()
+        backSwipeEdgeTimeout = Task { @MainActor [weak self] in
+            do { try await Task.sleep(for: Self.backSwipeEdgeReleaseDelay) } catch { return }
+            self?.releaseBackSwipeEdge()
+        }
+        if let window {
+            if let existing = backSwipeWindowResignObserver {
+                NotificationCenter.default.removeObserver(existing)
+            }
+            backSwipeWindowResignObserver = NotificationCenter.default.addObserver(
+                forName: NSWindow.didResignKeyNotification, object: window, queue: .main
+            ) { [weak self] _ in
+                MainActor.assumeIsolated { self?.releaseBackSwipeEdge() }
+            }
+        }
     }
 
     private func releaseBackSwipeEdge() {
+        backSwipeEdgeTimeout?.cancel()
+        backSwipeEdgeTimeout = nil
+        if let observer = backSwipeWindowResignObserver {
+            NotificationCenter.default.removeObserver(observer)
+            backSwipeWindowResignObserver = nil
+        }
         restoreBackSwipeEdge?()
         restoreBackSwipeEdge = nil
     }

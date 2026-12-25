@@ -54,6 +54,7 @@ extension BrowserPage: WKNavigationDelegate {
         committedNavigationCount += 1
         // A new document drops the supplements that described the old one; a
         // return to history keeps the entries the person may go forward to.
+        webKitAdapter?.webKitPage.engine.documentDidCommit()
         navigationHistory.documentDidCommit(in: webView.backForwardList)
         refreshNavigationState()
         webKitAdapter?.webKitPage.resetAutomaticDownloads()
@@ -83,6 +84,7 @@ extension BrowserPage: WKNavigationDelegate {
         guard isCurrentNavigation(navigation),
             let redirectedURL = webView.url
         else { return }
+        webKitAdapter?.webKitPage.engine.recordAppInitiatedRedirect(redirectedURL)
         webKitAdapter?.reporter?.redirected(to: redirectedURL)
     }
 
@@ -102,10 +104,22 @@ extension BrowserPage: WKNavigationDelegate {
                 }
             }
         }
-        navigationDecider.decision(
-            for: navigationAction,
-            isAppInitiated: isAppInitiated(navigationAction)
-        ).apply(to: self, for: navigationAction, in: webView, decisionHandler: decisionHandler)
+        let isApp = isAppInitiated(navigationAction)
+        if navigationAction.targetFrame?.isMainFrame == true, isApp, let url = navigationAction.request.url {
+            webKitAdapter?.webKitPage.engine.recordAppInitiatedWebNavigation(url)
+        }
+        let decision =
+            !isApp && isAppInitiatedRedirect(navigationAction)
+            ? BrowserNavigationDecision.classify(
+                url: navigationAction.request.url,
+                hasTargetFrame: navigationAction.targetFrame != nil,
+                shouldPerformDownload: navigationAction.shouldPerformDownload,
+                isAppInitiated: false,
+                navigationType: navigationAction.navigationType,
+                isAppInitiatedRedirect: true
+            )
+            : navigationDecider.decision(for: navigationAction, isAppInitiated: isApp)
+        decision.apply(to: self, for: navigationAction, in: webView, decisionHandler: decisionHandler)
     }
 
     /// Where the pointer clicked the link `navigationAction` follows, for a
@@ -242,6 +256,7 @@ extension BrowserPage: WKNavigationDelegate {
 
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
         webKitAdapter?.webKitPage.engine.cancelPendingRestoreReload()
+        webKitAdapter?.webKitPage.engine.clearAppInitiatedRedirect()
         faviconSession?.invalidate()
         invalidateFindDocument()
         translation.reset()
@@ -272,22 +287,32 @@ extension BrowserPage: WKNavigationDelegate {
         guard isCurrentNavigation(navigation) else { return }
         activeNavigation = nil
         let committedNavigation = committedNavigationCount
-        Task { @MainActor [weak self, weak webView] in
-            guard let self, let webView else { return }
-            let documentTitle = try? await webView.evaluateJavaScript("document.title") as? String
-            // A move within the document while its title was read, such as a
-            // script router's first `replaceState`, belongs to this load,
-            // which finishes where the document is now.
-            guard self.activeNavigation == nil,
+        let finish: @MainActor (String?) -> Void = { [weak self, weak webView] title in
+            guard let self, let webView,
+                self.activeNavigation == nil,
                 self.committedNavigationCount == committedNavigation,
                 let finishedURL = webView.url
             else { return }
-            let title = documentTitle?.isEmpty == false ? documentTitle : webView.title
             self.completedNavigationCount += 1
             // The page keeps a clear under-page colour until its first load
             // finishes, so it follows the count once the count has moved.
             self.updateUnderPageBackground()
             self.webKitAdapter?.reporter?.finished(finishedURL, title: title)
+        }
+        if let cachedTitle = webView.title, !cachedTitle.isEmpty {
+            finish(cachedTitle)
+        } else {
+            Task { @MainActor [weak self, weak webView] in
+                guard let self, let webView else { return }
+                let documentTitle = try? await webView.evaluateJavaScript("document.title") as? String
+                // A move within the document while its title was read, such as a
+                // script router's first `replaceState`, belongs to this load,
+                // which finishes where the document is now.
+                guard self.activeNavigation == nil,
+                    self.committedNavigationCount == committedNavigation
+                else { return }
+                finish(documentTitle?.isEmpty == false ? documentTitle : webView.title)
+            }
         }
         mediaSessionCoordinator?.didFinishNavigation()
         refreshFavicon()
@@ -308,6 +333,7 @@ extension BrowserPage: WKNavigationDelegate {
         withError error: any Error
     ) {
         webKitAdapter?.webKitPage.engine.cancelPendingRestoreReload()
+        webKitAdapter?.webKitPage.engine.clearAppInitiatedRedirect()
         if isCurrentNavigation(navigation) {
             linkHover?.didFailNavigation()
             linkDrag?.didFinishNavigation()
@@ -326,6 +352,7 @@ extension BrowserPage: WKNavigationDelegate {
         withError error: any Error
     ) {
         webKitAdapter?.webKitPage.engine.cancelPendingRestoreReload()
+        webKitAdapter?.webKitPage.engine.clearAppInitiatedRedirect()
         if isCurrentNavigation(navigation) {
             linkHover?.didFailNavigation()
             linkDrag?.didFinishNavigation()

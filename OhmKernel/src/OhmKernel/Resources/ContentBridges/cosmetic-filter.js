@@ -48,7 +48,7 @@
   // it is hidden before it is seen, and later names are gathered for a moment.
   const openingTime = 1000;
   let openUntil = 0;
-  let sendTimer = 0, proceduralTimer = 0, sweepTimer = 0, sheet = null, observer = null, inserted = 0;
+  let sendTimer = 0, proceduralTimer = 0, sweepTimer = 0, freshTimer = 0, sheet = null, observer = null, inserted = 0;
   // Whether the survey looked at an element, saw one or text removed,
   // or saw an ad label arrive since it last asked for a sweep.
   let sweepDue = false;
@@ -360,8 +360,15 @@
     if (root) { look(root); roots.push(root); }
     observer = new MutationObserver(observed);
     observer.observe(document, watched);
-    // A page that moves within itself starts afresh.
-    const fresh = () => { sawHidden(); wake(); };
+    // A page that moves within itself starts afresh; coalesce back-to-back
+    // popstate and currententrychange events into one survey.
+    const fresh = () => {
+      if (freshTimer || stopped) return;
+      freshTimer = setTimeout(() => {
+        freshTimer = 0;
+        if (!stopped) { sawHidden(); wake(); }
+      }, 50);
+    };
     addEventListener("popstate", fresh);
     try { globalThis.navigation?.addEventListener("currententrychange", fresh); } catch (_) {}
     openUntil = performance.now() + openingTime;
@@ -791,6 +798,8 @@
     clearTimeout(pendingRetry);
     clearTimeout(proceduralTimer);
     clearTimeout(sweepTimer);
+    clearTimeout(freshTimer);
+    freshTimer = 0;
   }
 
   // Looks at the whole live document again, in budgeted slices, so every

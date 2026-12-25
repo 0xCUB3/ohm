@@ -99,6 +99,71 @@ final class BrowserNavigationPolicyTests: XCTestCase {
         )
     }
 
+    func testAppInitiatedRedirectProtectsWebLoadsWithoutWideningFileScheme() throws {
+        let youtubeRoot = try XCTUnwrap(URL(string: "https://youtube.com/"))
+        let youtubeWWW = try XCTUnwrap(URL(string: "https://www.youtube.com/"))
+        let evilURL = try XCTUnwrap(URL(string: "https://evil.example/"))
+        let fileURL = URL(fileURLWithPath: "/tmp/ohm-redirect-fixture.html")
+
+        XCTAssertTrue(BrowserNavigationDecision.sameRegistrableSite(youtubeWWW, as: youtubeRoot))
+        XCTAssertFalse(BrowserNavigationDecision.sameRegistrableSite(evilURL, as: youtubeRoot))
+        XCTAssertFalse(BrowserNavigationDecision.sameRegistrableSite(fileURL, as: youtubeRoot))
+        XCTAssertEqual(
+            BrowserNavigationDecision.classify(
+                url: youtubeWWW,
+                hasTargetFrame: true,
+                shouldPerformDownload: true,
+                isAppInitiated: false,
+                navigationType: .other,
+                isAppInitiatedRedirect: true
+            ),
+            .allow
+        )
+        XCTAssertEqual(
+            BrowserNavigationDecision.classify(
+                url: fileURL,
+                hasTargetFrame: true,
+                shouldPerformDownload: false,
+                isAppInitiated: false,
+                navigationType: .other,
+                isAppInitiatedRedirect: true
+            ),
+            .blockScheme
+        )
+    }
+
+    @MainActor
+    func testNavigationHistoryDocumentDidCommitPreservesRetainedEntriesAndIdentities() async throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("ohm-nav-history-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let firstURL = directory.appendingPathComponent("one.html")
+        let secondURL = directory.appendingPathComponent("two.html")
+        try Data("<title>One</title>".utf8).write(to: firstURL)
+        try Data("<title>Two</title>".utf8).write(to: secondURL)
+
+        let webView = WKWebView(frame: .init(x: 0, y: 0, width: 320, height: 240))
+        let waiter = NavigationCommitWaiter()
+        webView.navigationDelegate = waiter
+
+        webView.loadFileURL(firstURL, allowingReadAccessTo: directory)
+        try await waiter.waitForFinish()
+        var history = BrowserPageNavigationHistory()
+        history.synchronize(with: webView.backForwardList)
+        let firstItem = try XCTUnwrap(webView.backForwardList.currentItem)
+        let firstEntryID = try XCTUnwrap(history.reported?.entries.first?.id)
+        history.recordLink(to: secondURL, in: webView.backForwardList)
+
+        webView.loadFileURL(secondURL, allowingReadAccessTo: directory)
+        try await waiter.waitForFinish()
+        history.documentDidCommit(in: webView.backForwardList)
+
+        XCTAssertTrue(history.backItems.contains { $0 === firstItem })
+        XCTAssertTrue(history.item(firstEntryID) === firstItem)
+        XCTAssertEqual(history.reported?.entries.first?.id, firstEntryID)
+    }
+
     func testMainFrameHTMLResponseDisplaysUnlessServerRequestsAttachment() throws {
         let youtubeURL = try XCTUnwrap(URL(string: "https://www.youtube.com/"))
         let htmlResponse = try XCTUnwrap(
@@ -362,4 +427,30 @@ private final class StubNewWindowNavigationAction: WKNavigationAction,
     override var navigationType: WKNavigationType { stubNavigationType }
     override var targetFrame: WKFrameInfo? { nil }
     var browserSourceOrigin: SiteOrigin? { nil }
+}
+
+@MainActor
+private final class NavigationCommitWaiter: NSObject, WKNavigationDelegate {
+    private var continuation: CheckedContinuation<Void, Error>?
+
+    func waitForFinish() async throws {
+        try await withCheckedThrowingContinuation { continuation = $0 }
+    }
+
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        continuation?.resume()
+        continuation = nil
+    }
+
+    func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+        continuation?.resume(throwing: error)
+        continuation = nil
+    }
+
+    func webView(
+        _ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error
+    ) {
+        continuation?.resume(throwing: error)
+        continuation = nil
+    }
 }

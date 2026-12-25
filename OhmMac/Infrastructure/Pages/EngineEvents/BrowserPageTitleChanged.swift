@@ -4,6 +4,5 @@ struct BrowserPageTitleChanged: BrowserPageEngineEvent {
 
     func apply(to page: BrowserPage) {
         page.mediaSessionCoordinator?.ownerTitleDidChange()
-        page.refreshNavigationState()
     }
 }

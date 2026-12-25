@@ -32,16 +32,34 @@ enum WebKitRestoredTraversalBridge {
           }
           const addListener = EventTarget.prototype.addEventListener;
           const removeListener = EventTarget.prototype.removeEventListener;
-          // The traversal WebKit announced last, until its popstate. A
-          // traversal the site cancels sends none, so its announcement ends
-          // with it.
+          const normalizeURL = (raw) => {
+            try {
+              const parsed = new URL(raw, location.href);
+              parsed.hash = "";
+              return parsed.href;
+            } catch (_) {
+              return raw;
+            }
+          };
+          let restoredKeys = null;
+          const ensureRestoredKeys = () => {
+            if (!restoredKeys) {
+              try {
+                restoredKeys = new Set(navigation.entries().map((entry) => entry.key));
+              } catch (_) {
+                restoredKeys = new Set();
+              }
+            }
+            return restoredKeys;
+          };
+          let lastURL = normalizeURL(location.href);
           let announced = null;
           let replaying = false;
           addListener.call(navigation, "navigate", (event) => {
             if (event.navigationType !== "traverse") {
               return;
             }
-            const traversal = { url: event.destination.url };
+            const traversal = { url: normalizeURL(event.destination.url) };
             announced = traversal;
             addListener.call(event.signal, "abort", () => {
               if (announced === traversal) {
@@ -49,8 +67,11 @@ enum WebKitRestoredTraversalBridge {
               }
             });
           });
-          // Ends a replay, whether or not its navigate event came: navigate()
-          // can refuse without one, as in a document that is unloading.
+          addListener.call(navigation, "currententrychange", () => {
+            if (!replaying) {
+              lastURL = normalizeURL(location.href);
+            }
+          });
           let keepInDocument = null;
           const finish = () => {
             replaying = false;
@@ -61,27 +82,27 @@ enum WebKitRestoredTraversalBridge {
           };
           const cleanup = new MessageChannel();
           cleanup.port1.onmessage = finish;
-          let missedEntry = null;
+          let missed = null;
           const replay = () => {
-            const entry = missedEntry;
-            missedEntry = null;
-            // A popstate listener may have moved the page on, or kept classic
-            // state on the entry, since the move was missed.
-            if (replaying || !entry || navigation.currentEntry?.id !== entry || history.state !== null) {
+            const target = missed;
+            missed = null;
+            const current = navigation.currentEntry;
+            if (
+              replaying || !target || !current || current.id !== target.id
+              || history.state !== null || navigation.transition
+              || normalizeURL(location.href) !== target.url
+              || !ensureRestoredKeys().has(current.key)
+            ) {
               return;
             }
             const destination = location.href;
-            // Only the replay's own event: a replace to the address replayed.
             keepInDocument = (event) => {
-              if (!replaying || event.navigationType !== "replace" || event.destination.url !== destination) {
+              if (!replaying || event.navigationType !== "replace" || normalizeURL(event.destination.url) !== target.url) {
                 return;
               }
               finish();
               if (event.canIntercept) {
-                // The replay stands in for a traversal, whose scroll WebKit
-                // already restored and whose focus the page already moved; a
-                // replace would scroll to the top and reset focus.
-                event.intercept({ scroll: "manual", focusReset: "manual" });
+                event.intercept();
               } else {
                 event.preventDefault();
               }
@@ -90,7 +111,7 @@ enum WebKitRestoredTraversalBridge {
             replaying = true;
             let state;
             try {
-              state = navigation.currentEntry?.getState();
+              state = current.getState();
             } catch (_) {}
             try {
               const result = navigation.navigate(destination, { history: "replace", state });
@@ -99,15 +120,20 @@ enum WebKitRestoredTraversalBridge {
             } catch (_) {}
             cleanup.port2.postMessage(null);
           };
-          // The replay waits for every popstate listener to run, in a task of
-          // its own that timer throttling in a page out of sight never delays.
           const channel = new MessageChannel();
           channel.port1.onmessage = replay;
-          addListener.call(globalThis, "popstate", () => {
-            const missed = announced?.url !== location.href;
+          addListener.call(globalThis, "popstate", (event) => {
+            const currentURL = normalizeURL(location.href);
+            const sameDocument = currentURL === lastURL;
+            lastURL = currentURL;
+            const wasMissed = !sameDocument && announced?.url !== currentURL;
             announced = null;
-            if (missed && history.state === null) {
-              missedEntry = navigation.currentEntry?.id ?? null;
+            const current = navigation.currentEntry;
+            if (
+              wasMissed && !event.defaultPrevented && event.state === null && history.state === null
+              && !navigation.transition && current && ensureRestoredKeys().has(current.key)
+            ) {
+              missed = { id: current.id, url: currentURL };
               channel.port2.postMessage(null);
             }
           });
@@ -116,6 +142,10 @@ enum WebKitRestoredTraversalBridge {
 
     // MARK: - Actions - Installing
 
+    #if os(macOS)
+        private static let removeUserScriptSelector = NSSelectorFromString("_removeUserScript:")
+    #endif
+
     private static let userScript = WKUserScript(
         source: source, injectionTime: .atDocumentStart, forMainFrameOnly: true, in: contentWorld)
 
@@ -123,5 +153,20 @@ enum WebKitRestoredTraversalBridge {
     /// restores saved history, so the restored document runs it from its start.
     static func install(in userContentController: WKUserContentController) {
         userContentController.addUserScript(userScript)
+    }
+
+    /// Removes the bridge once the web view leaves its restored history.
+    static func remove(from userContentController: WKUserContentController) {
+        #if os(macOS)
+            if userContentController.responds(to: removeUserScriptSelector) {
+                userContentController.perform(removeUserScriptSelector, with: userScript)
+                return
+            }
+        #endif
+        let others = userContentController.userScripts.filter { $0 !== userScript }
+        guard others.count != userContentController.userScripts.count else { return }
+        userContentController.removeAllUserScripts()
+        let kept = userContentController.userScripts
+        others.filter { script in !kept.contains { $0 === script } }.forEach(userContentController.addUserScript)
     }
 }

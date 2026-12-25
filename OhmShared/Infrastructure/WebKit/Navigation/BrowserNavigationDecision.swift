@@ -21,6 +21,7 @@ struct BrowserNavigationDecision: Equatable, Sendable {
         _, _, _, decisionHandler in
         decisionHandler(.cancel)
     }
+    private static let multiPartTLDSuffixes: Set<String> = ["co", "com", "org", "net", "gov", "edu", "ac"]
 
     // MARK: - Types
 
@@ -79,11 +80,13 @@ struct BrowserNavigationDecision: Equatable, Sendable {
         hasTargetFrame: Bool,
         shouldPerformDownload: Bool,
         isAppInitiated: Bool = false,
-        navigationType: WKNavigationType = .other
+        navigationType: WKNavigationType = .other,
+        isAppInitiatedRedirect: Bool = false
     ) -> BrowserNavigationDecision {
         // The scheme is settled first: a `mailto:` link with `target="_blank"`
         // belongs to the mail client, not to a new Ohm tab, and a scheme Ohm
         // refuses must not become a download either.
+        // Only strict `isAppInitiated` may authorize non-web schemes such as `file:`.
         switch SchemeHandling.disposition(
             for: url,
             isAppInitiated: isAppInitiated
@@ -99,12 +102,12 @@ struct BrowserNavigationDecision: Equatable, Sendable {
         }
         // Only explicit link clicks (including local `file:` documents with
         // `<a download>`) and web-initiated programmatic downloads honor
-        // `shouldPerformDownload`. App-initiated loads, reloads, and history
-        // traversals must never download a page if Option is held or WebKit
-        // tags the action for download.
+        // `shouldPerformDownload`. App-initiated loads, redirects from them,
+        // reloads, and history traversals must never download a page.
         let allowsActionDownload =
             navigationType == .linkActivated
-            || (!isAppInitiated && navigationType != .backForward && navigationType != .reload)
+            || (!isAppInitiated && !isAppInitiatedRedirect
+                && navigationType != .backForward && navigationType != .reload)
         if shouldPerformDownload && allowsActionDownload {
             return .download
         }
@@ -112,6 +115,31 @@ struct BrowserNavigationDecision: Equatable, Sendable {
             return .openInNewTab(url)
         }
         return .allow
+    }
+
+    /// True when two web URLs share the same registrable domain (for example
+    /// `youtube.com` and `www.youtube.com`).
+    static func sameRegistrableSite(_ lhs: URL, as rhs: URL) -> Bool {
+        guard lhs.webScheme != nil, rhs.webScheme != nil,
+            let lhsDomain = registrableDomain(of: lhs),
+            let rhsDomain = registrableDomain(of: rhs)
+        else { return false }
+        return lhsDomain == rhsDomain
+    }
+
+    private static func registrableDomain(of url: URL) -> String? {
+        guard let host = url.host()?.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: ".")),
+            !host.isEmpty
+        else { return nil }
+        let labels = host.split(separator: ".")
+        guard labels.count >= 2 else { return host }
+        if labels.count >= 3,
+            let last = labels.last, last.count == 2,
+            multiPartTLDSuffixes.contains(String(labels[labels.count - 2]))
+        {
+            return labels.suffix(3).joined(separator: ".")
+        }
+        return labels.suffix(2).joined(separator: ".")
     }
 
     /// Answers WebKit for `navigationAction` on `page`.

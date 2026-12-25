@@ -29,6 +29,7 @@ final class BrowserWebKitPageAdapter: BrowserPageEngineAdapter {
     private(set) var reporter: EnginePageReporter?
     /// The document's address as WebKit last published it.
     private var documentURL: URL?
+    private var lastObservedTitle: String?
     let contentRuleSession: BrowserPageContentRuleSession
     var geolocationCoordinator: BrowserGeolocationCoordinator?
     private let geolocationService: any BrowserGeolocationServicing
@@ -237,6 +238,7 @@ final class BrowserWebKitPageAdapter: BrowserPageEngineAdapter {
         observations.removeAll()
         activeNavigation = nil
         documentURL = nil
+        lastObservedTitle = nil
         page.removeGeolocationRequests()
         geolocationCoordinator = nil
         reporter = nil
@@ -309,10 +311,13 @@ final class BrowserWebKitPageAdapter: BrowserPageEngineAdapter {
             }
         )
         observations.append(
-            webView.observe(\.title, options: [.initial, .new]) { [weak self] _, _ in
+            webView.observe(\.title, options: [.initial, .new]) { [weak self] webView, _ in
+                let title = webView.title
                 MainActor.assumeIsolated {
-                    self?.page?.receive(BrowserPageTitleChanged())
-                    self?.reporter?.titleChanged()
+                    guard let self, title != self.lastObservedTitle else { return }
+                    self.lastObservedTitle = title
+                    self.page?.receive(BrowserPageTitleChanged())
+                    self.reporter?.titleChanged()
                 }
             }
         )

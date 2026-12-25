@@ -11,6 +11,22 @@ enum BrowserVisitedLinkStyler {
     }
 
     #if os(macOS)
+        private final class ScannedDocument {
+            weak var item: WKBackForwardListItem?
+            let url: String
+
+            init(item: WKBackForwardListItem?, url: String) {
+                self.item = item
+                self.url = url
+            }
+
+            func matches(item: WKBackForwardListItem?, url: String) -> Bool {
+                guard let current = item, let previous = self.item else { return false }
+                return previous === current && self.url == url
+            }
+        }
+
+        private static let lastScannedDocument = NSMapTable<WKWebView, ScannedDocument>.weakToStrongObjects()
         /// Each Space's visited links, which all its pages color by, so a new tab doesn't fill a store of its own.
         private static var stores: [UUID: NSObject] = [:]
 
@@ -50,10 +66,12 @@ enum BrowserVisitedLinkStyler {
             }
             let addresses = history.prefix(maximumVisitedURLCount).map(\.url)
             let gone = known.addresses.subtracting(addresses)
+            var storeReset = false
             if !gone.isEmpty, !gone.isSubset(of: history.dropFirst(maximumVisitedURLCount).map(\.url)) {
                 store.removeAll()
                 known.addresses.removeAll()
                 known.normalized.removeAll()
+                storeReset = true
             }
             let new = addresses.filter { known.addresses.insert($0).inserted }
             if !new.isEmpty {
@@ -65,6 +83,15 @@ enum BrowserVisitedLinkStyler {
                 store.add(kept.compactMap(URL.init(string:)))
             }
             guard !known.normalized.isEmpty else { return }
+            let currentItem = webView.backForwardList.currentItem
+            let currentURL = pageURL.absoluteString
+            if new.isEmpty, !storeReset,
+                let lastScan = lastScannedDocument.object(forKey: webView),
+                lastScan.matches(item: currentItem, url: currentURL)
+            {
+                return
+            }
+            lastScannedDocument.setObject(ScannedDocument(item: currentItem, url: currentURL), forKey: webView)
             let variants =
                 (try? await webView.callAsyncJavaScript(
                     pageURLVariantScript, arguments: [:], in: nil, contentWorld: contentWorld)) as? [[String]]
