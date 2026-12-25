@@ -803,26 +803,41 @@ struct OrbitMacShellView: View {
             return false
         }
         let ext = shot.format == .png ? "png" : "jpg"
+        let data = shot.data
         let folder = FileManager.default.temporaryDirectory
             .appending(path: "Ohm Ask Attachments/\(UUID().uuidString)", directoryHint: .isDirectory)
         let file = folder.appending(path: "Device Screenshot.\(ext)")
-        do {
-            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-            try shot.data.write(to: file, options: .atomic)
-        } catch {
-            try? FileManager.default.removeItem(at: folder)
-            model.chrome.showNotice(
-                BrowserNotice(
-                    message: String(localized: "Couldn’t save simulator screenshot."),
-                    systemImage: "exclamationmark.triangle"
-                )
-            )
-            return false
+        let spaceID = model.browser.shownSpace?.id
+        let chatID = currentChatID ?? spaceID
+        let writeTask = Task.detached(priority: .userInitiated) { () -> Bool in
+            do {
+                try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+                try data.write(to: file, options: .atomic)
+                return true
+            } catch {
+                try? FileManager.default.removeItem(at: folder)
+                return false
+            }
         }
-        if canShowAskDrawer, !isAskDrawerVisible { toggleAskDrawer() }
-        let chatID = currentChatID ?? model.browser.shownSpace?.id
-        ask.setAttachments(ask.attachments(for: chatID) + [BrowserAskAttachment(fileURL: file)], for: chatID)
-        askFocusRequest &+= 1
+        Task { @MainActor in
+            let wrote = await writeTask.value
+            guard wrote else {
+                model.chrome.showNotice(
+                    BrowserNotice(
+                        message: String(localized: "Couldn’t save simulator screenshot."),
+                        systemImage: "exclamationmark.triangle"
+                    )
+                )
+                return
+            }
+            guard canUseAsk, model.browser.shownSpace?.id == spaceID else {
+                Task.detached(priority: .utility) { try? FileManager.default.removeItem(at: folder) }
+                return
+            }
+            if canShowAskDrawer, !isAskDrawerVisible { toggleAskDrawer() }
+            ask.setAttachments(ask.attachments(for: chatID) + [BrowserAskAttachment(fileURL: file)], for: chatID)
+            askFocusRequest &+= 1
+        }
         return true
     }
 }
@@ -1326,7 +1341,15 @@ private struct SidebarPageCard: ViewModifier {
         let shape = RoundedRectangle(cornerRadius: enabled ? 10 : 0, style: .continuous)
         content
             .clipShape(shape)
-            .shadow(color: enabled ? OrbitTokens.webCardShadow(for: colorScheme) : .clear, radius: 4, y: 1)
+            .background {
+                if enabled {
+                    shape
+                        .fill(Color(nsColor: .windowBackgroundColor))
+                        .shadow(color: OrbitTokens.webCardShadow(for: colorScheme), radius: 4, y: 1)
+                        .allowsHitTesting(false)
+                        .accessibilityHidden(true)
+                }
+            }
             .padding(enabled ? [.vertical, .trailing] : [], Self.margin)
             .background {
                 if enabled { OrbitVisualEffectRepresentable(material: .sidebar, blendingMode: .behindWindow) }

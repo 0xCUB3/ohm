@@ -43,14 +43,22 @@ final class OrbitFaviconCache {
     private static let rgbColorSpace = CGColorSpaceCreateDeviceRGB()
     private static let decodedCostLimit = 8 << 20
     private static let rawCostLimit = 4 << 20
+    private static let darkMarkLimit = 256
+    private static let darkMarkThumbnailSize = 32
+    #if os(macOS)
+        private static let defaultScale: CGFloat = 2
+    #else
+        private static let defaultScale: CGFloat = 3
+    #endif
     private static var isLoaded = false
 
     // MARK: - Variables
 
     private let cache = NSCache<CacheKey, OrbitPlatformImage>()
     private let rawCache = NSCache<NSData, OrbitPlatformImage>()
-    /// Whether each icon is a dark mark on nothing, which a dark tab swallows.
-    private var darkMarks: [BrowserFaviconPayloadIdentity: Bool] = [:]
+    /// Whether each icon is a dark mark on nothing, which a dark tab swallows, with an LRU access tick.
+    private var darkMarks: [BrowserFaviconPayloadIdentity: (isDark: Bool, tick: UInt64)] = [:]
+    private var darkMarkTick: UInt64 = 0
 
     // MARK: - Initializers
 
@@ -62,11 +70,14 @@ final class OrbitFaviconCache {
         Self.isLoaded = true
     }
 
+    // MARK: - Actions
+
     /// Drops decoded favicons and lightness cache under critical memory pressure.
     func relieveMemoryPressure() {
         cache.removeAllObjects()
         rawCache.removeAllObjects()
         darkMarks.removeAll()
+        darkMarkTick = 0
     }
 
     /// Relieves memory pressure without instantiating the cache if unused.
@@ -75,35 +86,67 @@ final class OrbitFaviconCache {
         shared.relieveMemoryPressure()
     }
 
-    // MARK: - Actions
-
-    func image(for icon: FaviconAssets.Image, targetPoints: CGFloat = 18) -> OrbitPlatformImage? {
-        let pixelSize = max(1, Int(ceil(targetPoints * 3)))
+    func image(
+        for icon: FaviconAssets.Image, targetPoints: CGFloat = 18, scale: CGFloat? = nil
+    ) -> OrbitPlatformImage? {
+        let pixelSize = max(1, Int(ceil(targetPoints * max(1, scale ?? Self.defaultScale))))
         let key = CacheKey(identity: icon.identity, pixelSize: pixelSize)
         if let cached = cache.object(forKey: key) {
             return cached
         }
-        guard let decoded = decodeImage(data: icon.data, targetPixelSize: pixelSize) else {
+        guard let (decoded, cgImage) = decodeImage(data: icon.data, targetPixelSize: pixelSize) else {
             return nil
         }
-        cache.setObject(decoded, forKey: key, cost: Self.imageCost(decoded))
+        if darkMarks[icon.identity] == nil, let cgImage {
+            setDarkMark(Self.isDarkMark(cgImage), for: icon.identity)
+        }
+        let cost = cgImage.map { $0.bytesPerRow * $0.height } ?? Self.imageCost(decoded)
+        cache.setObject(decoded, forKey: key, cost: cost)
         return decoded
     }
 
     /// Whether `icon` is a dark mark on nothing, which needs something light
     /// behind it in dark mode, as Safari gives it.
     func isDarkMark(_ icon: FaviconAssets.Image) -> Bool {
-        if let known = darkMarks[icon.identity] { return known }
-        if darkMarks.count >= cache.countLimit { darkMarks = [:] }
+        if let known = darkMarks[icon.identity] {
+            if known.tick != darkMarkTick {
+                darkMarkTick &+= 1
+                darkMarks[icon.identity] = (isDark: known.isDark, tick: darkMarkTick)
+            }
+            return known.isDark
+        }
         let isDark = Self.isDarkMark(icon.data)
-        darkMarks[icon.identity] = isDark
+        setDarkMark(isDark, for: icon.identity)
         return isDark
     }
 
+    private func setDarkMark(_ isDark: Bool, for identity: BrowserFaviconPayloadIdentity) {
+        if darkMarks[identity] == nil, darkMarks.count >= Self.darkMarkLimit {
+            let ticks = darkMarks.values.map(\.tick).sorted()
+            let cutoff = ticks[ticks.count / 2]
+            darkMarks = darkMarks.filter { $0.value.tick >= cutoff }
+        }
+        darkMarkTick &+= 1
+        darkMarks[identity] = (isDark: isDark, tick: darkMarkTick)
+    }
+
     private static func isDarkMark(_ data: Data) -> Bool {
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil) else { return false }
+        let bestIndex = bestFrameIndex(in: source, targetPixelSize: darkMarkThumbnailSize)
+        let options: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceThumbnailMaxPixelSize: darkMarkThumbnailSize,
+        ]
+        guard let image = CGImageSourceCreateThumbnailAtIndex(source, bestIndex, options as CFDictionary) else {
+            return false
+        }
+        return isDarkMark(image)
+    }
+
+    private static func isDarkMark(_ image: CGImage) -> Bool {
         let side = 16
-        guard let source = CGImageSourceCreateWithData(data as CFData, nil),
-            let image = CGImageSourceCreateImageAtIndex(source, 0, nil),
+        guard
             let context = CGContext(
                 data: nil, width: side, height: side, bitsPerComponent: 8, bytesPerRow: side * 4,
                 space: rgbColorSpace, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
@@ -145,9 +188,9 @@ final class OrbitFaviconCache {
         #endif
     }
 
-    private func decodeImage(data: Data, targetPixelSize: Int) -> OrbitPlatformImage? {
+    private func decodeImage(data: Data, targetPixelSize: Int) -> (OrbitPlatformImage, CGImage?)? {
         if let source = CGImageSourceCreateWithData(data as CFData, nil) {
-            let bestIndex = bestFrameIndex(in: source, targetPixelSize: targetPixelSize)
+            let bestIndex = Self.bestFrameIndex(in: source, targetPixelSize: targetPixelSize)
             let options: [CFString: Any] = [
                 kCGImageSourceCreateThumbnailFromImageAlways: true,
                 kCGImageSourceCreateThumbnailWithTransform: true,
@@ -156,16 +199,23 @@ final class OrbitFaviconCache {
             ]
             if let cgImage = CGImageSourceCreateThumbnailAtIndex(source, bestIndex, options as CFDictionary) {
                 #if os(macOS)
-                    return NSImage(cgImage: cgImage, size: NSSize(width: cgImage.width, height: cgImage.height))
+                    let image = NSImage(cgImage: cgImage, size: NSSize(width: cgImage.width, height: cgImage.height))
+                    return (image, cgImage)
                 #else
-                    return UIImage(cgImage: cgImage)
+                    return (UIImage(cgImage: cgImage), cgImage)
                 #endif
             }
         }
-        return OrbitPlatformImage(data: data)
+        guard let image = OrbitPlatformImage(data: data) else { return nil }
+        #if os(macOS)
+            let cgImage = image.cgImage(forProposedRect: nil, context: nil, hints: nil)
+        #else
+            let cgImage = image.cgImage
+        #endif
+        return (image, cgImage)
     }
 
-    private func bestFrameIndex(in source: CGImageSource, targetPixelSize: Int) -> Int {
+    private static func bestFrameIndex(in source: CGImageSource, targetPixelSize: Int) -> Int {
         let count = CGImageSourceGetCount(source)
         guard count > 1 else { return 0 }
 
@@ -206,6 +256,7 @@ struct OrbitTabFaviconView: View {
     var cornerRadius: CGFloat = 4
     var isLoading: Bool = false
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.displayScale) private var displayScale
     /// The symbols a tab begins with, which nobody chose: a page's, and the Start Page's, now and before, which a tab
     /// that went from there to a site still has.
     private static let defaultSymbols: Set<String> = ["globe", "star", "flag.fill"]
@@ -234,7 +285,7 @@ struct OrbitTabFaviconView: View {
             if isLoading {
                 OrbitQuietProgressRing(size: min(14, size - 2))
             } else if let icon = favicons.icon(of: tab.id),
-                let image = OrbitFaviconCache.shared.image(for: icon, targetPoints: size)
+                let image = OrbitFaviconCache.shared.image(for: icon, targetPoints: size, scale: displayScale)
             {
                 platformImage(image)
                     .resizable()

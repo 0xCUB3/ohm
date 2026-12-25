@@ -30,7 +30,8 @@ struct OrbitFadingTitle: View {
     private static let closeFade: CGFloat = 16
     private static let closeClear: CGFloat = 14
     private static let maxCachedWidths = 512
-    @MainActor private static var widthCache: [WidthKey: CGFloat] = [:]
+    @MainActor private static var widthCache: [WidthKey: (width: CGFloat, tick: UInt64)] = [:]
+    @MainActor private static var widthCacheTick: UInt64 = 0
 
     // MARK: - Variables
 
@@ -57,10 +58,21 @@ struct OrbitFadingTitle: View {
                     .weight
                 ] as? CGFloat ?? 0 > 0.1
         )
-        if let cached = widthCache[key] { return cached }
+        if let cached = widthCache[key] {
+            if cached.tick != widthCacheTick {
+                widthCacheTick &+= 1
+                widthCache[key] = (width: cached.width, tick: widthCacheTick)
+            }
+            return cached.width
+        }
         let width = (text as NSString).size(withAttributes: [.font: font]).width
-        if widthCache.count >= maxCachedWidths { widthCache.removeAll(keepingCapacity: true) }
-        widthCache[key] = width
+        if widthCache.count >= maxCachedWidths {
+            let ticks = widthCache.values.map(\.tick).sorted()
+            let cutoff = ticks[ticks.count / 2]
+            widthCache = widthCache.filter { $0.value.tick >= cutoff }
+        }
+        widthCacheTick &+= 1
+        widthCache[key] = (width: width, tick: widthCacheTick)
         return width
     }
 

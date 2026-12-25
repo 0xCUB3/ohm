@@ -10,8 +10,16 @@ enum OrbitSidebarMetrics {
     static let rowHeight: CGFloat = 34
     static let rowSpacing: CGFloat = 2
     static let rowRadius: CGFloat = 10
+    static let folderIndent: CGFloat = 14
     static let titleFont = Font.system(size: 13, weight: .regular)
     static let rowShape = RoundedRectangle(cornerRadius: rowRadius, style: .continuous)
+}
+
+private struct FlattenedSidebarItem: Identifiable {
+    let row: SidebarRow
+    let depth: Int
+
+    var id: UUID { row.id }
 }
 
 @MainActor
@@ -43,6 +51,7 @@ struct OrbitSidebarView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var pageID: UUID?
     @State private var swipeOrigin: UUID?
+    @State private var listWidth: CGFloat?
 
     private var spaces: [SpaceModel] { visibleSpaces(in: model.browser) }
     private var activeID: UUID? { model.browser.shownSpace?.id }
@@ -129,6 +138,9 @@ struct OrbitSidebarView: View {
         let activeSplitTabIDs: Set<UUID> = cards.count > 1 ? Set(cards.map(\.id)) : []
         let savedRows = space.sidebar.section(.saved).rows
         let currentRows = space.sidebar.section(.current).rows
+        var visitedFolders: Set<UUID> = []
+        let savedItems = Self.flattenRows(savedRows, in: space, visitedFolders: &visitedFolders)
+        let currentItems = Self.flattenRows(currentRows, in: space, visitedFolders: &visitedFolders)
         let pins = space.shownPins
         var hasher = Hasher()
         hashIDs(savedRows, into: &hasher)
@@ -141,26 +153,81 @@ struct OrbitSidebarView: View {
                     favoritesGrid(pins: pins, in: space, selectedTabID: selectedTabID).padding(.vertical, 4)
                 }
                 spacePicker(space)
-                if !savedRows.isEmpty {
-                    OrbitSidebarRowList(
-                        rows: savedRows, space: space, model: model,
-                        selectedTabID: selectedTabID, activeSplitTabIDs: activeSplitTabIDs)
+                ForEach(savedItems) { item in
+                    sidebarItemView(
+                        item, space: space, selectedTabID: selectedTabID, activeSplitTabIDs: activeSplitTabIDs)
                 }
                 if !pins.isEmpty || !savedRows.isEmpty {
                     OrbitTabTrailingDropZone(axis: .vertical, placement: .saved, space: space, model: model, length: 20)
                         .overlay { sidebarSeparator }
                 }
                 newTabRow
-                OrbitSidebarRowList(
-                    rows: currentRows, space: space, model: model,
-                    selectedTabID: selectedTabID, activeSplitTabIDs: activeSplitTabIDs)
+                ForEach(currentItems) { item in
+                    sidebarItemView(
+                        item, space: space, selectedTabID: selectedTabID, activeSplitTabIDs: activeSplitTabIDs)
+                }
                 OrbitTabTrailingDropZone(axis: .vertical, placement: .current, space: space, model: model, length: 40)
                 let agents = model.agentTabGroups(in: space, ask: ohm?.intelligence?.ask)
                 if !agents.isEmpty { OrbitAgentTabsSection(groups: agents, space: space, model: model) }
             }
+            .onGeometryChange(for: CGFloat.self) {
+                $0.size.width
+            } action: { width in
+                if listWidth != width { listWidth = width }
+            }
             .padding(.horizontal, 8)
             .animation(reduceMotion ? nil : OrbitTokens.tabMotion, value: listFingerprint)
         }
+    }
+
+    private static func flattenRows(
+        _ rows: [SidebarRow], in space: SpaceModel, depth: Int = 0, visitedFolders: inout Set<UUID>
+    ) -> [FlattenedSidebarItem] {
+        var result: [FlattenedSidebarItem] = []
+        result.reserveCapacity(rows.count)
+        for row in rows {
+            result.append(FlattenedSidebarItem(row: row, depth: depth))
+            if row.kind == .folder,
+                let folder = space.folders.model(row.id),
+                !folder.isCollapsed,
+                visitedFolders.insert(folder.id).inserted
+            {
+                let childRows = space.sidebar.inside(folder.id).rows
+                if !childRows.isEmpty {
+                    result.append(
+                        contentsOf: flattenRows(
+                            childRows, in: space, depth: depth + 1, visitedFolders: &visitedFolders))
+                }
+            }
+        }
+        return result
+    }
+
+    @ViewBuilder
+    private func sidebarItemView(
+        _ item: FlattenedSidebarItem, space: SpaceModel, selectedTabID: UUID?, activeSplitTabIDs: Set<UUID>
+    ) -> some View {
+        let indent = CGFloat(item.depth) * OrbitSidebarMetrics.folderIndent
+        let itemRowWidth = listWidth.map { max(0, $0 - indent) }
+        Group {
+            if item.row.kind == .folder, let folder = space.folders.model(item.row.id) {
+                OrbitSidebarFolderRow(folder: folder, space: space, model: model)
+            } else if item.row.kind == .split {
+                let members = item.row.members.compactMap { space.shownTab($0) }
+                if !members.isEmpty {
+                    OrbitInlineSplitTabRowView(
+                        members: members, space: space, model: model, layoutMode: .sidebar,
+                        selectedTabID: selectedTabID, rowWidth: itemRowWidth)
+                }
+            } else if let tab = space.shownTab(item.row.id) {
+                OrbitTabRowView(
+                    tab: tab, space: space, model: model, layoutMode: .sidebar,
+                    isActive: tab.id == selectedTabID, isPartOfActiveSplit: activeSplitTabIDs.contains(tab.id),
+                    rowWidth: itemRowWidth)
+            }
+        }
+        .padding(.leading, indent)
+        .transition(.sidebarRow)
     }
 
     private var sidebarSeparator: some View {
@@ -308,7 +375,7 @@ private struct OrbitFavoriteTile: View {
     }
 }
 
-// MARK: - Recursive Folder & Tab Rows
+// MARK: - Flattened Folder Row
 
 extension AnyTransition {
     /// A row leaves at once and shows once parted rows clear its place so titles never overlap.
@@ -319,46 +386,12 @@ extension AnyTransition {
     }
 }
 
-private struct OrbitSidebarRowList: View {
-    let rows: [SidebarRow]
-    let space: SpaceModel
-    let model: BrowserRootModel
-    let selectedTabID: UUID?
-    let activeSplitTabIDs: Set<UUID>
-
-    var body: some View {
-        ForEach(rows) { row in
-            Group {
-                if row.kind == .folder, let folder = space.folders.model(row.id) {
-                    OrbitSidebarFolderRow(
-                        folder: folder, space: space, model: model,
-                        selectedTabID: selectedTabID, activeSplitTabIDs: activeSplitTabIDs)
-                } else if row.kind == .split {
-                    let members = row.members.compactMap { space.shownTab($0) }
-                    if !members.isEmpty {
-                        OrbitInlineSplitTabRowView(
-                            members: members, space: space, model: model,
-                            layoutMode: .sidebar, selectedTabID: selectedTabID)
-                    }
-                } else if let tab = space.shownTab(row.id) {
-                    OrbitTabRowView(
-                        tab: tab, space: space, model: model, layoutMode: .sidebar,
-                        isActive: tab.id == selectedTabID, isPartOfActiveSplit: activeSplitTabIDs.contains(tab.id))
-                }
-            }
-            .transition(.sidebarRow)
-        }
-    }
-}
-
 private struct OrbitSidebarFolderRow: View {
     // MARK: - Variables
 
     let folder: FolderStateModel
     let space: SpaceModel
     let model: BrowserRootModel
-    let selectedTabID: UUID?
-    let activeSplitTabIDs: Set<UUID>
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var isRenaming = false
@@ -376,7 +409,7 @@ private struct OrbitSidebarFolderRow: View {
     // MARK: - Body
 
     var body: some View {
-        VStack(spacing: OrbitSidebarMetrics.rowSpacing) {
+        Group {
             if isRenaming {
                 renameFieldRow
             } else {
@@ -398,13 +431,6 @@ private struct OrbitSidebarFolderRow: View {
                 .buttonStyle(SidebarActionStyle()).onHover { isHovered = $0 }
                 .accessibilityValue(folder.isCollapsed ? "Collapsed" : "Expanded")
                 .contextMenu { folderContextMenu }
-            }
-            if !folder.isCollapsed {
-                OrbitSidebarRowList(
-                    rows: childRows, space: space, model: model,
-                    selectedTabID: selectedTabID, activeSplitTabIDs: activeSplitTabIDs
-                )
-                .padding(.leading, 14).transition(.sidebarRow)
             }
         }
         .onChange(of: isSpaceLocked) { _, locked in if locked { cancelRename() } }

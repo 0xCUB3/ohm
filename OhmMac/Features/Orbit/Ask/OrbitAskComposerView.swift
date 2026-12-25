@@ -21,6 +21,12 @@ struct OrbitAskComposerView: View {
         providerID: String?, provider: BrowserAskProvider?, model: BrowserAskModel?, symbol: String, modelLabel: String
     )
 
+    private struct FolderProbe: Equatable, Sendable {
+        let path: String?
+        let exists: Bool
+        let isGitRepo: Bool
+    }
+
     /// One thing the next prompt goes with.
     fileprivate struct ContextChip: Identifiable {
         enum Icon {
@@ -82,6 +88,7 @@ struct OrbitAskComposerView: View {
     @State private var selectedChipID: String?
     @State private var composerCardHeight: CGFloat = 0
     @State private var isMovingToWorktree = false
+    @State private var cachedFolderProbe = FolderProbe(path: nil, exists: true, isGitRepo: false)
     @AppStorage(AskFollowUpBehavior.storageKey) private var followUpBehavior = AskFollowUpBehavior.standard
 
     private var attachments: [BrowserAskAttachment] { ask.attachments(for: chatID) }
@@ -239,10 +246,11 @@ struct OrbitAskComposerView: View {
     // MARK: - Body
 
     var body: some View {
-        let rows = suggestionRows
+        let rows = showsSuggestions || isCommandQuery ? suggestionRows : []
         let commandRow = isCommandQuery ? highlightedRow(in: rows) : nil
         let sendEnabled = isCommandQuery ? commandRow != nil : canSubmitAsk
         let cardShape = RoundedRectangle(cornerRadius: Self.composerCornerRadius, style: .continuous)
+        let localFolderPath = askFolder.hostID == nil ? askFolder.path : nil
 
         VStack(spacing: 6) {
             if let blocker = ask.blocker(in: thread), blocker != .checking {
@@ -381,6 +389,20 @@ struct OrbitAskComposerView: View {
             if isComposerFocused { scheduleComposerPrewarm() }
         }
         .onDisappear { ask.cancelScheduledPrewarm() }
+        .task(id: localFolderPath) {
+            guard let path = localFolderPath else {
+                cachedFolderProbe = FolderProbe(path: nil, exists: true, isGitRepo: false)
+                return
+            }
+            if path.isEmpty {
+                cachedFolderProbe = FolderProbe(path: path, exists: false, isGitRepo: false)
+                return
+            }
+            let probe = await Task.detached(priority: .utility) {
+                Self.probeFolder(at: path)
+            }.value
+            if !Task.isCancelled { cachedFolderProbe = probe }
+        }
         .task(id: fileSearch) {
             guard let fileSearch else {
                 files = []
@@ -565,7 +587,7 @@ struct OrbitAskComposerView: View {
         let folder = askFolder
         let mac = ask.hosts.count > 1 ? host : nil
         if let path = folder.path {
-            let isThere = folder.hostID != nil || AskSessionStore.isFolder(path)
+            let isThere = folder.hostID != nil || cachedFolderProbe.path != path || cachedFolderProbe.exists
             chips.append(
                 ContextChip(
                     id: "folder",
@@ -805,10 +827,15 @@ struct OrbitAskComposerView: View {
             return true
         }
         if let text = board.string(forType: .string) {
-            guard text.count > Self.longPaste.characters || text.split(separator: "\n").count > Self.longPaste.lines,
-                let file = Self.writeTempAttachment(Data(text.utf8), named: String(localized: "Pasted Text") + ".txt")
+            guard text.count > Self.longPaste.characters || text.split(separator: "\n").count > Self.longPaste.lines
             else { return false }
-            attach([file], to: chatID)
+            let filename = String(localized: "Pasted Text") + ".txt"
+            pendingImportCount += 1
+            let finish = makeAttachmentImportFinisher()
+            Task.detached(priority: .userInitiated) {
+                let file = Self.writeTempAttachment(Data(text.utf8), named: filename)
+                await MainActor.run { finish(file, true) }
+            }
             return true
         }
         let pngData = board.data(forType: .png)
@@ -1111,10 +1138,19 @@ struct OrbitAskComposerView: View {
 
     private var canMoveToWorktree: Bool {
         guard askFolder.hostID == nil, let path = askFolder.path, thread?.isRunning != true else { return false }
-        return Self.isGitRepository(at: path)
+        return cachedFolderProbe.path == path && cachedFolderProbe.isGitRepo
     }
 
-    private static func isGitRepository(at path: String) -> Bool {
+    nonisolated private static func probeFolder(at path: String) -> FolderProbe {
+        var isDirectory: ObjCBool = false
+        let exists =
+            path.hasPrefix("/") && FileManager.default.fileExists(atPath: path, isDirectory: &isDirectory)
+            && isDirectory.boolValue
+        let isGitRepo = exists && isGitRepository(at: path)
+        return FolderProbe(path: path, exists: exists, isGitRepo: isGitRepo)
+    }
+
+    nonisolated private static func isGitRepository(at path: String) -> Bool {
         guard !path.isEmpty else { return false }
         var current = URL(fileURLWithPath: path, isDirectory: true).standardizedFileURL
         while true {

@@ -20,6 +20,8 @@ final class OrbitTabDragTracker {
     @ObservationIgnored private var localMonitor: Any?
     @ObservationIgnored private var globalMonitor: Any?
     @ObservationIgnored private var resignObserver: NSObjectProtocol?
+    @ObservationIgnored private var cachedDragPasteboard:
+        (name: NSPasteboard.Name, changeCount: Int, item: BrowserTabDragItem?)?
 
     var isDragging: Bool { activeItem != nil }
 
@@ -43,6 +45,16 @@ final class OrbitTabDragTracker {
             }
         }
         return nil
+    }
+
+    func cachedItem(from pasteboard: NSPasteboard) -> BrowserTabDragItem? {
+        let changeCount = pasteboard.changeCount
+        if let cached = cachedDragPasteboard, cached.name == pasteboard.name, cached.changeCount == changeCount {
+            return cached.item
+        }
+        let item = Self.decodeItem(from: pasteboard)
+        cachedDragPasteboard = (name: pasteboard.name, changeCount: changeCount, item: item)
+        return item
     }
 
     @discardableResult
@@ -321,7 +333,7 @@ struct OrbitTabRowView: View {
         let dropSize =
             layoutMode == .topbar
             ? CGSize(width: rowWidth ?? 120, height: OrbitTokens.controlHeight)
-            : CGSize(width: 240, height: OrbitSidebarMetrics.rowHeight)
+            : CGSize(width: rowWidth ?? 240, height: OrbitSidebarMetrics.rowHeight)
         OrbitTabCellView(
             tab: tab, space: space, model: model, centered: layoutMode == .topbar,
             isActive: isActive, isHovered: isHovered, rowWidth: rowWidth, maxWidth: .infinity
@@ -542,7 +554,7 @@ private struct OrbitTabReorderDropDelegate: DropDelegate {
     private func validatedDragItem() -> BrowserTabDragItem? {
         guard
             let item = OrbitTabDragTracker.shared.activeItem
-                ?? OrbitTabDragTracker.decodeItem(from: NSPasteboard(name: .drag)),
+                ?? OrbitTabDragTracker.shared.cachedItem(from: NSPasteboard(name: .drag)),
             canAccept(item)
         else { return nil }
         return item
@@ -583,6 +595,7 @@ struct OrbitInlineSplitTabRowView: View {
     let model: BrowserRootModel
     let layoutMode: OrbitTabRowView.LayoutMode
     let selectedTabID: UUID?
+    var rowWidth: CGFloat? = nil
 
     var body: some View {
         let shape =
@@ -590,12 +603,16 @@ struct OrbitInlineSplitTabRowView: View {
             ? OrbitSidebarMetrics.rowShape
             : RoundedRectangle(cornerRadius: OrbitTokens.controlHeight / 2, style: .continuous)
         let firstID = members.first?.id
+        let memberRowWidth: CGFloat? =
+            layoutMode == .sidebar
+            ? rowWidth.map { max(0, ($0 - CGFloat(max(0, members.count - 1))) / CGFloat(max(1, members.count))) }
+            : nil
         HStack(spacing: 0) {
             ForEach(members) { member in
                 if member.id != firstID { Divider().frame(height: 14) }
                 OrbitSplitMemberCell(
                     tab: member, space: space, model: model, layoutMode: layoutMode,
-                    isActive: member.id == selectedTabID)
+                    isActive: member.id == selectedTabID, rowWidth: memberRowWidth)
             }
         }
         .frame(height: layoutMode == .sidebar ? OrbitSidebarMetrics.rowHeight : OrbitTokens.controlHeight)
@@ -617,6 +634,7 @@ private struct OrbitSplitMemberCell: View {
     let model: BrowserRootModel
     let layoutMode: OrbitTabRowView.LayoutMode
     let isActive: Bool
+    var rowWidth: CGFloat? = nil
 
     @Environment(\.colorScheme) private var colorScheme
     @State private var isHovered = false
@@ -624,7 +642,7 @@ private struct OrbitSplitMemberCell: View {
     var body: some View {
         OrbitTabCellView(
             tab: tab, space: space, model: model, centered: layoutMode == .topbar, isActive: isActive,
-            isHovered: isHovered, minWidth: layoutMode == .topbar ? 76 : nil,
+            isHovered: isHovered, rowWidth: rowWidth, minWidth: layoutMode == .topbar ? 76 : nil,
             maxWidth: layoutMode == .topbar ? 132 : .infinity, maxHeight: .infinity
         )
         .background {
