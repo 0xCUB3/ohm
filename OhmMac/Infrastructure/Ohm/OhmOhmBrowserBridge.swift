@@ -39,11 +39,25 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
         weak var value: OhmOhmBrowserBridge?
         init(_ value: OhmOhmBrowserBridge) { self.value = value }
     }
+    private static let readOnlyQueries = [
+        "title", "url", "selection", "headings", "status_text", "visible_text", "links_count", "payment_page",
+        "sign_in_page", "viewport", "signs_of_sign_in",
+    ]
+    private static let atomicOnlyFieldTypes: Set<String> = [
+        "none", "range", "date", "time", "datetime-local", "month", "week", "color",
+    ]
     private static var liveBridges: [ObjectIdentifier: WeakBridge] = [:]
 
     private static func isTabInUse(_ tabID: UUID) -> Bool {
-        liveBridges = liveBridges.filter { $0.value.value != nil }
-        return liveBridges.values.contains { $0.value?.isUsing(tabID) == true }
+        var inUse = false
+        for (id, ref) in liveBridges {
+            if let bridge = ref.value {
+                if bridge.isUsing(tabID) { inUse = true }
+            } else {
+                liveBridges.removeValue(forKey: id)
+            }
+        }
+        return inUse
     }
 
     // MARK: - Variables
@@ -117,11 +131,11 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
     /// Releases every tab Ask held at turn end (stops rendering and activity observation).
     func release() {
         isReleased = true
-        for (tabID, hold) in held where agentEnginePage(tabID)?.id == hold.pageID {
-            agentEnginePage(tabID)?.releaseRendering(hold)
+        for (tabID, hold) in held {
+            if let page = agentEnginePage(tabID), page.id == hold.pageID { page.releaseRendering(hold) }
         }
-        for (tabID, pageID) in observed where agentEnginePage(tabID)?.id == pageID {
-            agentEnginePage(tabID)?.observeActivity(false)
+        for (tabID, pageID) in observed {
+            if let page = agentEnginePage(tabID), page.id == pageID { page.observeActivity(false) }
         }
         for desk in desks.values { desk.close() }
         desks.removeAll()
@@ -168,13 +182,18 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
     func takenOutTabs() async -> Set<UUID> { takenOut() }
 
     func listTabs(includePrivate: Bool) async -> [AgentTabSummary] {
-        let active = await activeTabID()
-        let takenOut = takenOut()
-        return spaces().flatMap { space in
-            space.tabs.models.filter {
-                $0.nativeView == nil && ($0.placement.isPersons || $0.agentID == agentID) && !takenOut.contains($0.id)
-            }.map { summary(of: $0, in: space, activeID: active) }
-        } + hiddenCopies.ids.compactMap(copySummary)
+        let (active, takenOut) = (await activeTabID(), takenOut())
+        var result: [AgentTabSummary] = []
+        for space in spaces() {
+            for tab in space.tabs.models
+            where tab.nativeView == nil && (tab.placement.isPersons || tab.agentID == agentID)
+                && !takenOut.contains(tab.id)
+            {
+                result.append(summary(of: tab, in: space, activeID: active))
+            }
+        }
+        for id in hiddenCopies.ids { if let copy = copySummary(id) { result.append(copy) } }
+        return result
     }
 
     func activeTabID() async -> UUID? {
@@ -198,10 +217,15 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
     func reapIdleAgentTabs(in space: SpaceModel? = nil, keeping keepID: UUID? = nil, aggressively: Bool = false) {
         let now = ContinuousClock.now
         for targetSpace in space.map({ [$0] }) ?? spaces() {
-            let candidates = targetSpace.tabs.models.filter { tab in
-                tab.placement == .agent && tab.id != keepID && !isShown(tab.id) && !Self.isTabInUse(tab.id)
-                    && (aggressively || tab.agentID == agentID)
-            }.sorted { (Self.lastTouchedByTab[$0.id] ?? .now) < (Self.lastTouchedByTab[$1.id] ?? .now) }
+            var candidates: [TabStateModel] = []
+            for tab in targetSpace.tabs.models
+            where tab.placement == .agent && tab.id != keepID && !isShown(tab.id) && !Self.isTabInUse(tab.id)
+                && (aggressively || tab.agentID == agentID)
+            {
+                candidates.append(tab)
+            }
+            guard !candidates.isEmpty else { continue }
+            candidates.sort { (Self.lastTouchedByTab[$0.id] ?? now) < (Self.lastTouchedByTab[$1.id] ?? now) }
             let overflow = max(0, candidates.count - (aggressively ? 0 : Self.maxWarmAgentTabs))
             let store = store(for: targetSpace)
             var closedAny = false
@@ -769,25 +793,28 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
     {
         guard !access.isPrivateSpace, let space = unlockedSpace(access.spaceID.flatMap(UUID.init(uuidString:)))
         else { return [] }
-        let words = Set(query.lowercased().split { !$0.isLetter && !$0.isNumber }.map(String.init))
         var lists: [[RecallHit]] = []
         if sources.contains(.browserHistory) {
-            let pages = space.groupHistory.compactMap { entry -> (entry: HistoryEntryState, score: Int)? in
-                guard URL(string: entry.url)?.webScheme != nil else { return nil }
-                let text = (entry.url + " " + entry.title).lowercased()
-                let score = words.count { text.contains($0) }
-                return score > 0 ? (entry, score) : nil
-            }
-            lists.append(
-                pages.sorted {
+            let words = Set(query.lowercased().split { !$0.isLetter && !$0.isNumber }.map(String.init))
+            if !words.isEmpty {
+                var pages: [(entry: HistoryEntryState, score: Int)] = []
+                for entry in space.groupHistory where URL(string: entry.url)?.webScheme != nil {
+                    let text = (entry.url + " " + entry.title).lowercased()
+                    let score = words.count { text.contains($0) }
+                    if score > 0 { pages.append((entry, score)) }
+                }
+                pages.sort {
                     $0.score != $1.score ? $0.score > $1.score : $0.entry.lastVisitedAt > $1.entry.lastVisitedAt
-                }.prefix(limit).map { page in
-                    RecallHit(
-                        id: "history:\(page.entry.id.uuidString.lowercased())", source: .browserHistory,
-                        title: Self.scrubbed(page.entry.title, limit: 200), snippet: "",
-                        pathOrURL: Self.scrubbed(page.entry.url, limit: 2_000), spaceID: access.spaceID,
-                        score: Double(page.score), updatedAt: page.entry.lastVisitedAt)
-                })
+                }
+                lists.append(
+                    pages.prefix(limit).map { page in
+                        RecallHit(
+                            id: "history:\(page.entry.id.uuidString.lowercased())", source: .browserHistory,
+                            title: Self.scrubbed(page.entry.title, limit: 200), snippet: "",
+                            pathOrURL: Self.scrubbed(page.entry.url, limit: 2_000), spaceID: access.spaceID,
+                            score: Double(page.score), updatedAt: page.entry.lastVisitedAt)
+                    })
+            }
         }
         if sources.contains(.askTurn), let ask = application.intelligence?.ask {
             lists.append(
@@ -867,6 +894,31 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
         return (try? await probe(page).evaluateJSON(PageEditors.mayAskScript)) as? Bool == true
     }
 
+    private func walkFrames<Part: Sendable>(
+        _ found: [any EnginePageFrame],
+        _ work: @escaping @MainActor @Sendable (UUID, Int) async -> (String, Part?)
+    ) async -> [(origin: String, part: Part)] {
+        guard !found.isEmpty else { return [] }
+        let walkID = UUID()
+        frameWalks[walkID] = found
+        defer { frameWalks.removeValue(forKey: walkID) }
+        return await withTaskGroup(of: (Int, String, Part?).self) { group in
+            for index in found.indices {
+                group.addTask {
+                    let (origin, part) = await work(walkID, index)
+                    return (index, origin, part)
+                }
+            }
+            var collected: [(Int, String, Part)] = []
+            collected.reserveCapacity(found.count)
+            for await (index, origin, part) in group {
+                if let part { collected.append((index, origin, part)) }
+            }
+            collected.sort { $0.0 < $1.0 }
+            return collected.map { ($0.1, $0.2) }
+        }
+    }
+
     private func addingFrames(
         to snapshot: OhmPageProbe.PageSnapshot, of page: BrowserPage, tabID: UUID, interactiveOnly: Bool,
         showHidden: Bool
@@ -875,25 +927,16 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
         frames[tabID] = found
         guard !found.isEmpty else { return snapshot }
         let generation = snapshot.generation
-        let walkID = UUID()
-        frameWalks[walkID] = found
-        defer { frameWalks.removeValue(forKey: walkID) }
-        let parts = await withTaskGroup(of: (Int, String, OhmPageProbe.PageSnapshot?).self) { group in
-            for index in found.indices {
-                group.addTask {
-                    await self.snapshotFrame(
-                        walkID: walkID, index: index, generation: generation, interactiveOnly: interactiveOnly,
-                        showHidden: showHidden)
-                }
-            }
-            var collected: [(Int, String, OhmPageProbe.PageSnapshot?)] = []
-            collected.reserveCapacity(found.count)
-            for await item in group { collected.append(item) }
-            return collected.sorted { $0.0 < $1.0 }
+        let parts = await walkFrames(found) { [self] walkID, index in
+            guard let list = frameWalks[walkID], list.indices.contains(index) else { return ("", nil) }
+            let frame = list[index]
+            let part = try? await frameProbe(frame).snapshot(
+                generation: generation, interactiveOnly: interactiveOnly, showHidden: showHidden,
+                selector: nil, rootRef: nil, previousTree: nil, frameBase: (index + 1) * PageRef.otherSiteFrames)
+            return (frame.origin, part)
         }
         var (lines, refs) = ([snapshot.tree], snapshot.refs)
-        for (_, origin, part) in parts {
-            guard let part, !part.tree.isEmpty else { continue }
+        for (origin, part) in parts where !part.tree.isEmpty {
             lines.append("# frame from \(origin)\n\(part.tree)")
             refs += part.refs
         }
@@ -902,26 +945,6 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
             generation: snapshot.generation, url: snapshot.url, title: snapshot.title, origin: snapshot.origin,
             tree: tree, diff: ProbeScript.computeLineDiff(previous: trees[tabID], current: tree), refs: refs,
             truncated: snapshot.truncated)
-    }
-
-    private func snapshotFrame(
-        walkID: UUID, index: Int, generation: Int, interactiveOnly: Bool, showHidden: Bool
-    ) async -> (Int, String, OhmPageProbe.PageSnapshot?) {
-        guard let list = frameWalks[walkID], list.indices.contains(index) else { return (index, "", nil) }
-        let frame = list[index]
-        let part = try? await frameProbe(frame).snapshot(
-            generation: generation, interactiveOnly: interactiveOnly, showHidden: showHidden,
-            selector: nil, rootRef: nil, previousTree: nil, frameBase: (index + 1) * PageRef.otherSiteFrames)
-        return (index, frame.origin, part)
-    }
-
-    private func readFrame(
-        walkID: UUID, index: Int, maxChars: Int?, includesHidden: Bool
-    ) async -> (Int, String, OhmPageProbeExecutor.ReadPart?) {
-        guard let list = frameWalks[walkID], list.indices.contains(index) else { return (index, "", nil) }
-        let frame = list[index]
-        let part = try? await frameProbe(frame).read(maxChars: maxChars, includesHidden: includesHidden)
-        return (index, frame.origin, part)
     }
 
     private func frameScripts(of ref: PageRef?, tabID: UUID) -> OhmFrameScripts? {
@@ -974,30 +997,17 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
             }
         }
         if content.nextOffset == nil {
-            let found = await page.enginePage.agentFrames()
-            if !found.isEmpty {
-                let maxChars = options.maxChars
-                let includesHidden = options.includesHidden
-                let walkID = UUID()
-                frameWalks[walkID] = found
-                defer { frameWalks.removeValue(forKey: walkID) }
-                let parts = await withTaskGroup(of: (Int, String, OhmPageProbeExecutor.ReadPart?).self) { group in
-                    for index in found.indices {
-                        group.addTask {
-                            await self.readFrame(
-                                walkID: walkID, index: index, maxChars: maxChars, includesHidden: includesHidden)
-                        }
-                    }
-                    var collected: [(Int, String, OhmPageProbeExecutor.ReadPart?)] = []
-                    collected.reserveCapacity(found.count)
-                    for await item in group { collected.append(item) }
-                    return collected.sorted { $0.0 < $1.0 }
-                }
-                for (_, origin, part) in parts {
-                    guard let part, !part.blocks.isEmpty else { continue }
-                    content.blocks += ["[Frame from \(origin)]"] + part.blocks
-                    content.links += part.links
-                }
+            let maxChars = options.maxChars
+            let includesHidden = options.includesHidden
+            let parts = await walkFrames(await page.enginePage.agentFrames()) { [self] walkID, index in
+                guard let list = frameWalks[walkID], list.indices.contains(index) else { return ("", nil) }
+                let frame = list[index]
+                let part = try? await frameProbe(frame).read(maxChars: maxChars, includesHidden: includesHidden)
+                return (frame.origin, part)
+            }
+            for (origin, part) in parts where !part.blocks.isEmpty {
+                content.blocks += ["[Frame from \(origin)]"] + part.blocks
+                content.links += part.links
             }
         }
         let known = application.vault.recentSecrets(forTab: tabID)
@@ -1135,7 +1145,8 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
             case .select: ""
             default: trusted ? "" : Self.untrustedNote
             }
-        let detail = [result.error ?? note, desk.report].filter { !$0.isEmpty }.joined(separator: " ")
+        let first = result.error ?? note
+        let detail = first.isEmpty ? desk.report : (desk.report.isEmpty ? first : "\(first) \(desk.report)")
         return AgentActResult(ok: result.succeeded, ref: ref, action: action, detail: detail)
     }
 
@@ -1206,14 +1217,12 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
     }
 
     func evaluateReadOnly(tabID: UUID, expression: String) async throws -> String {
-        let queries = [
-            "title", "url", "selection", "headings", "status_text", "visible_text", "links_count", "payment_page",
-            "sign_in_page", "viewport", "signs_of_sign_in",
-        ]
         let trimmed = expression.trimmingCharacters(in: .whitespacesAndNewlines)
         guard
             let safe = AgentToolDispatcher.safeEvaluateExpression(for: trimmed.lowercased())
-                ?? queries.compactMap(AgentToolDispatcher.safeEvaluateExpression(for:)).first(where: { $0 == trimmed })
+                ?? Self.readOnlyQueries.compactMap(AgentToolDispatcher.safeEvaluateExpression(for:)).first(where: {
+                    $0 == trimmed
+                })
         else { throw BrowserBridgeError.scriptError("Only Ohm's read-only page queries run here.") }
         let page = try page(tabID, reading: true)
         if page.committedNavigationCount == 0 { await settle(page) }
@@ -1223,7 +1232,7 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
                 raw = AgentPaymentCheck.joining(raw, (try? await frameProbe(frame).evaluate(safe)) ?? "")
             }
         }
-        return SecretRedactor.redact(raw, knownSecrets: application.vault.recentSecrets(forTab: tabID))
+        return redacted(raw, forTab: tabID)
     }
 
     func evaluateScript(tabID: UUID, expression: String) async throws -> String {
@@ -1282,7 +1291,7 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
 
         if inPageWorld {
             // Preflight and stamp strictly in `.agent` before any `.page`-world evaluation.
-            let preflight = "(async () => {\n\(Self.agentWorldPreflightBody(expectedOrigin: expectedOrigin))\n})()"
+            let preflight = Self.asyncIIFE(Self.agentWorldPreflightBody(expectedOrigin: expectedOrigin))
             let preflightDict: [String: Any]
             do {
                 guard let dict = try await probe(targetPage, world: .agent).evaluateJSON(preflight) as? [String: Any]
@@ -1291,9 +1300,7 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
             } catch let error as BrowserBridgeError {
                 throw error
             } catch {
-                throw BrowserBridgeError.scriptError(
-                    SecretRedactor.redact(
-                        error.localizedDescription, knownSecrets: application.vault.recentSecrets(forTab: tabID)))
+                throw BrowserBridgeError.scriptError(redacted(error.localizedDescription, forTab: tabID))
             }
             if preflightDict["ok"] as? Bool != true {
                 throw preflightDict["error"] as? String == "origin_mismatch" ? originMismatch : blocked
@@ -1303,12 +1310,10 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
                 blocked: blocked, originMismatch: originMismatch)
         }
 
-        let wrapped =
-            "(async () => {\n"
-            + Self.atomicEvaluateBody(
+        let wrapped = Self.asyncIIFE(
+            Self.atomicEvaluateBody(
                 expectedOrigin: expectedOrigin, scriptBody: ProbeScript.redactedEvaluateScript(expression),
-                isExpression: true, stampMarker: !inPageWorld)
-            + "\n})()"
+                isExpression: true, stampMarker: !inPageWorld))
         let raw: Any?
         let evalError: Error?
         do {
@@ -1323,10 +1328,11 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
         if inPageWorld {
             let postEvalToken = targetPage.committedNavigationCount
             let postStamped =
-                (try? await probe(targetPage, world: .agent).evaluateJSON(
-                    "(async () => {\n\(Self.agentWorldPostStampBody)\n})()")) as? Bool
+                (try? await probe(targetPage, world: .agent).evaluateJSON(Self.asyncIIFE(Self.agentWorldPostStampBody)))
+                as? Bool
             let postStampToken = targetPage.committedNavigationCount
-            customScriptDocuments[targetPage.enginePage.id, default: []].formUnion([postEvalToken, postStampToken])
+            customScriptDocuments[targetPage.enginePage.id, default: []].insert(postEvalToken)
+            customScriptDocuments[targetPage.enginePage.id, default: []].insert(postStampToken)
             application.vault.finalizePageWorldEvaluation(
                 forTab: tabID, expectedDocumentToken: documentToken, postEvalDocumentToken: postEvalToken,
                 postStampDocumentToken: postStampToken, postStampSucceeded: postStamped == true)
@@ -1350,6 +1356,12 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
         default: throw blocked
         }
     }
+
+    private func redacted(_ text: String, forTab tabID: UUID) -> String {
+        SecretRedactor.redact(text, knownSecrets: application.vault.recentSecrets(forTab: tabID))
+    }
+
+    private static func asyncIIFE(_ body: String) -> String { "(async () => {\n\(body)\n})()" }
 
     private static func formatJSONValue(_ value: Any) -> String {
         if let text = value as? String { return text }
@@ -1400,6 +1412,7 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
         -> [AgentConsoleEntry]
     {
         let log = try observedEnginePage(tabID).console(after: consoleRead[tabID] ?? 0)
+        guard !log.messages.isEmpty else { return [] }
         if clear, let last = log.messages.last { consoleRead[tabID] = last.sequence }
         let knownSecrets = application.vault.recentSecrets(forTab: tabID)
         return log.messages.map { message in
@@ -1416,6 +1429,7 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
         -> [AgentNetworkEntry]
     {
         let log = try observedEnginePage(tabID).network(after: networkRead[tabID] ?? 0)
+        guard !log.requests.isEmpty else { return [] }
         if clear, let last = log.requests.last { networkRead[tabID] = last.sequence }
         let knownSecrets = application.vault.recentSecrets(forTab: tabID)
         return log.requests.map { request in
@@ -1530,10 +1544,7 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
                 if let inline = prepared.focusedField { inline } else {
                     try await probe.evaluate(Self.focusedFieldScript)
                 }
-            let atomicOnlyTypes: Set<String> = [
-                "none", "range", "date", "time", "datetime-local", "month", "week", "color",
-            ]
-            guard !atomicOnlyTypes.contains(focused) else { return nil }
+            guard !Self.atomicOnlyFieldTypes.contains(focused) else { return nil }
         }
         try ensureSnapshotGeneration(expectedGeneration, for: tabID, ref: ref)
         let targetPoint = PagePoint(x: rect.midX, y: rect.midY)
@@ -1595,9 +1606,9 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
     private static func presses(_ keys: String) -> [EnginePageInput]? {
         var presses: [EnginePageInput] = []
         for token in keys.split(whereSeparator: \.isWhitespace) {
-            var parts = token.split(separator: "+", omittingEmptySubsequences: false).map(String.init)
+            var parts = token.split(separator: "+", omittingEmptySubsequences: false)
             if token.hasSuffix("++") { parts = parts.dropLast(2) + ["+"] }
-            guard let name = parts.popLast(), let key = BrowserAgentKey.named(name) else { return nil }
+            guard let name = parts.popLast(), let key = BrowserAgentKey.named(String(name)) else { return nil }
             var modifiers: KeyModifiers = []
             for modifier in parts {
                 switch modifier.lowercased() {
@@ -1925,10 +1936,10 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
     }
 
     private static func jsonStringLiteralOrNull(_ value: String?) -> String {
-        guard let value, let data = try? JSONSerialization.data(withJSONObject: [value]),
-            let array = String(data: data, encoding: .utf8), array.count >= 2
-        else { return "null" }
-        return String(array.dropFirst().dropLast())
+        guard let value, let data = try? JSONSerialization.data(withJSONObject: [value]), data.count >= 2 else {
+            return "null"
+        }
+        return String(String(decoding: data, as: UTF8.self).dropFirst().dropLast())
     }
 
     private static let stampCustomScriptRanJS = """

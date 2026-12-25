@@ -496,6 +496,8 @@ final class OhmMacAskBackend: BrowserAskBackend {
         let prefetchTabID =
             (!origin.access.isPrivateSpace && pageSpaceAllowed && request.page?.tabID == targetTabID)
             ? request.page?.tabID : nil
+        var targetTabIDs = attachedTabIDs
+        if let targetTabID { targetTabIDs.insert(targetTabID, at: 0) }
         var prefetchTask: Task<PrefetchedPageExcerpt?, Never>?
         defer { prefetchTask?.cancel() }
         async let bundleTask = memory.assembleContext(for: origin.access, query: request.prompt)
@@ -522,8 +524,7 @@ final class OhmMacAskBackend: BrowserAskBackend {
                             continuation.yield(.previewTabs([tabID]))
                         }
                     }
-                    await self.prepareDispatcher(
-                        host.dispatcher, for: [targetTabID].compactMap { $0 } + attachedTabIDs, request: request)
+                    await self.prepareDispatcher(host.dispatcher, for: targetTabIDs, request: request)
                     // Start prefetch once prepareDispatcher sets attachedTabIDs and resets scope taint,
                     // so it overlaps with workspace binding, transport setup, and memory assembly.
                     if let prefetchTabID,
@@ -932,11 +933,11 @@ final class OhmMacAskBackend: BrowserAskBackend {
         processWatcherStorage?.stop()
         pullRequestWatcherStorage?.stop()
         scheduledTaskStoreStorage?.stopTimer()
-        for (_, entry) in turnTasks { entry.task.cancel() }
+        for entry in turnTasks.values { entry.task.cancel() }
         turnTasks.removeAll()
-        for (_, task) in openingHosts { task.cancel() }
+        for task in openingHosts.values { task.cancel() }
         openingHosts.removeAll()
-        for (_, entry) in transports { await entry.transport.stop() }
+        for entry in transports.values { await entry.transport.stop() }
         transports.removeAll()
         transportLastUsed.removeAll()
         let pendingHibernations = hibernatingTasks.values.map(\.task)
@@ -1097,6 +1098,7 @@ final class OhmMacAskBackend: BrowserAskBackend {
 
     nonisolated static func handoffTurns(from priorTurns: [BrowserAskTurn]) -> [HarnessHandoffTurn] {
         var out: [HarnessHandoffTurn] = []
+        out.reserveCapacity(priorTurns.count)
         for turn in priorTurns {
             if !turn.promptMarkdown.isEmpty {
                 out.append(HarnessHandoffTurn(id: turn.id, role: .user, text: turn.promptMarkdown))
@@ -1175,14 +1177,7 @@ final class OhmMacAskBackend: BrowserAskBackend {
                     await MainActor.run {
                         guard let self else { return nil }
                         let watcher = self.pullRequestWatcher()
-                        if let gen = self.currentCancellationGeneration?(threadID) {
-                            for existing in watcher.watches(forThread: threadID)
-                            where self.prWatchGenerations[existing.id] == nil {
-                                self.prWatchGenerations[existing.id] =
-                                    self.prWatchGenerationByThread[threadID] ?? gen
-                            }
-                            self.prWatchGenerationByThread[threadID] = gen
-                        }
+                        self.pinUnpinnedPRWatches(in: watcher, threadID: threadID, advanceThreadGeneration: true)
                         return watcher
                     }
                 },
@@ -1193,19 +1188,15 @@ final class OhmMacAskBackend: BrowserAskBackend {
                         return true
                     }
                     guard !handled,
-                        let lifecycle = await MainActor.run(body: {
-                            self?.makeOrchestrationHost?(job.threadID, UUID()) as? any AgentThreadLifecycleHost
-                        })
+                        let lifecycle = await MainActor.run(body: { self?.lifecycleHost(for: job.threadID) })
                     else { return }
                     await lifecycle.registerBackgroundTask(
                         id: job.id.uuidString, source: "backgroundTask", title: job.label)
                 },
                 onJobUnwatched: { [weak self] id in
-                    guard
-                        let lifecycle = await MainActor.run(body: {
-                            self?.makeOrchestrationHost?(threadID, UUID()) as? any AgentThreadLifecycleHost
-                        })
-                    else { return }
+                    guard let lifecycle = await MainActor.run(body: { self?.lifecycleHost(for: threadID) }) else {
+                        return
+                    }
                     await lifecycle.unregisterBackgroundTask(id: id.uuidString)
                 })
             await dispatcher.setSecretPromptHandler { [weak self] request in
@@ -1326,13 +1317,21 @@ final class OhmMacAskBackend: BrowserAskBackend {
         }
     }
 
-    private func pinUnpinnedPRWatches(in watcher: OhmPullRequestWatcher) {
-        for watch in watcher.watches() where prWatchGenerations[watch.id] == nil {
+    private func lifecycleHost(for threadID: UUID) -> (any AgentThreadLifecycleHost)? {
+        makeOrchestrationHost?(threadID, UUID()) as? any AgentThreadLifecycleHost
+    }
+
+    private func pinUnpinnedPRWatches(
+        in watcher: OhmPullRequestWatcher, threadID: UUID? = nil, advanceThreadGeneration: Bool = false
+    ) {
+        let watches = threadID.map { watcher.watches(forThread: $0) } ?? watcher.watches()
+        for watch in watches where prWatchGenerations[watch.id] == nil {
             guard let gen = currentCancellationGeneration?(watch.threadID) else { continue }
             prWatchGenerations[watch.id] = prWatchGenerationByThread[watch.threadID] ?? gen
-            if prWatchGenerationByThread[watch.threadID] == nil {
-                prWatchGenerationByThread[watch.threadID] = gen
-            }
+            if prWatchGenerationByThread[watch.threadID] == nil { prWatchGenerationByThread[watch.threadID] = gen }
+        }
+        if advanceThreadGeneration, let threadID, let gen = currentCancellationGeneration?(threadID) {
+            prWatchGenerationByThread[threadID] = gen
         }
     }
 
@@ -1358,29 +1357,30 @@ final class OhmMacAskBackend: BrowserAskBackend {
     }
 
     private func handleWatchedJobEvent(_ event: OhmWatchedJobEvent) async {
-        guard let lifecycle = makeOrchestrationHost?(event.threadID, UUID()) as? any AgentThreadLifecycleHost else {
-            return
-        }
-        switch event {
-        case .completed(let job, let exitCode, let logTail, let note):
-            let outcome = exitCode == 0 ? "done" : (exitCode == nil ? "exited" : "failed")
-            let summary =
-                exitCode.map { "\(job.label) exited (\($0))" }
-                ?? note.map { "\(job.label): \($0)" }
-                ?? "\(job.label) exited"
-            var wakePrompt = "Watched job \"\(job.label)\" (PID \(job.pid)) [\(outcome)]: \(summary)."
-            if let logTail, !logTail.isEmpty { wakePrompt += "\nLog tail:\n\(logTail)" }
-            await lifecycle.completeBackgroundTask(
-                id: job.id.uuidString, outcome: outcome, summary: summary, wakePrompt: wakePrompt)
-        case .timedOut(let job, let logTail):
-            let summary = "\(job.label) timed out"
-            var wakePrompt =
-                "Watched job \"\(job.label)\" (PID \(job.pid)) timed out after "
-                + "\(Int(job.timeoutSeconds ?? 0))s."
-            if let logTail, !logTail.isEmpty { wakePrompt += "\nLog tail:\n\(logTail)" }
-            await lifecycle.completeBackgroundTask(
-                id: job.id.uuidString, outcome: "timed_out", summary: summary, wakePrompt: wakePrompt)
-        }
+        guard let lifecycle = lifecycleHost(for: event.threadID) else { return }
+        let (job, outcome, summary, basePrompt, logTail): (OhmWatchedJob, String, String, String, String?) =
+            switch event {
+            case .completed(let watched, let exitCode, let tail, let note):
+                {
+                    let outcome = exitCode == 0 ? "done" : (exitCode == nil ? "exited" : "failed")
+                    let summary =
+                        exitCode.map { "\(watched.label) exited (\($0))" }
+                        ?? note.map { "\(watched.label): \($0)" } ?? "\(watched.label) exited"
+                    return (
+                        watched, outcome, summary,
+                        "Watched job \"\(watched.label)\" (PID \(watched.pid)) [\(outcome)]: \(summary).", tail
+                    )
+                }()
+            case .timedOut(let watched, let tail):
+                (
+                    watched, "timed_out", "\(watched.label) timed out",
+                    "Watched job \"\(watched.label)\" (PID \(watched.pid)) timed out after "
+                        + "\(Int(watched.timeoutSeconds ?? 0))s.", tail
+                )
+            }
+        let wakePrompt = logTail.flatMap { $0.isEmpty ? nil : "\(basePrompt)\nLog tail:\n\($0)" } ?? basePrompt
+        await lifecycle.completeBackgroundTask(
+            id: job.id.uuidString, outcome: outcome, summary: summary, wakePrompt: wakePrompt)
     }
 
     private func handlePRWatchEvent(_ event: OhmPRWatchEvent) async {
@@ -1411,8 +1411,7 @@ final class OhmMacAskBackend: BrowserAskBackend {
                 generation)
             return
         }
-        guard let lifecycle = makeOrchestrationHost?(event.watch.threadID, UUID()) as? any AgentThreadLifecycleHost
-        else { return }
+        guard let lifecycle = lifecycleHost(for: event.watch.threadID) else { return }
         await lifecycle.enqueueWake(
             source: "monitor", outcome: outcome, summary: summary, taskIDs: [event.watch.id.uuidString],
             prompt: summary, mode: "immediate")
@@ -1548,10 +1547,11 @@ final class OhmAskSecretRouter {
     }
 
     func cancel(threadID: UUID? = nil, turnID: UUID? = nil) {
-        let matches: (Pending) -> Bool = {
-            (threadID == nil || $0.threadID == threadID) && (turnID == nil || $0.turnID == turnID)
+        guard !pending.isEmpty else { return }
+        let ids = pending.compactMap {
+            (threadID == nil || $0.value.threadID == threadID) && (turnID == nil || $0.value.turnID == turnID)
+                ? $0.key : nil
         }
-        let ids = pending.compactMap { matches($0.value) ? $0.key : nil }
         for id in ids { resolve(requestID: id, response: .cancelled) }
     }
 
@@ -1651,6 +1651,7 @@ final class OhmAskApprovalRouter {
     }
 
     func deny(threadID: UUID? = nil, turnID: UUID? = nil) {
+        guard !pending.isEmpty || !pendingWorkspace.isEmpty else { return }
         let matches: (UUID, UUID) -> Bool = { (threadID ?? $0) == $0 && (turnID ?? $1) == $1 }
         for id in pending.compactMap({ matches($1.threadID, $1.turnID) ? $0 : nil }) {
             pending.removeValue(forKey: id)?.answer.resume(returning: false)
@@ -1747,16 +1748,15 @@ final class OhmAskApprovalRouter {
             return approval
         }
         let signsIn = request.toolName == AgentToolDispatcher.signInTool
-        let canTakeover = signsIn || request.tabID != nil || request.appName != nil
-        var approval = BrowserAskApproval(
+        return BrowserAskApproval(
             id: request.requestID, summary: request.actionSummary, site: request.domain,
             toolName: request.appName ?? request.folder.map(AskSessionStore.abbreviateHome) ?? request.toolName,
             detail: request.detail,
             actionVerb: signsIn ? String(localized: "Done") : request.kind == .pay ? String(localized: "Pay") : nil,
             isUndoable: !signsIn && request.proposedAction.tier < .tier2Irreversible
                 && request.signedInTextSource == nil,
-            reason: request.reason, tabID: request.tabID, signInNeed: request.signInNeed, canTakeover: canTakeover)
-        return approval
+            reason: request.reason, tabID: request.tabID, signInNeed: request.signInNeed,
+            canTakeover: signsIn || request.tabID != nil || request.appName != nil)
     }
 
     static func workspaceApproval(_ request: WorkspaceApprovalRequest) -> BrowserAskApproval {
