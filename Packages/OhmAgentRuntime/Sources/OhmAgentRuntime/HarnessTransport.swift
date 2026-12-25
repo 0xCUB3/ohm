@@ -532,8 +532,128 @@ public enum SubprocessLifecycle {
         }
 
         func stopReading() { state.withLock { $0.stop = true } }
+        var data: Data { state.withLock { $0.data } }
         var text: String { state.withLock { String(decoding: $0.data, as: UTF8.self) } }
         var truncated: Bool { state.withLock { $0.truncated } }
+    }
+
+    struct CapturedResult: Sendable {
+        let exitCode: Int32
+        let stdout: Data
+        let stderr: Data
+        let stdoutTruncated: Bool
+        let stderrTruncated: Bool
+        let timedOut: Bool
+        let cancelled: Bool
+        let spawnError: String?
+
+        var stdoutText: String { String(decoding: stdout, as: UTF8.self) }
+        var stderrText: String { String(decoding: stderr, as: UTF8.self) }
+    }
+
+    /// Runs a subprocess in its own process group, draining stdout/stderr and writing stdin concurrently
+    /// with deadline and task-cancellation teardown via `terminateProcessGroup`.
+    static func runCaptured(
+        executable: String,
+        arguments: [String],
+        cwd: URL? = nil,
+        environment: [String: String]? = nil,
+        stdinData: Data? = nil,
+        timeoutSeconds: TimeInterval,
+        maxOutputBytes: Int = 64 * 1024
+    ) async -> CapturedResult {
+        if Task.isCancelled {
+            return CapturedResult(
+                exitCode: -1, stdout: Data(), stderr: Data(), stdoutTruncated: false, stderrTruncated: false,
+                timedOut: false, cancelled: true, spawnError: nil)
+        }
+        let pidBox = LivePIDBox()
+        let cancelledFlag = Mutex(false)
+        let deadline = deadline(after: max(0.01, timeoutSeconds))
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                DispatchQueue.global(qos: .userInitiated).async {
+                    if cancelledFlag.withLock({ $0 }) {
+                        continuation.resume(
+                            returning: CapturedResult(
+                                exitCode: -1, stdout: Data(), stderr: Data(), stdoutTruncated: false,
+                                stderrTruncated: false, timedOut: false, cancelled: true, spawnError: nil))
+                        return
+                    }
+                    let spawned = spawnChild(
+                        arguments: [executable] + arguments,
+                        environment: environment ?? ProcessInfo.processInfo.environment,
+                        workingDirectory: cwd,
+                        pipeStdin: stdinData != nil,
+                        separateStderr: true)
+                    guard case .success(let child) = spawned, let stderrFD = child.stderr else {
+                        let reason = if case .failure(let err) = spawned { err.reason } else { "spawn failed" }
+                        continuation.resume(
+                            returning: CapturedResult(
+                                exitCode: -1, stdout: Data(), stderr: Data(), stdoutTruncated: false,
+                                stderrTruncated: false, timedOut: false, cancelled: false, spawnError: reason))
+                        return
+                    }
+                    pidBox.set(child.pid)
+                    let readers = DispatchGroup()
+                    let stdout = CappedOutput(fd: child.stdout, cap: maxOutputBytes, group: readers)
+                    let stderr = CappedOutput(fd: stderrFD, cap: maxOutputBytes, group: readers)
+                    if let stdinFD = child.stdin {
+                        let payload = stdinData ?? Data()
+                        DispatchQueue.global(qos: .utility).async {
+                            disableSigpipe(fd: stdinFD)
+                            _ = PrivateFile.writeAll(payload, to: stdinFD)
+                            close(stdinFD)
+                        }
+                    }
+                    var status: Int32 = 0
+                    var timedOut = false
+                    var cancelled = false
+                    while true {
+                        let waited = waitpid(child.pid, &status, WNOHANG)
+                        if waited == child.pid || (waited < 0 && errno == ECHILD) {
+                            if waited < 0 { status = 0 }
+                            markExited(child.pid)
+                            break
+                        }
+                        if waited < 0 && errno == EINTR { continue }
+                        if cancelledFlag.withLock({ $0 }) {
+                            cancelled = true
+                            terminateProcessGroup(pid: child.pid)
+                            break
+                        }
+                        if ContinuousClock.now >= deadline {
+                            timedOut = true
+                            terminateProcessGroup(pid: child.pid)
+                            break
+                        }
+                        usleep(10_000)
+                    }
+                    pidBox.clear(ifMatching: child.pid)
+                    if timedOut || cancelled {
+                        stdout.stopReading()
+                        stderr.stopReading()
+                    }
+                    _ = readers.wait(timeout: .now() + 2)
+                    let exitCode: Int32 =
+                        if timedOut || cancelled {
+                            -1
+                        } else if (status & 0x7f) == 0 {
+                            (status >> 8) & 0xff
+                        } else {
+                            128 + (status & 0x7f)
+                        }
+                    continuation.resume(
+                        returning: CapturedResult(
+                            exitCode: exitCode, stdout: stdout.data, stderr: stderr.data,
+                            stdoutTruncated: stdout.truncated, stderrTruncated: stderr.truncated,
+                            timedOut: timedOut, cancelled: cancelled, spawnError: nil))
+                }
+            }
+        } onCancel: {
+            cancelledFlag.withLock { $0 = true }
+            pidBox.takeAndTerminate()
+        }
     }
 }
 

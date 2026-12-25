@@ -372,9 +372,10 @@ public final class OhmPullRequestWatcher: Sendable {
 
     @discardableResult
     public func watch(
-        id: UUID = UUID(), threadID: UUID, repository: String, prNumber: Int, until: OhmPRWatchUntil = .checksAndReviews
+        id: UUID = UUID(), threadID: UUID, repository: String, prNumber: Int,
+        until: OhmPRWatchUntil = .checksAndReviews, prime: Bool = true
     ) -> OhmPRWatch {
-        state.withLock { current in
+        let watch = state.withLock { current -> OhmPRWatch in
             if !current.loaded { loadLocked(&current) }
             if var existing = current.watches.values.first(where: {
                 $0.threadID == threadID && $0.repository == repository && $0.prNumber == prNumber
@@ -392,6 +393,10 @@ public final class OhmPullRequestWatcher: Sendable {
             reconcileTimerLocked(&current)
             return watch
         }
+        if prime {
+            Task { [weak self] in await self?.pollNow() }
+        }
+        return watch
     }
 
     @discardableResult
@@ -499,7 +504,30 @@ public final class OhmPullRequestWatcher: Sendable {
                     stopped: true), true
             )
         }
-        guard let previousFingerprint, next.lastFingerprint != previousFingerprint else { return (next, nil, false) }
+        if previousFingerprint == nil {
+            guard watch.until == .checksAndReviews, !snapshot.checksPending else { return (next, nil, false) }
+            var bullets: [OhmPRWatchBullet] = []
+            var notes: [String] = []
+            if snapshot.checkOutcome == .failed {
+                bullets.append(.checksFailed)
+                notes.append("checks failed")
+            } else if snapshot.checkOutcome == .passed {
+                bullets.append(.checksPassed)
+                notes.append("checks passed")
+            }
+            if snapshot.isConflicting {
+                bullets.append(.conflicting)
+                notes.append("merge conflicts detected")
+            }
+            if !snapshot.reviews.isEmpty {
+                bullets.append(.reviewsUpdated)
+                notes.append("reviews updated")
+            }
+            guard !bullets.isEmpty else { return (next, nil, false) }
+            let summary = "PR #\(watch.prNumber): \(notes.joined(separator: ", "))."
+            return (next, OhmPRWatchEvent(watch: next, bullets: bullets, summary: summary, stopped: false), false)
+        }
+        guard next.lastFingerprint != previousFingerprint else { return (next, nil, false) }
 
         var bullets: [OhmPRWatchBullet] = []
         var notes: [String] = []
@@ -599,64 +627,26 @@ public final class OhmPullRequestWatcher: Sendable {
 
     // MARK: - Actions - GitHub CLI Runner
 
+    private static let maxSnapshotBytes = 4 * 1024 * 1024
+
     public static func runGHPRView(repository: String, prNumber: Int) async throws -> OhmPRSnapshot {
         guard let ghURL = resolveGHExecutable() else { throw WatchError.ghUnavailable }
-        let data = try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Data, Error>) in
-            DispatchQueue.global(qos: .utility).async {
-                let process = Process()
-                process.executableURL = ghURL
-                process.arguments = [
-                    "pr", "view", String(prNumber), "--repo", repository,
-                    "--json", "state,mergeStateStatus,statusCheckRollup,reviews,comments",
-                ]
-                let stdout = Pipe()
-                let stderr = Pipe()
-                process.standardOutput = stdout
-                process.standardError = stderr
-                process.standardInput = FileHandle.nullDevice
-                let finished = Mutex<Bool>(false)
-                let timedOut = Mutex<Bool>(false)
-                let timeout = DispatchSource.makeTimerSource(queue: .global(qos: .utility))
-                timeout.schedule(deadline: .now() + commandTimeoutSeconds, repeating: .never)
-                timeout.setEventHandler {
-                    if finished.withLock({ !$0 }) && process.isRunning {
-                        timedOut.withLock { $0 = true }
-                        process.terminate()
-                    }
-                }
-                timeout.resume()
-                do { try process.run() } catch {
-                    timeout.cancel()
-                    finished.withLock { $0 = true }
-                    continuation.resume(throwing: error)
-                    return
-                }
-                let errBox = Mutex<Data>(Data())
-                let errGroup = DispatchGroup()
-                errGroup.enter()
-                DispatchQueue.global(qos: .utility).async {
-                    let bytes = stderr.fileHandleForReading.readDataToEndOfFile()
-                    errBox.withLock { $0 = bytes }
-                    errGroup.leave()
-                }
-                let outData = stdout.fileHandleForReading.readDataToEndOfFile()
-                errGroup.wait()
-                process.waitUntilExit()
-                timeout.cancel()
-                finished.withLock { $0 = true }
-                if timedOut.withLock({ $0 }) {
-                    continuation.resume(throwing: WatchError.timedOut)
-                } else if process.terminationStatus != 0 {
-                    let message = String(decoding: errBox.withLock { $0 }, as: UTF8.self)
-                        .trimmingCharacters(in: .whitespacesAndNewlines)
-                    continuation.resume(
-                        throwing: WatchError.commandFailed(status: process.terminationStatus, stderr: message))
-                } else {
-                    continuation.resume(returning: outData)
-                }
-            }
+        let res = await SubprocessLifecycle.runCaptured(
+            executable: ghURL.path,
+            arguments: [
+                "pr", "view", String(prNumber), "--repo", repository,
+                "--json", "state,mergeStateStatus,statusCheckRollup,reviews,comments",
+            ],
+            timeoutSeconds: commandTimeoutSeconds,
+            maxOutputBytes: maxSnapshotBytes)
+        if res.timedOut { throw WatchError.timedOut }
+        if let err = res.spawnError { throw WatchError.commandFailed(status: -1, stderr: err) }
+        if res.exitCode != 0 {
+            throw WatchError.commandFailed(
+                status: res.exitCode,
+                stderr: res.stderrText.trimmingCharacters(in: .whitespacesAndNewlines))
         }
-        return try JSONDecoder().decode(OhmPRSnapshot.self, from: data)
+        return try JSONDecoder().decode(OhmPRSnapshot.self, from: res.stdout)
     }
 
     private static func resolveGHExecutable() -> URL? {

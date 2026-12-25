@@ -1,11 +1,38 @@
 import Darwin
 import Foundation
 
+/// Pinned `lstat` device and inode identity for an approved external memory folder.
+public struct ExternalMemoryRootPin: Sendable, Codable, Equatable {
+    public let path: String
+    public let device: Int64
+    public let inode: UInt64
+
+    public init(path: String, device: Int64, inode: UInt64) {
+        self.path = path
+        self.device = device
+        self.inode = inode
+    }
+
+    /// Captures the `lstat` identity of `path` only when it is a real directory (never a symlink).
+    public static func capture(at path: String) -> ExternalMemoryRootPin? {
+        var st = stat()
+        guard lstat(path, &st) == 0, (st.st_mode & S_IFMT) == S_IFDIR else { return nil }
+        return ExternalMemoryRootPin(path: path, device: Int64(st.st_dev), inode: UInt64(st.st_ino))
+    }
+
+    /// Returns true iff `path` is still a real directory matching this pin's device and inode.
+    public func matches(path: String) -> Bool {
+        guard let current = Self.capture(at: path) else { return false }
+        return current.device == device && current.inode == inode
+    }
+}
+
 /// Opt-in read-only local notes folders recalled alongside Ohm's native memory. Empty by default (zero I/O and RAM).
 public enum ExternalMemoryPreferences {
     // MARK: - Static Variables
 
     public static let foldersKey = "ohm.memory.externalFolders"
+    public static let pinsKey = "ohm.memory.externalFolderPins"
     public static let didChangeNotification = Notification.Name("app.ohm.memory.externalFoldersDidChange")
     public static var sharedDefaults: UserDefaults { UserDefaults(suiteName: "app.ohm.browser") ?? .standard }
 
@@ -16,9 +43,33 @@ public enum ExternalMemoryPreferences {
         return normalized(raw)
     }
 
+    public static func loadPins(from defaults: UserDefaults = sharedDefaults) -> [String: ExternalMemoryRootPin] {
+        guard let data = defaults.data(forKey: pinsKey),
+            let decoded = try? JSONDecoder().decode([String: ExternalMemoryRootPin].self, from: data)
+        else { return [:] }
+        return decoded
+    }
+
     public static func save(_ folders: [String], to defaults: UserDefaults = sharedDefaults, notify: Bool = true) {
         let clean = normalized(folders)
-        if clean.isEmpty { defaults.removeObject(forKey: foldersKey) } else { defaults.set(clean, forKey: foldersKey) }
+        if clean.isEmpty {
+            defaults.removeObject(forKey: foldersKey)
+            defaults.removeObject(forKey: pinsKey)
+        } else {
+            let existingPins = loadPins(from: defaults)
+            var nextPins: [String: ExternalMemoryRootPin] = [:]
+            for path in clean {
+                if let kept = existingPins[path] {
+                    nextPins[path] = kept
+                } else if let captured = ExternalMemoryRootPin.capture(at: path) {
+                    nextPins[path] = captured
+                }
+            }
+            defaults.set(clean, forKey: foldersKey)
+            if let encoded = try? JSONEncoder().encode(nextPins) {
+                defaults.set(encoded, forKey: pinsKey)
+            }
+        }
         if notify { NotificationCenter.default.post(name: didChangeNotification, object: nil) }
     }
 
@@ -33,7 +84,7 @@ public enum ExternalMemoryPreferences {
     }
 }
 
-/// Lazy, mtime-cached, strictly read-only `.md`/`.txt` index. Bounded, symlink-safe, and secret-scrubbed before caching.
+/// Lazy, mtime-cached, strictly read-only `.md`/`.txt` index. Bounded, symlink-safe, root-pinned, and secret-scrubbed.
 actor ExternalMemoryIndex {
     private struct Entry: Sendable {
         let stamp: MemoryFileStamp
@@ -55,20 +106,29 @@ actor ExternalMemoryIndex {
     // MARK: - Variables
 
     private var cache: [String: Entry] = [:]
+    private var sessionPins: [String: ExternalMemoryRootPin] = [:]
 
     // MARK: - Actions
 
-    func candidates(in folders: [String], query: String?, limit: Int) -> [MemoryRouteCandidate] {
+    func candidates(
+        in folders: [String], query: String?, limit: Int,
+        pins: [String: ExternalMemoryRootPin]? = nil
+    ) -> [MemoryRouteCandidate] {
         guard !folders.isEmpty, limit > 0, let query else { return [] }
         let terms = Self.tokens(in: query)
         guard !terms.isEmpty else { return [] }
+
+        let persistedPins = pins ?? ExternalMemoryPreferences.loadPins()
+        let activeFolders = Set(folders)
+        sessionPins = sessionPins.filter { activeFolders.contains($0.key) }
 
         var seen = Set<String>()
         var scored: [(candidate: MemoryRouteCandidate, score: Double)] = []
         let keys: [URLResourceKey] = [.isRegularFileKey, .isSymbolicLinkKey]
         for folder in folders {
             guard seen.count < Self.maxFiles else { break }
-            let root = URL(fileURLWithPath: folder, isDirectory: true).resolvingSymlinksInPath()
+            guard let verifiedPin = verifyRootPin(for: folder, persistedPins: persistedPins) else { continue }
+            let root = URL(fileURLWithPath: verifiedPin.path, isDirectory: true)
             let label = root.lastPathComponent.isEmpty ? "Notes" : root.lastPathComponent
             guard
                 let it = FileManager.default.enumerator(
@@ -107,6 +167,20 @@ actor ExternalMemoryIndex {
         cache = cache.filter { seen.contains($0.key) }
         return scored.sorted { ($0.score, $1.candidate.id) > ($1.score, $0.candidate.id) }
             .prefix(limit).map(\.candidate)
+    }
+
+    private func verifyRootPin(
+        for folder: String, persistedPins: [String: ExternalMemoryRootPin]
+    ) -> ExternalMemoryRootPin? {
+        guard let current = ExternalMemoryRootPin.capture(at: folder) else { return nil }
+        if let expected = persistedPins[folder] {
+            return expected.device == current.device && expected.inode == current.inode ? current : nil
+        }
+        if let expected = sessionPins[folder] {
+            return expected.device == current.device && expected.inode == current.inode ? current : nil
+        }
+        sessionPins[folder] = current
+        return current
     }
 
     private func loadEntry(url: URL, label: String, stamp: MemoryFileStamp) -> Entry? {

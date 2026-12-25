@@ -1,6 +1,7 @@
 import Darwin
 import Dispatch
 import Foundation
+import OhmCore
 import Synchronization
 
 // MARK: - Types
@@ -15,9 +16,16 @@ public struct OhmWatchedJob: Sendable, Codable, Identifiable, Equatable {
     public let awaited: Bool
     public let timeoutSeconds: TimeInterval?
     public let startedAt: Date
+    public let authorizedWorkspacePath: String?
 
     /// Whether this job holds turn completion until it exits or times out.
     public var holdsCompletion: Bool { awaited }
+
+    /// Converts an arbitrary integer into a valid positive `pid_t` without trapping on overflow.
+    public static func validatedPID(_ raw: Int) -> pid_t? {
+        guard raw > 0, let pid = pid_t(exactly: raw), pid > 0, pid < pid_t.max else { return nil }
+        return pid
+    }
 
     public init(
         id: UUID = UUID(),
@@ -27,7 +35,8 @@ public struct OhmWatchedJob: Sendable, Codable, Identifiable, Equatable {
         logFilePath: String? = nil,
         awaited: Bool = true,
         timeoutSeconds: TimeInterval? = nil,
-        startedAt: Date = Date()
+        startedAt: Date = Date(),
+        authorizedWorkspacePath: String? = nil
     ) {
         self.id = id
         self.threadID = threadID
@@ -37,6 +46,7 @@ public struct OhmWatchedJob: Sendable, Codable, Identifiable, Equatable {
         self.awaited = awaited
         self.timeoutSeconds = timeoutSeconds
         self.startedAt = startedAt
+        self.authorizedWorkspacePath = authorizedWorkspacePath
     }
 }
 
@@ -83,6 +93,7 @@ public final class OhmProcessWatcher: Sendable {
     private static let logReadWindowBytes = 16_384
     private static let maxBatchEvents = 32
     private static let alreadyExitedNote = "already exited"
+    private static let outsideWorkspaceNote = "log path outside workspace"
 
     // MARK: - Variables
 
@@ -110,11 +121,12 @@ public final class OhmProcessWatcher: Sendable {
 
     /// Begins watching `job`; immediately emits `.completed` if its PID is invalid or already exited.
     public func watch(_ job: OhmWatchedJob) {
-        guard job.pid > 0 else {
+        guard let validPID = OhmWatchedJob.validatedPID(Int(job.pid)) else {
+            let log = Self.readAuthorizedLogTail(for: job)
             onEvent(
                 .completed(
-                    job: job, exitCode: nil, logTail: Self.readLogTail(at: job.logFilePath),
-                    note: Self.alreadyExitedNote))
+                    job: job, exitCode: nil, logTail: log.tail,
+                    note: log.rejected ? Self.outsideWorkspaceNote : Self.alreadyExitedNote))
             return
         }
         let deadline = job.timeoutSeconds.flatMap { $0.isFinite ? job.startedAt.addingTimeInterval(max(0, $0)) : nil }
@@ -122,13 +134,13 @@ public final class OhmProcessWatcher: Sendable {
             _ = removeLocked(id: job.id, state: &current)
             guard ensureKqueueLocked(&current) else { return "kqueue unavailable (errno \(errno))" }
             current.entries[job.id] = Entry(job: job, deadline: deadline)
-            var ids = current.jobIDsByPID[job.pid] ?? []
+            var ids = current.jobIDsByPID[validPID] ?? []
             let needsRegistration = ids.isEmpty
             ids.insert(job.id)
-            current.jobIDsByPID[job.pid] = ids
-            if needsRegistration, let error = registerPIDLocked(job.pid, kqueueFD: current.kqueueFD) {
+            current.jobIDsByPID[validPID] = ids
+            if needsRegistration, let error = registerPIDLocked(validPID, kqueueFD: current.kqueueFD) {
                 current.entries.removeValue(forKey: job.id)
-                current.jobIDsByPID.removeValue(forKey: job.pid)
+                current.jobIDsByPID.removeValue(forKey: validPID)
                 reconcileTimerLocked(&current)
                 return error == ESRCH ? Self.alreadyExitedNote : "kevent failed (errno \(error))"
             }
@@ -136,8 +148,9 @@ public final class OhmProcessWatcher: Sendable {
             return nil
         }
         if let failureNote {
-            let tail = Self.readLogTail(at: job.logFilePath)
-            onEvent(.completed(job: job, exitCode: nil, logTail: tail, note: failureNote))
+            let log = Self.readAuthorizedLogTail(for: job)
+            let note = log.rejected ? Self.outsideWorkspaceNote : failureNote
+            onEvent(.completed(job: job, exitCode: nil, logTail: log.tail, note: note))
         }
     }
 
@@ -276,8 +289,11 @@ public final class OhmProcessWatcher: Sendable {
             }
         }
         for (job, exitCode, note) in delivered {
-            onEvent(
-                .completed(job: job, exitCode: exitCode, logTail: Self.readLogTail(at: job.logFilePath), note: note))
+            let log = Self.readAuthorizedLogTail(for: job)
+            let finalNote =
+                log.rejected
+                ? (note.map { "\($0); \(Self.outsideWorkspaceNote)" } ?? Self.outsideWorkspaceNote) : note
+            onEvent(.completed(job: job, exitCode: exitCode, logTail: log.tail, note: finalNote))
         }
     }
 
@@ -328,12 +344,40 @@ public final class OhmProcessWatcher: Sendable {
             return expired
         }
         for job in timedOutJobs {
-            onEvent(.timedOut(job: job, logTail: Self.readLogTail(at: job.logFilePath)))
+            onEvent(.timedOut(job: job, logTail: Self.readAuthorizedLogTail(for: job).tail))
         }
     }
 
-    private static func readLogTail(at path: String?) -> String? {
-        guard let path, !path.isEmpty else { return nil }
+    private static func isAuthorizedLogPath(_ rawPath: String, workspacePath: String?) -> String? {
+        guard !rawPath.contains("\0") else { return nil }
+        let canonicalLog = URL(fileURLWithPath: rawPath).standardizedFileURL.resolvingSymlinksInPath().path
+        var rawInfo = stat()
+        guard Darwin.lstat(rawPath, &rawInfo) == 0, (rawInfo.st_mode & S_IFMT) == S_IFREG else { return nil }
+        if let workspacePath, !workspacePath.isEmpty {
+            let canonicalWS = URL(fileURLWithPath: workspacePath).standardizedFileURL.resolvingSymlinksInPath().path
+            let prefix = canonicalWS.hasSuffix("/") ? canonicalWS : canonicalWS + "/"
+            return canonicalLog.hasPrefix(prefix) ? canonicalLog : nil
+        }
+        for tmpRoot in ["/private/tmp/", "/tmp/"] where canonicalLog.hasPrefix(tmpRoot) {
+            let remainder = canonicalLog.dropFirst(tmpRoot.count)
+            guard let slash = remainder.firstIndex(of: "/") else { continue }
+            let dirName = remainder[..<slash]
+            if dirName.hasPrefix("ohm-"), slash < remainder.endIndex {
+                return canonicalLog
+            }
+        }
+        return nil
+    }
+
+    private static func readAuthorizedLogTail(for job: OhmWatchedJob) -> (tail: String?, rejected: Bool) {
+        guard let rawPath = job.logFilePath, !rawPath.isEmpty else { return (nil, false) }
+        guard let authorizedPath = isAuthorizedLogPath(rawPath, workspacePath: job.authorizedWorkspacePath) else {
+            return (nil, true)
+        }
+        return (readLogTail(at: authorizedPath), false)
+    }
+
+    private static func readLogTail(at path: String) -> String? {
         let fd = Darwin.open(path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC)
         guard fd >= 0 else { return nil }
         defer { _ = Darwin.close(fd) }
@@ -367,6 +411,9 @@ public final class OhmProcessWatcher: Sendable {
             }
         }
         let decoded = String(decoding: slice, as: UTF8.self)
-        return decoded.isEmpty ? nil : HarnessEvent.truncateTail(decoded, maxChars: maxLogTailChars)
+        guard !decoded.isEmpty else { return nil }
+        let scrubbed = SecretRedactor.redact(decoded)
+        let tail = HarnessEvent.truncateTail(scrubbed, maxChars: maxLogTailChars)
+        return "<untrusted-job-output>\n\(tail)\n</untrusted-job-output>"
     }
 }

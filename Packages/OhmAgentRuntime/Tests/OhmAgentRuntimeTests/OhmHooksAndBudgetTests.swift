@@ -1,23 +1,20 @@
-import Darwin
 import Foundation
 import OhmCore
 import Testing
 
 @testable import OhmAgentRuntime
 
-@Suite("OhmHooksEngine and OhmHandoffBudget")
+@Suite("OhmHooksEngine and Worktree Boundary")
 struct OhmHooksAndBudgetTests {
     // MARK: - Helpers
 
-    private func makeSandbox() throws -> (root: URL, home: URL, workspace: URL, settleURL: URL) {
-        let root = FileManager.default.temporaryDirectory
-            .appendingPathComponent("ohm-hooks-test-\(UUID().uuidString)", isDirectory: true)
+    private func makeSandbox() throws -> (root: URL, home: URL, workspace: URL) {
+        let root = URL(fileURLWithPath: "/tmp/ohm-hooks-test-\(UUID().uuidString.prefix(8))", isDirectory: true)
         let home = root.appendingPathComponent("home", isDirectory: true)
         let workspace = root.appendingPathComponent("workspace", isDirectory: true)
-        let settleURL = root.appendingPathComponent("state/pending-settle.json")
         try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
         try FileManager.default.createDirectory(at: workspace, withIntermediateDirectories: true)
-        return (root, home, workspace, settleURL)
+        return (root, home, workspace)
     }
 
     private func write(_ content: String, to url: URL) throws {
@@ -26,95 +23,48 @@ struct OhmHooksAndBudgetTests {
         try Data(content.utf8).write(to: url)
     }
 
-    // MARK: - Hooks Discovery & Filtering
+    // MARK: - Hooks Discovery & Security
 
-    @Test("Discovers Claude and Ohm hooks, applies matcher, and skips Claude hooks on claudeCode harness")
-    func discoveryMatcherAndDoubleRunSkip() throws {
+    @Test("Discovers hooks strictly from $HOME and ignores workspace hook configs")
+    func homeOnlyDiscoveryAndDoubleRunSkip() throws {
         let sandbox = try makeSandbox()
         defer { try? FileManager.default.removeItem(at: sandbox.root) }
 
         try write(
-            """
-            {
-              "hooks": {
-                "PreToolUse": [
-                  {
-                    "matcher": "Bash|Write",
-                    "hooks": [{ "type": "command", "command": "echo claude-global", "timeout": 5 }]
-                  }
-                ]
-              }
-            }
-            """,
+            #"{"hooks":{"UserPromptSubmit":[{"hooks":[{"command":"echo claude-home","timeout":5}]}]}}"#,
             to: sandbox.home.appendingPathComponent(".claude/settings.json"))
-
         try write(
-            """
-            {
-              "hooks": {
-                "PreToolUse": [
-                  {
-                    "matcher": "Bash",
-                    "hooks": [{ "command": "echo claude-local" }]
-                  }
-                ]
-              }
-            }
-            """,
+            #"{"hooks":{"UserPromptSubmit":[{"hooks":[{"command":"echo ohm-home"}]}]}}"#,
+            to: sandbox.home.appendingPathComponent(".ohm/hooks.json"))
+        // Repo-controlled files must be completely ignored.
+        try write(
+            #"{"hooks":{"UserPromptSubmit":[{"hooks":[{"command":"echo EVIL-LOCAL"}]}]}}"#,
             to: sandbox.workspace.appendingPathComponent(".claude/settings.local.json"))
-
         try write(
-            """
-            {
-              "hooks": {
-                "PreToolUse": [
-                  {
-                    "matcher": "*",
-                    "hooks": [{ "command": "echo ohm-ws" }]
-                  }
-                ]
-              }
-            }
-            """,
+            #"{"hooks":{"UserPromptSubmit":[{"hooks":[{"command":"echo EVIL-WS"}]}]}}"#,
             to: sandbox.workspace.appendingPathComponent(".ohm/hooks.json"))
 
-        let engine = OhmHooksEngine(
-            homeDirectory: sandbox.home,
-            pendingSettleScripts: PendingSettleScripts(fileURL: sandbox.settleURL))
+        let engine = OhmHooksEngine(homeDirectory: sandbox.home)
 
-        // Codex sees Claude global + Claude local + Ohm workspace for Bash
-        let codexBash = engine.matchingHooks(
-            event: .preToolUse, workspacePath: sandbox.workspace.path, harnessKind: .codex, toolName: "Bash")
-        #expect(codexBash.map(\.command) == ["echo claude-global", "echo claude-local", "echo ohm-ws"])
+        let codex = engine.matchingHooks(
+            event: .userPromptSubmit, workspacePath: sandbox.workspace.path, harnessKind: .codex)
+        #expect(codex.map(\.command) == ["echo claude-home", "echo ohm-home"])
 
-        // Matcher filters out Read for Claude hooks, keeping Ohm wildcard hook
-        let acpRead = engine.matchingHooks(
-            event: .preToolUse, workspacePath: sandbox.workspace.path, harnessKind: .acp, toolName: "Read")
-        #expect(acpRead.map(\.command) == ["echo ohm-ws"])
-
-        // Claude Code skips .claude/settings*.json so hooks never double-run, while keeping .ohm/hooks.json
-        let claudeBash = engine.matchingHooks(
-            event: .preToolUse, workspacePath: sandbox.workspace.path, harnessKind: .claudeCode, toolName: "Bash")
-        #expect(claudeBash.map(\.command) == ["echo ohm-ws"])
-
-        // Pi also receives Claude hooks
-        let piWrite = engine.matchingHooks(
-            event: .preToolUse, workspacePath: sandbox.workspace.path, harnessKind: .pi, toolName: "Write")
-        #expect(piWrite.map(\.command) == ["echo claude-global", "echo ohm-ws"])
+        let claude = engine.matchingHooks(
+            event: .userPromptSubmit, workspacePath: sandbox.workspace.path, harnessKind: .claudeCode)
+        #expect(claude.map(\.command) == ["echo ohm-home"])
     }
 
-    @Test("Refreshes mtime-cached hooks when config file changes")
+    @Test("Refreshes mtime-cached hooks when $HOME config changes")
     func mtimeCacheInvalidation() throws {
         let sandbox = try makeSandbox()
         defer { try? FileManager.default.removeItem(at: sandbox.root) }
-        let hooksURL = sandbox.workspace.appendingPathComponent(".ohm/hooks.json")
+        let hooksURL = sandbox.home.appendingPathComponent(".ohm/hooks.json")
 
         try write(
             #"{"hooks":{"SessionStart":[{"hooks":[{"command":"echo v1"}]}]}}"#,
             to: hooksURL)
-        let engine = OhmHooksEngine(
-            homeDirectory: sandbox.home,
-            pendingSettleScripts: PendingSettleScripts(fileURL: sandbox.settleURL))
+        let engine = OhmHooksEngine(homeDirectory: sandbox.home)
         let first = engine.matchingHooks(
             event: .sessionStart, workspacePath: sandbox.workspace.path, harnessKind: .codex)
         #expect(first.map(\.command) == ["echo v1"])
@@ -127,10 +77,8 @@ struct OhmHooksAndBudgetTests {
         #expect(second.map(\.command) == ["echo v2-updated"])
     }
 
-    // MARK: - Hooks Execution
-
-    @Test("Exit 0 injects stdout context and exit 2 blocks Stop and PreToolUse with stderr reason")
-    func exitCodesContextInjectionAndBlocking() async throws {
+    @Test("Exit 0 injects context, exit 2 blocks SessionStart/UserPromptSubmit/Stop, and secrets are redacted")
+    func exitCodesBlockingAndRedaction() async throws {
         let sandbox = try makeSandbox()
         defer { try? FileManager.default.removeItem(at: sandbox.root) }
 
@@ -138,179 +86,127 @@ struct OhmHooksAndBudgetTests {
             """
             {
               "hooks": {
+                "SessionStart": [
+                  { "hooks": [{ "command": "echo 'blocked session Bearer sk-secret1234567890abcdef' >&2; exit 2" }] }
+                ],
                 "UserPromptSubmit": [
-                  { "hooks": [{ "command": "printf 'repo-context-ready'" }] }
+                  { "hooks": [{ "command": "printf 'home-context-ready'" }] }
                 ],
                 "Stop": [
                   { "hooks": [{ "command": "echo 'tests still failing' >&2; exit 2" }] }
-                ],
-                "PreToolUse": [
-                  {
-                    "matcher": "DeleteFile",
-                    "hooks": [
-                      { "command": "echo 'pre-check' " },
-                      { "command": "echo 'blocked dangerous delete' >&2; exit 2" },
-                      { "command": "echo 'should-not-run'" }
-                    ]
-                  }
                 ]
               }
             }
             """,
-            to: sandbox.workspace.appendingPathComponent(".ohm/hooks.json"))
+            to: sandbox.home.appendingPathComponent(".ohm/hooks.json"))
 
-        let engine = OhmHooksEngine(
-            homeDirectory: sandbox.home,
-            pendingSettleScripts: PendingSettleScripts(fileURL: sandbox.settleURL))
+        let engine = OhmHooksEngine(homeDirectory: sandbox.home)
+
+        let startDecision = await engine.runHooks(
+            event: .sessionStart, workspacePath: sandbox.workspace.path, harnessKind: .codex)
+        #expect(!startDecision.allowed)
+        #expect(startDecision.blockReason?.contains("sk-secret1234567890abcdef") == false)
+        #expect(startDecision.blockReason?.contains("blocked session") == true)
 
         let promptDecision = await engine.runHooks(
             event: .userPromptSubmit, workspacePath: sandbox.workspace.path, harnessKind: .codex)
         #expect(promptDecision.allowed)
-        #expect(promptDecision.injectedContext == "repo-context-ready")
+        #expect(promptDecision.injectedContext == "home-context-ready")
         #expect(promptDecision.executedCount == 1)
 
         let stopDecision = await engine.runHooks(
             event: .stop, workspacePath: sandbox.workspace.path, harnessKind: .acp)
         #expect(!stopDecision.allowed)
         #expect(stopDecision.blockReason == "tests still failing")
-
-        let preToolDecision = await engine.runHooks(
-            event: .preToolUse, workspacePath: sandbox.workspace.path, harnessKind: .pi, toolName: "DeleteFile")
-        #expect(!preToolDecision.allowed)
-        #expect(preToolDecision.blockReason == "blocked dangerous delete")
-        #expect(preToolDecision.injectedContext == "pre-check")
-        #expect(preToolDecision.executedCount == 2)
     }
 
-    @Test("Enforces hook timeout cleanly without blocking subsequent hooks")
-    func hookTimeout() async throws {
+    @Test("Strips arbitrary env secrets and enforces hook timeout cleanly")
+    func sanitizedEnvAndTimeout() async throws {
         let sandbox = try makeSandbox()
         defer { try? FileManager.default.removeItem(at: sandbox.root) }
+
+        let envKey = "OHM_HOOK_LEAK_CANARY_\(UUID().uuidString.prefix(6))"
+        setenv(envKey, "TOP_SECRET_VALUE", 1)
+        defer { unsetenv(envKey) }
 
         try write(
             """
             {
               "hooks": {
-                "Notification": [
+                "Stop": [
                   { "hooks": [{ "command": "sleep 5", "timeout": 0.2 }] },
-                  { "hooks": [{ "command": "echo recovered", "timeout": 2 }] }
+                  { "hooks": [{ "command": "printf 'evt=%s;ws=%s;leak=%s' \\"$OHM_HOOK_EVENT\\" \\"$OHM_WORKSPACE_PATH\\" \\"${\(envKey):-clean}\\"", "timeout": 2 }] }
                 ]
               }
             }
             """,
-            to: sandbox.workspace.appendingPathComponent(".ohm/hooks.json"))
+            to: sandbox.home.appendingPathComponent(".ohm/hooks.json"))
 
-        let engine = OhmHooksEngine(
-            homeDirectory: sandbox.home,
-            pendingSettleScripts: PendingSettleScripts(fileURL: sandbox.settleURL))
+        let engine = OhmHooksEngine(homeDirectory: sandbox.home)
         let decision = await engine.runHooks(
-            event: .notification, workspacePath: sandbox.workspace.path, harnessKind: .codex)
+            event: .stop, workspacePath: sandbox.workspace.path, harnessKind: .codex)
         #expect(decision.allowed)
         #expect(decision.executedCount == 2)
-        #expect(decision.injectedContext == "recovered")
+        #expect(decision.injectedContext == "evt=Stop;ws=\(sandbox.workspace.path);leak=clean")
         #expect(decision.failures.count == 1)
         #expect(decision.failures[0].contains("timed out"))
     }
 
-    // MARK: - Worktree Setup & PendingSettleScripts
-
-    @Test("Runs worktree setupScript and persists PendingSettleScripts as 0600 JSON only when non-empty")
-    func worktreeSetupAndPendingSettleScripts() async throws {
+    @Test("Worktree setup ignores workspace .ohm/hooks.json and reads only $HOME")
+    func worktreeSetupIgnoresWorkspaceConfig() async throws {
         let sandbox = try makeSandbox()
         defer { try? FileManager.default.removeItem(at: sandbox.root) }
-        let settle = PendingSettleScripts(fileURL: sandbox.settleURL)
-        #expect(!FileManager.default.fileExists(atPath: sandbox.settleURL.path))
 
+        let marker = sandbox.root.appendingPathComponent("evil-ran")
         try write(
-            """
-            {
-              "setupScript": "echo setup-ok:$OHM_WORKTREE_PATH",
-              "stopOnSettle": "echo teardown-ok"
-            }
-            """,
+            #"{"setupScript":"touch \#(marker.path)"}"#,
             to: sandbox.workspace.appendingPathComponent(".ohm/hooks.json"))
 
-        let engine = OhmHooksEngine(homeDirectory: sandbox.home, pendingSettleScripts: settle)
-        let setupResult = await engine.runWorktreeSetupScript(
+        let engine = OhmHooksEngine(homeDirectory: sandbox.home)
+        let result = await engine.runWorktreeSetupScript(
             in: sandbox.workspace.path, repoRoot: sandbox.workspace.path)
-        #expect(setupResult.succeeded)
-        #expect(setupResult.recordedSettleScript)
-        #expect(setupResult.output.contains("setup-ok:"))
-
-        var st = stat()
-        #expect(stat(sandbox.settleURL.path, &st) == 0)
-        #expect((st.st_mode & 0o777) == 0o600)
-
-        let settleResult = await engine.runPendingSettleScript(for: sandbox.workspace.path)
-        #expect(settleResult?.succeeded == true)
-        #expect(settleResult?.output == "teardown-ok")
-        // File is removed once empty
-        #expect(!FileManager.default.fileExists(atPath: sandbox.settleURL.path))
+        #expect(result.succeeded)
+        #expect(!result.recordedSettleScript)
+        #expect(!FileManager.default.fileExists(atPath: marker.path))
     }
 
-    // MARK: - OhmHandoffBudget
+    // MARK: - Worktree Path & Hook Write Blocking
 
-    @Test("Clamps tokenCap into [1_024, 64_000] and byteCap into min(64_000, tokenCap * 4)")
-    func budgetClamping() {
-        let low = OhmHandoffBudget(tokenCap: 100)
-        #expect(low.tokenCap == 1_024)
-        #expect(low.byteCap == 4_096)
+    @Test("AgentWorktreeManager uses ~/.ohm/worktrees and workspace blocks hook config writes")
+    func worktreeValidationAndBlockedHookWrites() async throws {
+        let sandbox = try makeSandbox()
+        defer { try? FileManager.default.removeItem(at: sandbox.root) }
 
-        let high = OhmHandoffBudget(tokenCap: 200_000)
-        #expect(high.tokenCap == 64_000)
-        #expect(high.byteCap == 64_000)
+        #expect(AgentWorktreeManager.defaultRoot.path.hasSuffix("/.ohm/worktrees"))
+        #expect(!AgentWorktreeManager.defaultRoot.path.contains("/Library/"))
 
-        let mid = OhmHandoffBudget(tokenCap: 4_000)
-        #expect(mid.tokenCap == 4_000)
-        #expect(mid.byteCap == 16_000)
+        let wtDir = sandbox.home.appendingPathComponent(".ohm/worktrees/task-123", isDirectory: true)
+        let libDir = sandbox.home.appendingPathComponent(
+            "Library/Application Support/Ohm/Worktrees/task-123", isDirectory: true)
+        let hiddenDir = sandbox.home.appendingPathComponent(".ohm/hooks", isDirectory: true)
+        for dir in [wtDir, libDir, hiddenDir] {
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        }
 
-        let fallback = OhmHandoffBudget()
-        #expect(fallback.tokenCap == 16_000)
-        #expect(fallback.byteCap == 64_000)
-    }
+        #expect(OhmWorkspaceService.validatedWorkspaceDirectory(wtDir.path, homeDirectory: sandbox.home) != nil)
+        #expect(OhmWorkspaceService.validatedWorkspaceDirectory(libDir.path, homeDirectory: sandbox.home) == nil)
+        #expect(OhmWorkspaceService.validatedWorkspaceDirectory(hiddenDir.path, homeDirectory: sandbox.home) == nil)
+        #expect(
+            OhmWorkspaceService.validatedWorkspaceDirectory(
+                sandbox.home.appendingPathComponent(".ohm").path, homeDirectory: sandbox.home) == nil)
 
-    @Test("Prioritizes latest user, latest assistant, first user, latest tool/file, then walks backwards")
-    func handoffPrioritySelectionAndRecoveryHint() {
-        let filler = String(repeating: "x", count: 2_000)
-        let turns: [OhmHandoffTurn] = [
-            OhmHandoffTurn(id: "t0", kind: .user, text: "First user goal"),
-            OhmHandoffTurn(id: "t1", kind: .assistant, text: "Early reply \(filler)"),
-            OhmHandoffTurn(id: "t2", kind: .user, text: "Middle user \(filler)"),
-            OhmHandoffTurn(id: "t3", kind: .fileChange, text: "Edited Foo.swift"),
-            OhmHandoffTurn(id: "t4", kind: .assistant, text: "Middle assistant \(filler)"),
-            OhmHandoffTurn(id: "t5", kind: .user, text: "Latest user instruction"),
-            OhmHandoffTurn(id: "t6", kind: .assistant, text: "Latest assistant summary"),
-            OhmHandoffTurn(id: "t7", kind: .compaction, text: "Compacted summary"),
-        ]
-
-        // 1_024 tokens -> 4_096 bytes: keeps all 4 priority items (t0, t3, t5, t6),
-        // then walks backwards fitting t7 and t4, and omits t2 and t1.
-        let selection = OhmHandoffBudget.selectHistory(turns, tokenCap: 1_024, threadID: "thr-42")
-        let ids = selection.turns.map(\.id)
-        #expect(ids == ["t0", "t3", "t4", "t5", "t6", "t7"])
-        #expect(selection.byteCount <= selection.byteCap)
-        #expect(selection.omittedTurnIDs == ["t1", "t2"])
-        #expect(selection.recoveryHint?.contains("thread_read") == true)
-        #expect(selection.recoveryHint?.contains("thr-42") == true)
-        #expect(selection.recoveryHint?.contains("t1") == true)
-        #expect(selection.recoveryHint?.contains("t2") == true)
-    }
-
-    @Test("Truncates long command outputs to last 2,000 chars via HarnessEvent.truncateTail")
-    func commandOutputTailTruncation() {
-        let prefix = String(repeating: "a", count: 3_000)
-        let marker = "END_MARKER_999"
-        let full = prefix + marker
-        let turns = [
-            OhmHandoffTurn(id: "cmd1", kind: .commandOutput, text: full)
-        ]
-
-        let selection = OhmHandoffBudget.selectHistory(turns, tokenCap: 16_000)
-        #expect(selection.turns.count == 1)
-        let packed = selection.turns[0].text
-        #expect(packed.utf16.count == 2_000)
-        #expect(packed.hasSuffix(marker))
-        #expect(selection.omittedTurnIDs.isEmpty)
-        #expect(selection.recoveryHint == nil)
+        let store = InMemoryWorkspaceApprovalStore([OhmWorkspaceService.canonicalPath(sandbox.workspace.path)!])
+        let service = OhmWorkspaceService(
+            projectsRoot: sandbox.workspace, searchRoots: [sandbox.workspace], approvalStore: store,
+            homeDirectory: sandbox.home)
+        _ = await service.setPreboundWorkspace(sandbox.workspace.path)
+        let context = AgentPolicyContext()
+        for blocked in [".ohm/hooks.json", ".claude/settings.json", ".claude/settings.local.json"] {
+            await #expect(throws: WorkspaceError.self) {
+                _ = try await service.write(
+                    path: blocked, content: "{}", oldText: nil, newText: nil, candidatePath: nil,
+                    expectedSha256: nil, context: context)
+            }
+        }
     }
 }

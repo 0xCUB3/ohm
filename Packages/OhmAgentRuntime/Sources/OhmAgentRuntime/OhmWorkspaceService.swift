@@ -253,6 +253,9 @@ public actor OhmWorkspaceService {
     static let secretNames: Set<String> = [
         ".ssh", ".aws", ".gnupg", ".netrc", ".docker", ".kube", ".azure", ".password-store",
     ]
+    private static let blockedWriteSuffixes = [
+        ".ohm/hooks.json", ".claude/settings.json", ".claude/settings.local.json",
+    ]
     static let systemRoots = [
         "/System", "/usr", "/bin", "/sbin", "/etc", "/private/etc", "/dev", "/Library", "/var/db", "/private/var/db",
         "/cores", "/Applications",
@@ -667,8 +670,16 @@ public actor OhmWorkspaceService {
     }
 
     private static func isAllowedWorkspacePath(_ canonical: String, home: String) -> Bool {
+        let worktreesRoot = home + "/.ohm/worktrees"
+        let isManagedWorktree: Bool
+        if canonical != worktreesRoot && isInside(canonical, root: worktreesRoot) {
+            let rel = canonical.dropFirst(worktreesRoot.count + 1)
+            isManagedWorktree = !rel.split(separator: "/").contains { $0.hasPrefix(".") }
+        } else {
+            isManagedWorktree = false
+        }
         let segments = canonical.split(separator: "/").map(String.init)
-        let isHidden = segments.contains { $0.hasPrefix(".") }
+        let isHidden = !isManagedWorktree && segments.contains { $0.hasPrefix(".") }
         let isSystem = systemRoots.contains { isInside(canonical, root: $0) }
         let isOhmRuntimeTemp =
             ["/tmp", "/private/tmp", "/var/folders", "/private/var/folders"].contains {
@@ -722,7 +733,12 @@ public actor OhmWorkspaceService {
         let components = relative.split(separator: "/").map(String.init).filter { $0 != "." }
         guard !components.contains("..") else { throw WorkspaceError.outsideWorkspace(raw) }
         let lowered = components.map { $0.lowercased() }
-        if lowered.contains(where: { Self.secretNames.contains($0) }) || (forWrite && lowered.contains(".git")) {
+        let joinedLower = lowered.joined(separator: "/")
+        let isBlockedHookConfig =
+            forWrite && Self.blockedWriteSuffixes.contains { joinedLower == $0 || joinedLower.hasSuffix("/" + $0) }
+        if lowered.contains(where: { Self.secretNames.contains($0) }) || (forWrite && lowered.contains(".git"))
+            || isBlockedHookConfig
+        {
             throw WorkspaceError.sensitiveLocation(raw)
         }
         if !forWrite, !isAuthorizedRoot(root), let last = lowered.last, Self.isSensitiveSecretFile(last) {
@@ -1341,7 +1357,10 @@ public actor OhmWorkspaceService {
             (literal \(try seatbeltString(workspace + "/.git/commondir"))) \
             (literal \(try seatbeltString(workspace + "/.git/config.worktree"))) \
             (subpath \(try seatbeltString(workspace + "/.git/modules"))) \
-            (subpath \(try seatbeltString(workspace + "/.git/worktrees"))))
+            (subpath \(try seatbeltString(workspace + "/.git/worktrees"))) \
+            (literal \(try seatbeltString(workspace + "/.ohm/hooks.json"))) \
+            (literal \(try seatbeltString(workspace + "/.claude/settings.json"))) \
+            (literal \(try seatbeltString(workspace + "/.claude/settings.local.json"))))
             (deny file-read* file-write* \(secrets.joined(separator: " ")))
             """
     }

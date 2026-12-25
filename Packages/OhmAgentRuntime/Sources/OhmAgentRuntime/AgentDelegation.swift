@@ -501,15 +501,12 @@ public protocol AgentOrchestrationHost: Sendable {
 
 // MARK: - Worktree Helper
 
-/// Creates isolated `git worktree` checkouts under `~/Library/Application Support/Ohm/Worktrees/<taskId>`
+/// Creates isolated `git worktree` checkouts under `~/.ohm/worktrees/<taskId>`
 /// from the parent repo's `HEAD` (excluding uncommitted edits), reusing `FolderMover`'s hardened `Git` runner.
 public enum AgentWorktreeManager {
     public static var defaultRoot: URL {
-        let base =
-            FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
-            ?? URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent(
-                "Library/Application Support", isDirectory: true)
-        return base.appendingPathComponent("Ohm/Worktrees", isDirectory: true)
+        FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent(".ohm/worktrees", isDirectory: true)
     }
 
     public static func slug(from raw: String?) -> String {

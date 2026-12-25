@@ -62,7 +62,7 @@ struct OhmReactiveWatchersTests {
         let threadID = UUID()
         let procZero = Process()
         procZero.executableURL = URL(fileURLWithPath: "/bin/sh")
-        procZero.arguments = ["-c", "echo hi > '\(logURL.path)'; sleep 0.05; exit 0"]
+        procZero.arguments = ["-c", "echo 'hi Bearer sk-live1234567890abcdef' > '\(logURL.path)'; sleep 0.05; exit 0"]
         try procZero.run()
 
         let procSeven = Process()
@@ -75,7 +75,8 @@ struct OhmReactiveWatchersTests {
             pid: procZero.processIdentifier,
             label: "ok",
             logFilePath: logURL.path,
-            awaited: true
+            awaited: true,
+            authorizedWorkspacePath: dir.path
         )
         let jobSeven = OhmWatchedJob(
             threadID: threadID,
@@ -101,7 +102,10 @@ struct OhmReactiveWatchersTests {
 
         if case .completed(_, let exitCode, let logTail, _) = zeroEvent {
             #expect(exitCode == 0)
-            #expect(logTail?.trimmingCharacters(in: .whitespacesAndNewlines) == "hi")
+            let tail = try #require(logTail)
+            #expect(tail.contains("hi"))
+            #expect(tail.contains("<untrusted-job-output>"))
+            #expect(!tail.contains("sk-live1234567890abcdef"))
         } else {
             Issue.record("Expected completed event for exit 0")
         }
@@ -197,6 +201,64 @@ struct OhmReactiveWatchersTests {
         }
     }
 
+    @Test("Rejects unauthorized logFilePath outside workspace and validates PID safely")
+    func processWatcherRejectsOutsideLogAndInvalidPID() async throws {
+        let ws = try makeTempDir()
+        let other = try makeTempDir()
+        defer {
+            try? FileManager.default.removeItem(at: ws)
+            try? FileManager.default.removeItem(at: other)
+        }
+        let secretLog = other.appendingPathComponent("secret.log")
+        try "SECRET_DATA".write(to: secretLog, atomically: true, encoding: .utf8)
+
+        #expect(OhmWatchedJob.validatedPID(0) == nil)
+        #expect(OhmWatchedJob.validatedPID(-5) == nil)
+        #expect(OhmWatchedJob.validatedPID(Int.max) == nil)
+        #expect(OhmWatchedJob.validatedPID(Int(pid_t.max)) == nil)
+        #expect(OhmWatchedJob.validatedPID(1234) == 1234)
+
+        let captured = Mutex<[OhmWatchedJobEvent]>([])
+        let watcher = OhmProcessWatcher { event in captured.withLock { $0.append(event) } }
+        defer { watcher.stop() }
+
+        let job = OhmWatchedJob(
+            threadID: UUID(), pid: 999_999, label: "escape",
+            logFilePath: secretLog.path, awaited: false, authorizedWorkspacePath: ws.path)
+        watcher.watch(job)
+
+        let events = captured.withLock { $0 }
+        #expect(events.count == 1)
+        if case .completed(_, _, let logTail, let note) = events[0] {
+            #expect(logTail == nil)
+            #expect(note == "log path outside workspace")
+        } else {
+            Issue.record("Expected completed event rejecting unauthorized log path")
+        }
+    }
+
+    @Test("PR watcher primes immediately and wakes on already-completed terminal checks")
+    func prWatcherPrimesTerminalChecks() async throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let storeURL = dir.appendingPathComponent("pr-watches.json")
+        let events = Mutex<[OhmPRWatchEvent]>([])
+        let watcher = OhmPullRequestWatcher(
+            storeURL: storeURL,
+            runner: { _, _ in
+                makeSnapshot(checks: [OhmPRCheckRun(name: "ci", status: "COMPLETED", conclusion: "SUCCESS")])
+            },
+            onEvent: { event in events.withLock { $0.append(event) } })
+        defer { watcher.stop() }
+
+        watcher.watch(threadID: UUID(), repository: "ohm/ohm", prNumber: 101, until: .checksAndReviews)
+        let woke = await waitForEvent { events.withLock { !$0.isEmpty } }
+        #expect(woke)
+        let emitted = events.withLock { $0 }
+        #expect(emitted[0].bullets == [.checksPassed])
+    }
+
     // MARK: - PR Watcher Tests
 
     @Test("PR watcher stays idle when empty, adjusts cadence, persists 0600, and removes file on empty")
@@ -220,7 +282,7 @@ struct OhmReactiveWatchersTests {
         #expect(!watcher.hasArmedTimer)
         #expect(!FileManager.default.fileExists(atPath: storeURL.path))
 
-        let watch = watcher.watch(threadID: UUID(), repository: "ohm/ohm", prNumber: 42)
+        let watch = watcher.watch(threadID: UUID(), repository: "ohm/ohm", prNumber: 42, prime: false)
         #expect(watcher.hasArmedTimer)
         #expect(watcher.armedInterval == OhmPullRequestWatcher.idlePollInterval)
         #expect(FileManager.default.fileExists(atPath: storeURL.path))
@@ -271,7 +333,7 @@ struct OhmReactiveWatchersTests {
         )
         defer { watcher.stop() }
 
-        watcher.watch(threadID: UUID(), repository: "ohm/ohm", prNumber: 99, until: .merged)
+        watcher.watch(threadID: UUID(), repository: "ohm/ohm", prNumber: 99, until: .merged, prime: false)
         await watcher.pollNow()
 
         nextSnapshot.withLock {
@@ -317,7 +379,7 @@ struct OhmReactiveWatchersTests {
         )
         defer { watcher.stop() }
 
-        watcher.watch(threadID: UUID(), repository: "ohm/ohm", prNumber: 7)
+        watcher.watch(threadID: UUID(), repository: "ohm/ohm", prNumber: 7, prime: false)
         await watcher.pollNow()
 
         let codexRunning = OhmPRComment(
@@ -385,7 +447,7 @@ struct OhmReactiveWatchersTests {
         )
         defer { watcher.stop() }
 
-        watcher.watch(threadID: UUID(), repository: "ohm/ohm", prNumber: 5)
+        watcher.watch(threadID: UUID(), repository: "ohm/ohm", prNumber: 5, prime: false)
         for _ in 1..<OhmPullRequestWatcher.maxConsecutiveFailures {
             await watcher.pollNow()
             #expect(events.withLock { $0.isEmpty })

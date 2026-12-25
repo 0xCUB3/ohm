@@ -113,36 +113,88 @@ struct OhmScheduledTaskStoreTests {
         #expect(calendar.component(.day, from: nextMonday) == 16)
     }
 
-    @Test("Non-zero gate script skips LLM dispatch without burning tokens")
-    func gateScriptSkipsDispatch() async throws {
+    @Test("Legacy gateScript never executes a shell command, while injected gateRunner still skips")
+    func gateScriptNeverRunsShell() async throws {
         let url = makeTempStoreURL()
         defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent().deletingLastPathComponent()) }
 
+        let sentinel = url.deletingLastPathComponent().appendingPathComponent("pwned")
         let dispatchCount = Mutex<Int>(0)
-        let store = OhmScheduledTaskStore(
+        let defaultStore = OhmScheduledTaskStore(
             storeURL: url,
             dispatchHandler: { _ in dispatchCount.withLock { $0 += 1 } }
         )
-        let skippedTask = try store.create(
+        let legacyTask = try defaultStore.create(
+            title: "Legacy",
+            prompt: "Should run without shell",
+            schedule: .interval(everySeconds: 3_600),
+            gateScript: "touch '\(sentinel.path)' && exit 1"
+        )
+        let legacyStatus = try await defaultStore.runNow(id: legacyTask.id)
+        #expect(legacyStatus == .succeeded)
+        #expect(!FileManager.default.fileExists(atPath: sentinel.path))
+        #expect(dispatchCount.withLock { $0 } == 1)
+
+        let injectedStore = OhmScheduledTaskStore(
+            storeURL: url,
+            gateRunner: { script, _ in !script.contains("skip") },
+            dispatchHandler: { _ in dispatchCount.withLock { $0 += 1 } }
+        )
+        let skippedTask = try injectedStore.create(
             title: "Guarded",
             prompt: "Should skip",
             schedule: .interval(everySeconds: 3_600),
-            gateScript: "exit 1"
+            gateScript: "skip"
         )
-        let skippedStatus = try await store.runNow(id: skippedTask.id)
+        let skippedStatus = try await injectedStore.runNow(id: skippedTask.id)
         #expect(skippedStatus == .skippedByGate)
-        #expect(dispatchCount.withLock { $0 } == 0)
-        #expect(store.task(id: skippedTask.id)?.lastStatus == .skippedByGate)
-
-        let allowedTask = try store.create(
-            title: "Allowed",
-            prompt: "Should run",
-            schedule: .interval(everySeconds: 3_600),
-            gateScript: "exit 0"
-        )
-        let allowedStatus = try await store.runNow(id: allowedTask.id)
-        #expect(allowedStatus == .succeeded)
         #expect(dispatchCount.withLock { $0 } == 1)
+    }
+
+    @Test("Ownership metadata isolates tasks across threads and Spaces")
+    func ownershipBoundaries() async throws {
+        let url = makeTempStoreURL()
+        defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent().deletingLastPathComponent()) }
+
+        let threadA = UUID()
+        let threadB = UUID()
+        let spaceA = UUID()
+        let spaceB = UUID()
+        let store = OhmScheduledTaskStore(storeURL: url)
+        let task = try store.create(
+            title: "Scoped", prompt: "Work", schedule: .interval(everySeconds: 3_600),
+            boundThreadID: threadA, ownerThreadID: threadA, ownerSpaceID: spaceA)
+
+        #expect(store.list(ownerThreadID: threadA, ownerSpaceID: spaceA).count == 1)
+        #expect(store.list(ownerThreadID: threadB, ownerSpaceID: spaceA).isEmpty)
+        #expect(store.list(ownerThreadID: threadA, ownerSpaceID: spaceB).isEmpty)
+        #expect(throws: OhmScheduledTaskError.unauthorized(task.id)) {
+            try store.update(id: task.id, ownerThreadID: threadB, ownerSpaceID: spaceA) { $0.title = "Hijack" }
+        }
+        #expect(throws: OhmScheduledTaskError.unauthorized(task.id)) {
+            try store.delete(id: task.id, ownerThreadID: threadA, ownerSpaceID: spaceB)
+        }
+        await #expect(throws: OhmScheduledTaskError.unauthorized(task.id)) {
+            try await store.runNow(id: task.id, ownerThreadID: threadB, ownerSpaceID: spaceB)
+        }
+    }
+
+    @Test("Failed delivery does not consume a once task as succeeded")
+    func failedDeliveryPreservesOnceTask() async throws {
+        let url = makeTempStoreURL()
+        defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent().deletingLastPathComponent()) }
+
+        let store = OhmScheduledTaskStore(storeURL: url, delivering: { _ in false })
+        let created = try store.create(
+            title: "Deliver fail",
+            prompt: "Must not drop",
+            schedule: .once(runAt: Date().addingTimeInterval(3_600))
+        )
+        let status = try await store.runNow(id: created.id)
+        #expect(status == .failed)
+        let after = try #require(store.task(id: created.id))
+        #expect(after.lastStatus == .failed)
+        #expect(after.enabled)
     }
 
     @Test("Once schedule fires once, disables itself, and disarms timer")
