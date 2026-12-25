@@ -127,15 +127,22 @@ struct OrbitVaultSettingsPane: View {
     @ViewBuilder private var policyChoices: some View {
         Text("Default").tag(VaultAgentPolicy?.none)
         Divider()
-        ForEach(VaultAgentPolicy.allCases, id: \.self) { Text($0.title).tag(Optional($0)) }
+        ForEach(VaultAgentPolicy.allCases, id: \.self) { Text(policyLabel(for: $0)).tag(Optional($0)) }
+    }
+
+    private func policyLabel(for policy: VaultAgentPolicy) -> LocalizedStringResource {
+        switch policy {
+        case .never: "Never"
+        case .ask: "Ask First"
+        case .whileUnlocked: "When Unlocked"
+        case .always: "Always Allow"
+        }
     }
 
     /// What the choice means, or what happens while there is none.
     private func policySummary(of vault: OhmAgentVaultController) -> Text {
         if let choice = vault.defaultPolicy { return Text(verbatim: choice.summary) }
-        return Text(
-            "Only Ask can sign in for you. It asks first, or in \(TrustDialMode.handsFree.title) goes ahead once you confirm that."
-        )
+        return Text("Only Ask can sign in, and asks first unless \(TrustDialMode.handsFree.title) is on.")
     }
 
     private var activityRows: some View {
