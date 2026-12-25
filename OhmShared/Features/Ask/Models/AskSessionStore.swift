@@ -2,11 +2,9 @@ import Foundation
 import ImageIO
 import Observation
 import OhmCore
+
 #if os(macOS)
     import OhmAgentRuntime
-#endif
-#if canImport(UIKit)
-    import UIKit
 #endif
 
 // MARK: - Types
@@ -203,15 +201,19 @@ final class AskSessionStore {
         return "ohm devices access '\(escaped)' ask"
     }
 
+    @ObservationIgnored var localHostIdentity: (name: String, symbol: String)?
+
     var hosts: [BrowserAskHost] {
         #if os(macOS)
-            let localName = Self.listedHostName
-            let localSymbol = localName.localizedCaseInsensitiveContains("book") ? "laptopcomputer" : "desktopcomputer"
+            let defaultName = Self.listedHostName
+            let defaultSymbol =
+                defaultName.localizedCaseInsensitiveContains("book") ? "laptopcomputer" : "desktopcomputer"
         #else
-            let isPad = UIDevice.current.userInterfaceIdiom == .pad
-            let localName = isPad ? String(localized: "This iPad") : String(localized: "This iPhone")
-            let localSymbol = isPad ? "ipad" : "iphone"
+            let defaultName = String(localized: "This Device")
+            let defaultSymbol = "iphone"
         #endif
+        let localName = localHostIdentity?.name ?? defaultName
+        let localSymbol = localHostIdentity?.symbol ?? defaultSymbol
         let localHosts =
             runsLocally
             ? [BrowserAskHost(id: nil, name: localName, symbol: localSymbol, isReachable: true)] : []

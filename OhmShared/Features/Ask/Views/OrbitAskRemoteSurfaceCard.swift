@@ -2,10 +2,6 @@ import CoreGraphics
 import Foundation
 import SwiftUI
 
-#if os(iOS)
-    import UIKit
-#endif
-
 // MARK: - Inline Remote Surface Deck
 
 /// Shows the live remote browser tabs and app windows driven by a paired Mac for one Ask chat.
@@ -347,9 +343,10 @@ struct OrbitAskRemotePreviewImage: View {
         cache.totalCostLimit = 12 * 1024 * 1024
         #if os(iOS)
             NotificationCenter.default.addObserver(
-                forName: UIApplication.didReceiveMemoryWarningNotification, object: nil, queue: .main
+                forName: Notification.Name("UIApplicationDidReceiveMemoryWarningNotification"), object: nil,
+                queue: .main
             ) { _ in
-                MainActor.assumeIsolated { cache.removeAllObjects() }
+                MainActor.assumeIsolated { Self.previewCache.removeAllObjects() }
             }
         #endif
         return cache
@@ -450,10 +447,10 @@ private struct RemoteSurfacePrimaryButtonStyle: ButtonStyle {
     let cornerRadius: CGFloat
 
     func makeBody(configuration: Configuration) -> some View {
-        Body(label: configuration.label, isPressed: configuration.isPressed, cornerRadius: cornerRadius)
+        ButtonContent(label: configuration.label, isPressed: configuration.isPressed, cornerRadius: cornerRadius)
     }
 
-    private struct Body: View {
+    private struct ButtonContent: View {
         let label: Configuration.Label
         let isPressed: Bool
         let cornerRadius: CGFloat

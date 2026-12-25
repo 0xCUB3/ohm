@@ -69,7 +69,7 @@ struct OrbitMobileAskConversation: View {
                 ContentUnavailableView(
                     "Ask Unavailable", systemImage: "hand.raised",
                     description: Text("Ask isn’t available in Private Browsing."))
-            } else if ohm?.intelligence != nil, model.pairedMacs.isEmpty {
+            } else if ohm?.intelligence != nil, model.pairedMacs.isEmpty, !model.canAskLocally {
                 pairingPrompt
             } else if let ask, let chat = chatID.flatMap(ask.thread), !chat.turns.isEmpty {
                 transcript(of: chat, in: ask)

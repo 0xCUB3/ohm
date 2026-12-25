@@ -97,6 +97,10 @@ private final class BrowserMobileApplication {
                     }
                 },
                 hosting: { _, _ in nil })
+            intelligence.ask.localHostIdentity =
+                UIDevice.current.userInterfaceIdiom == .pad
+                ? (String(localized: "This iPad"), "ipad")
+                : (String(localized: "This iPhone"), "iphone")
             intelligence.ask.isSpaceLocked = { [weak core, weak spaceAccess] spaceID in
                 guard let core, let spaceAccess else { return true }
                 // A Space that is gone locks nothing, so its chats go on.
