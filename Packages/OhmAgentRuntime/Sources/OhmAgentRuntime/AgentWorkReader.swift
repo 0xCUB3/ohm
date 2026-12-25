@@ -10,18 +10,17 @@ struct AgentWorkReader {
         let tool: String
         let kind: HarnessToolKind
         let isOhms: Bool
-        /// The file it reads whole.
         var file: String?
-
-        /// Whether nothing the call was given or gave back may show.
-        var isPrivate: Bool { isOhms && ["vault_", "memory_", "computer"].contains { tool.hasPrefix($0) } }
+        var isPrivate: Bool {
+            isOhms && (tool.hasPrefix("vault_") || tool.hasPrefix("memory_") || tool.hasPrefix("computer"))
+        }
+        var isEval: Bool { tool == "browser_evaluate" || tool == "browser_repl" }
     }
 
     // MARK: - Variables
 
     private var calls: [String: Call] = [:]
-    /// The whole files the agent wrote or read, which tell what changes when it writes one over.
-    private var files: [String: String] = [:]
+    private var files: [String: String] = [:]  // Whole files read or written, used to diff full rewrites.
     private var hasPlan = false
 
     // MARK: - Actions - Agents
@@ -75,15 +74,16 @@ struct AgentWorkReader {
         guard type == "tool_call" || type == "tool_call_update", let id = update["toolCallId"] as? String else {
             return []
         }
-        var events: [HarnessEvent] = []
         var input = update["rawInput"] as? [String: Any]
-        let nested = input?["Arguments"] as? [String: Any] ?? input?["arguments"] as? [String: Any]
         let tool = (input?["ToolName"] ?? input?["toolName"]) as? String ?? update["title"] as? String
-        input = nested ?? input
-        if calls[id] == nil || input != nil {
-            let named = tool ?? calls[id]?.tool ?? ""
-            let kind = Self.acpKind(update["kind"] as? String) ?? calls[id]?.kind ?? .other
-            started(id, tool: named, kind: kind, input).map { events.append($0) }
+        input = (input?["Arguments"] as? [String: Any] ?? input?["arguments"] as? [String: Any]) ?? input
+        var events: [HarnessEvent] = []
+        if calls[id] == nil || input != nil,
+            let event = started(
+                id, tool: tool ?? calls[id]?.tool ?? "",
+                kind: Self.acpKind(update["kind"] as? String) ?? calls[id]?.kind ?? .other, input)
+        {
+            events.append(event)
         }
         let content = update["content"] as? [[String: Any]] ?? []
         let changes = content.compactMap { part -> AgentFileChange? in
@@ -95,7 +95,7 @@ struct AgentWorkReader {
         }
         if !changes.isEmpty { events.append(.toolCallWork(callID: id, AgentStepWork(changes: changes))) }
         let output: Any? = content.isEmpty ? update["rawOutput"] : content.compactMap { $0["content"] }
-        if let output { finished(id, result: output).map { events.append($0) } }
+        if let output, let event = finished(id, result: output) { events.append(event) }
         return events
     }
 
@@ -106,19 +106,19 @@ struct AgentWorkReader {
         case "tool_execution_start":
             let name = PiHarness.plainToolName(record["toolName"] as? String ?? "tool")
             let input = record["args"] as? [String: Any]
-            let kind = ClaudeCodeHarness.toolDetail(name: name, input: input).kind
-            return [started(id, tool: name, kind: kind, input)].compactMap(\.self)
-        case "tool_execution_update": return [finished(id, result: record["partialResult"])].compactMap(\.self)
-        case "tool_execution_end": return [finished(id, result: record["result"])].compactMap(\.self)
+            return Self.list(
+                started(id, tool: name, kind: ClaudeCodeHarness.toolDetail(name: name, input: input).kind, input))
+        case "tool_execution_update": return Self.list(finished(id, result: record["partialResult"]))
+        case "tool_execution_end": return Self.list(finished(id, result: record["result"]))
         default: return []
         }
     }
 
     // MARK: - Actions - Calls
 
-    private mutating func started(_ id: String, tool: String, kind: HarnessToolKind, _ input: [String: Any]?)
-        -> HarnessEvent?
-    {
+    private mutating func started(
+        _ id: String, tool: String, kind: HarnessToolKind, _ input: [String: Any]?
+    ) -> HarnessEvent? {
         let call = Call(
             tool: HarnessToolKind.canonicalOhmToolName(tool), kind: HarnessToolKind.ohmToolKind(for: tool) ?? kind,
             isOhms: HarnessToolKind.isOhmToolName(tool),
@@ -127,30 +127,28 @@ struct AgentWorkReader {
         guard !call.isPrivate, let input else { return nil }
         var work = Self.given(input, to: call)
         if call.kind == .edit, let path = Self.path(in: input) {
-            if let content = input["content"] as? String {
-                if let old = files[path] { work.changes = [AgentFileChange(path: path, from: old, to: content)] }
-                files[path] = content
-            } else {
-                files[path] = nil
+            let content = input["content"] as? String
+            if let content, let old = files[path] {
+                work.changes = [AgentFileChange(path: path, from: old, to: content)]
             }
+            files[path] = content
         }
         return self.work(work, of: id)
     }
-
     private mutating func finished(_ id: String, result: Any?, details: [String: Any]? = nil) -> HarnessEvent? {
         guard let call = calls[id], !call.isPrivate else { return nil }
-        if call.tool == "workspace_read", let path = call.file,
-            let read = Self.text(of: result).flatMap(OhmJSON.parseObject),
+        let text = Self.text(of: result)
+        if call.tool == "workspace_read", let path = call.file, let read = text.flatMap(OhmJSON.parseObject),
             read["truncated"] as? Bool != true
         {
             files[path] = read["content"] as? String
         }
-        return work(Self.found(Self.text(of: result), details: details, by: call), of: id)
+        return work(Self.found(text, details: details, by: call), of: id)
     }
-
     private func work(_ work: AgentStepWork, of id: String) -> HarnessEvent? {
         work == AgentStepWork() ? nil : .toolCallWork(callID: id, work)
     }
+    private static func list(_ event: HarnessEvent?) -> [HarnessEvent] { event.map { [$0] } ?? [] }
 
     private mutating func codexItem(_ item: [String: Any], isDone: Bool) -> [HarnessEvent] {
         guard let id = item["id"] as? String, let type = item["type"] as? String else { return [] }
@@ -167,22 +165,22 @@ struct AgentWorkReader {
             work.changes = (item["changes"] as? [[String: Any]] ?? []).compactMap(Self.codexChange)
         case "collabAgentToolCall":
             work.input = item["prompt"] as? String
-            let said = (item["agentsStates"] as? [String: [String: Any]] ?? [:]).values.compactMap {
-                $0["message"] as? String
+            if isDone {
+                let states = item["agentsStates"] as? [String: [String: Any]] ?? [:]
+                let said = states.values.compactMap { $0["message"] as? String }
+                if !said.isEmpty { work.append(output: said.joined(separator: "\n\n")) }
             }
-            if isDone, !said.isEmpty { work.append(output: said.joined(separator: "\n\n")) }
         case "web_search", "webSearch": work.links = Self.links(in: item["results"])
         case "mcp_tool_call", "mcpToolCall":
             let tool = item["tool"] as? String ?? type
-            let server = item["server"] as? String ?? ""
             let input =
                 item["arguments"] as? [String: Any] ?? (item["arguments"] as? String).flatMap(OhmJSON.parseObject)
-            let named = server.lowercased() == "ohm" ? "ohm/" + tool : tool
+            let named = (item["server"] as? String ?? "").lowercased() == "ohm" ? "ohm/" + tool : tool
             let given = started(id, tool: named, kind: .mcp, input ?? [:])
-            return [isDone ? finished(id, result: item["result"]) : given].compactMap(\.self)
+            return Self.list(isDone ? finished(id, result: item["result"]) : given)
         default: break
         }
-        return [self.work(work, of: id)].compactMap(\.self)
+        return Self.list(self.work(work, of: id))
     }
 
     private static func codexChange(_ change: [String: Any]) -> AgentFileChange? {
@@ -195,68 +193,66 @@ struct AgentWorkReader {
         }
     }
 
-    /// The agent's plan, which it tells outside its calls, as one step that stays where it first came up.
     private mutating func plan(_ steps: Any?, text: String) -> [HarnessEvent] {
         let plan = Self.plan(steps, text: text)
         guard !plan.isEmpty else { return [] }
-        let id = "plan"
         defer { hasPlan = true }
-        let start: [HarnessEvent] =
-            hasPlan
-            ? []
-            : [
-                .toolCallStarted(name: "TodoWrite", callID: id),
-                .toolCallDetail(callID: id, kind: .reasoning, target: nil, count: nil),
-                .toolCallFinished(name: "TodoWrite", callID: id, isError: false),
-            ]
-        return start + [.toolCallWork(callID: id, AgentStepWork(plan: plan))]
+        let work: HarnessEvent = .toolCallWork(callID: "plan", AgentStepWork(plan: plan))
+        guard !hasPlan else { return [work] }
+        return [
+            .toolCallStarted(name: "TodoWrite", callID: "plan"),
+            .toolCallDetail(callID: "plan", kind: .reasoning, target: nil, count: nil),
+            .toolCallFinished(name: "TodoWrite", callID: "plan", isError: false), work,
+        ]
     }
 
     // MARK: - Actions - What a call says
 
+    private static func nonEmpty(
+        _ d: [String: Any], _ k1: String, _ k2: String? = nil, _ k3: String? = nil
+    ) -> String? {
+        if let v = d[k1] as? String, !v.isEmpty { return v }
+        if let k2, let v = d[k2] as? String, !v.isEmpty { return v }
+        if let k3, let v = d[k3] as? String, !v.isEmpty { return v }
+        return nil
+    }
     private static func path(in input: [String: Any]) -> String? {
-        ["file_path", "path", "notebook_path", "target_file"].lazy.compactMap { input[$0] as? String }
-            .first { !$0.isEmpty }
+        nonEmpty(input, "file_path", "path", "notebook_path") ?? nonEmpty(input, "target_file")
     }
 
     private static func given(_ input: [String: Any], to call: Call) -> AgentStepWork {
-        func string(_ keys: String...) -> String? {
-            keys.lazy.compactMap { input[$0] as? String }.first { !$0.isEmpty }
-        }
         switch call.kind {
         case .command:
-            let words = (input["command"] as? [String])?.joined(separator: " ")
-            return AgentStepWork(command: (string("command", "cmd") ?? words).map(HarnessToolKind.innerCommand))
+            let cmd = nonEmpty(input, "command", "cmd") ?? (input["command"] as? [String])?.joined(separator: " ")
+            return AgentStepWork(command: cmd.map(HarnessToolKind.innerCommand))
         case .edit:
             guard let path = path(in: input) else { return AgentStepWork() }
-            let edits = input["edits"] as? [[String: Any]] ?? [input]
-            let parts = edits.compactMap { edit -> AgentFileChange? in
-                let old = edit["old_string"] ?? edit["oldText"] ?? edit["old_text"]
-                let new = edit["new_string"] ?? edit["newText"] ?? edit["new_text"]
-                guard let old = old as? String else { return nil }
-                return AgentFileChange(path: path, from: old, to: new as? String ?? "", isPart: true)
+            let parts = (input["edits"] as? [[String: Any]] ?? [input]).compactMap { edit -> AgentFileChange? in
+                let oldVal = edit["old_string"] ?? edit["oldText"] ?? edit["old_text"]
+                guard let old = oldVal as? String else { return nil }
+                let newVal = edit["new_string"] ?? edit["newText"] ?? edit["new_text"]
+                return AgentFileChange(path: path, from: old, to: newVal as? String ?? "", isPart: true)
             }
             if !parts.isEmpty {
                 let patch = parts.map(\.patch).joined(separator: "\n")
                 return AgentStepWork(changes: [AgentFileChange(path: path, kind: .changed, patch: patch)])
             }
             return AgentStepWork(
-                changes: string("content", "new_source").map {
+                changes: nonEmpty(input, "content", "new_source").map {
                     [AgentFileChange(path: path, kind: .added, from: "", to: $0)]
-                }
-                    ?? [])
+                } ?? [])
         case .reasoning: return AgentStepWork(plan: plan(input["todos"], text: "content"))
-        case .agent: return AgentStepWork(input: string("prompt"))
+        case .agent: return AgentStepWork(input: nonEmpty(input, "prompt"))
         case .browser:
             let page = AgentStepWork.Page(
-                address: string("url").map(HarnessToolKind.scrubURLTarget),
-                tabID: string("tabID").flatMap(UUID.init(uuidString:)))
+                address: nonEmpty(input, "url").map(HarnessToolKind.scrubURLTarget),
+                tabID: nonEmpty(input, "tabID").flatMap(UUID.init(uuidString:)))
             return AgentStepWork(
-                input: call.tool == "browser_evaluate" || call.tool == "browser_repl"
-                    ? string("code", "script", "expression") : nil,
+                input: call.isEval ? nonEmpty(input, "code", "script", "expression") : nil,
                 page: page == .init() ? nil : page)
         case .fetch:
-            return AgentStepWork(page: string("url").map { .init(address: HarnessToolKind.scrubURLTarget($0)) })
+            let page = nonEmpty(input, "url").map { AgentStepWork.Page(address: HarnessToolKind.scrubURLTarget($0)) }
+            return AgentStepWork(page: page)
         case .mcp where !call.isOhms, .other where !call.isOhms:
             let shown = input.filter { $0.key != "intent" }
             return AgentStepWork(input: shown.isEmpty ? nil : json(shown))
@@ -269,11 +265,11 @@ struct AgentWorkReader {
         switch call.kind {
         case .command:
             if let object {
-                let printed = [object["stdout"], object["stderr"]].compactMap { $0 as? String }.filter { !$0.isEmpty }
-                return AgentStepWork(output: printed.joined(separator: "\n"), exitCode: object["exitCode"] as? Int)
+                let (out, err) = (object["stdout"] as? String ?? "", object["stderr"] as? String ?? "")
+                let printed = out.isEmpty ? err : err.isEmpty ? out : out + "\n" + err
+                return AgentStepWork(output: printed, exitCode: object["exitCode"] as? Int)
             }
             guard let text else { return AgentStepWork() }
-            // Claude Code puts a failed command's status in front of what it printed.
             if let failed = text.prefixMatch(of: /Exit code (\d+)\n?/) {
                 return AgentStepWork(output: String(text[failed.range.upperBound...]), exitCode: Int(failed.1))
             }
@@ -283,9 +279,11 @@ struct AgentWorkReader {
                 let path = details?["filePath"] as? String
             else { return AgentStepWork() }
             let patch = hunks.map { hunk in
-                let spans = ["oldStart", "oldLines", "newStart", "newLines"].map { hunk[$0] as? Int ?? 1 }
-                let header = "@@ -\(spans[0]),\(spans[1]) +\(spans[2]),\(spans[3]) @@"
-                return ([header] + (hunk["lines"] as? [String] ?? [])).joined(separator: "\n")
+                let old = "\(hunk["oldStart"] as? Int ?? 1),\(hunk["oldLines"] as? Int ?? 1)"
+                let new = "\(hunk["newStart"] as? Int ?? 1),\(hunk["newLines"] as? Int ?? 1)"
+                let h = "@@ -\(old) +\(new) @@"
+                let lines = hunk["lines"] as? [String] ?? []
+                return lines.isEmpty ? h : h + "\n" + lines.joined(separator: "\n")
             }.joined(separator: "\n")
             return AgentStepWork(changes: [AgentFileChange(path: path, kind: .changed, patch: patch)])
         case .read:
@@ -293,28 +291,26 @@ struct AgentWorkReader {
                 return AgentStepWork(output: content, firstLine: file["startLine"] as? Int ?? 1)
             }
             if let object {
+                let content = object["content"] as? String
                 let names = (object["entries"] as? [[String: Any]])?.compactMap { $0["relativePath"] as? String }
                 return AgentStepWork(
-                    output: object["content"] as? String ?? names?.joined(separator: "\n"),
-                    firstLine: object["content"] == nil ? nil : 1)
+                    output: content ?? names?.joined(separator: "\n"), firstLine: content == nil ? nil : 1)
             }
             return AgentStepWork(output: text)
         case .webSearch: return AgentStepWork(links: links(in: text))
         case .browser, .fetch:
             guard let object else { return AgentStepWork() }
-            let address = (object["finalURL"] ?? object["url"]) as? String
             let page = AgentStepWork.Page(
-                title: object["title"] as? String, address: address.map(HarnessToolKind.scrubURLTarget),
+                title: object["title"] as? String,
+                address: ((object["finalURL"] ?? object["url"]) as? String).map(HarnessToolKind.scrubURLTarget),
                 tabID: ((object["tabID"] ?? object["id"]) as? String).flatMap(UUID.init(uuidString:)))
-            let shows = call.tool == "browser_evaluate" || call.tool == "browser_repl"
-            return AgentStepWork(output: shows ? text : nil, page: page == .init() ? nil : page)
+            return AgentStepWork(output: call.isEval ? text : nil, page: page == .init() ? nil : page)
         case .codeSearch, .agent: return AgentStepWork(output: text)
         case .mcp, .other: return AgentStepWork(output: call.isOhms ? nil : text)
         case .reasoning, .memory: return AgentStepWork()
         }
     }
 
-    /// All the text in a result, whichever shape an agent hands it on in.
     private static func text(of result: Any?) -> String? {
         switch result {
         case let text as String: return text
@@ -322,8 +318,9 @@ struct AgentWorkReader {
             let parts = list.compactMap(text)
             return parts.isEmpty ? nil : parts.joined(separator: "\n")
         case let object as [String: Any]:
-            if let type = object["type"] as? String, type == "image" { return nil }
-            return ["text", "output", "content", "stdout"].lazy.compactMap { text(of: object[$0]) }.first
+            if object["type"] as? String == "image" { return nil }
+            return text(of: object["text"]) ?? text(of: object["output"])
+                ?? text(of: object["content"]) ?? text(of: object["stdout"])
         default: return nil
         }
     }
@@ -339,22 +336,18 @@ struct AgentWorkReader {
         }
     }
 
-    /// The pages a search found, from its results or from the JSON inside its text.
     private static func links(in results: Any?) -> [AgentStepWork.Link] {
         switch results {
         case let text as String:
-            if let data = text.data(using: .utf8), let all = try? JSONSerialization.jsonObject(with: data) {
-                return links(in: all)
-            }
+            if let all = try? JSONSerialization.jsonObject(with: Data(text.utf8)) { return links(in: all) }
             return text.split(separator: "\n").flatMap { line -> [AgentStepWork.Link] in
                 guard let start = line.range(of: "[{") else { return [] }
-                let list = try? JSONSerialization.jsonObject(with: Data(line[start.lowerBound...].utf8))
-                return list.map(links) ?? []
+                return (try? JSONSerialization.jsonObject(with: Data(line[start.lowerBound...].utf8))).map(links) ?? []
             }
         case let list as [Any]: return list.flatMap(links)
         case let object as [String: Any]:
             guard let address = object["url"] as? String, let title = object["title"] as? String else {
-                return ["results", "hits", "links"].flatMap { links(in: object[$0]) }
+                return links(in: object["results"]) + links(in: object["hits"]) + links(in: object["links"])
             }
             let excerpt = (object["snippet"] ?? object["excerpt"] ?? object["description"]) as? String
             return [.init(title: title, address: address, excerpt: excerpt)]
@@ -364,18 +357,14 @@ struct AgentWorkReader {
 
     private static func json(_ object: [String: Any]) -> String? {
         let options: JSONSerialization.WritingOptions = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
-        guard let data = try? JSONSerialization.data(withJSONObject: object, options: options) else { return nil }
-        return String(decoding: data, as: UTF8.self)
-    }
-
-    private static func acpKind(_ kind: String?) -> HarnessToolKind? {
-        switch kind {
-        case "read": .read
-        case "edit", "delete", "move": .edit
-        case "execute": .command
-        case "search": .codeSearch
-        case "fetch": .fetch
-        default: nil
+        return (try? JSONSerialization.data(withJSONObject: object, options: options)).map {
+            String(decoding: $0, as: UTF8.self)
         }
     }
+
+    private static let acpKinds: [String: HarnessToolKind] = [
+        "read": .read, "edit": .edit, "delete": .edit, "move": .edit,
+        "execute": .command, "search": .codeSearch, "fetch": .fetch,
+    ]
+    private static func acpKind(_ kind: String?) -> HarnessToolKind? { kind.flatMap { acpKinds[$0] } }
 }
