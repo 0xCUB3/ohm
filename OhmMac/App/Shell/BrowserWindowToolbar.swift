@@ -127,7 +127,9 @@ final class BrowserWindowToolbar: NSObject {
             Task { items.forEach(fillOverflow) }
         }
         limitPage()
-        let nextDress = (width: askWidth, appearance: window?.effectiveAppearance.name)
+        let currentAskWidth = askWidth
+        let roundedAskWidth = currentAskWidth > 0 ? max(1, currentAskWidth.rounded()) : 0
+        let nextDress = (width: roundedAskWidth, appearance: window?.effectiveAppearance.name)
         let shouldDress =
             lastDressedAskState.map {
                 (nextDress.width > 0 && $0 != nextDress) || (nextDress.width == 0 && $0.width > 0)
@@ -241,7 +243,7 @@ final class BrowserWindowToolbar: NSObject {
         let center = NotificationCenter.default
         center.removeObserver(self, name: NSSplitView.didResizeSubviewsNotification, object: nil)
         (sidebarSplit, askSplit) = (splits[0], splits[1])
-        fitLocation()
+        fitLocation(force: true)
         state.set(\.hasSidebar, hasSidebar)
         for split in splits {
             center.addObserver(
@@ -249,10 +251,19 @@ final class BrowserWindowToolbar: NSObject {
         }
     }
 
-    private func fitLocation() {
+    private func fitLocation(force: Bool = false) {
         guard let page else { return }
-        if state.page != page { flips = 0 }
-        state.set(\.page, page)
+        let lower = page.lowerBound.rounded()
+        let upper = max(lower, page.upperBound.rounded())
+        let rounded = lower...upper
+        let didChange =
+            abs(state.page.lowerBound - rounded.lowerBound) >= 1
+            || abs(state.page.upperBound - rounded.upperBound) >= 1
+        guard force || didChange else { return }
+        if didChange {
+            flips = 0
+            state.set(\.page, rounded)
+        }
         for item in toolbar.items { (item.view as? BrowserToolbarLocationHost)?.fit(locationWidths) }
     }
 
@@ -266,7 +277,7 @@ final class BrowserWindowToolbar: NSObject {
         flips += 1
         Task { fillOverflow(item) }
         if settling != nil { Task { withoutAnimation {} } }
-        if flips == Self.restlessFlips { Task { fitLocation() } }
+        if flips == Self.restlessFlips { Task { fitLocation(force: true) } }
     }
 
     @objc private func paneMoved() {

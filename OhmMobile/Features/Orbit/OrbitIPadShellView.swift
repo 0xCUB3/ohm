@@ -16,6 +16,7 @@ struct OrbitIPadShellView: View {
     @State private var windowControlsLeadingInset: CGFloat = 0
     @State private var hasTabsReady = false
     @State private var windowTopInset: CGFloat = 0
+    @State private var pinnedExtensionIDs: [String] = []
 
     private var browser: BrowserStore { model.browser }
     private var overview: OrbitMobileOverviewTransition { model.overview }
@@ -125,7 +126,15 @@ struct OrbitIPadShellView: View {
             try? await Task.sleep(for: .milliseconds(600))
             hasTabsReady = true
         }
-        .background { stage.color.ignoresSafeArea(edges: model.showsSidebar ? .vertical : .all) }
+        .background {
+            stage.color.ignoresSafeArea(edges: model.showsSidebar ? .vertical : .all)
+            let extensionSpace = browser.isPrivateBrowsing ? nil : openSpace
+            OrbitIPadToolbarExtensionsObserver(
+                browser: browser, space: extensionSpace, profileID: extensionSpace?.profileID,
+                pinnedIDs: $pinnedExtensionIDs
+            )
+            .equatable()
+        }
         .onGeometryChange(for: CGFloat.self, of: \.size.width) { detailWidth = $0 }
         .onGeometryChange(for: CGFloat.self, of: \.containerCornerInsets.topLeading.width) {
             windowControlsLeadingInset = $0
@@ -185,14 +194,7 @@ struct OrbitIPadShellView: View {
     }
 
     private func toolbarLayout(isInline: Bool) -> OrbitIPadToolbarArrangement.Layout {
-        let pinnedIDs: [String] =
-            browser.isPrivateBrowsing
-            ? []
-            : openSpace.flatMap { space in
-                browser.core.engines.browserExtensions?.installed(in: space)
-                    .compactMap { $0.enabled && $0.pinned ? $0.id : nil }
-            } ?? []
-        let items = OrbitIPadToolbarArrangement.shared.toolbarItems(pinnedExtensionIDs: pinnedIDs)
+        let items = OrbitIPadToolbarArrangement.shared.toolbarItems(pinnedExtensionIDs: pinnedExtensionIDs)
         let hidesAsk = browser.isPrivateBrowsing || isSpaceLocked
         return OrbitIPadToolbarArrangement.layout(
             items: hidesAsk ? items.filter { $0 != OrbitIPadToolbarArrangement.BuiltIn.ask.rawValue } : items,
@@ -257,6 +259,36 @@ extension OrbitIPadShellView: Equatable {
 }
 
 // MARK: - Toolbar
+
+/// Isolates extension toolbar queries from shell body passes so Space/tab switches skip re-querying within a profile.
+private struct OrbitIPadToolbarExtensionsObserver: View, Equatable {
+    // MARK: - Variables
+
+    let browser: BrowserStore
+    let space: SpaceModel?
+    let profileID: UUID?
+    @Binding var pinnedIDs: [String]
+
+    // MARK: - Equatable
+
+    nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.browser === rhs.browser && lhs.profileID == rhs.profileID
+    }
+
+    // MARK: - Body
+
+    var body: some View {
+        let ids =
+            space.flatMap { space in
+                browser.core.engines.browserExtensions?.installed(in: space)
+                    .compactMap { $0.enabled && $0.pinned ? $0.id : nil }
+            } ?? []
+        Color.clear.frame(width: 0, height: 0).accessibilityHidden(true)
+            .onChange(of: ids, initial: true) { _, next in
+                if pinnedIDs != next { pinnedIDs = next }
+            }
+    }
+}
 
 /// Opens the sheet that arranges the toolbar.
 struct OrbitIPadCustomizeToolbarButton: View {

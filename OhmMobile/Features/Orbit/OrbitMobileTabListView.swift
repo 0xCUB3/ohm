@@ -253,15 +253,17 @@ struct OrbitUnboxedTabListView: View {
 
     var body: some View {
         let savedEntries = Self.savedEntries(in: space)
+        let currentEntries = Self.entries(in: space.sidebar.section(.current).rows, space: space)
+        let selectedTabID = model.browser.shownTab?.id
         List {
             if !space.shownPins.isEmpty, !model.spaceAccess.isLocked(space) {
                 OrbitFavoritesGridView(model: model, onSelect: model.selectTab)
                     .modifier(OrbitMobileBareRow(top: 4, bottom: 6))
             }
-            ForEach(savedEntries, content: row)
+            ForEach(savedEntries) { row($0, selectedTabID: selectedTabID) }
             if !savedEntries.isEmpty { sectionSeparatorRow }
             newTabRow.modifier(OrbitMobileBareRow())
-            ForEach(Self.entries(in: space.sidebar.section(.current).rows, space: space), content: row)
+            ForEach(currentEntries) { row($0, selectedTabID: selectedTabID) }
         }.listStyle(.plain).listSectionSpacing(0).scrollContentBackground(.hidden)
             .environment(\.defaultMinListRowHeight, 0)
     }
@@ -326,9 +328,15 @@ struct OrbitUnboxedTabListView: View {
 
     // MARK: - Actions - Subviews
 
-    private func row(_ entry: OrbitMobileTabListRow.Entry) -> some View {
-        OrbitMobileTabListRow(entry: entry, model: model, space: space, onSelectTab: model.selectTab)
-            .modifier(OrbitMobileBareRow())
+    private func row(_ entry: OrbitMobileTabListRow.Entry, selectedTabID: UUID?) -> some View {
+        let activeTabID = selectedTabID.flatMap { id in
+            entry.row.id == id || entry.row.members.contains(id) ? id : nil
+        }
+        return OrbitMobileTabListRow(
+            entry: entry, model: model, space: space, selectedTabID: activeTabID, onSelectTab: model.selectTab
+        )
+        .equatable()
+        .modifier(OrbitMobileBareRow())
     }
 
     private var sectionSeparatorRow: some View {
@@ -352,7 +360,7 @@ struct OrbitUnboxedTabListView: View {
 }
 
 /// A saved or open tab, a split or a folder as a row, in the iPad sidebar and tab overview.
-struct OrbitMobileTabListRow: View {
+struct OrbitMobileTabListRow: View, Equatable {
     // MARK: - Types
 
     struct Entry: Identifiable, Equatable {
@@ -376,11 +384,47 @@ struct OrbitMobileTabListRow: View {
     let entry: Entry
     let model: MobileBrowserRootModel
     let space: SpaceModel
+    let activeTabID: UUID?
+    let usesExternalSelection: Bool
     let onSelectTab: (UUID) -> Void
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     private var browser: BrowserStore { model.browser }
     private var favicons: FaviconAssets { browser.core.state.favicons }
-    private var selectedTabID: UUID? { browser.shownTab?.id }
+    private var selectedTabID: UUID? { usesExternalSelection ? activeTabID : browser.shownTab?.id }
+
+    // MARK: - Initializers
+
+    init(
+        entry: Entry, model: MobileBrowserRootModel, space: SpaceModel,
+        onSelectTab: @escaping (UUID) -> Void
+    ) {
+        self.entry = entry
+        self.model = model
+        self.space = space
+        self.activeTabID = nil
+        self.usesExternalSelection = false
+        self.onSelectTab = onSelectTab
+    }
+
+    init(
+        entry: Entry, model: MobileBrowserRootModel, space: SpaceModel,
+        selectedTabID: UUID?, onSelectTab: @escaping (UUID) -> Void
+    ) {
+        self.entry = entry
+        self.model = model
+        self.space = space
+        self.activeTabID = selectedTabID
+        self.usesExternalSelection = true
+        self.onSelectTab = onSelectTab
+    }
+
+    // MARK: - Equatable
+
+    nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.entry == rhs.entry && lhs.activeTabID == rhs.activeTabID
+            && lhs.usesExternalSelection == rhs.usesExternalSelection
+            && lhs.model === rhs.model && lhs.space === rhs.space
+    }
 
     // MARK: - Body
 

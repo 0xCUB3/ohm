@@ -17,6 +17,7 @@ struct OrbitTopbarView: View {
     /// Leaving tab vanishes at once since the address already shows the next selection; ground fades.
     private static let swap = AnyTransition.asymmetric(
         insertion: .opacity, removal: .opacity.animation(.linear(duration: 0.01)))
+    private static let lazyTabsThreshold = 20
     private static var openPill: some View {
         Capsule().fill(.primary.opacity(0.13)).frame(height: 32).transition(.opacity)
     }
@@ -265,19 +266,24 @@ struct OrbitTopbarView: View {
         }
         return ScrollViewReader { scroll in
             ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 1) {
-                    ForEach(entries) { entry in
-                        let isSelected = entry.id == selectedID
-                        let entryWidth = baseWidth + (isSelected ? extra : 0)
-                        content(of: entry, in: space, selectedID: selectedID, isAlone: isAlone, width: entryWidth)
-                            .modifier(OrbitTabWidth(width: entryWidth))
-                            .overlay(alignment: .trailing) {
-                                if entry.id != lastID && !isSelected && entry.id != beforeSelection {
-                                    Rectangle().fill(.separator).frame(width: 1, height: 16)
-                                }
+                let rowContent = ForEach(entries) { entry in
+                    let isSelected = entry.id == selectedID
+                    let entryWidth = baseWidth + (isSelected ? extra : 0)
+                    content(of: entry, in: space, selectedID: selectedID, isAlone: isAlone, width: entryWidth)
+                        .modifier(OrbitTabWidth(width: entryWidth))
+                        .overlay(alignment: .trailing) {
+                            if entry.id != lastID && !isSelected && entry.id != beforeSelection {
+                                Rectangle().fill(.separator).frame(width: 1, height: 16)
                             }
-                            .geometryGroup().id(entry.id)
-                            .transition(entrance(isLast: entry.id == lastID, width: width))
+                        }
+                        .geometryGroup().id(entry.id)
+                        .transition(entrance(isLast: entry.id == lastID, width: width))
+                }
+                Group {
+                    if entries.count > Self.lazyTabsThreshold {
+                        LazyHStack(spacing: 1) { rowContent }
+                    } else {
+                        HStack(spacing: 1) { rowContent }
                     }
                 }
                 .overlay(alignment: .trailing) {
@@ -572,7 +578,11 @@ private struct OrbitDownloadsPopoverView: View {
 }
 
 private struct OrbitDownloadRow: View {
-    @MainActor private static var typeIconCache: [String: NSImage] = [:]
+    private static let typeIconCache: NSCache<NSString, NSImage> = {
+        let cache = NSCache<NSString, NSImage>()
+        cache.countLimit = 128
+        return cache
+    }()
     let item: DownloadState
     let downloadCenter: BrowserDownloadCenter
     let canAccessFiles: () -> Bool
@@ -588,10 +598,10 @@ private struct OrbitDownloadRow: View {
 
     private var typeIcon: NSImage {
         let ending = (item.filename as NSString).pathExtension.lowercased()
-        if let cached = Self.typeIconCache[ending] { return cached }
+        let key = ending as NSString
+        if let cached = Self.typeIconCache.object(forKey: key) { return cached }
         let icon = NSWorkspace.shared.icon(for: UTType(filenameExtension: ending) ?? .data)
-        if Self.typeIconCache.count > 128 { Self.typeIconCache.removeAll(keepingCapacity: true) }
-        Self.typeIconCache[ending] = icon
+        Self.typeIconCache.setObject(icon, forKey: key)
         return icon
     }
 
