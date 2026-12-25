@@ -107,6 +107,7 @@ final class MobileBrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
     @ObservationIgnored private(set) lazy var scriptlets = BrowserPageScriptletSession(
         core: downloadCenter.core, spaceID: spaceID)
     @ObservationIgnored let linkPeekPressCoordinator = MobileLinkPeekPressCoordinator()
+    @ObservationIgnored private lazy var peekFeedback = UIImpactFeedbackGenerator(style: .soft)
     @ObservationIgnored var downloadSourceStore = BrowserDownloadSourceStore()
     @ObservationIgnored private var monitorsUserActivity = false
     @ObservationIgnored var mediaSessionCoordinator: BrowserMediaSessionPageCoordinator?
@@ -123,22 +124,15 @@ final class MobileBrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
     // MARK: - Initializers
 
     init(
-        corePage: CorePage,
-        webKitPage: WebKitEnginePage,
-        tab: BrowserPageTab,
-        space: SpaceModel,
+        corePage: CorePage, webKitPage: WebKitEnginePage, tab: BrowserPageTab, space: SpaceModel,
         downloadCenter: BrowserDownloadCenter = BrowserDownloadCenter(),
         permissionCenter: BrowserSitePermissionCenter = BrowserSitePermissionCenter(),
         serverTrustOverrides: BrowserServerTrustOverrideStore = BrowserServerTrustOverrideStore(),
-        mediaSessionStore: BrowserMediaSessionStore? = nil,
-        allowsCredentialAccess: Bool = true,
+        mediaSessionStore: BrowserMediaSessionStore? = nil, allowsCredentialAccess: Bool = true,
         isCredentialAccessEnabled: Bool = true,
-        defaultPageZoom: CGFloat = BrowserDefaultPageZoomStore.defaultLevel,
-        loadsInitialURL: Bool = true,
-        loadHTTPAuthenticationCredential:
-            @escaping BrowserHTTPAuthenticationSession.LoadCredential = { _ in nil },
-        saveHTTPAuthenticationCredential:
-            @escaping BrowserHTTPAuthenticationSession.SaveCredential = { _ in },
+        defaultPageZoom: CGFloat = BrowserDefaultPageZoomStore.defaultLevel, loadsInitialURL: Bool = true,
+        loadHTTPAuthenticationCredential: @escaping BrowserHTTPAuthenticationSession.LoadCredential = { _ in nil },
+        saveHTTPAuthenticationCredential: @escaping BrowserHTTPAuthenticationSession.SaveCredential = { _ in },
         linkDestinationHost: BrowserLinkDestinationHost = .unavailable
     ) {
         self.corePage = corePage
@@ -156,43 +150,29 @@ final class MobileBrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
         navigationContext = BrowserPageNavigationContext(tab: tab.state, spaceID: space.id, profileID: space.profileID)
         navigationDecider = BrowserNavigationDecider()
         let externalSchemeCoordinator = BrowserExternalSchemeCoordinator(
-            spaceID: space.id,
-            spaceName: space.settings.name,
-            permissionCenter: permissionCenter,
+            spaceID: space.id, spaceName: space.settings.name, permissionCenter: permissionCenter,
             prompt: { origin, destinationURL, requestedSpaceName in
                 await MobileBrowserDialogPresenter.presentExternalApplicationPermission(
                     origin: origin, destinationURL: destinationURL, spaceName: requestedSpaceName)
-            },
-            opensExternalURL: { UIApplication.shared.open($0) }
-        )
+            }, opensExternalURL: { UIApplication.shared.open($0) })
         self.externalSchemeCoordinator = externalSchemeCoordinator
-        popupCoordinator = BrowserPopupCoordinator(
-            handOffExternalScheme: { destinationURL, trigger, origin in
-                externalSchemeCoordinator.handOff(destinationURL: destinationURL, trigger: trigger, origin: origin)
-            }
-        )
+        popupCoordinator = BrowserPopupCoordinator { destinationURL, trigger, origin in
+            externalSchemeCoordinator.handOff(destinationURL: destinationURL, trigger: trigger, origin: origin)
+        }
         zoomSession = BrowserPageZoomSession(
             page: corePage, profileID: space.profileID, defaultZoom: defaultPageZoom, url: tab.url)
         let httpAuthenticationSession = BrowserHTTPAuthenticationSession(
-            spaceID: space.id,
-            allowsCredentialSaving: allowsCredentialAccess && isCredentialAccessEnabled,
-            loadCredential: loadHTTPAuthenticationCredential,
-            saveCredential: saveHTTPAuthenticationCredential
-        )
+            spaceID: space.id, allowsCredentialSaving: allowsCredentialAccess && isCredentialAccessEnabled,
+            loadCredential: loadHTTPAuthenticationCredential, saveCredential: saveHTTPAuthenticationCredential)
         self.httpAuthenticationSession = httpAuthenticationSession
         credentialSession = BrowserCredentialSession(
-            spaceID: space.id,
-            core: downloadCenter.core,
-            supportsAccess: allowsCredentialAccess,
-            isEnabled: isCredentialAccessEnabled,
-            httpAuthentication: httpAuthenticationSession
-        )
+            spaceID: space.id, core: downloadCenter.core, supportsAccess: allowsCredentialAccess,
+            isEnabled: isCredentialAccessEnabled, httpAuthentication: httpAuthenticationSession)
         ownsUserContentController = webKitPage.ownsUserContentController
         self.webKitPage = webKitPage
         enginePage = webKitPage.makeEnginePage()
         webView = webKitPage.webView
         pageEngine = webKitPage.engine
-
         super.init()
         externalSchemeCoordinator.handedOff = { [weak self] in self?.discardEmptySurfaceIfNeeded() }
         zoomSession.apply = { [weak self] zoom in self?.enginePage.zoom(to: zoom) }
@@ -206,9 +186,7 @@ final class MobileBrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
         webView.allowsLinkPreview = true
         if let mediaSessionStore {
             mediaSessionCoordinator = BrowserMediaSessionPageCoordinator(
-                webView: webView,
-                endpoint: self,
-                store: mediaSessionStore,
+                webView: webView, endpoint: self, store: mediaSessionStore,
                 owner: { [weak self] in
                     guard let self else { return nil }
                     return BrowserTabRuntimeAssignment(tabID: tabID, spaceID: spaceID, profileID: profileID)
@@ -217,29 +195,22 @@ final class MobileBrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
                     guard let self else { return nil }
                     return self.navigationContext?.mediaSessionOwnerTitle(observedPageTitle: self.live.title)
                         ?? BrowserShownTitle.resolve(self.live.title)
-                }
-            )
+                })
         }
         geolocationCoordinator = BrowserGeolocationCoordinator(
-            webView: webView,
-            permissionCenter: permissionCenter,
-            service: BrowserGeolocationSystemService(),
+            webView: webView, permissionCenter: permissionCenter, service: BrowserGeolocationSystemService(),
             spaceID: space.id,
             askSite: { [webKitPage] origin, topLevelOrigin in
                 await webKitPage.ask(
                     PermissionQuestion(permission: .location, origin: origin, topLevelOrigin: topLevelOrigin))
             },
-            recoverSystemAuthorization: {
-                await MobileBrowserDialogPresenter.recoverGeolocationSystemAuthorization()
-            }
-        )
+            recoverSystemAuthorization: { await MobileBrowserDialogPresenter.recoverGeolocationSystemAuthorization() })
         installObservations()
         if allowsCredentialAccess { autofill.start() }
         installBridges(allowsCredentialAccess: allowsCredentialAccess)
         pullToRefreshControl.addTarget(self, action: #selector(refreshFromPull), for: .valueChanged)
         webView.scrollView.refreshControl = pullToRefreshControl
         _ = sitePermissionSession
-
         // Attach last so restored pages already report navigations.
         webKitPage.attach(self)
         if loadsInitialURL, webView.url == nil, let url = tab.url { load(url) }
@@ -288,16 +259,12 @@ final class MobileBrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
         }
         pageEngine.load(request)
     }
-
     func prepareToLoad(_ url: URL) {
         appInitiatedURL = url
         prepareForNavigation(to: url)
     }
-
     func mediaActivityMayHaveChanged() { refreshMediaActivity() }
-
     func historyMayHaveChanged() { reporter.reportHistoryAgain() }
-
     var webKitEnginePage: WebKitEnginePage? { webKitPage }
     var contentRules: BrowserPageContentRuleSession? { contentRuleSession }
 
@@ -331,9 +298,7 @@ final class MobileBrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
             self?.userActivityHandler?()
         }
     }
-
     func stopMonitoringUserActivity() { userActivityHandler = nil }
-
     func styleVisitedLinks(history: [HistoryEntryState]) async {
         await BrowserVisitedLinkStyler.apply(history: history, to: webView)
     }
@@ -344,7 +309,6 @@ final class MobileBrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
         self.tabID = tabID
         updateNavigationContext(tab: tab)
     }
-
     func updateNavigationContext(tab: BrowserPageTab) {
         let previousTitle = navigationContext?.title
         let shouldRefreshAutomaticIcon =
@@ -360,17 +324,14 @@ final class MobileBrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
         if previousTitle != navigationContext?.title { mediaSessionCoordinator?.ownerTitleDidChange() }
         if shouldRefreshAutomaticIcon { refreshFavicon() }
     }
-
     func release(keepingState: Bool) {
         tearDownWebView()
         corePage.release(keepingState: keepingState)
     }
-
     func unloaded() {
         tearDownWebView()
         corePage.unloaded()
     }
-
     private func tearDownWebView() {
         enginePage.close()
         faviconSession.stop()
@@ -400,24 +361,18 @@ final class MobileBrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
     func reloadOrStop() { performReload(.standard) }
 
     func applyContentBlocking(
-        policy: ContentBlockingPolicy,
-        balancedRuleLists: [WKContentRuleList],
+        policy: ContentBlockingPolicy, balancedRuleLists: [WKContentRuleList],
         activation: BrowserContentRuleListActivation = .onNextNavigation
     ) {
         contentRuleSession.apply(
-            policy: policy,
-            balancedRuleLists: balancedRuleLists,
-            to: webView,
-            reloadsImmediately: activation == .immediately && webView.url != nil
-        )
+            policy: policy, balancedRuleLists: balancedRuleLists, to: webView,
+            reloadsImmediately: activation == .immediately && webView.url != nil)
     }
 
     // MARK: - Actions - Find & Reader Mode
 
     func presentFind() { find.present() }
-
     func refreshReaderModeAvailability() async { await readerModeSession.refreshAvailability() }
-
     func toggleReaderMode() { readerModeSession.toggle() }
 
     // MARK: - Actions - Printing
@@ -471,16 +426,13 @@ final class MobileBrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
                 page.credentialState.didChangeTopLevelURL(to: webView.url ?? page.documentURL)
             },
             observe(\.title, options: [.initial, .new]) { page, webView in
-                let title = webView.title
-                guard title != page.lastObservedTitle else { return }
-                page.lastObservedTitle = title
+                guard webView.title != page.lastObservedTitle else { return }
+                page.lastObservedTitle = webView.title
                 page.mediaSessionCoordinator?.ownerTitleDidChange()
                 page.refreshNavigationState()
                 page.reporter.titleChanged()
             },
-            observe(\.estimatedProgress, options: [.initial, .new]) { page, webView in
-                page.estimatedProgress = webView.estimatedProgress
-            },
+            observe(\.estimatedProgress, options: [.initial, .new]) { $0.estimatedProgress = $1.estimatedProgress },
             observe(\.isLoading, options: [.initial, .new]) { page, webView in
                 page.refreshNavigationState()
                 page.refreshMediaActivity()
@@ -494,8 +446,8 @@ final class MobileBrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
                 page.themeColor = webView.themeColor
                 page.reporter.themeChanged(page.siteThemeIconAccent)
             },
-            observe(\.underPageBackgroundColor, options: [.initial, .new]) { page, webView in
-                page.underPageColor = webView.underPageBackgroundColor
+            observe(\.underPageBackgroundColor, options: [.initial, .new]) {
+                $0.underPageColor = $1.underPageBackgroundColor
             },
             observe(\.canGoBack, options: [.initial, .new]) { page, _ in page.refreshNavigationState() },
             observe(\.canGoForward, options: [.initial, .new]) { page, _ in page.refreshNavigationState() },
@@ -506,25 +458,18 @@ final class MobileBrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
         guard activeNavigation == nil, !webView.isLoading else { return }
         reporter.movedWithinDocument(to: url)
     }
-
-    @objc private func refreshFromPull() {
-        if webView.reload() == nil { pullToRefreshControl.endRefreshing() }
-    }
-
+    @objc private func refreshFromPull() { if webView.reload() == nil { pullToRefreshControl.endRefreshing() } }
     func completeNavigation() {
         activeNavigation = nil
         refreshNavigationState()
         refreshFavicon()
         publishCompletedNavigation()
     }
-
     private func publishCompletedNavigation() {
         let committedNavigation = committedNavigationCount
         let finish: @MainActor (String?) -> Void = { [weak self, weak webView] title in
-            guard let self, let webView,
-                self.activeNavigation == nil,
-                self.committedNavigationCount == committedNavigation,
-                let finishedURL = webView.url
+            guard let self, let webView, self.activeNavigation == nil,
+                self.committedNavigationCount == committedNavigation, let finishedURL = webView.url
             else { return }
             self.completedNavigationCount &+= 1
             self.reporter.finished(finishedURL, title: title)
@@ -547,13 +492,9 @@ final class MobileBrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
         guard navigationContext?.iconMode.followsPage == true, webView.url != nil else { return }
         faviconSession.refresh()
     }
-
     var siteThemeIconAccent: BrowserTabIconAccent? {
         guard let themeColor else { return nil }
-        var red: CGFloat = 0
-        var green: CGFloat = 0
-        var blue: CGFloat = 0
-        var alpha: CGFloat = 0
+        var (red, green, blue, alpha): (CGFloat, CGFloat, CGFloat, CGFloat) = (0, 0, 0, 0)
         guard themeColor.getRed(&red, green: &green, blue: &blue, alpha: &alpha), alpha > 0 else { return nil }
         return BrowserTabIconAccent(red: Double(red), green: Double(green), blue: Double(blue))
     }
@@ -562,7 +503,6 @@ final class MobileBrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
         credentialState.webContentProcessDidTerminate()
         reportWebContentProcessStopped()
     }
-
     func prepareForNavigation(to url: URL?) {
         zoomSession.prepareForNavigation(to: url)
         if let url {
@@ -582,11 +522,7 @@ final class MobileBrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
         faviconSession.invalidate()
         reporter.heading(to: url)
     }
-
-    func updateUnderPageBackground() {
-        webView.underPageBackgroundColor = completedNavigationCount == 0 ? .clear : nil
-    }
-
+    func updateUnderPageBackground() { webView.underPageBackgroundColor = completedNavigationCount == 0 ? .clear : nil }
     func recordNavigationFailure(_ error: any Error, replacedDocument: Bool, navigation: WKNavigation?) {
         guard isCurrentNavigation(navigation) else { return }
         activeNavigation = nil
@@ -599,7 +535,6 @@ final class MobileBrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
             reporter.interrupted()
         }
     }
-
     func refreshNavigationState() {
         synchronizeNavigationHistory()
         reporter.stateChanged()
@@ -609,15 +544,11 @@ final class MobileBrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
         let overrides = serverTrustOverrides
         let profileID = profileID
         return PageSnapshot(
-            url: webView.url?.absoluteString,
-            pendingURL: pendingURL,
-            title: webView.title ?? "",
+            url: webView.url?.absoluteString, pendingURL: pendingURL, title: webView.title ?? "",
             isLoading: webView.isLoading,
             security: PageSecurityFacts(
-                webKitURL: webView.url,
-                hasOnlySecureContent: webView.hasOnlySecureContent,
-                serverTrust: webView.serverTrust,
-                isApprovedOverride: { overrides.isApproved($0, for: profileID) }),
+                webKitURL: webView.url, hasOnlySecureContent: webView.hasOnlySecureContent,
+                serverTrust: webView.serverTrust, isApprovedOverride: { overrides.isApproved($0, for: profileID) }),
             media: pageEngine.knownMediaActivity)
     }
 
@@ -630,12 +561,10 @@ final class MobileBrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
         if let target = webKitPage.binding?.page(showing: source)?.host { handler(target) }
         return true
     }
-
     func receiveCredentialMessage(_ scriptMessage: WKScriptMessage) {
         if forwardIfForeign(scriptMessage, { $0.receiveCredentialMessage(scriptMessage) }) { return }
         credentialSession.receive(scriptMessage, in: webView)
     }
-
     func receiveCosmeticFilterMessage(_ scriptMessage: WKScriptMessage) {
         if forwardIfForeign(scriptMessage, { $0.receiveCosmeticFilterMessage(scriptMessage) }) { return }
         let session =
@@ -645,12 +574,8 @@ final class MobileBrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
         cosmeticFilters = session
         session.receive(scriptMessage)
     }
-
     /// Popups share the opener's user content controller, so filter to own view.
-    private func isOwnScriptMessage(_ scriptMessage: WKScriptMessage) -> Bool {
-        scriptMessage.webView === webView
-    }
-
+    private func isOwnScriptMessage(_ scriptMessage: WKScriptMessage) -> Bool { scriptMessage.webView === webView }
     private func receiveLinkActivationMessage(_ message: WKScriptMessage) {
         guard isOwnScriptMessage(message),
             message.name == MobileLinkActivationContentBridge.messageHandlerName,
@@ -662,8 +587,7 @@ final class MobileBrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
         {
             downloadSourceStore.record(
                 BrowserDownloadSourceCapture(
-                    destinationURL: destinationURL,
-                    normalizedSourceRect: sourceRect,
+                    destinationURL: destinationURL, normalizedSourceRect: sourceRect,
                     normalizedTouchPoint: CGPoint(x: sourceRect.midX, y: sourceRect.midY)))
         }
         guard event.phase == .began else {
@@ -679,33 +603,26 @@ final class MobileBrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
         else { return }
         let frame = message.frameInfo
         linkPeekPressCoordinator.begin(
-            pressID: event.pressID,
-            request: request,
+            pressID: event.pressID, request: request,
             stage: { [weak transientBrowsing] in if frame.isMainFrame { transientBrowsing?.stagePeek($0) } },
             commit: { [weak self, weak transientBrowsing] request in
-                self?.dismissLinkMenu()
-                let feedback = UIImpactFeedbackGenerator(style: .soft)
-                feedback.prepare()
-                feedback.impactOccurred(intensity: 0.82)
+                guard let self else { return }
+                self.dismissLinkMenu()
+                self.peekFeedback.prepare()
+                self.peekFeedback.impactOccurred(intensity: 0.82)
                 if frame.isMainFrame {
                     transientBrowsing?.commitPeek(request)
                 } else {
                     transientBrowsing?.presentPeek(request)
                 }
             },
-            cancelStaged: { [weak transientBrowsing] in transientBrowsing?.cancelStagedPeek(id: $0) }
-        )
+            cancelStaged: { [weak transientBrowsing] in transientBrowsing?.cancelStagedPeek(id: $0) })
         MobileLinkActivationContentBridge.heardPress(event.pressID, in: webView, frame: frame)
     }
 
-    func dismissLinkMenu() {
-        Self.dismissContextMenus(in: webView)
-    }
-
+    func dismissLinkMenu() { Self.dismissContextMenus(in: webView) }
     private static func dismissContextMenus(in view: UIView) {
-        for case let interaction as UIContextMenuInteraction in view.interactions {
-            interaction.dismissMenu()
-        }
+        for case let interaction as UIContextMenuInteraction in view.interactions { interaction.dismissMenu() }
         for subview in view.subviews { dismissContextMenus(in: subview) }
     }
 }

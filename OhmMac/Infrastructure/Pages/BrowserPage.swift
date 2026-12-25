@@ -1,5 +1,4 @@
 import AppKit
-import Combine
 import Foundation
 import Observation
 import OhmPageProbe
@@ -17,9 +16,9 @@ final class BrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
     @ObservationIgnored private static let firstPaintWaitLimit: Duration = .milliseconds(800)
     @ObservationIgnored private static let loadingPatience: Duration = .milliseconds(150)
     @ObservationIgnored private static var spacesToldOfPasswordExtension: Set<UUID> = []
-    @ObservationIgnored private static let maximumShownPDFDocumentBytes = 256 * 1024 * 1024
     /// Fetches a main-frame PDF from cache (or returns `{ isPDF: true }` without data for files/oversized docs).
     @ObservationIgnored private static let shownPDFDocumentScript = """
+        const limit = 268435456;
         if (document.contentType !== "application/pdf") return { isPDF: false };
         try {
           const response = await fetch(location.href, { cache: "force-cache", credentials: "include" });
@@ -60,14 +59,11 @@ final class BrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
 
     var canUseBackSwipeFallback: Bool {
         let view = nativeView
-        guard live.canGoBack, live.failure == nil,
-            let surface = view.superview as? BrowserWebHostView,
-            surface.presentation == .presented, surface.window?.isVisible == true,
-            !view.isHiddenOrHasHiddenAncestor
+        guard live.canGoBack, live.failure == nil, let surface = view.superview as? BrowserWebHostView,
+            surface.presentation == .presented, surface.window?.isVisible == true, !view.isHiddenOrHasHiddenAncestor
         else { return false }
         return corePage.history.back.isEmpty
     }
-
     var estimatedProgress = 0.0
     private(set) var showsLoading = false
     @ObservationIgnored private var showingLoading: Task<Void, Never>?
@@ -192,7 +188,6 @@ final class BrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
             }
         }
     }
-
     var mediaSessionFallbackTitle: @MainActor () -> String? {
         { [weak self] in
             guard let self else { return nil }
@@ -201,15 +196,12 @@ final class BrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
                 ?? BrowserShownTitle.resolve(title)
         }
     }
-
     var siteThemeIconAccent: BrowserTabIconAccent? { Self.accent(themeColor) }
-
     var toolbarAccent: BrowserTabIconAccent? {
         if let engineCover { return engineCover.toolbarAccent }
         guard !showsFailure else { return nil }
         return hasSampledTop ? Self.accent(sampledTopColor) : siteThemeIconAccent
     }
-
     private static func accent(_ color: NSColor?) -> BrowserTabIconAccent? {
         guard let color = color?.usingColorSpace(.sRGB), color.alphaComponent > 0 else { return nil }
         return BrowserTabIconAccent(
@@ -219,20 +211,13 @@ final class BrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
     // MARK: - Initializers
 
     init(
-        corePage: CorePage,
-        engine engineAdapter: any BrowserPageEngineAdapter,
-        dialogPresenter: BrowserDialogPresenter,
-        downloadCenter: BrowserDownloadCenter,
-        permissionCenter: BrowserSitePermissionCenter,
+        corePage: CorePage, engine engineAdapter: any BrowserPageEngineAdapter, dialogPresenter: BrowserDialogPresenter,
+        downloadCenter: BrowserDownloadCenter, permissionCenter: BrowserSitePermissionCenter,
         hostedNotificationCenter: (any BrowserHostedWebNotificationCentering)? = nil,
         recoverNotificationSystemAuthorization: (@MainActor () async -> Void)? = nil,
         serverTrustOverrides: BrowserServerTrustOverrideStore = BrowserServerTrustOverrideStore(),
-        mediaSessionStore: BrowserMediaSessionStore? = nil,
-        spaceID: UUID,
-        profileID: UUID,
-        spaceName: String,
-        allowsCredentialAccess: Bool = true,
-        isCredentialAccessEnabled: Bool = true,
+        mediaSessionStore: BrowserMediaSessionStore? = nil, spaceID: UUID, profileID: UUID, spaceName: String,
+        allowsCredentialAccess: Bool = true, isCredentialAccessEnabled: Bool = true,
         defaultPageZoom: CGFloat = BrowserDefaultPageZoomStore.defaultLevel,
         loadHTTPAuthenticationCredential: @escaping BrowserHTTPAuthenticationSession.LoadCredential = { _ in nil },
         saveHTTPAuthenticationCredential: @escaping BrowserHTTPAuthenticationSession.SaveCredential = { _ in },
@@ -281,8 +266,7 @@ final class BrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
             prompt: { origin, destinationURL, requestedSpaceName in
                 await dialogPresenter.presentExternalApplicationPermission(
                     origin: origin, destinationURL: destinationURL, spaceName: requestedSpaceName)
-            },
-            opensExternalURL: opensExternalURL)
+            }, opensExternalURL: opensExternalURL)
         super.init()
         externalSchemeCoordinator.handedOff = { [weak self] in self?.discardEmptySurfaceIfNeeded() }
         zoomSession.apply = { [weak self] _ in
@@ -330,8 +314,7 @@ final class BrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
             receive: @escaping @MainActor (BrowserContentMessage) -> Void
         ) {
             _ = scripting.install(
-                BrowserContentScript(source: source, handlerName: name, mainFrameOnly: mainFrameOnly),
-                receive: receive)
+                BrowserContentScript(source: source, handlerName: name, mainFrameOnly: mainFrameOnly), receive: receive)
         }
         if allowsCredentialAccess {
             install(
@@ -367,15 +350,11 @@ final class BrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
         cosmeticFilters = BrowserCosmeticFilterSession(
             core: downloadCenter.core, spaceID: spaceID, picker: elementPicker,
             siteURL: { [weak self] in self?.pageEngine.currentURL ?? self?.live.documentURL },
-            evaluate: { body, arguments, frame in
-                try await scripting.callAsyncJavaScript(body, arguments: arguments, in: frame)
-            })
+            evaluate: { try await scripting.callAsyncJavaScript($0, arguments: $1, in: $2) })
         install(
             BrowserCosmeticFilterContentBridge.source, name: BrowserCosmeticFilterContentBridge.messageHandlerName,
             mainFrameOnly: false
-        ) { [weak self] message in
-            self?.cosmeticFilters?.receive(message.body, from: message.frame)
-        }
+        ) { [weak self] message in self?.cosmeticFilters?.receive(message.body, from: message.frame) }
     }
 
     // MARK: - Actions - Navigation
@@ -385,18 +364,15 @@ final class BrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
             zoomSession.prepareForNavigation(to: request.url)
             engineAdapter.reporter?.heading(to: request.url)
             webContentFailureMessage = nil
-            pageEngine.load(request)
-            return
+        } else {
+            appInitiatedURL = request.url
+            prepareForNavigation(to: request.url)
         }
-        appInitiatedURL = request.url
-        prepareForNavigation(to: request.url)
         pageEngine.load(request)
     }
-
     var interactionState: Data? {
         pageEngine.registration.supports(.interactionState) ? enginePage.savedHistory() : nil
     }
-
     @discardableResult
     func restoreInteractionState(_ state: Data, expecting url: URL) -> Bool {
         guard pageEngine.registration.supports(.interactionState), !isAwaitingPopupNavigation, !wasOpenedAsPopup
@@ -409,16 +385,13 @@ final class BrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
         }
         return true
     }
-
     func monitorUserActivity(_ handler: @escaping () -> Void) {
         userActivityHandler = handler
         engineAdapter.monitorUserActivity(for: self)
     }
-
     func styleVisitedLinks(history: [HistoryEntryState]) async {
         await engineAdapter.styleVisitedLinks(history: history)
     }
-
     func stopMonitoringUserActivity() { userActivityHandler = nil }
     func awaitInputSincePresented() { awaitsInputSincePresented = true }
 
@@ -448,7 +421,6 @@ final class BrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
         tearDown()
         corePage.release(keepingState: keepingState)
     }
-
     /// Ends a page already unloaded by the core under memory pressure.
     func unloaded() {
         tearDown()
@@ -477,7 +449,6 @@ final class BrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
         linkContextCapture.clear()
         tearDownEngine()
     }
-
     private func tearDownEngine() {
         autofill?.hide()
         faviconSession?.stop()
@@ -494,7 +465,6 @@ final class BrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
         engineAdapter.detach(from: self)
         mediaSessionCoordinator = nil
     }
-
     private func moveToNewEngine() {
         guard let hosted = corePage.movedHost(from: pageEngine.registration.kind) else { return }
         let adapter = hosted.makeDesktopAdapter()
@@ -526,7 +496,6 @@ final class BrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
         isPrivateBrowsing = isPrivate
         engineAdapter.setPrivateBrowsing(isPrivate)
     }
-
     func retryAfterProcessFailure() {
         webContentFailureMessage = nil
         enginePage.reload(bypassingCache: false)
@@ -535,38 +504,28 @@ final class BrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
     // MARK: - Actions - Find and developer tools
 
     func presentFind() { findSession.present(hasLoadedPage: live.url != nil) }
-
     @discardableResult
     func showWebInspector() -> Bool {
         enginePage.isInspected ? enginePage.closeInspector() : enginePage.openInspector()
     }
-
     func beginRegionCapture() {
         guard canCapture, !isRegionCapturePresented else { return }
         failureCapture = showsFailure ? failureSnapshot() : nil
         isRegionCapturePresented = true
     }
-
     func cancelRegionCapture() {
         isRegionCapturePresented = false
         failureCapture = nil
     }
-
-    func toggleRegionCapture() {
-        if isRegionCapturePresented { cancelRegionCapture() } else { beginRegionCapture() }
-    }
-
+    func toggleRegionCapture() { if isRegionCapturePresented { cancelRegionCapture() } else { beginRegionCapture() } }
     func invalidateFindDocument() { findSession.invalidateDocument() }
-
     func dismissFind() {
         findSession.dismiss(using: enginePage)
         focusRestoration.requestPageFocus()
     }
-
     func find(_ query: String, direction: BrowserFindDirection = .forward) {
         findSession.find(query, direction: direction, using: enginePage)
     }
-
     func findAgain(_ direction: BrowserFindDirection) {
         findSession.findAgain(direction, hasLoadedPage: live.url != nil, using: enginePage)
     }
@@ -614,30 +573,24 @@ final class BrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
         guard handled, Self.spacesToldOfPasswordExtension.insert(spaceID).inserted else { return }
         BrowserNoticeCenter.shared.post(.passwordsLeftToExtension)
     }
-
     /// Installs the main-world WebAuthn relay bridge (idempotent per document, direct `.page` eval bypasses CSP).
     func installWebAuthnPageBridgeIfNeeded() async {
         guard allowsCredentialAccess, !isPrivateBrowsing, pageEngine.contentScripting != nil else { return }
         let script = ProbeScript.webAuthnMainWorldRelayBridgeScript(channelNonce: webAuthnRelayNonce)
         _ = await enginePage.evaluate(script, in: .page, timeout: .seconds(5))
     }
-
     var credentialEvaluator: BrowserCredentialSession.Evaluate? {
         guard let scripting = pageEngine.contentScripting else { return engineAdapter.credentialEvaluator }
         return { try await scripting.callAsyncJavaScript($0, arguments: $1, in: $2) }
     }
-
     var credentialMainFrameEvaluator: BrowserCredentialSession.EvaluateInMainFrame? {
         guard let scripting = pageEngine.contentScripting else { return engineAdapter.credentialMainFrameEvaluator }
         return { try await scripting.callAsyncJavaScriptInMainFrame($0, arguments: $1) }
     }
-
     var pressesThroughEngine: Bool { pageEngine.contentScripting != nil }
-
     func press(at point: CGPoint) async -> Bool {
         await enginePage.deliver(.click(at: PagePoint(x: point.x, y: point.y)), timeout: .seconds(5))?.delivered == true
     }
-
     var translationDocument: BrowserTranslationDocument? { engineAdapter.translationDocument }
 
     // MARK: - Actions - Sharing and export
@@ -660,12 +613,12 @@ final class BrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
         Task { @MainActor [weak self] in
             try? await Task.sleep(for: Self.sharePickerDelay)
             guard let self, self.nativeView.window != nil, self.sharingPicker === picker else { return }
-            let anchor = NSRect(
-                x: self.nativeView.bounds.maxX - 1, y: self.nativeView.bounds.maxY - 1, width: 1, height: 1)
-            picker.show(relativeTo: anchor, of: self.nativeView, preferredEdge: .minY)
+            let bounds = self.nativeView.bounds
+            picker.show(
+                relativeTo: NSRect(x: bounds.maxX - 1, y: bounds.maxY - 1, width: 1, height: 1),
+                of: self.nativeView, preferredEdge: .minY)
         }
     }
-
     func printPage() {
         guard !preparingPrint, printOperation == nil, live.url != nil, let window = nativeView.window else { return }
         let printInfo = NSPrintInfo.shared.copy() as? NSPrintInfo ?? NSPrintInfo.shared
@@ -712,10 +665,7 @@ final class BrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
             let run = run ?? scripting.map({ s in { try await s.callAsyncJavaScriptInMainFrame($0, arguments: [:]) } })
         else { return nil }
         let documentURL = live.documentURL
-        guard
-            let answer = try await run(
-                "const limit = \(Self.maximumShownPDFDocumentBytes);\n" + Self.shownPDFDocumentScript)
-                as? [String: Any],
+        guard let answer = try await run(Self.shownPDFDocumentScript) as? [String: Any],
             answer["isPDF"] as? Bool == true
         else { return nil }
         var document: Data?
@@ -737,23 +687,19 @@ final class BrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
         exportDocument(
             allowedContentTypes: [.pdf], suggestedFilename: live.suggestedFilename(pathExtension: "pdf"),
             title: String(localized: "Export Page as PDF"), prompt: String(localized: "Export"),
-            errorSummary: "The page couldn’t be exported."
-        ) { try await $0.pdfData() }
+            errorSummary: "The page couldn’t be exported.", load: { try await $0.pdfData() })
     }
-
     func webArchiveData() async throws -> Data {
         guard live.url != nil else { throw BrowserPageExportError.pageUnavailable }
         return try await enginePage.export(pageEngine.registration.archiveFormat.exportFormat)
     }
-
     func exportWebArchive() {
         let format = pageEngine.registration.archiveFormat
         exportDocument(
             allowedContentTypes: [format.contentType],
             suggestedFilename: live.suggestedFilename(pathExtension: format.pathExtension),
             title: String(localized: "Save Page as Web Archive"), prompt: String(localized: "Save"),
-            errorSummary: "The page couldn’t be saved as a web archive."
-        ) { try await $0.webArchiveData() }
+            errorSummary: "The page couldn’t be saved as a web archive.", load: { try await $0.webArchiveData() })
     }
 
     private func exportDocument(
@@ -774,8 +720,7 @@ final class BrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
                 guard await panel.beginSheetModal(for: window) == .OK, let destinationURL = panel.url else { return }
                 try await Task.detached(priority: .userInitiated) {
                     try data.write(to: destinationURL, options: .atomic)
-                }
-                .value
+                }.value
             } catch {
                 Self.postFailureNotice(errorSummary, error: error)
             }
