@@ -311,18 +311,37 @@ final class OrbitAskTextLayout: NSLayoutManager {
     /// Lays a ground with round corners behind the letters in `range`.
     private func fill(_ range: NSRange, with color: OrbitPlatformColor, at origin: CGPoint, in text: NSTextStorage) {
         guard let container = textContainers.first else { return }
+        let fullGlyphs = glyphRange(forCharacterRange: range, actualCharacterRange: nil)
+        guard fullGlyphs.length > 0 else { return }
         let font = text.attribute(.font, at: range.location, effectiveRange: nil) as? OrbitPlatformFont
+        let isText = text.attribute(.attachment, at: range.location, effectiveRange: nil) == nil
+        let backing = text.string as NSString
         color.setFill()
-        enumerateEnclosingRects(
-            forGlyphRange: glyphRange(forCharacterRange: range, actualCharacterRange: nil),
-            withinSelectedGlyphRange: NSRange(location: NSNotFound, length: 0), in: container
-        ) { rect, _ in
+        enumerateLineFragments(forGlyphRange: fullGlyphs) { _, usedRect, _, lineGlyphs, _ in
+            var visible = NSIntersectionRange(fullGlyphs, lineGlyphs)
+            // Trim trailing wrap whitespace so wrapped inline code pills never bleed to the margin.
+            while visible.length > 0 {
+                let charIndex = self.characterIndexForGlyph(at: NSMaxRange(visible) - 1)
+                if charIndex < backing.length,
+                    let scalar = UnicodeScalar(backing.character(at: charIndex)),
+                    CharacterSet.whitespacesAndNewlines.contains(scalar)
+                {
+                    visible.length -= 1
+                } else {
+                    break
+                }
+            }
+            guard visible.length > 0 else { return }
+            let clipped = self.boundingRect(forGlyphRange: visible, in: container).intersection(usedRect)
+            guard !clipped.isNull, clipped.width > 0.5 else { return }
             // The line is as tall as its spacing, and the ground only as its letters.
-            let isText = text.attribute(.attachment, at: range.location, effectiveRange: nil) == nil
             let tall = min(
-                rect.height, isText ? (font.map { $0.ascender - $0.descender } ?? rect.height) + 3 : rect.height)
+                clipped.height,
+                isText ? (font.map { $0.ascender - $0.descender } ?? clipped.height) + 3 : clipped.height)
             Self.fill(
-                CGRect(x: rect.minX + origin.x - 2, y: rect.minY + origin.y, width: rect.width + 4, height: tall),
+                CGRect(
+                    x: clipped.minX + origin.x - 2, y: clipped.minY + origin.y,
+                    width: clipped.width + 4, height: tall),
                 radius: 4)
         }
     }
