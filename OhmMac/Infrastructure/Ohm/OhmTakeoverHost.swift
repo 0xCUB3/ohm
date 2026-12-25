@@ -142,13 +142,11 @@ final class OhmTakeoverHost {
     private func listSurfaces(
         _ request: RemoteAgentSurfacesRequest, peer: PeerContext
     ) async -> RemoteAgentSurfacesResponse {
-        guard let (store, thread) = shareableThread(request.chatID, for: peer) else {
+        guard await isSessionCurrent(for: peer), let (store, thread) = shareableThread(request.chatID, for: peer) else {
             return RemoteAgentSurfacesResponse(surfaces: [])
         }
         let workedTabIDs = Set(store.previewTabIDs[thread.id] ?? [])
-        let workingTabID = store.previewTabIDs[thread.id]?.first
         let usedApps = OhmUsedApps.shared.apps(of: thread.id)
-        let worksInApp = usedApps.contains { $0.phase == .working }
         let core = application.browser.core
 
         func preview(_ source: OhmTakeoverCapture.Source?) async -> Data? {
@@ -159,28 +157,57 @@ final class OhmTakeoverHost {
         for space in unlockedShareableSpaces() {
             for tab in space.tabs.models
             where tab.nativeView == nil && (tab.agentID == thread.id || workedTabIDs.contains(tab.id)) {
-                let rawURL = tab.url.flatMap(URL.init(string:))
-                let copiedURL = rawURL.flatMap { core.linkToCopy($0, title: tab.displayTitle).url }
-                let host = copiedURL?.host() ?? rawURL?.host() ?? ""
+                let capturedURL = tab.url
                 let page =
                     request.includePreviews
                     ? application.pages.residentPage(
                         matching: .init(tabID: tab.id, spaceID: space.id, profileID: space.profileID)) : nil
+                let previewJPEG = await preview(page.map { .browserPage($0) })
+                // Revalidate authorization, Space lock, Private Browsing, and tab ownership after async capture.
+                guard await isSessionCurrent(for: peer),
+                    let (liveStore, liveThread) = shareableThread(request.chatID, for: peer)
+                else {
+                    return RemoteAgentSurfacesResponse(surfaces: [])
+                }
+                let liveWorkedTabIDs = Set(liveStore.previewTabIDs[liveThread.id] ?? [])
+                guard let liveSpace = unlockedShareableSpaces().first(where: { $0.id == space.id }),
+                    let liveTab = liveSpace.tabs.models.first(where: {
+                        $0.id == tab.id && $0.nativeView == nil && $0.url == capturedURL
+                            && ($0.agentID == liveThread.id || liveWorkedTabIDs.contains($0.id))
+                    })
+                else { continue }
+                let liveRawURL = liveTab.url.flatMap(URL.init(string:))
+                let liveCopiedURL = liveRawURL.flatMap { core.linkToCopy($0, title: liveTab.displayTitle).url }
+                let liveHost = liveCopiedURL?.host() ?? liveRawURL?.host() ?? ""
+                let liveWorkingTabID = liveStore.previewTabIDs[liveThread.id]?.first
+                let liveWorksInApp = OhmUsedApps.shared.apps(of: liveThread.id).contains { $0.phase == .working }
                 surfaces.append(
                     RemoteAgentSurface(
-                        id: tab.id, kind: .tab,
-                        title: tab.displayTitle.isEmpty ? (host.isEmpty ? "Page" : host) : tab.displayTitle,
-                        siteHost: host.isEmpty ? nil : host, urlString: copiedURL?.absoluteString, bundleID: nil,
-                        isWorking: thread.isRunning && tab.id == workingTabID && !worksInApp,
-                        isAgentTab: tab.placement == .agent, previewJPEG: await preview(page.map { .browserPage($0) })))
+                        id: liveTab.id, kind: .tab,
+                        title: liveTab.displayTitle.isEmpty
+                            ? (liveHost.isEmpty ? "Page" : liveHost) : liveTab.displayTitle,
+                        siteHost: liveHost.isEmpty ? nil : liveHost, urlString: liveCopiedURL?.absoluteString,
+                        bundleID: nil,
+                        isWorking: liveThread.isRunning && liveTab.id == liveWorkingTabID && !liveWorksInApp,
+                        isAgentTab: liveTab.placement == .agent, previewJPEG: previewJPEG))
             }
         }
         for app in usedApps {
+            let previewJPEG = await preview(app.window.map { .appWindow(app, $0) })
+            // Revalidate authorization, Space lock, Private Browsing, and app association after async capture.
+            guard await isSessionCurrent(for: peer),
+                let (_, liveThread) = shareableThread(request.chatID, for: peer)
+            else {
+                return RemoteAgentSurfacesResponse(surfaces: [])
+            }
+            guard let liveApp = OhmUsedApps.shared.apps(of: liveThread.id).first(where: { $0.id == app.id }) else {
+                continue
+            }
             surfaces.append(
                 RemoteAgentSurface(
-                    id: tokenForApp(app), kind: .app, title: app.app.name, siteHost: nil, urlString: nil,
-                    bundleID: app.app.bundleID, isWorking: app.phase == .working, isAgentTab: false,
-                    previewJPEG: await preview(app.window.map { .appWindow(app, $0) })))
+                    id: tokenForApp(liveApp), kind: .app, title: liveApp.app.name, siteHost: nil, urlString: nil,
+                    bundleID: liveApp.app.bundleID, isWorking: liveApp.phase == .working, isAgentTab: false,
+                    previewJPEG: previewJPEG))
         }
         return RemoteAgentSurfacesResponse(surfaces: surfaces)
     }
@@ -515,10 +542,17 @@ final class OhmTakeoverHost {
     }
 
     private func shareableThread(_ chatID: UUID, for peer: PeerContext) -> (AskSessionStore, BrowserAskThread)? {
-        guard peer.allowsRemoteTakeover, peer.effectiveScope >= .approve,
+        guard !application.browser.isPrivateBrowsing, peer.allowsRemoteTakeover, peer.effectiveScope >= .approve,
+            let livePeer = bridge.device(fingerprint: peer.publicKeyFingerprint),
+            livePeer.grantedScope >= .approve, livePeer.allowsRemoteTakeover,
             let store = ask(), let thread = store.thread(chatID), isShareable(thread)
         else { return nil }
         return (store, thread)
+    }
+
+    private func isSessionCurrent(for peer: PeerContext) async -> Bool {
+        guard let server else { return true }
+        return await server.isSessionCurrent(fingerprint: peer.publicKeyFingerprint, sessionID: peer.sessionID)
     }
 
     private func ownedSession(_ takeoverID: UUID, peer: PeerContext) -> ActiveSession? {

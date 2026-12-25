@@ -3,17 +3,20 @@ import SwiftUI
 /// A chat's turns, or why there can be none. The Ask tab and the address field
 /// both show this one.
 struct OrbitMobileAskConversation: View {
+    // MARK: - Types
+
     private struct RemoteSurfacePollKey: Equatable {
         let chatID: UUID
+        let hostDeviceID: UUID?
+        let remoteSessionID: UUID?
         let isRunning: Bool
         let isActive: Bool
     }
 
-    private struct RemoteSurfaceStepRefreshKey: Equatable {
+    private struct RemoteSurfaceSessionKey: Hashable {
         let chatID: UUID
-        let stepCount: Int
-        let isRunning: Bool
-        let isActive: Bool
+        let hostDeviceID: UUID
+        let remoteSessionID: UUID
     }
 
     // MARK: - Static Variables
@@ -34,7 +37,8 @@ struct OrbitMobileAskConversation: View {
     @State private var places = OrbitAskTurnPlaces()
     @State private var fileOpener = OrbitAskFileOpener()
     @State private var scratchpadStore = OrbitAskScratchpadStore.shared
-    @State private var lastRemoteSurfaceStepRefreshAt: ContinuousClock.Instant?
+    @State private var activeRunningChatIDs: Set<UUID> = []
+    @State private var fetchedSettledSessionKeys: Set<RemoteSurfaceSessionKey> = []
     /// The size of what is read, which follows the person's text size.
     @ScaledMetric(relativeTo: .body) private var bodySize: CGFloat = 16
 
@@ -118,12 +122,12 @@ struct OrbitMobileAskConversation: View {
     }
 
     private func transcript(of chat: BrowserAskThread, in ask: AskSessionStore) -> some View {
-        let isRemoteActive = viewedID == chat.id && scenePhase == .active && OhmAIFeatures.shared.isEnabled
-        let remoteSurfaces =
-            (OhmAIFeatures.shared.isEnabled && chat.hostDeviceID != nil)
-            ? ask.takeover.surfaces(for: chat.id) : []
+        let isRemoteActive =
+            viewedID == chat.id && scenePhase == .active && OhmAIFeatures.shared.isEnabled && chat.hostDeviceID != nil
+        let pollKey = RemoteSurfacePollKey(
+            chatID: chat.id, hostDeviceID: chat.hostDeviceID, remoteSessionID: chat.remoteSessionID,
+            isRunning: chat.isRunning, isActive: isRemoteActive)
         let totalTurns = chat.turns.count
-        let stepCount = chat.turns.last?.steps.count ?? 0
         return OrbitAskTranscriptScrollView(
             scrollIdentity: chat.id,
             isRunning: chat.isRunning,
@@ -171,15 +175,7 @@ struct OrbitMobileAskConversation: View {
                     }
                 }
             } footer: {
-                if OhmAIFeatures.shared.isEnabled, !remoteSurfaces.isEmpty {
-                    OrbitAskRemoteSurfaceDeck(
-                        surfaces: remoteSurfaces,
-                        thread: chat,
-                        ask: ask,
-                        hostName: ask.hostName(for: chat.hostDeviceID),
-                        hostSymbol: ask.hosts.first { $0.id == chat.hostDeviceID }?.symbol ?? "desktopcomputer"
-                    )
-                }
+                OrbitMobileRemoteSurfaceSlot(thread: chat, ask: ask)
                 OrbitAskHandoffRow.pendingTransition(for: chat, ask: ask)
                 OrbitAskWaitingForBackgroundRow(thread: chat, ask: ask)
             }
@@ -205,37 +201,30 @@ struct OrbitMobileAskConversation: View {
                 model.pages.notices.show(.failure(message))
             }
         }
-        .task(id: RemoteSurfacePollKey(chatID: chat.id, isRunning: chat.isRunning, isActive: isRemoteActive)) {
-            guard isRemoteActive,
-                let hostID = chat.hostDeviceID,
-                let sessionID = chat.remoteSessionID
+        .task(id: pollKey) {
+            guard pollKey.isActive, OhmAIFeatures.shared.isEnabled,
+                let hostID = pollKey.hostDeviceID,
+                let sessionID = pollKey.remoteSessionID
             else { return }
-            repeat {
-                await ask.takeover.refreshSurfaces(
-                    for: chat.id, remoteSessionID: sessionID, hostDeviceID: hostID, includePreviews: true)
-                guard chat.isRunning, !Task.isCancelled else { return }
-                try? await Task.sleep(for: .milliseconds(1_500))
-            } while chat.isRunning && !Task.isCancelled
-        }
-        .task(
-            id: RemoteSurfaceStepRefreshKey(
-                chatID: chat.id, stepCount: stepCount, isRunning: chat.isRunning, isActive: isRemoteActive)
-        ) {
-            guard isRemoteActive, chat.isRunning, stepCount > 0,
-                let hostID = chat.hostDeviceID,
-                let sessionID = chat.remoteSessionID
-            else { return }
-            let now = ContinuousClock.now
-            if let last = lastRemoteSurfaceStepRefreshAt {
-                let elapsed = last.duration(to: now)
-                if elapsed < .milliseconds(600) {
-                    try? await Task.sleep(for: .milliseconds(600) - elapsed)
-                    guard !Task.isCancelled else { return }
+            let sessionKey = RemoteSurfaceSessionKey(
+                chatID: pollKey.chatID, hostDeviceID: hostID, remoteSessionID: sessionID)
+            if pollKey.isRunning {
+                activeRunningChatIDs.insert(pollKey.chatID)
+                fetchedSettledSessionKeys.remove(sessionKey)
+                while !Task.isCancelled && OhmAIFeatures.shared.isEnabled {
+                    await ask.takeover.refreshSurfaces(
+                        for: pollKey.chatID, remoteSessionID: sessionID, hostDeviceID: hostID, includePreviews: true)
+                    guard !Task.isCancelled, OhmAIFeatures.shared.isEnabled else { return }
+                    try? await Task.sleep(for: .milliseconds(1_500))
                 }
+                return
             }
-            lastRemoteSurfaceStepRefreshAt = .now
+            // Refresh once after a run stops, or once on open to discover existing remote surfaces.
+            let justFinished = activeRunningChatIDs.remove(pollKey.chatID) != nil
+            let isFirstOpenFetch = fetchedSettledSessionKeys.insert(sessionKey).inserted
+            guard justFinished || isFirstOpenFetch else { return }
             await ask.takeover.refreshSurfaces(
-                for: chat.id, remoteSessionID: sessionID, hostDeviceID: hostID, includePreviews: true)
+                for: pollKey.chatID, remoteSessionID: sessionID, hostDeviceID: hostID, includePreviews: true)
         }
         .onChange(of: chat.id, initial: true) { model.askQuoting.open(chat.id, in: ask) }
         .onChange(of: model.askQuoting.losses) {
@@ -248,5 +237,36 @@ struct OrbitMobileAskConversation: View {
         // The chat's name stands over what scrolls under it.
         .scrollEdgeEffectStyle(.hard, for: .top)
         .modifier(OrbitAskFinding(finder: model.askFinder, thread: chat, ask: ask))
+    }
+}
+
+// MARK: - Remote Surface Slot
+
+/// Isolates remote surface observation so 1.5s preview refreshes do not re-evaluate the transcript body.
+private struct OrbitMobileRemoteSurfaceSlot: View {
+    // MARK: - Variables
+
+    let thread: BrowserAskThread
+    let ask: AskSessionStore
+
+    // MARK: - Body
+
+    var body: some View {
+        if OhmAIFeatures.shared.isEnabled, thread.hostDeviceID != nil {
+            let remoteSurfaces = ask.takeover.surfaces(
+                for: thread.id,
+                hostDeviceID: thread.hostDeviceID,
+                remoteSessionID: thread.remoteSessionID
+            )
+            if !remoteSurfaces.isEmpty {
+                OrbitAskRemoteSurfaceDeck(
+                    surfaces: remoteSurfaces,
+                    thread: thread,
+                    ask: ask,
+                    hostName: ask.hostName(for: thread.hostDeviceID),
+                    hostSymbol: ask.hosts.first { $0.id == thread.hostDeviceID }?.symbol ?? "desktopcomputer"
+                )
+            }
+        }
     }
 }

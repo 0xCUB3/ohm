@@ -256,6 +256,13 @@ private struct OrbitAskTabContent: View, Equatable {
         let hostID: UUID
         let sessionID: UUID?
         let isRunning: Bool
+        let isActive: Bool
+    }
+
+    private struct RemoteSurfaceSessionKey: Hashable {
+        let threadID: UUID
+        let hostID: UUID
+        let sessionID: UUID
     }
 
     // MARK: - Variables
@@ -273,6 +280,7 @@ private struct OrbitAskTabContent: View, Equatable {
 
     @Environment(BrowserRootModel.self) private var model: BrowserRootModel?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.appearsActive) private var appearsActive
     @Environment(\.askHoldsWindowControls) private var holdsWindowControls
     @State private var isComposerFocused = false
     @State private var focusRequest = 0
@@ -294,6 +302,8 @@ private struct OrbitAskTabContent: View, Equatable {
     @State private var threadPendingDeletion: BrowserAskThread?
     @State private var scrollToBottomTrigger = 0
     @State private var lastObservedTurnState = TurnScrollKey(threadID: nil, turnCount: 0)
+    @State private var activeRemoteRunningThreadIDs: Set<UUID> = []
+    @State private var fetchedSettledRemoteKeys: Set<RemoteSurfaceSessionKey> = []
 
     private var activeTurnStateKey: TurnScrollKey {
         TurnScrollKey(threadID: thread?.id, turnCount: thread?.turns.count ?? 0)
@@ -549,27 +559,43 @@ private struct OrbitAskTabContent: View, Equatable {
 
     /// What the pages of a chat on a paired Mac are read again for, or nil where none show.
     private var remoteSurfaceLoadKey: RemoteSurfaceLoadKey? {
-        guard OhmAIFeatures.shared.isEnabled, let thread, visibleThreadID == thread.id,
+        guard OhmAIFeatures.shared.isEnabled, !hidesPages, appearsActive, !isDrawer || isDrawerPresented,
+            let thread, visibleThreadID == thread.id,
             let hostID = thread.hostDeviceID
         else { return nil }
         return RemoteSurfaceLoadKey(
-            threadID: thread.id, hostID: hostID, sessionID: thread.remoteSessionID, isRunning: thread.isRunning)
+            threadID: thread.id, hostID: hostID, sessionID: thread.remoteSessionID, isRunning: thread.isRunning,
+            isActive: true)
     }
 
     private func followRemoteSurfaces() async {
         guard let key = remoteSurfaceLoadKey, let sessionID = key.sessionID else { return }
-        repeat {
-            await ask.takeover.refreshSurfaces(
-                for: key.threadID, remoteSessionID: sessionID, hostDeviceID: key.hostID, includePreviews: true)
-            guard key.isRunning else { return }
-            try? await Task.sleep(for: .milliseconds(1_500))
-        } while !Task.isCancelled
+        let sessionKey = RemoteSurfaceSessionKey(threadID: key.threadID, hostID: key.hostID, sessionID: sessionID)
+        if key.isRunning {
+            activeRemoteRunningThreadIDs.insert(key.threadID)
+            fetchedSettledRemoteKeys.remove(sessionKey)
+            while !Task.isCancelled && OhmAIFeatures.shared.isEnabled && !hidesPages && appearsActive {
+                await ask.takeover.refreshSurfaces(
+                    for: key.threadID, remoteSessionID: sessionID, hostDeviceID: key.hostID, includePreviews: true)
+                guard !Task.isCancelled, OhmAIFeatures.shared.isEnabled, !hidesPages, appearsActive else { return }
+                try? await Task.sleep(for: .milliseconds(1_500))
+            }
+            return
+        }
+        // Refresh once after a run stops, or once on open to discover existing remote surfaces.
+        let justFinished = activeRemoteRunningThreadIDs.remove(key.threadID) != nil
+        let isFirstOpenFetch = fetchedSettledRemoteKeys.insert(sessionKey).inserted
+        guard justFinished || isFirstOpenFetch else { return }
+        await ask.takeover.refreshSurfaces(
+            for: key.threadID, remoteSessionID: sessionID, hostDeviceID: key.hostID, includePreviews: true)
     }
 
     private var chatItems: [OrbitAskPageCards.Item] {
         guard let model, let thread else { return [] }
         if thread.hostDeviceID != nil {
-            return ask.takeover.surfaces(for: thread.id).map(OrbitAskPageCards.Item.remote)
+            return ask.takeover.surfaces(
+                for: thread.id, hostDeviceID: thread.hostDeviceID, remoteSessionID: thread.remoteSessionID
+            ).map(OrbitAskPageCards.Item.remote)
         }
         return OrbitAskPageCards.items(of: thread, workedTabIDs: ask.previewTabIDs[thread.id] ?? [], in: model)
     }
@@ -627,7 +653,8 @@ private struct OrbitAskTabContent: View, Equatable {
 
     private func conversation(in room: ConversationRoom, items: [OrbitAskPageCards.Item]) -> some View {
         let width = room.width
-        let showsInlineRemoteDeck = OhmAIFeatures.shared.isEnabled && thread?.hostDeviceID != nil && !room.showsPages
+        let showsInlineRemoteDeck =
+            OhmAIFeatures.shared.isEnabled && !hidesPages && thread?.hostDeviceID != nil && !room.showsPages
         let working = (room.hasRoom || showsInlineRemoteDeck) ? nil : workingItem(in: items)
         let clearsControls = holdsWindowControls && !room.inlineHistory
         return VStack(spacing: 0) {
@@ -1069,7 +1096,8 @@ private struct OrbitAskInlineRemoteDeckSlot: View {
     let ask: AskSessionStore
 
     var body: some View {
-        let remoteSurfaces = ask.takeover.surfaces(for: thread.id)
+        let remoteSurfaces = ask.takeover.surfaces(
+            for: thread.id, hostDeviceID: thread.hostDeviceID, remoteSessionID: thread.remoteSessionID)
         if OhmAIFeatures.shared.isEnabled, !remoteSurfaces.isEmpty {
             OrbitAskRemoteSurfaceDeck(
                 surfaces: remoteSurfaces,

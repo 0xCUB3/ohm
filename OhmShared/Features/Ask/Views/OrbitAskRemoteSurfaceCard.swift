@@ -14,6 +14,7 @@ struct OrbitAskRemoteSurfaceDeck: View {
     let ask: AskSessionStore
     let hostName: String
     let hostSymbol: String
+    var suppressesPreviewForApproval: Bool = false
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var selectedID: UUID?
@@ -36,47 +37,77 @@ struct OrbitAskRemoteSurfaceDeck: View {
         orderedSurfaces.map(\.id)
     }
 
+    /// Mirrors `OrbitApprovalCard.showsRemotePreview` on iOS so the deck yields when the approval card
+    /// already shows the live remote page preview and Open Page action for the same turn.
+    private var approvalShowsRemotePreview: Bool {
+        #if os(iOS)
+            guard let approval = thread.turns.last?.approval else { return false }
+            let isHumanCheck = approval.kind == .action && approval.signInNeed == .check && !approval.asksToSignIn
+            let waitsForPerson = approval.asksToSignIn || isHumanCheck
+            let isRemoteCodePrompt = approval.asksToSignIn && approval.signInNeed == .code
+            let canOpenRemotePage =
+                thread.hostDeviceID != nil && (approval.canTakeover || waitsForPerson) && approval.kind == .action
+            return canOpenRemotePage && !isRemoteCodePrompt && !approval.isPayment
+        #else
+            return false
+        #endif
+    }
+
+    private var shouldShowDeck: Bool {
+        !suppressesPreviewForApproval && !approvalShowsRemotePreview && selectedSurface != nil
+    }
+
     // MARK: - Body
 
     var body: some View {
-        if let active = selectedSurface {
-            VStack(alignment: .leading, spacing: 8) {
-                if orderedSurfaces.count > 1 {
-                    surfaceSwitcher(selected: active)
+        Group {
+            if shouldShowDeck, let active = selectedSurface {
+                VStack(alignment: .leading, spacing: 8) {
+                    if orderedSurfaces.count > 1 {
+                        surfaceSwitcher(selected: active)
+                    }
+                    OrbitAskRemoteSurfaceInlineCard(
+                        surface: active,
+                        thread: thread,
+                        ask: ask,
+                        hostName: hostName,
+                        hostSymbol: hostSymbol
+                    )
                 }
-                OrbitAskRemoteSurfaceInlineCard(
-                    surface: active,
-                    thread: thread,
-                    ask: ask,
-                    hostName: hostName,
-                    hostSymbol: hostSymbol
-                )
-            }
-            .transition(reduceMotion ? .opacity : OhmMotion.inPlaceTransition)
-            .onAppear {
-                lastWorkingIDs = workingIDs
-                if selectedID == nil || !orderedSurfaces.contains(where: { $0.id == selectedID }) {
-                    selectedID = orderedSurfaces.first?.id
-                }
-            }
-            .onChange(of: surfaceIDs) { _, ids in
-                if let current = selectedID, !ids.contains(current) {
-                    selectedID = ids.first
-                } else if selectedID == nil {
-                    selectedID = ids.first
-                }
-            }
-            .onChange(of: workingIDs) { _, current in
-                let newlyWorking = current.subtracting(lastWorkingIDs)
-                lastWorkingIDs = current
-                if let next = orderedSurfaces.first(where: { newlyWorking.contains($0.id) }) {
-                    withAnimation(OhmMotion.resolved(OhmMotion.micro, reduceMotion: reduceMotion)) {
-                        selectedID = next.id
+                .transition(reduceMotion ? .opacity : OhmMotion.inPlaceTransition)
+                .onAppear {
+                    lastWorkingIDs = workingIDs
+                    if selectedID == nil || !orderedSurfaces.contains(where: { $0.id == selectedID }) {
+                        selectedID = orderedSurfaces.first?.id
                     }
                 }
+                .onChange(of: surfaceIDs) { _, ids in
+                    if let current = selectedID, !ids.contains(current) {
+                        selectedID = ids.first
+                    } else if selectedID == nil {
+                        selectedID = ids.first
+                    }
+                }
+                .onChange(of: workingIDs) { _, current in
+                    let newlyWorking = current.subtracting(lastWorkingIDs)
+                    lastWorkingIDs = current
+                    if let next = orderedSurfaces.first(where: { newlyWorking.contains($0.id) }) {
+                        withAnimation(OhmMotion.resolved(OhmMotion.micro, reduceMotion: reduceMotion)) {
+                            selectedID = next.id
+                        }
+                    }
+                }
+                .accessibilityIdentifier("orbit-ask-remote-surface-deck")
             }
-            .accessibilityIdentifier("orbit-ask-remote-surface-deck")
         }
+        .animation(
+            OhmMotion.resolved(OhmMotion.morph, reduceMotion: reduceMotion),
+            value: shouldShowDeck ? selectedSurface?.id : nil
+        )
+        .animation(
+            OhmMotion.resolved(OhmMotion.morph, reduceMotion: reduceMotion),
+            value: surfaceIDs
+        )
     }
 
     // MARK: - Actions - Subviews
@@ -102,23 +133,12 @@ struct OrbitAskRemoteSurfaceDeck: View {
                                 .font(.caption.weight(isSelected ? .semibold : .regular))
                                 .lineLimit(1)
                         }
-                        .foregroundStyle(isSelected ? .primary : .secondary)
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 5)
-                        .background(
-                            isSelected ? AnyShapeStyle(.fill.tertiary) : AnyShapeStyle(.fill.quaternary),
-                            in: Capsule()
-                        )
-                        .overlay {
-                            Capsule()
-                                .strokeBorder(
-                                    .primary.opacity(isSelected ? 0.14 : 0.06),
-                                    lineWidth: 0.5
-                                )
-                        }
                         .frame(maxWidth: 180)
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(.bordered)
+                    .buttonBorderShape(.capsule)
+                    .controlSize(.small)
+                    .tint(isSelected ? .accentColor : .secondary)
                     .accessibilityAddTraits(isSelected ? .isSelected : [])
                 }
             }
@@ -134,10 +154,7 @@ struct OrbitAskRemoteSurfaceInlineCard: View {
 
     private static let cardCornerRadius: CGFloat = 14
     private static let previewCornerRadius: CGFloat = 10
-    private static let actionCornerRadius: CGFloat = 10
     private static let badgeSize: CGFloat = 32
-    private static let controlSize: CGFloat = 30
-    private static let actionHeight: CGFloat = 36
 
     // MARK: - Variables
 
@@ -228,7 +245,7 @@ struct OrbitAskRemoteSurfaceInlineCard: View {
                         .foregroundStyle(.secondary)
                         .overlay(alignment: .bottomTrailing) {
                             Circle()
-                                .fill(surface.isWorking ? Color.green : Color.secondary.opacity(0.5))
+                                .fill(surface.isWorking ? OhmStatusTone.success.color : Color.secondary.opacity(0.5))
                                 .frame(width: 7, height: 7)
                                 .overlay {
                                     Circle()
@@ -250,13 +267,12 @@ struct OrbitAskRemoteSurfaceInlineCard: View {
                     ask.stop(thread.id)
                 } label: {
                     Image(systemName: "stop.fill")
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(.primary)
-                        .frame(width: Self.controlSize, height: Self.controlSize)
-                        .background(.fill.tertiary, in: Circle())
-                        .contentShape(Circle())
+                        .font(.system(size: 10, weight: .semibold))
+                        .frame(width: 16, height: 16)
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.bordered)
+                .buttonBorderShape(.circle)
+                .controlSize(.small)
                 .accessibilityLabel("Stop")
                 .help("Stop")
             } else if canClose {
@@ -264,13 +280,12 @@ struct OrbitAskRemoteSurfaceInlineCard: View {
                     closeSurface()
                 } label: {
                     Image(systemName: "xmark")
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(.secondary)
-                        .frame(width: Self.controlSize, height: Self.controlSize)
-                        .background(.fill.tertiary, in: Circle())
-                        .contentShape(Circle())
+                        .font(.system(size: 10, weight: .semibold))
+                        .frame(width: 16, height: 16)
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.bordered)
+                .buttonBorderShape(.circle)
+                .controlSize(.small)
                 .accessibilityLabel(closeTitle)
                 .help(closeTitle)
             }
@@ -291,7 +306,7 @@ struct OrbitAskRemoteSurfaceInlineCard: View {
                 }
                 .contentShape(previewShape)
         }
-        .buttonStyle(.plain)
+        .buttonStyle(OrbitFavoriteTileButtonStyle(pressedScale: 0.985))
         #if os(macOS)
             .onHover { inside in
                 withAnimation(OhmMotion.hoverFade) { isPreviewHovered = inside }
@@ -302,17 +317,13 @@ struct OrbitAskRemoteSurfaceInlineCard: View {
     }
 
     private var primaryButton: some View {
-        Button {
-            openSurface()
-        } label: {
+        Button(action: openSurface) {
             Text(openTitle)
                 .font(.subheadline.weight(.medium))
-                .foregroundStyle(.primary)
                 .frame(maxWidth: .infinity)
-                .frame(height: Self.actionHeight)
-                .contentShape(RoundedRectangle(cornerRadius: Self.actionCornerRadius, style: .continuous))
         }
-        .buttonStyle(RemoteSurfacePrimaryButtonStyle(cornerRadius: Self.actionCornerRadius))
+        .buttonStyle(.bordered)
+        .controlSize(.large)
         .accessibilityIdentifier("orbit-ask-remote-surface-open")
     }
 
@@ -438,41 +449,5 @@ struct OrbitAskRemotePreviewImage: View {
             }
         }
         return "\(surfaceID.uuidString)-\(data.count)-\(String(hash, radix: 16))" as NSString
-    }
-}
-
-// MARK: - Button Style
-
-private struct RemoteSurfacePrimaryButtonStyle: ButtonStyle {
-    let cornerRadius: CGFloat
-
-    func makeBody(configuration: Configuration) -> some View {
-        ButtonContent(label: configuration.label, isPressed: configuration.isPressed, cornerRadius: cornerRadius)
-    }
-
-    private struct ButtonContent: View {
-        let label: Configuration.Label
-        let isPressed: Bool
-        let cornerRadius: CGFloat
-
-        @Environment(\.accessibilityReduceMotion) private var reduceMotion
-        @State private var isHovered = false
-
-        var body: some View {
-            let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-            label
-                .background(.fill.tertiary, in: shape)
-                .overlay {
-                    shape.fill(.primary.opacity(isPressed ? 0.08 : (isHovered ? 0.05 : 0)))
-                }
-                .overlay {
-                    shape.strokeBorder(.primary.opacity(isHovered ? 0.12 : 0.06), lineWidth: 0.5)
-                }
-                .animation(OhmMotion.resolved(OhmMotion.hoverFade, reduceMotion: reduceMotion), value: isHovered)
-                .animation(OhmMotion.resolved(OhmMotion.micro, reduceMotion: reduceMotion), value: isPressed)
-                #if os(macOS)
-                    .onHover { isHovered = $0 }
-                #endif
-        }
     }
 }

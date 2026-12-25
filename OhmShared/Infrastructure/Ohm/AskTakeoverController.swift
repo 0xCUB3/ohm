@@ -239,6 +239,14 @@ final class AskTakeoverDecoder: @unchecked Sendable {
 @Observable
 @MainActor
 final class AskTakeoverController {
+    // MARK: - Types
+
+    private struct ThreadSurfaceState {
+        let hostDeviceID: UUID
+        let remoteSessionID: UUID
+        var surfaces: [AskRemoteSurface]
+    }
+
     // MARK: - Variables
 
     private(set) var currentImage: CGImage?
@@ -251,10 +259,11 @@ final class AskTakeoverController {
     private(set) var textInputFocused = false
     private(set) var statusMessage: String?
     private(set) var isEnded = false
-    private(set) var remoteSurfacesByThread: [UUID: [AskRemoteSurface]] = [:]
+    private var surfaceStateByThread: [UUID: ThreadSurfaceState] = [:]
 
     @ObservationIgnored private let bridge: OhmDeviceLinkBridge
     @ObservationIgnored private let decoder = AskTakeoverDecoder()
+    @ObservationIgnored private var refreshGenerationByThread: [UUID: UInt64] = [:]
     @ObservationIgnored private var activeTakeoverID: UUID?
     @ObservationIgnored private var activeHostDeviceID: UUID?
     @ObservationIgnored private var geometryGeneration = 0
@@ -270,15 +279,36 @@ final class AskTakeoverController {
 
     // MARK: - Actions - Remote Agent Surfaces
 
-    func surfaces(for threadID: UUID) -> [AskRemoteSurface] { remoteSurfacesByThread[threadID] ?? [] }
+    func surfaces(for threadID: UUID) -> [AskRemoteSurface] { surfaceStateByThread[threadID]?.surfaces ?? [] }
+
+    func surfaces(for threadID: UUID, hostDeviceID: UUID?, remoteSessionID: UUID?) -> [AskRemoteSurface] {
+        guard let hostDeviceID, let remoteSessionID, let state = surfaceStateByThread[threadID],
+            state.hostDeviceID == hostDeviceID, state.remoteSessionID == remoteSessionID
+        else { return [] }
+        return state.surfaces
+    }
 
     func refreshSurfaces(
         for threadID: UUID, remoteSessionID: UUID, hostDeviceID: UUID, includePreviews: Bool = true
     ) async {
-        if let wire = try? await bridge.remoteSurfaces(
-            chatID: remoteSessionID, on: hostDeviceID, includePreviews: includePreviews)
+        let generation = nextRefreshGeneration(for: threadID)
+        if let existing = surfaceStateByThread[threadID],
+            existing.hostDeviceID != hostDeviceID || existing.remoteSessionID != remoteSessionID
         {
-            remoteSurfacesByThread[threadID] = wire.map(AskRemoteSurface.init)
+            surfaceStateByThread[threadID] = nil
+        }
+        do {
+            let wire = try await bridge.remoteSurfaces(
+                chatID: remoteSessionID, on: hostDeviceID, includePreviews: includePreviews)
+            guard !Task.isCancelled, refreshGenerationByThread[threadID] == generation else { return }
+            surfaceStateByThread[threadID] = ThreadSurfaceState(
+                hostDeviceID: hostDeviceID, remoteSessionID: remoteSessionID,
+                surfaces: wire.map(AskRemoteSurface.init))
+        } catch {
+            guard !Task.isCancelled, !(error is CancellationError),
+                refreshGenerationByThread[threadID] == generation
+            else { return }
+            surfaceStateByThread[threadID] = nil
         }
     }
 
@@ -287,10 +317,24 @@ final class AskTakeoverController {
             (try? await bridge.closeRemoteSurface(chatID: remoteSessionID, surfaceID: surfaceID, on: hostDeviceID))
                 == true
         else { return }
-        remoteSurfacesByThread[threadID]?.removeAll { $0.id == surfaceID }
+        _ = nextRefreshGeneration(for: threadID)
+        guard var state = surfaceStateByThread[threadID],
+            state.hostDeviceID == hostDeviceID, state.remoteSessionID == remoteSessionID
+        else { return }
+        state.surfaces.removeAll { $0.id == surfaceID }
+        surfaceStateByThread[threadID] = state.surfaces.isEmpty ? nil : state
     }
 
-    func clearSurfaces(for threadID: UUID) { remoteSurfacesByThread[threadID] = nil }
+    func clearSurfaces(for threadID: UUID) {
+        _ = nextRefreshGeneration(for: threadID)
+        surfaceStateByThread[threadID] = nil
+    }
+
+    private func nextRefreshGeneration(for threadID: UUID) -> UInt64 {
+        let next = (refreshGenerationByThread[threadID] ?? 0) &+ 1
+        refreshGenerationByThread[threadID] = next
+        return next
+    }
 
     // MARK: - Actions - 2FA Code Handoff
 
