@@ -13,7 +13,7 @@ import Testing
 private actor DevToolsBridge: StubOhmBrowserBridge {
     nonisolated let workSpace = AgentSpaceSummary(id: UUID(), name: "Work", isActive: true, tabCount: 2)
     nonisolated let localTab: AgentTabSummary
-    nonisolated let remoteTab: AgentTabSummary
+    nonisolated let remoteTab = AgentTabSummary(id: UUID(), title: "Shop", urlString: "https://shop.example.com/")
     nonisolated let privateTab = AgentTabSummary(
         id: UUID(), title: "Bank", urlString: "https://bank.example.com/", isPrivate: true)
 
@@ -29,9 +29,7 @@ private actor DevToolsBridge: StubOhmBrowserBridge {
     init() {
         localTab = AgentTabSummary(
             id: UUID(), title: "Dev", urlString: "http://localhost:3000/", isActive: true,
-            spaceID: workSpace.id, spaceName: "Work", splitSide: "leading", isPinned: true
-        )
-        remoteTab = AgentTabSummary(id: UUID(), title: "Shop", urlString: "https://shop.example.com/")
+            spaceID: workSpace.id, spaceName: "Work", splitSide: "leading", isPinned: true)
     }
 
     func setTelemetry(console: [AgentConsoleEntry], network: [AgentNetworkEntry]) {
@@ -42,7 +40,6 @@ private actor DevToolsBridge: StubOhmBrowserBridge {
         screenshotPNG = data
         slowScreenshots = slow
     }
-
     func listTabs(includePrivate: Bool) async -> [AgentTabSummary] {
         [localTab, remoteTab] + (includePrivate ? [privateTab] : [])
     }
@@ -62,8 +59,8 @@ private actor DevToolsBridge: StubOhmBrowserBridge {
     func readPage(tabID: UUID) async throws -> AgentPageReadResult {
         let tab = await listTabs(includePrivate: true).first { $0.id == tabID }
         return AgentPageReadResult(
-            title: tab?.title ?? "", url: tab?.urlString ?? "", paragraphs: ["Hello from \(tab?.title ?? "?")."],
-            links: [])
+            title: tab?.title ?? "", url: tab?.urlString ?? "",
+            paragraphs: ["Hello from \(tab?.title ?? "?")."], links: [])
     }
     func act(tabID: UUID, ref: String, action: String, text: String?) async throws -> AgentActResult {
         AgentActResult(ok: true, ref: ref, action: action)
@@ -71,9 +68,7 @@ private actor DevToolsBridge: StubOhmBrowserBridge {
     func screenshot(tabID: UUID, annotated: Bool) async throws -> Data {
         if slowScreenshots {
             screenshotStarted = true
-            do {
-                try await Task.sleep(for: .seconds(30))
-            } catch {
+            do { try await Task.sleep(for: .seconds(30)) } catch {
                 screenshotCancelled = true
                 throw error
             }
@@ -81,10 +76,9 @@ private actor DevToolsBridge: StubOhmBrowserBridge {
         return screenshotPNG
     }
     func evaluateReadOnly(tabID: UUID, expression: String) async throws -> String { "preset:\(expression.prefix(14))" }
-
-    func evaluateScript(
-        tabID: UUID, expression: String, inPageWorld: Bool, expectedOrigin: String?
-    ) async throws -> String {
+    func evaluateScript(tabID: UUID, expression: String, inPageWorld: Bool, expectedOrigin: String?) async throws
+        -> String
+    {
         evaluatedScripts.append(expression)
         return "42"
     }
@@ -92,9 +86,8 @@ private actor DevToolsBridge: StubOhmBrowserBridge {
         -> [AgentConsoleEntry]
     {
         if clear { consoleClears += 1 }
-        if let consoleOverride { return consoleOverride }
         // Deliberately unfiltered: the dispatcher must enforce `level` and `limit` itself.
-        return [
+        return consoleOverride ?? [
             AgentConsoleEntry(level: .log, message: "booted", timestampMs: 1),
             AgentConsoleEntry(
                 level: .error, message: "TypeError: x is undefined", source: "http://localhost:3000/app.js:4:2",
@@ -106,19 +99,18 @@ private actor DevToolsBridge: StubOhmBrowserBridge {
     func networkEntries(tabID: UUID, statusMin: Int?, urlContains: String?, limit: Int, clear: Bool) async throws
         -> [AgentNetworkEntry]
     {
-        if let networkOverride { return networkOverride }
-        return [
+        networkOverride ?? [
             AgentNetworkEntry(
                 method: "GET", url: "http://localhost:3000/", status: 200, resourceType: "document", timestampMs: 1),
             AgentNetworkEntry(
-                method: "GET", url: "http://localhost:3000/api/user", status: 500, resourceType: "fetch", timestampMs: 2
-            ),
+                method: "GET", url: "http://localhost:3000/api/user", status: 500, resourceType: "fetch",
+                timestampMs: 2),
             AgentNetworkEntry(
                 method: "POST", url: "http://localhost:3000/api/log", errorText: "net::ERR_CONNECTION_REFUSED",
                 timestampMs: 3),
             AgentNetworkEntry(
-                method: "GET", url: "http://localhost:3000/logo.png", status: 404, resourceType: "image", timestampMs: 4
-            ),
+                method: "GET", url: "http://localhost:3000/logo.png", status: 404, resourceType: "image",
+                timestampMs: 4),
         ]
     }
     func listSpaces() async -> [AgentSpaceSummary] { [workSpace] }
@@ -169,8 +161,7 @@ final class StdioHarness: Sendable {
     }
 
     func readReply() async throws -> [String: Any] {
-        let line = try #require(await readLineOffPool(fromBridge))
-        return try #require(OhmJSON.parseObject(line))
+        try #require(await readLineOffPool(fromBridge).flatMap(OhmJSON.parseObject))
     }
 
     /// Closes stdin and returns the bridge's exit code.
@@ -188,11 +179,20 @@ private final class Counter: Sendable {
     var count: Int { value.withLock { $0 } }
 }
 
-private func tempDir(_ tag: String) -> URL {
+private func withTempDir(_ tag: String, _ body: (URL) async throws -> Void) async throws {
     let dir = URL(fileURLWithPath: "/tmp/ohm-\(tag)-\(UUID().uuidString.prefix(8))", isDirectory: true)
     try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
     chmod(dir.path, 0o700)
-    return dir
+    defer { try? FileManager.default.removeItem(at: dir) }
+    try await body(dir)
+}
+
+private func withTempDirSync(_ tag: String, _ body: (URL) throws -> Void) throws {
+    let dir = URL(fileURLWithPath: "/tmp/ohm-\(tag)-\(UUID().uuidString.prefix(8))", isDirectory: true)
+    try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    chmod(dir.path, 0o700)
+    defer { try? FileManager.default.removeItem(at: dir) }
+    try body(dir)
 }
 
 private func connectRaw(_ path: String) throws -> Int32 {
@@ -203,8 +203,7 @@ private func rawRPC(_ fd: Int32, _ object: [String: Any]) async throws -> [Strin
     var data = try JSONSerialization.data(withJSONObject: object)
     data.append(0x0A)
     _ = OhmMCPStdioBridge.writeAll(fd: fd, data: data)
-    let line = try #require(await readLineOffPool(fd))
-    return try #require(OhmJSON.parseObject(line))
+    return try #require(await readLineOffPool(fd).flatMap(OhmJSON.parseObject))
 }
 
 private func toolText(_ reply: [String: Any]) -> String {
@@ -226,8 +225,7 @@ private func waitUntil(_ condition: @Sendable () async -> Bool) async {
 private func makePNG(width: Int, height: Int) -> Data {
     let context = CGContext(
         data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
-        space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
-    )!
+        space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
     context.setFillColor(CGColor(red: 0.2, green: 0.5, blue: 0.9, alpha: 1))
     context.fill(CGRect(x: 0, y: 0, width: width, height: height))
     let output = NSMutableData()
@@ -235,6 +233,22 @@ private func makePNG(width: Int, height: Int) -> Data {
     CGImageDestinationAddImage(destination, context.makeImage()!, nil)
     CGImageDestinationFinalize(destination)
     return output as Data
+}
+
+private func withRawServer(
+    tag: String, bridge: DevToolsBridge = DevToolsBridge(),
+    _ body: (Int32, DevToolsBridge) async throws -> Void
+) async throws {
+    try await withTempDir(tag) { dir in
+        let socketURL = dir.appendingPathComponent("mcp.sock")
+        let server = OhmUnixMCPServer(
+            socketURL: socketURL, dispatcher: AgentToolDispatcher(bridge: bridge), requireNonceHandshake: false)
+        try await server.start()
+        defer { Task { await server.stop() } }
+        let fd = try connectRaw(socketURL.path)
+        defer { close(fd) }
+        try await body(fd, bridge)
+    }
 }
 
 // MARK: - Smart Stdio Bridge
@@ -257,13 +271,11 @@ struct SmartStdioBridgeTests {
         #expect(result["protocolVersion"] as? String == "2024-11-05")
         let capabilities = try #require(result["capabilities"] as? [String: Any])
         #expect(capabilities["tools"] != nil && capabilities["resources"] != nil)
-        let instructions = try #require(result["instructions"] as? String)
-        #expect(!instructions.isEmpty)
+        #expect(!(try #require(result["instructions"] as? String)).isEmpty)
         #expect((result["serverInfo"] as? [String: Any])?["name"] as? String == "ohm")
 
         let future = try await bridge.request(2, "initialize", ["protocolVersion": "2099-01-01"])
         #expect((future["result"] as? [String: Any])?["protocolVersion"] as? String == "2025-03-26")
-
         bridge.send(["jsonrpc": "2.0", "method": "notifications/initialized"])
         #expect(try await bridge.request(3, "ping")["result"] != nil)
 
@@ -271,15 +283,12 @@ struct SmartStdioBridgeTests {
             (try await bridge.request(4, "tools/list")["result"] as? [String: Any])?["tools"] as? [[String: Any]])
         let names = Set(tools.compactMap { $0["name"] as? String })
         #expect(names == AgentToolCatalog.mcpToolNames)
-        for name in ["browser_evaluate", "browser_console", "browser_network"] {
-            #expect(names.contains(name))
-        }
+        #expect(Set(["browser_evaluate", "browser_console", "browser_network"]).isSubset(of: names))
 
         let resources = try #require(
             (try await bridge.request(5, "resources/list")["result"] as? [String: Any])?["resources"]
                 as? [[String: Any]])
-        let uris = Set(resources.compactMap { $0["uri"] as? String })
-        #expect(uris.isSuperset(of: ["ohm://tabs", "ohm://spaces"]))
+        #expect(Set(resources.compactMap { $0["uri"] as? String }).isSuperset(of: ["ohm://tabs", "ohm://spaces"]))
         let templates =
             (try await bridge.request(6, "resources/templates/list")["result"] as? [String: Any])?["resourceTemplates"]
             as? [[String: Any]]
@@ -288,74 +297,62 @@ struct SmartStdioBridgeTests {
         // Unknown methods don't force a connection; tool calls fail as readable tool errors, not dead processes.
         #expect(((try await bridge.request(7, "prompts/list")["error"] as? [String: Any])?["code"] as? Int) == -32601)
         let call = try await bridge.request(8, "tools/call", ["name": "browser_tabs", "arguments": [String: Any]()])
-        #expect(isToolError(call))
-        #expect(toolText(call) == OhmSocketClientError.notRunning.description)
-        let read = try await bridge.request(9, "resources/read", ["uri": "ohm://tabs"])
-        #expect(read["error"] != nil)
-
+        #expect(isToolError(call) && toolText(call) == OhmSocketClientError.notRunning.description)
+        #expect(try await bridge.request(9, "resources/read", ["uri": "ohm://tabs"])["error"] != nil)
         #expect(await bridge.finish() == 0)
     }
 
     @Test("Default socket with access off: launches Ohm once, then returns the one-sentence Settings hint")
     func accessOffMessage() async throws {
-        let dir = tempDir("off")
-        defer { try? FileManager.default.removeItem(at: dir) }
-        let launches = Counter()
-        let bridge = StdioHarness(
-            options: .init(
-                socketPath: dir.appendingPathComponent("mcp.sock").path,
-                socketIsExplicit: false,
-                keyFileURL: dir.appendingPathComponent("mcp.key"),
-                launchApp: {
-                    launches.increment()
-                    return true
-                },
-                launchTimeoutSeconds: 0.3
-            ))
-        let reply = try await bridge.request(1, "tools/call", ["name": "browser_tabs", "arguments": [String: Any]()])
-        #expect(isToolError(reply))
-        #expect(toolText(reply) == OhmMCPProtocol.accessOffMessage)
-        #expect(launches.count == 1)
+        try await withTempDir("off") { dir in
+            let launches = Counter()
+            let socketPath = dir.appendingPathComponent("mcp.sock").path
+            let bridge = StdioHarness(
+                options: .init(
+                    socketPath: socketPath, socketIsExplicit: false,
+                    keyFileURL: dir.appendingPathComponent("mcp.key"),
+                    launchApp: {
+                        launches.increment()
+                        return true
+                    }, launchTimeoutSeconds: 0.3))
+            let reply = try await bridge.request(
+                1, "tools/call", ["name": "browser_tabs", "arguments": [String: Any]()])
+            #expect(isToolError(reply) && toolText(reply) == OhmMCPProtocol.accessOffMessage && launches.count == 1)
 
-        let missingApp = StdioHarness(
-            options: .init(
-                socketPath: dir.appendingPathComponent("mcp.sock").path, socketIsExplicit: false, launchApp: { false }
-            ))
-        #expect(
-            toolText(try await missingApp.request(2, "tools/call", ["name": "browser_tabs"])).contains("Install Ohm"))
-        #expect(await bridge.finish() == 0)
-        #expect(await missingApp.finish() == 0)
+            let missingApp = StdioHarness(
+                options: .init(socketPath: socketPath, socketIsExplicit: false, launchApp: { false }))
+            let missingReply = try await missingApp.request(2, "tools/call", ["name": "browser_tabs"])
+            #expect(toolText(missingReply).contains("Install Ohm"))
+            #expect(await bridge.finish() == 0)
+            #expect(await missingApp.finish() == 0)
+        }
     }
 
     @Test("First tool call launches Ohm, waits for its socket, and authenticates with the key file")
     func launchesAndConnects() async throws {
-        let dir = tempDir("launch")
-        defer { try? FileManager.default.removeItem(at: dir) }
-        let socketURL = dir.appendingPathComponent("mcp.sock")
-        let keyURL = dir.appendingPathComponent("mcp.key")
-        let key = try OhmUnixMCPServer.loadOrCreatePersistentKey(at: keyURL)
-        let server = OhmUnixMCPServer(
-            socketURL: socketURL, sessionNonce: key,
-            dispatcherFactory: { _ in AgentToolDispatcher(bridge: MockBrowserBridge()) })
-        defer { Task { await server.stop() } }
-        let bridge = StdioHarness(
-            options: .init(
-                socketPath: socketURL.path,
-                socketIsExplicit: false,
-                keyFileURL: keyURL,
-                launchApp: {
-                    // Like `open -g`: Ohm comes up a moment later.
-                    Task {
-                        try? await Task.sleep(for: .milliseconds(200))
-                        try? await server.start()
-                    }
-                    return true
-                }
-            ))
-        let reply = try await bridge.request(1, "tools/call", ["name": "browser_tabs", "arguments": [String: Any]()])
-        #expect(!isToolError(reply))
-        #expect(toolText(reply).contains("url"))
-        #expect(await bridge.finish() == 0)
+        try await withTempDir("launch") { dir in
+            let socketURL = dir.appendingPathComponent("mcp.sock")
+            let keyURL = dir.appendingPathComponent("mcp.key")
+            let key = try OhmUnixMCPServer.loadOrCreatePersistentKey(at: keyURL)
+            let server = OhmUnixMCPServer(
+                socketURL: socketURL, sessionNonce: key,
+                dispatcherFactory: { _ in AgentToolDispatcher(bridge: MockBrowserBridge()) })
+            defer { Task { await server.stop() } }
+            let bridge = StdioHarness(
+                options: .init(
+                    socketPath: socketURL.path, socketIsExplicit: false, keyFileURL: keyURL,
+                    launchApp: {
+                        Task {
+                            try? await Task.sleep(for: .milliseconds(200))
+                            try? await server.start()
+                        }
+                        return true
+                    }))
+            let reply = try await bridge.request(
+                1, "tools/call", ["name": "browser_tabs", "arguments": [String: Any]()])
+            #expect(!isToolError(reply) && toolText(reply).contains("url"))
+            #expect(await bridge.finish() == 0)
+        }
     }
 }
 
@@ -365,25 +362,24 @@ struct SmartStdioBridgeTests {
 struct ExternalClientAccessTests {
     @Test("Persistent key is a 0600 file in a 0700 directory, stable across loads, and replaced when it leaks")
     func persistentKeyFile() throws {
-        let root = tempDir("key")
-        defer { try? FileManager.default.removeItem(at: root) }
-        let keyURL = root.appendingPathComponent("run/mcp.key")
-        let key = try OhmUnixMCPServer.loadOrCreatePersistentKey(at: keyURL)
-        #expect(key.count == 64 && OhmUnixMCPServer.isValidKey(key))
-        var st = stat()
-        #expect(stat(keyURL.path, &st) == 0 && (st.st_mode & 0o777) == 0o600)
-        #expect(stat(keyURL.deletingLastPathComponent().path, &st) == 0 && (st.st_mode & 0o777) == 0o700)
-        #expect(try OhmUnixMCPServer.loadOrCreatePersistentKey(at: keyURL) == key)
-        #expect(OhmUnixMCPServer.readPersistentKey(at: keyURL) == key)
+        try withTempDirSync("key") { root in
+            let keyURL = root.appendingPathComponent("run/mcp.key")
+            let key = try OhmUnixMCPServer.loadOrCreatePersistentKey(at: keyURL)
+            #expect(key.count == 64 && OhmUnixMCPServer.isValidKey(key))
+            var st = stat()
+            #expect(stat(keyURL.path, &st) == 0 && (st.st_mode & 0o777) == 0o600)
+            #expect(stat(keyURL.deletingLastPathComponent().path, &st) == 0 && (st.st_mode & 0o777) == 0o700)
+            #expect(try OhmUnixMCPServer.loadOrCreatePersistentKey(at: keyURL) == key)
+            #expect(OhmUnixMCPServer.readPersistentKey(at: keyURL) == key)
 
-        chmod(keyURL.path, 0o644)
-        #expect(OhmUnixMCPServer.readPersistentKey(at: keyURL) == nil, "a world-readable key is never used")
-        let replaced = try OhmUnixMCPServer.loadOrCreatePersistentKey(at: keyURL)
-        #expect(replaced != key)
+            chmod(keyURL.path, 0o644)
+            #expect(OhmUnixMCPServer.readPersistentKey(at: keyURL) == nil, "a world-readable key is never used")
+            #expect(try OhmUnixMCPServer.loadOrCreatePersistentKey(at: keyURL) != key)
 
-        let link = root.appendingPathComponent("run/link.key")
-        symlink(keyURL.path, link.path)
-        #expect(OhmUnixMCPServer.readPersistentKey(at: link) == nil, "symlinks are refused")
+            let link = root.appendingPathComponent("run/link.key")
+            symlink(keyURL.path, link.path)
+            #expect(OhmUnixMCPServer.readPersistentKey(at: link) == nil, "symlinks are refused")
+        }
     }
 
     @Test("OhmSocketClient resolves key files without explicit nonces and honors explicit overrides")
@@ -391,203 +387,179 @@ struct ExternalClientAccessTests {
         let plain = OhmSocketClient(environment: [:])
         #expect(plain.keyFileURL == OhmUnixMCPServer.defaultKeyURL)
         #expect(OhmSocketClient(environment: ["OHM_MCP_NONCE": "k"]).keyFileURL == nil)
-        #expect(
-            OhmSocketClient(target: OhmLiveTarget(socketPath: "/tmp/x.sock"), environment: [:]).keyFileURL
-                == URL(fileURLWithPath: "/tmp/mcp.key"))
+        let targeted = OhmSocketClient(target: OhmLiveTarget(socketPath: "/tmp/x.sock"), environment: [:])
+        #expect(targeted.keyFileURL == URL(fileURLWithPath: "/tmp/mcp.key"))
         #expect(OhmSocketClient(target: OhmLiveTarget(nonce: "abc"), environment: [:]).resolvedNonce() == "abc")
         let options = OhmMCPStdioBridge.Options(client: plain)
         #expect(!options.socketIsExplicit && options.launchApp != nil && options.nonce == nil)
-        #expect(
-            OhmMCPStdioBridge.Options(
-                client: OhmSocketClient(target: OhmLiveTarget(socketPath: "/tmp/x.sock"), environment: [:])
-            ).launchApp == nil)
+        #expect(OhmMCPStdioBridge.Options(client: targeted).launchApp == nil)
     }
 
     @Test(
         "Zero dispatchers until the first authenticated call; one isolated dispatcher per client; clientInfo reaches Ohm"
     )
     func lazyPerClientDispatchers() async throws {
-        let dir = tempDir("lazy")
-        defer { try? FileManager.default.removeItem(at: dir) }
-        let keyURL = dir.appendingPathComponent("mcp.key")
-        let key = try OhmUnixMCPServer.loadOrCreatePersistentKey(at: keyURL)
-        let made = Counter()
-        let identities = Mutex<[MCPClientIdentity]>([])
-        let snapshots = Mutex<[[MCPConnectedClient]]>([])
-        let server = OhmUnixMCPServer(
-            socketURL: dir.appendingPathComponent("mcp.sock"),
-            sessionNonce: key,
-            dispatcherFactory: { identity in
-                made.increment()
-                identities.withLock { $0.append(identity) }
-                return AgentToolDispatcher(bridge: MockBrowserBridge())
-            },
-            clientAuthorizationHandler: { identity in
-                identity.clientName == "blocked-app" ? .deny(reason: "The user hasn't allowed this app.") : .allow
-            },
-            onClientConnectionsChanged: { clients in snapshots.withLock { $0.append(clients) } }
-        )
-        try await server.start()
-        defer { Task { await server.stop() } }
-        #expect(made.count == 0, "binding allocates no dispatcher")
+        try await withTempDir("lazy") { dir in
+            let socketURL = dir.appendingPathComponent("mcp.sock")
+            let keyURL = dir.appendingPathComponent("mcp.key")
+            let key = try OhmUnixMCPServer.loadOrCreatePersistentKey(at: keyURL)
+            let made = Counter()
+            let identities = Mutex<[MCPClientIdentity]>([])
+            let snapshots = Mutex<[[MCPConnectedClient]]>([])
+            let server = OhmUnixMCPServer(
+                socketURL: socketURL, sessionNonce: key,
+                dispatcherFactory: { identity in
+                    made.increment()
+                    identities.withLock { $0.append(identity) }
+                    return AgentToolDispatcher(bridge: MockBrowserBridge())
+                },
+                clientAuthorizationHandler: {
+                    $0.clientName == "blocked-app" ? .deny(reason: "The user hasn't allowed this app.") : .allow
+                },
+                onClientConnectionsChanged: { clients in snapshots.withLock { $0.append(clients) } })
+            try await server.start()
+            defer { Task { await server.stop() } }
+            #expect(made.count == 0, "binding allocates no dispatcher")
 
-        let bridge = StdioHarness(
-            options: .init(
-                socketPath: dir.appendingPathComponent("mcp.sock").path, socketIsExplicit: false, keyFileURL: keyURL
-            ))
-        _ = try await bridge.request(1, "initialize", ["clientInfo": ["name": "claude-code", "version": "2.1.0"]])
-        _ = try await bridge.request(2, "tools/list")
-        #expect(made.count == 0, "setup requests never reach Ohm")
+            let bridge = StdioHarness(
+                options: .init(socketPath: socketURL.path, socketIsExplicit: false, keyFileURL: keyURL))
+            _ = try await bridge.request(1, "initialize", ["clientInfo": ["name": "claude-code", "version": "2.1.0"]])
+            _ = try await bridge.request(2, "tools/list")
+            #expect(made.count == 0, "setup requests never reach Ohm")
 
-        #expect(
-            !isToolError(
-                try await bridge.request(3, "tools/call", ["name": "browser_tabs", "arguments": [String: Any]()])))
-        #expect(made.count == 1)
-        let identity = try #require(identities.withLock { $0.first })
-        #expect(identity.clientName == "claude-code" && identity.clientVersion == "2.1.0")
-        #expect(identity.displayName == "Claude Code")
-        #expect(identity.clientPID == getppid() && identity.peerPID == getpid())
-        #expect(server.connectedClients.map(\.identity.displayName) == ["Claude Code"])
-        #expect(snapshots.withLock { $0.contains { $0.count == 1 } })
+            let tabsCall: [String: Any] = ["name": "browser_tabs", "arguments": [String: Any]()]
+            #expect(!isToolError(try await bridge.request(3, "tools/call", tabsCall)))
+            #expect(made.count == 1)
+            let identity = try #require(identities.withLock { $0.first })
+            #expect(identity.clientName == "claude-code" && identity.clientVersion == "2.1.0")
+            #expect(identity.displayName == "Claude Code")
+            #expect(identity.clientPID == getppid() && identity.peerPID == getpid())
+            #expect(server.connectedClients.map(\.identity.displayName) == ["Claude Code"])
+            #expect(snapshots.withLock { $0.contains { $0.count == 1 } })
 
-        // The same connection reuses its dispatcher, and a second client has its own.
-        #expect(
-            !isToolError(
-                try await bridge.request(4, "tools/call", ["name": "browser_tabs", "arguments": [String: Any]()])))
-        #expect(made.count == 1)
+            // Same connection reuses its dispatcher; a second client gets its own.
+            #expect(!isToolError(try await bridge.request(4, "tools/call", tabsCall)))
+            #expect(made.count == 1)
 
-        let other = try connectRaw(dir.appendingPathComponent("mcp.sock").path)
-        defer { close(other) }
-        let auth = try await rawRPC(
-            other,
-            [
-                "jsonrpc": "2.0", "id": 1, "method": "ohm_auth",
-                "params": ["nonce": key, "clientName": "codex-mcp-client", "clientPID": 4242],
-            ])
-        #expect((auth["result"] as? [String: Any])?["authenticated"] as? Bool == true)
-        let otherCall = try await rawRPC(
-            other,
-            [
-                "jsonrpc": "2.0", "id": 2, "method": "tools/call",
-                "params": ["name": "browser_tabs", "arguments": [String: Any]()],
-            ])
-        #expect(!isToolError(otherCall))
-        #expect(made.count == 2)
-        #expect(Set(server.connectedClients.map(\.identity.displayName)) == ["Claude Code", "Codex"])
+            let other = try connectRaw(socketURL.path)
+            defer { close(other) }
+            let auth = try await rawRPC(
+                other,
+                [
+                    "jsonrpc": "2.0", "id": 1, "method": "ohm_auth",
+                    "params": ["nonce": key, "clientName": "codex-mcp-client", "clientPID": 4242],
+                ])
+            #expect((auth["result"] as? [String: Any])?["authenticated"] as? Bool == true)
+            let otherCall = try await rawRPC(
+                other, ["jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": tabsCall])
+            #expect(!isToolError(otherCall) && made.count == 2)
+            #expect(Set(server.connectedClients.map(\.identity.displayName)) == ["Claude Code", "Codex"])
 
-        // An app the user refused gets a clear auth error, and no dispatcher.
-        let blocked = try connectRaw(dir.appendingPathComponent("mcp.sock").path)
-        defer { close(blocked) }
-        let denied = try await rawRPC(
-            blocked,
-            ["jsonrpc": "2.0", "id": 1, "method": "ohm_auth", "params": ["nonce": key, "clientName": "blocked-app"]])
-        #expect((denied["error"] as? [String: Any])?["code"] as? Int == -32003)
-        #expect((denied["error"] as? [String: Any])?["message"] as? String == "The user hasn't allowed this app.")
-        #expect(made.count == 2)
-
-        // A wrong key is still rejected outright.
-        let wrong = try connectRaw(dir.appendingPathComponent("mcp.sock").path)
-        defer { close(wrong) }
-        let rejected = try await rawRPC(
-            wrong,
-            ["jsonrpc": "2.0", "id": 1, "method": "ohm_auth", "params": ["nonce": String(repeating: "0", count: 64)]])
-        #expect((rejected["error"] as? [String: Any])?["code"] as? Int == -32001)
-
-        #expect(await bridge.finish() == 0)
+            // Denied app and wrong key both fail without allocating a dispatcher.
+            for (params, code, message) in [
+                (["nonce": key, "clientName": "blocked-app"], -32003, "The user hasn't allowed this app."),
+                (["nonce": String(repeating: "0", count: 64)], -32001, nil),
+            ] as [([String: Any], Int, String?)] {
+                let raw = try connectRaw(socketURL.path)
+                defer { close(raw) }
+                let err =
+                    try await rawRPC(raw, ["jsonrpc": "2.0", "id": 1, "method": "ohm_auth", "params": params])[
+                        "error"
+                    ] as? [String: Any]
+                #expect(err?["code"] as? Int == code)
+                if let message { #expect(err?["message"] as? String == message) }
+            }
+            #expect(made.count == 2)
+            #expect(await bridge.finish() == 0)
+        }
     }
 
     @Test(
         "stopAllClients answers in-flight calls with stopped_by_user, drops connections, and keeps refusing until resumed"
     )
     func stopAllClients() async throws {
-        let dir = tempDir("stop")
-        defer { try? FileManager.default.removeItem(at: dir) }
-        let socketPath = dir.appendingPathComponent("mcp.sock").path
-        let keyURL = dir.appendingPathComponent("mcp.key")
-        let key = try OhmUnixMCPServer.loadOrCreatePersistentKey(at: keyURL)
-        let browser = DevToolsBridge()
-        await browser.setScreenshot(makePNG(width: 8, height: 8), slow: true)
-        let server = OhmUnixMCPServer(
-            socketURL: URL(fileURLWithPath: socketPath),
-            sessionNonce: key,
-            dispatcherFactory: { _ in AgentToolDispatcher(bridge: browser) }
-        )
-        try await server.start()
-        defer { Task { await server.stop() } }
+        try await withTempDir("stop") { dir in
+            let socketPath = dir.appendingPathComponent("mcp.sock").path
+            let keyURL = dir.appendingPathComponent("mcp.key")
+            let key = try OhmUnixMCPServer.loadOrCreatePersistentKey(at: keyURL)
+            let browser = DevToolsBridge()
+            await browser.setScreenshot(makePNG(width: 8, height: 8), slow: true)
+            let server = OhmUnixMCPServer(
+                socketURL: URL(fileURLWithPath: socketPath), sessionNonce: key,
+                dispatcherFactory: { _ in AgentToolDispatcher(bridge: browser) })
+            try await server.start()
+            defer { Task { await server.stop() } }
 
-        let fd = try connectRaw(socketPath)
-        defer { close(fd) }
-        _ = try await rawRPC(fd, ["jsonrpc": "2.0", "id": 1, "method": "ohm_auth", "params": ["nonce": key]])
-        var request = try JSONSerialization.data(withJSONObject: [
-            "jsonrpc": "2.0", "id": 2, "method": "tools/call",
-            "params": ["name": "browser_screenshot", "arguments": [String: Any]()],
-        ])
-        request.append(0x0A)
-        _ = OhmMCPStdioBridge.writeAll(fd: fd, data: request)
-        await waitUntil { await browser.screenshotStarted }
+            let fd = try connectRaw(socketPath)
+            defer { close(fd) }
+            _ = try await rawRPC(fd, ["jsonrpc": "2.0", "id": 1, "method": "ohm_auth", "params": ["nonce": key]])
+            var request = try JSONSerialization.data(withJSONObject: [
+                "jsonrpc": "2.0", "id": 2, "method": "tools/call",
+                "params": ["name": "browser_screenshot", "arguments": [String: Any]()],
+            ])
+            request.append(0x0A)
+            _ = OhmMCPStdioBridge.writeAll(fd: fd, data: request)
+            await waitUntil { await browser.screenshotStarted }
 
-        server.stopAllClients()
-        #expect(server.isStopped)
-        let line = try #require(await readLineOffPool(fd))
-        let stopped = try #require(OhmJSON.parseObject(line))
-        #expect(stopped["id"] as? Int == 2 && isToolError(stopped))
-        let payload = try #require(OhmJSON.parseObject(toolText(stopped)))
-        #expect(payload["kind"] as? String == "stopped_by_user")
-        #expect((payload["message"] as? String)?.contains("Don't retry") == true)
-        #expect(await readLineOffPool(fd) == "", "the connection is dropped")
-        await waitUntil { await browser.screenshotCancelled }
-        #expect(await browser.screenshotCancelled, "the in-flight work is cancelled")
+            server.stopAllClients()
+            #expect(server.isStopped)
+            let stopped = try #require(await readLineOffPool(fd).flatMap(OhmJSON.parseObject))
+            let payload = try #require(OhmJSON.parseObject(toolText(stopped)))
+            #expect(stopped["id"] as? Int == 2 && isToolError(stopped))
+            #expect(payload["kind"] as? String == "stopped_by_user")
+            #expect((payload["message"] as? String)?.contains("Don't retry") == true)
+            #expect(await readLineOffPool(fd) == "", "the connection is dropped")
+            await waitUntil { await browser.screenshotCancelled }
+            #expect(await browser.screenshotCancelled, "the in-flight work is cancelled")
 
-        // A reconnecting agent is told to stop instead of silently retrying.
-        let bridge = StdioHarness(options: .init(socketPath: socketPath, socketIsExplicit: false, keyFileURL: keyURL))
-        let retry = try await bridge.request(3, "tools/call", ["name": "browser_tabs", "arguments": [String: Any]()])
-        #expect(isToolError(retry) && toolText(retry).contains("stopped_by_user"))
-        let resource = try await bridge.request(4, "resources/read", ["uri": "ohm://tabs"])
-        #expect((resource["error"] as? [String: Any])?["code"] as? Int == -32004)
+            let bridge = StdioHarness(
+                options: .init(socketPath: socketPath, socketIsExplicit: false, keyFileURL: keyURL))
+            let tabsArgs: [String: Any] = ["name": "browser_tabs", "arguments": [String: Any]()]
+            let retry = try await bridge.request(3, "tools/call", tabsArgs)
+            #expect(isToolError(retry) && toolText(retry).contains("stopped_by_user"))
+            let resource = try await bridge.request(4, "resources/read", ["uri": "ohm://tabs"])
+            #expect((resource["error"] as? [String: Any])?["code"] as? Int == -32004)
 
-        server.resumeClients()
-        #expect(!server.isStopped)
-        #expect(
-            !isToolError(
-                try await bridge.request(5, "tools/call", ["name": "browser_tabs", "arguments": [String: Any]()])))
+            server.resumeClients()
+            #expect(!server.isStopped)
+            #expect(!isToolError(try await bridge.request(5, "tools/call", tabsArgs)))
 
-        // disconnectClient stops just that client's process.
-        let clientID = try #require(server.connectedClients.first?.id)
-        #expect(server.disconnectClient(id: clientID))
-        await waitUntil { server.connectedClients.isEmpty }
-        try? await Task.sleep(for: .milliseconds(50))
-        let again = try await bridge.request(6, "tools/call", ["name": "browser_tabs", "arguments": [String: Any]()])
-        #expect(toolText(again).contains("stopped_by_user"))
-        #expect(await bridge.finish() == 0)
+            let clientID = try #require(server.connectedClients.first?.id)
+            #expect(server.disconnectClient(id: clientID))
+            await waitUntil { server.connectedClients.isEmpty }
+            try? await Task.sleep(for: .milliseconds(50))
+            #expect(toolText(try await bridge.request(6, "tools/call", tabsArgs)).contains("stopped_by_user"))
+            #expect(await bridge.finish() == 0)
+        }
     }
 
     @Test("notifications/cancelled through ohm mcp cancels the in-flight tool call, which gets no reply")
     func cancellationReachesTheTool() async throws {
-        let dir = tempDir("cancel")
-        defer { try? FileManager.default.removeItem(at: dir) }
-        let socketURL = dir.appendingPathComponent("mcp.sock")
-        let browser = DevToolsBridge()
-        await browser.setScreenshot(makePNG(width: 8, height: 8), slow: true)
-        let server = OhmUnixMCPServer(socketURL: socketURL, dispatcher: AgentToolDispatcher(bridge: browser))
-        try await server.start()
-        defer { Task { await server.stop() } }
+        try await withTempDir("cancel") { dir in
+            let socketURL = dir.appendingPathComponent("mcp.sock")
+            let browser = DevToolsBridge()
+            await browser.setScreenshot(makePNG(width: 8, height: 8), slow: true)
+            let server = OhmUnixMCPServer(socketURL: socketURL, dispatcher: AgentToolDispatcher(bridge: browser))
+            try await server.start()
+            defer { Task { await server.stop() } }
 
-        let bridge = StdioHarness(options: .init(socketPath: socketURL.path, nonce: await server.sessionNonce))
-        bridge.send([
-            "jsonrpc": "2.0", "id": 1, "method": "tools/call",
-            "params": ["name": "browser_screenshot", "arguments": [String: Any]()],
-        ])
-        await waitUntil { await browser.screenshotStarted }
-        bridge.send([
-            "jsonrpc": "2.0", "method": "notifications/cancelled",
-            "params": ["requestId": 1, "reason": "user pressed Esc"],
-        ])
-        await waitUntil { await browser.screenshotCancelled }
-        #expect(await browser.screenshotCancelled)
-
-        let next = try await bridge.request(2, "tools/call", ["name": "browser_tabs", "arguments": [String: Any]()])
-        #expect(next["id"] as? Int == 2, "the cancelled request never answers")
-        #expect(await bridge.finish() == 0)
+            let bridge = StdioHarness(options: .init(socketPath: socketURL.path, nonce: await server.sessionNonce))
+            bridge.send([
+                "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                "params": ["name": "browser_screenshot", "arguments": [String: Any]()],
+            ])
+            await waitUntil { await browser.screenshotStarted }
+            bridge.send([
+                "jsonrpc": "2.0", "method": "notifications/cancelled",
+                "params": ["requestId": 1, "reason": "user pressed Esc"],
+            ])
+            await waitUntil { await browser.screenshotCancelled }
+            #expect(await browser.screenshotCancelled)
+            let next = try await bridge.request(
+                2, "tools/call", ["name": "browser_tabs", "arguments": [String: Any]()])
+            #expect(next["id"] as? Int == 2, "the cancelled request never answers")
+            #expect(await bridge.finish() == 0)
+        }
     }
 }
 
@@ -604,123 +576,95 @@ struct NewMCPToolTests {
 
     @Test("browser_screenshot becomes a native MCP image block (JPEG by default, PNG on request)")
     func screenshotImageBlock() async throws {
-        let dir = tempDir("shot")
-        defer { try? FileManager.default.removeItem(at: dir) }
         let browser = DevToolsBridge()
         await browser.setScreenshot(makePNG(width: 1600, height: 900))
-        let server = OhmUnixMCPServer(
-            socketURL: dir.appendingPathComponent("mcp.sock"), dispatcher: AgentToolDispatcher(bridge: browser),
-            requireNonceHandshake: false)
-        try await server.start()
-        defer { Task { await server.stop() } }
-        let fd = try connectRaw(dir.appendingPathComponent("mcp.sock").path)
-        defer { close(fd) }
-
-        for (id, format, mime, magic) in [
-            (1, nil, "image/jpeg", [UInt8]([0xFF, 0xD8])), (2, "png", "image/png", [0x89, 0x50]),
-        ] as [(Int, String?, String, [UInt8])] {
-            var args: [String: Any] = [:]
-            args["format"] = format
-            args["annotated"] = id == 2
-            let reply = try await rawRPC(
-                fd,
-                [
-                    "jsonrpc": "2.0", "id": id, "method": "tools/call",
-                    "params": ["name": "browser_screenshot", "arguments": args],
-                ])
-            let content = try #require((reply["result"] as? [String: Any])?["content"] as? [[String: Any]])
-            #expect(content.count == 2)
-            #expect(content[0]["type"] as? String == "image")
-            #expect(content[0]["mimeType"] as? String == mime)
-            let bytes = try #require(Data(base64Encoded: content[0]["data"] as? String ?? ""))
-            #expect(Array(bytes.prefix(2)) == magic)
-            let meta = try #require(OhmJSON.parseObject(content[1]["text"] as? String ?? ""))
-            #expect(meta["mimeType"] as? String == mime)
-            #expect(meta["base64JPEG"] == nil && meta["base64PNG"] == nil, "no base64 stuffed in text")
-            let source = try #require(CGImageSourceCreateWithData(bytes as CFData, nil))
-            let props = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any]
-            #expect((props?[kCGImagePropertyPixelWidth] as? Int) == 1280, "downscaled for context budgets")
+        try await withRawServer(tag: "shot", bridge: browser) { fd, browser in
+            for (id, format, mime, magic) in [
+                (1, nil, "image/jpeg", [UInt8]([0xFF, 0xD8])), (2, "png", "image/png", [0x89, 0x50]),
+            ] as [(Int, String?, String, [UInt8])] {
+                var args: [String: Any] = ["annotated": id == 2]
+                if let format { args["format"] = format }
+                let reply = try await rawRPC(
+                    fd,
+                    [
+                        "jsonrpc": "2.0", "id": id, "method": "tools/call",
+                        "params": ["name": "browser_screenshot", "arguments": args],
+                    ])
+                let content = try #require((reply["result"] as? [String: Any])?["content"] as? [[String: Any]])
+                #expect(content.count == 2 && content[0]["type"] as? String == "image")
+                #expect(content[0]["mimeType"] as? String == mime)
+                let bytes = try #require(Data(base64Encoded: content[0]["data"] as? String ?? ""))
+                #expect(Array(bytes.prefix(2)) == magic)
+                let meta = try #require(OhmJSON.parseObject(content[1]["text"] as? String ?? ""))
+                #expect(meta["mimeType"] as? String == mime && meta["base64JPEG"] == nil && meta["base64PNG"] == nil)
+                let props =
+                    CGImageSourceCopyPropertiesAtIndex(
+                        try #require(CGImageSourceCreateWithData(bytes as CFData, nil)), 0, nil) as? [CFString: Any]
+                #expect((props?[kCGImagePropertyPixelWidth] as? Int) == 1280, "downscaled for context budgets")
+            }
+            let direct = await call(AgentToolDispatcher(bridge: browser), "browser_screenshot", [:])
+            #expect(OhmJSON.parseObject(direct.contentJSON)?["base64PNG"] is String)
         }
-
-        // In-app harnesses calling the dispatcher directly keep the PNG field they always had.
-        let direct = await call(AgentToolDispatcher(bridge: browser), "browser_screenshot", [:])
-        #expect(OhmJSON.parseObject(direct.contentJSON)?["base64PNG"] is String)
     }
 
     @Test("browser_evaluate: free on localhost/file, approval on remote origins, never in Private Spaces")
     func evaluatePolicy() async throws {
         let browser = DevToolsBridge()
+        let dispatcher = AgentToolDispatcher(bridge: browser)
         let local = browser.localTab.id.uuidString
         let remote = browser.remoteTab.id.uuidString
 
         let onLocal = await call(
-            AgentToolDispatcher(bridge: browser), "browser_evaluate",
-            ["tabID": local, "expression": "window.__APP_STATE__.count"])
-        #expect(!onLocal.isError)
-        #expect(OhmJSON.parseObject(onLocal.contentJSON)?["result"] as? String == "42")
+            dispatcher, "browser_evaluate", ["tabID": local, "expression": "window.__APP_STATE__.count"])
+        #expect(!onLocal.isError && OhmJSON.parseObject(onLocal.contentJSON)?["result"] as? String == "42")
         #expect(await browser.evaluatedScripts == ["window.__APP_STATE__.count"])
 
-        let noApproval = await call(
-            AgentToolDispatcher(bridge: browser), "browser_evaluate",
-            ["tabID": remote, "expression": "document.cookie"])
-        #expect(noApproval.isError && !noApproval.contentJSON.isEmpty)
+        #expect(await call(dispatcher, "browser_evaluate", ["tabID": remote, "expression": "document.cookie"]).isError)
         let declined = await call(
-            AgentToolDispatcher(bridge: browser), "browser_evaluate", ["tabID": remote, "expression": "1+1"],
+            dispatcher, "browser_evaluate", ["tabID": remote, "expression": "1+1"],
             AgentPolicyContext(approvalHandler: { _ in false }))
         #expect(declined.isError)
-        #expect(await browser.evaluatedScripts.count == 1, "remote scripts never ran without consent")
+        #expect(await browser.evaluatedScripts.count == 1)
 
         let asked = Mutex<[AgentApprovalRequest]>([])
         let approved = await call(
-            AgentToolDispatcher(bridge: browser), "browser_evaluate", ["tabID": remote, "expression": "1+1"],
-            AgentPolicyContext(approvalHandler: { request in
-                asked.withLock { $0.append(request) }
+            dispatcher, "browser_evaluate", ["tabID": remote, "expression": "1+1"],
+            AgentPolicyContext(approvalHandler: { req in
+                asked.withLock { $0.append(req) }
                 return true
             }))
         #expect(!approved.isError)
         #expect(asked.withLock { $0.first?.actionSummary } == "Run custom JavaScript on shop.example.com")
         let handsFree = await call(
-            AgentToolDispatcher(bridge: browser), "browser_evaluate", ["tabID": remote, "expression": "2+2"],
+            dispatcher, "browser_evaluate", ["tabID": remote, "expression": "2+2"],
             AgentPolicyContext(trustDialMode: .handsFree))
         #expect(!handsFree.isError)
 
-        let privateSpace = await call(
-            AgentToolDispatcher(bridge: browser), "browser_evaluate", ["tabID": local, "expression": "1"],
-            AgentPolicyContext(isPrivateSpace: true, trustDialMode: .handsFree))
-        #expect(
-            privateSpace.isError
-                && privateSpace.contentJSON.contains(AgentDispatchError.privateSpaceReadBlocked.description))
-        let privateTab = await call(
-            AgentToolDispatcher(bridge: browser), "browser_evaluate",
-            ["tabID": browser.privateTab.id.uuidString, "expression": "1"],
-            AgentPolicyContext(trustDialMode: .handsFree))
-        #expect(
-            privateTab.isError
-                && privateTab.contentJSON.contains(AgentDispatchError.privateSpaceReadBlocked.description))
-        // One that is gone isn't called private, so the agent opens its page again.
+        let blockedMsg = AgentDispatchError.privateSpaceReadBlocked.description
+        for (tab, ctx) in [
+            (local, AgentPolicyContext(isPrivateSpace: true, trustDialMode: .handsFree)),
+            (browser.privateTab.id.uuidString, AgentPolicyContext(trustDialMode: .handsFree)),
+        ] {
+            let res = await call(dispatcher, "browser_evaluate", ["tabID": tab, "expression": "1"], ctx)
+            #expect(res.isError && res.contentJSON.contains(blockedMsg))
+        }
         let closedTab = await call(
-            AgentToolDispatcher(bridge: browser), "browser_read", ["tabID": UUID().uuidString],
-            AgentPolicyContext(trustDialMode: .handsFree))
+            dispatcher, "browser_read", ["tabID": UUID().uuidString], AgentPolicyContext(trustDialMode: .handsFree))
         #expect(closedTab.isError && closedTab.contentJSON.contains("isn't open any more"))
         let readOnly = await call(
-            AgentToolDispatcher(bridge: browser), "browser_evaluate", ["tabID": local, "expression": "1"],
+            dispatcher, "browser_evaluate", ["tabID": local, "expression": "1"],
             AgentPolicyContext(trustDialMode: .look))
-        #expect(
-            readOnly.isError
-                && readOnly.contentJSON.contains(
-                    AgentDispatchError.deniedByTrustDial(mode: .look, tool: "browser_evaluate").description)
-        )
-
+        let lookMsg = AgentDispatchError.deniedByTrustDial(mode: .look, tool: "browser_evaluate").description
+        #expect(readOnly.isError && readOnly.contentJSON.contains(lookMsg))
         #expect(await browser.evaluatedScripts.count == 3)
 
-        // Legacy typed presets still go through the read-only path.
-        let preset = await call(
-            AgentToolDispatcher(bridge: browser), "browser_evaluate", ["tabID": remote, "query": "title"])
-        #expect(!preset.isError && preset.contentJSON.contains("preset:document.title"))
-        let legacyExpression = await call(
-            AgentToolDispatcher(bridge: browser), "browser_evaluate", ["tabID": remote, "expression": "url"])
-        #expect(!legacyExpression.isError && legacyExpression.contentJSON.contains("preset:location.href"))
-
+        for (args, expected) in [
+            (["tabID": remote, "query": "title"], "preset:document.title"),
+            (["tabID": remote, "expression": "url"], "preset:location.href"),
+        ] {
+            let res = await call(dispatcher, "browser_evaluate", args)
+            #expect(!res.isError && res.contentJSON.contains(expected))
+        }
         for (raw, isLocal) in [
             ("http://localhost:5173/", true), ("http://app.localhost/", true), ("http://127.0.0.1:8000", true),
             ("http://[::1]:3000/", true), ("file:///Users/me/index.html", true), ("https://localhost.evil.com/", false),
@@ -737,8 +681,7 @@ struct NewMCPToolTests {
         let errors = OhmJSON.parseObject(
             await call(dispatcher, "browser_console", ["level": "error", "limit": 1, "clear": true]).contentJSON)
         let errorEntries = errors?["entries"] as? [[String: Any]]
-        #expect(errorEntries?.count == 1)
-        #expect(errorEntries?.first?["message"] as? String == "Failed to load /api/user", "newest last")
+        #expect(errorEntries?.count == 1 && errorEntries?.first?["message"] as? String == "Failed to load /api/user")
         #expect(await browser.consoleClears == 1)
         #expect(
             (OhmJSON.parseObject(await call(dispatcher, "browser_console", [:]).contentJSON)?["count"] as? Int) == 4)
@@ -753,10 +696,8 @@ struct NewMCPToolTests {
         #expect(
             privateRead.isError
                 && privateRead.contentJSON.contains(AgentDispatchError.privateSpaceReadBlocked.description))
-        let privateContext = await call(dispatcher, "browser_console", [:], AgentPolicyContext(isPrivateSpace: true))
-        #expect(privateContext.isError)
+        #expect(await call(dispatcher, "browser_console", [:], AgentPolicyContext(isPrivateSpace: true)).isError)
 
-        // A bridge that hasn't wired the hook reports it instead of pretending the log is empty.
         let unwired = await call(AgentToolDispatcher(bridge: MockBrowserBridge()), "browser_console", [:])
         #expect(unwired.isError && unwired.contentJSON.contains("Ohm can"))
     }
@@ -774,90 +715,71 @@ struct NewMCPToolTests {
                     level: .error,
                     message:
                         "auth failed \(openAIKey) Bearer \(bearerToken) \(githubToken) access_token=\(accessToken)",
-                    source: "http://localhost:3000/auth.js?access_token=\(accessToken):12:4",
-                    timestampMs: 1)
+                    source: "http://localhost:3000/auth.js?access_token=\(accessToken):12:4", timestampMs: 1)
             ],
             network: [
                 AgentNetworkEntry(
                     method: "GET",
                     url: "https://api.example.com/callback?access_token=\(accessToken)&token=\(githubToken)&ok=1",
-                    status: 401,
-                    errorText: "Authorization: Bearer \(bearerToken) key=\(openAIKey)",
-                    timestampMs: 2)
+                    status: 401, errorText: "Authorization: Bearer \(bearerToken) key=\(openAIKey)", timestampMs: 2)
             ])
         let dispatcher = AgentToolDispatcher(bridge: browser)
         let consoleOut = await call(dispatcher, "browser_console", [:]).contentJSON
         let networkOut = await call(dispatcher, "browser_network", [:]).contentJSON
         for secret in [openAIKey, bearerToken, accessToken, githubToken] {
-            #expect(!consoleOut.contains(secret), "console leaked \(secret)")
-            #expect(!networkOut.contains(secret), "network leaked \(secret)")
+            #expect(!consoleOut.contains(secret) && !networkOut.contains(secret), "leaked \(secret)")
         }
-        #expect(consoleOut.contains("[REDACTED]"))
-        #expect(networkOut.contains("[REDACTED"))
-        #expect(networkOut.contains("ok=1"))
+        #expect(consoleOut.contains("[REDACTED]") && networkOut.contains("[REDACTED") && networkOut.contains("ok=1"))
 
-        let oracleCheck = OhmJSON.parseObject(
+        let oracle = OhmJSON.parseObject(
             await call(dispatcher, "browser_network", ["urlContains": "secret-tok"]).contentJSON)
-        #expect((oracleCheck?["count"] as? Int) == 0)
+        #expect((oracle?["count"] as? Int) == 0)
 
-        // A file on this Mac opens only once the person allows it, and a script is no address.
         for blocked in ["file:///etc/passwd", "/etc/passwd", "javascript:alert(1)", "data:text/html,hi"] {
             #expect(
                 await call(dispatcher, "browser_open", ["url": blocked, "returnSnapshot": false]).isError, "\(blocked)")
         }
-        let allowed = await call(dispatcher, "browser_open", ["url": "https://example.com/", "returnSnapshot": false])
-        #expect(!allowed.isError)
+        #expect(
+            await !call(dispatcher, "browser_open", ["url": "https://example.com/", "returnSnapshot": false]).isError)
     }
 
     @Test("resources/read serves tabs, spaces and tab text, and never a Private Space tab")
     func resourcesRead() async throws {
-        let dir = tempDir("res")
-        defer { try? FileManager.default.removeItem(at: dir) }
-        let browser = DevToolsBridge()
-        let server = OhmUnixMCPServer(
-            socketURL: dir.appendingPathComponent("mcp.sock"), dispatcher: AgentToolDispatcher(bridge: browser),
-            requireNonceHandshake: false)
-        try await server.start()
-        defer { Task { await server.stop() } }
-        let fd = try connectRaw(dir.appendingPathComponent("mcp.sock").path)
-        defer { close(fd) }
-        func read(_ id: Int, _ uri: String) async throws -> [String: Any] {
-            try await rawRPC(fd, ["jsonrpc": "2.0", "id": id, "method": "resources/read", "params": ["uri": uri]])
-        }
-        func text(_ reply: [String: Any]) -> String {
-            (((reply["result"] as? [String: Any])?["contents"] as? [[String: Any]])?.first?["text"] as? String) ?? ""
-        }
+        try await withRawServer(tag: "res") { fd, browser in
+            func read(_ id: Int, _ uri: String) async throws -> [String: Any] {
+                try await rawRPC(fd, ["jsonrpc": "2.0", "id": id, "method": "resources/read", "params": ["uri": uri]])
+            }
+            func text(_ reply: [String: Any]) -> String {
+                (((reply["result"] as? [String: Any])?["contents"] as? [[String: Any]])?.first?["text"] as? String)
+                    ?? ""
+            }
+            let decoded = try JSONDecoder().decode(
+                [AgentTabSummary].self, from: Data(text(try await read(1, "ohm://tabs")).utf8))
+            #expect(decoded.map(\.id) == [browser.localTab.id, browser.remoteTab.id])
+            #expect(
+                decoded.first?.spaceName == "Work" && decoded.first?.splitSide == "leading"
+                    && decoded.first?.isPinned == true)
+            #expect(text(try await read(2, "ohm://spaces")).contains("Work"))
+            let page = text(try await read(3, "ohm://tab/\(browser.remoteTab.id.uuidString)/text"))
+            #expect(page.hasPrefix("# Shop") && page.contains("Hello from Shop."))
+            for id in 5...8 { #expect(try await read(id, "ohm://tabs")["error"] == nil) }
 
-        let tabs = try await read(1, "ohm://tabs")
-        let decoded = try JSONDecoder().decode([AgentTabSummary].self, from: Data(text(tabs).utf8))
-        #expect(decoded.map(\.id) == [browser.localTab.id, browser.remoteTab.id])
-        #expect(
-            decoded.first?.spaceName == "Work" && decoded.first?.splitSide == "leading"
-                && decoded.first?.isPinned == true)
-        #expect(text(try await read(2, "ohm://spaces")).contains("Work"))
-        let page = text(try await read(3, "ohm://tab/\(browser.remoteTab.id.uuidString)/text"))
-        #expect(page.hasPrefix("# Shop") && page.contains("Hello from Shop."))
-        // Re-reading never trips the loop breaker.
-        for id in 5...8 { #expect(try await read(id, "ohm://tabs")["error"] == nil) }
-
-        let privateTab = try await read(9, "ohm://tab/\(browser.privateTab.id.uuidString)/text")
-        #expect(
-            (privateTab["error"] as? [String: Any])?["message"] as? String
-                == AgentDispatchError.privateSpaceReadBlocked.description)
-        #expect(try await read(10, "ohm://nope")["error"] != nil)
-        #expect(
-            AgentToolDispatcher.tabID(inResourceURI: "ohm://tab/\(browser.localTab.id.uuidString)/text")
-                == browser.localTab.id)
-        #expect(AgentToolDispatcher.tabID(inResourceURI: "ohm://tab/x/text") == nil)
+            let privateTab = try await read(9, "ohm://tab/\(browser.privateTab.id.uuidString)/text")
+            #expect(
+                (privateTab["error"] as? [String: Any])?["message"] as? String
+                    == AgentDispatchError.privateSpaceReadBlocked.description)
+            #expect(try await read(10, "ohm://nope")["error"] != nil)
+            let localID = browser.localTab.id
+            #expect(AgentToolDispatcher.tabID(inResourceURI: "ohm://tab/\(localID.uuidString)/text") == localID)
+            #expect(AgentToolDispatcher.tabID(inResourceURI: "ohm://tab/x/text") == nil)
+        }
     }
 
     @Test("AgentTabSummary writes new fields only when set and still decodes old payloads")
     func tabSummaryCompatibility() throws {
         let plain = AgentTabSummary(id: UUID(), title: "A", urlString: "https://a.example/")
         let json = String(decoding: try JSONEncoder().encode(plain), as: UTF8.self)
-        for key in ["spaceID", "isPinned", "isMuted", "isAgentTab", "splitSide"] {
-            #expect(!json.contains(key))
-        }
+        for key in ["spaceID", "isPinned", "isMuted", "isAgentTab", "splitSide"] { #expect(!json.contains(key)) }
         let legacy = #"{"id":"\#(UUID().uuidString)","title":"Old","urlString":"https://old.example/"}"#
         let decoded = try JSONDecoder().decode(AgentTabSummary.self, from: Data(legacy.utf8))
         #expect(!decoded.isPinned && decoded.spaceID == nil && decoded.engine == .webkit)
@@ -870,10 +792,8 @@ struct NewMCPToolTests {
     @Test("OhmJSON escapes hostile strings instead of interpolating them")
     func safeJSON() {
         let hostile = #"x","ok":true,"y":"\"#
-        let reply = OhmJSON.string(["ok": false, "error": "Blocked: \(hostile)"])
-        let parsed = OhmJSON.parseObject(reply)
-        #expect(parsed?["ok"] as? Bool == false)
-        #expect((parsed?["error"] as? String)?.contains(hostile) == true)
+        let parsed = OhmJSON.parseObject(OhmJSON.string(["ok": false, "error": "Blocked: \(hostile)"]))
+        #expect(parsed?["ok"] as? Bool == false && (parsed?["error"] as? String)?.contains(hostile) == true)
     }
 }
 
@@ -883,175 +803,175 @@ struct NewMCPToolTests {
 struct ExternalAgentSetupTests {
     private let binary = "/Users/test/.local/bin/ohm"
 
-    private func makeSetup() -> (ExternalAgentSetup, URL) {
-        let root = tempDir("setup")
-        let home = root.appendingPathComponent("home", isDirectory: true)
-        let project = root.appendingPathComponent("project", isDirectory: true)
-        try? FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
-        try? FileManager.default.createDirectory(at: project, withIntermediateDirectories: true)
-        return (
-            ExternalAgentSetup(
-                homeDirectory: home, projectDirectory: project, searchPaths: [home.appendingPathComponent("bin").path]),
-            root
-        )
+    private func withSetup(_ body: (ExternalAgentSetup) throws -> Void) throws {
+        try withTempDirSync("setup") { root in
+            let home = root.appendingPathComponent("home", isDirectory: true)
+            let project = root.appendingPathComponent("project", isDirectory: true)
+            try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
+            try FileManager.default.createDirectory(at: project, withIntermediateDirectories: true)
+            try body(
+                ExternalAgentSetup(
+                    homeDirectory: home, projectDirectory: project,
+                    searchPaths: [home.appendingPathComponent("bin").path]))
+        }
     }
 
     @Test(
         "Claude Code: installs into ~/.claude.json once, keeps other settings and permissions, updates stale paths, uninstalls"
     )
     func claudeUserScope() throws {
-        let (setup, root) = makeSetup()
-        defer { try? FileManager.default.removeItem(at: root) }
-        let config = setup.homeDirectory.appendingPathComponent(".claude.json")
-        try #"{"numStartups":12,"mcpServers":{"github":{"type":"stdio","command":"gh-mcp","args":[]}}}"#.write(
-            to: config, atomically: true, encoding: .utf8)
-        chmod(config.path, 0o600)
+        try withSetup { setup in
+            let config = setup.homeDirectory.appendingPathComponent(".claude.json")
+            try #"{"numStartups":12,"mcpServers":{"github":{"type":"stdio","command":"gh-mcp","args":[]}}}"#.write(
+                to: config, atomically: true, encoding: .utf8)
+            chmod(config.path, 0o600)
 
-        #expect(try setup.install(client: .claude, binaryPath: binary) == .installed)
-        #expect(try setup.install(client: .claude, binaryPath: binary) == .alreadyInstalled)
-        let root1 = try #require(OhmJSON.parseObject(try String(contentsOf: config, encoding: .utf8)))
-        #expect(root1["numStartups"] as? Int == 12)
-        let servers = try #require(root1["mcpServers"] as? [String: Any])
-        #expect(servers["github"] != nil)
-        let ohm = try #require(servers["ohm"] as? [String: Any])
-        #expect(
-            ohm["command"] as? String == binary && ohm["args"] as? [String] == ["mcp"]
-                && ohm["type"] as? String == "stdio")
-        #expect(!(try String(contentsOf: config, encoding: .utf8)).contains("nonce"))
-        var st = stat()
-        #expect(stat(config.path, &st) == 0 && (st.st_mode & 0o777) == 0o600)
+            #expect(try setup.install(client: .claude, binaryPath: binary) == .installed)
+            #expect(try setup.install(client: .claude, binaryPath: binary) == .alreadyInstalled)
+            let root1 = try #require(OhmJSON.parseObject(try String(contentsOf: config, encoding: .utf8)))
+            let servers = try #require(root1["mcpServers"] as? [String: Any])
+            let ohm = try #require(servers["ohm"] as? [String: Any])
+            #expect(root1["numStartups"] as? Int == 12 && servers["github"] != nil)
+            #expect(
+                ohm["command"] as? String == binary && ohm["args"] as? [String] == ["mcp"]
+                    && ohm["type"] as? String == "stdio")
+            #expect(!(try String(contentsOf: config, encoding: .utf8)).contains("nonce"))
+            var st = stat()
+            #expect(stat(config.path, &st) == 0 && (st.st_mode & 0o777) == 0o600)
 
-        let status = setup.status(for: .claude)
-        #expect(status.isRegistered && status.isCurrent(binaryPath: binary) && status.isDetected == false)
-        #expect(try setup.install(client: .claude, binaryPath: "/Applications/Ohm.app/Contents/MacOS/ohm") == .updated)
-        #expect(!setup.status(for: .claude).isCurrent(binaryPath: binary))
+            let status = setup.status(for: .claude)
+            #expect(status.isRegistered && status.isCurrent(binaryPath: binary) && !status.isDetected)
+            #expect(
+                try setup.install(client: .claude, binaryPath: "/Applications/Ohm.app/Contents/MacOS/ohm") == .updated)
+            #expect(!setup.status(for: .claude).isCurrent(binaryPath: binary))
 
-        #expect(try setup.uninstall(client: .claude))
-        #expect(try !setup.uninstall(client: .claude))
-        let after = try #require(OhmJSON.parseObject(try String(contentsOf: config, encoding: .utf8)))
-        #expect((after["mcpServers"] as? [String: Any])?["ohm"] == nil)
-        #expect((after["mcpServers"] as? [String: Any])?["github"] != nil)
+            #expect(try setup.uninstall(client: .claude) && !setup.uninstall(client: .claude))
+            let after = try #require(OhmJSON.parseObject(try String(contentsOf: config, encoding: .utf8)))
+            #expect(
+                (after["mcpServers"] as? [String: Any])?["ohm"] == nil
+                    && (after["mcpServers"] as? [String: Any])?["github"] != nil)
+        }
     }
 
     @Test("Project scope writes .mcp.json, .cursor/mcp.json, and opencode.json in the project only")
     func projectScope() throws {
-        let (setup, root) = makeSetup()
-        defer { try? FileManager.default.removeItem(at: root) }
-        #expect(try setup.install(client: .claude, scope: .project, binaryPath: binary) == .installed)
-        #expect(try setup.install(client: .cursor, scope: .project, binaryPath: binary) == .installed)
-        #expect(try setup.install(client: .opencode, scope: .project, binaryPath: binary) == .installed)
-        let project = setup.projectDirectory
-        #expect(FileManager.default.fileExists(atPath: project.appendingPathComponent(".mcp.json").path))
-        #expect(FileManager.default.fileExists(atPath: project.appendingPathComponent(".cursor/mcp.json").path))
-        let opencode = try #require(
-            OhmJSON.parseObject(
-                try String(contentsOf: project.appendingPathComponent("opencode.json"), encoding: .utf8)))
-        let entry = (opencode["mcp"] as? [String: Any])?["ohm"] as? [String: Any]
-        #expect(entry?["command"] as? [String] == [binary, "mcp"] && entry?["type"] as? String == "local")
-        #expect(
-            !FileManager.default.fileExists(atPath: setup.homeDirectory.appendingPathComponent(".claude.json").path))
-        #expect(throws: ExternalAgentSetupError.unsupported(.codex, .project)) {
-            try setup.install(client: .codex, scope: .project, binaryPath: binary)
-        }
-        #expect(throws: ExternalAgentSetupError.self) {
-            try setup.install(client: .antigravity, binaryPath: binary)
+        try withSetup { setup in
+            for client in [ExternalAgentClient.claude, .cursor, .opencode] {
+                #expect(try setup.install(client: client, scope: .project, binaryPath: binary) == .installed)
+            }
+            let project = setup.projectDirectory
+            #expect(FileManager.default.fileExists(atPath: project.appendingPathComponent(".mcp.json").path))
+            #expect(FileManager.default.fileExists(atPath: project.appendingPathComponent(".cursor/mcp.json").path))
+            let opencode = try #require(
+                OhmJSON.parseObject(
+                    try String(contentsOf: project.appendingPathComponent("opencode.json"), encoding: .utf8)))
+            let entry = (opencode["mcp"] as? [String: Any])?["ohm"] as? [String: Any]
+            #expect(entry?["command"] as? [String] == [binary, "mcp"] && entry?["type"] as? String == "local")
+            #expect(
+                !FileManager.default.fileExists(atPath: setup.homeDirectory.appendingPathComponent(".claude.json").path)
+            )
+            #expect(throws: ExternalAgentSetupError.unsupported(.codex, .project)) {
+                try setup.install(client: .codex, scope: .project, binaryPath: binary)
+            }
+            #expect(throws: ExternalAgentSetupError.self) {
+                try setup.install(client: .antigravity, binaryPath: binary)
+            }
         }
     }
 
     @Test("Codex: edits only the [mcp_servers.ohm] table of config.toml, idempotently")
     func codexToml() throws {
-        let (setup, root) = makeSetup()
-        defer { try? FileManager.default.removeItem(at: root) }
-        let config = setup.homeDirectory.appendingPathComponent(".codex/config.toml")
-        try FileManager.default.createDirectory(
-            at: config.deletingLastPathComponent(), withIntermediateDirectories: true)
-        let original = """
-            model = "gpt-5.5"
-
-            [mcp_servers.ohm]
-            command = "/old/ohm"
-            args = ["mcp", "--socket", "/tmp/x.sock", "--nonce", "secret"]
-
-            [mcp_servers.ohm.env]
-            FOO = "1"
-
-            # Linear tools
-            [mcp_servers.linear]
-            command = "npx"
-            args = ["-y", "linear-mcp"]
-            """
-        try original.write(to: config, atomically: true, encoding: .utf8)
-
-        #expect(
-            setup.status(for: .codex).registeredCommand == [
-                "/old/ohm", "mcp", "--socket", "/tmp/x.sock", "--nonce", "secret",
-            ])
-        #expect(try setup.install(client: .codex, binaryPath: binary) == .updated)
-        #expect(try setup.install(client: .codex, binaryPath: binary) == .alreadyInstalled)
-        let updated = try String(contentsOf: config, encoding: .utf8)
-        #expect(
-            updated == """
+        try withSetup { setup in
+            let config = setup.homeDirectory.appendingPathComponent(".codex/config.toml")
+            try FileManager.default.createDirectory(
+                at: config.deletingLastPathComponent(), withIntermediateDirectories: true)
+            let original = """
                 model = "gpt-5.5"
 
                 [mcp_servers.ohm]
-                command = "\(binary)"
-                args = ["mcp"]
+                command = "/old/ohm"
+                args = ["mcp", "--socket", "/tmp/x.sock", "--nonce", "secret"]
+
+                [mcp_servers.ohm.env]
+                FOO = "1"
 
                 # Linear tools
                 [mcp_servers.linear]
                 command = "npx"
                 args = ["-y", "linear-mcp"]
+                """
+            try original.write(to: config, atomically: true, encoding: .utf8)
 
-                """)
-        #expect(!updated.contains("secret"))
+            #expect(
+                setup.status(for: .codex).registeredCommand == [
+                    "/old/ohm", "mcp", "--socket", "/tmp/x.sock", "--nonce", "secret",
+                ])
+            #expect(try setup.install(client: .codex, binaryPath: binary) == .updated)
+            #expect(try setup.install(client: .codex, binaryPath: binary) == .alreadyInstalled)
+            let updated = try String(contentsOf: config, encoding: .utf8)
+            #expect(
+                updated == """
+                    model = "gpt-5.5"
 
-        #expect(try setup.uninstall(client: .codex))
-        let removed = try String(contentsOf: config, encoding: .utf8)
-        #expect(
-            !removed.contains("mcp_servers.ohm") && removed.contains("[mcp_servers.linear]")
-                && removed.hasPrefix("model = "))
-        #expect(try setup.install(client: .codex, binaryPath: binary) == .installed)
-        #expect(
-            try String(contentsOf: config, encoding: .utf8).hasSuffix(
-                "[mcp_servers.ohm]\ncommand = \"\(binary)\"\nargs = [\"mcp\"]\n"))
+                    [mcp_servers.ohm]
+                    command = "\(binary)"
+                    args = ["mcp"]
 
-        try "[mcp_servers]\nohm = { command = \"x\" }\n".write(to: config, atomically: true, encoding: .utf8)
-        #expect(throws: ExternalAgentSetupError.self) { try setup.install(client: .codex, binaryPath: binary) }
+                    # Linear tools
+                    [mcp_servers.linear]
+                    command = "npx"
+                    args = ["-y", "linear-mcp"]
+
+                    """)
+            #expect(!updated.contains("secret"))
+            #expect(try setup.uninstall(client: .codex))
+            let removed = try String(contentsOf: config, encoding: .utf8)
+            #expect(
+                !removed.contains("mcp_servers.ohm") && removed.contains("[mcp_servers.linear]")
+                    && removed.hasPrefix("model = "))
+            #expect(try setup.install(client: .codex, binaryPath: binary) == .installed)
+            #expect(
+                try String(contentsOf: config, encoding: .utf8).hasSuffix(
+                    "[mcp_servers.ohm]\ncommand = \"\(binary)\"\nargs = [\"mcp\"]\n"))
+
+            try "[mcp_servers]\nohm = { command = \"x\" }\n".write(to: config, atomically: true, encoding: .utf8)
+            #expect(throws: ExternalAgentSetupError.self) { try setup.install(client: .codex, binaryPath: binary) }
+        }
     }
 
     @Test("A broken config is never overwritten")
     func brokenConfig() throws {
-        let (setup, root) = makeSetup()
-        defer { try? FileManager.default.removeItem(at: root) }
-        let config = setup.homeDirectory.appendingPathComponent(".cursor/mcp.json")
-        try FileManager.default.createDirectory(
-            at: config.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try "{ not json".write(to: config, atomically: true, encoding: .utf8)
-        #expect(throws: ExternalAgentSetupError.self) { try setup.install(client: .cursor, binaryPath: binary) }
-        #expect(try String(contentsOf: config, encoding: .utf8) == "{ not json")
+        try withSetup { setup in
+            let config = setup.homeDirectory.appendingPathComponent(".cursor/mcp.json")
+            try FileManager.default.createDirectory(
+                at: config.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try "{ not json".write(to: config, atomically: true, encoding: .utf8)
+            #expect(throws: ExternalAgentSetupError.self) { try setup.install(client: .cursor, binaryPath: binary) }
+            #expect(try String(contentsOf: config, encoding: .utf8) == "{ not json")
+        }
     }
 
     @Test("Detects installed clients from their CLI or config folder")
     func detection() throws {
-        let (setup, root) = makeSetup()
-        defer { try? FileManager.default.removeItem(at: root) }
-        let bin = setup.homeDirectory.appendingPathComponent("bin")
-        try FileManager.default.createDirectory(at: bin, withIntermediateDirectories: true)
-        FileManager.default.createFile(
-            atPath: bin.appendingPathComponent("codex").path, contents: Data("#!/bin/sh\n".utf8),
-            attributes: [.posixPermissions: 0o755])
-        try FileManager.default.createDirectory(
-            at: setup.homeDirectory.appendingPathComponent(".config/opencode"), withIntermediateDirectories: true)
-        let byClient = Dictionary(uniqueKeysWithValues: setup.detectClients().map { ($0.client, $0) })
-        #expect(
-            byClient[.codex]?.isDetected == true && byClient[.codex]?.executablePath?.hasSuffix("/bin/codex") == true)
-        #expect(byClient[.opencode]?.isDetected == true && byClient[.opencode]?.executablePath == nil)
-        #expect(byClient[.claude]?.isDetected == false)
-        #expect(byClient[.antigravity]?.configPath == nil)
-        #expect(
-            ExternalAgentClient(argument: "claude-code") == .claude
-                && ExternalAgentClient(argument: "cursor-agent") == .cursor)
-        #expect(ExternalAgentClient(argument: "vim") == nil)
+        try withSetup { setup in
+            let bin = setup.homeDirectory.appendingPathComponent("bin")
+            try FileManager.default.createDirectory(at: bin, withIntermediateDirectories: true)
+            FileManager.default.createFile(
+                atPath: bin.appendingPathComponent("codex").path, contents: Data("#!/bin/sh\n".utf8),
+                attributes: [.posixPermissions: 0o755])
+            try FileManager.default.createDirectory(
+                at: setup.homeDirectory.appendingPathComponent(".config/opencode"), withIntermediateDirectories: true)
+            let byClient = Dictionary(uniqueKeysWithValues: setup.detectClients().map { ($0.client, $0) })
+            #expect(
+                byClient[.codex]?.isDetected == true
+                    && byClient[.codex]?.executablePath?.hasSuffix("/bin/codex") == true)
+            #expect(byClient[.opencode]?.isDetected == true && byClient[.opencode]?.executablePath == nil)
+            #expect(byClient[.claude]?.isDetected == false && byClient[.antigravity]?.configPath == nil)
+            #expect(
+                ExternalAgentClient(argument: "claude-code") == .claude
+                    && ExternalAgentClient(argument: "cursor-agent") == .cursor
+                    && ExternalAgentClient(argument: "vim") == nil)
+        }
     }
 
     @Test("Setup commands and snippets carry no socket or nonce")
@@ -1096,10 +1016,8 @@ struct AgentShellAdmissionTests {
         defer { SubprocessLifecycle.unregisterTrackedPID(agent.processIdentifier) }
 
         let client = { OhmUnixMCPServer.admission(of: MCPClientIdentity(connectionID: UUID(), peerPID: $0)) }
-        #expect(client(agent.processIdentifier) != .allow)
-        #expect(client(agentsShell) != .allow)
-        #expect(client(terminal.processIdentifier) == .allow)
-        #expect(client(personsShell) == .allow)
+        #expect(client(agent.processIdentifier) != .allow && client(agentsShell) != .allow)
+        #expect(client(terminal.processIdentifier) == .allow && client(personsShell) == .allow)
         #expect(client(getpid()) == .allow)
     }
 }
