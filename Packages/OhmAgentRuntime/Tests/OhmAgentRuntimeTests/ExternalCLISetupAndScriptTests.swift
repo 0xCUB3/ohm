@@ -1,4 +1,5 @@
 import CryptoKit
+import Darwin
 import Foundation
 import OhmCore
 import OhmMemory
@@ -132,12 +133,25 @@ struct ExternalCLISetupAndScriptTests {
 
         try fm.createSymbolicLink(atPath: link, withDestinationPath: "/Volumes/Old/Ohm.app/Contents/Helpers/ohm")
         #expect(
+            setup.cliSymlinkHealth(expectedTarget: bundled)
+                == .linkedElsewhere(target: "/Volumes/Old/Ohm.app/Contents/Helpers/ohm", isBroken: true))
+        #expect(
             setup.cliSymlinkStatus(expectedTarget: bundled)
                 == .linkedElsewhere("/Volumes/Old/Ohm.app/Contents/Helpers/ohm"))
         #expect(try setup.installCLISymlink(from: bundled) == .linked)
         #expect(try fm.contentsOfDirectory(atPath: home.appendingPathComponent(".local/bin").path) == ["ohm"])
         #expect(try setup.removeCLISymlink(from: bundled))
         #expect(setup.cliSymlinkStatus(expectedTarget: bundled) == .missing)
+
+        // Distinguish a live alternate Ohm link from a broken one.
+        let other = home.appendingPathComponent("Ohm-2.app/Contents/Helpers/ohm")
+        try fm.createDirectory(at: other.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data("#!/bin/sh\n".utf8).write(to: other)
+        try fm.createSymbolicLink(atPath: link, withDestinationPath: other.path)
+        #expect(
+            setup.cliSymlinkHealth(expectedTarget: bundled)
+                == .linkedElsewhere(target: other.path, isBroken: false))
+        try fm.removeItem(atPath: link)
     }
 
     @Test("The skill installs and updates Ohm's copy, and never touches an edited or deleted one")
@@ -156,11 +170,18 @@ struct ExternalCLISetupAndScriptTests {
         #expect(
             try install() == [
                 "agents": .installed, "claude": .installed, "codex": .installed, "antigravity": .agentNotDetected,
+                "cursor": .agentNotDetected, "opencode": .agentNotDetected, "pi": .agentNotDetected,
             ])
         #expect(FileManager.default.fileExists(atPath: shared.path))
         let skill = try String(contentsOf: claude, encoding: .utf8)
         #expect(skill.hasPrefix("---\nname: ohm\ndescription: "))
-        #expect(skill.contains("ohm browse script") && skill.contains("ohm computer") && skill.contains("ohm snapshot"))
+        let descriptionLine = try #require(skill.components(separatedBy: "\n").first { $0.hasPrefix("description: ") })
+        #expect(descriptionLine.dropFirst("description: ".count).count < 300)
+        #expect(!skill.contains("ohm-chart") && !skill.contains("ohm-visual"))
+        #expect(
+            skill.contains("browser_snapshot") && skill.contains("tool_search") && skill.contains("tool_call")
+                && skill.contains("ohm browse script") && skill.contains("ohm snapshot"))
+        #expect(skill.utf8.count < 850)
 
         // An older copy Ohm wrote: its recorded digest matches the file, but not today's skill.
         let older = Data("older skill".utf8)
@@ -171,7 +192,7 @@ struct ExternalCLISetupAndScriptTests {
         try record.replacingOccurrences(of: current, with: digest).write(
             to: manifest, atomically: true, encoding: .utf8)
         let before = ExternalAgentSetup.skillsStatus(homeDirectory: home, detectedAgents: agents)
-        #expect(states(before)["claude"] == .stale)
+        #expect(states(before)["claude"] == .stale && states(before)["claude"]?.isOutdated == true)
         #expect(try install()["claude"] == .installed)
         #expect(try String(contentsOf: claude, encoding: .utf8) == skill)
 
@@ -180,13 +201,21 @@ struct ExternalCLISetupAndScriptTests {
         #expect(
             try install() == [
                 "agents": .installed, "claude": .edited, "codex": .removedByUser, "antigravity": .agentNotDetected,
+                "cursor": .agentNotDetected, "opencode": .agentNotDetected, "pi": .agentNotDetected,
             ])
         #expect(
             try install() == [
                 "agents": .installed, "claude": .edited, "codex": .removedByUser, "antigravity": .agentNotDetected,
+                "cursor": .agentNotDetected, "opencode": .agentNotDetected, "pi": .agentNotDetected,
             ])
         #expect(try String(contentsOf: claude, encoding: .utf8) == "my own notes")
         #expect(!FileManager.default.fileExists(atPath: codex.path))
+
+        // Uninstalling skills removes Ohm-owned files and never deletes edited or foreign files.
+        let afterUninstall = states(try ExternalAgentSetup.uninstallSkills(homeDirectory: home))
+        #expect(afterUninstall["claude"] == .edited)
+        #expect(try String(contentsOf: claude, encoding: .utf8) == "my own notes")
+        #expect(!FileManager.default.fileExists(atPath: shared.path))
 
         // Without a readable record, a deleted copy can't be told from a new one, so nothing is written.
         try Data("{".utf8).write(to: manifest)
@@ -212,9 +241,14 @@ struct ExternalCLISetupAndScriptTests {
         #expect(
             states(result) == [
                 "agents": .installed, "claude": .foreign, "codex": .foreign, "antigravity": .agentNotDetected,
+                "cursor": .agentNotDetected, "opencode": .agentNotDetected, "pi": .agentNotDetected,
             ])
         #expect(try fm.contentsOfDirectory(atPath: own.path) == ["notes.md"])
         #expect(try fm.contentsOfDirectory(atPath: dotfiles.path).isEmpty)
+
+        // Foreign skill files survive uninstallSkills untouched.
+        _ = try ExternalAgentSetup.uninstallSkills(homeDirectory: home)
+        #expect(try fm.contentsOfDirectory(atPath: own.path) == ["notes.md"])
     }
 
     @Test("skillsStatus writes nothing and skips agents that aren't installed")
@@ -225,9 +259,138 @@ struct ExternalCLISetupAndScriptTests {
         #expect(
             states(statuses) == [
                 "agents": .notInstalled, "claude": .notInstalled, "codex": .agentNotDetected,
-                "antigravity": .agentNotDetected,
+                "antigravity": .agentNotDetected, "cursor": .agentNotDetected, "opencode": .agentNotDetected,
+                "pi": .agentNotDetected,
             ])
         #expect(try FileManager.default.contentsOfDirectory(atPath: home.path).isEmpty)
+    }
+
+    @Test("All 8 harnesses install, detect legacy Antigravity and nested Zed, and uninstall cleanly")
+    func allEightHarnesses() throws {
+        let home = try temporaryHome()
+        let project = try temporaryHome()
+        defer {
+            try? FileManager.default.removeItem(at: home)
+            try? FileManager.default.removeItem(at: project)
+        }
+        let binary = "/Users/test/.local/bin/ohm"
+        let setup = ExternalAgentSetup(homeDirectory: home, projectDirectory: project, searchPaths: [])
+        #expect(ExternalAgentClient.allCases.count == 8)
+
+        // Seed legacy Antigravity and nested Zed configs before install.
+        let legacyAgy = home.appendingPathComponent(".gemini/antigravity/mcp_config.json")
+        try FileManager.default.createDirectory(
+            at: legacyAgy.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try #"{"mcpServers":{"ohm":{"command":"/old/ohm","args":["mcp"]}}}"#.write(
+            to: legacyAgy, atomically: true, encoding: .utf8)
+
+        let zedConfig = home.appendingPathComponent(".config/zed/settings.json")
+        try FileManager.default.createDirectory(
+            at: zedConfig.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let zedSeed =
+            #"{"context_servers":{"ohm":{"command":{"path":"/old/ohm","args":["mcp"]}},"other":{"command":"x","args":[]}}}"#
+        try zedSeed.write(to: zedConfig, atomically: true, encoding: .utf8)
+
+        #expect(setup.status(for: .antigravity).registeredCommand == ["/old/ohm", "mcp"])
+        #expect(setup.status(for: .zed).registeredCommand == ["/old/ohm", "mcp"])
+
+        for client in ExternalAgentClient.allCases {
+            #expect(try setup.install(client: client, binaryPath: binary) != .alreadyInstalled)
+            #expect(try setup.install(client: client, binaryPath: binary) == .alreadyInstalled)
+            #expect(setup.status(for: client).isCurrent(binaryPath: binary))
+        }
+
+        // Legacy Antigravity kept in sync; Zed keeps sibling context_servers; Pi supports project scope.
+        let legacyRoot = try #require(OhmJSON.parseObject(try String(contentsOf: legacyAgy, encoding: .utf8)))
+        let legacyOhm = (legacyRoot["mcpServers"] as? [String: Any])?["ohm"] as? [String: Any]
+        #expect(legacyOhm?["command"] as? String == binary)
+
+        let zedRoot = try #require(OhmJSON.parseObject(try String(contentsOf: zedConfig, encoding: .utf8)))
+        let zedServers = try #require(zedRoot["context_servers"] as? [String: Any])
+        #expect(zedServers["other"] != nil && (zedServers["ohm"] as? [String: Any])?["command"] as? String == binary)
+
+        #expect(try setup.install(client: .pi, scope: .project, binaryPath: binary) == .installed)
+        #expect(FileManager.default.fileExists(atPath: project.appendingPathComponent(".pi/mcp.json").path))
+
+        for client in ExternalAgentClient.allCases {
+            #expect(try setup.uninstall(client: client))
+            #expect(!setup.status(for: client).isRegistered)
+        }
+        #expect(
+            ((try OhmJSON.parseObject(try String(contentsOf: legacyAgy, encoding: .utf8)))?["mcpServers"]
+                as? [String: Any])?["ohm"] == nil)
+    }
+
+    @Test("connect, doctor, and disconnect manage CLI link, MCP config, skill, and socket health atomically")
+    func connectDoctorDisconnect() throws {
+        let home = try temporaryHome()
+        defer { try? FileManager.default.removeItem(at: home) }
+        let fm = FileManager.default
+        let bundled = home.appendingPathComponent("Ohm.app/Contents/Helpers/ohm")
+        try fm.createDirectory(at: bundled.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data("#!/bin/sh\n".utf8).write(to: bundled)
+        let link = home.appendingPathComponent(".local/bin/ohm").path
+        let setup = ExternalAgentSetup(homeDirectory: home, searchPaths: [])
+
+        // Create a broken Ohm link first to verify connect auto-heals it.
+        try fm.createDirectory(
+            atPath: home.appendingPathComponent(".local/bin").path, withIntermediateDirectories: true)
+        try fm.createSymbolicLink(atPath: link, withDestinationPath: "/Volumes/Gone/Ohm.app/Contents/Helpers/ohm")
+
+        let connected = try setup.connect(
+            target: .client(.antigravity), bundledBinaryPath: bundled.path, linkDestination: link)
+        #expect(connected.cliLink == .linked(target: bundled.path, isBroken: false))
+        #expect(connected.clients.first?.result == "installed")
+        #expect(fm.fileExists(atPath: home.appendingPathComponent(".gemini/config/mcp_config.json").path))
+        #expect(fm.fileExists(atPath: home.appendingPathComponent(".gemini/config/skills/ohm/SKILL.md").path))
+        #expect(fm.fileExists(atPath: home.appendingPathComponent(".agents/skills/ohm/SKILL.md").path))
+
+        // Live Unix domain socket probe.
+        let sockURL = home.appendingPathComponent("mcp.sock")
+        let serverFD = socket(AF_UNIX, SOCK_STREAM, 0)
+        try #require(serverFD >= 0)
+        defer { close(serverFD) }
+        var addr = sockaddr_un()
+        addr.sun_family = sa_family_t(AF_UNIX)
+        let pathBytes = Array(sockURL.path.utf8)
+        withUnsafeMutableBytes(of: &addr.sun_path) { raw in
+            for (i, b) in pathBytes.enumerated() { raw[i] = b }
+            raw[pathBytes.count] = 0
+        }
+        let len = socklen_t(MemoryLayout<sockaddr_un>.size)
+        let bound = withUnsafePointer(to: &addr) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { bind(serverFD, $0, len) }
+        }
+        try #require(bound == 0 && listen(serverFD, 1) == 0)
+
+        let healthy = setup.doctor(
+            expectedBinaryPath: bundled.path, linkDestination: link, socketURL: sockURL,
+            environmentPath: "\(home.appendingPathComponent(".local/bin").path):/usr/bin")
+        #expect(healthy.isHealthy && healthy.cliOnPath && healthy.socketExists && healthy.socketReachable)
+
+        let unhealthy = setup.doctor(
+            expectedBinaryPath: bundled.path, linkDestination: link,
+            socketURL: home.appendingPathComponent("nope.sock"),
+            environmentPath: "/usr/bin")
+        #expect(!unhealthy.isHealthy && !unhealthy.cliOnPath && !unhealthy.socketExists && !unhealthy.socketReachable)
+
+        // Disconnect removes config, managed skills, and unlinks CLI when no clients remain.
+        let disconnected = try setup.disconnect(
+            target: .client(.antigravity), bundledBinaryPath: bundled.path, linkDestination: link)
+        #expect(disconnected.clients.first?.result == "removed")
+        #expect(disconnected.cliLink == .missing)
+        #expect(!fm.fileExists(atPath: home.appendingPathComponent(".gemini/config/skills/ohm/SKILL.md").path))
+        #expect(!fm.fileExists(atPath: home.appendingPathComponent(".agents/skills/ohm/SKILL.md").path))
+
+        // Broken target config prevents connect from leaving a dangling CLI link behind.
+        let cursorConfig = home.appendingPathComponent(".cursor/mcp.json")
+        try fm.createDirectory(at: cursorConfig.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try "{ broken".write(to: cursorConfig, atomically: true, encoding: .utf8)
+        #expect(throws: ExternalAgentSetupError.self) {
+            try setup.connect(target: .client(.cursor), bundledBinaryPath: bundled.path, linkDestination: link)
+        }
+        #expect(setup.cliSymlinkHealth(at: link, expectedTarget: bundled.path) == .missing)
+        #expect(try String(contentsOf: cursorConfig, encoding: .utf8) == "{ broken")
     }
 
     // MARK: - Parsing
