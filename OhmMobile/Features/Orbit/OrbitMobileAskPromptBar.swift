@@ -530,7 +530,10 @@ struct OrbitMobilePromptOptions: View {
     private func clearingDragOnEnd<Content: View>(_ content: Content) -> some View {
         if #available(iOS 27.0, *) {
             content.onDragSessionUpdated { session in
-                if session.phase == .ended || session.phase == .dataTransferCompleted { endDrag() }
+                switch session.phase {
+                case .ended, .dataTransferCompleted: endDrag()
+                default: break
+                }
             }
         } else {
             content
