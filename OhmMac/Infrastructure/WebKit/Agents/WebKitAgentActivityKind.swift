@@ -61,8 +61,8 @@ struct WebKitAgentActivityKind: Decodable, Sendable {
         let entry = PageNetworkRequest(
             sequence: sequence, url: urlString, method: method, resourceType: resourceType, status: status,
             mimeType: nil, requestHeaders: [], responseHeaders: [],
-            started: message.start.map { Date(timeIntervalSince1970: $0 / 1000) } ?? Date(),
-            duration: max(0, message.duration ?? 0), bytes: Int64(max(0, message.bytes ?? 0)), failure: failure)
+            started: started(at: message.start), duration: amount(message.duration),
+            bytes: Int64(exactly: amount(message.bytes).rounded()) ?? 0, failure: failure)
         if let evicted = activity.network.append(entry) {
             activity.networkDropped += 1
             activity.sameOriginNetworkSequences.remove(evicted.sequence)
@@ -78,6 +78,9 @@ struct WebKitAgentActivityKind: Decodable, Sendable {
     }
 
     static let all: [WebKitAgentActivityKind] = [console, network, vital]
+
+    /// The latest time a page may give, in milliseconds since 1970, the last a script's own `Date` can hold.
+    private static let latestStart = 8.64e15
 
     // MARK: - Variables
 
@@ -103,6 +106,19 @@ struct WebKitAgentActivityKind: Decodable, Sendable {
                 in: container, debugDescription: "The observer posts no activity \(name).")
         }
         self = kind
+    }
+
+    // MARK: - Actions - Numbers
+
+    /// A length or size the page gave, or zero when it is no number, endless or negative.
+    private static func amount(_ value: Double?) -> Double {
+        value.flatMap { $0.isFinite && $0 > 0 ? $0 : nil } ?? 0
+    }
+
+    /// The time the page gave in milliseconds since 1970, or now when there is no such time.
+    private static func started(at milliseconds: Double?) -> Date {
+        guard let milliseconds, (0...latestStart).contains(milliseconds) else { return Date() }
+        return Date(timeIntervalSince1970: milliseconds / 1000)
     }
 
     // MARK: - Actions - Activity

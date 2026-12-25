@@ -21,7 +21,7 @@ public enum ProbeScript {
         """
 
     /// Shared isolated-world helper identifying password, payment (`cc-*`), OTP, `otpauth://`, and sensitive fields.
-    private static let sensitiveElementJSHelper = """
+    static let sensitiveElementJSHelper = """
         const SENSITIVE_HREF_RE = /^(?:otpauth:|apple-otpauth:|otpauth-migration:|apple-otpauth-migration:)/;
         const isSensitiveHref = (raw) => typeof raw === 'string' && SENSITIVE_HREF_RE.test(raw.trim().toLowerCase());
         const isElementLike = (n) => Boolean(n && n.nodeType === 1);
@@ -472,7 +472,9 @@ public enum ProbeScript {
         : extractSafeText(el, ownerWin);
         if (own) return own.slice(0, 120);
         const role = clean(el.getAttribute('role')).toLowerCase();
-        if (!isSensitiveElement(el) && (tag === 'button' || tag === 'a' || role === 'button' || role === 'link' || role === 'menuitem' || role === 'tab')) {
+        const holdsSecret = () => el.querySelector('[type="password"], [data-ohm-vault-filled], [autocomplete*="password"], [autocomplete="one-time-code"]') ||
+        Array.from(el.querySelectorAll('*')).some(isSensitiveElement);
+        if (!isSensitiveElement(el) && (tag === 'button' || tag === 'a' || role === 'button' || role === 'link' || role === 'menuitem' || role === 'tab') && !holdsSecret()) {
         const visibleText = clean(el.innerText);
         if (visibleText) return visibleText.slice(0, 120);
         }

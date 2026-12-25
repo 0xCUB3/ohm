@@ -83,8 +83,12 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
     var observed: [UUID: UUID] = [:]
     var consoleRead: [UUID: Int64] = [:]
     var networkRead: [UUID: Int64] = [:]
-    var devErrorConsoleCursor: [UUID: Int64] = [:]
-    var devErrorNetworkCursor: [UUID: Int64] = [:]
+    /// How far each tab's errors were told, in the document they were read from.
+    var devErrorCursors: [UUID: DevErrorCursor] = [:]
+    /// Tabs whose local dev page went on being watched after a turn, which that page may have ended since.
+    private var restingWatches: Set<UUID> = []
+    /// Agent scripts under way in each tab, which keep its page rendering.
+    private var evaluating: [UUID: Int] = [:]
     /// Engine pages and document tokens where custom agent scripts ran (kept in Swift so `.page` never sees a marker).
     private var customScriptDocuments: [UUID: Set<Int>] = [:]
     let hiddenCopies = OhmHiddenCopies()
@@ -136,9 +140,13 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
     /// Releases every tab Ask held at turn end (stops rendering and activity observation).
     func release() {
         isReleased = true
+        evaluating.removeAll()
         releaseRenderingHolds()
         for (tabID, pageID) in observed {
-            if shouldKeepTelemetryAlive(for: tabID) { continue }
+            if shouldKeepTelemetryAlive(for: tabID) {
+                restingWatches.insert(tabID)
+                continue
+            }
             if let page = agentEnginePage(tabID), page.id == pageID { page.observeActivity(false) }
             observed[tabID] = nil
             consoleRead[tabID] = nil
@@ -1313,6 +1321,12 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
             "The page navigated to a different origin during approval. Request approval again.")
         let targetPage = try validateCustomScriptTarget(
             tabID: tabID, expectedOrigin: expectedOrigin, blocked: blocked, originMismatch: originMismatch)
+        evaluating[tabID, default: 0] += 1
+        defer {
+            evaluating[tabID] = max(0, evaluating[tabID, default: 1] - 1)
+            if evaluating[tabID] == 0 { evaluating.removeValue(forKey: tabID) }
+            scheduleHoldIdleRelease(for: tabID)
+        }
         let documentToken = targetPage.committedNavigationCount
         customScriptDocuments[targetPage.enginePage.id, default: []].insert(documentToken)
         application.vault.beginCustomEvaluation(forTab: tabID, documentToken: documentToken)
@@ -1748,10 +1762,13 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
             held[tabID] = hold
         }
         if held[tabID] != nil { scheduleHoldIdleRelease(for: tabID) }
-        if observed[tabID] != enginePage.id, enginePage.observeActivity(true) {
+        let isWatched = observed[tabID] == enginePage.id
+        if !isWatched || restingWatches.contains(tabID), enginePage.observeActivity(true) {
             observed[tabID] = enginePage.id
-            consoleRead[tabID] = nil
-            networkRead[tabID] = nil
+            restingWatches.remove(tabID)
+            // A watch that went on since the last turn keeps how far it was read. One that starts again counts anew.
+            if !isWatched || enginePage.console(after: 0).messages.isEmpty { consoleRead[tabID] = nil }
+            if !isWatched || enginePage.network(after: 0).requests.isEmpty { networkRead[tabID] = nil }
         }
         return page
     }
@@ -1791,7 +1808,7 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
                 self.holdIdleTasks.removeValue(forKey: tabID)
                 return
             }
-            guard !self.isRunningScript else {
+            guard !self.isRunningScript, self.evaluating[tabID, default: 0] == 0 else {
                 self.scheduleHoldIdleRelease(for: tabID)
                 return
             }

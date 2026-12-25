@@ -4,6 +4,15 @@ import OhmCore
 import OhmPageProbe
 
 extension OhmOhmBrowserBridge {
+    // MARK: - Types
+
+    /// How far a document's errors were told: the last console message and request read of it.
+    struct DevErrorCursor {
+        let pageID: UUID
+        let navigationCount: Int
+        var place: BrowserPage.DevActivityPlace
+    }
+
     // MARK: - Static Variables
 
     private static let maxNewDevErrors = 8
@@ -116,22 +125,25 @@ extension OhmOhmBrowserBridge {
     }
 
     /// Reads distinct uncaught errors, hydration mismatches, and failed/5xx same-origin requests
-    /// recorded on `tabID` since the previous `newDevErrors(for:)` call.
+    /// recorded on the document `tabID` shows since the previous `newDevErrors(for:)` call, on local dev pages alone.
     func newDevErrors(for tabID: UUID) async -> [String] {
-        guard !browser.isPrivateBrowsing,
-            let page = hiddenCopies.page(tabID) ?? application.pages.residentPage(ofTab: tabID),
-            !page.isPrivateBrowsing
+        guard shouldKeepTelemetryAlive(for: tabID), let page = application.pages.residentPage(ofTab: tabID)
         else { return [] }
 
         let enginePage = page.enginePage
-        let consoleLog = enginePage.console(after: devErrorConsoleCursor[tabID] ?? 0)
-        let networkLog = enginePage.network(after: devErrorNetworkCursor[tabID] ?? 0)
-        if let lastConsole = consoleLog.messages.last {
-            devErrorConsoleCursor[tabID] = lastConsole.sequence
+        let told = devErrorCursors[tabID].flatMap {
+            $0.pageID == enginePage.id && $0.navigationCount == page.committedNavigationCount ? $0 : nil
         }
-        if let lastNetwork = networkLog.requests.last {
-            devErrorNetworkCursor[tabID] = lastNetwork.sequence
-        }
+        // What an earlier document met is not this one's.
+        var cursor =
+            told
+            ?? DevErrorCursor(
+                pageID: enginePage.id, navigationCount: page.committedNavigationCount, place: page.devDocumentStart)
+        let consoleLog = enginePage.console(after: cursor.place.message)
+        let networkLog = enginePage.network(after: cursor.place.request)
+        cursor.place.message = consoleLog.messages.last?.sequence ?? cursor.place.message
+        cursor.place.request = networkLog.requests.last?.sequence ?? cursor.place.request
+        devErrorCursors[tabID] = cursor
         guard !consoleLog.messages.isEmpty || !networkLog.requests.isEmpty else { return [] }
 
         let knownSecrets = application.vault.recentSecrets(forTab: tabID)
@@ -179,8 +191,9 @@ extension OhmOhmBrowserBridge {
         else { return nil }
 
         let enginePage = page.enginePage
-        let consoleLog = enginePage.console(after: consoleRead[tabID] ?? 0)
-        let networkLog = enginePage.network(after: networkRead[tabID] ?? 0)
+        let start = page.devDocumentStart
+        let consoleLog = enginePage.console(after: max(start.message, consoleRead[tabID] ?? 0))
+        let networkLog = enginePage.network(after: max(start.request, networkRead[tabID] ?? 0))
         let knownSecrets = application.vault.recentSecrets(forTab: tabID)
         let pageOrigin = page.live.url.flatMap(URL.init(string:)).flatMap(ProbeScript.originString(for:))?.lowercased()
 
@@ -233,8 +246,7 @@ extension OhmOhmBrowserBridge {
     }
 
     func clearDevToolsCursors(for tabID: UUID) {
-        devErrorConsoleCursor.removeValue(forKey: tabID)
-        devErrorNetworkCursor.removeValue(forKey: tabID)
+        devErrorCursors.removeValue(forKey: tabID)
     }
 
     // MARK: - Actions - Helpers

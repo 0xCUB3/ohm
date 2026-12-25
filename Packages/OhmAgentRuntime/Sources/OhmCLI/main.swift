@@ -352,6 +352,9 @@ struct OhmCLI {
         guard parsed.positional.count == 1, !parsed.positional[0].hasPrefix("-") else { fail(usage, code: 2) }
         let tabID = parsed.positional[0]
         let reply = callTool("browser_close", command: "close", arguments: ["tabID": tabID], target: target)
+        guard OhmJSON.parseObject(reply)?["ok"] as? Bool == true else {
+            fail("ohm close: Ohm didn't close tab \(tabID).")
+        }
         print(parsed.has("--json") ? reply : "Closed tab \(tabID).")
     }
 

@@ -314,8 +314,104 @@ struct PageDevToolsTests {
         #expect(secondTeardown == false)
     }
 
+    // MARK: - Element inspection
+
+    @Test("Bounds no page could have are left out, as NaN, infinite, negative or huge ones")
+    func implausibleBounds() throws {
+        func bounds(_ x: Double, _ y: Double, _ width: Double, _ height: Double) -> PageDevToolsBounds? {
+            let raw = PageDevToolsInspection(
+                found: true, bounds: PageDevToolsBounds(x: x, y: y, width: width, height: height))
+            return PageDevToolsScript.sanitizeInspection(raw).bounds
+        }
+        #expect(bounds(-40, 90_000, 320, 48) != nil)
+        for value in [Double.nan, .infinity, -.infinity, 1e300, -1e300] {
+            #expect(bounds(value, 0, 10, 10) == nil)
+            #expect(bounds(0, value, 10, 10) == nil)
+            #expect(bounds(0, 0, value, 10) == nil)
+            #expect(bounds(0, 0, 10, value) == nil)
+        }
+        #expect(bounds(0, 0, -1, 10) == nil)
+
+        let far: [String: Any] = ["x": 0, "y": 0, "width": 1e300, "height": 10]
+        let inspection: [String: Any] = [
+            "found": true, "classes": [], "ownerStack": [], "styles": [:], "isPasswordOrVaultMasked": false,
+            "bounds": ["x": NSNull(), "y": 0, "width": 10, "height": 10],
+        ]
+        let pick = try #require(
+            PageDevToolsScript.parsePick(
+                from: ["status": "picked", "continuePicking": false, "crop": far, "inspection": inspection]))
+        #expect(pick.crop == nil && pick.inspection?.found == true && pick.inspection?.bounds == nil)
+    }
+
+    @Test("What a secret field, something in one, or a field Vault filled holds is in nothing an inspection says")
+    @MainActor
+    func sensitiveInspection() async throws {
+        let host = TestWebView()
+        await host.load(
+            """
+            <!doctype html><html><body>
+              <div data-ohm-sensitive title="hush-title"><section><b id="inside" data-note="hush-note">hush-inside</b></section></div>
+              <form id="form"><label for="plain">Email</label><input id="plain">
+                <p>Hello</p><p id="otp-code">hush-code</p><input id="filled" value="hush-filled"></form>
+              <button id="buy" @click="go()">Buy</button>
+            </body></html>
+            """)
+        // Vault marks what it fills in the isolated world alone.
+        _ = try await host.exec(
+            """
+            globalThis.__ohmVaultFilledElements = new WeakSet([document.getElementById('filled')]);
+            return true;
+            """, world: Self.agentWorld)
+        func inspect(_ selector: String) async throws -> (PageDevToolsInspection, String) {
+            let raw = try await host.eval(
+                PageDevToolsScript.inspectElementScript(selector: selector), world: Self.agentWorld)
+            let inspection = try #require(PageDevToolsScript.parseInspection(from: raw))
+            return (inspection, String(decoding: try JSONEncoder().encode(inspection), as: UTF8.self))
+        }
+
+        for selector in ["#inside", "#otp-code", "#filled"] {
+            let (inspection, text) = try await inspect(selector)
+            #expect(inspection.isSensitive && inspection.isPasswordOrVaultMasked, "\(selector)")
+            #expect(inspection.accessibleName == "[REDACTED]", "\(selector)")
+            #expect(!text.contains("hush"), "\(selector)")
+        }
+        let (form, text) = try await inspect("#form")
+        #expect(!form.isSensitive && form.isPasswordOrVaultMasked)
+        #expect(form.accessibleName?.contains("Hello") == true && !text.contains("hush"))
+        let (button, _) = try await inspect("#buy")
+        #expect(!button.isSensitive && !button.isPasswordOrVaultMasked && button.accessibleName == "Buy")
+    }
+
+    @Test("Without a folder to check a source against, only its name is told")
+    func sourcesWithoutFolder() {
+        func shown(_ file: String) -> String? {
+            PageDevToolsInspection(found: true, source: PageDevToolsSource(file: file, line: 3))
+                .withoutLocalPaths().source?.file
+        }
+        #expect(shown("/Users/me/app/src/App.tsx") == "App.tsx")
+        #expect(shown("../../me/App.tsx") == "App.tsx")
+        #expect(shown("C:\\me\\App.tsx") == "App.tsx")
+        #expect(shown("src/App.tsx") == "src/App.tsx")
+        let whole = PageDevToolsInspection(
+            found: true,
+            ownerStack: [PageDevToolsOwnerFrame(name: "App", source: PageDevToolsSource(file: "/me/App.tsx"))],
+            sourceMapURL: "http://localhost:3000/@fs/me/App.tsx.map"
+        ).withoutLocalPaths()
+        #expect(whole.ownerStack.first?.source?.file == "App.tsx" && whole.sourceMapURL == nil)
+    }
+
+    @Test("An address keeps no name, password or secret parameter")
+    func addresses() {
+        #expect(
+            PageDevToolsScript.sanitizeAddress("http://me:hush@localhost:3000/a?id=4&csrf_token=hush&page=2#code=hush")
+                == "http://localhost:3000/a?id=4&csrf_token=[REDACTED]&page=2#code=[REDACTED]")
+        let plain = "https://example.com/a?q=tokens"
+        #expect(PageDevToolsScript.sanitizeAddress(plain) == plain)
+    }
+
     // MARK: - Element picker
 
+    @MainActor private static let agentWorld = WKContentWorld.world(name: "Ohm.Agent")
     private static let pickerPage = """
         <!doctype html>
         <html><body style="margin:0">
@@ -329,21 +425,39 @@ struct PageDevToolsTests {
             for (const type of ['pointerdown', 'mousedown', 'mouseup', 'click', 'keydown', 'contextmenu']) {
               document.addEventListener(type, () => seen.push(type), true);
             }
-            window.send = (type, x, y, more = {}) => (document.elementFromPoint(x, y) || document.body).dispatchEvent(
-              new (type === 'keydown' ? KeyboardEvent : MouseEvent)(
-                type, { bubbles: true, cancelable: true, composed: true, clientX: x, clientY: y, ...more }));
-            window.isClean = () => !document.getElementById('ohm-dev-picker-host')
-              && !globalThis[Symbol.for('ohm.devPickerController')];
+            document.getElementById('buy').__reactFiber$a = {
+              type: { name: 'BuyButton' }, _debugSource: { fileName: '/repo/src/Buy.tsx', lineNumber: 7 }
+            };
           </script>
         </body></html>
+        """
+    private static let sendJS = """
+        const send = (type, x, y, more = {}) => (document.elementFromPoint(x, y) || document.body).dispatchEvent(
+          new (type === 'keydown' ? KeyboardEvent : MouseEvent)(
+            type, { bubbles: true, cancelable: true, composed: true, clientX: x, clientY: y, ...more }));
         """
 
     /// Starts the picker, runs `events` once it is up, and answers what the person picked.
     @MainActor
-    private func pick(in host: TestWebView, _ events: String) async throws -> PageDevToolsPick? {
+    private func pick(
+        in host: TestWebView, _ events: String, session: UUID? = nil
+    ) async throws -> PageDevToolsPick? {
+        let picker = PageDevToolsScript.pickElementScript(session: session ?? UUID(), takesScriptedEvents: true)
         let raw = try await host.exec(
-            "const answer = \(PageDevToolsScript.pickElementScript()); \(events); return await answer;")
+            "\(Self.sendJS) const answer = \(picker); \(events); return await answer;", world: Self.agentWorld)
         return PageDevToolsScript.parsePick(from: raw)
+    }
+
+    /// Whether nothing of a picker is left in either world.
+    @MainActor
+    private func isClean(_ host: TestWebView) async throws -> Bool {
+        let script = """
+            !document.getElementById('ohm-dev-picker-host')
+              && !Object.getOwnPropertyNames(globalThis).some((name) => name.startsWith('__ohmDevPicker_'))
+            """
+        let isPageClean = try await host.eval(script) as? Bool
+        let isAgentClean = try await host.eval(script, world: Self.agentWorld) as? Bool
+        return isPageClean == true && isAgentClean == true
     }
 
     @Test("A click picks what is under it, whatever its size or state, and the page neither sees it nor keeps a trace")
@@ -358,12 +472,55 @@ struct PageDevToolsTests {
         #expect(button.inspection?.bounds?.width == 12)
         #expect(button.crop == PageDevToolsBounds(x: 92, y: 92, width: 28, height: 28))
 
+        // The page's own world is asked for the component alone, by the way to the element.
+        #expect(button.inspection?.componentName == nil)
+        let path = try #require(button.path)
+        let component = try #require(
+            PageDevToolsScript.parseInspection(
+                from: try await host.eval(PageDevToolsScript.frameworkScript(path: path, tag: "button"))))
+        #expect(component.componentName == "BuyButton" && component.selector == nil)
+        let joined = button.inspection?.joined(with: component)
+        #expect(joined?.source?.file == "/repo/src/Buy.tsx" && joined?.id == "buy")
+        let other = try await host.eval(PageDevToolsScript.frameworkScript(path: path, tag: "div"))
+        #expect(PageDevToolsScript.parseInspection(from: other) == nil)
+
         let frame = try #require(try await pick(in: host, "send('click', 420, 120)"))
         #expect(frame.inspection?.tag == "iframe")
 
-        #expect(try await host.eval("isClean() && seen.length === 0") as? Bool == true)
-        _ = try await host.exec("send('click', 104, 160); return true;")
+        #expect(try await isClean(host))
+        #expect(try await host.eval("seen.length === 0") as? Bool == true)
+        _ = try await host.exec("\(Self.sendJS) send('click', 104, 160); return true;")
         #expect(try await host.eval("seen.join()") as? String == "click")
+    }
+
+    @Test("The page can neither click for the person nor find or replace the picker")
+    @MainActor
+    func pickerIgnoresThePage() async throws {
+        let host = TestWebView()
+        await host.load(Self.pickerPage)
+        let session = UUID()
+        let picker = PageDevToolsScript.pickElementScript(session: session)
+        let cancel = PageDevToolsScript.cancelPickingScript(session: session)
+        _ = try await host.exec(
+            "globalThis['__ohmDevPicker_\(session.uuidString)'] = { next: () => ({ status: 'picked' }) }; return true;")
+        _ = try await host.exec(
+            "globalThis.answer = null; \(picker).then((pick) => { answer = pick; }); return true;",
+            world: Self.agentWorld)
+
+        _ = try await host.exec(
+            """
+            \(Self.sendJS)
+            send('pointermove', 104, 104);
+            send('click', 104, 104);
+            window.dispatchEvent(new MouseEvent('click', { clientX: 104, clientY: 104 }));
+            for (const key of ['Enter', 'Escape']) send('keydown', 104, 104, { key });
+            return true;
+            """)
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(try await host.eval("answer === null", world: Self.agentWorld) as? Bool == true)
+        #expect(try await host.eval(cancel, world: Self.agentWorld) as? Bool == true)
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(try await host.eval("answer.status", world: Self.agentWorld) as? String == "cancelled")
     }
 
     @Test("Shift-clicks answer in order and keep the picker until a plain click")
@@ -371,13 +528,15 @@ struct PageDevToolsTests {
     func pickerKeepsPicking() async throws {
         let host = TestWebView()
         await host.load(Self.pickerPage)
+        let session = UUID()
 
         let first = try #require(
-            try await pick(in: host, "send('click', 104, 104, { shiftKey: true }); send('click', 250, 200)"))
+            try await pick(
+                in: host, "send('click', 104, 104, { shiftKey: true }); send('click', 250, 200)", session: session))
         #expect(first.inspection?.id == "buy" && first.continuePicking)
-        let second = try #require(try await pick(in: host, ""))
+        let second = try #require(try await pick(in: host, "", session: session))
         #expect(second.inspection?.id == "outer" && !second.continuePicking)
-        #expect(try await host.eval("isClean()") as? Bool == true)
+        #expect(try await isClean(host))
     }
 
     @Test("Arrow keys walk to the parent and back, and Escape, a right-click or Ohm ends the picker without a trace")
@@ -394,14 +553,18 @@ struct PageDevToolsTests {
             in: host, "send('pointermove', 104, 104); const keys = ['[', '[', ']', ']', 'Enter']; \(press)")
         #expect(child?.inspection?.id == "buy")
 
+        let session = UUID()
+        let cancel = PageDevToolsScript.cancelPickingScript(session: session)
         let kept = try await pick(
-            in: host, "send('click', 104, 104, { shiftKey: true }); const keys = ['Escape']; \(press)")
+            in: host, "send('click', 104, 104, { shiftKey: true }); const keys = ['Escape']; \(press)",
+            session: session)
         #expect(kept?.inspection?.id == "buy")
-        #expect(try await pick(in: host, "")?.status == .cancelled)
+        #expect(try await pick(in: host, "", session: session)?.status == .cancelled)
         #expect(try await pick(in: host, "send('contextmenu', 104, 104)")?.status == .cancelled)
-        #expect(try await pick(in: host, PageDevToolsScript.cancelPickingScript())?.status == .cancelled)
-        #expect(try await host.eval("isClean() && seen.length === 0") as? Bool == true)
-        #expect(try await host.eval(PageDevToolsScript.cancelPickingScript()) as? Bool == false)
+        #expect(try await pick(in: host, cancel, session: session)?.status == .cancelled)
+        #expect(try await isClean(host))
+        #expect(try await host.eval("seen.length === 0") as? Bool == true)
+        #expect(try await host.eval(cancel, world: Self.agentWorld) as? Bool == false)
     }
 
     @Test("A point answers its element, and a password anywhere on the page keeps every picture back")
@@ -409,15 +572,23 @@ struct PageDevToolsTests {
     func pickAtPoint() async throws {
         let host = TestWebView()
         await host.load(Self.pickerPage)
-        let script = PageDevToolsScript.pickElementScript(atX: 250, y: 200)
+        func pick() async throws -> PageDevToolsPick? {
+            let script = PageDevToolsScript.pickElementScript(atX: 250, y: 200)
+            return PageDevToolsScript.parsePick(from: try await host.eval(script, world: Self.agentWorld))
+        }
 
-        let open = try #require(PageDevToolsScript.parsePick(from: try await host.eval(script)))
+        let open = try #require(try await pick())
         #expect(open.inspection?.id == "outer" && open.crop != nil)
         _ = try await host.exec(
-            "document.body.insertAdjacentHTML('beforeend', '<input type=password value=hunter2>'); return true;")
-        let guarded = try #require(PageDevToolsScript.parsePick(from: try await host.eval(script)))
+            """
+            const field = document.createElement('div');
+            field.attachShadow({ mode: 'open' }).innerHTML = '<input type=password value=hunter2>';
+            document.body.append(field);
+            return true;
+            """)
+        let guarded = try #require(try await pick())
         #expect(guarded.inspection?.id == "outer" && guarded.crop == nil)
-        #expect(try await host.eval("isClean()") as? Bool == true)
+        #expect(try await isClean(host))
     }
 
     @Test("A highlight finds its element, goes by itself, and says when the element is gone")

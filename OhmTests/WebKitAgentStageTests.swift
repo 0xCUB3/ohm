@@ -606,6 +606,7 @@ final class WebKitAgentStageTests: XCTestCase {
         XCTAssertTrue(agents.hold(HoldPageRendering(pageID: page.id, held: true, width: 800, height: 600)))
 
         try await Task.sleep(for: .milliseconds(1200))
+        for _ in 0..<120 where agents.isActing(in: page.id) { try await Task.sleep(for: .milliseconds(25)) }
         XCTAssertTrue(agents.hasStage(for: page.id))
         XCTAssertNotNil(webView.window)
 
@@ -642,6 +643,130 @@ final class WebKitAgentStageTests: XCTestCase {
         // Subsequent tool access transparently re-acquires the hold.
         _ = try bridge.page(tabID)
         XCTAssertTrue(bridge.hasRenderingHold(for: tabID))
+    }
+
+    func testAHoldLetGoDuringInputKeepsTheStageUntilTheInputEnds() async throws {
+        let binding = WebKitEngineBinding()
+        let webView = BrowserDesktopWebView(frame: .zero, configuration: WKWebViewConfiguration())
+        let page = WebKitEnginePage(
+            id: UUID(), profileID: UUID(), webView: webView, contentRuleLists: [], ownsUserContentController: true)
+        binding.pages[page.id] = .init(value: page)
+        let agents = binding.enginePages.agents
+        defer { agents.leave(page) }
+
+        XCTAssertTrue(agents.hold(HoldPageRendering(pageID: page.id, held: true, width: 800, height: 600)))
+        XCTAssertTrue(agents.hover(HoverPage(pageID: page.id, inputID: UUID(), point: PagePoint(x: 10, y: 10))))
+        XCTAssertTrue(agents.isActing(in: page.id))
+        XCTAssertTrue(agents.hold(HoldPageRendering(pageID: page.id, held: false, width: 0, height: 0)))
+        XCTAssertTrue(agents.hasStage(for: page.id))
+        XCTAssertNotNil(webView.window)
+
+        // The stage goes with the input, well before the ten seconds one of its own would have.
+        for _ in 0..<160 where agents.isActing(in: page.id) { try await Task.sleep(for: .milliseconds(25)) }
+        XCTAssertFalse(agents.isActing(in: page.id))
+        XCTAssertFalse(agents.hasStage(for: page.id))
+        XCTAssertNil(webView.window)
+    }
+
+    func testALongScriptKeepsItsPageRenderingUntilItEnds() async throws {
+        let app = try BrowserMacApplication()
+        let bridge = OhmOhmBrowserBridge(application: app)
+        bridge.renderingHoldIdleTimeout = .milliseconds(80)
+        defer { bridge.release() }
+        let server = try await OhmHiddenCopyTests.Server(html: "<title>Slow</title><p>Slow</p>")
+        defer { server.listener.cancel() }
+        let tabID = try await bridge.openTab(url: server.url, background: true).id
+
+        let running = Task {
+            try await bridge.evaluateScript(
+                tabID: tabID, expression: "await new Promise((done) => setTimeout(() => done('over'), 900))")
+        }
+        try await Task.sleep(for: .milliseconds(500))
+        XCTAssertTrue(bridge.hasRenderingHold(for: tabID))
+        let result = try await running.value
+        XCTAssertEqual(result, "over")
+        for _ in 0..<80 where bridge.hasRenderingHold(for: tabID) { try await Task.sleep(for: .milliseconds(25)) }
+        XCTAssertFalse(bridge.hasRenderingHold(for: tabID))
+    }
+
+    func testALocalPagesWatchKeepsToItsDocumentAndEndsWhenThePageLeaves() async throws {
+        let app = try BrowserMacApplication()
+        // Local dev pages are watched for Ask alone.
+        app.ohm.activate()
+        let bridge = OhmOhmBrowserBridge(application: app)
+        defer { bridge.release() }
+        let server = try await OhmHiddenCopyTests.Server(html: "<p>Local</p>")
+        defer { server.listener.cancel() }
+        let space = try XCTUnwrap(app.browser.shownSpace)
+        let tabID = try XCTUnwrap(app.browser.openNewTab(url: server.url, in: space.id, selecting: true))
+        let page = try bridge.page(tabID)
+        func waitUntil(_ what: String, _ isTrue: () -> Bool) async throws {
+            for _ in 0..<200 where !isTrue() { try await Task.sleep(for: .milliseconds(25)) }
+            XCTAssertTrue(isTrue(), what)
+        }
+        func fail(_ message: String) async throws {
+            _ = try await page.webView.evaluateJavaScript("setTimeout(() => { throw new Error('\(message)') }); 1")
+        }
+        func isKept(_ message: String) -> Bool {
+            page.enginePage.console(after: 0).messages.contains { $0.text.contains(message) }
+        }
+        try await waitUntil("the local page commits") { page.committedNavigationCount == 1 && !page.live.isLoading }
+        XCTAssertTrue(bridge.shouldKeepTelemetryAlive(for: tabID))
+
+        // An error the first document met is never told of the second.
+        try await fail("first-document")
+        try await waitUntil("the first error is kept") { isKept("first-document") }
+        page.webView.load(URLRequest(url: server.url))
+        try await waitUntil("the second document commits") {
+            page.committedNavigationCount == 2 && !page.live.isLoading
+        }
+        try await fail("second-document")
+        try await waitUntil("the second error is kept") { isKept("second-document") }
+        let told = await bridge.newDevErrors(for: tabID)
+        XCTAssertTrue(told.contains { $0.contains("second-document") }, "\(told)")
+        XCTAssertFalse(told.contains { $0.contains("first-document") }, "\(told)")
+        let again = await bridge.newDevErrors(for: tabID)
+        XCTAssertEqual(again, [])
+
+        // The turn ends, the page goes on being watched for being local, and stops once it goes elsewhere.
+        bridge.release()
+        XCTAssertNil(page.agentDesk)
+        XCTAssertTrue(isKept("second-document"))
+        page.webView.loadHTMLString("<p>Outside</p>", baseURL: URL(string: "https://outside.example/"))
+        try await waitUntil("the outside page commits") {
+            page.committedNavigationCount == 3 && !page.live.isLoading
+        }
+        try await fail("outside-unwatched")
+        try await Task.sleep(for: .milliseconds(300))
+        XCTAssertEqual(page.enginePage.console(after: 0).messages.map(\.text), [])
+        let outside = await bridge.newDevErrors(for: tabID)
+        XCTAssertEqual(outside, [])
+
+        // An agent that comes back watches again.
+        bridge.begin()
+        _ = try bridge.page(tabID)
+        try await fail("outside-watched")
+        try await waitUntil("the agent's own watch starts again") { isKept("outside-watched") }
+    }
+
+    func testNumbersAPageMakesUpAreKeptWithinWhatFits() throws {
+        func kept(_ numbers: String) throws -> PageNetworkRequest {
+            let posted = Data(#"{"kind":"network","url":"http://localhost/a",\#(numbers)}"#.utf8)
+            let message = try JSONDecoder().decode(WebKitAgentActivityMessage.self, from: posted)
+            var activity = WebKitPageAgents.Activity()
+            message.kind.keep(message, in: &activity)
+            return try XCTUnwrap(activity.network.filter { _ in true }.first)
+        }
+        for number in ["1e300", "-1e300", "9223372036854775808"] {
+            let request = try kept(#""bytes":\#(number),"start":\#(number),"duration":-1"#)
+            XCTAssertEqual(request.bytes, 0, number)
+            XCTAssertEqual(request.duration, 0, number)
+            XCTAssertLessThan(abs(request.started.timeIntervalSinceNow), 60, number)
+        }
+        let plain = try kept(#""bytes":12.4,"start":1000,"duration":3"#)
+        XCTAssertEqual(plain.bytes, 12)
+        XCTAssertEqual(plain.duration, 3)
+        XCTAssertEqual(plain.started, Date(timeIntervalSince1970: 1))
     }
 
     private func answer(_ webView: WKWebView) async throws -> [Any] {

@@ -1324,11 +1324,12 @@ struct BrowserAskElement: Identifiable, Hashable, Sendable, Codable {
 
     // MARK: - Actions - Sources
 
-    /// Keeps only sources that are files in `folder`, by their place there.
+    /// Keeps only sources that are files in `folder`, by their place there, or without one only their files' names.
     func located(in folder: String?) -> BrowserAskElement {
-        guard let folder else { return self }
         var element = self
-        element.inspection = PageDevToolsScript.sanitizeInspection(inspection, workspaceRoot: folder)
+        element.inspection =
+            folder.map { PageDevToolsScript.sanitizeInspection(inspection, workspaceRoot: $0) }
+            ?? inspection.withoutLocalPaths()
         return element
     }
 
@@ -1341,11 +1342,16 @@ struct BrowserAskElement: Identifiable, Hashable, Sendable, Codable {
     }
 
     private func written(onThisMac: Bool) -> String {
+        // A source found in the chat's folder is relative to it by now, and any other tells no place on this Mac.
+        let inspection = inspection.withoutLocalPaths()
         let owners = inspection.ownerStack.map { owner in
             owner.name + (Self.written(owner.source).map { " (\($0))" } ?? "")
         }
-        let box = inspection.bounds.map {
-            "\(Int($0.width.rounded())) × \(Int($0.height.rounded())) at (\(Int($0.x.rounded())), \(Int($0.y.rounded())))"
+        let box = inspection.bounds.flatMap { bounds -> String? in
+            let numbers = [bounds.width, bounds.height, bounds.x, bounds.y]
+                .compactMap { Int(exactly: $0.rounded()) }
+            guard numbers.count == 4 else { return nil }
+            return "\(numbers[0]) × \(numbers[1]) at (\(numbers[2]), \(numbers[3]))"
         }
         let isFlex = inspection.styles["display"]?.contains("flex") == true
         let styles = inspection.styles.filter { key, value in
@@ -1355,7 +1361,8 @@ struct BrowserAskElement: Identifiable, Hashable, Sendable, Codable {
         let contrast = inspection.contrast.map {
             "\($0.ratio):1, \($0.foreground) on \($0.background), WCAG AA \($0.aa ? "passes" : "fails")"
         }
-        let page = address.map { $0 + (onThisMac ? tabID.map { " [tabID: \($0.uuidString)]" } ?? "" : "") }
+        let tab = onThisMac ? tabID.map { " [tabID: \($0.uuidString)]" } ?? "" : ""
+        let page = address.map { PageDevToolsScript.sanitizeAddress($0) + tab }
         let lines: [(String, String?)] = [
             ("Page", page),
             ("Component", inspection.componentName.map { $0 + (inspection.framework.map { " (\($0))" } ?? "") }),
@@ -1370,8 +1377,8 @@ struct BrowserAskElement: Identifiable, Hashable, Sendable, Codable {
             ("HTML", inspection.outerHTML),
         ]
         return
-            (["[Picked Element] \(Self.oneLine(title))"]
-            + lines.compactMap { label, value in value.map { "\(label): \(Self.oneLine($0))" } })
+            (["[Picked Element] \(Self.safeLine(title))"]
+            + lines.compactMap { label, value in value.map { "\(label): \(Self.safeLine($0))" } })
             .joined(separator: "\n")
     }
 
@@ -1379,9 +1386,9 @@ struct BrowserAskElement: Identifiable, Hashable, Sendable, Codable {
         source.map { $0.file + ($0.line.map { ":\($0)" } ?? "") }
     }
 
-    /// A page's words on one line, so they can't pass for lines of Ohm's own.
-    private static func oneLine(_ text: String) -> String {
-        text.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+    /// A page's words on one line, so they can't pass for lines of Ohm's own, and without any credential.
+    private static func safeLine(_ text: String) -> String {
+        SecretRedactor.redact(text.split(whereSeparator: \.isWhitespace).joined(separator: " "))
     }
 }
 

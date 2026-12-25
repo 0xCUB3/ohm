@@ -1586,14 +1586,19 @@ public actor AgentToolDispatcher {
             throw Self.invalid("browser_inspect requires 'ref', 'selector', or both 'x' and 'y'")
         }
         let raw = try await bridge.inspectElement(tabID: tabID, ref: ref, selector: selector, x: x, y: y)
-        let clean = PageDevToolsScript.sanitizeInspection(raw)
+        // No folder is known here to check a source against, so none is given as a file's place on this Mac.
+        let clean = PageDevToolsScript.sanitizeInspection(raw).withoutLocalPaths()
         let tabURL = await resolveTabURLString(tabID: tabID, bridge: bridge)
         recordReadOrigin(Self.strictCanonicalOrigin(forURLString: tabURL))
         return try encodeCodable(clean)
     }
     private func attachingNewErrors(_ payload: inout [String: Any], tabID: UUID, bridge: any OhmBrowserBridge) async {
         let errors = await bridge.newDevErrors(for: tabID).map(Self.redactTelemetry)
-        if !errors.isEmpty { payload["newErrors"] = errors }
+        guard !errors.isEmpty else { return }
+        payload["newErrors"] = errors
+        // The page wrote these, as it does what `browser_console` reads.
+        let tabURL = await resolveTabURLString(tabID: tabID, bridge: bridge)
+        recordReadOrigin(Self.strictCanonicalOrigin(forURLString: tabURL))
     }
     private func executeNetwork(args: [String: Any]) async throws -> String {
         let (bridge, tabID) = try await tabToUse(from: args)
@@ -1617,7 +1622,7 @@ public actor AgentToolDispatcher {
             if let resourceType = entry.resourceType {
                 item[verbose ? "resourceType" : "type"] = resourceType
             }
-            if let durationMs = entry.durationMs { item["durationMs"] = durationMs }
+            if let durationMs = entry.durationMs, durationMs.isFinite { item["durationMs"] = durationMs }
             if verbose {
                 item["timestampMs"] = Self.integerMs(entry.timestampMs)
                 if let mimeType = entry.mimeType { item["mimeType"] = mimeType }
@@ -2512,7 +2517,8 @@ public actor AgentToolDispatcher {
         return output
     }
     private static func integerMs(_ value: Double) -> Int64 {
-        value.isFinite ? Int64(value.rounded()) : 0
+        // Nil for NaN, an infinity and anything past what fits.
+        Int64(exactly: value.rounded()) ?? 0
     }
     private func encodeTelemetry(
         _ entries: [[String: Any]], tabID: UUID, bridge: any OhmBrowserBridge

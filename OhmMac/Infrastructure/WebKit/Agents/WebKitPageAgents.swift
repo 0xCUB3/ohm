@@ -193,6 +193,8 @@ final class WebKitPageAgents {
     var adHocStageIdleTimeout: Duration = .seconds(10)
     private var stages: [UUID: WebKitAgentStage] = [:]
     private var explicitStageHoldIDs: Set<UUID> = []
+    /// Pages whose hold was let go while input was under way, which keep their stage until it ends.
+    private var stagesEndingWithInput: Set<UUID> = []
     private var adHocStageReleaseTasks: [UUID: Task<Void, Never>] = [:]
     private var acting: [UUID: Int] = [:]
     private var lastPointerPoints: [UUID: PagePoint] = [:]
@@ -641,7 +643,8 @@ final class WebKitPageAgents {
             let pageID = request.pageID
             urlObservations[pageID] = page.webView.observe(\.url, options: [.new]) { [weak self, weak page] _, _ in
                 Task { @MainActor [weak self, weak page] in
-                    guard let self, let page else { return }
+                    // The page may have stopped being observed since its address changed.
+                    guard let self, let page, self.urlObservations[pageID] != nil else { return }
                     self.activities[pageID]?.pageOrigin = page.webView.url.flatMap(ProbeScript.originString(for:))
                     self.syncLoopbackTelemetry(for: page)
                 }
@@ -674,11 +677,16 @@ final class WebKitPageAgents {
         guard request.held else {
             explicitStageHoldIDs.remove(request.pageID)
             adHocStageReleaseTasks.removeValue(forKey: request.pageID)?.cancel()
-            stages.removeValue(forKey: request.pageID)?.end()
+            if isActing(in: request.pageID), stages[request.pageID] != nil {
+                stagesEndingWithInput.insert(request.pageID)
+            } else {
+                stages.removeValue(forKey: request.pageID)?.end()
+            }
             return pages.page(request.pageID) != nil
         }
         guard let page = pages.page(request.pageID), request.width >= 1, request.height >= 1 else { return false }
         explicitStageHoldIDs.insert(request.pageID)
+        stagesEndingWithInput.remove(request.pageID)
         adHocStageReleaseTasks.removeValue(forKey: request.pageID)?.cancel()
         if stages[request.pageID] == nil {
             stages[request.pageID] = WebKitAgentStage(
@@ -691,6 +699,7 @@ final class WebKitPageAgents {
 
     func leave(_ page: WebKitEnginePage) {
         explicitStageHoldIDs.remove(page.id)
+        stagesEndingWithInput.remove(page.id)
         adHocStageReleaseTasks.removeValue(forKey: page.id)?.cancel()
         stages.removeValue(forKey: page.id)?.end()
         stopObserving(page)
@@ -722,7 +731,11 @@ final class WebKitPageAgents {
             try? await Task.sleep(for: .seconds(1))
             guard let self, let count = acting[pageID] else { return }
             acting[pageID] = count > 1 ? count - 1 : nil
-            if acting[pageID] == nil, stages[pageID] != nil, !explicitStageHoldIDs.contains(pageID) {
+            guard acting[pageID] == nil else { return }
+            if stagesEndingWithInput.remove(pageID) != nil {
+                adHocStageReleaseTasks.removeValue(forKey: pageID)?.cancel()
+                stages.removeValue(forKey: pageID)?.end()
+            } else if stages[pageID] != nil, !explicitStageHoldIDs.contains(pageID) {
                 scheduleAdHocStageRelease(for: pageID)
             }
         }

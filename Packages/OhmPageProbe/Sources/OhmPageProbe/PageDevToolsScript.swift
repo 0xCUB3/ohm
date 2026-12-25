@@ -13,6 +13,16 @@ public struct PageDevToolsSource: Codable, Sendable, Hashable {
         self.line = line
         self.column = column
     }
+
+    /// Itself inside whatever folder it is in, or only its name when it says where on a disk it is or leaves the folder.
+    var withoutLocalPath: PageDevToolsSource {
+        let parts = file.split(whereSeparator: { $0 == "/" || $0 == "\\" })
+        let isDrive = parts.first?.hasSuffix(":") == true
+        guard let name = parts.last,
+            file.hasPrefix("/") || file.hasPrefix("\\") || file.hasPrefix("~") || isDrive || parts.contains("..")
+        else { return self }
+        return PageDevToolsSource(file: String(name), line: line, column: column)
+    }
 }
 
 public struct PageDevToolsOwnerFrame: Codable, Sendable, Hashable {
@@ -26,10 +36,22 @@ public struct PageDevToolsOwnerFrame: Codable, Sendable, Hashable {
 }
 
 public struct PageDevToolsBounds: Codable, Sendable, Hashable {
+    private static let maxLength = 100_000.0
+    private static let maxOffset = 1_000_000.0
+
     public let x: Double
     public let y: Double
     public let width: Double
     public let height: Double
+
+    /// Itself, or nil when no page could lay an element out there.
+    var plausible: PageDevToolsBounds? {
+        let lengths = 0...Self.maxLength
+        let offsets = -Self.maxOffset...Self.maxOffset
+        // A range holds neither NaN nor an infinity.
+        return lengths.contains(width) && lengths.contains(height) && offsets.contains(x) && offsets.contains(y)
+            ? self : nil
+    }
 
     public init(x: Double, y: Double, width: Double, height: Double) {
         self.x = x
@@ -88,10 +110,10 @@ public struct PageDevToolsInspection: Codable, Sendable, Hashable {
     public let tag: String?
     public let id: String?
     public let classes: [String]
-    public let componentName: String?
-    public let framework: String?
-    public let source: PageDevToolsSource?
-    public let ownerStack: [PageDevToolsOwnerFrame]
+    public private(set) var componentName: String?
+    public private(set) var framework: String?
+    public private(set) var source: PageDevToolsSource?
+    public private(set) var ownerStack: [PageDevToolsOwnerFrame]
     public let testID: String?
     public let selector: String?
     public let outerHTML: String?
@@ -100,8 +122,11 @@ public struct PageDevToolsInspection: Codable, Sendable, Hashable {
     public let role: String?
     public let accessibleName: String?
     public let contrast: PageDevToolsContrast?
+    /// Something in the element was masked, itself or what it holds.
     public let isPasswordOrVaultMasked: Bool
-    public let sourceMapURL: String?
+    /// The element, or one it lies in, holds a password, a code, a token or what Vault filled.
+    public let isSensitive: Bool
+    public private(set) var sourceMapURL: String?
     public let error: String?
 
     public init(
@@ -110,7 +135,8 @@ public struct PageDevToolsInspection: Codable, Sendable, Hashable {
         ownerStack: [PageDevToolsOwnerFrame] = [], testID: String? = nil, selector: String? = nil,
         outerHTML: String? = nil, bounds: PageDevToolsBounds? = nil, styles: [String: String] = [:],
         role: String? = nil, accessibleName: String? = nil, contrast: PageDevToolsContrast? = nil,
-        isPasswordOrVaultMasked: Bool = false, sourceMapURL: String? = nil, error: String? = nil
+        isPasswordOrVaultMasked: Bool = false, isSensitive: Bool = false, sourceMapURL: String? = nil,
+        error: String? = nil
     ) {
         self.found = found
         self.tag = tag
@@ -129,8 +155,55 @@ public struct PageDevToolsInspection: Codable, Sendable, Hashable {
         self.accessibleName = accessibleName
         self.contrast = contrast
         self.isPasswordOrVaultMasked = isPasswordOrVaultMasked
+        self.isSensitive = isSensitive
         self.sourceMapURL = sourceMapURL
         self.error = error
+    }
+
+    /// Leaves out bounds that make no sense, and takes an element saved before `isSensitive` for what its mask says.
+    public init(from decoder: any Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        found = try values.decode(Bool.self, forKey: .found)
+        tag = try values.decodeIfPresent(String.self, forKey: .tag)
+        id = try values.decodeIfPresent(String.self, forKey: .id)
+        classes = try values.decode([String].self, forKey: .classes)
+        componentName = try values.decodeIfPresent(String.self, forKey: .componentName)
+        framework = try values.decodeIfPresent(String.self, forKey: .framework)
+        source = try values.decodeIfPresent(PageDevToolsSource.self, forKey: .source)
+        ownerStack = try values.decode([PageDevToolsOwnerFrame].self, forKey: .ownerStack)
+        testID = try values.decodeIfPresent(String.self, forKey: .testID)
+        selector = try values.decodeIfPresent(String.self, forKey: .selector)
+        outerHTML = try values.decodeIfPresent(String.self, forKey: .outerHTML)
+        bounds = (try? values.decodeIfPresent(PageDevToolsBounds.self, forKey: .bounds))?.plausible
+        styles = try values.decode([String: String].self, forKey: .styles)
+        role = try values.decodeIfPresent(String.self, forKey: .role)
+        accessibleName = try values.decodeIfPresent(String.self, forKey: .accessibleName)
+        contrast = try values.decodeIfPresent(PageDevToolsContrast.self, forKey: .contrast)
+        isPasswordOrVaultMasked = try values.decode(Bool.self, forKey: .isPasswordOrVaultMasked)
+        isSensitive = try values.decodeIfPresent(Bool.self, forKey: .isSensitive) ?? isPasswordOrVaultMasked
+        sourceMapURL = try values.decodeIfPresent(String.self, forKey: .sourceMapURL)
+        error = try values.decodeIfPresent(String.self, forKey: .error)
+    }
+
+    /// The same element with the component `framework` found for it in the page's own world.
+    public func joined(with framework: PageDevToolsInspection) -> PageDevToolsInspection {
+        var joined = self
+        joined.componentName = framework.componentName
+        joined.framework = framework.framework
+        joined.source = framework.source ?? source
+        joined.ownerStack = framework.ownerStack
+        joined.sourceMapURL = framework.sourceMapURL
+        return joined
+    }
+
+    /// The same element with each source that no folder vouches for down to its file's name.
+    public func withoutLocalPaths() -> PageDevToolsInspection {
+        var shown = self
+        shown.source = source?.withoutLocalPath
+        shown.ownerStack = ownerStack.map { PageDevToolsOwnerFrame(name: $0.name, source: $0.source?.withoutLocalPath) }
+        // Vite serves files outside its root by their whole path.
+        if sourceMapURL?.contains("/@fs/") == true { shown.sourceMapURL = nil }
+        return shown
     }
 }
 
@@ -146,15 +219,18 @@ public struct PageDevToolsPick: Codable, Sendable, Hashable {
     public let continuePicking: Bool
     /// The part of the view that shows the element, or nil when nothing there may be pictured.
     public let crop: PageDevToolsBounds?
+    /// The way to the element from the document's root, by which the page's own world finds it again.
+    public let path: [PageDevToolsDOMStep]?
     public let inspection: PageDevToolsInspection?
 
     public init(
         status: Status, continuePicking: Bool = false, crop: PageDevToolsBounds? = nil,
-        inspection: PageDevToolsInspection? = nil
+        path: [PageDevToolsDOMStep]? = nil, inspection: PageDevToolsInspection? = nil
     ) {
         self.status = status
         self.continuePicking = continuePicking
         self.crop = crop
+        self.path = path
         self.inspection = inspection
     }
 }
@@ -186,6 +262,13 @@ public enum PageDevToolsScript {
         "minified react error #423",
         "minified react error #425",
     ]
+
+    /// Names of address parameters whose values are secrets, for a regular expression in Swift or JavaScript.
+    private static let secretParameters =
+        #"(?:[\w.-]*(?:token|secret|passw(?:or)?d|api[_-]?key|signature|credential)|key|code|auth|authorization|"#
+        + #"session|session_?id|sid|cookie|sig|bearer|jwt|otp)"#
+    private static let secretParameterRx = try! NSRegularExpression(
+        pattern: #"([?&#;]"# + secretParameters + #"=)[^&#;\s"']*"#, options: .caseInsensitive)
 
     private static let unsafeSchemes = ["javascript:", "data:", "vbscript:", "blob:"]
 
@@ -263,6 +346,21 @@ public enum PageDevToolsScript {
         return cleaned
     }
 
+    /// `address` without the name and password it may carry, and with the values of secret parameters redacted.
+    public static func sanitizeAddress(_ address: String) -> String {
+        var clean = address
+        if var parts = URLComponents(string: address), parts.user != nil || parts.password != nil {
+            parts.user = nil
+            parts.password = nil
+            // An address that can't be written again without them is not written at all.
+            clean = parts.string ?? SecretRedactor.placeholder
+        }
+        clean = secretParameterRx.stringByReplacingMatches(
+            in: clean, range: NSRange(location: 0, length: clean.utf16.count),
+            withTemplate: "$1\(SecretRedactor.placeholder)")
+        return SecretRedactor.redact(clean)
+    }
+
     /// Resolves `raw` relative to `workspaceRoot` and returns a safe relative path only if it stays inside the root.
     public static func resolveWorkspacePath(_ raw: String, workspaceRoot: String) -> String? {
         guard let normalized = normalizeSourcePath(raw) else { return nil }
@@ -336,6 +434,15 @@ public enum PageDevToolsScript {
             return scrubbed.count > maxOuterHTMLChars ? String(scrubbed.prefix(maxOuterHTMLChars)) : scrubbed
         }
 
+        let safeContrast = raw.contrast.flatMap { contrast -> PageDevToolsContrast? in
+            guard (1...21).contains(contrast.ratio), let foreground = scrub(contrast.foreground, limit: 64),
+                let background = scrub(contrast.background, limit: 64)
+            else { return nil }
+            return PageDevToolsContrast(
+                ratio: contrast.ratio, foreground: foreground, background: background, aa: contrast.aa,
+                aaLarge: contrast.aaLarge, aaa: contrast.aaa)
+        }
+
         return PageDevToolsInspection(
             found: raw.found,
             tag: scrub(raw.tag, limit: 48),
@@ -348,12 +455,14 @@ public enum PageDevToolsScript {
             testID: scrub(raw.testID, limit: 160),
             selector: scrub(raw.selector, limit: 800),
             outerHTML: safeHTML,
-            bounds: raw.bounds,
+            bounds: raw.bounds?.plausible,
             styles: cleanStyles,
             role: scrub(raw.role, limit: 64),
-            accessibleName: scrub(raw.accessibleName, limit: 240),
-            contrast: raw.contrast,
+            accessibleName: raw.isSensitive
+                ? raw.accessibleName.map { _ in SecretRedactor.placeholder } : scrub(raw.accessibleName, limit: 240),
+            contrast: safeContrast,
             isPasswordOrVaultMasked: raw.isPasswordOrVaultMasked,
+            isSensitive: raw.isSensitive,
             sourceMapURL: safeMapURL,
             error: scrub(raw.error, limit: 300))
     }
@@ -368,7 +477,7 @@ public enum PageDevToolsScript {
         return sanitizeInspection(decoded, knownSecrets: knownSecrets, workspaceRoot: workspaceRoot)
     }
 
-    /// Reads what `pickElementScript()` or `pickElementScript(atX:y:)` answered, sanitized as an inspection is.
+    /// Reads what `pickElementScript(session:)` or `pickElementScript(atX:y:)` answered, sanitized as an inspection is.
     public static func parsePick(
         from raw: Any?, knownSecrets: [String] = [], workspaceRoot: String? = nil
     ) -> PageDevToolsPick? {
@@ -380,7 +489,8 @@ public enum PageDevToolsScript {
         guard let inspection = pick.inspection, inspection.found else { return nil }
         return PageDevToolsPick(
             status: .picked, continuePicking: pick.continuePicking,
-            crop: inspection.isPasswordOrVaultMasked ? nil : pick.crop,
+            crop: inspection.isPasswordOrVaultMasked || inspection.isSensitive ? nil : pick.crop?.plausible,
+            path: pick.path,
             inspection: sanitizeInspection(inspection, knownSecrets: knownSecrets, workspaceRoot: workspaceRoot))
     }
 
@@ -395,6 +505,24 @@ public enum PageDevToolsScript {
     }
 
     // MARK: - Actions - Scripts
+
+    /// The way from the document's root to an element, through open shadow roots, or null once it is cut off from it.
+    private static let pathToJS = """
+        const pathTo = (el) => {
+          const steps = [];
+          let cur = el;
+          while (cur && cur !== document.documentElement) {
+            const parent = cur.parentNode;
+            if (!parent) return null;
+            const shadow = parent.nodeType === 11 && Boolean(parent.host);
+            const index = Array.prototype.indexOf.call(parent.children || [], cur);
+            if (index < 0) return null;
+            steps.unshift({ index, shadow });
+            cur = shadow ? parent.host : parent;
+          }
+          return steps;
+        };
+        """
 
     /// Runs in `.agent` world to resolve a snapshot `ref` to a zero-mutation DOM path for `.page`-world inspection.
     public static func resolveRefPathScript(ref: String) -> String {
@@ -420,31 +548,9 @@ public enum PageDevToolsScript {
           if (el.ownerDocument && el.ownerDocument !== document) {
             return { ok: false, crossOrigin: true, error: 'Cannot inspect elements inside cross-origin frames.' };
           }
-          const steps = [];
-          let cur = el;
-          while (cur && cur !== document.documentElement) {
-            const parent = cur.parentNode;
-            if (!parent) break;
-            if (parent.nodeType === 11 && parent.host) {
-              const kids = parent.children || [];
-              let idx = -1;
-              for (let i = 0; i < kids.length; i++) {
-                if (kids[i] === cur) { idx = i; break; }
-              }
-              if (idx < 0) return { ok: false, error: 'Could not locate element in shadow root.' };
-              steps.unshift({ index: idx, shadow: true });
-              cur = parent.host;
-              continue;
-            }
-            const kids = parent.children || [];
-            let idx = -1;
-            for (let i = 0; i < kids.length; i++) {
-              if (kids[i] === cur) { idx = i; break; }
-            }
-            if (idx < 0) return { ok: false, error: 'Could not locate element in document.' };
-            steps.unshift({ index: idx, shadow: false });
-            cur = parent;
-          }
+          \(pathToJS)
+          const steps = pathTo(el);
+          if (!steps) return { ok: false, error: 'Could not locate element in document.' };
           const rect = el.getBoundingClientRect();
           const off = viewportOffsetForFrameChain(entry.frameChain);
           return {
@@ -467,6 +573,21 @@ public enum PageDevToolsScript {
         inspectorScript(
             ref: ref, selector: selector, x: x, y: y, pathSteps: pathSteps,
             running: "return inspectElement(resolveTarget());")
+    }
+
+    /// Reads only what component made the element at `path`, which the page's own world alone knows, as an inspection to
+    /// `joined(with:)` another. Null when the document no longer has a `tag` there.
+    public static func frameworkScript(path: [PageDevToolsDOMStep], tag: String) -> String {
+        inspectorScript(
+            pathSteps: path,
+            running: """
+                const el = STEPS.length ? resolveTarget() : null;
+                if (!el || el.tagName.toLowerCase() !== \(ProbeScript.encodeJSONString(tag))) return null;
+                const found = inspectFramework(el);
+                return found && {
+                  found: true, classes: [], styles: {}, isPasswordOrVaultMasked: false, isSensitive: false, ...found
+                };
+                """)
     }
 
     /// The inspector's functions around `body`, which decides what to inspect and when.
@@ -511,7 +632,7 @@ public enum PageDevToolsScript {
                 out = out.replace(/\\bxox[abposr]-[A-Za-z0-9-]{10,}/g, '[REDACTED]');
                 out = out.replace(/\\b(?:AKIA|ASIA)[0-9A-Z]{16}\\b/g, '[REDACTED]');
                 out = out.replace(/\\b(Bearer|Basic)\\s+[A-Za-z0-9._~+\\/=-]{16,}/gi, '$1 [REDACTED]');
-                out = out.replace(/([?&](?:token|key|api_?key|access_token|refresh_token|id_token|code|secret|password|passwd|auth|session|cookie|sig|signature|client_secret)=)[^&#\\s"']*/gi, '$1[REDACTED]');
+                out = out.replace(/([?&#;]\(secretParameters)=)[^&#;\\s"']*/gi, '$1[REDACTED]');
                 return out;
               };
 
@@ -775,48 +896,61 @@ public enum PageDevToolsScript {
                 };
               };
 
-              const isSensitiveNode = (node) => {
-                if (!node || node.nodeType !== 1) return false;
-                if (node.hasAttribute('data-ohm-vault-filled')) return true;
-                const tag = node.tagName.toLowerCase();
-                if (tag === 'input') {
-                  const t = (node.getAttribute('type') || node.type || '').toLowerCase();
-                  if (t === 'password') return true;
-                  const ac = (node.getAttribute('autocomplete') || '').toLowerCase();
-                  if (/current-password|new-password|one-time-code|cc-number|cc-csc|cc-exp/.test(ac)) return true;
-                  const nm = ((node.getAttribute('name') || '') + ' ' + (node.getAttribute('id') || '')).toLowerCase();
-                  if (/password|passwd|secret|token|api[-_]?key|cvv|cvc|ssn/.test(nm)) return true;
+              \(ProbeScript.sensitiveElementJSHelper)
+              const SECRET_FIELD_RE = /secret|token|api[-_]?key/i;
+              const isSensitiveNode = (node) => isSensitiveElement(node) || (isElementLike(node) &&
+                /^(input|textarea|select)$/i.test(node.tagName) &&
+                (SECRET_FIELD_RE.test(node.getAttribute('name') || '') || SECRET_FIELD_RE.test(node.id || '')));
+              // Whether `el` or anything it lies in, through shadow roots, holds a secret.
+              const isWithinSensitive = (el) => {
+                for (let cur = el; cur; cur = cur.parentElement || cur.getRootNode()?.host) {
+                  if (isSensitiveNode(cur)) return true;
                 }
                 return false;
               };
 
-              const redactHTML = (el) => {
-                let masked = isSensitiveNode(el);
-                const clone = el.cloneNode(true);
-                const check = (node) => {
-                  if (!node || node.nodeType !== 1) return;
-                  if (isSensitiveNode(node)) {
-                    masked = true;
-                    if (node.hasAttribute('value')) node.setAttribute('value', '[REDACTED]');
-                    if (node.hasAttribute('data-ohm-vault-filled')) node.textContent = '[REDACTED]';
-                  }
-                  for (const attr of Array.from(node.attributes || [])) {
-                    const name = attr.name.toLowerCase();
-                    if (/^(data-token|data-secret|data-api-?key|data-auth)/.test(name)) {
-                      masked = true;
-                      node.setAttribute(attr.name, '[REDACTED]');
-                    } else if (attr.value) {
-                      const red = redactText(attr.value);
-                      if (red !== attr.value) node.setAttribute(attr.name, red);
-                    }
-                  }
-                  for (const child of Array.from(node.children || [])) check(child);
+              const REDACTED = '[REDACTED]';
+              // The words in `root` up to `limit`, less those of anything that holds a secret.
+              const safeText = (root, limit = 240) => {
+                let text = '';
+                const read = (node) => {
+                  if (text.length > limit * 2) return;
+                  if (node.nodeType === 3) { text += node.data.replace(/\\s+/g, ' '); return; }
+                  if (node.nodeType !== 1 || /^(script|style|noscript|template|textarea)$/i.test(node.tagName)) return;
+                  if (isSensitiveNode(node)) { text += ' ' + REDACTED + ' '; return; }
+                  for (const child of node.childNodes) read(child);
                 };
-                check(clone);
-                if (isSensitiveNode(el) && clone.tagName.toLowerCase() === 'input') {
-                  clone.setAttribute('value', '[REDACTED]');
-                }
-                let html = redactText(clone.outerHTML || '');
+                if (root) isWithinSensitive(root) ? text = REDACTED : read(root);
+                return cleanStr(redactText(text), limit);
+              };
+
+              // Vault marks elements, not copies of them, so the element and its copy are walked side by side. The copy
+              // belongs to a document that runs nothing.
+              const redactHTML = (el) => {
+                let masked = false;
+                const copied = document.implementation.createHTMLDocument('').importNode(el, true);
+                const walk = (real, copy, isSecret) => {
+                  if (isSecret) masked = true;
+                  for (const attribute of Array.from(copy.attributes)) {
+                    const { name, value } = attribute;
+                    const isNamedSecret = /^data-(token|secret|api-?key|auth)/i.test(name);
+                    if (isNamedSecret) masked = true;
+                    const isKept = isSecret ? /^(type|name|id|class|role|autocomplete)$/i.test(name) : !isNamedSecret;
+                    const clean = isKept ? redactText(value) : REDACTED;
+                    if (clean !== value) attribute.value = clean;
+                  }
+                  if (isSecret) {
+                    if (copy.childNodes.length) copy.textContent = REDACTED;
+                    return;
+                  }
+                  copy.content?.replaceChildren?.();
+                  const copies = Array.from(copy.children);
+                  Array.from(real.children).forEach((child, index) => {
+                    if (copies[index]) walk(child, copies[index], isSensitiveNode(child));
+                  });
+                };
+                walk(el, copied, isWithinSensitive(el));
+                let html = redactText(copied.outerHTML || '');
                 if (html.length > MAX_HTML) html = html.slice(0, MAX_HTML - 1) + '…';
                 return { html, masked };
               };
@@ -915,29 +1049,16 @@ public enum PageDevToolsScript {
               };
 
               const inferAccessibleName = (el) => {
-                const aria = cleanStr(el.getAttribute('aria-label'), 240);
-                if (aria) return aria;
-                const lby = el.getAttribute('aria-labelledby');
-                if (lby) {
-                  const txt = lby.split(/\\s+/).map((id) => document.getElementById(id)?.textContent || '').join(' ');
-                  const clean = cleanStr(txt, 240);
-                  if (clean) return clean;
-                }
+                if (isWithinSensitive(el)) return REDACTED;
+                const said = (name) => cleanStr(redactText(el.getAttribute(name) || ''), 240);
+                const labelledBy = (el.getAttribute('aria-labelledby') || '').split(/\\s+/).filter(Boolean)
+                  .map((id) => safeText(document.getElementById(id)) || '').join(' ');
+                let label = null;
                 if (el.id) {
-                  try {
-                    const label = document.querySelector('label[for="' + cssEscape(el.id) + '"]');
-                    if (label) {
-                      const clean = cleanStr(label.textContent, 240);
-                      if (clean) return clean;
-                    }
-                  } catch (_) {}
+                  try { label = document.querySelector('label[for="' + cssEscape(el.id) + '"]'); } catch (_) {}
                 }
-                if (isSensitiveNode(el)) return '[REDACTED]';
-                const alt = cleanStr(el.getAttribute('alt'), 240);
-                if (alt) return alt;
-                const title = cleanStr(el.getAttribute('title'), 240);
-                if (title) return title;
-                return cleanStr(el.textContent, 240);
+                return said('aria-label') || cleanStr(labelledBy, 240) || safeText(label) || said('alt') ||
+                  said('title') || safeText(el);
               };
 
               const inspectFramework = (el) => inspectReact(el) || inspectSvelte(el) || inspectVue(el);
@@ -945,7 +1066,7 @@ public enum PageDevToolsScript {
               const inspectElement = (el) => {
                 if (!el) {
                   return {
-                    found: false, classes: [], ownerStack: [], styles: {}, isPasswordOrVaultMasked: false,
+                    found: false, classes: [], ownerStack: [], styles: {}, isPasswordOrVaultMasked: false, isSensitive: false,
                     error: 'Target element not found.'
                   };
                 }
@@ -1003,6 +1124,7 @@ public enum PageDevToolsScript {
                   accessibleName: inferAccessibleName(el),
                   contrast: computeContrast(el, cs),
                   isPasswordOrVaultMasked: masked,
+                  isSensitive: isWithinSensitive(el),
                   sourceMapURL: fw?.sourceMapURL || null
                 };
               };
@@ -1013,33 +1135,49 @@ public enum PageDevToolsScript {
     }
 
     /// Lets the person point at an element, and answers the next one they pick as a `PageDevToolsPick`.
-    /// A click picks and ends the picker. A Shift-click picks and keeps it, and running this again waits for the
-    /// next. It draws in a closed shadow root and leaves nothing in the page once it ends.
-    public static func pickElementScript() -> String {
-        inspectorScript(running: overlayJS + pickingJS + pickerJS)
+    /// A click picks and ends the picker. A Shift-click picks and keeps it, and running this again for the same
+    /// `session` waits for the next. It draws in a closed shadow root and leaves nothing in the page once it ends.
+    ///
+    /// Run it in the `.agent` world, where the page's scripts can neither find it nor change what it calls. Events
+    /// cross worlds, so it takes only those the person made.
+    public static func pickElementScript(session: UUID) -> String {
+        pickElementScript(session: session, takesScriptedEvents: false)
     }
 
-    /// Answers the element at a point of the view, as the picker would, without showing anything.
+    /// `takesScriptedEvents` lets a test point and click without a window.
+    static func pickElementScript(session: UUID, takesScriptedEvents: Bool) -> String {
+        inspectorScript(
+            running: """
+                const KEY = \(pickerKey(session));
+                const TAKES_SCRIPTED = \(takesScriptedEvents);
+
+                """ + overlayJS + pathToJS + "\n" + pickingJS + pickerJS)
+    }
+
+    /// Answers the element at a point of the view, as the picker would, without showing anything. For the `.agent` world.
     public static func pickElementScript(atX x: Double, y: Double) -> String {
         guard x.isFinite, y.isFinite else { return "({ status: 'cancelled', continuePicking: false })" }
         return inspectorScript(
-            running: pickingJS + """
+            running: pathToJS + "\n" + pickingJS + """
                 const el = hit(\(x) / viewScale() + viewLeft(), \(y) / viewScale() + viewTop(), null);
                 return el ? picked(el, false) : cancelled;
                 """)
     }
 
-    /// Ends the picker from outside the page, as Escape does from inside it.
-    public static func cancelPickingScript() -> String {
+    /// Ends the picker of `session` from outside the page, as Escape does from inside it.
+    public static func cancelPickingScript(session: UUID) -> String {
         """
         (() => {
-          const picker = globalThis[Symbol.for('ohm.devPickerController')];
+          const picker = globalThis[\(pickerKey(session))];
           if (!picker || typeof picker.cancel !== 'function') return false;
           picker.cancel();
           return true;
         })()
         """
     }
+
+    /// Where one session's picker waits for its next turn, a name no script can guess and define first.
+    private static func pickerKey(_ session: UUID) -> String { "'__ohmDevPicker_\(session.uuidString)'" }
 
     /// Outlines the element `selector` names for a moment, bringing it into view first. False when it is gone.
     public static func highlightElementScript(selector: String) -> String {
@@ -1150,12 +1288,24 @@ public enum PageDevToolsScript {
           return found;
         };
 
+        // Whether `root`, with its open shadow roots and the frames that can be read, shows a secret someone put there.
+        const showsSecret = (root) => {
+          for (const node of root.querySelectorAll('*')) {
+            const isMarked = node.matches('[data-ohm-vault-filled], [data-ohm-sensitive]');
+            const isField = /^(input|textarea|select)$/i.test(node.tagName) && node.type !== 'hidden';
+            if ((isMarked || (isField && node.value)) && isSensitiveNode(node)) return true;
+            if (node.shadowRoot && showsSecret(node.shadowRoot)) return true;
+            if (/^i?frame$/i.test(node.tagName)) {
+              try { if (node.contentDocument && showsSecret(node.contentDocument)) return true; } catch (_) {}
+            }
+          }
+          return false;
+        };
+
         // The part of the view that shows `el`, unless a password or another secret is on the page with it.
         const cropOf = (el, inspection) => {
-          if (inspection.isPasswordOrVaultMasked) return null;
-          for (const node of document.querySelectorAll('input, [data-ohm-vault-filled]')) {
-            if (isSensitiveNode(node) && (node.value || node.hasAttribute('data-ohm-vault-filled'))) return null;
-          }
+          if (inspection.isPasswordOrVaultMasked || inspection.isSensitive) return null;
+          if (globalThis.__ohmVaultDocumentFilled === true || showsSecret(document)) return null;
           const words = el.innerText || el.textContent || '';
           if (redactText(words) !== words) return null;
           const rect = el.getBoundingClientRect();
@@ -1172,7 +1322,7 @@ public enum PageDevToolsScript {
 
         const picked = (el, continuePicking) => {
           const inspection = inspectElement(el);
-          return { status: 'picked', continuePicking, crop: cropOf(el, inspection), inspection };
+          return { status: 'picked', continuePicking, crop: cropOf(el, inspection), path: pathTo(el), inspection };
         };
 
         """#
@@ -1180,7 +1330,6 @@ public enum PageDevToolsScript {
     /// The picker. A clear shield takes the pointer, so frames and disabled controls can be picked, the page sees no
     /// hover or click, and the wheel is handed to what lies under it.
     private static let pickerJS = #"""
-        const KEY = Symbol.for('ohm.devPickerController');
         if (globalThis[KEY]) return globalThis[KEY].next();
 
         const still = matchMedia('(prefers-reduced-motion: reduce)').matches;
@@ -1218,14 +1367,10 @@ public enum PageDevToolsScript {
         let isShown = false;
 
         const label = (el) => {
-          const found = inspectFramework(el);
-          if (found?.componentName) {
-            const file = (found.source?.file || '').split(/[?#]/)[0].split('/').pop();
-            const line = found.framework !== 'vue' && found.source?.line ? ':' + found.source.line : '';
-            return file ? `${found.componentName} · ${file}${line}` : found.componentName;
-          }
+          const tag = el.tagName.toLowerCase();
+          if (isWithinSensitive(el)) return `<${tag}>`;
           const first = (el.getAttribute('class') || '').split(/\s+/).find((word) => word && word.length < 40);
-          return '<' + el.tagName.toLowerCase() + (el.id ? '#' + el.id : first ? '.' + first : '') + '>';
+          return redactText(`<${tag}${first ? '.' + first : ''}${el.id ? '#' + el.id : ''}>`);
         };
 
         const hide = () => {
@@ -1369,8 +1514,10 @@ public enum PageDevToolsScript {
         };
 
         const listen = (types, handle) => {
+          // The page can send any event itself, and such a one is the page's alone.
+          const take = (event) => { if (event.isTrusted || TAKES_SCRIPTED) handle(event); };
           for (const type of types) {
-            window.addEventListener(type, handle, { capture: true, passive: false, signal: listening.signal });
+            window.addEventListener(type, take, { capture: true, passive: false, signal: listening.signal });
           }
         };
         const track = (event) => {

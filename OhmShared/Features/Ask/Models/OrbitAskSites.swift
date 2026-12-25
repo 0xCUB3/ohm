@@ -18,7 +18,7 @@ final class OrbitAskSites {
 
     /// The icon of each site looked for, by host, and nil for one Ohm has none of.
     private(set) var icons: [String: FaviconAssets.Image?] = [:]
-    /// Bumps only when a real site icon becomes available, so prose blocks only rebuild when an icon actually arrives.
+    /// Bumps only when a real site icon arrives or goes, so prose blocks only rebuild when a mark of theirs changes.
     private(set) var iconRevision = 0
     @ObservationIgnored private weak var core: OhmKernel?
     @ObservationIgnored private let isLocked: (SpaceModel) -> Bool
@@ -48,6 +48,13 @@ final class OrbitAskSites {
         names.removeAll()
     }
 
+    /// Forgets every icon once a new `host` would be one too many, and has prose that shows one drop its mark.
+    private func makeRoom(for host: String) {
+        guard icons[host] == nil, icons.count >= Self.iconLimit else { return }
+        if icons.values.contains(where: { $0 != nil }) { iconRevision += 1 }
+        icons.removeAll()
+    }
+
     // MARK: - Actions - Icons
 
     static func host(of url: URL) -> String? {
@@ -59,7 +66,7 @@ final class OrbitAskSites {
     func want(_ host: String) {
         guard icons[host].flatMap(\.self) == nil else { return }
         if let live = iconOfTab(for: host) {
-            if icons[host] == nil, icons.count >= Self.iconLimit { icons.removeAll() }
+            makeRoom(for: host)
             icons[host] = .some(live)
             iconRevision += 1
             return
@@ -96,7 +103,7 @@ final class OrbitAskSites {
                     icon = await BrowserSiteIconStore.shared.keptIcon(of: host).map(FaviconAssets.Image.init)
                 }
                 if icon != nil { wanted.remove(host) }
-                if icons[host] == nil, icons.count >= Self.iconLimit { icons.removeAll() }
+                makeRoom(for: host)
                 let hadRealIcon = icons[host].flatMap(\.self) != nil
                 if icons[host] != .some(icon) {
                     icons[host] = .some(icon)
