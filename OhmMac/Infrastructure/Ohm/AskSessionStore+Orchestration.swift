@@ -42,7 +42,7 @@ extension AskSessionStore {
             }
             return AgentOrchestratorMacInfo(
                 deviceID: host.id?.uuidString, name: host.name, isLocal: host.isLocal,
-                isReachable: host.isReachable, providers: list)
+                isReachable: host.isReachable, providers: list, load: host.load)
         }
         return .init(
             currentProvider: selection.providerID, currentModel: selection.modelID, currentEffort: selection.effortID,
@@ -64,8 +64,27 @@ extension AskSessionStore {
             }
             return localHost
         }
-        let targetUUID = UUID(uuidString: trimmed)
         let lower = trimmed.lowercased()
+        if lower == "auto" {
+            let candidates = hosts.map {
+                AgentOrchestratorMacInfo(
+                    deviceID: $0.id?.uuidString, name: $0.name, isLocal: $0.isLocal,
+                    isReachable: $0.isReachable, providers: [], load: $0.load)
+            }
+            if let picked = AgentOrchestratorMacInfo.selectAuto(from: candidates),
+                let host = hosts.first(where: { $0.id?.uuidString == picked.deviceID && $0.isLocal == picked.isLocal })
+            {
+                return host
+            }
+            guard
+                let fallback = hosts.first(where: { $0.isLocal && $0.isReachable })
+                    ?? hosts.first(where: \.isReachable)
+            else {
+                throw AgentDelegationError.macNotFoundOrUnreachable("auto")
+            }
+            return fallback
+        }
+        let targetUUID = UUID(uuidString: trimmed)
         let match = hosts.first { host in
             if let targetUUID, host.id == targetUUID { return true }
             if host.isLocal, lower == "local" || lower == "this mac" { return true }
