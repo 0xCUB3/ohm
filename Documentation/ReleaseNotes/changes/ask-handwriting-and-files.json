@@ -1,0 +1,16 @@
+{
+  "entries": [
+    {
+      "id": "ask-open-mac-chat-files-on-ios",
+      "category": "new",
+      "platforms": ["ios"],
+      "message": "Files linked from replies on a paired Mac, including relative PDF links with page numbers, now download with progress and open in PDFKit or Quick Look."
+    },
+    {
+      "id": "ask-ipad-handwriting-scratchpad",
+      "category": "new",
+      "platforms": ["ios"],
+      "message": "On iPad, Ask now offers a native PencilKit scratch pad below practice problems and from the composer, sending your drawing straight to your Mac."
+    }
+  ]
+}

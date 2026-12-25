@@ -44,7 +44,7 @@ final class OrbitAskTextView: OrbitAskPlatformTextView {
         self.shape = shape
         container = NSTextContainer(size: CGSize(width: 0, height: CGFloat.greatestFiniteMagnitude))
         container.lineFragmentPadding = 0
-        layout.allowsNonContiguousLayout = shape.isBox
+        layout.allowsNonContiguousLayout = true
         layout.addTextContainer(container)
         storage.addLayoutManager(layout)
         super.init(frame: .zero, textContainer: container)
@@ -56,18 +56,30 @@ final class OrbitAskTextView: OrbitAskPlatformTextView {
 
     // MARK: - Actions - Text
 
-    /// Shows `newer`, setting again only from the first part that isn't as it was.
+    /// Shows `newer`, setting again only from the first line that isn't as it was.
     func show(_ newer: [NSAttributedString]) {
         let same = zip(parts, newer).prefix { $0 === $1 || $0.isEqual(to: $1) }.count
         guard same < max(parts.count, newer.count) else { return }
-        let start = parts[..<same].reduce(0) { $0 + $1.length }
         let changed = NSMutableAttributedString()
         for part in newer[same...] { changed.append(part) }
-        let (old, new) = (storage.length - start, changed.string as NSString)
+        let lines = parts.indices.contains(same) ? Self.lines(startingBoth: parts[same], changed) : 0
+        changed.deleteCharacters(in: NSRange(location: 0, length: lines))
+        let start = parts[..<same].reduce(lines) { $0 + $1.length }
+        let oldLength = storage.length - start
         let kept =
-            pace == nil ? 0 : new.commonPrefix(with: (storage.string as NSString).substring(from: start)).utf16.count
+            pace == nil
+            ? 0
+            : Self.commonPrefixUTF16(storage.string as NSString, from: start, with: changed.string as NSString)
         storage.beginEditing()
-        storage.replaceCharacters(in: NSRange(location: start, length: storage.length - start), with: changed)
+        if kept == oldLength, oldLength > 0, changed.length > kept,
+            storage.attributedSubstring(from: NSRange(location: start, length: oldLength))
+                .isEqual(to: changed.attributedSubstring(from: NSRange(location: 0, length: kept)))
+        {
+            let tail = changed.attributedSubstring(from: NSRange(location: kept, length: changed.length - kept))
+            storage.replaceCharacters(in: NSRange(location: storage.length, length: 0), with: tail)
+        } else {
+            storage.replaceCharacters(in: NSRange(location: start, length: oldLength), with: changed)
+        }
         storage.endEditing()
         parts = newer
         sizes.removeAll()
@@ -78,18 +90,43 @@ final class OrbitAskTextView: OrbitAskPlatformTextView {
         (layout.found, layout.current) = ([], nil)
         if let pace {
             // Words set anew, as when a line becomes a heading, were there already.
-            let first = kept == old ? kept : max(kept, min(old, new.length))
-            layout.comeIn(NSRange(location: start + first, length: new.length - first))
-            pace.fadeIn(self)
+            let first = kept == oldLength ? kept : max(kept, min(oldLength, changed.length))
+            let added = NSRange(location: start + first, length: changed.length - first)
+            if added.length > 0 {
+                layout.comeIn(added)
+                pace.fadeIn(self)
+            }
         }
         textChanged()
+    }
+
+    /// How many letters the whole lines take that `older` and `newer` both start with, in the same look.
+    private static func lines(startingBoth older: NSAttributedString, _ newer: NSAttributedString) -> Int {
+        let oldString = older.string as NSString
+        let common = commonPrefixUTF16(oldString, from: 0, with: newer.string as NSString)
+        guard common > 0 else { return 0 }
+        let end = NSMaxRange(
+            oldString.range(of: "\n", options: .backwards, range: NSRange(location: 0, length: common)))
+        guard end > 0, end <= common else { return 0 }
+        let lines = NSRange(location: 0, length: end)
+        return older.attributedSubstring(from: lines).isEqual(to: newer.attributedSubstring(from: lines)) ? end : 0
+    }
+
+    private static func commonPrefixUTF16(_ older: NSString, from start: Int, with newer: NSString) -> Int {
+        let limit = min(older.length - start, newer.length)
+        var offset = 0
+        while offset < limit, older.character(at: start + offset) == newer.character(at: offset) {
+            offset += 1
+        }
+        return offset
     }
 
     /// The size of the text in `width`, or of as much of it as a box shows.
     func size(in width: CGFloat) -> CGSize {
         if let known = sizes[width] { return known }
         isMeasuring = true
-        container.size = CGSize(width: shape.wraps ? min(width, 100_000) : 100_000, height: .greatestFiniteMagnitude)
+        let target = CGSize(width: shape.wraps ? min(width, 100_000) : 100_000, height: .greatestFiniteMagnitude)
+        if container.size != target { container.size = target }
         var height: CGFloat
         if tallest.isFinite {
             layout.ensureLayout(forBoundingRect: CGRect(x: 0, y: 0, width: width, height: tallest + 1), in: container)

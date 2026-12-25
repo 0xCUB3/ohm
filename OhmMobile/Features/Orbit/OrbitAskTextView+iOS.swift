@@ -1,3 +1,5 @@
+import ObjectiveC
+import OhmCore
 import SwiftUI
 import UIKit
 
@@ -87,7 +89,10 @@ extension OrbitAskTextView {
     }
 
     func redraw() { setNeedsDisplay() }
-    func textChanged() { setNeedsLayout() }
+    func textChanged() {
+        (superview as? OrbitAskTextScroller)?.invalidateNaturalWidth()
+        setNeedsLayout()
+    }
     private func goToEnd() { contentOffset.y = max(0, contentSize.height - bounds.height) }
 
     func reveal(_ rect: CGRect) {
@@ -104,9 +109,42 @@ extension OrbitAskTextView {
         guard isScrollEnabled else { return }
         let below = contentSize.height - bounds.height - contentOffset.y
         if isDragging || isDecelerating { isAtEnd = below <= 8 }
+        guard onCut != nil else { return }
         let cut = OrbitAskText.Cut(above: contentOffset.y > 1, below: below > 1)
+        let state = cutState
+        guard cut != (state.pending ?? state.last) else { return }
+        state.pending = cut
+        guard !state.isScheduled else { return }
+        state.isScheduled = true
         // Laying out is no time to change what the view around it shows.
-        Task { @MainActor [weak self] in self?.onCut?(cut) }
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            let state = self.cutState
+            state.isScheduled = false
+            guard let next = state.pending, next != state.last else {
+                state.pending = nil
+                return
+            }
+            state.last = next
+            state.pending = nil
+            self.onCut?(next)
+        }
+    }
+
+    @MainActor
+    private final class CutState {
+        var last: OrbitAskText.Cut?
+        var pending: OrbitAskText.Cut?
+        var isScheduled = false
+    }
+
+    private static var cutStateKey: UInt8 = 0
+
+    private var cutState: CutState {
+        if let existing = objc_getAssociatedObject(self, &Self.cutStateKey) as? CutState { return existing }
+        let created = CutState()
+        objc_setAssociatedObject(self, &Self.cutStateKey, created, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
+        return created
     }
 }
 
@@ -114,6 +152,21 @@ extension OrbitAskTextView: UITextViewDelegate {
     func textView(_ textView: UITextView, primaryActionFor item: UITextItem, defaultAction: UIAction) -> UIAction? {
         guard case .link(let url) = item.content else { return defaultAction }
         return UIAction { [weak self] _ in self?.openURL?(url) }
+    }
+
+    func textView(_ textView: UITextView, menuConfigurationFor item: UITextItem, defaultMenu: UIMenu)
+        -> UITextItem.MenuConfiguration?
+    {
+        guard case .link(let url) = item.content, ChatFileLink(url: url) != nil else {
+            return UITextItem.MenuConfiguration(menu: defaultMenu)
+        }
+        let open = UIAction(title: String(localized: "Open"), image: UIImage(systemName: "doc")) { [weak self] _ in
+            self?.openURL?(url)
+        }
+        let copy = UIAction(title: String(localized: "Copy Link"), image: UIImage(systemName: "doc.on.doc")) { _ in
+            UIPasteboard.general.string = url.absoluteString
+        }
+        return UITextItem.MenuConfiguration(menu: UIMenu(children: [open, copy]))
     }
 
     func scrollViewDidScroll(_ scrollView: UIScrollView) { tellCut() }
@@ -136,6 +189,10 @@ final class OrbitAskTextScroller: UIScrollView {
     // MARK: - Variables
 
     let text: OrbitAskTextView
+    private var textRevision = 0
+    private var cachedRevision = -1
+    private var cachedFontSize: CGFloat = -1
+    private var cachedNaturalWidth: CGFloat = 0
 
     // MARK: - Initializers
 
@@ -152,9 +209,27 @@ final class OrbitAskTextScroller: UIScrollView {
 
     // MARK: - Actions
 
+    func invalidateNaturalWidth() {
+        textRevision += 1
+        setNeedsLayout()
+    }
+
+    private func naturalWidth() -> CGFloat {
+        let fontSize =
+            (text.storage.length > 0
+                ? (text.storage.attribute(.font, at: 0, effectiveRange: nil) as? UIFont)?.pointSize : nil)
+            ?? text.font?.pointSize ?? 0
+        if cachedRevision == textRevision, cachedFontSize == fontSize { return cachedNaturalWidth }
+        let width = text.naturalWidth
+        cachedRevision = textRevision
+        cachedFontSize = fontSize
+        cachedNaturalWidth = width
+        return width
+    }
+
     override func layoutSubviews() {
         super.layoutSubviews()
-        let size = CGSize(width: max(bounds.width, text.naturalWidth), height: bounds.height)
+        let size = CGSize(width: max(bounds.width, naturalWidth()), height: bounds.height)
         guard text.frame.size != size else { return }
         text.frame.size = size
         contentSize = size

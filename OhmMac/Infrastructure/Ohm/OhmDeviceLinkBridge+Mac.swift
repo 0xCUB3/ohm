@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import OhmCore
 import OhmDeviceLink
@@ -17,6 +18,29 @@ extension OhmDeviceLinkBridge {
         Task.detached(priority: .userInitiated) {
             let device = await thisDevice()
             return DeviceLinkSharedStorage.loadOrCreateIdentity(service: service, name: device.name, kind: device.kind)
+        }
+    }
+
+    // MARK: - Actions - Power
+
+    /// Pauses idle presence pings while the display sleeps, and re-verifies open links on wake.
+    func installMacSleepObservers() {
+        installSleepObservers { bridge in
+            let center = NSWorkspace.shared.notificationCenter
+            let sleepObserver = center.addObserver(
+                forName: NSWorkspace.screensDidSleepNotification, object: nil, queue: .main
+            ) { [weak bridge] _ in
+                MainActor.assumeIsolated { bridge?.setScreenAsleep(true) }
+            }
+            let wakeObserver = center.addObserver(
+                forName: NSWorkspace.screensDidWakeNotification, object: nil, queue: .main
+            ) { [weak bridge] _ in
+                MainActor.assumeIsolated { bridge?.setScreenAsleep(false) }
+            }
+            return {
+                center.removeObserver(sleepObserver)
+                center.removeObserver(wakeObserver)
+            }
         }
     }
 }

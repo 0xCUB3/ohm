@@ -112,7 +112,7 @@ final class BrowserWindowTitleTests: XCTestCase {
         let browser =
             browser
             ?? BrowserStore.hostingPages(SessionState.Seed(spaces: [space] + extra))
-        let spaceAccess = BrowserSpaceAccessController(core: browser.core, authenticator: TitleAuthenticator())
+        let spaceAccess = BrowserSpaceAccessController(core: browser.core, authenticator: DeviceOwner())
         return BrowserRootModel(
             browser: browser,
             pages: BrowserPagePool(browser: browser),
@@ -120,9 +120,5 @@ final class BrowserWindowTitleTests: XCTestCase {
             spaceAccess: spaceAccess,
             windowState: nil, startupBehavior: .lastActiveTab
         )
-    }
-
-    private final class TitleAuthenticator: BrowserDeviceAuthenticating {
-        func authenticate(reason: String) async throws -> Bool { true }
     }
 }

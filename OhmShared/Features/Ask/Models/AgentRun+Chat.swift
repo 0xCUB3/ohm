@@ -25,8 +25,36 @@ extension AgentRun {
             isWatched: isWatched)
         guard !isHidden else { return }
         title = chat.title
-        let reply = state == .finished ? String(turn.plainReply.prefix(160)) : ""
-        words = reply.isEmpty ? chat.shortLiveSummary : reply
+        workspaceName = chat.workspaceName.flatMap { $0.isEmpty ? nil : $0 }
+        stepCount = turn.steps.isEmpty ? nil : turn.steps.count
+        providerTitle = (turn.modelTitle ?? turn.providerID).flatMap { raw in
+            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            return trimmed.isEmpty ? nil : String(trimmed.prefix(40))
+        }
+        if state == .needsYou, chat.hasPendingSecretPrompt {
+            words = String(localized: "Waiting for private input")
+        } else {
+            let reply = state == .finished ? Self.truncatedSummary(turn.plainReply, limit: 180) : ""
+            words = reply.isEmpty ? chat.shortLiveSummary : reply
+        }
+    }
+
+    // MARK: - Actions
+
+    /// Trims `text` to at most `limit` characters on a word boundary so finished summaries never cut off mid-word.
+    private static func truncatedSummary(_ text: String, limit: Int) -> String {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.count > limit else { return trimmed }
+        let prefix = trimmed.prefix(limit - 1)
+        let cut =
+            if let space = prefix.lastIndex(where: \.isWhitespace),
+                prefix.distance(from: prefix.startIndex, to: space) > limit / 2
+            {
+                prefix[..<space]
+            } else {
+                prefix
+            }
+        return cut.trimmingCharacters(in: .whitespacesAndNewlines.union(.init(charactersIn: ",;:—-"))) + "…"
     }
 }
 
@@ -39,6 +67,7 @@ extension BrowserAskApproval {
 extension BrowserAskTurn {
     /// What the reply says first, without its Markdown. Ask's own parser reads it, so amounts such as $90 stay intact.
     var plainReply: String {
+        var collected = ""
         for block in BrowserAskMathParser.blocks(in: String(reply.prefix(2400))) {
             let prose: String
             switch block {
@@ -55,9 +84,17 @@ extension BrowserAskTurn {
             guard !text.isEmpty else { continue }
             let parsed = try? AttributedString(
                 markdown: text, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace))
-            return (parsed.map { String($0.characters) } ?? text).split(whereSeparator: \.isWhitespace).joined(
+            let cleaned = (parsed.map { String($0.characters) } ?? text).split(whereSeparator: \.isWhitespace).joined(
                 separator: " ")
+            guard !cleaned.isEmpty else { continue }
+            if collected.isEmpty {
+                collected = cleaned
+                if collected.count >= 48 { return collected }
+            } else {
+                let separator = collected.last.map { ".!?:".contains($0) } == true ? " " : ": "
+                return collected + separator + cleaned
+            }
         }
-        return ""
+        return collected
     }
 }

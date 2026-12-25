@@ -80,8 +80,10 @@ internal sealed class SessionStorage : IDisposable {
     private readonly object queue = new();
     /// One writer at a time, and the only owner of the connection.
     private readonly Lock writing = new();
-    /// The bytes of every part the file holds, as last committed.
-    private readonly Dictionary<string, byte[]> written;
+    /// Keep only lengths. Different sizes need no comparison and equal
+    /// sizes can be compared against SQLite without retaining a second copy
+    /// of every Space's encoded history between saves.
+    private readonly Dictionary<string, int> written;
     private SessionState? writtenSession;
     private NativeSyncJournal? writtenJournal;
     /// The newest accepted session revision not yet written.
@@ -139,7 +141,7 @@ internal sealed class SessionStorage : IDisposable {
         NativeSyncJournal? journal, DeviceRecords? device, CloudTransportRecord? cloudTransport, Action<Change> announce) {
         Directory = directory;
         this.connection = connection;
-        written = parts;
+        written = parts.ToDictionary(part => part.Key, part => part.Value.Length, StringComparer.Ordinal);
         Device = device ?? DeviceRecords.Empty;
         CloudTransport = cloudTransport;
         writtenDevice = device;
@@ -239,8 +241,7 @@ internal sealed class SessionStorage : IDisposable {
         }
     }
 
-    private static Dictionary<string, byte[]> ReadAll(SqliteConnection source) =>
-        source.Parts().ToDictionary(part => part, part => source.Read(part)!, StringComparer.Ordinal);
+    private static Dictionary<string, byte[]> ReadAll(SqliteConnection source) => source.ReadAllParts();
 
     private static bool SameParts(Dictionary<string, byte[]> first, Dictionary<string, byte[]> second) =>
         first.Count == second.Count
@@ -474,17 +475,17 @@ internal sealed class SessionStorage : IDisposable {
         if (session is not null) {
             var checkpoint = encoded ?? new NativeSessionCheckpoint(session);
             AddIfChanged(puts, StoragePart.Core, checkpoint.Core());
-            var previous = writtenSession?.Spaces.ToDictionary(space => space.Id) ?? [];
-            var retained = new HashSet<string>(StringComparer.Ordinal);
+            var previousSpaces = writtenSession?.Spaces;
+            var retained = new HashSet<string>(session.Spaces.Count, StringComparer.Ordinal);
             foreach (var space in session.Spaces) {
                 var part = StoragePart.History(space.Id);
                 retained.Add(part.Name);
                 // History that is the same list the file already holds needs no encoding.
-                if (written.ContainsKey(part.Name) && previous.TryGetValue(space.Id, out var earlier)
-                    && ReferenceEquals(earlier.History, space.History)) continue;
+                if (written.ContainsKey(part.Name) && HoldsSameHistory(previousSpaces, space)) continue;
                 AddIfChanged(puts, part, checkpoint.History(space.Id));
             }
-            removals.AddRange(written.Keys.Where(name => new StoragePart(name).IsHistory && !retained.Contains(name)));
+            foreach (var name in written.Keys)
+                if (new StoragePart(name).IsHistory && !retained.Contains(name)) removals.Add(name);
         }
         if (journal is not null && !ReferenceEquals(journal, writtenJournal)) AddIfChanged(puts, StoragePart.Journal, journal.Read());
         bool writesDevice = device is not null && !device.Equals(writtenDevice);
@@ -494,7 +495,7 @@ internal sealed class SessionStorage : IDisposable {
                 foreach (var part in removals) connection.Remove(part);
                 if (writesDevice) connection.WriteDevice(device!, writtenDevice);
             });
-            foreach (var (part, data) in puts) written[part] = data;
+            foreach (var (part, data) in puts) written[part] = data.Length;
             foreach (var part in removals) written.Remove(part);
             if (writesDevice) writtenDevice = device;
         }
@@ -502,8 +503,16 @@ internal sealed class SessionStorage : IDisposable {
         if (journal is not null) writtenJournal = journal;
     }
 
+    private static bool HoldsSameHistory(IReadOnlyList<SpaceState>? previous, SpaceState space) {
+        if (previous is null) return false;
+        for (int index = 0; index < previous.Count; index++)
+            if (previous[index].Id == space.Id) return ReferenceEquals(previous[index].History, space.History);
+        return false;
+    }
+
     private void AddIfChanged(List<(string Part, byte[] Data)> puts, StoragePart part, byte[] data) {
-        if (!written.TryGetValue(part.Name, out var current) || !current.AsSpan().SequenceEqual(data)) puts.Add((part.Name, data));
+        if (!written.TryGetValue(part.Name, out var length) || length != data.Length || !connection.Holds(part.Name, data))
+            puts.Add((part.Name, data));
     }
 
     private void RequireOpen() {

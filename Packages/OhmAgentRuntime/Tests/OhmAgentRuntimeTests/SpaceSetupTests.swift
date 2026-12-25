@@ -7,26 +7,10 @@ import Testing
 @testable import OhmAgentRuntime
 
 /// A browser of Spaces alone, which does what a setup asks the way the app does.
-private actor SpacesBridge: OhmBrowserBridge {
+private actor SpacesBridge: StubOhmBrowserBridge {
     private(set) var spaces: [AgentSpaceContents] = []
     private(set) var setups = 0
     private var forget: (@Sendable () async -> Void)?
-
-    func listTabs(includePrivate: Bool) async -> [AgentTabSummary] { [] }
-    func activeTabID() async -> UUID? { nil }
-    func openTab(url: URL, background: Bool) async throws -> AgentTabSummary { throw BrowserBridgeError.noActiveTab }
-    func closeTab(id: UUID) async -> Bool { false }
-    func focusTab(id: UUID) async -> Bool { false }
-    func switchEngine(tabID: UUID, compatibility: Bool) async -> Bool { false }
-    func snapshot(tabID: UUID, interactiveOnly: Bool, showHidden: Bool, selector: String?) async throws
-        -> AgentSnapshotResult
-    { throw BrowserBridgeError.noActiveTab }
-    func readPage(tabID: UUID) async throws -> AgentPageReadResult { throw BrowserBridgeError.noActiveTab }
-    func act(tabID: UUID, ref: String, action: String, text: String?) async throws -> AgentActResult {
-        throw BrowserBridgeError.noActiveTab
-    }
-    func screenshot(tabID: UUID, annotated: Bool) async throws -> Data { Data() }
-    func evaluateReadOnly(tabID: UUID, expression: String) async throws -> String { "" }
 
     func spaceContents(of space: String, includingChats: Bool) async throws -> AgentSpaceContents? {
         spaces.first { $0.id.uuidString == space || $0.name == space }

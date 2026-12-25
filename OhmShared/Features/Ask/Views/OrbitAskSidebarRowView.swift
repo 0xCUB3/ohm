@@ -125,6 +125,7 @@ struct OrbitAskSidebarRowContent: View {
     let isSelected: Bool
     var hidesRelativeTime: Bool = false
     var summary: String?
+    var onPrefetch: (() -> Void)? = nil
 
     // MARK: - Body
 
@@ -152,6 +153,11 @@ struct OrbitAskSidebarRowContent: View {
         .foregroundStyle(.secondary)
         .frame(maxWidth: .infinity, alignment: .leading)
         .accessibilityElement(children: .combine)
+        #if os(macOS)
+            .onHover { hovering in
+                if hovering { onPrefetch?() }
+            }
+        #endif
     }
 }
 

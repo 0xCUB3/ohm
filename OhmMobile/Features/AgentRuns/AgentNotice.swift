@@ -6,14 +6,29 @@ import UserNotifications
 enum AgentNotice {
     // MARK: - Static Variables
 
-    static let questionCategory = "agent.question"
-    static let allowAction = "agent.allow"
-    static let denyAction = "agent.deny"
+    static let prefix = "agent."
+    static let failurePrefix = "agent-failure."
+    static let questionCategory = "\(prefix)question"
+    static let followUpCategory = "\(prefix)followUp"
+    static let allowAction = "\(prefix)allow"
+    static let denyAction = "\(prefix)deny"
+    static let replyAction = "\(prefix)reply"
     private static let runKey = "agentRun"
 
-    /// Yes and No right on the notification, for a question that takes them. Both wait for the device to be unlocked.
+    /// Quick actions right on notifications: Yes, No, and Reply for questions that take yes or no, and Follow Up for
+    /// finished or failed runs. All wait for the device to be unlocked.
     static var categories: Set<UNNotificationCategory> {
-        [
+        let reply = UNTextInputNotificationAction(
+            identifier: replyAction, title: String(localized: "Reply"), options: .authenticationRequired,
+            icon: UNNotificationActionIcon(systemImageName: "arrowshape.turn.up.left"),
+            textInputButtonTitle: String(localized: "Send"),
+            textInputPlaceholder: String(localized: "Send a message…"))
+        let followUp = UNTextInputNotificationAction(
+            identifier: replyAction, title: String(localized: "Follow Up"), options: .authenticationRequired,
+            icon: UNNotificationActionIcon(systemImageName: "arrowshape.turn.up.left"),
+            textInputButtonTitle: String(localized: "Send"),
+            textInputPlaceholder: String(localized: "Follow up…"))
+        return [
             UNNotificationCategory(
                 identifier: questionCategory,
                 actions: [
@@ -23,14 +38,17 @@ enum AgentNotice {
                     UNNotificationAction(
                         identifier: denyAction, title: String(localized: "Don’t Allow"),
                         options: .authenticationRequired, icon: UNNotificationActionIcon(systemImageName: "xmark")),
-                ], intentIdentifiers: [])
+                    reply,
+                ], intentIdentifiers: []),
+            UNNotificationCategory(
+                identifier: followUpCategory, actions: [followUp], intentIdentifiers: []),
         ]
     }
 
     // MARK: - Actions
 
     /// Gives `content` the latest call not `told` yet, and returns the ones told by now. With none left, the push came
-    /// for one that is over, and says so without a sound.
+    /// for one that is over, and stays passive and silent.
     static func word(_ content: UNMutableNotificationContent, for runs: [AgentRun], told: Set<String>) -> Set<String> {
         let calls = runs.filter { $0.calls && !$0.isWatched }
         let next = calls.filter { !told.contains($0.callID) }.max { $0.changedAt < $1.changedAt }
@@ -40,33 +58,93 @@ enum AgentNotice {
             content.body = String(localized: "Nothing needs you now.")
             content.sound = nil
             content.interruptionLevel = .passive
+            content.relevanceScore = 0
         }
         // One that is over never calls again, so only those that still do are kept.
         return Set(calls.map(\.callID).filter { told.contains($0) || $0 == next?.callID })
     }
 
-    /// Puts what `run` says into `content`, naming its Mac when `runs` come from several.
-    private static func fill(_ content: UNMutableNotificationContent, with run: AgentRun, among runs: [AgentRun]) {
+    /// Puts what `run` says into `content`, including workspace, Mac (when several are linked), and duration.
+    static func fill(_ content: UNMutableNotificationContent, with run: AgentRun, among runs: [AgentRun]) {
         content.title = run.title.isEmpty ? String(localized: "Ask") : run.title
-        content.subtitle = Set(runs.map(\.macID)).count > 1 ? run.macName : ""
+        content.subtitle = subtitle(for: run, among: runs)
         content.body = run.words.isEmpty ? words(for: run.state) : run.words
         content.threadIdentifier = run.id.uuidString
-        content.categoryIdentifier = run.question?.takesYesOrNo == true ? questionCategory : ""
+        let hidden = isRedacted(run)
+        content.categoryIdentifier =
+            if run.question?.takesYesOrNo == true {
+                questionCategory
+            } else if !hidden, run.state == .finished || run.state == .failed {
+                followUpCategory
+            } else {
+                ""
+            }
         content.sound = .default
+        content.interruptionLevel =
+            switch run.state {
+            case .needsYou, .failed: .timeSensitive
+            case .finished: .active
+            case .running, .unreachable: .passive
+            }
+        content.relevanceScore =
+            switch run.state {
+            case .needsYou: 1
+            case .failed: 0.8
+            case .finished: 0.5
+            case .running, .unreachable: 0
+            }
         content.userInfo[runKey] = (try? JSONEncoder().encode(run)).map { String(decoding: $0, as: UTF8.self) }
+    }
+
+    private static func subtitle(for run: AgentRun, among runs: [AgentRun]) -> String {
+        var parts: [String] = []
+        if let workspace = run.workspaceName, !workspace.isEmpty { parts.append(workspace) }
+        if Set(runs.map(\.macID)).count > 1, !run.macName.isEmpty { parts.append(run.macName) }
+        if run.state == .finished || run.state == .failed {
+            let total = max(0, Int(run.changedAt.timeIntervalSince(run.startedAt)))
+            if total >= 3600 {
+                parts.append("\(total / 3600)h \((total % 3600) / 60)m")
+            } else if total >= 60 {
+                parts.append("\(total / 60)m \(total % 60)s")
+            } else if total > 0 {
+                parts.append("\(total)s")
+            }
+        }
+        return parts.joined(separator: " · ")
     }
 
     static func run(of content: UNNotificationContent) -> AgentRun? {
         (content.userInfo[runKey] as? String).flatMap { try? JSONDecoder().decode(AgentRun.self, from: Data($0.utf8)) }
     }
 
+    /// Whether `run` carries no private content, as for a Space that takes unlocking.
+    static func isRedacted(_ run: AgentRun) -> Bool {
+        run.title.isEmpty && run.words.isEmpty && run.workspaceName == nil
+            && (run.question?.summary.isEmpty ?? true)
+    }
+
+    /// Distinguishes redacted (locked-Space) notifications from unredacted ones so locking a Space clears old text.
+    private static func deliveryKey(of run: AgentRun) -> String {
+        isRedacted(run) ? "\(run.callID)#hidden" : run.callID
+    }
+
     /// The notifications on screen, by identifier, and what each calls for. A push nobody got to word names nothing.
+    /// Failure banners carry `failurePrefix` and no run payload so `clear(_:except:)` removes stale ones too.
     static func delivered() async -> [String: String?] {
         let shown = await UNUserNotificationCenter.current().deliveredNotifications().filter {
-            run(of: $0.request.content) != nil || $0.request.trigger is UNPushNotificationTrigger
+            run(of: $0.request.content) != nil
+                || $0.request.identifier.hasPrefix(failurePrefix)
+                || $0.request.trigger is UNPushNotificationTrigger
         }
         return Dictionary(
-            shown.map { ($0.request.identifier, run(of: $0.request.content)?.callID) }, uniquingKeysWith: { $1 })
+            shown.map { notification in
+                let id = notification.request.identifier
+                let key =
+                    run(of: notification.request.content).map(deliveryKey(of:))
+                    ?? (id.hasPrefix(failurePrefix) ? id : nil)
+                return (id, key)
+            },
+            uniquingKeysWith: { $1 })
     }
 
     /// Takes away those of `shown` that no longer call according to `runs`, seen or answered on whichever device, and has
@@ -74,10 +152,11 @@ enum AgentNotice {
     /// for old. One that names nothing stays while anything calls.
     static func clear(_ shown: [String: String?], except runs: [AgentRun]) async {
         let center = UNUserNotificationCenter.current()
-        let calls = Set(runs.filter { $0.calls && !$0.isWatched }.map(\.callID))
-        let over = shown.filter { _, call in call.map { !calls.contains($0) } ?? calls.isEmpty }
+        let activeRuns = runs.filter { $0.calls && !$0.isWatched }
+        let keys = Set(activeRuns.map(deliveryKey(of:)))
+        let over = shown.filter { _, key in key.map { !keys.contains($0) } ?? keys.isEmpty }
         center.removeDeliveredNotifications(withIdentifiers: Array(over.keys))
-        try? await center.setBadgeCount(calls.count)
+        try? await center.setBadgeCount(activeRuns.count)
     }
 
     private static func words(for state: AgentRun.State) -> String {

@@ -1,1 +1,1 @@
-Propose a note for the user's Sovereign Memory review.
+Propose a Sovereign Memory note for user review.

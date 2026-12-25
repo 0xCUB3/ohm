@@ -197,14 +197,15 @@ final class BrowserTabStateArchive: BrowserTabStateArchiving, @unchecked Sendabl
         let destination = stateFileURL(profileID: profileID, tabID: tabID)
         let directory = directory(profileID: profileID)
         let key = fileKey(for: destination)
+        let dataToWrite = encoded
         let generation = state.withLock { state -> UInt64 in
             state.nextGeneration &+= 1
             let generation = state.nextGeneration
-            state.pending[key] = PendingEntry(generation: generation, data: encoded)
+            state.pending[key] = PendingEntry(generation: generation, data: dataToWrite)
             return generation
         }
         writeQueue.async { [self] in
-            let digest = SHA256.hash(data: encoded)
+            let digest = SHA256.hash(data: dataToWrite)
             let isUnchanged = state.withLock { $0.writtenDigests[key] == digest }
             let wroteFile: Bool
             if isUnchanged,
@@ -216,7 +217,7 @@ final class BrowserTabStateArchive: BrowserTabStateArchiving, @unchecked Sendabl
                     at: directory,
                     withIntermediateDirectories: true
                 )
-                wroteFile = (try? encoded.write(to: destination, options: .atomic)) != nil
+                wroteFile = (try? dataToWrite.write(to: destination, options: .atomic)) != nil
             }
             state.withLock { state in
                 if wroteFile {

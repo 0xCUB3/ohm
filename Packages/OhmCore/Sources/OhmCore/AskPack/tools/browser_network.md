@@ -1,1 +1,1 @@
-Read recent network requests/responses from a tab.
+Read recent tab network requests/responses.

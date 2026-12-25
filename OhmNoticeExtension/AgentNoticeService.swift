@@ -25,6 +25,7 @@ final class AgentNoticeService: UNNotificationServiceExtension {
             let delivered = await AgentNotice.delivered()
             if let runs = try? await AgentRunCloud()?.runs(), !Task.isCancelled {
                 let told = Set(UserDefaults.standard.stringArray(forKey: Self.toldKey) ?? [])
+                    .union(delivered.values.compactMap { $0?.split(separator: "#").first.map(String.init) })
                 UserDefaults.standard.set(
                     Array(AgentNotice.word(shown.content, for: runs, told: told)), forKey: Self.toldKey)
                 await AgentNotice.clear(delivered, except: runs)

@@ -48,7 +48,7 @@
   // it is hidden before it is seen, and later names are gathered for a moment.
   const openingTime = 1000;
   let openUntil = 0;
-  let sendTimer = 0, proceduralTimer = 0, sweepTimer = 0, sheet = null, observer = null, inserted = 0;
+  let sendTimer = 0, proceduralTimer = 0, sweepTimer = 0, freshTimer = 0, sheet = null, observer = null, inserted = 0;
   // Whether the survey looked at an element, saw one or text removed,
   // or saw an ad label arrive since it last asked for a sweep.
   let sweepDue = false;
@@ -181,11 +181,14 @@
     } else if (document.visibilityState === "hidden") {
       turnKind = "timer";
       turn = setTimeout(survey, 200);
-    } else {
+    } else if (performance.now() < openUntil) {
       turnKind = "frame";
       turn = requestAnimationFrame(() => { turnKind = "timer"; turn = setTimeout(survey, 0); });
       // A window that is covered may get no frames for a while.
       fallbackTurn = setTimeout(survey, 1000);
+    } else {
+      turnKind = "timer";
+      turn = setTimeout(survey, prompt.look);
     }
   }
 
@@ -292,8 +295,12 @@
               if (node.firstElementChild) roots.push(node);
             }
           } else if (node.nodeType === 3) {
-            const text = node.textContent.trim();
-            if (text) { if (adLabel.test(text)) sweepDue = true; else textArrived = true; }
+            if (node.data.length <= 120) {
+              const text = node.data.trim();
+              if (text) { if (adLabel.test(text)) sweepDue = true; else textArrived = true; }
+            } else {
+              textArrived = true;
+            }
           }
         } catch (_) {}
         if (nodeHead % 32 === 0 && performance.now() >= end) return false;
@@ -302,7 +309,7 @@
       while (!sweepDue && removedHead < removed.length) {
         const node = removed[removedHead++];
         try {
-          if (node.nodeType === 1 ? !quiet.has(tagOf.call(node)) : node.nodeType === 3 && !textArrived && node.textContent.trim()) sweepDue = true;
+          if (node.nodeType === 1 ? !quiet.has(tagOf.call(node)) : node.nodeType === 3 && !textArrived && node.data.trim()) sweepDue = true;
         } catch (_) {}
         if (removedHead % 32 === 0 && performance.now() >= end) return false;
       }
@@ -338,7 +345,7 @@
     } else {
       batches.push(records);
     }
-    if (sheet) adopt();
+    if (inserted > 0) adopt();
     if (hidden.size) keepHidden();
     wake();
   }
@@ -353,8 +360,15 @@
     if (root) { look(root); roots.push(root); }
     observer = new MutationObserver(observed);
     observer.observe(document, watched);
-    // A page that moves within itself starts afresh.
-    const fresh = () => { sawHidden(); wake(); };
+    // A page that moves within itself starts afresh; coalesce back-to-back
+    // popstate and currententrychange events into one survey.
+    const fresh = () => {
+      if (freshTimer || stopped) return;
+      freshTimer = setTimeout(() => {
+        freshTimer = 0;
+        if (!stopped) { sawHidden(); wake(); }
+      }, 50);
+    };
     addEventListener("popstate", fresh);
     try { globalThis.navigation?.addEventListener("currententrychange", fresh); } catch (_) {}
     openUntil = performance.now() + openingTime;
@@ -610,7 +624,7 @@
   // one, or holding nothing but an ad label, that shows no text, image,
   // video, frame or control. Content never qualifies, since it is not
   // empty.
-  const slotWord = /^(ad|ads|adv|advert|adverts|advertisement|advertising|adslot|adunit|adbox|adwrap|adwrapper|adcontainer|dfp|gpt|billboard|leaderboard|mpu|skyscraper|sponsor|sponsored)$/i;
+  const slotWordPattern = /(?:^|[\s_-])(?:ad|ads|adv|advert|adverts|advertisement|advertising|adslot|adunit|adbox|adwrap|adwrapper|adcontainer|dfp|gpt|billboard|leaderboard|mpu|skyscraper|sponsor|sponsored)(?:$|[\s_-])/i;
   const adLabel = /^(advertisement|advertisements|advertising|ad|ads|sponsored|sponsored content|story continues below advertisement|anzeige|publicité|publicidad|pubblicità)$/i;
   const shown = "img,video,iframe,canvas,svg,picture,object,embed,input,button,textarea,select";
   // An image still to load, which has no box yet.
@@ -633,8 +647,10 @@
   }
 
   function namedAsSlot(element) {
-    const name = (attribute.call(element, "id") ?? "") + " " + (attribute.call(element, "class") ?? "");
-    return name.split(/[\s_-]+/).some((word) => slotWord.test(word));
+    const id = attribute.call(element, "id");
+    if (id && slotWordPattern.test(id)) return true;
+    const cls = attribute.call(element, "class");
+    return !!cls && slotWordPattern.test(cls);
   }
 
   function paints(element) {
@@ -646,9 +662,9 @@
   // image, video, frame or control with a box, no image still to
   // load, and no background image, such as a banner drawn in CSS.
   function showsNothing(element) {
+    if (element.querySelector(lazy)) return false;
     const text = (element.innerText || "").trim();
     if (text && !adLabel.test(text)) return false;
-    if (element.querySelector(lazy)) return false;
     for (const inner of element.querySelectorAll(shown)) {
       if (inner.tagName === "IMG" && !inner.complete) return false;
       const box = inner.getBoundingClientRect();
@@ -716,7 +732,8 @@
     const texts = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
     while (texts.nextNode()) {
       try {
-        if (!adLabel.test(texts.currentNode.textContent.trim())) continue;
+        const raw = texts.currentNode.data;
+        if (raw.length > 400 || !adLabel.test(raw.trim())) continue;
         let holder = parentOf.call(texts.currentNode);
         for (let level = 0; holder && level < 3; level++, holder = parentOf.call(holder)) {
           if (holder.getBoundingClientRect().height >= 40) { collapseIfEmpty(holder); break; }
@@ -770,6 +787,7 @@
     surveying = false;
     observer?.disconnect();
     observer = null;
+    contextTarget = null;
     cancelWake();
     batches = []; batchHead = 0; recordHead = 0; roots = []; listed = null; listedHead = 0;
     nodeHead = 0; removedHead = 0; textArrived = false; queued = 0; resurvey = false;
@@ -780,6 +798,8 @@
     clearTimeout(pendingRetry);
     clearTimeout(proceduralTimer);
     clearTimeout(sweepTimer);
+    clearTimeout(freshTimer);
+    freshTimer = 0;
   }
 
   // Looks at the whole live document again, in budgeted slices, so every
@@ -980,7 +1000,8 @@
   if (isTop) {
     addEventListener("contextmenu", (event) => {
       contextTarget = event.target instanceof Element ? event.target : null;
-    }, true);
+    }, { capture: true, passive: true });
+    addEventListener("pagehide", () => { contextTarget = null; }, { passive: true });
   }
 
   function stableName(value) {

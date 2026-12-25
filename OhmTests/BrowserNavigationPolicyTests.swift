@@ -33,6 +33,320 @@ final class BrowserNavigationPolicyTests: XCTestCase {
             .allow
         )
     }
+
+    func testAppInitiatedAndHistoryNavigationsIgnoreShouldPerformDownload() throws {
+        let youtubeURL = try XCTUnwrap(URL(string: "https://www.youtube.com/"))
+
+        XCTAssertEqual(
+            BrowserNavigationDecision.classify(
+                url: youtubeURL,
+                hasTargetFrame: true,
+                shouldPerformDownload: true,
+                isAppInitiated: true,
+                navigationType: .other
+            ),
+            .allow
+        )
+        XCTAssertEqual(
+            BrowserNavigationDecision.classify(
+                url: youtubeURL,
+                hasTargetFrame: true,
+                shouldPerformDownload: true,
+                isAppInitiated: false,
+                navigationType: .backForward
+            ),
+            .allow
+        )
+        XCTAssertEqual(
+            BrowserNavigationDecision.classify(
+                url: youtubeURL,
+                hasTargetFrame: true,
+                shouldPerformDownload: true,
+                isAppInitiated: false,
+                navigationType: .reload
+            ),
+            .allow
+        )
+        XCTAssertEqual(
+            BrowserNavigationDecision.classify(
+                url: youtubeURL,
+                hasTargetFrame: true,
+                shouldPerformDownload: true,
+                isAppInitiated: true,
+                navigationType: .linkActivated
+            ),
+            .download
+        )
+        XCTAssertEqual(
+            BrowserNavigationDecision.classify(
+                url: youtubeURL,
+                hasTargetFrame: true,
+                shouldPerformDownload: true,
+                isAppInitiated: false,
+                navigationType: .linkActivated
+            ),
+            .download
+        )
+        XCTAssertEqual(
+            BrowserNavigationDecision.classify(
+                url: youtubeURL,
+                hasTargetFrame: true,
+                shouldPerformDownload: true,
+                isAppInitiated: false,
+                navigationType: .other
+            ),
+            .download
+        )
+    }
+
+    func testAppInitiatedRedirectProtectsWebLoadsWithoutWideningFileScheme() throws {
+        let youtubeRoot = try XCTUnwrap(URL(string: "https://youtube.com/"))
+        let youtubeWWW = try XCTUnwrap(URL(string: "https://www.youtube.com/"))
+        let evilURL = try XCTUnwrap(URL(string: "https://evil.example/"))
+        let fileURL = URL(fileURLWithPath: "/tmp/ohm-redirect-fixture.html")
+
+        XCTAssertTrue(BrowserNavigationDecision.sameRegistrableSite(youtubeWWW, as: youtubeRoot))
+        XCTAssertFalse(BrowserNavigationDecision.sameRegistrableSite(evilURL, as: youtubeRoot))
+        XCTAssertFalse(BrowserNavigationDecision.sameRegistrableSite(fileURL, as: youtubeRoot))
+        XCTAssertFalse(
+            BrowserNavigationDecision.sameRegistrableSite(
+                try XCTUnwrap(URL(string: "http://10.0.0.1/")),
+                as: try XCTUnwrap(URL(string: "http://10.0.0.2/"))
+            )
+        )
+        XCTAssertFalse(
+            BrowserNavigationDecision.sameRegistrableSite(
+                try XCTUnwrap(URL(string: "http://192.168.1.1/")),
+                as: try XCTUnwrap(URL(string: "http://10.0.1.1/"))
+            )
+        )
+        XCTAssertTrue(
+            BrowserNavigationDecision.sameRegistrableSite(
+                try XCTUnwrap(URL(string: "http://10.0.0.1/")),
+                as: try XCTUnwrap(URL(string: "http://10.0.0.1/path"))
+            )
+        )
+        XCTAssertFalse(
+            BrowserNavigationDecision.sameRegistrableSite(
+                try XCTUnwrap(URL(string: "http://[::1]/")),
+                as: try XCTUnwrap(URL(string: "http://[::2]/"))
+            )
+        )
+        XCTAssertFalse(
+            BrowserNavigationDecision.sameRegistrableSite(
+                try XCTUnwrap(URL(string: "http://a.localhost/")),
+                as: try XCTUnwrap(URL(string: "http://b.localhost/"))
+            )
+        )
+        XCTAssertFalse(
+            BrowserNavigationDecision.sameRegistrableSite(
+                try XCTUnwrap(URL(string: "https://a.github.io/")),
+                as: try XCTUnwrap(URL(string: "https://b.github.io/"))
+            )
+        )
+        XCTAssertFalse(
+            BrowserNavigationDecision.sameRegistrableSite(
+                try XCTUnwrap(URL(string: "https://a.vercel.app/")),
+                as: try XCTUnwrap(URL(string: "https://b.vercel.app/"))
+            )
+        )
+        let distinctTenantPairs = [
+            ("https://a.blogspot.com/", "https://b.blogspot.com/"),
+            ("https://a.blogspot.jp/", "https://b.blogspot.jp/"),
+            ("https://a.blogspot.co.uk/", "https://b.blogspot.co.uk/"),
+            ("https://a.gitlab.io/", "https://b.gitlab.io/"),
+            ("https://a.storage.googleapis.com/", "https://b.storage.googleapis.com/"),
+            ("https://a.wordpress.com/", "https://b.wordpress.com/"),
+            ("https://a.azurestaticapps.net/", "https://b.azurestaticapps.net/"),
+            ("https://a.s3.amazonaws.com/", "https://b.s3.amazonaws.com/"),
+            ("https://a.ne.jp/", "https://b.ne.jp/"),
+            ("https://a.co.jp/", "https://b.co.jp/"),
+            ("https://a.co.zw/", "https://b.co.zw/"),
+        ]
+        for (lhs, rhs) in distinctTenantPairs {
+            XCTAssertFalse(
+                BrowserNavigationDecision.sameRegistrableSite(
+                    try XCTUnwrap(URL(string: lhs)),
+                    as: try XCTUnwrap(URL(string: rhs))
+                ),
+                "\(lhs) and \(rhs) must not match as the same registrable site"
+            )
+        }
+        XCTAssertTrue(
+            BrowserNavigationDecision.sameRegistrableSite(
+                try XCTUnwrap(URL(string: "https://sub.a.ne.jp/")),
+                as: try XCTUnwrap(URL(string: "https://a.ne.jp/"))
+            )
+        )
+        XCTAssertTrue(
+            BrowserNavigationDecision.sameRegistrableSite(
+                try XCTUnwrap(URL(string: "https://go.io/")),
+                as: try XCTUnwrap(URL(string: "https://www.go.io/"))
+            )
+        )
+        XCTAssertEqual(
+            BrowserNavigationDecision.classify(
+                url: youtubeWWW,
+                hasTargetFrame: true,
+                shouldPerformDownload: true,
+                isAppInitiated: false,
+                navigationType: .other,
+                isAppInitiatedRedirect: true
+            ),
+            .allow
+        )
+        XCTAssertEqual(
+            BrowserNavigationDecision.classify(
+                url: fileURL,
+                hasTargetFrame: true,
+                shouldPerformDownload: false,
+                isAppInitiated: false,
+                navigationType: .other,
+                isAppInitiatedRedirect: true
+            ),
+            .blockScheme
+        )
+    }
+
+    @MainActor
+    func testStaleNavigationFailureDoesNotClearNewerRedirectState() throws {
+        let webView = WKWebView(frame: .init(x: 0, y: 0, width: 320, height: 240))
+        let engine = BrowserWebKitPageEngine(webView: webView)
+        let firstURL = try XCTUnwrap(URL(string: "https://example.com/"))
+        let secondURL = try XCTUnwrap(URL(string: "https://youtube.com/"))
+        let secondWWW = try XCTUnwrap(URL(string: "https://www.youtube.com/"))
+
+        let staleNav = try XCTUnwrap(webView.loadHTMLString("<title>One</title>", baseURL: nil))
+        engine.recordAppInitiatedWebNavigation(firstURL)
+        engine.bindAppInitiatedNavigation(staleNav)
+
+        // Newer navigation recorded before its WKNavigation is bound.
+        engine.recordAppInitiatedWebNavigation(secondURL)
+        engine.clearAppInitiatedRedirect(for: staleNav)
+        XCTAssertTrue(engine.matchesAppInitiatedRedirect(secondWWW))
+
+        // Newer navigation bound; stale failure still must not clear it.
+        let newerNav = try XCTUnwrap(webView.loadHTMLString("<title>Two</title>", baseURL: nil))
+        engine.bindAppInitiatedNavigation(newerNav)
+        engine.clearAppInitiatedRedirect(for: staleNav)
+        XCTAssertTrue(engine.matchesAppInitiatedRedirect(secondWWW))
+
+        // Failure matching the newer navigation clears its redirect state.
+        engine.clearAppInitiatedRedirect(for: newerNav)
+        XCTAssertFalse(engine.matchesAppInitiatedRedirect(secondWWW))
+    }
+
+    @MainActor
+    func testNavigationHistoryDocumentDidCommitPreservesRetainedEntriesAndIdentities() async throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("ohm-nav-history-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let firstURL = directory.appendingPathComponent("one.html")
+        let secondURL = directory.appendingPathComponent("two.html")
+        try Data("<title>One</title>".utf8).write(to: firstURL)
+        try Data("<title>Two</title>".utf8).write(to: secondURL)
+
+        let webView = WKWebView(frame: .init(x: 0, y: 0, width: 320, height: 240))
+        let waiter = NavigationCommitWaiter()
+        webView.navigationDelegate = waiter
+
+        webView.loadFileURL(firstURL, allowingReadAccessTo: directory)
+        try await waiter.waitForFinish()
+        var history = BrowserPageNavigationHistory()
+        history.synchronize(with: webView.backForwardList)
+        let firstItem = try XCTUnwrap(webView.backForwardList.currentItem)
+        let firstEntryID = try XCTUnwrap(history.reported?.entries.first?.id)
+        history.recordLink(to: secondURL, in: webView.backForwardList)
+
+        webView.loadFileURL(secondURL, allowingReadAccessTo: directory)
+        try await waiter.waitForFinish()
+        history.documentDidCommit(in: webView.backForwardList)
+
+        XCTAssertTrue(history.backItems.contains { $0 === firstItem })
+        XCTAssertTrue(history.item(firstEntryID) === firstItem)
+        XCTAssertEqual(history.reported?.entries.first?.id, firstEntryID)
+    }
+
+    func testMainFrameHTMLResponseDisplaysUnlessServerRequestsAttachment() throws {
+        let youtubeURL = try XCTUnwrap(URL(string: "https://www.youtube.com/"))
+        let htmlResponse = try XCTUnwrap(
+            HTTPURLResponse(
+                url: youtubeURL,
+                statusCode: 200,
+                httpVersion: "HTTP/2",
+                headerFields: ["Content-Type": "text/html; charset=utf-8"]
+            )
+        )
+        let xhtmlResponse = try XCTUnwrap(
+            HTTPURLResponse(
+                url: youtubeURL,
+                statusCode: 200,
+                httpVersion: "HTTP/2",
+                headerFields: ["Content-Type": "application/xhtml+xml; charset=utf-8"]
+            )
+        )
+        let attachmentResponse = try XCTUnwrap(
+            HTTPURLResponse(
+                url: youtubeURL,
+                statusCode: 200,
+                httpVersion: "HTTP/2",
+                headerFields: [
+                    "Content-Type": "text/html; charset=utf-8",
+                    "Content-Disposition": "attachment; filename=\"www.youtube.com.html\"",
+                ]
+            )
+        )
+        let binaryResponse = try XCTUnwrap(
+            HTTPURLResponse(
+                url: try XCTUnwrap(URL(string: "https://example.com/archive.bin")),
+                statusCode: 200,
+                httpVersion: "HTTP/2",
+                headerFields: ["Content-Type": "application/octet-stream"]
+            )
+        )
+
+        XCTAssertEqual(
+            BrowserNavigationResponseIntent.classify(
+                canShowMIMEType: false,
+                response: htmlResponse,
+                isForMainFrame: true
+            ),
+            .display
+        )
+        XCTAssertEqual(
+            BrowserNavigationResponseIntent.classify(
+                canShowMIMEType: false,
+                response: xhtmlResponse,
+                isForMainFrame: true
+            ),
+            .display
+        )
+        XCTAssertEqual(
+            BrowserNavigationResponseIntent.classify(
+                canShowMIMEType: false,
+                response: attachmentResponse,
+                isForMainFrame: true
+            ),
+            .download
+        )
+        XCTAssertEqual(
+            BrowserNavigationResponseIntent.classify(
+                canShowMIMEType: false,
+                response: binaryResponse,
+                isForMainFrame: true
+            ),
+            .download
+        )
+        XCTAssertEqual(
+            BrowserNavigationResponseIntent.classify(
+                canShowMIMEType: false,
+                response: htmlResponse,
+                isForMainFrame: false
+            ),
+            .download
+        )
+    }
 }
 
 @MainActor
@@ -217,4 +531,30 @@ private final class StubNewWindowNavigationAction: WKNavigationAction,
     override var navigationType: WKNavigationType { stubNavigationType }
     override var targetFrame: WKFrameInfo? { nil }
     var browserSourceOrigin: SiteOrigin? { nil }
+}
+
+@MainActor
+private final class NavigationCommitWaiter: NSObject, WKNavigationDelegate {
+    private var continuation: CheckedContinuation<Void, Error>?
+
+    func waitForFinish() async throws {
+        try await withCheckedThrowingContinuation { continuation = $0 }
+    }
+
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        continuation?.resume()
+        continuation = nil
+    }
+
+    func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+        continuation?.resume(throwing: error)
+        continuation = nil
+    }
+
+    func webView(
+        _ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error
+    ) {
+        continuation?.resume(throwing: error)
+        continuation = nil
+    }
 }

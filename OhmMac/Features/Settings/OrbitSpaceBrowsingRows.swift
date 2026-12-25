@@ -15,6 +15,14 @@ struct OrbitSpaceBrowsingRows: View {
     // MARK: - Static Variables
 
     static let controlWidth: CGFloat = 240
+    private static let downloadsDirectory = FileManager.default.urls(
+        for: .downloadsDirectory, in: .userDomainMask
+    ).first
+    private static let folderIcons: NSCache<NSString, NSImage> = {
+        let cache = NSCache<NSString, NSImage>()
+        cache.countLimit = 16
+        return cache
+    }()
 
     // MARK: - Variables
 
@@ -36,7 +44,7 @@ struct OrbitSpaceBrowsingRows: View {
         coreMenu(.currentTabCleanup, "Archive unused tabs", on: .browsing)
 
         OrbitSettingsPopUp("Download location", selection: downloadPlace, width: Self.controlWidth) {
-            folder(FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask).first, name: "Downloads")
+            folder(Self.downloadsDirectory, name: "Downloads")
                 .tag(DownloadPlace.downloads)
             if let name = downloads.directoryDisplayName(for: space.id) {
                 folder(downloads.directoryURL(for: space.id), name: name).tag(DownloadPlace.chosenFolder)
@@ -109,8 +117,11 @@ struct OrbitSpaceBrowsingRows: View {
     }
 
     private func icon(of url: URL) -> NSImage {
+        let key = url.path as NSString
+        if let cached = Self.folderIcons.object(forKey: key) { return cached }
         let icon = NSWorkspace.shared.icon(forFile: url.path)
         icon.size = NSSize(width: 16, height: 16)
+        Self.folderIcons.setObject(icon, forKey: key)
         return icon
     }
 }

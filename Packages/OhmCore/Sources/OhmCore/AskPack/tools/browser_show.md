@@ -1,1 +1,1 @@
-Take the person to a place in their tab: the page scrolls there smoothly, or its video or audio jumps there, in front of them. For when they want to be taken somewhere. To point at a place in an answer, link it instead and let them choose. Give one of `place` (`#t=1501`, `#:~:text=first%20words` or `#element-id`), `ref` from a snapshot, or `to`.
+Scroll/jump the user's visible tab to `place` (`#t=1501`, `#:~:text=...`, `#id`), `ref`, or `to` (`top`/`bottom`). Link instead when only citing.

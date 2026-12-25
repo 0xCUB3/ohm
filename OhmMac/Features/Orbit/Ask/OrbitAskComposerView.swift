@@ -21,6 +21,12 @@ struct OrbitAskComposerView: View {
         providerID: String?, provider: BrowserAskProvider?, model: BrowserAskModel?, symbol: String, modelLabel: String
     )
 
+    private struct FolderProbe: Equatable, Sendable {
+        let path: String?
+        let exists: Bool
+        let isGitRepo: Bool
+    }
+
     /// One thing the next prompt goes with.
     fileprivate struct ContextChip: Identifiable {
         enum Icon {
@@ -61,6 +67,8 @@ struct OrbitAskComposerView: View {
     let onOpenSettings: ((BrowserSettingsDestination?) -> Void)?
     let onCloseDrawer: (() -> Void)?
     /// The chat shown, or the Space while it has a new one, which is what is written goes by.
+    let chatID: UUID?
+    /// The same by now, for what took a while.
     let composerID: () -> UUID?
     let ensureActiveThread: () -> BrowserAskThread
 
@@ -72,29 +80,28 @@ struct OrbitAskComposerView: View {
     /// The files the `@` being typed could mean.
     @State private var files: [String] = []
     @State private var showsModels = false
+    @State private var browsedMac: BrowserAskHost?
     @State private var caret = 0
     /// The earlier prompt the field shows, counted from the newest.
     @State private var recalledPrompt: Int?
     /// The chip the arrows reached, which Backspace removes.
     @State private var selectedChipID: String?
     @State private var composerCardHeight: CGFloat = 0
+    @State private var isMovingToWorktree = false
+    @State private var cachedFolderProbe = FolderProbe(path: nil, exists: true, isGitRepo: false)
+    @AppStorage(AskFollowUpBehavior.storageKey) private var followUpBehavior = AskFollowUpBehavior.standard
 
-    private var attachments: [BrowserAskAttachment] { ask.attachments(for: composerID()) }
-    private var quotes: [ChatQuote] { ask.quotes(for: composerID()) }
-    private var draftText: String { ask.draft(for: composerID()) }
+    private var attachments: [BrowserAskAttachment] { ask.attachments(for: chatID) }
+    private var quotes: [ChatQuote] { ask.quotes(for: chatID) }
+    private var draftText: String { ask.draft(for: chatID) }
     private var hasNothingToSend: Bool { trimmedPrompt.isEmpty && attachments.isEmpty && quotes.isEmpty }
     private var trimmedPrompt: String { draftText.trimmingCharacters(in: .whitespacesAndNewlines) }
     private var draftBinding: Binding<String> {
-        Binding(
-            get: { ask.draft(for: composerID()) },
-            set: { ask.setDraft($0, for: composerID()) }
-        )
+        Binding(get: { ask.draft(for: chatID) }, set: { ask.setDraft($0, for: chatID) })
     }
     /// The insertion point, which the text may have been cut short of since, as when it is sent.
     private var caretOffset: Int { min(caret, draftText.utf16.count) }
-    private var isCommandQuery: Bool {
-        trimmedPrompt.hasPrefix(">")
-    }
+    private var isCommandQuery: Bool { trimmedPrompt.hasPrefix(">") }
     private var showsSuggestions: Bool {
         (isCommandQuery || mention != nil) && !suggestionsDismissed && isComposerFocused
     }
@@ -110,12 +117,11 @@ struct OrbitAskComposerView: View {
             provider?.id ?? pid, provider, model, provider?.symbol ?? "cpu", model?.title ?? provider?.title ?? "Ask"
         )
     }
+    /// Whether the window is private or its Space locked, where nothing is asked or handed over.
+    private var isShutOut: Bool { model?.browser.isPrivateBrowsing == true || model?.selectedSpaceIsLocked == true }
     /// What the chat's agent offers, while its Space lets anything be asked there.
     private var offer: AskOffer {
-        guard let model, !model.browser.isPrivateBrowsing, !model.selectedSpaceIsLocked,
-            ask.sendBlocker(in: thread) == nil
-        else { return .init() }
-        return ask.offer(for: thread?.id)
+        model == nil || isShutOut || ask.sendBlocker(in: thread) != nil ? .init() : ask.offer(for: thread?.id)
     }
     /// What the agent suggests the person says next, while they have nothing to say of their own.
     private var suggestion: String? {
@@ -130,12 +136,9 @@ struct OrbitAskComposerView: View {
         return .init(text: text, words: command.hint)
     }
     private var composerPlaceholder: String {
-        if !(thread?.turns.isEmpty ?? true) {
-            return String(localized: "Follow up…")
-        }
-        if let host, !host.isLocal {
-            return String(localized: "Ask \(host.name)…")
-        }
+        if thread?.isRunning == true { return followUpBehavior.placeholder }
+        if thread?.turns.isEmpty == false { return String(localized: "Follow up…") }
+        if let host, !host.isLocal { return String(localized: "Ask \(host.name)…") }
         return offer.commands.isEmpty
             ? String(localized: "Ask anything, @ for tabs")
             : String(localized: "Ask anything, / for commands, @ for tabs and files")
@@ -143,10 +146,10 @@ struct OrbitAskComposerView: View {
     /// The tab whose page goes with the next prompt, always shown as a chip: the one the chat works in, or in the
     /// panel, before a chat has one, the tab on screen.
     private var pageTab: TabStateModel? {
-        guard let model, !ask.omitsPage(for: composerID()), ask.composers[composerID()]?.page == nil else {
+        guard let model, !(thread?.omitsPage ?? ask.omitsPage(for: chatID)), ask.composers[chatID]?.page == nil else {
             return nil
         }
-        let takenOut = ask.takenOut(of: composerID()).tabIDs
+        let takenOut = (thread?.takenOut ?? ask.takenOut(of: chatID)).tabIDs
         if let thread, !thread.turns.isEmpty, let tab = thread.boundTabID.flatMap(model.askTab),
             !takenOut.contains(tab.id)
         {
@@ -154,11 +157,11 @@ struct OrbitAskComposerView: View {
         }
         return shownWebTab.flatMap { takenOut.contains($0.id) ? nil : $0 }
     }
-    private var pageTabID: UUID? { ask.attachedPage(for: composerID())?.tabID ?? pageTab?.id }
+    private var pageTabID: UUID? { ask.attachedPage(for: chatID)?.tabID ?? pageTab?.id }
     /// The tabs attached beside that page, which one of them may have become since.
     private var attachedTabs: [TabStateModel] {
         let page = pageTabID
-        return ask.attachedTabs(for: composerID()).compactMap { $0 == page ? nil : model?.askTab($0) }
+        return ask.attachedTabs(for: chatID).compactMap { $0 == page ? nil : model?.askTab($0) }
     }
     /// The page beside the panel. A full Ask tab has none, and a closed panel doesn’t follow it.
     private var shownWebTab: TabStateModel? {
@@ -201,27 +204,24 @@ struct OrbitAskComposerView: View {
     /// The folder on this Mac the chat works in, or a chat started here will.
     private var folder: String? {
         guard let thread else { return startingFolder }
-        guard thread.hostDeviceID == nil, model?.browser.isPrivateBrowsing == false,
-            model?.selectedSpaceIsLocked == false
-        else { return nil }
-        return thread.workspacePath
+        return thread.hostDeviceID == nil && model != nil && !isShutOut ? thread.workspacePath : nil
     }
     /// The folder to look for a file in, and what for.
     private var fileSearch: [String]? {
         guard let mention, mention.kind == .tabOrFile, let folder else { return nil }
         return [folder, mention.query]
     }
-    /// The shown Space's tabs beside the page the prompt goes with already.
+    /// The shown Space's tabs beside the page the prompt goes with already, most recently active first.
     private var attachableTabs: [TabStateModel] {
-        guard isVisible, let model, !model.browser.isPrivateBrowsing, !model.selectedSpaceIsLocked else { return [] }
+        guard isVisible, let model, !isShutOut else { return [] }
         let page = pageTabID
         // An agent's own tabs are its work, not something to hand it, though one on screen still shows as the page.
-        return (model.browser.shownSpace?.tabs.models ?? []).filter {
-            $0.id != page && $0.placement.isPersons && model.askTab($0.id) != nil
-        }
+        return (model.browser.shownSpace?.tabs.models ?? [])
+            .filter { $0.id != page && $0.placement.isPersons && model.askTab($0.id) != nil }
+            .sorted { $0.lastActivatedAt > $1.lastActivatedAt }
     }
     private func tabRows(matching query: String) -> [OrbitAskSuggestion] {
-        let tabs = Set(attachableTabs.map(\.id)).subtracting(ask.attachedTabs(for: composerID()))
+        let tabs = Set(attachableTabs.map(\.id)).subtracting(ask.attachedTabs(for: chatID))
         guard let model, !tabs.isEmpty else { return [] }
         return model.askTabs(matching: query).compactMap { item in
             guard case .switchToTab(let id) = item.action, tabs.contains(id) else { return nil }
@@ -234,11 +234,7 @@ struct OrbitAskComposerView: View {
         guard isCommandQuery, let model else { return [] }
         let filter = String(trimmedPrompt.dropFirst()).trimmingCharacters(in: .whitespacesAndNewlines)
         return OrbitPaletteBrowserCommands.matched(
-            query: filter,
-            allowAllWhenEmpty: true,
-            model: model,
-            activeWebPage: nil,
-            onOpenSettings: onOpenSettings
+            query: filter, allowAllWhenEmpty: true, model: model, activeWebPage: nil, onOpenSettings: onOpenSettings
         )
         .map {
             OrbitAskSuggestion(
@@ -250,10 +246,11 @@ struct OrbitAskComposerView: View {
     // MARK: - Body
 
     var body: some View {
-        let rows = suggestionRows
+        let rows = showsSuggestions || isCommandQuery ? suggestionRows : []
         let commandRow = isCommandQuery ? highlightedRow(in: rows) : nil
         let sendEnabled = isCommandQuery ? commandRow != nil : canSubmitAsk
         let cardShape = RoundedRectangle(cornerRadius: Self.composerCornerRadius, style: .continuous)
+        let localFolderPath = askFolder.hostID == nil ? askFolder.path : nil
 
         VStack(spacing: 6) {
             if let blocker = ask.blocker(in: thread), blocker != .checking {
@@ -273,22 +270,18 @@ struct OrbitAskComposerView: View {
                 .frame(maxWidth: readingWidth)
             }
 
-            if let silence = targetHostID.flatMap({ ask.silence(of: $0) }) {
-                Text(verbatim: silence)
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
-                    .frame(maxWidth: readingWidth, alignment: .leading)
-            } else if ask.blocker(in: thread) == nil, let reason = ask.sendBlocker(in: thread) {
-                Text(verbatim: reason)
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
+            let hostNotice =
+                targetHostID.flatMap { ask.silence(of: $0) }
+                ?? (ask.blocker(in: thread) == nil ? ask.sendBlocker(in: thread) : nil)
+            if let hostNotice {
+                Text(verbatim: hostNotice)
+                    .font(.subheadline).foregroundStyle(.secondary)
                     .frame(maxWidth: readingWidth, alignment: .leading)
             }
 
             if let thread {
                 OrbitAskQueuedFollowUpsStrip(ask: ask, threadID: thread.id) {
-                    model?.browser.isPrivateBrowsing != true && model?.selectedSpaceIsLocked != true
-                        && self.thread?.id == thread.id
+                    !isShutOut && self.thread?.id == thread.id
                 }
                 .frame(maxWidth: readingWidth)
             }
@@ -296,28 +289,28 @@ struct OrbitAskComposerView: View {
             VStack(alignment: .leading, spacing: 8) {
                 contextChipRow
                 OrbitAskComposerTextView(
-                    text: draftBinding,
-                    caret: $caret,
-                    ghost: ghost,
-                    fontSize: Self.composerFontSize,
-                    focusRequest: focusRequest,
-                    isFocused: $isComposerFocused,
-                    isVisible: isVisible,
+                    text: draftBinding, caret: $caret, ghost: ghost, fontSize: Self.composerFontSize,
+                    focusRequest: focusRequest, isFocused: $isComposerFocused, isVisible: isVisible,
                     minHeight: Self.minimumComposerTextHeight,
-                    onSubmit: { steer in
+                    onSubmit: { isAlternate in
                         if let open = contextChips.first(where: { $0.id == selectedChipID })?.open { return open() }
                         if thread?.isRunning == true, hasNothingToSend { return }
                         var row = showsSuggestions || isCommandQuery ? highlightedRow(in: suggestionRows) : nil
                         // One written out already is sent.
                         if case .write(trimmedPrompt) = row?.action { row = nil }
+                        let steer =
+                            thread?.isRunning == true && followUpBehavior.resolved(alternate: isAlternate).steers
                         submitOrStop(activeRow: row, steer: steer)
                     },
-                    onEscape: handleEscape,
-                    onKey: handleKey,
-                    onPaste: {
-                        guard thread?.hostDeviceID == nil else { return false }
-                        return pasteAttachmentIfAvailable()
-                    }
+                    onSendQueued: {
+                        guard let active = thread,
+                            ask.sendBlocker(in: active) == nil,
+                            let first = ask.visibleQueuedFollowUps(in: active.id).first
+                        else { return false }
+                        return ask.sendQueuedFollowUp(first.id, in: active.id)
+                    },
+                    onEscape: handleEscape, onKey: handleKey,
+                    onPaste: { thread?.hostDeviceID == nil && pasteAttachmentIfAvailable() }
                 )
                 .frame(minWidth: 0, maxWidth: .infinity)
 
@@ -331,9 +324,7 @@ struct OrbitAskComposerView: View {
                     submitButton(activeRow: commandRow, sendEnabled: sendEnabled)
                 }
             }
-            .padding(.horizontal, 12)
-            .padding(.top, 10)
-            .padding(.bottom, 8)
+            .padding(.horizontal, 12).padding(.top, 10).padding(.bottom, 8)
             .frame(minWidth: 0, maxWidth: readingWidth)
             .background {
                 cardShape.fill(Color(nsColor: .textBackgroundColor))
@@ -366,10 +357,9 @@ struct OrbitAskComposerView: View {
             }
             .zIndex(1)
         }
-        .padding(.horizontal, 12)
-        .padding(.top, 8)
-        .padding(.bottom, 10)
+        .padding(.horizontal, 12).padding(.top, 8).padding(.bottom, 10)
         .frame(minWidth: 0, maxWidth: .infinity)
+        .sheet(item: $browsedMac) { OrbitAskFolderBrowser(ask: ask, mac: $0, onChoose: choose) }
         .onChange(of: quoting.sends) { submitAsk() }
         .onChange(of: draftText) { _, _ in
             // Escape holds for the rest of the word it was pressed in.
@@ -378,38 +368,40 @@ struct OrbitAskComposerView: View {
             selectedChipID = nil
         }
         .onChange(of: isComposerFocused) { _, focused in
-            if focused {
-                suggestionsDismissed = false
-                scheduleComposerPrewarm()
-            }
+            guard focused else { return }
+            suggestionsDismissed = false
+            scheduleComposerPrewarm()
         }
         .onChange(of: model?.browser.shownSpace?.id) { _, _ in
             selectedRowID = nil
             ask.cancelScheduledPrewarm(clearDraftReservation: true)
         }
-        .onChange(of: model?.selectedSpaceIsLocked) { _, isLocked in
-            if isLocked == true {
-                ask.cancelScheduledPrewarm(clearDraftReservation: true)
-            }
+        .onChange(of: isShutOut) {
+            if isShutOut { ask.cancelScheduledPrewarm(clearDraftReservation: true) }
         }
-        .onChange(of: model?.browser.isPrivateBrowsing) { _, isPrivate in
-            if isPrivate == true {
-                ask.cancelScheduledPrewarm(clearDraftReservation: true)
-            }
-        }
-        .onChange(of: composerID()) { _, _ in
+        .onChange(of: chatID) { _, _ in
             selectedRowID = nil
             selectedChipID = nil
-            if isVisible, thread?.hostDeviceID == nil {
-                scheduleComposerPrewarm()
-            }
+            if isVisible, thread?.hostDeviceID == nil { scheduleComposerPrewarm() }
         }
         // Another agent, folder or permission starts another process, with commands of its own.
         .onChange(of: [folder, resolvedModelSelection.providerID, "\(ask.permissions)"]) { _, _ in
             if isComposerFocused { scheduleComposerPrewarm() }
         }
-        .onDisappear {
-            ask.cancelScheduledPrewarm()
+        .onDisappear { ask.cancelScheduledPrewarm() }
+        .task(id: localFolderPath) {
+            guard let path = localFolderPath else {
+                cachedFolderProbe = FolderProbe(path: nil, exists: true, isGitRepo: false)
+                return
+            }
+            if path.isEmpty {
+                cachedFolderProbe = FolderProbe(path: path, exists: false, isGitRepo: false)
+                return
+            }
+            let probe = await Task.detached(priority: .utility) {
+                Self.probeFolder(at: path)
+            }.value
+            if !Task.isCancelled { cachedFolderProbe = probe }
         }
         .task(id: fileSearch) {
             guard let fileSearch else {
@@ -432,18 +424,19 @@ struct OrbitAskComposerView: View {
 
     // MARK: - Actions - Workspace & Context
 
-    private static func folderPanel(startingAt path: String?) -> NSOpenPanel {
+    private static func presentPanel(
+        title: String? = nil, prompt: String, canChooseFiles: Bool, canChooseDirectories: Bool,
+        allowsMultipleSelection: Bool = false, canCreateDirectories: Bool = false,
+        startingAt path: String? = nil, onOK: @escaping ([URL]) -> Void
+    ) {
         let panel = NSOpenPanel()
-        panel.title = String(localized: "Choose a Folder")
-        panel.prompt = String(localized: "Select Folder")
-        panel.canChooseFiles = false
-        panel.canChooseDirectories = true
-        panel.canCreateDirectories = true
+        if let title { panel.title = title }
+        panel.prompt = prompt
+        panel.canChooseFiles = canChooseFiles
+        panel.canChooseDirectories = canChooseDirectories
+        panel.allowsMultipleSelection = allowsMultipleSelection
+        panel.canCreateDirectories = canCreateDirectories
         if let path, !path.isEmpty { panel.directoryURL = URL(fileURLWithPath: path, isDirectory: true) }
-        return panel
-    }
-
-    private static func present(_ panel: NSOpenPanel, onOK: @escaping ([URL]) -> Void) {
         let handler: (NSApplication.ModalResponse) -> Void = { if $0 == .OK { onOK(panel.urls) } }
         if let window = NSApp.keyWindow {
             panel.beginSheetModal(for: window, completionHandler: handler)
@@ -453,16 +446,26 @@ struct OrbitAskComposerView: View {
     }
 
     static func pickLocalFolder(startingAt currentPath: String?, completion: @escaping (String) -> Void) {
-        present(folderPanel(startingAt: currentPath)) { urls in
-            if let url = urls.first { completion(url.path) }
-        }
+        presentPanel(
+            title: String(localized: "Choose a Folder"), prompt: String(localized: "Select Folder"),
+            canChooseFiles: false, canChooseDirectories: true, canCreateDirectories: true, startingAt: currentPath
+        ) { if let url = $0.first { completion(url.path) } }
     }
 
-    /// Whether the chat a choice was made for is still the one shown, on the same Mac.
-    private func originCheck() -> () -> Bool {
-        let origin = composerID()
-        let host = origin.flatMap(ask.thread)?.hostDeviceID
-        return { composerID() == origin && origin.flatMap(ask.thread)?.hostDeviceID == host }
+    /// Whether the chat a choice was made for is still the one shown, on the same Mac (and turn, when requested).
+    private func originCheck(matchLastTurn: Bool = false) -> (id: UUID?, isCurrent: () -> Bool) {
+        let originID = composerID()
+        let originThread = originID.flatMap(ask.thread)
+        let (originHost, originTurn) = (originThread?.hostDeviceID, originThread?.turns.last?.id)
+        return (
+            originID,
+            {
+                let liveID = composerID()
+                let liveThread = liveID.flatMap(ask.thread)
+                return liveID == originID && liveThread?.hostDeviceID == originHost
+                    && (!matchLastTurn || liveThread?.turns.last?.id == originTurn)
+            }
+        )
     }
 
     nonisolated private static func writeTempAttachment(_ data: Data, named filename: String) -> URL? {
@@ -479,15 +482,23 @@ struct OrbitAskComposerView: View {
         return file
     }
 
+    nonisolated private static func writeTempImage(png: Data? = nil, tiff: Data?, named filename: String) -> URL? {
+        let data = png ?? tiff.flatMap { NSBitmapImageRep(data: $0)?.representation(using: .png, properties: [:]) }
+        return data.flatMap { writeTempAttachment($0, named: filename) }
+    }
+
     /// Single `+` menu consolidating files, workspace folder, and current page context.
     private var addContextMenu: some View {
         let isLocal = thread?.hostDeviceID == nil
-        let attached = ask.attachedPage(for: composerID())
+        let attached = ask.attachedPage(for: chatID)
         return Menu {
             Group {
                 if isLocal {
                     Button("Attach Files…", systemImage: "paperclip", action: chooseAttachments)
-                    folderButton
+                    Button("Capture Screen Area…", systemImage: "viewfinder", action: captureScreenArea)
+                }
+                Menu("Folder", systemImage: "folder") { folderChoices }
+                if isLocal {
                     if let path = folder {
                         Button("Reveal Folder in Finder", systemImage: "arrow.up.forward.square") {
                             NSWorkspace.shared.activateFileViewerSelecting([
@@ -501,40 +512,30 @@ struct OrbitAskComposerView: View {
                         Button(
                             isAttached ? "Detach Current Page" : "Attach Current Page",
                             systemImage: isAttached ? "xmark.circle" : "doc.text"
-                        ) {
-                            if isAttached { removePage() } else { attachPage(of: shownWebTab) }
-                        }
+                        ) { if isAttached { removePage() } else { attachPage(of: shownWebTab) } }
                     }
                     let tabs = attachableTabs
                     if !tabs.isEmpty {
-                        let attachedTabs = ask.attachedTabs(for: composerID())
+                        let attachedTabs = ask.attachedTabs(for: chatID)
                         Menu("Attach Tab", systemImage: "square.on.square") {
                             ForEach(tabs, id: \.id) { tab in
                                 Button(
-                                    tab.displayTitle, systemImage: attachedTabs.contains(tab.id) ? "checkmark" : "globe"
+                                    tab.displayTitle,
+                                    systemImage: attachedTabs.contains(tab.id) ? "checkmark" : "globe"
                                 ) { toggleTab(tab.id) }
                             }
                             .labelStyle(.titleAndIcon)
                         }
                     }
-                } else {
-                    folderButton
                 }
             }
             .labelStyle(.titleAndIcon)
         } label: {
             Label("Add Context", systemImage: "plus").labelStyle(.iconOnly)
         }
-        .menuStyle(.button)
-        .buttonStyle(.borderless)
-        .menuIndicator(.hidden)
-        .fixedSize()
+        .menuStyle(.button).buttonStyle(.borderless).menuIndicator(.hidden).fixedSize()
         .accessibilityLabel("Add Context")
         .help("Attach files, folder, or current page")
-    }
-
-    private var folderButton: some View {
-        Menu("Folder", systemImage: "folder") { folderChoices }
     }
 
     /// Where the chat works, or one started here will.
@@ -545,10 +546,15 @@ struct OrbitAskComposerView: View {
     private var folderChoices: some View {
         OrbitAskFolderChoices(
             ask: ask, selected: askFolder, isRunning: thread?.isRunning == true, onSelect: choose,
-            onChooseOther: chooseOtherFolder)
+            chatID: thread?.id, onChooseOther: { chooseOtherFolder(on: $0) })
     }
 
-    private func chooseOtherFolder() {
+    /// Looks on this Mac unless `mac` is another.
+    private func chooseOtherFolder(on mac: BrowserAskHost? = nil) {
+        if let mac, !mac.isLocal {
+            browsedMac = mac
+            return
+        }
         Self.pickLocalFolder(startingAt: folder) { choose(AskFolder(path: $0)) }
     }
 
@@ -557,33 +563,31 @@ struct OrbitAskComposerView: View {
         guard chosen.hostID == nil, let path = chosen.path else {
             return ask.setFolder(chosen, for: ensureActiveThread().id)
         }
-        let isOriginCurrent = originCheck()
+        let origin = originCheck()
         Task {
             guard let approved = await OhmWorkspaceService().approveUserSelectedFolder(path) else {
                 BrowserNoticeCenter.shared.post(
                     .failure(String(localized: "Agents can’t work in “\(chosen.name)”. Choose a folder inside it.")))
                 return
             }
-            if isOriginCurrent() { ask.setFolder(AskFolder(path: approved), for: ensureActiveThread().id) }
+            if origin.isCurrent() { ask.setFolder(AskFolder(path: approved), for: ensureActiveThread().id) }
         }
     }
 
     /// The folder a chat started here works in.
     private var startingFolder: String? {
-        guard let browser = model?.browser, !browser.isPrivateBrowsing, model?.selectedSpaceIsLocked == false else {
-            return nil
-        }
-        return ask.startingFolder(in: browser.shownSpace?.id)
+        guard let model, !isShutOut else { return nil }
+        return ask.startingFolder(in: model.browser.shownSpace?.id)
     }
 
     /// Everything the next prompt goes with, in the order the arrows go through it.
     private var contextChips: [ContextChip] {
-        let id = composerID()
+        let id = chatID
         var chips: [ContextChip] = []
         let folder = askFolder
         let mac = ask.hosts.count > 1 ? host : nil
         if let path = folder.path {
-            let isThere = folder.hostID != nil || AskSessionStore.isFolder(path)
+            let isThere = folder.hostID != nil || cachedFolderProbe.path != path || cachedFolderProbe.exists
             chips.append(
                 ContextChip(
                     id: "folder",
@@ -607,25 +611,20 @@ struct OrbitAskComposerView: View {
                 chips.append(ContextChip(page: tab, title: page.displayTitle, remove: removePage))
             } else {
                 chips.append(
-                    ContextChip(
-                        id: "page", title: page.displayTitle, icon: .symbol("doc.text"), remove: removePage))
+                    ContextChip(id: "page", title: page.displayTitle, icon: .symbol("doc.text"), remove: removePage))
             }
         }
-        for tab in attachedTabs {
-            chips.append(ContextChip(page: tab, title: tab.displayTitle) { toggleTab(tab.id) })
+        chips += attachedTabs.map { tab in ContextChip(page: tab, title: tab.displayTitle) { toggleTab(tab.id) } }
+        chips += quotes.map { quote in
+            ContextChip(
+                id: quote.id.uuidString, title: quote.label, icon: .symbol("text.quote"), truncation: .tail,
+                quote: quote, open: { quoting.go(to: quote) },
+                remove: { ask.setQuotes(quotes.filter { $0.id != quote.id }, for: id) })
         }
-        for quote in quotes {
-            chips.append(
-                ContextChip(
-                    id: quote.id.uuidString, title: quote.label, icon: .symbol("text.quote"), truncation: .tail,
-                    quote: quote, open: { quoting.go(to: quote) },
-                    remove: { ask.setQuotes(quotes.filter { $0.id != quote.id }, for: id) }))
-        }
-        for file in attachments {
-            chips.append(
-                ContextChip(id: file.id.uuidString, title: file.filename, icon: .symbol(file.symbolName)) {
-                    ask.setAttachments(attachments.filter { $0.id != file.id }, for: id)
-                })
+        chips += attachments.map { file in
+            ContextChip(id: file.id.uuidString, title: file.filename, icon: .symbol(file.symbolName)) {
+                ask.setAttachments(attachments.filter { $0.id != file.id }, for: id)
+            }
         }
         return chips
     }
@@ -659,8 +658,7 @@ struct OrbitAskComposerView: View {
                 .foregroundStyle(chip.site.isEmpty && !isSelected ? .secondary : .primary)
             if !chip.site.isEmpty { Text(verbatim: chip.site).layoutPriority(1) }
         }
-        .lineLimit(1)
-        .frame(maxWidth: chip.site.isEmpty ? 180 : 240)
+        .lineLimit(1).frame(maxWidth: chip.site.isEmpty ? 180 : 240)
         .fixedSize(horizontal: false, vertical: true)
         .contentShape(.rect)
         .accessibilityElement(children: .combine)
@@ -668,18 +666,22 @@ struct OrbitAskComposerView: View {
         return HStack(spacing: 4) {
             if chip.id == "folder" {
                 Menu {
-                    folderChoices
-                    if askFolder.path != nil {
-                        Divider()
-                        Button("Folder Settings…", systemImage: "gearshape") { onEditFolder(askFolder) }
+                    Group {
+                        folderChoices
+                        if askFolder.path != nil {
+                            Divider()
+                            if canMoveToWorktree {
+                                Button("Move to Worktree", systemImage: "arrow.triangle.branch", action: moveToWorktree)
+                                    .disabled(isMovingToWorktree)
+                            }
+                            Button("Folder Settings…", systemImage: "gearshape") { onEditFolder(askFolder) }
+                        }
                     }
+                    .labelStyle(.titleAndIcon)
                 } label: {
                     content
                 }
-                .menuStyle(.button)
-                .buttonStyle(.plain)
-                .menuIndicator(.hidden)
-                .labelStyle(.titleAndIcon)
+                .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden)
                 .task { await ask.hearFolders() }
             } else if let open = chip.open {
                 Button(action: open) { content }.buttonStyle(.plain)
@@ -687,30 +689,25 @@ struct OrbitAskComposerView: View {
                 content
             }
             if let quote = chip.quote {
+                let commentLabel = quote.comment == nil ? "Add Comment" : "Edit Comment"
                 Button {
                     quoting.edit(quote)
                 } label: {
                     Image(systemName: "pencil")
                 }
-                .buttonStyle(.plain)
-                .help(quote.comment == nil ? "Add Comment" : "Edit Comment")
-                .accessibilityLabel(quote.comment == nil ? "Add Comment" : "Edit Comment")
+                .buttonStyle(.plain).help(commentLabel).accessibilityLabel(commentLabel)
                 .ohmPopover(isPresented: quoting.isCommenting(on: quote.id), arrowEdge: .top) {
                     OrbitAskQuoteCommentView(quoting: quoting)
                 }
             }
             if let remove = chip.remove {
-                Button(action: remove) {
-                    Image(systemName: "xmark.circle.fill")
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Remove \(chip.title)")
+                Button(action: remove) { Image(systemName: "xmark.circle.fill") }
+                    .buttonStyle(.plain).accessibilityLabel("Remove \(chip.title)")
             }
         }
         .font(.subheadline)
         .foregroundStyle(isSelected ? AnyShapeStyle(.white) : AnyShapeStyle(.secondary))
-        .padding(.horizontal, 8)
-        .frame(height: 22)
+        .padding(.horizontal, 8).frame(height: 22)
         .background(isSelected ? AnyShapeStyle(Color.accentColor) : AnyShapeStyle(.fill.tertiary), in: Capsule())
         .help(chip.isPage ? "Ask can see this page" : chip.quote?.text ?? "")
         .id(chip.id)
@@ -719,21 +716,21 @@ struct OrbitAskComposerView: View {
     /// Takes the page out of this chat, which then says nothing about it until it is attached again.
     private func removePage() {
         let tabID = pageTabID
-        ask.setAttachedPage(nil, for: composerID())
+        ask.setAttachedPage(nil, for: chatID)
         ask.setOmitsPage(
-            true, tabID: tabID, address: tabID.flatMap { model?.askPageContext($0)?.address }, for: composerID())
+            true, tabID: tabID, address: tabID.flatMap { model?.askPageContext($0)?.address }, for: chatID)
     }
 
     private func attachPage(of tab: TabStateModel) {
-        ask.setAttachedPage(nil, for: composerID())
+        ask.setAttachedPage(nil, for: chatID)
         ask.setOmitsPage(
-            false, tabID: tab.id, address: model?.askPageContext(tab.id)?.address, for: composerID())
-        if pageTab?.id != tab.id { ask.setAttachedPage(model?.askPageContext(tab.id), for: composerID()) }
+            false, tabID: tab.id, address: model?.askPageContext(tab.id)?.address, for: chatID)
+        if pageTab?.id != tab.id { ask.setAttachedPage(model?.askPageContext(tab.id), for: chatID) }
     }
 
     private func toggleTab(_ id: UUID) {
-        let tabs = ask.attachedTabs(for: composerID())
-        ask.setAttachedTabs(tabs.contains(id) ? tabs.filter { $0 != id } : tabs + [id], for: composerID())
+        let tabs = ask.attachedTabs(for: chatID)
+        ask.setAttachedTabs(tabs.contains(id) ? tabs.filter { $0 != id } : tabs + [id], for: chatID)
     }
 
     private func attach(_ urls: [URL], to threadID: UUID?) {
@@ -744,24 +741,42 @@ struct OrbitAskComposerView: View {
     }
 
     private func chooseAttachments() {
-        let originID = composerID()
-        let isOriginCurrent = originCheck()
-        let panel = NSOpenPanel()
-        panel.canChooseFiles = true
-        panel.canChooseDirectories = false
-        panel.allowsMultipleSelection = true
-        panel.prompt = String(localized: "Attach")
-        Self.present(panel) { urls in
-            if isOriginCurrent() { attach(urls, to: originID) }
+        let origin = originCheck()
+        Self.presentPanel(
+            prompt: String(localized: "Attach"), canChooseFiles: true, canChooseDirectories: false,
+            allowsMultipleSelection: true
+        ) { if origin.isCurrent() { attach($0, to: origin.id) } }
+    }
+
+    private func captureScreenArea() {
+        let folder = FileManager.default.temporaryDirectory
+            .appending(path: "Ohm Ask Attachments/\(UUID().uuidString)", directoryHint: .isDirectory)
+        let file = folder.appending(path: "Screen Capture.png")
+        guard (try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)) != nil else {
+            BrowserNoticeCenter.shared.post(.failure(String(localized: "Couldn’t prepare screen capture.")))
+            return
+        }
+        pendingImportCount += 1
+        let finish = makeAttachmentImportFinisher()
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
+        process.arguments = ["-i", "-r", file.path]
+        process.terminationHandler = { completed in
+            let didCapture = completed.terminationStatus == 0 && FileManager.default.fileExists(atPath: file.path)
+            if !didCapture { try? FileManager.default.removeItem(at: folder) }
+            Task { @MainActor in finish(didCapture ? file : nil, didCapture) }
+        }
+        do {
+            try process.run()
+        } catch {
+            try? FileManager.default.removeItem(at: folder)
+            finish(nil, false)
+            BrowserNoticeCenter.shared.post(.failure(String(localized: "Couldn’t start screen capture.")))
         }
     }
 
     private func makeAttachmentImportFinisher() -> @MainActor (URL?, Bool) -> Void {
-        let origin = (
-            id: composerID(),
-            host: thread?.hostDeviceID,
-            lastTurn: thread?.turns.last?.id
-        )
+        let origin = originCheck(matchLastTurn: true)
         return { url, isTemporary in
             var adopted = false
             defer {
@@ -770,14 +785,7 @@ struct OrbitAskComposerView: View {
                     try? FileManager.default.removeItem(at: url.deletingLastPathComponent())
                 }
             }
-            guard let url, url.isFileURL else { return }
-            guard model?.selectedSpaceIsLocked != true else { return }
-            let liveID = composerID()
-            let liveThread = liveID.flatMap { ask.thread($0) }
-            guard liveID == origin.id,
-                liveThread?.hostDeviceID == origin.host,
-                liveThread?.turns.last?.id == origin.lastTurn
-            else { return }
+            guard let url, url.isFileURL, model?.selectedSpaceIsLocked != true, origin.isCurrent() else { return }
             attach([url], to: origin.id)
             adopted = ask.attachments(for: origin.id).contains { $0.path == url.path }
         }
@@ -799,9 +807,8 @@ struct OrbitAskComposerView: View {
                 handled = true
                 pendingImportCount += 1
                 provider.loadObject(ofClass: NSImage.self) { object, _ in
-                    let file = (object as? NSImage)?.tiffRepresentation
-                        .flatMap { NSBitmapImageRep(data: $0)?.representation(using: .png, properties: [:]) }
-                        .flatMap { Self.writeTempAttachment($0, named: "Dropped Image.png") }
+                    let file = Self.writeTempImage(
+                        tiff: (object as? NSImage)?.tiffRepresentation, named: "Dropped Image.png")
                     Task { @MainActor in finish(file, true) }
                 }
             }
@@ -816,32 +823,31 @@ struct OrbitAskComposerView: View {
         if let files = board.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true])
             as? [URL], !files.isEmpty
         {
-            attach(files, to: composerID())
+            attach(files, to: chatID)
             return true
         }
         if let text = board.string(forType: .string) {
-            guard text.count > Self.longPaste.characters || text.split(separator: "\n").count > Self.longPaste.lines,
-                let file = Self.writeTempAttachment(Data(text.utf8), named: String(localized: "Pasted Text") + ".txt")
+            guard text.count > Self.longPaste.characters || text.split(separator: "\n").count > Self.longPaste.lines
             else { return false }
-            attach([file], to: composerID())
-            return true
-        } else {
-            let pngData = board.data(forType: .png)
-            let tiffData = pngData == nil ? board.data(forType: .tiff) : nil
-            if pngData != nil || tiffData != nil {
-                pendingImportCount += 1
-                let finish = makeAttachmentImportFinisher()
-                Task.detached(priority: .userInitiated) {
-                    let data =
-                        pngData
-                        ?? tiffData.flatMap { NSBitmapImageRep(data: $0)?.representation(using: .png, properties: [:]) }
-                    let file = data.flatMap { Self.writeTempAttachment($0, named: "Pasted Image.png") }
-                    await MainActor.run { finish(file, true) }
-                }
-                return true
+            let filename = String(localized: "Pasted Text") + ".txt"
+            pendingImportCount += 1
+            let finish = makeAttachmentImportFinisher()
+            Task.detached(priority: .userInitiated) {
+                let file = Self.writeTempAttachment(Data(text.utf8), named: filename)
+                await MainActor.run { finish(file, true) }
             }
+            return true
         }
-        return false
+        let pngData = board.data(forType: .png)
+        let tiffData = pngData == nil ? board.data(forType: .tiff) : nil
+        guard pngData != nil || tiffData != nil else { return false }
+        pendingImportCount += 1
+        let finish = makeAttachmentImportFinisher()
+        Task.detached(priority: .userInitiated) {
+            let file = Self.writeTempImage(png: pngData, tiff: tiffData, named: "Pasted Image.png")
+            await MainActor.run { finish(file, true) }
+        }
+        return true
     }
 
     // MARK: - Actions - Commands & Keyboard
@@ -874,10 +880,14 @@ struct OrbitAskComposerView: View {
         }
     }
 
+    private func replaceDraft(_ text: String, caret offset: Int? = nil) {
+        caret = offset ?? text.utf16.count
+        ask.setDraft(text, for: chatID)
+    }
+
     private func takeSuggestion() -> Bool {
         guard let suggestion else { return false }
-        caret = suggestion.utf16.count
-        ask.setDraft(suggestion, for: composerID())
+        replaceDraft(suggestion)
         return true
     }
 
@@ -913,7 +923,7 @@ struct OrbitAskComposerView: View {
             ask.dismissSuggestion(for: thread.id)
             return true
         }
-        if let thread, let turn = thread.runningTurn, trimmedPrompt.isEmpty {
+        if let thread, let turn = thread.runningTurn {
             ask.stop(thread.id, turn: turn.id)
             return true
         }
@@ -948,8 +958,7 @@ struct OrbitAskComposerView: View {
         guard next < prompts.count else { return shown != nil }
         let prompt = next < 0 ? "" : prompts[next]
         recalledPrompt = next < 0 ? nil : next
-        caret = prompt.utf16.count
-        ask.setDraft(prompt, for: composerID())
+        replaceDraft(prompt)
         return true
     }
 
@@ -957,20 +966,19 @@ struct OrbitAskComposerView: View {
         selectedRowID = nil
         switch row.action {
         case .command(let command):
-            ask.setDraft("", for: composerID())
+            ask.setDraft("", for: chatID)
             command.action()
         case .attachTab(let id):
             guard let mention else { return }
             var text = draftText
-            caret = text.utf16.distance(from: text.startIndex, to: mention.range.lowerBound)
+            let offset = text.utf16.distance(from: text.startIndex, to: mention.range.lowerBound)
             text.removeSubrange(mention.range)
-            ask.setDraft(text, for: composerID())
-            if !ask.attachedTabs(for: composerID()).contains(id) { toggleTab(id) }
+            replaceDraft(text, caret: offset)
+            if !ask.attachedTabs(for: chatID).contains(id) { toggleTab(id) }
         case .write(let words):
             guard let mention else { return }
             let written = mention.replaced(with: words, in: draftText)
-            caret = written.caret
-            ask.setDraft(written.text, for: composerID())
+            replaceDraft(written.text, caret: written.caret)
         case .chooseFolder: chooseOtherFolder()
         }
     }
@@ -980,27 +988,23 @@ struct OrbitAskComposerView: View {
     @ViewBuilder
     private var modelControls: some View {
         let providers = hostProviders
-        let chosen = thread.map(ask.selection) ?? ask.defaultSelection(for: askFolder)
         let selection = resolvedModelSelection
-        let providerID = selection.providerID
-        let provider = selection.provider
-        let model = selection.model
-        let effortID = chosen.effortID ?? model?.defaultEffortID
+        let effortID =
+            (thread.map(ask.selection) ?? ask.defaultSelection(for: askFolder)).effortID
+            ?? selection.model?.defaultEffortID
         let resolved = thread?.turns.last?.modelTitle
-        let actual = model?.id == "default" ? provider?.models.first { $0.id == resolved } : nil
-        let label = actual?.title ?? model?.title ?? provider?.title ?? "Model"
+        let actual = selection.model?.id == "default" ? selection.provider?.models.first { $0.id == resolved } : nil
+        let label = actual?.title ?? selection.model?.title ?? selection.provider?.title ?? "Model"
         let activeEffort =
-            (provider?.isReady == true && (model?.efforts.count ?? 0) > 1)
-            ? (model?.efforts.first(where: { $0.id == effortID }) ?? model?.efforts.first)
-            : nil
+            selection.provider?.isReady == true && (selection.model?.efforts.count ?? 0) > 1
+            ? (selection.model?.efforts.first { $0.id == effortID } ?? selection.model?.efforts.first) : nil
         if let remoteHostID = targetHostID, providers.isEmpty {
             if ask.refreshingRemoteHosts.contains(remoteHostID) {
                 HStack(spacing: 5) {
                     OrbitQuietProgressRing(size: 12)
                     Text("Loading models…")
                 }
-                .font(.subheadline)
-                .foregroundStyle(.secondary)
+                .font(.subheadline).foregroundStyle(.secondary)
             } else {
                 Button("Refresh Models", systemImage: "arrow.clockwise") {
                     Task { await ask.refreshRemoteProviders(for: remoteHostID, forceRefresh: true) }
@@ -1012,14 +1016,15 @@ struct OrbitAskComposerView: View {
                 showsModels.toggle()
             } label: {
                 HStack(spacing: 4) {
-                    OrbitProviderIcon(providerID: providerID, fallbackSymbol: selection.symbol)
+                    OrbitProviderIcon(providerID: selection.providerID, fallbackSymbol: selection.symbol)
                     choiceLabel(label)
                 }
             }
             .buttonStyle(.plain)
             .popover(isPresented: $showsModels, arrowEdge: .top) {
                 OrbitAskModelPicker(
-                    providers: providers, selectedProviderID: provider?.id, selectedModelID: model?.id,
+                    providers: providers, selectedProviderID: selection.provider?.id,
+                    selectedModelID: selection.model?.id,
                     onSelect: { provider, model in
                         let keepsEffort = model.efforts.contains { $0.id == effortID }
                         choose(model, of: provider, effortID: keepsEffort ? effortID : model.defaultEffortID)
@@ -1037,23 +1042,18 @@ struct OrbitAskComposerView: View {
             .help(thread?.isRunning == true ? "Change model for your next message" : "Change model")
             .accessibilityLabel(Text("Model: \(label)"))
             .accessibilityIdentifier("orbit-ask-model-picker")
-            if let provider, let model, let activeEffort {
+            if let provider = selection.provider, let model = selection.model, let activeEffort {
                 Menu {
                     Picker(
                         "Effort",
                         selection: Binding(
                             get: { activeEffort.id }, set: { choose(model, of: provider, effortID: $0) })
-                    ) {
-                        ForEach(model.efforts) { Text(verbatim: $0.title).tag($0.id) }
-                    }
+                    ) { ForEach(model.efforts) { Text(verbatim: $0.title).tag($0.id) } }
                     .pickerStyle(.inline)
                 } label: {
                     choiceLabel(activeEffort.title)
                 }
-                .menuStyle(.button)
-                .menuIndicator(.hidden)
-                .buttonStyle(.plain)
-                .fixedSize()
+                .menuStyle(.button).menuIndicator(.hidden).buttonStyle(.plain).fixedSize()
                 .help("Change effort")
                 .accessibilityLabel(Text("Effort: \(activeEffort.title)"))
             }
@@ -1070,54 +1070,46 @@ struct OrbitAskComposerView: View {
     }
 
     private func choose(_ model: BrowserAskModel, of provider: BrowserAskProvider, effortID: String?) {
-        guard canChangeModel else { return }
+        guard !isShutOut else { return }
         ask.setModel(providerID: provider.id, modelID: model.id, effortID: effortID, for: ensureActiveThread().id)
-    }
-
-    private var canChangeModel: Bool {
-        model?.selectedSpaceIsLocked != true && model?.browser.isPrivateBrowsing != true
     }
 
     @ViewBuilder
     private func submitButton(activeRow: OrbitAskSuggestion?, sendEnabled: Bool) -> some View {
         let isRunning = thread?.isRunning == true
-        let hasContent = !trimmedPrompt.isEmpty || !attachments.isEmpty
-        let isStop = isRunning && !hasContent && showsStop
-        let showQueueAndSteer = isRunning && !isCommandQuery && !isStop && hasContent
+        let isStop = isRunning && hasNothingToSend && showsStop
+        let isFollowUp = isRunning && !isCommandQuery && !isStop && !hasNothingToSend
+        let behavior = followUpBehavior
 
-        HStack(spacing: 6) {
-            if showQueueAndSteer {
-                Button("Steer now", systemImage: "arrow.turn.up.right") { submitOrStop(activeRow: nil, steer: true) }
-                    .buttonStyle(.bordered)
-                    .disabled(!sendEnabled)
-                    .help("Steer current turn (⌘Return)")
-            }
-
+        Group {
             if isStop {
                 Button("Stop", systemImage: "stop.fill") { submitOrStop(activeRow: nil, steer: false) }
                     .buttonStyle(.bordered)
                     .help("Stop (Esc)")
-            } else if sendEnabled {
-                sendButton(activeRow: activeRow, queues: showQueueAndSteer).buttonStyle(.borderedProminent)
             } else {
-                // A disabled prominent button keeps its accent, which reads as ready.
-                sendButton(activeRow: activeRow, queues: showQueueAndSteer).buttonStyle(.bordered).disabled(true)
+                let action = Button {
+                    submitOrStop(activeRow: activeRow, steer: isFollowUp && behavior.steers)
+                } label: {
+                    Image(systemName: isFollowUp ? behavior.symbol : activeRow == nil ? "arrow.up" : "return")
+                }
+                .accessibilityLabel(
+                    isFollowUp
+                        ? behavior.actionTitle
+                        : activeRow == nil ? String(localized: "Send") : String(localized: "Run")
+                )
+                .help(
+                    isFollowUp
+                        ? "\(behavior.actionTitle) (Return) · \(behavior.alternate.actionTitle) (⌘Return)"
+                        : String(localized: "Send (Return)"))
+                if sendEnabled {
+                    action.buttonStyle(.borderedProminent)
+                } else {
+                    // A disabled prominent button keeps its accent, which reads as ready.
+                    action.buttonStyle(.bordered).disabled(true)
+                }
             }
         }
-        .labelStyle(.iconOnly)
-        .fontWeight(.semibold)
-        .buttonBorderShape(.circle)
-        .controlSize(.large)
-    }
-
-    private func sendButton(activeRow: OrbitAskSuggestion?, queues: Bool) -> some View {
-        Button {
-            submitOrStop(activeRow: activeRow, steer: false)
-        } label: {
-            Image(systemName: queues ? "text.append" : activeRow == nil ? "arrow.up" : "return")
-        }
-        .accessibilityLabel(queues ? "Queue follow-up" : activeRow == nil ? "Send" : "Run")
-        .help(queues ? "Queue follow-up (Return) · Steer now (⌘Return)" : "Send (Return)")
+        .labelStyle(.iconOnly).fontWeight(.semibold).buttonBorderShape(.circle).controlSize(.large)
     }
 
     private var canSubmitAsk: Bool {
@@ -1130,37 +1122,79 @@ struct OrbitAskComposerView: View {
             if let thread, let turn = thread.runningTurn { ask.stop(thread.id, turn: turn.id) }
             return
         }
-        if let row = activeRow {
-            executeRow(row)
-            return
-        }
+        if let row = activeRow { return executeRow(row) }
         guard canSubmitAsk else { return }
         submitAsk(steer: steer)
     }
 
     private func scheduleComposerPrewarm() {
-        guard let model, !model.browser.isPrivateBrowsing, !model.selectedSpaceIsLocked,
-            thread?.hostDeviceID == nil, isFullTab || isVisible
-        else {
-            ask.cancelScheduledPrewarm(
-                clearDraftReservation: model?.browser.isPrivateBrowsing == true || model?.selectedSpaceIsLocked == true)
-            return
+        guard let model, !isShutOut, thread?.hostDeviceID == nil, isFullTab || isVisible else {
+            return ask.cancelScheduledPrewarm(clearDraftReservation: isShutOut)
         }
         ask.schedulePrewarm(
-            threadID: thread?.id,
-            spaceID: thread?.spaceID ?? model.browser.shownSpace?.id,
-            isPrivateSpace: model.browser.isPrivateBrowsing,
-            isSpaceLocked: model.selectedSpaceIsLocked)
+            threadID: thread?.id, spaceID: thread?.spaceID ?? model.browser.shownSpace?.id, isPrivateSpace: false,
+            isSpaceLocked: false)
+    }
+
+    private var canMoveToWorktree: Bool {
+        guard askFolder.hostID == nil, let path = askFolder.path, thread?.isRunning != true else { return false }
+        return cachedFolderProbe.path == path && cachedFolderProbe.isGitRepo
+    }
+
+    nonisolated private static func probeFolder(at path: String) -> FolderProbe {
+        var isDirectory: ObjCBool = false
+        let exists =
+            path.hasPrefix("/") && FileManager.default.fileExists(atPath: path, isDirectory: &isDirectory)
+            && isDirectory.boolValue
+        let isGitRepo = exists && isGitRepository(at: path)
+        return FolderProbe(path: path, exists: exists, isGitRepo: isGitRepo)
+    }
+
+    nonisolated private static func isGitRepository(at path: String) -> Bool {
+        guard !path.isEmpty else { return false }
+        var current = URL(fileURLWithPath: path, isDirectory: true).standardizedFileURL
+        while true {
+            if FileManager.default.fileExists(atPath: current.appendingPathComponent(".git").path) { return true }
+            let parent = current.deletingLastPathComponent()
+            if parent.path == current.path { return false }
+            current = parent
+        }
+    }
+
+    private func moveToWorktree() {
+        guard askFolder.hostID == nil, let repoPath = askFolder.path, !isMovingToWorktree else { return }
+        let origin = originCheck()
+        let title = thread?.title
+        isMovingToWorktree = true
+        Task {
+            defer { isMovingToWorktree = false }
+            do {
+                let created = try await AgentWorktreeManager.createWorktree(
+                    repoPath: repoPath, taskID: UUID(), title: title)
+                let setupResult = await OhmHooksEngine().runWorktreeSetupScript(
+                    in: created.path, repoRoot: repoPath)
+                let approved = await OhmWorkspaceService().approveUserSelectedFolder(created.path) ?? created.path
+                if let targetID = origin.id, ask.thread(targetID) != nil {
+                    ask.setFolder(AskFolder(path: approved), for: targetID)
+                } else if origin.isCurrent() {
+                    ask.setFolder(AskFolder(path: approved), for: ensureActiveThread().id)
+                }
+                let message =
+                    setupResult.succeeded
+                    ? String(localized: "Moved to worktree \(created.branch)")
+                    : String(localized: "Moved to worktree \(created.branch) (setup exited \(setupResult.exitCode))")
+                BrowserNoticeCenter.shared.post(
+                    BrowserNotice(message: message, systemImage: "arrow.triangle.branch"))
+            } catch {
+                BrowserNoticeCenter.shared.post(.failure(error.localizedDescription))
+            }
+        }
     }
 
     private func submitAsk(steer: Bool = false) {
         quoting.save()
         guard canSubmitAsk else { return }
-        let pendingID = composerID()
-        let typedPrompt = trimmedPrompt
-        let files = attachments
-        let quotes = quotes
-        let pageTab = pageTab
+        let (pendingID, typedPrompt, files, quotes, pageTab) = (chatID, trimmedPrompt, attachments, quotes, pageTab)
         let tabs = attachedTabs.compactMap { model?.askAttachedTab($0.id) }
         let active = ensureActiveThread()
         let prompt =

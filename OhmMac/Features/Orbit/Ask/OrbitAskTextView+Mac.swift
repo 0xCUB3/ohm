@@ -196,8 +196,8 @@ extension OrbitAskTextView {
 
     /// Says which ends the box cuts off, once the person or the text moved it.
     func tellCut() {
-        guard let clip = scroller?.contentView else { return }
-        onCut?(.init(above: clip.bounds.minY > 1, below: below > 1))
+        guard let onCut, let clip = scroller?.contentView else { return }
+        onCut(.init(above: clip.bounds.minY > 1, below: below > 1))
     }
 
     /// Only the person leaves the end, or comes back to it.
@@ -282,7 +282,8 @@ final class OrbitAskTextScroller: NSScrollView {
 
     override func setFrameSize(_ size: NSSize) {
         super.setFrameSize(size)
-        text.minSize = contentSize
+        let target = contentSize
+        if text.minSize != target { text.minSize = target }
         text.settle()
     }
 

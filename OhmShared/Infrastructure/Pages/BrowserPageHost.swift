@@ -1,73 +1,43 @@
 import Foundation
 import Observation
 
-/// The pages the core opened for a workspace's tabs and transient requests
-/// that this platform hosts: each tab's page while it stays resident, the
-/// Quick Window and Peek pages leased for a while, and the state a tab's page
-/// leaves behind when it goes. The core decides which pages open, move and
-/// unload; windows present what the host keeps. Every window over one
-/// workspace on the Mac shares its host; a phone or tablet scene has its own.
+/// Hosts the core-opened pages for a workspace: resident tab pages, leased
+/// Quick Window / Peek pages, popup pages awaiting adoption, and archived tab state.
 @Observable
 @MainActor
 final class BrowserPageHost {
     // MARK: - Types
 
-    /// One Peek's lease, kept while the Peek asks for the same request.
     private typealias PeekLease = (request: BrowserPeekRequest, lease: BrowserPlatformTransientPageLease)
 
     // MARK: - Variables
 
-    /// Each tab's resident page.
     @ObservationIgnored var runtimes: [UUID: BrowserTabRuntime] = [:] {
         didSet { residencyChanged() }
     }
-    /// The tabs with a resident page, each observed on its own, so a sidebar
-    /// row or a card reads only whether its own tab has one. A tab's page and
-    /// the window presenting it are observed on its runtime.
     let residentTabIDs = ObservedSet<UUID>()
-    /// Moves whenever a tab gains or loses its page, for what reads the
-    /// resident pages as a whole.
     var revision = 0
-    /// Where tabs' pages leave their engine state on disk when they go, and
-    /// when their scene stops being active. The core keeps what brings an
-    /// unloaded page back in memory only, so a relaunch restores each tab's
-    /// history from here, as does a tab whose state the core no longer holds.
     let tabState: BrowserTabStateCoordinator
     let nativeTabs = BrowserNativeTabStore()
-    /// The Spaces whose pages are being let go or whose data is being deleted.
     @ObservationIgnored var spacesReleasingData: Set<UUID> = []
     @ObservationIgnored var spacesDeletingData: Set<UUID> = []
-    /// Takes a tab's card off every window that presents it, once its page or
-    /// native content went.
     @ObservationIgnored var dropPresentation: @MainActor (UUID) -> Void = { _ in }
-    /// Whether a Space shows a tab, as one it holds or a pinned tab its group
-    /// shares. The host's owner reads it from the read model; a host told
-    /// nothing knows only the Spaces its pages name.
     @ObservationIgnored var showsTab: @MainActor (_ spaceID: UUID, _ tabID: UUID) -> Bool = { _, _ in false }
     @ObservationIgnored private(set) var transientLeases: [UUID: WeakBrowserTransientPageLease] = [:]
-    /// Each open or staged Peek's lease, by request. Observed, so the address
-    /// field follows a Peek as it opens and closes.
     private var peekLeases: [UUID: PeekLease] = [:]
-    /// The pages the core adopted as windows pages asked for, by page, until
-    /// the Quick Window that shows each takes it. Every window over the
-    /// workspace shares them, so the Quick Window finds its page whichever
-    /// window's pool it opens over.
+    /// Shared across windows over the workspace so a Quick Window finds its popup page.
     @ObservationIgnored private var popupWindowPages: [UUID: BrowserPlatformPage] = [:]
 
     // MARK: - Initializers
 
-    /// A host whose tabs leave their state in `archive`, or keep none.
     init(archive: (any BrowserTabStateArchiving)? = nil) {
         tabState = BrowserTabStateCoordinator(archive: archive)
     }
 
     // MARK: - Actions - Resident pages
 
-    /// Every tab's resident page.
     var residentPages: [BrowserPlatformPage] { runtimes.values.map(\.page) }
 
-    /// Every page the host keeps: the tabs', the leases' and the popup
-    /// windows' waiting for their Quick Window.
     var livePages: [BrowserPlatformPage] {
         runtimes.values.flatMap(\.allPages) + transientLeases.values.compactMap { $0.value?.page }
             + popupWindowPages.values
@@ -75,27 +45,18 @@ final class BrowserPageHost {
 
     // MARK: - Actions - Popup windows
 
-    /// Keeps `page`, which the core adopted for a window a page asked for,
-    /// until its Quick Window takes it; false when the host already keeps it.
     func keepPopupWindowPage(_ page: BrowserPlatformPage) -> Bool {
         guard popupWindowPages[page.corePage.id] == nil else { return false }
         popupWindowPages[page.corePage.id] = page
         return true
     }
 
-    /// The popup window's page `pageID` names, which leaves the host for the
-    /// Quick Window that shows it; nil when the host keeps no such page.
     func takePopupWindowPage(_ pageID: UUID) -> BrowserPlatformPage? {
         popupWindowPages.removeValue(forKey: pageID)
     }
 
-    /// The tab's resident page.
-    func page(for tabID: UUID) -> BrowserPlatformPage? {
-        runtimes[tabID]?.page
-    }
+    func page(for tabID: UUID) -> BrowserPlatformPage? { runtimes[tabID]?.page }
 
-    /// The tab's resident page while it serves the Space and profile
-    /// `assignment` names; see `serves(_:tabID:spaceID:profileID:)`.
     func page(matching assignment: BrowserTabRuntimeAssignment) -> BrowserPlatformPage? {
         guard let page = runtimes[assignment.tabID]?.page,
             serves(page, tabID: assignment.tabID, spaceID: assignment.spaceID, profileID: assignment.profileID)
@@ -103,21 +64,16 @@ final class BrowserPageHost {
         return page
     }
 
-    /// Whether `page`, the page of the tab `tabID`, serves that tab in the
-    /// Space `spaceID` with the profile `profileID`: it belongs to that Space,
-    /// or the tab is a pinned tab a group shares, which its page shows in
-    /// every Space of the group that shows the tab.
+    /// True for the owning Space, or a group-shared pinned tab in another Space that shows it.
     func serves(_ page: BrowserPlatformPage, tabID: UUID, spaceID: UUID, profileID: UUID) -> Bool {
         page.profileID == profileID
             && (page.spaceID == spaceID || showsTab(page.spaceID, tabID) && showsTab(spaceID, tabID))
     }
 
-    /// The tab whose resident page `page` is.
     func tabID(for page: BrowserPlatformPage) -> UUID? {
         runtimes.first { $0.value.page === page }?.key
     }
 
-    /// Keeps `page` as the tab's resident page.
     func retain(_ page: BrowserPlatformPage, for tabID: UUID) {
         if let runtime = runtimes[tabID] {
             runtime.page = page
@@ -126,9 +82,6 @@ final class BrowserPageHost {
         }
     }
 
-    /// Announces the tabs that gained or lost their page, and moves
-    /// `revision` once for readers of the whole set; a change that keeps the
-    /// same tabs resident announces nothing.
     private func residencyChanged() {
         let tabIDs = Set(runtimes.keys)
         guard tabIDs != residentTabIDs.members else { return }
@@ -138,41 +91,24 @@ final class BrowserPageHost {
 
     // MARK: - Actions - Reconciliation
 
-    /// Lets go of the pages of tabs that are gone. Their state is not written
-    /// out: whether it is worth keeping is settled by the session sweep, which
-    /// can tell an archived tab from a deleted one.
     func reconcile(validTabIDs: Set<UUID>) {
         nativeTabs.reconcile(validTabIDs: validTabIDs)
         tabState.retainCopies(for: validTabIDs)
-        for tabID in Set(runtimes.keys).subtracting(validTabIDs) {
-            evictPage(tabID, preservingTabState: false)
-        }
+        for tabID in Set(runtimes.keys).subtracting(validTabIDs) { evictPage(tabID, preservingTabState: false) }
     }
 
-    /// Brings the resident pages in line with `workspace` in the read model,
-    /// whose tabs wear the icons `images` keeps: pages whose tab is gone or
-    /// moved go, a closed tab's state is kept first, and every page takes its
-    /// tab's context and its Space's password preference. A workspace the
-    /// core no longer holds keeps no page.
     func reconcile(workspace: WorkspaceModel?, images: FaviconAssets) {
         nativeTabs.reconcile(spaces: workspace?.spaces.models ?? [])
         let reconciliation = BrowserPageReconciliation(
             workspace: workspace, images: images, residentPages: runtimes.lazy.map { ($0.key, $0.value.page) })
         tabState.retainCopies(matching: reconciliation.validAssignments)
-        for tabID in reconciliation.tabIDsToArchive {
-            archiveTabState(for: tabID)
-        }
+        for tabID in reconciliation.tabIDsToArchive { archiveTabState(for: tabID) }
         releasePages(for: reconciliation.invalidTabIDs, keepingStateOf: reconciliation.tabIDsToArchive)
-        for context in reconciliation.navigationContexts {
-            context.page.updateNavigationContext(tab: context.tab)
-        }
+        for context in reconciliation.navigationContexts { context.page.updateNavigationContext(tab: context.tab) }
         tabState.prune(keeping: reconciliation.retainedTabIDsByProfileID)
         reconcileCredentialAccess(in: workspace)
     }
 
-    /// Brings every resident and leased page in line with its Space's "save
-    /// passwords" preference: a background tab can hold a pending save offer,
-    /// and a Peek runs a page with no tab of its own.
     func reconcileCredentialAccess(in workspace: WorkspaceModel?) {
         let enabledBySpaceID = Dictionary(
             uniqueKeysWithValues: (workspace?.spaces.models ?? []).map {
@@ -187,20 +123,15 @@ final class BrowserPageHost {
         }
     }
 
-    /// Gives each resident page its tab's current context in `workspace`,
-    /// such as the icon `images` keeps for it.
     func reconcileTabIcons(in workspace: WorkspaceModel?, images: FaviconAssets) {
         let tabsByID = Dictionary(
-            uniqueKeysWithValues: (workspace?.spaces.models ?? []).flatMap { space in
-                space.tabs.models.map { ($0.id, $0) }
-            })
+            uniqueKeysWithValues: (workspace?.spaces.models ?? []).flatMap { $0.tabs.models.map { ($0.id, $0) } })
         for (tabID, runtime) in runtimes {
             guard let tab = tabsByID[tabID] else { continue }
             runtime.page.updateNavigationContext(tab: BrowserPageTab(tab, images: images))
         }
     }
 
-    /// Gives every page the host keeps the new default zoom.
     func defaultPageZoomDidChange(to zoom: CGFloat) {
         var visited: Set<ObjectIdentifier> = []
         for page in livePages where visited.insert(ObjectIdentifier(page)).inserted {
@@ -210,29 +141,18 @@ final class BrowserPageHost {
 
     // MARK: - Actions - Tab state
 
-    /// Writes out the engine state of the resident pages `includes` names.
-    /// The app calls this when a scene stops being active, so state survives
-    /// a termination before an inactive page is unloaded.
     func archiveResidentTabStates(where includes: (BrowserTabRuntime) -> Bool = { _ in true }) {
         guard tabState.archivesResidentPages else { return }
-        for (tabID, runtime) in runtimes where includes(runtime) {
-            archiveTabState(for: tabID)
-        }
+        for (tabID, runtime) in runtimes where includes(runtime) { archiveTabState(for: tabID) }
     }
 
-    func flushPendingTabStateWrites() async {
-        await tabState.flushPendingWrites()
-    }
+    func flushPendingTabStateWrites() async { await tabState.flushPendingWrites() }
 
-    /// Keeps the engine state of the tab's resident page. Capture stays on the
-    /// main actor; the archive schedules disk writes.
     func archiveTabState(for tabID: UUID) {
         guard let page = runtimes[tabID]?.page else { return }
         tabState.archivePage(page, for: tabID)
     }
 
-    /// The engine state the tab left in its Space and profile, when it still
-    /// shows `url`.
     func archivedInteractionState(
         for assignment: BrowserTabRuntimeAssignment, expecting url: URL, consumePendingCopy: Bool = true
     ) -> Data? {
@@ -245,10 +165,6 @@ final class BrowserPageHost {
 
     // MARK: - Actions - Tab copies
 
-    /// Gives the copy `copyID` of `source`, a tab of the Space `space` names,
-    /// the engine state its page keeps for the copy's first page, with its
-    /// back and forward history: what the source's resident page shows now,
-    /// or the state the source left.
     func prepareTabCopy(from source: TabState, copyID: UUID, in space: BrowserSpaceRuntimeAssignment) {
         let sourceAssignment = BrowserTabRuntimeAssignment(tabID: source.id, in: space)
         let sourceURL = source.url.flatMap(URL.init(address:))
@@ -256,25 +172,25 @@ final class BrowserPageHost {
         let state: Data?
         let history: Data?
         if let page = page(matching: sourceAssignment) {
-            url = page.live.displayURL ?? sourceURL
-            state = !page.wasOpenedAsPopup && page.live.documentURL == url ? page.interactionState : nil
-            history = page.corePage.archivedHistory
+            let pageURL = page.live.displayURL ?? sourceURL
+            (url, state, history) = (
+                pageURL,
+                !page.wasOpenedAsPopup && page.live.documentURL == pageURL ? page.interactionState : nil,
+                page.corePage.archivedHistory
+            )
         } else if let sourceURL {
-            url = sourceURL
-            state = archivedInteractionState(for: sourceAssignment, expecting: sourceURL, consumePendingCopy: false)
-            history = tabState.history(for: sourceAssignment, expecting: sourceURL)
+            (url, state, history) = (
+                sourceURL,
+                archivedInteractionState(for: sourceAssignment, expecting: sourceURL, consumePendingCopy: false),
+                tabState.history(for: sourceAssignment, expecting: sourceURL)
+            )
         } else {
-            url = nil
-            state = nil
-            history = nil
+            (url, state, history) = (nil, nil, nil)
         }
         tabState.prepareCopy(
             state, url: url, history: history, for: BrowserTabRuntimeAssignment(tabID: copyID, in: space))
     }
 
-    /// Hands the core the back and forward history the tab's pending copy or
-    /// archive keeps, before `browser` opens the tab's page, so the page opens
-    /// on the engine of the entry it shows and keeps every engine's history.
     func restoreTabHistory(for assignment: BrowserTabRuntimeAssignment, expecting url: URL?, in browser: BrowserStore) {
         guard let url, let history = tabState.history(for: assignment, expecting: url) else { return }
         browser.restoreTabHistory(history, in: assignment.spaceID, for: assignment.tabID)
@@ -282,9 +198,6 @@ final class BrowserPageHost {
 
     // MARK: - Actions - Unloading
 
-    /// Unloads the tab's page and native content, keeping its engine state
-    /// when `preservingTabState`: a tab unloaded by hand comes back where it
-    /// was left. Its card goes with it.
     func unloadPage(for tabID: UUID, preservingTabState: Bool = true) {
         if nativeTabs.tabIDs.contains(tabID) {
             nativeTabs.remove(tabID)
@@ -296,33 +209,20 @@ final class BrowserPageHost {
         dropPresentation(tabID)
     }
 
-    /// Lets go of the page a tab kept in another Space or profile: the state
-    /// archived under its old profile describes a runtime it no longer belongs
-    /// to.
     func releaseMismatchedPage(of tabID: UUID) {
         guard let mismatched = runtimes.removeValue(forKey: tabID) else { return }
         tabState.removeState(profileID: mismatched.page.profileID, tabID: tabID)
         mismatched.release(keepingState: false)
     }
 
-    /// Unloads the tab's page while it belongs to the Space and profile
-    /// `assignment` names; false when it does not.
     @discardableResult
     func unloadPage(for tabID: UUID, matching assignment: BrowserSpaceRuntimeAssignment) -> Bool {
-        let tab = BrowserTabRuntimeAssignment(
-            tabID: tabID, spaceID: assignment.spaceID, profileID: assignment.profileID)
-        if nativeTabs.contains(tab) {
-            unloadPage(for: tabID)
-            return true
-        }
-        guard page(matching: tab) != nil else { return false }
+        let tab = BrowserTabRuntimeAssignment(tabID: tabID, in: assignment)
+        guard nativeTabs.contains(tab) || page(matching: tab) != nil else { return false }
         unloadPage(for: tabID)
         return true
     }
 
-    /// Closes the tab's page for good. It differs from an unload only when
-    /// the person chose to return to the saved address on the next open,
-    /// which drops the state the page left.
     func closeDurablePage(_ assignment: BrowserTabRuntimeAssignment, discardState: Bool) -> Bool {
         guard !nativeTabs.tabIDs.contains(assignment.tabID) || nativeTabs.contains(assignment) else { return false }
         guard
@@ -335,8 +235,6 @@ final class BrowserPageHost {
         return true
     }
 
-    /// Lets go of the tab's page and native content, keeping its engine state
-    /// when `preservingTabState`.
     func evictPage(_ tabID: UUID, preservingTabState: Bool = true) {
         nativeTabs.remove(tabID)
         dropPresentation(tabID)
@@ -345,26 +243,19 @@ final class BrowserPageHost {
         runtime.release(keepingState: preservingTabState)
     }
 
-    /// Releases the pages of `tabIDs`, saying for `kept` that their state was
-    /// archived first, and answers what shows each page went.
     @discardableResult
-    func releasePages(
-        for tabIDs: Set<UUID>, keepingStateOf kept: Set<UUID> = []
-    ) -> [BrowserSpaceDataReleaseProbe] {
+    func releasePages(for tabIDs: Set<UUID>, keepingStateOf kept: Set<UUID> = []) -> [BrowserSpaceDataReleaseProbe] {
         var probes: [BrowserSpaceDataReleaseProbe] = []
         for tabID in tabIDs {
             let runtime = runtimes.removeValue(forKey: tabID)
             dropPresentation(tabID)
             guard let runtime else { continue }
-            probes.append(contentsOf: runtime.allPages.map { BrowserSpaceDataReleaseProbe($0) })
+            probes.append(contentsOf: runtime.allPages.map(BrowserSpaceDataReleaseProbe.init))
             runtime.release(keepingState: kept.contains(tabID))
         }
         return probes
     }
 
-    /// The core unloaded the tab's page under memory pressure: its engine
-    /// already closed the page, handing the core what brings it back, which
-    /// the tab's next page restores.
     func pageUnloaded(_ unloaded: PageUnloaded) {
         let tabID = unloaded.tabID
         guard let runtime = runtimes[tabID], runtime.page.corePage.id == unloaded.pageID else { return }
@@ -373,41 +264,39 @@ final class BrowserPageHost {
         runtime.unloaded()
     }
 
-    /// Releases what memory pressure takes back that the core does not decide:
-    /// leased pages, only inactive ones on a warning, and on critical pressure
-    /// the native content of tabs no window shows. The core unloads tabs'
-    /// pages itself once the platform reports the pressure.
     func relieveMemoryPressure(_ level: MemoryPressureLevel, presenting presented: [UUID]) {
         releaseTransientPages(for: level)
         guard level == .critical else { return }
-        for tabID in nativeTabs.inactiveTabIDs(excluding: presented) {
-            evictPage(tabID)
-        }
+        for tabID in nativeTabs.inactiveTabIDs(excluding: presented) { evictPage(tabID) }
+        #if os(macOS)
+            let presentedSet = Set(presented)
+            for (tabID, runtime) in runtimes where !presentedSet.contains(tabID) {
+                runtime.snapshotGeneration &+= 1
+                runtime.snapshot = nil
+            }
+            BrowserVisitedLinkStyler.relieveMemoryPressure()
+        #endif
+        BrowserContentRuleListProvider.relieveMemoryPressure()
     }
 
     // MARK: - Actions - Data
 
-    /// Lets go of every page of the Space `deletion` names or of a profile it
-    /// erases, and of the Space's native content, and waits until nothing
-    /// shows them. A profile another Space browses with keeps its pages.
     func releasePages(of deletion: SpaceDeletionState) async {
         let nativeTabIDs = nativeTabs.tabIDs(in: deletion.spaceID)
         nativeTabs.remove(in: deletion.spaceID)
         let tabIDs = Set(
             runtimes.compactMap { tabID, runtime in
-                let erased = deletion.erasing.contains(runtime.page.profileID)
-                return runtime.page.spaceID == deletion.spaceID || erased ? tabID : nil
+                runtime.page.spaceID == deletion.spaceID || deletion.erasing.contains(runtime.page.profileID)
+                    ? tabID : nil
             }
         ).union(nativeTabIDs)
         let probes = releasePages(for: tabIDs) + releaseTransientPages(in: deletion.spaceID)
+        #if os(macOS)
+            BrowserVisitedLinkStyler.remove(spaceID: deletion.spaceID)
+        #endif
         await BrowserSpaceDataReleaseBarrier.waitForRetainedViews(probes)
     }
 
-    /// Deletes what the host keeps of the Space `deletion` names before it
-    /// goes: `release` lets go of its pages and what the platform keeps
-    /// besides, then every engine erases each profile the deletion erases
-    /// through `core`, `ephemeral` when this launch keeps it in memory only.
-    /// Throws when an engine could not erase one.
     func deleteData(
         for deletion: SpaceDeletionState, on core: OhmKernel, ephemeral: Bool, release: () async -> Void
     ) async throws {
@@ -416,17 +305,13 @@ final class BrowserPageHost {
         await release()
         for profileID in deletion.erasing {
             await BrowserFaviconFallbackLoader.shared.removeAll(for: profileID)
-            // Nothing may outlive the profile it describes.
             tabState.removeStates(profileID: profileID)
-            // Every engine erases the profile, started or not; the Space's
-            // deletion finishes only once each has.
             let erased = await core.deleteData(
                 DeleteProfileData(requestID: UUID(), profileID: profileID, ephemeral: ephemeral))
             guard erased else { throw BrowserSpaceDeletionError.dataNotErased }
         }
     }
 
-    /// Lets go of every page a private workspace kept.
     func closePrivateBrowsingSession() {
         releasePages(for: Set(runtimes.keys).union(nativeTabs.tabIDs))
         nativeTabs.reconcile(validTabIDs: [])
@@ -435,17 +320,14 @@ final class BrowserPageHost {
 
     // MARK: - Actions - Leases
 
-    /// The Peek's lease for `request`: the one it already holds while it can
-    /// still show its page, or a new one `makeLease` opens.
     func peekPageLease(
-        for request: BrowserPeekRequest,
-        makeLease: () -> BrowserPlatformTransientPageLease?
+        for request: BrowserPeekRequest, makeLease: () -> BrowserPlatformTransientPageLease?
     ) -> BrowserPlatformTransientPageLease? {
         if let entry = peekLeases[request.id], entry.request == request,
-            case let lease = entry.lease, lease.assignment == request.assignment,
-            lease.page != nil || lease.wasReleasedForMemoryPressure
+            entry.lease.assignment == request.assignment,
+            entry.lease.page != nil || entry.lease.wasReleasedForMemoryPressure
         {
-            return lease
+            return entry.lease
         }
         peekLeases.removeValue(forKey: request.id)?.lease.release()
         let lease = makeLease()
@@ -453,39 +335,28 @@ final class BrowserPageHost {
         return lease
     }
 
-    /// The Peek over tab `tabID` that `isOpen` accepts, which shows in front
-    /// of the tab's own page; nil when no such Peek is there. A staged Peek
-    /// keeps its lease to draw, but is not open. Reading it follows the Peeks'
-    /// leases as they come and go.
     func peekRequest(over tabID: UUID, where isOpen: (BrowserPeekRequest) -> Bool) -> BrowserPeekRequest? {
         peekLeases.values.first { $0.request.sourceTabID == tabID && isOpen($0.request) }?.request
     }
 
-    /// The page of the Peek `peekRequest(over:where:)` finds.
     func peekPage(over tabID: UUID, where isOpen: (BrowserPeekRequest) -> Bool) -> BrowserPlatformPage? {
         peekRequest(over: tabID, where: isOpen).flatMap { peekLeases[$0.id]?.lease.page }
     }
 
-    /// Lets go of the Peeks' leases no longer asked for.
     func retainPeekPages(for requests: [BrowserPeekRequest]) {
         for (id, entry) in peekLeases where !requests.contains(entry.request) {
             peekLeases.removeValue(forKey: id)?.lease.release()
         }
     }
 
-    /// Takes the page `lease` holds for tab `tabID` of `space`, once `prepare`
-    /// readied it and the core gave it to the tab through `browser`; nil when
-    /// the lease holds no page of that Space, or either refused.
     func adoptTransientPage(
         _ lease: BrowserPlatformTransientPageLease, as tabID: UUID, in space: SpaceModel,
-        through browser: BrowserStore,
-        prepare: (BrowserPlatformPage) -> Bool
+        through browser: BrowserStore, prepare: (BrowserPlatformPage) -> Bool
     ) -> BrowserPlatformPage? {
         guard let page = lease.page else { return nil }
         let assignment = BrowserSpaceRuntimeAssignment(space: space)
         guard lease.assignment == assignment, page.spaceID == assignment.spaceID,
             page.profileID == assignment.profileID, prepare(page),
-            // The core gives the tab the page only while the tab has none.
             browser.adoptPage(page.corePage, in: space.id, as: tabID)
         else { return nil }
         guard lease.relinquishPage() === page else {
@@ -496,14 +367,10 @@ final class BrowserPageHost {
         return page
     }
 
-    /// Keeps `lease`, which a platform made around a page it already hosts,
-    /// as it keeps the leases it makes.
     func keep(_ lease: BrowserPlatformTransientPageLease) {
         transientLeases[lease.id] = WeakBrowserTransientPageLease(lease)
     }
 
-    /// Ends the lease holding `page` when its only navigation turned out to
-    /// be a download; false when no lease holds it or the lease keeps it.
     func discardDownloadOnlyTransientPage(_ page: BrowserPlatformPage) -> Bool {
         guard let entry = transientLeases.first(where: { $0.value.value?.page === page }),
             let lease = entry.value.value, lease.discardForDownloadOnlyNavigation()
@@ -512,12 +379,10 @@ final class BrowserPageHost {
         return true
     }
 
-    /// Whether a lease holds `page`.
     func leases(_ page: BrowserPlatformPage) -> Bool {
         transientLeases.values.contains { $0.value?.page === page }
     }
 
-    /// Every live lease.
     var liveTransientLeases: [BrowserPlatformTransientPageLease] {
         pruneTransientLeases()
         return transientLeases.values.compactMap(\.value)
@@ -542,9 +407,7 @@ final class BrowserPageHost {
     }
 
     func releaseAllTransientPages() {
-        for lease in transientLeases.values.compactMap(\.value) {
-            lease.release()
-        }
+        for lease in transientLeases.values.compactMap(\.value) { lease.release() }
         transientLeases.removeAll()
         peekLeases.removeAll()
     }
@@ -555,7 +418,6 @@ final class BrowserPageHost {
 }
 
 extension BrowserTabRuntimeAssignment {
-    /// Tab `tabID` of the Space `space` names, in its profile.
     init(tabID: UUID, in space: BrowserSpaceRuntimeAssignment) {
         self.init(tabID: tabID, spaceID: space.spaceID, profileID: space.profileID)
     }

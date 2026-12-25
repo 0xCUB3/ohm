@@ -24,21 +24,43 @@ final class OrbitAskTurnPlaces {
         @ObservationIgnored fileprivate var growsAbove = false
 
         fileprivate init(estimate: CGFloat) { (self.estimate, height) = (estimate, estimate) }
+
+        fileprivate func lies(in range: ClosedRange<CGFloat>) -> Bool {
+            top <= range.upperBound && top + height >= range.lowerBound
+        }
     }
 
     // MARK: - Static Variables
 
-    /// How far past the window turns are laid out, and how far they stay so, in windows.
-    private static let (reach, keep): (CGFloat, CGFloat) = (1.25, 2.5)
+    /// How far past the window turns are laid out, in windows: as it moves, and once it rests.
+    private static let (reach, ahead): (CGFloat, CGFloat) = (2, 4)
+    /// How far they stay realized once rested, and the minimum realized count before evicting anything.
+    private static let keep: CGFloat = 8
+    private static let keepRealized = 24
+    /// Progressive tail-window sizing so long threads mount fast on frame 1.
+    static let tailWindowThreshold = 24
+    static let initialTailCount = 18
+    static let loadMoreChunk = 24
     /// The least a guess gives way to.
     private static let least: CGFloat = 80
+    /// How long scrolling must rest before background warm-up/eviction begins, and spacing between steps.
+    private static let restDelay: Duration = .milliseconds(350)
+    private static let restStep: Duration = .milliseconds(120)
 
     // MARK: - Variables
 
     /// What the person opened, by turn and part. It outlives the views, which come and go.
     private var opened: Set<String> = []
+    /// How many trailing turns are mounted when a thread exceeds `tailWindowThreshold`; `nil` uses the default window.
+    private var tailLimit: Int?
     @ObservationIgnored private var slots: [UUID: Slot] = [:]
+    /// Slots created for a newly opened thread during `body` before `sync(_:)` runs, adopted in place by `sync(_:)`.
+    @ObservationIgnored private var pendingSlots: [UUID: Slot] = [:]
     @ObservationIgnored private var order: [UUID] = []
+    @ObservationIgnored private var knownIDs: Set<UUID> = []
+    @ObservationIgnored private var pendingPrependIDs: [UUID] = []
+    @ObservationIgnored private var lastStartIndex = 0
+    @ObservationIgnored private(set) var topsRevision = 0
     /// The turn the chat is on its way to, which is laid out wherever it is.
     @ObservationIgnored private var goal: UUID?
     /// Where the window starts.
@@ -46,6 +68,9 @@ final class OrbitAskTurnPlaces {
     @ObservationIgnored private var width: CGFloat = 0
     /// How far everything on show had to move, once no guess above was left to take it.
     @ObservationIgnored private var shift: CGFloat = 0
+    @ObservationIgnored private var resting: Task<Void, Never>?
+    @ObservationIgnored private var lastLookTime: ContinuousClock.Instant = .now
+    @ObservationIgnored private var lastRoom: CGFloat = 0
 
     // MARK: - Actions - Opening
 
@@ -62,21 +87,118 @@ final class OrbitAskTurnPlaces {
 
     func slot(of id: UUID) -> Slot {
         if let slot = slots[id] { return slot }
+        if let slot = pendingSlots[id] { return slot }
         let slot = Slot(estimate: 640)
         slots[id] = slot
         return slot
     }
 
-    /// Takes the chat's turns, the last of which are where it opens.
-    func show(_ turns: [BrowserAskTurn]) {
+    /// Returns a slot for rendering without mutating an already-observed `Slot`.
+    /// When opening a brand-new thread before `sync(_:)` runs, slots are held in `pendingSlots` and adopted by `sync`.
+    func displaySlot(for turn: BrowserAskTurn, initiallyReal: Bool, isNewThread: Bool) -> Slot {
+        if isNewThread {
+            if let slot = pendingSlots[turn.id] { return slot }
+            let slot = Slot(estimate: Self.estimate(of: turn))
+            slot.isReal = initiallyReal
+            pendingSlots[turn.id] = slot
+            return slot
+        }
+        if let slot = slots[turn.id] { return slot }
+        let slot = Slot(estimate: Self.estimate(of: turn))
+        slot.isReal = initiallyReal
+        slots[turn.id] = slot
+        return slot
+    }
+
+    /// Pure read-only check for whether `turns` belongs to a different thread than the one currently held.
+    func isNewThread(_ turns: [BrowserAskTurn]) -> Bool {
+        guard let first = order.first else { return !turns.isEmpty }
+        return !turns.contains { $0.id == first }
+    }
+
+    /// Pure read-only start index for the active tail window so `body` never mutates `@Observable` state.
+    func visibleStartIndex(for turns: [BrowserAskTurn]) -> Int {
+        guard turns.count > Self.tailWindowThreshold else { return 0 }
+        let limit = isNewThread(turns) ? Self.initialTailCount : (tailLimit ?? turns.count)
+        return max(0, turns.count - limit)
+    }
+
+    private func effectiveTailCount(total: Int) -> Int {
+        guard total > Self.tailWindowThreshold else { return total }
+        return min(total, tailLimit ?? Self.initialTailCount)
+    }
+
+    /// Takes the chat's turns, updating slot bookkeeping outside `body`.
+    func sync(_ turns: [BrowserAskTurn]) {
         guard turns.count != order.count || turns.last?.id != order.last || turns.first?.id != order.first else {
             return
         }
-        let isOpening = order.isEmpty || !turns.contains { $0.id == order[0] }
-        if isOpening { (slots, goal, shift, width) = ([:], nil, 0, 0) }
+        let opening = isNewThread(turns)
+        if opening {
+            resting?.cancel()
+            resting = nil
+            let turnIDs = Set(turns.map(\.id))
+            slots = pendingSlots.filter { turnIDs.contains($0.key) }
+            pendingSlots.removeAll()
+            knownIDs = []
+            pendingPrependIDs = []
+            goal = nil
+            shift = 0
+            width = 0
+            offset = 0
+            let nextLimit: Int? = turns.count > Self.tailWindowThreshold ? Self.initialTailCount : nil
+            if tailLimit != nextLimit { tailLimit = nextLimit }
+            lastStartIndex = max(0, turns.count - effectiveTailCount(total: turns.count))
+        } else {
+            pendingSlots.removeAll()
+            if turns.count > order.count {
+                let delta = turns.count - order.count
+                if let limit = tailLimit {
+                    tailLimit = min(turns.count, limit + delta)
+                } else if turns.count > Self.tailWindowThreshold {
+                    tailLimit = min(turns.count, order.count + delta)
+                }
+            }
+        }
         order = turns.map(\.id)
-        for turn in turns where slots[turn.id] == nil { slots[turn.id] = Slot(estimate: Self.estimate(of: turn)) }
-        for id in order.suffix(isOpening ? 3 : 1) { slot(of: id).isReal = true }
+        for turn in turns where slots[turn.id] == nil {
+            slots[turn.id] = Slot(estimate: Self.estimate(of: turn))
+        }
+        let start = max(0, order.count - effectiveTailCount(total: order.count))
+        let newlyVisible = order[start...].filter { !knownIDs.contains($0) }
+        if !opening, start < lastStartIndex {
+            let prependedSet = Set(order[start..<lastStartIndex])
+            pendingPrependIDs.append(contentsOf: newlyVisible.filter { prependedSet.contains($0) })
+        }
+        lastStartIndex = start
+        for id in order.suffix(opening ? 3 : 1) {
+            let s = slot(of: id)
+            if !s.isReal { s.isReal = true }
+        }
+        topsRevision &+= 1
+    }
+
+    /// Expands the mounted tail window upward by one chunk, preserving the current reading offset.
+    func loadEarlierTurns() {
+        let currentTail = effectiveTailCount(total: order.count)
+        let currentStart = max(0, order.count - currentTail)
+        guard currentStart > 0 else { return }
+        let nextTail = min(order.count, currentTail + Self.loadMoreChunk)
+        let nextStart = max(0, order.count - nextTail)
+        guard nextStart < currentStart else { return }
+        pendingPrependIDs.append(contentsOf: order[nextStart..<currentStart])
+        lastStartIndex = nextStart
+        tailLimit = nextTail >= order.count ? order.count : nextTail
+        topsRevision &+= 1
+    }
+
+    /// Automatically prepends earlier turns when the user scrolls near the top edge.
+    func loadEarlierIfNeeded(nearTopOffset: CGFloat, isUserScrolling: Bool) {
+        let currentTail = effectiveTailCount(total: order.count)
+        guard isUserScrolling, nearTopOffset < 120, order.count > currentTail, pendingPrependIDs.isEmpty else {
+            return
+        }
+        loadEarlierTurns()
     }
 
     /// About how tall `turn` is: its lines as they wrap, and what stands around them.
@@ -88,13 +210,33 @@ final class OrbitAskTurnPlaces {
         return 190 + CGFloat(lines + 1 + length / 100) * 21
     }
 
-    var tops: [CGFloat] { order.map { slot(of: $0).top } }
+    /// Returns visible turn top offsets alongside the index of the first visible turn in the full chat.
+    func visibleTops() -> (startIndex: Int, tops: [CGFloat]) {
+        guard !order.isEmpty else { return (0, []) }
+        let start = max(0, order.count - effectiveTailCount(total: order.count))
+        return (start, order[start...].map { slot(of: $0).top })
+    }
 
-    /// Lays out turn `id` and those around it, wherever the chat is.
+    /// Lays out turn `id` and those around it, expanding the tail window if needed.
     func reach(_ id: UUID) {
         goal = id
         guard let index = order.firstIndex(of: id) else { return }
-        for near in max(0, index - 1)...min(order.count - 1, index + 1) { slot(of: order[near]).isReal = true }
+        let currentTail = effectiveTailCount(total: order.count)
+        let neededTail = min(order.count, order.count - max(0, index - 2))
+        if neededTail > currentTail {
+            let currentStart = max(0, order.count - currentTail)
+            let nextStart = max(0, order.count - neededTail)
+            if nextStart < currentStart {
+                pendingPrependIDs.append(contentsOf: order[nextStart..<currentStart])
+                lastStartIndex = nextStart
+            }
+            tailLimit = neededTail
+            topsRevision &+= 1
+        }
+        for near in max(0, index - 1)...min(order.count - 1, index + 1) {
+            let s = slot(of: order[near])
+            if !s.isReal { s.isReal = true }
+        }
     }
 
     var isLeaving: Bool { goal != nil }
@@ -102,23 +244,67 @@ final class OrbitAskTurnPlaces {
     /// The person moved the chat themselves, or it got there.
     func arrive() { goal = nil }
 
-    /// Takes in where the chat is, and lays out what comes near. What isn't seen yet comes one turn at a time, so no
-    /// frame waits for several.
+    /// Takes in where the chat is, and lays out what comes near. Never evicts turns mid-flick so active scrolling
+    /// stays free of `NSTextView` teardown stalls.
     func look(offset: CGFloat, room: CGFloat) {
         self.offset = offset
+        lastRoom = room
+        lastLookTime = .now
         guard room > 0 else { return }
-        let near = (offset - Self.reach * room)...(offset + (1 + Self.reach) * room)
-        let kept = (offset - Self.keep * room)...(offset + (1 + Self.keep) * room)
-        let seen = (offset - 0.25 * room)...(offset + 1.25 * room)
+        let start = max(0, order.count - effectiveTailCount(total: order.count))
+        let (near, seen) = (range(Self.reach, room), range(0.25, room))
         var isBusy = false
-        for id in order {
+        for id in order[start...] {
             let slot = slot(of: id)
-            let lies = { (range: ClosedRange<CGFloat>) in
-                slot.top <= range.upperBound && slot.top + slot.height >= range.lowerBound
+            if !slot.isReal, slot.lies(in: seen) || (slot.lies(in: near) && !isBusy) {
+                (slot.isReal, isBusy) = (true, true)
             }
-            if !slot.isReal, lies(seen) || (lies(near) && !isBusy) { (slot.isReal, isBusy) = (true, true) }
-            // The last stays, since it may be growing, and is where the person comes back to.
-            if slot.isReal, !lies(kept), goal == nil, id != order.last { slot.isReal = false }
+        }
+        scheduleRest()
+    }
+
+    private func range(_ reach: CGFloat, _ room: CGFloat) -> ClosedRange<CGFloat> {
+        (offset - reach * room)...(offset + (1 + reach) * room)
+    }
+
+    /// A turn that is there and farther off than `reach`. The last stays, since it may be growing, and is where the
+    /// person comes back to. Never drops below `keepRealized` mounted turns.
+    private func letGo(past reach: CGFloat, _ room: CGFloat) -> Slot? {
+        guard goal == nil else { return nil }
+        let start = max(0, order.count - effectiveTailCount(total: order.count))
+        let visible = order[start...]
+        guard visible.count > Self.keepRealized else { return nil }
+        let realCount = visible.reduce(0) { $0 + (slot(of: $1).isReal ? 1 : 0) }
+        guard realCount > Self.keepRealized else { return nil }
+        let kept = range(reach, room)
+        return visible.dropLast().lazy.map(slot).first { $0.isReal && !$0.lies(in: kept) }
+    }
+
+    /// Reuses one debounced background task to warm nearby turns and evict only far-off turns once scrolling rests.
+    private func scheduleRest() {
+        guard resting == nil else { return }
+        resting = Task { [weak self] in
+            while let self, !Task.isCancelled {
+                let elapsed = self.lastLookTime.duration(to: .now)
+                if elapsed < Self.restDelay {
+                    let remaining = Self.restDelay - elapsed
+                    guard (try? await Task.sleep(for: remaining)) != nil else { break }
+                    continue
+                }
+                let room = self.lastRoom
+                guard room > 0 else { break }
+                let start = max(0, self.order.count - self.effectiveTailCount(total: self.order.count))
+                let ahead = self.range(Self.ahead, room)
+                let next = self.order[start...].map(self.slot).filter { !$0.isReal && $0.lies(in: ahead) }
+                    .min { abs($0.top - self.offset) < abs($1.top - self.offset) }
+                if let turn = next ?? self.letGo(past: Self.keep, room) {
+                    turn.isReal.toggle()
+                    guard (try? await Task.sleep(for: Self.restStep)) != nil else { break }
+                } else {
+                    break
+                }
+            }
+            self?.resting = nil
         }
     }
 
@@ -129,9 +315,8 @@ final class OrbitAskTurnPlaces {
 
     /// Where each of the turns goes, `width` wide, given how tall each that is there is by now. What is on show stays
     /// where it is: a turn above it that turns out taller takes the room from those above it nobody has seen.
-    fileprivate func arrange(_ measured: [(id: UUID, height: CGFloat?)], width: CGFloat, spacing: CGFloat) -> [CGFloat]
-    {
-        var (top, owed, highest): (CGFloat, CGFloat, Int?) = (0, 0, nil)
+    func arrange(_ measured: [(id: UUID, height: CGFloat?)], width: CGFloat, spacing: CGFloat) -> [CGFloat] {
+        var (top, owed, highest, changed): (CGFloat, CGFloat, Int?, Bool) = (0, 0, nil, false)
         // Where they were, which says what is above the window.
         for (index, turn) in measured.enumerated() {
             let slot = slot(of: turn.id)
@@ -143,35 +328,64 @@ final class OrbitAskTurnPlaces {
                 owed += height - slot.height
                 highest = highest ?? index
             }
+            if slot.height != height { changed = true }
             (slot.height, slot.isGuess) = (height, false)
         }
-        if self.width == 0 { improveGuesses() }
+        if self.width == 0, improveGuesses() { changed = true }
         self.width = width
         if let highest, owed != 0 {
             let guesses = measured[..<highest].map { slot(of: $0.id) }.filter(\.isGuess)
             for (index, slot) in guesses.enumerated() {
                 let height = max(Self.least, slot.height - owed / CGFloat(guesses.count - index))
                 owed -= slot.height - height
-                slot.height = height
+                if slot.height != height {
+                    slot.height = height
+                    changed = true
+                }
             }
             shift += owed
         }
-        top = 0
-        return measured.map { turn in
-            let slot = slot(of: turn.id)
-            slot.top = top
-            top += slot.height + spacing
-            return slot.height
+        if !pendingPrependIDs.isEmpty {
+            let prepended = Set(pendingPrependIDs)
+            pendingPrependIDs.removeAll()
+            var added: CGFloat = 0
+            for turn in measured where prepended.contains(turn.id) {
+                added += slot(of: turn.id).height + spacing
+            }
+            shift += added
         }
+        top = 0
+        var heights: [CGFloat] = []
+        heights.reserveCapacity(measured.count)
+        for turn in measured {
+            let slot = slot(of: turn.id)
+            knownIDs.insert(turn.id)
+            if slot.top != top {
+                slot.top = top
+                changed = true
+            }
+            heights.append(slot.height)
+            top += slot.height + spacing
+        }
+        if changed { topsRevision &+= 1 }
+        return heights
     }
 
     /// Sets the guesses by how tall the turns seen so far are for their text. It is done as the chat opens, at its end.
-    private func improveGuesses() {
+    private func improveGuesses() -> Bool {
         let known = slots.values.filter { !$0.isGuess }
         let estimates = known.reduce(0) { $0 + $1.estimate }
-        guard estimates > 0 else { return }
+        guard estimates > 0 else { return false }
         let ratio = known.reduce(0) { $0 + $1.height } / estimates
-        for slot in slots.values where slot.isGuess { slot.height = max(Self.least, slot.estimate * ratio) }
+        var changed = false
+        for slot in slots.values where slot.isGuess {
+            let height = max(Self.least, slot.estimate * ratio)
+            if slot.height != height {
+                slot.height = height
+                changed = true
+            }
+        }
+        return changed
     }
 
     /// How far what is on show moved since this was last asked.
@@ -187,6 +401,14 @@ extension EnvironmentValues {
 
 /// A chat's turns, one below another. Only those near the window are there.
 struct OrbitAskTurns<Row: View, Footer: View>: View {
+    // MARK: - Types
+
+    private struct SyncKey: Equatable {
+        let count: Int
+        let firstID: UUID?
+        let lastID: UUID?
+    }
+
     // MARK: - Variables
 
     let turns: [BrowserAskTurn]
@@ -196,22 +418,58 @@ struct OrbitAskTurns<Row: View, Footer: View>: View {
     /// What stands below the last turn.
     @ViewBuilder let footer: Footer
 
+    private var syncKey: SyncKey {
+        SyncKey(count: turns.count, firstID: turns.first?.id, lastID: turns.last?.id)
+    }
+
     // MARK: - Body
 
     var body: some View {
+        let isNew = places.isNewThread(turns)
+        let start = places.visibleStartIndex(for: turns)
+        let hiddenCount = start
         VStack(alignment: .leading, spacing: spacing) {
-            let _ = places.show(turns)
+            if hiddenCount > 0 {
+                Button {
+                    places.loadEarlierTurns()
+                } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: "arrow.up")
+                            .font(.system(size: 11, weight: .medium))
+                        Text("Load earlier messages")
+                        Text(hiddenCount, format: .number)
+                            .monospacedDigit()
+                            .foregroundStyle(.tertiary)
+                    }
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(.secondary)
+                    .padding(.vertical, 6)
+                    .frame(maxWidth: .infinity)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("orbit-ask-load-earlier")
+            }
             OrbitAskTurnLayout(places: places, spacing: spacing) {
-                ForEach(Array(turns.enumerated()), id: \.element.id) { index, turn in
-                    let slot = places.slot(of: turn.id)
+                ForEach(IndexedTurns(base: turns[start...]), id: \.turn.id) { index, turn in
+                    let slot = places.displaySlot(
+                        for: turn, initiallyReal: index >= turns.count - 3, isNewThread: isNew)
                     OrbitAskTurnSlot(slot: slot, id: turn.id) { row(index, turn) }
                         .id(turn.id)
                 }
             }
             footer
         }
+        .onChange(of: syncKey, initial: true) { places.sync(turns) }
         .environment(\.orbitAskPlaces, places)
     }
+}
+
+private struct IndexedTurns: RandomAccessCollection {
+    let base: ArraySlice<BrowserAskTurn>
+    var startIndex: Int { base.startIndex }
+    var endIndex: Int { base.endIndex }
+    subscript(position: Int) -> (index: Int, turn: BrowserAskTurn) { (position, base[position]) }
 }
 
 private struct OrbitAskTurnSlot<Row: View>: View {
@@ -238,6 +496,11 @@ private struct OrbitAskTurnLayout: Layout {
         static let defaultValue: Turn? = nil
     }
 
+    struct Cache {
+        var width: CGFloat = -1
+        var heights: [CGFloat] = []
+    }
+
     // MARK: - Variables
 
     let places: OrbitAskTurnPlaces
@@ -245,17 +508,23 @@ private struct OrbitAskTurnLayout: Layout {
 
     // MARK: - Actions - Layout
 
-    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+    func makeCache(subviews: Subviews) -> Cache { Cache() }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout Cache) -> CGSize {
         let width = proposal.width ?? 0
         guard width > 0, width.isFinite else { return CGSize(width: max(width, 0), height: 0) }
         let heights = arrange(subviews, in: width)
+        cache = Cache(width: width, heights: heights)
         return CGSize(
             width: width, height: heights.reduce(0, +) + spacing * CGFloat(max(0, heights.count - 1)))
     }
 
-    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout Cache) {
+        let heights =
+            cache.width == bounds.width && cache.heights.count == subviews.count
+            ? cache.heights : arrange(subviews, in: bounds.width)
         var top = bounds.minY
-        for (subview, height) in zip(subviews, arrange(subviews, in: bounds.width)) {
+        for (subview, height) in zip(subviews, heights) {
             subview.place(
                 at: CGPoint(x: bounds.minX, y: top), anchor: .topLeading,
                 proposal: ProposedViewSize(width: bounds.width, height: height))

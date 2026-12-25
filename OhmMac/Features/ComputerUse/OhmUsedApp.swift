@@ -30,6 +30,10 @@ final class OhmUsedApp: Identifiable {
     /// The window as it looks, or as it last looked.
     private(set) var picture: NSImage?
     @ObservationIgnored fileprivate var stop: (@MainActor () -> Void)?
+    /// Has macOS itself say that the window is in use.
+    @ObservationIgnored private lazy var share = OhmWindowShare { [weak self] in
+        if let self { OhmUsedApps.shared.remove(self) }
+    }
     @ObservationIgnored private var lastAct = ContinuousClock.now
 
     nonisolated var id: String { app.bundleID + agentID.uuidString }
@@ -77,9 +81,25 @@ final class OhmUsedApp: Identifiable {
         } while phase == .working && !Task.isCancelled
     }
 
+    /// The agent acts, in `window` when it says which.
+    fileprivate func act(in window: OhmMacComputerWindow? = nil) {
+        if let window, window != self.window { self.window = window }
+        if let window = self.window, CGPreflightScreenCaptureAccess() { share.show(window) }
+    }
+
     fileprivate func rest() {
         guard phase == .working else { return }
+        share.end()
         (phase, mark, stop) = (.resting, nil, nil)
+    }
+
+    /// Temporarily suspends the 16×16 marker stream while remote Live Page streams this window directly.
+    func setRemoteStreamActive(_ active: Bool) {
+        if active {
+            share.end()
+        } else if phase == .working, let window, CGPreflightScreenCaptureAccess() {
+            share.show(window)
+        }
     }
 
     private var running: NSRunningApplication? {
@@ -92,6 +112,13 @@ final class OhmUsedApp: Identifiable {
 @MainActor
 @Observable
 final class OhmUsedApps {
+    // MARK: - Types
+
+    private struct WindowLease {
+        let agentID: UUID
+        let bundleID: String?
+    }
+
     // MARK: - Static Variables
 
     static let shared = OhmUsedApps()
@@ -99,6 +126,7 @@ final class OhmUsedApps {
     // MARK: - Variables
 
     private var apps: [OhmUsedApp] = []
+    private var windowLeases: [CGWindowID: WindowLease] = [:]
     @ObservationIgnored private let pointer = OhmPointerPanel()
 
     // MARK: - Initializers
@@ -110,7 +138,12 @@ final class OhmUsedApps {
         ) { [weak self] note in
             let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
             let bundleID = app?.bundleIdentifier
-            MainActor.assumeIsolated { self?.apps.removeAll { $0.app.bundleID == bundleID } }
+            MainActor.assumeIsolated {
+                self?.apps.removeAll { $0.app.bundleID == bundleID }
+                if let bundleID {
+                    self?.windowLeases = self?.windowLeases.filter { $0.value.bundleID != bundleID } ?? [:]
+                }
+            }
         }
     }
 
@@ -128,11 +161,12 @@ final class OhmUsedApps {
         for other in apps where other.agentID == agentID && other !== used { other.rest() }
         if used.phase == .resting { (used.phase, used.since) = (.working, .now) }
         used.stop = stop
+        used.act()
     }
 
     /// The app of `window` works in it now.
     func attend(to window: OhmMacComputerWindow?) {
-        for used in used(in: window) where used.window != window { used.window = window }
+        for used in used(in: window) { used.act(in: window) }
     }
 
     /// The hand works at `frame`, a place on screen, in `window`.
@@ -153,13 +187,50 @@ final class OhmUsedApps {
 
     /// The chat's task ended, or went on in a page.
     func rest(_ agentID: UUID) {
+        release(by: agentID)
         for used in apps where used.agentID == agentID { used.rest() }
     }
 
     /// Takes the card away, and the app from the agent that is using it.
     func remove(_ used: OhmUsedApp) {
+        if let windowID = used.window?.id {
+            release(by: used.agentID, windowID: windowID)
+        }
         used.stop?()
+        used.rest()
         apps.removeAll { $0 === used }
+    }
+
+    // MARK: - Actions - Window Leases
+
+    /// Whether `windowID` is currently claimed by an active agent other than `excluding`.
+    func inUse(_ windowID: CGWindowID, excluding agentID: UUID? = nil) -> Bool {
+        guard let lease = windowLeases[windowID] else { return false }
+        return agentID.map { lease.agentID != $0 } ?? true
+    }
+
+    /// Claims exclusive control of `windowID` for `agentID`, failing if another agent holds it.
+    @discardableResult
+    func claim(windowID: CGWindowID, by agentID: UUID, bundleID: String? = nil) -> Bool {
+        if let existing = windowLeases[windowID], existing.agentID != agentID {
+            return false
+        }
+        let resolvedBundleID =
+            bundleID ?? windowLeases[windowID]?.bundleID
+            ?? apps.first { $0.agentID == agentID && $0.window?.id == windowID }?.app.bundleID
+        windowLeases[windowID] = WindowLease(agentID: agentID, bundleID: resolvedBundleID)
+        return true
+    }
+
+    /// Releases leases held by `agentID`, or only `windowID` when specified.
+    func release(by agentID: UUID, windowID: CGWindowID? = nil) {
+        if let windowID {
+            if windowLeases[windowID]?.agentID == agentID {
+                windowLeases.removeValue(forKey: windowID)
+            }
+            return
+        }
+        windowLeases = windowLeases.filter { $0.value.agentID != agentID }
     }
 }
 

@@ -36,6 +36,8 @@ struct BrowserLinkedDevice: Identifiable, Hashable, Sendable {
     var isMac: Bool
     /// What it may ask this device to do.
     var access: BrowserDeviceLinkAccess
+    /// Whether this host explicitly allows this device to view and drive live pages or app windows.
+    var allowsRemoteTakeover = false
     var pairedAt: Date
     var lastSeenAt: Date
     /// Whether the last call to it went through, or none was made.
@@ -93,6 +95,8 @@ protocol BrowserDeviceLinkHosting: AnyObject {
     func revoke(_ id: UUID) async
     /// Applies `access` to device `id`'s open link.
     func setAccess(_ access: BrowserDeviceLinkAccess, for id: UUID) async
+    /// Applies host-local remote Live Page permission for device `id`.
+    func setRemoteTakeover(_ allowed: Bool, for id: UUID) async
     /// The devices linked with this Mac right now.
     var connected: Set<UUID> { get }
     /// Tells the devices linked right now that something here changed.

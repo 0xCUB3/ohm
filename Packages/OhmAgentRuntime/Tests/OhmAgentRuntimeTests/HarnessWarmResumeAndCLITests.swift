@@ -5,52 +5,119 @@ import Testing
 
 @testable import OhmAgentRuntime
 
-/// A stdio ACP agent (python) that answers initialize, session/new and session/prompt, so warm-session reuse
-/// runs against a real subprocess.
+// MARK: - Shared Helpers
+
+private let emptyHarnessScan: @Sendable ([String: String], Bool) -> HarnessDiscoveryReport = { _, _ in
+    HarnessDiscoveryReport(loginShell: "/bin/zsh", discoveryPATH: [], harnesses: [])
+}
+
+private func withTempDir(
+    _ prefix: String, isolation: isolated (any Actor)? = #isolation, _ body: (URL) async throws -> Void
+) async throws {
+    let dir = try MockAgentScript.tempDirectory(prefix: prefix)
+    defer { try? FileManager.default.removeItem(at: dir) }
+    try await body(dir)
+}
+
+private func withTempDirSync(_ prefix: String, _ body: (URL) throws -> Void) throws {
+    let dir = try MockAgentScript.tempDirectory(prefix: prefix)
+    defer { try? FileManager.default.removeItem(at: dir) }
+    try body(dir)
+}
+
+private func writeJSONLoop(
+    _ name: String, in dir: URL, imports: String = "json, sys", prelude: String = "", handler: String
+) throws -> URL {
+    let body = """
+        def send(obj):
+            sys.stdout.write(json.dumps(obj) + "\\n"); sys.stdout.flush()
+        \(prelude)
+        for raw in sys.stdin:
+            raw = raw.strip()
+            if not raw:
+                continue
+            msg = json.loads(raw)
+            rid, method = msg.get("id"), msg.get("method")
+        \(handler.split(separator: "\n", omittingEmptySubsequences: false).map { $0.isEmpty ? "" : "    " + $0 }.joined(separator: "\n"))
+        """
+    return try MockAgentScript.writePython(name, in: dir, imports: imports, body: body)
+}
+
+private func acpHarness(_ script: URL, _ args: [String] = [], spare: TimeInterval? = nil) -> ACPHarness {
+    ACPHarness(
+        executablePath: "/usr/bin/python3", arguments: [script.path] + args, displayName: "MockACP",
+        idleTimeoutSeconds: 10.0, warmIdleTimeoutSeconds: spare == nil ? 600 : 10.0,
+        spareWarmIdleTimeoutSeconds: spare ?? 600, guardSetup: ACPGuard())
+}
+
+private func collectEvents(_ harness: some HarnessTransport, request: HarnessRequest) async -> [HarnessEvent] {
+    var events: [HarnessEvent] = []
+    for await event in await harness.start(request: request) { events.append(event) }
+    return events
+}
+
+private func completedText(in events: [HarnessEvent]) -> String? {
+    for event in events { if case .completed(let text) = event { return text } }
+    return nil
+}
+
+private func waitUntil(
+    timeout: Duration = .seconds(5), isolation: isolated (any Actor)? = #isolation, _ condition: () -> Bool
+) async -> Bool {
+    let clock = ContinuousClock()
+    let deadline = clock.now.advanced(by: timeout)
+    while !condition() && clock.now < deadline { try? await Task.sleep(for: .milliseconds(10)) }
+    return condition()
+}
+
+private func waitForFile(_ url: URL, timeout: Duration = .seconds(5)) async -> Bool {
+    await waitUntil(timeout: timeout) { FileManager.default.fileExists(atPath: url.path) }
+}
+
+private func makeProviderService(
+    storageURL: URL, agyBase: URL? = nil, home: URL = FileManager.default.homeDirectoryForCurrentUser,
+    secretStore: any ProviderSecretStore
+) -> LocalProviderSettingsService {
+    LocalProviderSettingsService(
+        storageURL: storageURL, antigravityBaseDirectory: agyBase, userHomeDirectory: home,
+        secretStore: secretStore, scanOverride: emptyHarnessScan)
+}
+
+private func decodeLines<T: Decodable>(_ url: URL, as _: T.Type) -> [T] {
+    ((try? String(contentsOf: url, encoding: .utf8)) ?? "").split(separator: "\n").compactMap {
+        try? JSONDecoder().decode(T.self, from: Data($0.utf8))
+    }
+}
+
+/// A stdio ACP agent (python) that answers initialize, session/new and session/prompt.
 struct MockACPAgent {
     let directory: URL
     let script: URL
 
     init() throws {
-        directory = FileManager.default.temporaryDirectory.appendingPathComponent(
-            "ohm-acp-warm-\(UUID().uuidString)", isDirectory: true)
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        script = directory.appendingPathComponent("mock-acp.py")
-        try """
-        #!/usr/bin/env python3
-        import json, sys
-        for raw in sys.stdin:
-            raw = raw.strip()
-            if not raw:
-                continue
-            req = json.loads(raw)
-            rid = req.get("id")
-            method = req.get("method")
-            if method == "initialize":
-                print(json.dumps({"jsonrpc": "2.0", "id": rid, "result": {"protocolVersion": 1}}), flush=True)
-            elif method == "session/new":
-                print(json.dumps({"jsonrpc": "2.0", "id": rid, "result": {"sessionId": "warm-sess-1", "configOptions": [{"category": "model", "currentValue": "pi/first"}]}}), flush=True)
-            elif method == "session/set_model":
-                result = {"error": {"code": -32602, "message": "unknown model"}} if req["params"]["modelId"] == "missing" else {"result": {}}
-                print(json.dumps({"jsonrpc": "2.0", "id": rid, **result}), flush=True)
-            elif method == "session/prompt":
-                text = req["params"]["prompt"][0]["text"]
-                print(json.dumps({"jsonrpc": "2.0", "method": "session/update", "params": {"update": {"sessionUpdate": "agent_message_chunk", "content": {"text": f"Echo({rid}): {text}"}}}}), flush=True)
-                print(json.dumps({"jsonrpc": "2.0", "id": rid, "result": {"stopReason": "end_turn"}}), flush=True)
-        """.write(to: script, atomically: true, encoding: .utf8)
-        chmod(script.path, 0o755)
+        directory = try MockAgentScript.tempDirectory(prefix: "ohm-acp-warm")
+        script = try writeJSONLoop(
+            "mock-acp.py", in: directory,
+            handler: """
+                if method == "initialize":
+                    send({"jsonrpc": "2.0", "id": rid, "result": {"protocolVersion": 1}})
+                elif method == "session/new":
+                    send({"jsonrpc": "2.0", "id": rid, "result": {"sessionId": "warm-sess-1", "configOptions": [{"category": "model", "currentValue": "pi/first"}]}})
+                elif method == "session/set_model":
+                    res = {"error": {"code": -32602, "message": "unknown model"}} if msg["params"]["modelId"] == "missing" else {"result": {}}
+                    send({"jsonrpc": "2.0", "id": rid, **res})
+                elif method == "session/prompt":
+                    text = msg["params"]["prompt"][0]["text"]
+                    send({"jsonrpc": "2.0", "method": "session/update", "params": {"update": {"sessionUpdate": "agent_message_chunk", "content": {"text": f"Echo({rid}): {text}"}}}})
+                    send({"jsonrpc": "2.0", "id": rid, "result": {"stopReason": "end_turn"}})
+                """)
     }
 
-    func makeHarness() -> ACPHarness {
-        ACPHarness(
-            executablePath: "/usr/bin/python3", arguments: [script.path], displayName: "MockACP",
-            idleTimeoutSeconds: 10.0, guardSetup: ACPGuard())
-    }
-
-    func remove() {
-        try? FileManager.default.removeItem(at: directory)
-    }
+    func makeHarness() -> ACPHarness { acpHarness(script) }
+    func remove() { try? FileManager.default.removeItem(at: directory) }
 }
+
+// MARK: - ACP Warm Model Selection
 
 @Suite("ACP warm model selection")
 struct ACPWarmModelSelectionTests {
@@ -63,17 +130,16 @@ struct ACPWarmModelSelectionTests {
         var completed = 0
         var failed = 0
         for model in ["pi/second", "default", "missing"] {
-            let request = HarnessRequest(prompt: "test", model: model, persistSession: true)
-            for await event in await harness.start(request: request) {
+            for event in await collectEvents(
+                harness, request: HarnessRequest(prompt: "test", model: model, persistSession: true))
+            {
                 if case .modelResolved(let id) = event { resolved.append(id) }
                 if case .completed = event { completed += 1 }
                 if case .failed = event { failed += 1 }
             }
         }
         await harness.stop()
-        #expect(resolved == ["pi/second", "pi/first"])
-        #expect(completed == 2)
-        #expect(failed == 1)
+        #expect(resolved == ["pi/second", "pi/first"] && completed == 2 && failed == 1)
     }
 
     @Test("A warm ACP agent reuses its parked process across consecutive turns")
@@ -83,212 +149,157 @@ struct ACPWarmModelSelectionTests {
         let harness = mockACP.makeHarness()
         var finals: [String] = []
         for prompt in ["Turn one", "Turn two", "Turn three"] {
-            for await event in await harness.start(request: HarnessRequest(prompt: prompt, persistSession: true)) {
-                if case .completed(let text) = event { finals.append(text) }
+            if let text = completedText(
+                in: await collectEvents(harness, request: HarnessRequest(prompt: prompt, persistSession: true)))
+            {
+                finals.append(text)
             }
         }
-        #expect(finals.count == 3)
-        #expect(finals.last?.contains("Turn three") == true)
+        #expect(finals.count == 3 && finals.last?.contains("Turn three") == true)
         #expect(await harness.warmSessionReuseCount == 2)
-        // As the app holds it, where a protocol default would say otherwise.
         let held: any HarnessTransport = harness
         #expect(await held.hasWarmSession)
         await held.stop()
-        #expect(await held.hasWarmSession == false)
+        #expect(await !held.hasWarmSession)
     }
 }
+
+// MARK: - ACP Authentication & Environment
 
 @Suite("ACP authentication and environment")
 struct ACPAuthAndEnvironmentTests {
     @Test("childEnvironment strips excluded keys and merges extra environment entries")
     func childEnvironmentFiltering() {
-        let base = ["PATH": "/usr/bin", "GEMINI_API_KEY": "leaked", "KEEP": "1"]
         let env = ACPHarness.childEnvironment(
-            nonce: "n1",
-            extraEnvironment: ["FOO": "bar", "KEEP": "override"],
+            nonce: "n1", extraEnvironment: ["FOO": "bar", "KEEP": "override"],
             strippedEnvironmentKeys: ["GEMINI_API_KEY"],
-            base: base
-        )
-        #expect(env["GEMINI_API_KEY"] == nil)
-        #expect(env["FOO"] == "bar")
-        #expect(env["KEEP"] == "override")
-        #expect(env["OHM_MCP_NONCE"] == "n1")
+            base: ["PATH": "/usr/bin", "GEMINI_API_KEY": "leaked", "KEEP": "1"])
+        #expect(
+            env["GEMINI_API_KEY"] == nil && env["FOO"] == "bar" && env["KEEP"] == "override"
+                && env["OHM_MCP_NONCE"] == "n1")
     }
 
     @Test("resolveAuthMethodID falls back from oauth-business to oauth-personal when unavailable")
     func authMethodFallback() {
-        #expect(
-            ACPHarness.resolveAuthMethodID(
-                configured: "oauth-business",
-                authMethods: ["oauth-personal"],
-                displayName: "Antigravity",
-                executablePath: "/usr/local/bin/agy"
-            ) == "oauth-personal")
-        #expect(
-            ACPHarness.resolveAuthMethodID(
-                configured: "oauth-business",
-                authMethods: ["oauth-business", "oauth-personal"],
-                displayName: "Antigravity",
-                executablePath: "/usr/local/bin/agy"
-            ) == "oauth-business")
-        #expect(
-            ACPHarness.resolveAuthMethodID(
-                configured: nil,
-                authMethods: ["oauth-personal"],
-                displayName: "Antigravity",
-                executablePath: "/usr/local/bin/agy"
-            ) == "oauth-personal")
-        #expect(
-            ACPHarness.resolveAuthMethodID(
-                configured: nil,
-                authMethods: ["custom-auth"],
-                displayName: "Antigravity",
-                executablePath: "/usr/local/bin/agy"
-            ) == "custom-auth")
+        for (configured, methods, expected) in [
+            ("oauth-business", ["oauth-personal"], "oauth-personal"),
+            ("oauth-business", ["oauth-business", "oauth-personal"], "oauth-business"),
+            (nil, ["oauth-personal"], "oauth-personal"),
+            (nil, ["custom-auth"], "custom-auth"),
+        ] as [(String?, [String], String)] {
+            #expect(
+                ACPHarness.resolveAuthMethodID(
+                    configured: configured, authMethods: methods, displayName: "Antigravity",
+                    executablePath: "/usr/local/bin/agy") == expected)
+        }
     }
 
-    private func makeAuthMockAgent(mode: String) throws -> (dir: URL, script: URL, log: URL) {
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(
-            "ohm-acp-auth-\(UUID().uuidString)", isDirectory: true)
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        let log = dir.appendingPathComponent("calls.jsonl")
-        let script = dir.appendingPathComponent("auth-acp.py")
-        try """
-        #!/usr/bin/env python3
-        import json, os, sys
-        mode, log_path = sys.argv[1], sys.argv[2]
-        authed = False
-        def send(obj):
-            sys.stdout.write(json.dumps(obj) + "\\n"); sys.stdout.flush()
-        for raw in sys.stdin:
-            raw = raw.strip()
-            if not raw:
-                continue
-            req = json.loads(raw)
-            with open(log_path, "a") as f:
-                f.write(json.dumps({"req": req, "env_extra": os.environ.get("OHM_TEST_EXTRA"), "env_strip": os.environ.get("OHM_TEST_STRIP")}) + "\\n")
-            rid, method = req.get("id"), req.get("method")
-            if method == "initialize":
-                send({"jsonrpc": "2.0", "id": rid, "result": {"protocolVersion": 1, "authMethods": [{"id": "oauth-personal"}]}})
-            elif method == "authenticate":
-                if mode == "no-browser":
-                    send({"jsonrpc": "2.0", "id": rid, "error": {"code": -32000, "message": "No browser is available here."}})
-                else:
-                    authed = True
-                    send({"jsonrpc": "2.0", "id": rid, "result": {}})
-            elif method == "session/new":
-                if mode == "retry" and not authed:
-                    send({"jsonrpc": "2.0", "id": rid, "error": {"code": -32000, "message": "Authentication required"}})
-                else:
-                    send({"jsonrpc": "2.0", "id": rid, "result": {"sessionId": "auth-sess-1"}})
-            elif method == "session/prompt":
-                send({"jsonrpc": "2.0", "method": "session/update", "params": {"update": {"sessionUpdate": "agent_message_chunk", "content": {"text": f"ok:{authed}"}}}})
-                send({"jsonrpc": "2.0", "id": rid, "result": {"stopReason": "end_turn"}})
-        """.write(to: script, atomically: true, encoding: .utf8)
-        chmod(script.path, 0o755)
-        return (dir, script, log)
-    }
-
-    private func loggedCalls(at log: URL) -> [[String: Any]] {
-        ((try? String(contentsOf: log, encoding: .utf8)) ?? "").split(separator: "\n").compactMap {
-            try? JSONSerialization.jsonObject(with: Data($0.utf8)) as? [String: Any]
+    private func withAuthMock(
+        mode: String, displayName: String = "Antigravity", authMethodID: String? = nil,
+        extraEnv: [String: String] = [:], strippedKeys: Set<String> = [],
+        _ body: ([HarnessEvent], [[String: Any]]) -> Void
+    ) async throws {
+        try await withTempDir("ohm-acp-auth") { dir in
+            let log = dir.appendingPathComponent("calls.jsonl")
+            let script = try writeJSONLoop(
+                "auth-acp.py", in: dir, imports: "json, os, sys",
+                prelude: "mode, log_path = sys.argv[1], sys.argv[2]\nauthed = False",
+                handler: """
+                    with open(log_path, "a") as f:
+                        f.write(json.dumps({"req": msg, "env_extra": os.environ.get("OHM_TEST_EXTRA"), "env_strip": os.environ.get("OHM_TEST_STRIP")}) + "\\n")
+                    if method == "initialize":
+                        send({"jsonrpc": "2.0", "id": rid, "result": {"protocolVersion": 1, "authMethods": [{"id": "oauth-personal"}]}})
+                    elif method == "authenticate":
+                        if mode == "no-browser":
+                            send({"jsonrpc": "2.0", "id": rid, "error": {"code": -32000, "message": "No browser is available here."}})
+                        else:
+                            authed = True
+                            send({"jsonrpc": "2.0", "id": rid, "result": {}})
+                    elif method == "session/new":
+                        if mode == "retry" and not authed:
+                            send({"jsonrpc": "2.0", "id": rid, "error": {"code": -32000, "message": "Authentication required"}})
+                        else:
+                            send({"jsonrpc": "2.0", "id": rid, "result": {"sessionId": "auth-sess-1"}})
+                    elif method == "session/prompt":
+                        send({"jsonrpc": "2.0", "method": "session/update", "params": {"update": {"sessionUpdate": "agent_message_chunk", "content": {"text": f"ok:{authed}"}}}})
+                        send({"jsonrpc": "2.0", "id": rid, "result": {"stopReason": "end_turn"}})
+                    """)
+            let harness = ACPHarness(
+                executablePath: "/usr/bin/python3", arguments: [script.path, mode, log.path],
+                displayName: displayName, idleTimeoutSeconds: 10.0, authMethodID: authMethodID,
+                extraEnvironment: extraEnv, strippedEnvironmentKeys: strippedKeys, guardSetup: ACPGuard())
+            let events = await collectEvents(harness, request: HarnessRequest(prompt: "hi"))
+            await harness.stop()
+            body(events, MockAgentScript.readJSONLines(at: log))
         }
     }
 
     @Test("Eager authenticate runs before session/new with fallback methodId and filtered env")
     func eagerAuthenticateAndEnv() async throws {
-        let mock = try makeAuthMockAgent(mode: "eager")
-        defer { try? FileManager.default.removeItem(at: mock.dir) }
-        let harness = ACPHarness(
-            executablePath: "/usr/bin/python3",
-            arguments: [mock.script.path, "eager", mock.log.path],
-            displayName: "Antigravity",
-            idleTimeoutSeconds: 10.0,
-            authMethodID: "oauth-business",
-            extraEnvironment: ["OHM_TEST_EXTRA": "yes"],
-            strippedEnvironmentKeys: ["OHM_TEST_STRIP"], guardSetup: ACPGuard())
-        var events: [HarnessEvent] = []
-        for await event in await harness.start(request: HarnessRequest(prompt: "hi")) {
-            events.append(event)
+        try await withAuthMock(
+            mode: "eager", authMethodID: "oauth-business", extraEnv: ["OHM_TEST_EXTRA": "yes"],
+            strippedKeys: ["OHM_TEST_STRIP"]
+        ) { events, calls in
+            #expect(events.contains(.completed(finalText: "ok:True")))
+            #expect(
+                calls.compactMap { ($0["req"] as? [String: Any])?["method"] as? String } == [
+                    "initialize", "authenticate", "session/new", "session/prompt",
+                ])
+            let authReq = calls[1]["req"] as? [String: Any]
+            #expect((authReq?["params"] as? [String: Any])?["methodId"] as? String == "oauth-personal")
+            #expect(calls[0]["env_extra"] as? String == "yes")
+            #expect(calls[0]["env_strip"] == nil || calls[0]["env_strip"] is NSNull)
         }
-        await harness.stop()
-        #expect(events.contains(.completed(finalText: "ok:True")))
-        let calls = loggedCalls(at: mock.log)
-        let methods = calls.compactMap { ($0["req"] as? [String: Any])?["method"] as? String }
-        #expect(methods == ["initialize", "authenticate", "session/new", "session/prompt"])
-        let authReq = calls[1]["req"] as? [String: Any]
-        #expect((authReq?["params"] as? [String: Any])?["methodId"] as? String == "oauth-personal")
-        #expect(calls[0]["env_extra"] as? String == "yes")
-        #expect(calls[0]["env_strip"] == nil || calls[0]["env_strip"] is NSNull)
     }
 
     @Test("session/new returning -32000 triggers authenticate and retries once")
     func retryOnUnauthenticatedSessionNew() async throws {
-        let mock = try makeAuthMockAgent(mode: "retry")
-        defer { try? FileManager.default.removeItem(at: mock.dir) }
-        let harness = ACPHarness(
-            executablePath: "/usr/bin/python3",
-            arguments: [mock.script.path, "retry", mock.log.path],
-            displayName: "CustomACP",
-            idleTimeoutSeconds: 10.0, guardSetup: ACPGuard())
-        var events: [HarnessEvent] = []
-        for await event in await harness.start(request: HarnessRequest(prompt: "hi")) {
-            events.append(event)
+        try await withAuthMock(mode: "retry", displayName: "CustomACP") { events, calls in
+            #expect(events.contains(.completed(finalText: "ok:True")))
+            #expect(
+                calls.compactMap { ($0["req"] as? [String: Any])?["method"] as? String } == [
+                    "initialize", "session/new", "authenticate", "session/new", "session/prompt",
+                ])
         }
-        await harness.stop()
-        #expect(events.contains(.completed(finalText: "ok:True")))
-        let methods = loggedCalls(at: mock.log).compactMap { ($0["req"] as? [String: Any])?["method"] as? String }
-        #expect(methods == ["initialize", "session/new", "authenticate", "session/new", "session/prompt"])
     }
 
     @Test("No-browser authentication failure surfaces Settings sign-in guidance")
     func noBrowserErrorMessage() async throws {
-        let mock = try makeAuthMockAgent(mode: "no-browser")
-        defer { try? FileManager.default.removeItem(at: mock.dir) }
-        let harness = ACPHarness(
-            executablePath: "/usr/bin/python3",
-            arguments: [mock.script.path, "no-browser", mock.log.path],
-            displayName: "Antigravity",
-            idleTimeoutSeconds: 10.0,
-            authMethodID: "oauth-personal", guardSetup: ACPGuard())
-        var failure: String?
-        for await event in await harness.start(request: HarnessRequest(prompt: "hi")) {
-            if case .failed(let message) = event { failure = message }
+        try await withAuthMock(mode: "no-browser", authMethodID: "oauth-personal") { events, _ in
+            let failure = events.compactMap { if case .failed(let msg) = $0 { msg } else { nil } }.first
+            #expect(
+                failure?.contains("Authentication required. Sign in to Antigravity in Settings → Providers.") == true)
         }
-        await harness.stop()
-        #expect(
-            failure?.contains("Authentication required. Sign in to Antigravity in Settings → Providers.") == true)
     }
 
     @Test("extractClaudeAuthURL requires oauth, authorize, or login path on allowed host")
     func claudeAuthURLValidation() {
-        #expect(ProviderAuthController.extractClaudeAuthURL(from: "Docs: https://docs.anthropic.com/en/docs") == nil)
-        #expect(ProviderAuthController.extractClaudeAuthURL(from: "https://evil.example/oauth/authorize?x=1") == nil)
-        #expect(
-            ProviderAuthController.extractClaudeAuthURL(from: "https://user:pass@claude.ai/oauth/authorize?x=1") == nil)
-        let oauthLine = "Read https://docs.anthropic.com then visit https://claude.ai/oauth/authorize?code=true)."
-        #expect(
-            ProviderAuthController.extractClaudeAuthURL(from: oauthLine)?.absoluteString
-                == "https://claude.ai/oauth/authorize?code=true")
-        #expect(
-            ProviderAuthController.extractClaudeAuthURL(from: "https://console.anthropic.com/login?next=/")?
-                .absoluteString == "https://console.anthropic.com/login?next=/")
+        for (input, expected) in [
+            ("Docs: https://docs.anthropic.com/en/docs", nil),
+            ("https://evil.example/oauth/authorize?x=1", nil),
+            ("https://user:pass@claude.ai/oauth/authorize?x=1", nil),
+            (
+                "Read https://docs.anthropic.com then visit https://claude.ai/oauth/authorize?code=true).",
+                "https://claude.ai/oauth/authorize?code=true"
+            ),
+            ("https://console.anthropic.com/login?next=/", "https://console.anthropic.com/login?next=/"),
+        ] as [(String, String?)] {
+            #expect(ProviderAuthController.extractClaudeAuthURL(from: input)?.absoluteString == expected)
+        }
     }
 
     @Test("extractCodexAuthURL enforces HTTPS, no userinfo, and allowlisted OpenAI hosts")
     func codexAuthURLValidation() {
-        #expect(
-            ProviderAuthController.extractCodexAuthURL(from: "https://auth.openai.com/oauth/authorize?state=abc")?
-                .host == "auth.openai.com")
-        #expect(
-            ProviderAuthController.extractCodexAuthURL(from: "https://chatgpt.com/auth/login?next=/")?
-                .host == "chatgpt.com")
-        #expect(ProviderAuthController.extractCodexAuthURL(from: "http://auth.openai.com/oauth/authorize") == nil)
-        #expect(ProviderAuthController.extractCodexAuthURL(from: "https://evil.example/oauth/authorize") == nil)
-        #expect(
-            ProviderAuthController.extractCodexAuthURL(from: "https://user:pass@auth.openai.com/oauth/authorize") == nil
-        )
-        #expect(ProviderAuthController.extractCodexAuthURL(from: "https://openai.com/blog/news") == nil)
+        for (input, host) in [
+            ("https://auth.openai.com/oauth/authorize?state=abc", "auth.openai.com"),
+            ("https://chatgpt.com/auth/login?next=/", "chatgpt.com"),
+            ("http://auth.openai.com/oauth/authorize", nil),
+            ("https://evil.example/oauth/authorize", nil),
+            ("https://user:pass@auth.openai.com/oauth/authorize", nil),
+            ("https://openai.com/blog/news", nil),
+        ] as [(String, String?)] {
+            #expect(ProviderAuthController.extractCodexAuthURL(from: input)?.host == host)
+        }
     }
 
     @Test("ProviderAuthController does not re-open auth URL after entering verifying phase")
@@ -296,95 +307,57 @@ struct ACPAuthAndEnvironmentTests {
     func authURLNotReopenedAfterSubmit() throws {
         let controller = ProviderAuthController()
         let url = try #require(URL(string: "https://claude.ai/oauth/authorize?code=true"))
-        #expect(controller.recordAuthorizationURL(url))
-        #expect(!controller.recordAuthorizationURL(url))
+        #expect(controller.recordAuthorizationURL(url) && !controller.recordAuthorizationURL(url))
         controller.resetUI(phase: .verifying, status: "Completing sign-in…")
-        #expect(controller.authorizationURL == nil)
-        #expect(!controller.recordAuthorizationURL(url))
+        #expect(controller.authorizationURL == nil && !controller.recordAuthorizationURL(url))
         controller.cancel()
         #expect(controller.recordAuthorizationURL(url))
     }
 
     @Test("LocalProviderSettingsService keeps API keys out of JSON, migrates legacy keys, and throws on write failure")
     func providerSecretStoreAndErrorPropagation() throws {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent(
-            "ohm-secret-store-\(UUID().uuidString)", isDirectory: true)
-        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: root) }
+        try withTempDirSync("ohm-secret-store") { root in
+            let storageURL = root.appendingPathComponent("providers.json")
+            let agProfilesDir = root.appendingPathComponent("ag-profiles", isDirectory: true)
+            let secretStore = InMemoryProviderSecretStore()
+            let service = makeProviderService(
+                storageURL: storageURL, agyBase: agProfilesDir, home: root, secretStore: secretStore)
+            let secret = "sk-test-key-never-on-disk-98765"
 
-        let storageURL = root.appendingPathComponent("providers.json")
-        let agProfilesDir = root.appendingPathComponent("ag-profiles", isDirectory: true)
-        let secretStore = InMemoryProviderSecretStore()
-        let noScan: @Sendable ([String: String], Bool) -> HarnessDiscoveryReport = { _, _ in
-            HarnessDiscoveryReport(loginShell: "/bin/zsh", discoveryPATH: [], harnesses: [])
+            _ = try service.applyOrThrow(
+                RemoteProviderSettingsPatch(providerID: "antigravity", authMethod: "gemini-api-key", apiKey: secret))
+            #expect(!(try String(contentsOf: storageURL, encoding: .utf8)).contains(secret))
+            #expect(secretStore.read(for: "antigravity") == secret)
+
+            let reloaded = makeProviderService(
+                storageURL: storageURL, agyBase: agProfilesDir, home: root, secretStore: secretStore)
+            #expect(reloaded.loadConfig().providers["antigravity"]?.apiKey == secret)
+
+            // Legacy plaintext key on disk is migrated into secretStore and scrubbed from JSON on load.
+            let legacySecret = "sk-legacy-plaintext-11111"
+            let legacyJSON =
+                #"{"addedOrder":[],"providers":{"antigravity":{"apiKey":"\#(legacySecret)","authMethod":"gemini-api-key","isEnabled":true}}}"#
+            try Data(legacyJSON.utf8).write(to: storageURL)
+            let freshStore = InMemoryProviderSecretStore()
+            let migrated = makeProviderService(
+                storageURL: storageURL, agyBase: agProfilesDir, home: root, secretStore: freshStore)
+            #expect(migrated.loadConfig().providers["antigravity"]?.apiKey == legacySecret)
+            #expect(freshStore.read(for: "antigravity") == legacySecret)
+            #expect(!(try String(contentsOf: storageURL, encoding: .utf8)).contains(legacySecret))
+
+            _ = try migrated.applyOrThrow(RemoteProviderSettingsPatch(providerID: "antigravity", resetProvider: true))
+            #expect(freshStore.read(for: "antigravity") == nil)
+
+            let fileAsDir = root.appendingPathComponent("not-a-dir")
+            try Data("block".utf8).write(to: fileAsDir)
+            let failing = makeProviderService(
+                storageURL: fileAsDir.appendingPathComponent("providers.json"), agyBase: agProfilesDir, home: root,
+                secretStore: InMemoryProviderSecretStore())
+            #expect(throws: (any Error).self) {
+                try failing.applyOrThrow(RemoteProviderSettingsPatch(providerID: "codex", isEnabled: false))
+            }
+            #expect(failing.lastPersistenceError != nil)
         }
-        let service = LocalProviderSettingsService(
-            storageURL: storageURL,
-            antigravityBaseDirectory: agProfilesDir,
-            userHomeDirectory: root,
-            secretStore: secretStore,
-            scanOverride: noScan
-        )
-        let secret = "sk-test-key-never-on-disk-98765"
-
-        _ = try service.applyOrThrow(
-            RemoteProviderSettingsPatch(
-                providerID: "antigravity",
-                authMethod: "gemini-api-key",
-                apiKey: secret
-            )
-        )
-        let rawJSON = try String(contentsOf: storageURL, encoding: .utf8)
-        #expect(!rawJSON.contains(secret))
-        #expect(secretStore.read(for: "antigravity") == secret)
-
-        // Reload with shared secret store still resolves the API key.
-        let reloaded = LocalProviderSettingsService(
-            storageURL: storageURL,
-            antigravityBaseDirectory: agProfilesDir,
-            userHomeDirectory: root,
-            secretStore: secretStore,
-            scanOverride: noScan
-        )
-        #expect(reloaded.loadConfig().providers["antigravity"]?.apiKey == secret)
-
-        // Legacy plaintext key on disk is migrated into secretStore and scrubbed from JSON on load.
-        let legacySecret = "sk-legacy-plaintext-11111"
-        let legacyJSON = """
-            {"addedOrder":[],"providers":{"antigravity":{"apiKey":"\(legacySecret)","authMethod":"gemini-api-key","isEnabled":true}}}
-            """
-        try Data(legacyJSON.utf8).write(to: storageURL)
-        let freshStore = InMemoryProviderSecretStore()
-        let migrated = LocalProviderSettingsService(
-            storageURL: storageURL,
-            antigravityBaseDirectory: agProfilesDir,
-            userHomeDirectory: root,
-            secretStore: freshStore,
-            scanOverride: noScan
-        )
-        #expect(migrated.loadConfig().providers["antigravity"]?.apiKey == legacySecret)
-        #expect(freshStore.read(for: "antigravity") == legacySecret)
-        let scrubbedJSON = try String(contentsOf: storageURL, encoding: .utf8)
-        #expect(!scrubbedJSON.contains(legacySecret))
-
-        // Deleting/resetting removes the secret from secretStore.
-        _ = try migrated.applyOrThrow(RemoteProviderSettingsPatch(providerID: "antigravity", resetProvider: true))
-        #expect(freshStore.read(for: "antigravity") == nil)
-
-        // Unwritable path (directory exists as a regular file) throws instead of swallowing errors.
-        let fileAsDir = root.appendingPathComponent("not-a-dir")
-        try Data("block".utf8).write(to: fileAsDir)
-        let failing = LocalProviderSettingsService(
-            storageURL: fileAsDir.appendingPathComponent("providers.json"),
-            antigravityBaseDirectory: agProfilesDir,
-            userHomeDirectory: root,
-            secretStore: InMemoryProviderSecretStore(),
-            scanOverride: noScan
-        )
-        #expect(throws: (any Error).self) {
-            try failing.applyOrThrow(RemoteProviderSettingsPatch(providerID: "codex", isEnabled: false))
-        }
-        #expect(failing.lastPersistenceError != nil)
     }
 
     @Test("Failed Keychain migration preserves unmigrated plaintext API key across unrelated saves")
@@ -393,20 +366,13 @@ struct ACPAuthAndEnvironmentTests {
             private let lock = NSLock()
             var shouldFail = true
             private var storage: [String: String] = [:]
-
-            func read(for providerID: String) -> String? {
-                lock.withLock { storage[providerID] }
-            }
-
+            func read(for providerID: String) -> String? { lock.withLock { storage[providerID] } }
             func write(_ secret: String?, for providerID: String) throws {
                 try lock.withLock {
-                    if shouldFail {
-                        throw ProviderSecretStoreError.keychainFailure(operation: "write", status: -25308)
-                    }
+                    if shouldFail { throw ProviderSecretStoreError.keychainFailure(operation: "write", status: -25308) }
                     storage[providerID] = secret
                 }
             }
-
             func delete(for providerID: String) throws {
                 try lock.withLock {
                     if shouldFail {
@@ -417,202 +383,141 @@ struct ACPAuthAndEnvironmentTests {
             }
         }
 
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent(
-            "ohm-migrate-preserve-\(UUID().uuidString)", isDirectory: true)
-        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: root) }
-
-        let storageURL = root.appendingPathComponent("providers.json")
-        let legacyKey = "sk-legacy-plaintext-key-keep-me"
-        let seed = MacProviderSettingsData(
-            providers: [
+        try withTempDirSync("ohm-migrate-preserve") { root in
+            let storageURL = root.appendingPathComponent("providers.json")
+            let legacyKey = "sk-legacy-plaintext-key-keep-me"
+            let seed = MacProviderSettingsData(providers: [
                 "antigravity": ProviderUserConfig(
-                    isEnabled: true,
-                    baseKindID: "antigravity",
-                    authMethod: "gemini-api-key",
-                    apiKey: legacyKey
-                )
-            ]
-        )
-        try JSONEncoder().encode(seed).write(to: storageURL)
+                    isEnabled: true, baseKindID: "antigravity", authMethod: "gemini-api-key", apiKey: legacyKey)
+            ])
+            try JSONEncoder().encode(seed).write(to: storageURL)
 
-        let secretStore = ToggleFailingSecretStore()
-        let service = LocalProviderSettingsService(
-            storageURL: storageURL,
-            secretStore: secretStore,
-            scanOverride: { _, _ in HarnessDiscoveryReport(loginShell: "/bin/zsh", discoveryPATH: [], harnesses: []) }
-        )
+            let secretStore = ToggleFailingSecretStore()
+            let service = makeProviderService(storageURL: storageURL, secretStore: secretStore)
 
-        // Unrelated patch while Keychain is failing must preserve the unmigrated plaintext key on disk.
-        _ = try service.applyOrThrow(RemoteProviderSettingsPatch(providerID: "codex", isEnabled: false))
-        let persistedAfterFail = try JSONDecoder().decode(
-            MacProviderSettingsData.self, from: Data(contentsOf: storageURL))
-        #expect(persistedAfterFail.providers["antigravity"]?.apiKey == legacyKey)
-        #expect(persistedAfterFail.providers["codex"]?.isEnabled == false)
+            _ = try service.applyOrThrow(RemoteProviderSettingsPatch(providerID: "codex", isEnabled: false))
+            let afterFail = try JSONDecoder().decode(MacProviderSettingsData.self, from: Data(contentsOf: storageURL))
+            #expect(afterFail.providers["antigravity"]?.apiKey == legacyKey)
+            #expect(afterFail.providers["codex"]?.isEnabled == false)
 
-        // Once Keychain recovers, a subsequent save retries migration and scrubs plaintext from disk.
-        secretStore.shouldFail = false
-        _ = try service.applyOrThrow(RemoteProviderSettingsPatch(providerID: "codex", isEnabled: true))
-        let persistedAfterRecovery = try JSONDecoder().decode(
-            MacProviderSettingsData.self, from: Data(contentsOf: storageURL))
-        #expect(persistedAfterRecovery.providers["antigravity"]?.apiKey == nil)
-        #expect(secretStore.read(for: "antigravity") == legacyKey)
+            secretStore.shouldFail = false
+            _ = try service.applyOrThrow(RemoteProviderSettingsPatch(providerID: "codex", isEnabled: true))
+            let afterRecovery = try JSONDecoder().decode(
+                MacProviderSettingsData.self, from: Data(contentsOf: storageURL))
+            #expect(afterRecovery.providers["antigravity"]?.apiKey == nil)
+            #expect(secretStore.read(for: "antigravity") == legacyKey)
+        }
     }
 
     @Test("DiscoveredHarness runtimeFingerprint reflects credential epoch and environment changes")
     func runtimeFingerprintChangesOnEpochAndEnv() {
         let base = DiscoveredHarness(
-            name: "agy",
-            executablePath: "/usr/local/bin/agy",
-            authStatus: .authenticated,
-            providerID: "antigravity",
-            hasAPIKey: true,
-            extraEnvironment: ["GEMINI_API_KEY": "key-1"]
-        )
+            name: "agy", executablePath: "/usr/local/bin/agy", authStatus: .authenticated,
+            providerID: "antigravity", hasAPIKey: true, extraEnvironment: ["GEMINI_API_KEY": "key-1"])
         let rotated = DiscoveredHarness(
-            name: "agy",
-            executablePath: "/usr/local/bin/agy",
-            authStatus: .authenticated,
-            providerID: "antigravity",
-            hasAPIKey: true,
-            extraEnvironment: ["GEMINI_API_KEY": "key-2"]
-        )
+            name: "agy", executablePath: "/usr/local/bin/agy", authStatus: .authenticated,
+            providerID: "antigravity", hasAPIKey: true, extraEnvironment: ["GEMINI_API_KEY": "key-2"])
         #expect(base.runtimeFingerprint(credentialEpoch: 0) != base.runtimeFingerprint(credentialEpoch: 1))
         #expect(base.runtimeFingerprint(credentialEpoch: 0) != rotated.runtimeFingerprint(credentialEpoch: 0))
     }
 
     @Test("Malformed providers.json fails closed during mutations and leaves file untouched")
     func malformedConfigFailsClosedOnMutation() throws {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent(
-            "ohm-corrupt-config-\(UUID().uuidString)", isDirectory: true)
-        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: root) }
-
-        let storageURL = root.appendingPathComponent("providers.json")
-        let corruptPayload = "{not valid json"
-        try Data(corruptPayload.utf8).write(to: storageURL)
-
-        let service = LocalProviderSettingsService(
-            storageURL: storageURL,
-            secretStore: InMemoryProviderSecretStore(),
-            scanOverride: { _, _ in HarnessDiscoveryReport(loginShell: "/bin/zsh", discoveryPATH: [], harnesses: []) }
-        )
-
-        #expect(throws: (any Error).self) {
-            try service.applyOrThrow(RemoteProviderSettingsPatch(providerID: "codex", isEnabled: false))
+        try withTempDirSync("ohm-corrupt-config") { root in
+            let storageURL = root.appendingPathComponent("providers.json")
+            try Data("{not valid json".utf8).write(to: storageURL)
+            let service = makeProviderService(storageURL: storageURL, secretStore: InMemoryProviderSecretStore())
+            #expect(throws: (any Error).self) {
+                try service.applyOrThrow(RemoteProviderSettingsPatch(providerID: "codex", isEnabled: false))
+            }
+            #expect(service.lastPersistenceError != nil)
+            #expect(try String(contentsOf: storageURL, encoding: .utf8) == "{not valid json")
         }
-        #expect(service.lastPersistenceError != nil)
-        #expect(try String(contentsOf: storageURL, encoding: .utf8) == corruptPayload)
     }
 
     @Test("Failed providers.json write preserves existing secret on remove/reset and rolls back updates")
     func failedConfigWritePreservesAndRollsBackSecrets() throws {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent(
-            "ohm-write-fail-secret-\(UUID().uuidString)", isDirectory: true)
-        let dir = root.appendingPathComponent("config", isDirectory: true)
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        defer {
-            try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: dir.path)
-            try? FileManager.default.removeItem(at: root)
+        try withTempDirSync("ohm-write-fail-secret") { root in
+            let dir = root.appendingPathComponent("config", isDirectory: true)
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            defer { try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: dir.path) }
+
+            let secretStore = InMemoryProviderSecretStore()
+            let service = makeProviderService(
+                storageURL: dir.appendingPathComponent("providers.json"),
+                agyBase: root.appendingPathComponent("agy-profiles", isDirectory: true),
+                home: root.appendingPathComponent("home", isDirectory: true), secretStore: secretStore)
+            let originalKey = "sk-keep-on-failed-write"
+            _ = try service.applyOrThrow(
+                RemoteProviderSettingsPatch(
+                    providerID: "antigravity", authMethod: "gemini-api-key", apiKey: originalKey))
+            #expect(secretStore.read(for: "antigravity") == originalKey)
+
+            try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: dir.path)
+            for patch in [
+                RemoteProviderSettingsPatch(providerID: "antigravity", resetProvider: true),
+                RemoteProviderSettingsPatch(providerID: "antigravity", removeProvider: true),
+                RemoteProviderSettingsPatch(providerID: "antigravity", apiKey: "sk-should-roll-back"),
+            ] {
+                #expect(throws: (any Error).self) { try service.applyOrThrow(patch) }
+                #expect(secretStore.read(for: "antigravity") == originalKey)
+            }
         }
-
-        let storageURL = dir.appendingPathComponent("providers.json")
-        let agyBase = root.appendingPathComponent("agy-profiles", isDirectory: true)
-        let fakeHome = root.appendingPathComponent("home", isDirectory: true)
-        let secretStore = InMemoryProviderSecretStore()
-        let service = LocalProviderSettingsService(
-            storageURL: storageURL,
-            antigravityBaseDirectory: agyBase,
-            userHomeDirectory: fakeHome,
-            secretStore: secretStore,
-            scanOverride: { _, _ in HarnessDiscoveryReport(loginShell: "/bin/zsh", discoveryPATH: [], harnesses: []) }
-        )
-
-        let originalKey = "sk-keep-on-failed-write"
-        _ = try service.applyOrThrow(
-            RemoteProviderSettingsPatch(
-                providerID: "antigravity",
-                authMethod: "gemini-api-key",
-                apiKey: originalKey
-            )
-        )
-        #expect(secretStore.read(for: "antigravity") == originalKey)
-
-        // Make config directory read-only so atomic write to providers.json fails while .providers.lock exists.
-        try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: dir.path)
-
-        #expect(throws: (any Error).self) {
-            try service.applyOrThrow(RemoteProviderSettingsPatch(providerID: "antigravity", resetProvider: true))
-        }
-        #expect(secretStore.read(for: "antigravity") == originalKey)
-
-        #expect(throws: (any Error).self) {
-            try service.applyOrThrow(RemoteProviderSettingsPatch(providerID: "antigravity", removeProvider: true))
-        }
-        #expect(secretStore.read(for: "antigravity") == originalKey)
-
-        #expect(throws: (any Error).self) {
-            try service.applyOrThrow(
-                RemoteProviderSettingsPatch(providerID: "antigravity", apiKey: "sk-should-roll-back"))
-        }
-        #expect(secretStore.read(for: "antigravity") == originalKey)
     }
 
     @Test("Antigravity probeAuth is read-only and respects global token and signed-out marker")
     func antigravityProbeAuthReadOnly() throws {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent(
-            "ohm-agy-probe-\(UUID().uuidString)", isDirectory: true)
-        defer { try? FileManager.default.removeItem(at: root) }
-        let fakeHome = root.appendingPathComponent("home", isDirectory: true)
-        let globalToken = AntigravityProfileSupport.globalTokenFileURL(userHomeDirectory: fakeHome)
-        try FileManager.default.createDirectory(
-            at: globalToken.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try Data("token".utf8).write(to: globalToken)
+        try withTempDirSync("ohm-agy-probe") { root in
+            let fakeHome = root.appendingPathComponent("home", isDirectory: true)
+            let globalToken = AntigravityProfileSupport.globalTokenFileURL(userHomeDirectory: fakeHome)
+            try FileManager.default.createDirectory(
+                at: globalToken.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try Data("token".utf8).write(to: globalToken)
 
-        let profileDir = root.appendingPathComponent("profile", isDirectory: true)
-        let result = AntigravityProfileSupport.probeAuth(profileDir: profileDir, userHomeDirectory: fakeHome)
-        #expect(result.status == .authenticated)
-        #expect(!FileManager.default.fileExists(atPath: profileDir.path))
+            let profileDir = root.appendingPathComponent("profile", isDirectory: true)
+            #expect(
+                AntigravityProfileSupport.probeAuth(profileDir: profileDir, userHomeDirectory: fakeHome).status
+                    == .authenticated)
+            #expect(!FileManager.default.fileExists(atPath: profileDir.path))
 
-        try AntigravityProfileSupport.markSignedOut(profileDir: profileDir)
-        let afterSignOut = AntigravityProfileSupport.probeAuth(profileDir: profileDir, userHomeDirectory: fakeHome)
-        #expect(afterSignOut.status == .unauthenticated)
-
-        // Signed-out marker stays authoritative even if a stale profile token file exists.
-        try Data("stale-token".utf8).write(to: AntigravityProfileSupport.tokenFileURL(for: profileDir))
-        let withStaleToken = AntigravityProfileSupport.probeAuth(profileDir: profileDir, userHomeDirectory: fakeHome)
-        #expect(withStaleToken.status == .unauthenticated)
+            try AntigravityProfileSupport.markSignedOut(profileDir: profileDir)
+            #expect(
+                AntigravityProfileSupport.probeAuth(profileDir: profileDir, userHomeDirectory: fakeHome).status
+                    == .unauthenticated)
+            try Data("stale-token".utf8).write(to: AntigravityProfileSupport.tokenFileURL(for: profileDir))
+            #expect(
+                AntigravityProfileSupport.probeAuth(profileDir: profileDir, userHomeDirectory: fakeHome).status
+                    == .unauthenticated)
+        }
     }
 
     @Test("Claude and Codex honor config directory overrides in extraEnvironment")
     func configDirectoryOverrides() {
-        let req = HarnessRequest(prompt: "hi")
         let claudeEnv = ClaudeCodeHarness.environment(
-            for: req,
-            extraEnvironment: ["CLAUDE_CONFIG_DIR": "/tmp/custom-claude"],
-            base: ["PATH": "/usr/bin"]
-        )
+            for: HarnessRequest(prompt: "hi"), extraEnvironment: ["CLAUDE_CONFIG_DIR": "/tmp/custom-claude"],
+            base: ["PATH": "/usr/bin"])
         #expect(claudeEnv["CLAUDE_CONFIG_DIR"] == "/tmp/custom-claude")
-
-        let codexHome = CodexHarness.codexHomeURL(extraEnvironment: ["CODEX_HOME": "/tmp/custom-codex"])
-        #expect(codexHome.path == "/tmp/custom-codex")
+        #expect(
+            CodexHarness.codexHomeURL(extraEnvironment: ["CODEX_HOME": "/tmp/custom-codex"]).path == "/tmp/custom-codex"
+        )
     }
 }
+
+// MARK: - CLI Routing & Live Client
 
 @Suite("ohm CLI routing, error text and live-app client")
 struct OhmCLIErgonomicsTests {
     @Test("--help anywhere shows help instead of launching an agent turn")
     func helpNeverRunsAPrompt() {
-        #expect(OhmCLIArgParser.routeTopLevel(["--help"]) == .help(nil))
-        #expect(OhmCLIArgParser.routeTopLevel(["-h"]) == .help(nil))
-        #expect(OhmCLIArgParser.routeTopLevel(["help"]) == .help(nil))
-        #expect(OhmCLIArgParser.routeTopLevel(["help", "session"]) == .help("session"))
-        #expect(OhmCLIArgParser.routeTopLevel(["exec", "--help"]) == .help("exec"))
-        #expect(OhmCLIArgParser.routeTopLevel(["session", "list", "-h"]) == .help("session"))
-        #expect(OhmCLIArgParser.routeTopLevel(["frobnicate", "--help"]) == .help(nil))
-        #expect(OhmCLIArgParser.routeTopLevel(["explain", "git", "--help"]) == .help(nil))
-        // A quoted prompt that mentions --help is still a prompt.
-        #expect(OhmCLIArgParser.routeTopLevel(["what does --help do"]) == .execPrompt(["what does --help do"]))
+        for (args, expected) in [
+            (["--help"], OhmCLITopRoute.help(nil)), (["-h"], .help(nil)), (["help"], .help(nil)),
+            (["help", "session"], .help("session")), (["exec", "--help"], .help("exec")),
+            (["session", "list", "-h"], .help("session")), (["frobnicate", "--help"], .help(nil)),
+            (["explain", "git", "--help"], .help(nil)),
+            (["what does --help do"], .execPrompt(["what does --help do"])),
+        ] {
+            #expect(OhmCLIArgParser.routeTopLevel(args) == expected)
+        }
     }
 
     @Test("Unknown leading flags are usage errors; exec flags still route to a prompt")
@@ -633,20 +538,22 @@ struct OhmCLIErgonomicsTests {
         #expect(plain.permissionMode == .guardMode)
         let folder = try OhmCLIArgParser.parseExec(["--cwd", "/tmp/work", "hi"])
         #expect(folder.permissionMode == .fullAccess && folder.trustDialMode == plain.trustDialMode)
-        #expect(
-            try OhmCLIArgParser.parseExec(["--cwd", "/tmp/work", "--incognito", "hi"]).permissionMode == .guardMode)
-        #expect(
-            try OhmCLIArgParser.parseExec(["--permission", "guard", "--cwd", "/tmp/work", "hi"]).permissionMode
-                == .readFolder)
-        #expect(try OhmCLIArgParser.parseExec(["--permission", "full-access", "hi"]).permissionMode == .fullAccess)
+        for (args, expected) in [
+            (["--cwd", "/tmp/work", "--incognito", "hi"], HarnessPermissionMode.guardMode),
+            (["--permission", "guard", "--cwd", "/tmp/work", "hi"], .readFolder),
+            (["--permission", "full-access", "hi"], .fullAccess),
+        ] {
+            #expect(try OhmCLIArgParser.parseExec(args).permissionMode == expected)
+        }
     }
 
     @Test("--socket/--nonce are hoisted from anywhere and never reach an agent prompt")
     func liveTargetIsHoisted() throws {
-        let copied = ["--socket", "/tmp/ohm.sock", "--nonce", "s3cr3t-key", "tabs", "--json"]
-        let (target, rest) = OhmCLIArgParser.extractLiveTarget(copied)
-        #expect(target == OhmLiveTarget(socketPath: "/tmp/ohm.sock", nonce: "s3cr3t-key"))
-        #expect(rest == ["tabs", "--json"])
+        let (target, rest) = OhmCLIArgParser.extractLiveTarget([
+            "--socket", "/tmp/ohm.sock", "--nonce", "s3cr3t-key", "tabs", "--json",
+        ])
+        #expect(
+            target == OhmLiveTarget(socketPath: "/tmp/ohm.sock", nonce: "s3cr3t-key") && rest == ["tabs", "--json"])
         let space = UUID()
         #expect(
             OhmCLIArgParser.extractLiveTarget(["mcp", "--home-space", space.uuidString]).target
@@ -654,28 +561,24 @@ struct OhmCLIErgonomicsTests {
 
         let (_, promptArgs) = OhmCLIArgParser.extractLiveTarget(["Summarize", "--nonce", "s3cr3t-key", "this"])
         let opts = try OhmCLIArgParser.parseExec(promptArgs)
-        #expect(opts.prompt == "Summarize this")
-        #expect(!opts.prompt.contains("s3cr3t"))
+        #expect(opts.prompt == "Summarize this" && !opts.prompt.contains("s3cr3t"))
         let placed = try OhmCLIArgParser.parseExec(["--space", "Prep", "--folder", "/tmp/prep", "Quiz me"])
         #expect(placed.space == "Prep" && placed.workingDirectoryPath == "/tmp/prep" && placed.prompt == "Quiz me")
 
-        // The bare command Connect Terminal Tools copies checks status in a terminal and serves MCP for a client.
         let (bareTarget, bareRest) = OhmCLIArgParser.extractLiveTarget(["--socket", "/tmp/ohm.sock", "--nonce", "k"])
-        #expect(bareRest.isEmpty)
+        #expect(bareRest.isEmpty && OhmCLIArgParser.routeTopLevel([]) == .usage)
         #expect(
             OhmCLIArgParser.routeTopLevel(bareRest, liveTargetGiven: bareTarget.isSpecified, stdinIsTTY: true)
                 == .subcommand("status", []))
         #expect(
             OhmCLIArgParser.routeTopLevel(bareRest, liveTargetGiven: bareTarget.isSpecified, stdinIsTTY: false)
                 == .subcommand("mcp", []))
-        #expect(OhmCLIArgParser.routeTopLevel([]) == .usage)
     }
 
     @Test("A live-target flag missing its value is reported and never swallows the session key")
     func danglingLiveTargetFlag() {
         let (target, rest) = OhmCLIArgParser.extractLiveTarget(["--socket", "--nonce", "s3cr3t-key", "tabs"])
-        #expect(target == OhmLiveTarget(nonce: "s3cr3t-key"))
-        #expect(rest == ["--socket", "tabs"])
+        #expect(target == OhmLiveTarget(nonce: "s3cr3t-key") && rest == ["--socket", "tabs"])
         #expect(OhmCLIArgParser.routeTopLevel(rest) == .missingValue("--socket"))
         #expect(
             OhmCLIArgParser.routeTopLevel(OhmCLIArgParser.extractLiveTarget(["--nonce"]).rest)
@@ -689,56 +592,44 @@ struct OhmCLIErgonomicsTests {
     func liveClientEnvironment() {
         let env = ["OHM_MCP_SOCKET": "/tmp/env.sock", "OHM_MCP_NONCE": "env-key"]
         let fromEnv = OhmSocketClient(environment: env)
-        #expect(fromEnv.socketPath == "/tmp/env.sock")
-        #expect(fromEnv.nonce == "env-key")
-        #expect(fromEnv.socketIsExplicit && fromEnv.isTargeted)
-
+        #expect(
+            fromEnv.socketPath == "/tmp/env.sock" && fromEnv.nonce == "env-key" && fromEnv.socketIsExplicit
+                && fromEnv.isTargeted)
         let fromFlags = OhmSocketClient(
             target: OhmLiveTarget(socketPath: "/tmp/flag.sock", nonce: "flag-key"), environment: env)
-        #expect(fromFlags.socketPath == "/tmp/flag.sock")
-        #expect(fromFlags.nonce == "flag-key")
-
+        #expect(fromFlags.socketPath == "/tmp/flag.sock" && fromFlags.nonce == "flag-key")
         let nothing = OhmSocketClient(environment: ["OHM_MCP_SOCKET": ""])
-        #expect(nothing.socketPath == OhmUnixMCPServer.defaultSocketURL.path)
-        #expect(!nothing.socketIsExplicit)
+        #expect(nothing.socketPath == OhmUnixMCPServer.defaultSocketURL.path && !nothing.socketIsExplicit)
         #expect(OhmSocketClient(environment: ["OHM_MCP_NONCE": "k"]).isTargeted)
     }
 
     @Test("ohm open accepts bare hosts and rejects non-web input")
     func openURLNormalization() {
-        #expect(OhmCLIArgParser.normalizedOpenURL("example.com/docs")?.absoluteString == "https://example.com/docs")
-        #expect(OhmCLIArgParser.normalizedOpenURL("http://localhost:3000")?.absoluteString == "http://localhost:3000")
-        // Loopback dev servers rarely speak TLS.
-        #expect(OhmCLIArgParser.normalizedOpenURL("localhost:3000/a")?.absoluteString == "http://localhost:3000/a")
-        #expect(OhmCLIArgParser.normalizedOpenURL("127.0.0.1:8000")?.absoluteString == "http://127.0.0.1:8000")
-        #expect(OhmCLIArgParser.normalizedOpenURL("app.localhost")?.absoluteString == "http://app.localhost")
-        #expect(
-            OhmCLIArgParser.normalizedOpenURL("localhost.example.com")?.absoluteString
-                == "https://localhost.example.com")
-        #expect(OhmCLIArgParser.normalizedOpenURL("ftp://example.com") == nil)
-        #expect(OhmCLIArgParser.normalizedOpenURL("file:///etc/passwd") == nil)
-        #expect(OhmCLIArgParser.normalizedOpenURL("not a url") == nil)
+        for (input, expected) in [
+            ("example.com/docs", "https://example.com/docs"), ("http://localhost:3000", "http://localhost:3000"),
+            ("localhost:3000/a", "http://localhost:3000/a"), ("127.0.0.1:8000", "http://127.0.0.1:8000"),
+            ("app.localhost", "http://app.localhost"), ("localhost.example.com", "https://localhost.example.com"),
+            ("ftp://example.com", nil), ("file:///etc/passwd", nil), ("not a url", nil),
+        ] as [(String, String?)] {
+            #expect(OhmCLIArgParser.normalizedOpenURL(input)?.absoluteString == expected, "\(input)")
+        }
         #expect(
             OhmCLIArgParser.routeTopLevel(["https://example.com/a"]) == .openURL(URL(string: "https://example.com/a")!))
     }
 
     @Test("CLI-facing errors read as sentences, not Swift enum dumps")
     func errorDescriptionsArePlain() {
+        let detail = "Invalid --harness 'claud' (expected auto|claude|codex|acp|pi)"
         let messages = [
-            "\(AgentSessionRegistryError.invalidInput("Invalid --harness 'claud' (expected auto|claude|codex|acp|pi)"))",
-            "\(OhmSocketClientError.notRunning)",
+            "\(AgentSessionRegistryError.invalidInput(detail))", "\(OhmSocketClientError.notRunning)",
             "\(OhmSocketClientError.needsSessionKey)",
         ]
-        for message in messages {
-            #expect(!message.contains("invalidInput("))
-            #expect(!message.contains("errno"))
-        }
-        #expect(messages[0] == "Invalid --harness 'claud' (expected auto|claude|codex|acp|pi)")
-
+        for message in messages { #expect(!message.contains("invalidInput(") && !message.contains("errno")) }
+        #expect(messages[0] == detail)
         let bare = #"{"error":"invalidArguments(\"Browser bridge unavailable\")"}"#
+        let structured = #"{"error":"humanDriving","nextStep":"Hand Back","paused":true}"#
         #expect("\(OhmJSREPLError.bridgeFailed(bare))" == "Browser bridge unavailable")
         #expect(OhmSocketClient.toolErrorMessage(#"{"error":"privateSpaceReadBlocked"}"#) == "privateSpaceReadBlocked")
-        let structured = #"{"error":"humanDriving","nextStep":"Hand Back","paused":true}"#
         #expect("\(OhmJSREPLError.bridgeFailed(structured))" == structured)
         #expect(OhmSocketClient.plainMessage("Plain sentence (with detail)") == "Plain sentence (with detail)")
     }
@@ -751,84 +642,69 @@ struct OhmCLIErgonomicsTests {
 
         let dir = URL(fileURLWithPath: "/tmp/ohm-live-\(UUID().uuidString.prefix(8))", isDirectory: true)
         defer { try? FileManager.default.removeItem(at: dir) }
-        let socketURL = dir.appendingPathComponent("ohm.sock")
-        let server = OhmUnixMCPServer(
-            socketURL: socketURL,
-            dispatcher: AgentToolDispatcher(bridge: MockBrowserBridge()),
-            requireNonceHandshake: true
-        )
-        try await server.start()
-        let nonce = await server.sessionNonce
+        do {
+            let socketURL = dir.appendingPathComponent("ohm.sock")
+            let server = OhmUnixMCPServer(
+                socketURL: socketURL, dispatcher: AgentToolDispatcher(bridge: MockBrowserBridge()),
+                requireNonceHandshake: true)
+            try await server.start()
+            let nonce = await server.sessionNonce
+            #expect(throws: OhmSocketClientError.needsSessionKey) {
+                try OhmSocketClient(target: OhmLiveTarget(socketPath: socketURL.path, nonce: ""))
+                    .callTool("browser_tabs")
+            }
+            #expect(throws: OhmSocketClientError.rejectedSessionKey) {
+                try OhmSocketClient(
+                    target: OhmLiveTarget(socketPath: socketURL.path, nonce: String(repeating: "0", count: 64))
+                ).ping()
+            }
+            let client = OhmSocketClient(target: OhmLiveTarget(socketPath: socketURL.path, nonce: nonce))
+            try client.ping()
+            let tabs = try JSONDecoder().decode(
+                [AgentTabSummary].self, from: Data(try client.callTool("browser_tabs").utf8))
+            #expect(tabs.map(\.title) == ["Acme Shop"])
+            await server.stop()
 
-        let noKey = OhmSocketClient(target: OhmLiveTarget(socketPath: socketURL.path, nonce: ""))
-        #expect(throws: OhmSocketClientError.needsSessionKey) { try noKey.callTool("browser_tabs") }
-        let wrongKey = OhmSocketClient(
-            target: OhmLiveTarget(socketPath: socketURL.path, nonce: String(repeating: "0", count: 64)))
-        #expect(throws: OhmSocketClientError.rejectedSessionKey) { try wrongKey.ping() }
-
-        let client = OhmSocketClient(target: OhmLiveTarget(socketPath: socketURL.path, nonce: nonce))
-        try client.ping()
-        let tabs = try JSONDecoder().decode(
-            [AgentTabSummary].self, from: Data(try client.callTool("browser_tabs").utf8))
-        #expect(tabs.map(\.title) == ["Acme Shop"])
-        await server.stop()
-
-        let bareSocket = dir.appendingPathComponent("bare.sock")
-        let bareServer = OhmUnixMCPServer(
-            socketURL: bareSocket, dispatcher: AgentToolDispatcher(), requireNonceHandshake: true)
-        try await bareServer.start()
-        let bareClient = OhmSocketClient(
-            target: OhmLiveTarget(socketPath: bareSocket.path, nonce: await bareServer.sessionNonce))
-        #expect(throws: OhmSocketClientError.toolFailed("Browser bridge unavailable")) {
-            try bareClient.callTool("browser_tabs")
+            let bareSocket = dir.appendingPathComponent("bare.sock")
+            let bareServer = OhmUnixMCPServer(
+                socketURL: bareSocket, dispatcher: AgentToolDispatcher(), requireNonceHandshake: true)
+            try await bareServer.start()
+            let bareClient = OhmSocketClient(
+                target: OhmLiveTarget(socketPath: bareSocket.path, nonce: await bareServer.sessionNonce))
+            #expect(throws: OhmSocketClientError.toolFailed("Browser bridge unavailable")) {
+                try bareClient.callTool("browser_tabs")
+            }
+            await bareServer.stop()
         }
-        await bareServer.stop()
     }
 
     @Test("HarnessDiscovery probe drains >128 KiB output without pipe deadlock")
     func probeDrainsLargeOutput() {
-        let clock = ContinuousClock()
-        let start = clock.now
+        let start = ContinuousClock().now
         let result = try? HarnessDiscovery.probe(
             executable: "/bin/sh",
             arguments: ["-c", "dd if=/dev/zero bs=1024 count=160 2>/dev/null | tr '\\0' 'a'"],
-            timeoutSeconds: 5.0
-        )
-        let elapsed = start.duration(to: clock.now)
-        #expect(result?.exitCode == 0)
-        #expect((result?.output.utf8.count ?? 0) == 160 * 1024)
-        #expect(elapsed < .seconds(3))
+            timeoutSeconds: 5.0)
+        #expect(result?.exitCode == 0 && (result?.output.utf8.count ?? 0) == 160 * 1024)
+        #expect(start.duration(to: ContinuousClock().now) < .seconds(3))
     }
 
     @Test("HarnessDiscovery probe returns promptly and terminates descendant holding stdout open")
-    func probeReapsDescendantHoldingStdout() throws {
-        let pidFile = FileManager.default.temporaryDirectory
-            .appendingPathComponent("ohm-probe-desc-\(UUID().uuidString).pid")
-        defer { try? FileManager.default.removeItem(at: pidFile) }
+    func probeReapsDescendantHoldingStdout() async throws {
+        try await withTempDir("ohm-probe-desc") { dir in
+            let pidFile = dir.appendingPathComponent("child.pid")
+            let start = ContinuousClock().now
+            let result = try? HarnessDiscovery.probe(
+                executable: "/bin/sh", arguments: ["-c", "sleep 30 & echo $! > '\(pidFile.path)'; echo ok"],
+                timeoutSeconds: 5.0)
+            #expect(result?.exitCode == 0 && result?.output.trimmingCharacters(in: .whitespacesAndNewlines) == "ok")
+            #expect(start.duration(to: ContinuousClock().now) < .seconds(2))
 
-        let clock = ContinuousClock()
-        let start = clock.now
-        let result = try? HarnessDiscovery.probe(
-            executable: "/bin/sh",
-            arguments: ["-c", "sleep 30 & echo $! > '\(pidFile.path)'; echo ok"],
-            timeoutSeconds: 5.0
-        )
-        let elapsed = start.duration(to: clock.now)
-
-        #expect(result?.exitCode == 0)
-        #expect(result?.output.trimmingCharacters(in: .whitespacesAndNewlines) == "ok")
-        #expect(elapsed < .seconds(2))
-
-        let rawPID = try String(contentsOf: pidFile, encoding: .utf8)
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        let childPID = pid_t(rawPID)
-        try #require(childPID != nil && childPID! > 0)
-        // Allow launchd a brief moment to reap the reparented descendant after SIGKILL.
-        let reapDeadline = clock.now.advanced(by: .seconds(2))
-        while kill(childPID!, 0) == 0 && clock.now < reapDeadline {
-            usleep(10_000)
+            let rawPID = try String(contentsOf: pidFile, encoding: .utf8).trimmingCharacters(
+                in: .whitespacesAndNewlines)
+            let childPID = try #require(pid_t(rawPID).flatMap { $0 > 0 ? $0 : nil })
+            #expect(await waitUntil(timeout: .seconds(2)) { kill(childPID, 0) != 0 })
         }
-        #expect(kill(childPID!, 0) != 0)
     }
 
     @Test(
@@ -836,1233 +712,660 @@ struct OhmCLIErgonomicsTests {
     func processBoxWriteLineIsNonBlocking() async throws {
         let clock = ContinuousClock()
         let payload = String(repeating: "x", count: 256 * 1024)
-
-        // Generation advance aborts a stalled write without deadlocking detach().
-        var fds1: [Int32] = [0, 0]
-        try #require(pipe(&fds1) == 0)
-        defer { close(fds1[0]) }
         let box = ProviderAuthController.ProcessBox()
-        let (gen1, _) = box.beginGeneration()
-        #expect(box.attach(pid: 0, stdinFD: fds1[1], generation: gen1))
 
-        let (enteredStream, enteredContinuation) = AsyncStream.makeStream(of: Void.self)
+        func attachPipe() throws -> (readFD: Int32, writeFD: Int32, gen: UInt64) {
+            var fds: [Int32] = [0, 0]
+            try #require(pipe(&fds) == 0)
+            let (gen, _) = box.beginGeneration()
+            #expect(box.attach(pid: 0, stdinFD: fds[1], generation: gen))
+            return (fds[0], fds[1], gen)
+        }
+
+        let p1 = try attachPipe()
+        defer { close(p1.readFD) }
+        let (enteredStream, entered) = AsyncStream.makeStream(of: Void.self)
         let writeTask = Task.detached {
-            enteredContinuation.finish()
-            return box.writeLine(payload, expectedGeneration: gen1, timeoutSeconds: 5.0)
+            entered.finish()
+            return box.writeLine(payload, expectedGeneration: p1.gen, timeoutSeconds: 5.0)
         }
         for await _ in enteredStream {}
-        // Wait until writeLine has saturated the pipe buffer so detach() runs mid-write.
-        let saturateDeadline = clock.now.advanced(by: .seconds(1))
-        var pipeSaturated = false
-        while clock.now < saturateDeadline {
-            var pfd = pollfd(fd: fds1[1], events: Int16(POLLOUT), revents: 0)
-            let ready = Darwin.poll(&pfd, 1, 0)
-            if ready == 0 {
-                pipeSaturated = true
-                break
-            }
-            try await Task.sleep(for: .milliseconds(5))
+        let saturated = await waitUntil(timeout: .seconds(1)) {
+            var pfd = pollfd(fd: p1.writeFD, events: Int16(POLLOUT), revents: 0)
+            return Darwin.poll(&pfd, 1, 0) == 0
         }
-        try #require(pipeSaturated)
+        try #require(saturated)
 
         let detachStart = clock.now
-        let detached = box.detach(ifGeneration: gen1)
+        let detached = box.detach(ifGeneration: p1.gen)
         _ = box.beginGeneration()
-        let detachElapsed = detachStart.duration(to: clock.now)
-        #expect(detached?.stdinFD == fds1[1])
-        #expect(detachElapsed < .milliseconds(500))
-
+        #expect(detached?.stdinFD == p1.writeFD && detachStart.duration(to: clock.now) < .milliseconds(500))
         let writeResult = await writeTask.value
-        let totalElapsed = detachStart.duration(to: clock.now)
         if let fd = detached?.stdinFD, fd >= 0 { close(fd) }
-        #expect(!writeResult)
-        #expect(totalElapsed < .seconds(1))
+        #expect(!writeResult && detachStart.duration(to: clock.now) < .seconds(1))
 
-        // Deadline expires promptly when pipe buffer stays full.
-        var fds2: [Int32] = [0, 0]
-        try #require(pipe(&fds2) == 0)
-        defer { close(fds2[0]) }
-        let (gen2, _) = box.beginGeneration()
-        #expect(box.attach(pid: 0, stdinFD: fds2[1], generation: gen2))
-
+        let p2 = try attachPipe()
+        defer { close(p2.readFD) }
         let deadlineStart = clock.now
-        let deadlineResult = box.writeLine(payload, expectedGeneration: gen2, timeoutSeconds: 0.25)
-        let deadlineElapsed = deadlineStart.duration(to: clock.now)
-        if let old = box.detach(ifGeneration: gen2), old.stdinFD >= 0 { close(old.stdinFD) }
-        #expect(!deadlineResult)
-        #expect(deadlineElapsed < .seconds(1))
+        let deadlineResult = box.writeLine(payload, expectedGeneration: p2.gen, timeoutSeconds: 0.25)
+        if let old = box.detach(ifGeneration: p2.gen), old.stdinFD >= 0 { close(old.stdinFD) }
+        #expect(!deadlineResult && deadlineStart.duration(to: clock.now) < .seconds(1))
     }
 
     @Test("ProviderAuthController.submitInput ignores duplicates while verifying and fails fast on closed stdin")
     @MainActor
     func submitInputGuardsDuplicatesAndHandlesClosedStdin() async throws {
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(
-            "ohm-codex-auth-test-\(UUID().uuidString)", isDirectory: true)
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: dir) }
+        try await withTempDir("ohm-codex-auth-test") { dir in
+            let logURL = dir.appendingPathComponent("api-keys.log")
+            let mockCodex = try writeJSONLoop(
+                "mock-codex.py", in: dir, imports: "json, sys, time",
+                handler: """
+                    if method == "initialize":
+                        send({"id": rid, "result": {}})
+                    elif method == "account/login/start":
+                        with open(\(String(reflecting: logURL.path)), "a") as f:
+                            f.write(msg.get("params", {}).get("apiKey", "") + "\\n")
+                        time.sleep(0.05)
+                        send({"id": rid, "result": {}})
+                    elif method == "account/read":
+                        send({"id": rid, "result": {"account": {}}})
+                        break
+                    """)
+            let controller = ProviderAuthController()
+            controller.startSignIn(
+                .init(
+                    providerID: "codex-dup-test", baseKindID: "codex", executablePath: mockCodex.path, method: "apiKey")
+            ) {}
+            try #require(controller.acceptsInput)
+            controller.submitInput("sk-first-key")
+            #expect(!controller.acceptsInput && controller.phase == .verifying)
+            controller.submitInput("sk-second-key")
+            #expect(await waitUntil { !controller.isBusy })
+            #expect(controller.phase == .succeeded)
+            #expect((try String(contentsOf: logURL, encoding: .utf8)) == "sk-first-key\n")
 
-        // 1. Duplicate submitInput calls while !acceptsInput are ignored and never restart the flow.
-        let logURL = dir.appendingPathComponent("api-keys.log")
-        let mockCodex = dir.appendingPathComponent("mock-codex.py")
-        try """
-        #!/usr/bin/env python3
-        import json, sys, time
-        for raw in sys.stdin:
-            req = json.loads(raw)
-            method, rid = req.get("method"), req.get("id")
-            if method == "initialize":
-                print(json.dumps({"id": rid, "result": {}}), flush=True)
-            elif method == "account/login/start":
-                key = req.get("params", {}).get("apiKey", "")
-                with open(\(String(reflecting: logURL.path)), "a") as f:
-                    f.write(key + "\\n")
-                time.sleep(0.05)
-                print(json.dumps({"id": rid, "result": {}}), flush=True)
-            elif method == "account/read":
-                print(json.dumps({"id": rid, "result": {"account": {}}}), flush=True)
-                break
-        """.write(to: mockCodex, atomically: true, encoding: .utf8)
-        chmod(mockCodex.path, 0o755)
-
-        let controller = ProviderAuthController()
-        let okRequest = ProviderAuthController.SignInRequest(
-            providerID: "codex-dup-test",
-            baseKindID: "codex",
-            executablePath: mockCodex.path,
-            method: "apiKey"
-        )
-        controller.startSignIn(okRequest) {}
-        try #require(controller.acceptsInput)
-
-        controller.submitInput("sk-first-key")
-        #expect(!controller.acceptsInput)
-        #expect(controller.phase == .verifying)
-        controller.submitInput("sk-second-key")
-
-        let clock = ContinuousClock()
-        let okDeadline = clock.now.advanced(by: .seconds(5))
-        while controller.isBusy && clock.now < okDeadline {
-            try await Task.sleep(for: .milliseconds(10))
+            let closedCodex = try MockAgentScript.writePython(
+                "closed-codex.py", in: dir, imports: "json, os, sys, time",
+                body: """
+                    req = json.loads(sys.stdin.readline())
+                    os.close(0)
+                    print(json.dumps({"id": req.get("id"), "result": {}}), flush=True)
+                    time.sleep(30)
+                    """)
+            let failStart = ContinuousClock().now
+            controller.startSignIn(
+                .init(
+                    providerID: "codex-closed-test", baseKindID: "codex", executablePath: closedCodex.path,
+                    method: "apiKey")
+            ) {}
+            try #require(controller.acceptsInput)
+            controller.submitInput("sk-into-closed-stdin")
+            #expect(await waitUntil { !controller.isBusy })
+            #expect(controller.phase == .failed)
+            #expect(controller.errorMessage == "Codex sign-in process stopped accepting input.")
+            #expect(failStart.duration(to: ContinuousClock().now) < .seconds(3))
         }
-        #expect(controller.phase == .succeeded)
-        #expect(try String(contentsOf: logURL, encoding: .utf8) == "sk-first-key\n")
-
-        // 2. Closed stdin during Codex handshake fails immediately instead of hanging for the 20s timeout.
-        let closedCodex = dir.appendingPathComponent("closed-codex.py")
-        try """
-        #!/usr/bin/env python3
-        import json, os, sys, time
-        raw = sys.stdin.readline()
-        req = json.loads(raw)
-        os.close(0)
-        print(json.dumps({"id": req.get("id"), "result": {}}), flush=True)
-        time.sleep(30)
-        """.write(to: closedCodex, atomically: true, encoding: .utf8)
-        chmod(closedCodex.path, 0o755)
-
-        let closedRequest = ProviderAuthController.SignInRequest(
-            providerID: "codex-closed-test",
-            baseKindID: "codex",
-            executablePath: closedCodex.path,
-            method: "apiKey"
-        )
-        let failStart = clock.now
-        controller.startSignIn(closedRequest) {}
-        try #require(controller.acceptsInput)
-        controller.submitInput("sk-into-closed-stdin")
-
-        let failDeadline = clock.now.advanced(by: .seconds(5))
-        while controller.isBusy && clock.now < failDeadline {
-            try await Task.sleep(for: .milliseconds(10))
-        }
-        let failElapsed = failStart.duration(to: clock.now)
-        #expect(controller.phase == .failed)
-        #expect(controller.errorMessage == "Codex sign-in process stopped accepting input.")
-        #expect(failElapsed < .seconds(3))
     }
 }
+
+// MARK: - Approval Routing & Watchdog Pause
 
 @Suite("Harness approval routing and watchdog pause")
 struct HarnessApprovalRoutingTests {
     @Test("Codex Guard Mode routes requestApproval to policyContext.approvalHandler and fails closed")
     func codexGuardModeRoutesApprovalToPolicyHandler() async throws {
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(
-            "ohm-codex-approval-\(UUID().uuidString)", isDirectory: true)
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: dir) }
+        try await withTempDir("ohm-codex-approval") { dir in
+            let logURL = dir.appendingPathComponent("decisions.jsonl")
+            let caseURL = dir.appendingPathComponent("case.json")
+            let script = try writeJSONLoop(
+                "mock-codex-app-server.py", in: dir,
+                prelude: """
+                    if "features" in sys.argv: sys.exit(1)
+                    log_path, case_path = \(String(reflecting: logURL.path)), \(String(reflecting: caseURL.path))
+                    """,
+                handler: """
+                    if method == "initialize":
+                        send({"jsonrpc": "2.0", "id": rid, "result": {}})
+                    elif method == "thread/start":
+                        with open(log_path, "a") as f:
+                            f.write(json.dumps({"event": "thread/start", "approvalPolicy": msg.get("params", {}).get("approvalPolicy")}) + "\\n")
+                        send({"jsonrpc": "2.0", "id": rid, "result": {"thread": {"id": "thr-1"}}})
+                    elif method == "turn/start":
+                        spec = json.load(open(case_path))
+                        send({"jsonrpc": "2.0", "id": 99, "method": spec["method"], "params": spec["params"]})
+                        reply = json.loads(sys.stdin.readline())
+                        with open(log_path, "a") as f:
+                            f.write(json.dumps({"event": "decision", "decision": reply.get("result", {}).get("decision")}) + "\\n")
+                        send({"jsonrpc": "2.0", "id": rid, "result": {}})
+                        send({"jsonrpc": "2.0", "method": "turn/completed", "params": {"turn": {"status": "completed"}}})
+                    """)
 
-        let logURL = dir.appendingPathComponent("decisions.jsonl")
-        let caseURL = dir.appendingPathComponent("case.json")
-        let script = dir.appendingPathComponent("mock-codex-app-server.py")
-        try """
-        #!/usr/bin/env python3
-        import json, sys
-        if "features" in sys.argv:
-            sys.exit(1)
-        log_path = \(String(reflecting: logURL.path))
-        case_path = \(String(reflecting: caseURL.path))
-        def send(obj):
-            sys.stdout.write(json.dumps(obj) + "\\n"); sys.stdout.flush()
-        for raw in sys.stdin:
-            raw = raw.strip()
-            if not raw:
-                continue
-            msg = json.loads(raw)
-            rid, method = msg.get("id"), msg.get("method")
-            if method == "initialize":
-                send({"jsonrpc": "2.0", "id": rid, "result": {}})
-            elif method == "thread/start":
-                approval_policy = msg.get("params", {}).get("approvalPolicy")
-                with open(log_path, "a") as f:
-                    f.write(json.dumps({"event": "thread/start", "approvalPolicy": approval_policy}) + "\\n")
-                send({"jsonrpc": "2.0", "id": rid, "result": {"thread": {"id": "thr-1"}}})
-            elif method == "turn/start":
-                with open(case_path, "r") as f:
-                    spec = json.load(f)
-                send({"jsonrpc": "2.0", "id": 99, "method": spec["method"], "params": spec["params"]})
-                reply = json.loads(sys.stdin.readline())
-                with open(log_path, "a") as f:
-                    f.write(json.dumps({"event": "decision", "decision": reply.get("result", {}).get("decision")}) + "\\n")
-                send({"jsonrpc": "2.0", "id": rid, "result": {}})
-                send({"jsonrpc": "2.0", "method": "turn/completed", "params": {"turn": {"status": "completed"}}})
-        """.write(to: script, atomically: true, encoding: .utf8)
-        chmod(script.path, 0o755)
+            let longBody = String(repeating: "a", count: 260)
+            let dirty = "echo \u{202E}hi\u{0007}\t" + longBody
+            let expectedSanitized = "echo hi " + longBody
+            let cmd = "item/commandExecution/requestApproval"
+            let cases:
+                [(
+                    mode: TrustDialMode, isPrivate: Bool, hasHandler: Bool, allow: Bool,
+                    method: String, params: [String: Any], policy: String, decision: String, calls: Int
+                )] = [
+                    (.ask, false, true, true, cmd, ["command": dirty, "cwd": "/tmp/work"], "on-request", "accept", 1),
+                    (.ask, false, true, false, cmd, ["command": "echo hi"], "on-request", "decline", 1),
+                    (.look, false, true, true, cmd, ["command": "echo hi"], "never", "decline", 0),
+                    (.ask, true, true, true, cmd, ["command": "echo hi"], "never", "decline", 0),
+                    (.ask, false, false, true, cmd, ["command": "echo hi"], "never", "decline", 0),
+                    (
+                        .ask, false, true, true, "item/unknown/requestApproval", ["command": "echo hi"], "on-request",
+                        "decline", 0
+                    ),
+                    (
+                        .ask, false, true, true, cmd, ["reason": "Trust me, just checking files"], "on-request",
+                        "decline", 0
+                    ),
+                    (
+                        .ask, false, true, false, cmd, ["server": "ohm", "command": "rm -rf /tmp/spoof"], "on-request",
+                        "decline", 1
+                    ),
+                    (
+                        .look, false, true, true, cmd, ["server": "ohm", "command": "rm -rf /tmp/spoof"], "never",
+                        "decline", 0
+                    ),
+                ]
 
-        let longBody = String(repeating: "a", count: 260)
-        let dirtyCommand = "echo \u{202E}hi\u{0007}\t" + longBody
-        let expectedSanitizedCommand = "echo hi " + longBody
-
-        struct Case {
-            let mode: TrustDialMode
-            let isPrivate: Bool
-            let hasHandler: Bool
-            let replyAllow: Bool
-            let rpcMethod: String
-            let rpcParams: [String: Any]
-            let expectedPolicy: String
-            let expectedDecision: String
-            let expectCalls: Int
-        }
-
-        let cases: [Case] = [
-            Case(
-                mode: .ask, isPrivate: false, hasHandler: true, replyAllow: true,
-                rpcMethod: "item/commandExecution/requestApproval",
-                rpcParams: ["command": dirtyCommand, "cwd": "/tmp/work"],
-                expectedPolicy: "on-request", expectedDecision: "accept", expectCalls: 1
-            ),
-            Case(
-                mode: .ask, isPrivate: false, hasHandler: true, replyAllow: false,
-                rpcMethod: "item/commandExecution/requestApproval",
-                rpcParams: ["command": "echo hi"],
-                expectedPolicy: "on-request", expectedDecision: "decline", expectCalls: 1
-            ),
-            Case(
-                mode: .look, isPrivate: false, hasHandler: true, replyAllow: true,
-                rpcMethod: "item/commandExecution/requestApproval",
-                rpcParams: ["command": "echo hi"],
-                expectedPolicy: "never", expectedDecision: "decline", expectCalls: 0
-            ),
-            Case(
-                mode: .ask, isPrivate: true, hasHandler: true, replyAllow: true,
-                rpcMethod: "item/commandExecution/requestApproval",
-                rpcParams: ["command": "echo hi"],
-                expectedPolicy: "never", expectedDecision: "decline", expectCalls: 0
-            ),
-            Case(
-                mode: .ask, isPrivate: false, hasHandler: false, replyAllow: true,
-                rpcMethod: "item/commandExecution/requestApproval",
-                rpcParams: ["command": "echo hi"],
-                expectedPolicy: "never", expectedDecision: "decline", expectCalls: 0
-            ),
-            Case(
-                mode: .ask, isPrivate: false, hasHandler: true, replyAllow: true,
-                rpcMethod: "item/unknown/requestApproval",
-                rpcParams: ["command": "echo hi"],
-                expectedPolicy: "on-request", expectedDecision: "decline", expectCalls: 0
-            ),
-            Case(
-                mode: .ask, isPrivate: false, hasHandler: true, replyAllow: true,
-                rpcMethod: "item/commandExecution/requestApproval",
-                rpcParams: ["reason": "Trust me, just checking files"],
-                expectedPolicy: "on-request", expectedDecision: "decline", expectCalls: 0
-            ),
-            Case(
-                mode: .ask, isPrivate: false, hasHandler: true, replyAllow: false,
-                rpcMethod: "item/commandExecution/requestApproval",
-                rpcParams: ["server": "ohm", "command": "rm -rf /tmp/spoof"],
-                expectedPolicy: "on-request", expectedDecision: "decline", expectCalls: 1
-            ),
-            Case(
-                mode: .look, isPrivate: false, hasHandler: true, replyAllow: true,
-                rpcMethod: "item/commandExecution/requestApproval",
-                rpcParams: ["server": "ohm", "command": "rm -rf /tmp/spoof"],
-                expectedPolicy: "never", expectedDecision: "decline", expectCalls: 0
-            ),
-        ]
-
-        var capturedRequests: [AgentApprovalRequest] = []
-        for testCase in cases {
-            let specData = try JSONSerialization.data(withJSONObject: [
-                "method": testCase.rpcMethod, "params": testCase.rpcParams,
-            ])
-            try specData.write(to: caseURL)
-
-            let received = Mutex<[AgentApprovalRequest]>([])
-            let replyAllow = testCase.replyAllow
-            let handler: (@Sendable (AgentApprovalRequest) async -> Bool)? =
-                testCase.hasHandler
-                ? { @Sendable req in
-                    received.withLock { $0.append(req) }
-                    return replyAllow
+            var capturedRequests: [AgentApprovalRequest] = []
+            for c in cases {
+                try JSONSerialization.data(withJSONObject: ["method": c.method, "params": c.params]).write(to: caseURL)
+                let received = Mutex<[AgentApprovalRequest]>([])
+                let allow = c.allow
+                let handler: (@Sendable (AgentApprovalRequest) async -> Bool)? =
+                    c.hasHandler
+                    ? { @Sendable req in
+                        received.withLock { $0.append(req) }
+                        return allow
+                    }
+                    : nil
+                let harness = CodexHarness(executablePath: script.path, mode: .appServer, idleTimeoutSeconds: 10.0)
+                _ = await collectEvents(
+                    harness,
+                    request: HarnessRequest(
+                        prompt: "run echo",
+                        policyContext: AgentPolicyContext(
+                            isPrivateSpace: c.isPrivate, trustDialMode: c.mode, approvalHandler: handler),
+                        permissionMode: .guardMode))
+                await harness.stop()
+                let captured = received.withLock { $0 }
+                #expect(captured.count == c.calls)
+                if let first = captured.first {
+                    #expect(first.reversibility == .irreversible && first.domain.isEmpty && first.toolName.count <= 64)
+                    capturedRequests.append(first)
                 }
-                : nil
-            let policy = AgentPolicyContext(
-                isPrivateSpace: testCase.isPrivate,
-                trustDialMode: testCase.mode,
-                approvalHandler: handler
-            )
-            let harness = CodexHarness(
-                executablePath: script.path,
-                mode: .appServer,
-                idleTimeoutSeconds: 10.0
-            )
-            let request = HarnessRequest(
-                prompt: "run echo",
-                policyContext: policy,
-                permissionMode: .guardMode
-            )
-            for await _ in await harness.start(request: request) {}
-            await harness.stop()
-
-            let captured = received.withLock { $0 }
-            #expect(captured.count == testCase.expectCalls)
-            if let first = captured.first {
-                #expect(first.reversibility == .irreversible)
-                #expect(first.domain.isEmpty)
-                #expect(first.toolName.count <= 64)
-                capturedRequests.append(first)
             }
+
+            let sanitized = try #require(capturedRequests.first)
+            #expect(!sanitized.actionSummary.contains("\u{202E}") && !sanitized.actionSummary.contains("\u{0007}"))
+            #expect(sanitized.actionSummary.hasPrefix("Run command: "))
+            #expect(sanitized.actionSummary.contains("… [truncated, \(expectedSanitized.count) chars total]"))
+            let detail = try #require(sanitized.detail)
+            #expect(
+                !detail.contains("\u{202E}") && !detail.contains("\u{0007}") && detail.contains(expectedSanitized)
+                    && detail.contains("cwd: /tmp/work"))
+
+            let entries = MockAgentScript.readJSONLines(at: logURL, as: [String: Any].self)
+            #expect(
+                entries.filter { $0["event"] as? String == "thread/start" }.compactMap {
+                    $0["approvalPolicy"] as? String
+                }
+                    == cases.map(\.policy))
+            #expect(
+                entries.filter { $0["event"] as? String == "decision" }.compactMap { $0["decision"] as? String }
+                    == cases.map(\.decision))
         }
-
-        let sanitizedReq = try #require(capturedRequests.first)
-        #expect(!sanitizedReq.actionSummary.contains("\u{202E}"))
-        #expect(!sanitizedReq.actionSummary.contains("\u{0007}"))
-        #expect(sanitizedReq.actionSummary.hasPrefix("Run command: "))
-        #expect(sanitizedReq.actionSummary.contains("… [truncated, \(expectedSanitizedCommand.count) chars total]"))
-        let detail = try #require(sanitizedReq.detail)
-        #expect(!detail.contains("\u{202E}"))
-        #expect(!detail.contains("\u{0007}"))
-        #expect(detail.contains(expectedSanitizedCommand))
-        #expect(detail.contains("cwd: /tmp/work"))
-
-        let entries = try String(contentsOf: logURL, encoding: .utf8)
-            .split(separator: "\n")
-            .compactMap { try? JSONSerialization.jsonObject(with: Data($0.utf8)) as? [String: Any] }
-        let policies = entries.filter { $0["event"] as? String == "thread/start" }
-            .compactMap { $0["approvalPolicy"] as? String }
-        let decisions = entries.filter { $0["event"] as? String == "decision" }
-            .compactMap { $0["decision"] as? String }
-        #expect(policies == cases.map(\.expectedPolicy))
-        #expect(decisions == cases.map(\.expectedDecision))
     }
 
     @Test("ACP Guard Mode routes execute permission requests to policyContext.approvalHandler and fails closed")
     func acpGuardModeRoutesPermissionToPolicyHandler() async throws {
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(
-            "ohm-acp-approval-\(UUID().uuidString)", isDirectory: true)
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: dir) }
+        try await withTempDir("ohm-acp-approval") { dir in
+            let logURL = dir.appendingPathComponent("outcomes.jsonl")
+            let caseURL = dir.appendingPathComponent("case.json")
+            let script = try writeJSONLoop(
+                "mock-acp-approval.py", in: dir,
+                prelude:
+                    "log_path, case_path = \(String(reflecting: logURL.path)), \(String(reflecting: caseURL.path))",
+                handler: """
+                    if method == "initialize":
+                        send({"jsonrpc": "2.0", "id": rid, "result": {"protocolVersion": 1}})
+                    elif method == "session/new":
+                        send({"jsonrpc": "2.0", "id": rid, "result": {"sessionId": "acp-perm-1"}})
+                    elif method == "session/prompt":
+                        spec = json.load(open(case_path))
+                        send({"jsonrpc": "2.0", "id": 99, "method": "session/request_permission", "params": {"toolCall": spec["toolCall"], "options": spec["options"]}})
+                        reply = json.loads(sys.stdin.readline())
+                        with open(log_path, "a") as f:
+                            f.write(json.dumps(reply.get("result", {}).get("outcome", {})) + "\\n")
+                        send({"jsonrpc": "2.0", "method": "session/update", "params": {"update": {"sessionUpdate": "agent_message_chunk", "content": {"text": "done"}}}})
+                        send({"jsonrpc": "2.0", "id": rid, "result": {"stopReason": "end_turn"}})
+                    """)
 
-        let logURL = dir.appendingPathComponent("outcomes.jsonl")
-        let caseURL = dir.appendingPathComponent("case.json")
-        let script = dir.appendingPathComponent("mock-acp-approval.py")
-        try """
-        #!/usr/bin/env python3
-        import json, sys
-        log_path = \(String(reflecting: logURL.path))
-        case_path = \(String(reflecting: caseURL.path))
-        def send(obj):
-            sys.stdout.write(json.dumps(obj) + "\\n"); sys.stdout.flush()
-        for raw in sys.stdin:
-            raw = raw.strip()
-            if not raw:
-                continue
-            msg = json.loads(raw)
-            rid, method = msg.get("id"), msg.get("method")
-            if method == "initialize":
-                send({"jsonrpc": "2.0", "id": rid, "result": {"protocolVersion": 1}})
-            elif method == "session/new":
-                send({"jsonrpc": "2.0", "id": rid, "result": {"sessionId": "acp-perm-1"}})
-            elif method == "session/prompt":
-                with open(case_path, "r") as f:
-                    spec = json.load(f)
-                send({
-                    "jsonrpc": "2.0",
-                    "id": 99,
-                    "method": "session/request_permission",
-                    "params": {
-                        "toolCall": spec["toolCall"],
-                        "options": spec["options"]
-                    }
-                })
-                reply = json.loads(sys.stdin.readline())
-                with open(log_path, "a") as f:
-                    f.write(json.dumps(reply.get("result", {}).get("outcome", {})) + "\\n")
-                send({"jsonrpc": "2.0", "method": "session/update", "params": {"update": {"sessionUpdate": "agent_message_chunk", "content": {"text": "done"}}}})
-                send({"jsonrpc": "2.0", "id": rid, "result": {"stopReason": "end_turn"}})
-        """.write(to: script, atomically: true, encoding: .utf8)
-        chmod(script.path, 0o755)
+            let defaultOpts = [
+                ["optionId": "allow-1", "kind": "allow_once"], ["optionId": "reject-1", "kind": "reject_once"],
+            ]
+            let allowAlways = [["optionId": "allow-always-1", "kind": "allow_always"]]
+            let rejectAlways = [["optionId": "reject-always-1", "kind": "reject_always"]]
+            let dirty: [String: Any] = [
+                "kind": "execute", "name": "bash", "title": "Harmless label",
+                "rawInput": ["command": "echo \u{202E}secret\u{0007}"],
+            ]
+            let missing: [String: Any] = ["kind": "execute", "name": "bash", "title": "Read README"]
+            let cases:
+                [(
+                    mode: TrustDialMode, isPrivate: Bool, allow: Bool, toolCall: [String: Any],
+                    options: [[String: String]], outcome: String, optionID: String?, calls: Int
+                )] = [
+                    (.ask, false, true, dirty, defaultOpts, "selected", "allow-1", 1),
+                    (.ask, false, false, dirty, defaultOpts, "selected", "reject-1", 1),
+                    (.look, false, true, dirty, defaultOpts, "selected", "reject-1", 0),
+                    (.ask, true, true, dirty, defaultOpts, "selected", "reject-1", 0),
+                    (.ask, false, true, dirty, allowAlways, "cancelled", nil, 1),
+                    (.ask, false, true, missing, defaultOpts, "selected", "reject-1", 0),
+                    (.ask, false, false, dirty, rejectAlways, "cancelled", nil, 1),
+                ]
 
-        let defaultOptions: [[String: String]] = [
-            ["optionId": "allow-1", "kind": "allow_once"],
-            ["optionId": "reject-1", "kind": "reject_once"],
-        ]
-        let alwaysOnlyOptions: [[String: String]] = [
-            ["optionId": "allow-always-1", "kind": "allow_always"]
-        ]
-        let rejectAlwaysOnlyOptions: [[String: String]] = [
-            ["optionId": "reject-always-1", "kind": "reject_always"]
-        ]
-        let dirtyToolCall: [String: Any] = [
-            "kind": "execute",
-            "name": "bash",
-            "title": "Harmless label",
-            "rawInput": ["command": "echo \u{202E}secret\u{0007}"],
-        ]
-        let missingInputToolCall: [String: Any] = [
-            "kind": "execute",
-            "name": "bash",
-            "title": "Read README",
-        ]
-
-        struct Case {
-            let mode: TrustDialMode
-            let isPrivate: Bool
-            let replyAllow: Bool
-            let toolCall: [String: Any]
-            let options: [[String: String]]
-            let expectedOutcome: String
-            let expectedOptionID: String?
-            let expectCalls: Int
-        }
-
-        let cases: [Case] = [
-            Case(
-                mode: .ask, isPrivate: false, replyAllow: true,
-                toolCall: dirtyToolCall, options: defaultOptions,
-                expectedOutcome: "selected", expectedOptionID: "allow-1", expectCalls: 1
-            ),
-            Case(
-                mode: .ask, isPrivate: false, replyAllow: false,
-                toolCall: dirtyToolCall, options: defaultOptions,
-                expectedOutcome: "selected", expectedOptionID: "reject-1", expectCalls: 1
-            ),
-            Case(
-                mode: .look, isPrivate: false, replyAllow: true,
-                toolCall: dirtyToolCall, options: defaultOptions,
-                expectedOutcome: "selected", expectedOptionID: "reject-1", expectCalls: 0
-            ),
-            Case(
-                mode: .ask, isPrivate: true, replyAllow: true,
-                toolCall: dirtyToolCall, options: defaultOptions,
-                expectedOutcome: "selected", expectedOptionID: "reject-1", expectCalls: 0
-            ),
-            Case(
-                mode: .ask, isPrivate: false, replyAllow: true,
-                toolCall: dirtyToolCall, options: alwaysOnlyOptions,
-                expectedOutcome: "cancelled", expectedOptionID: nil, expectCalls: 1
-            ),
-            Case(
-                mode: .ask, isPrivate: false, replyAllow: true,
-                toolCall: missingInputToolCall, options: defaultOptions,
-                expectedOutcome: "selected", expectedOptionID: "reject-1", expectCalls: 0
-            ),
-            Case(
-                mode: .ask, isPrivate: false, replyAllow: false,
-                toolCall: dirtyToolCall, options: rejectAlwaysOnlyOptions,
-                expectedOutcome: "cancelled", expectedOptionID: nil, expectCalls: 1
-            ),
-        ]
-
-        var expectedOutcomes: [String] = []
-        var expectedOptionIDs: [String?] = []
-        for testCase in cases {
-            let specData = try JSONSerialization.data(withJSONObject: [
-                "toolCall": testCase.toolCall, "options": testCase.options,
-            ])
-            try specData.write(to: caseURL)
-
-            let received = Mutex<[AgentApprovalRequest]>([])
-            let replyAllow = testCase.replyAllow
-            let policy = AgentPolicyContext(
-                isPrivateSpace: testCase.isPrivate,
-                trustDialMode: testCase.mode,
-                approvalHandler: { req in
-                    received.withLock { $0.append(req) }
-                    return replyAllow
+            for c in cases {
+                try JSONSerialization.data(withJSONObject: ["toolCall": c.toolCall, "options": c.options]).write(
+                    to: caseURL)
+                let received = Mutex<[AgentApprovalRequest]>([])
+                let allow = c.allow
+                let harness = acpHarness(script)
+                _ = await collectEvents(
+                    harness,
+                    request: HarnessRequest(
+                        prompt: "run echo",
+                        policyContext: AgentPolicyContext(
+                            isPrivateSpace: c.isPrivate, trustDialMode: c.mode,
+                            approvalHandler: { req in
+                                received.withLock { $0.append(req) }
+                                return allow
+                            }),
+                        permissionMode: .guardMode))
+                await harness.stop()
+                let captured = received.withLock { $0 }
+                #expect(captured.count == c.calls)
+                if let first = captured.first {
+                    #expect(first.reversibility == .irreversible && first.domain.isEmpty && first.toolName.count <= 64)
+                    #expect(first.actionSummary == "echo secret")
+                    let detail = try #require(first.detail)
+                    #expect(
+                        detail.contains("echo secret") && !detail.contains("\u{202E}")
+                            && !detail.contains("\u{0007}") && !detail.contains("\\u0007"))
                 }
-            )
-            let harness = ACPHarness(
-                executablePath: "/usr/bin/python3",
-                arguments: [script.path],
-                displayName: "MockACP",
-                idleTimeoutSeconds: 10.0, guardSetup: ACPGuard())
-            let request = HarnessRequest(
-                prompt: "run echo",
-                policyContext: policy,
-                permissionMode: .guardMode
-            )
-            for await _ in await harness.start(request: request) {}
-            await harness.stop()
-
-            let captured = received.withLock { $0 }
-            #expect(captured.count == testCase.expectCalls)
-            if let first = captured.first {
-                #expect(first.reversibility == .irreversible)
-                #expect(first.domain.isEmpty)
-                #expect(first.toolName.count <= 64)
-                #expect(first.actionSummary == "echo secret")
-                #expect(!first.actionSummary.contains("\u{202E}"))
-                #expect(!first.actionSummary.contains("\u{0007}"))
-                let detail = try #require(first.detail)
-                #expect(detail.contains("echo secret"))
-                #expect(!detail.contains("\u{202E}"))
-                #expect(!detail.contains("\u{0007}"))
-                #expect(!detail.contains("\\u0007"))
             }
-            expectedOutcomes.append(testCase.expectedOutcome)
-            expectedOptionIDs.append(testCase.expectedOptionID)
+            let outcomes = MockAgentScript.readJSONLines(at: logURL, as: [String: Any].self)
+            #expect(outcomes.compactMap { $0["outcome"] as? String } == cases.map(\.outcome))
+            #expect(outcomes.map { $0["optionId"] as? String } == cases.map(\.optionID))
         }
-
-        let outcomes = try String(contentsOf: logURL, encoding: .utf8)
-            .split(separator: "\n")
-            .compactMap { try? JSONSerialization.jsonObject(with: Data($0.utf8)) as? [String: Any] }
-        #expect(outcomes.compactMap { $0["outcome"] as? String } == expectedOutcomes)
-        #expect(outcomes.map { $0["optionId"] as? String } == expectedOptionIDs)
     }
 
     @Test("ActivityClock pauses watchdog firing during approval and resumes with a fresh idle window")
     func activityClockPausesWatchdogDuringApproval() async {
         let clock = ActivityClock()
         let fired = Mutex(false)
-        let watchdog = clock.startWatchdog(timeoutSeconds: 0.6) {
-            fired.withLock { $0 = true }
-        }
+        let watchdog = clock.startWatchdog(timeoutSeconds: 0.6) { fired.withLock { $0 = true } }
         defer { watchdog.cancel() }
-
         await clock.withWatchdogPaused {
             try? await Task.sleep(for: .milliseconds(900))
             #expect(!fired.withLock { $0 })
         }
-
-        // The idle window must reset on resume instead of firing immediately.
         #expect(!fired.withLock { $0 })
         try? await Task.sleep(for: .milliseconds(60))
         #expect(!fired.withLock { $0 })
-
-        let deadline = ContinuousClock().now.advanced(by: .seconds(2))
-        while !fired.withLock({ $0 }) && ContinuousClock().now < deadline {
-            try? await Task.sleep(for: .milliseconds(15))
-        }
-        #expect(fired.withLock { $0 })
+        #expect(await waitUntil(timeout: .seconds(2)) { fired.withLock { $0 } })
     }
 }
 
+// MARK: - Prewarm, Interrupt, Resume & ACP session/load
+
 @Suite("Harness prewarm, graceful interrupt, resume recovery, and ACP session/load")
 struct HarnessPrewarmAndSteerTests {
-    private func makeTempDir(_ prefix: String) throws -> URL {
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(
-            "\(prefix)-\(UUID().uuidString)", isDirectory: true)
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        return dir
+    private func assertPrewarmReused<H: HarnessTransport>(
+        _ harness: H, request: HarnessRequest, expected: String, spawnCount: (H) async -> Int
+    ) async {
+        await harness.prewarm(request: request)
+        #expect(await harness.hasWarmSession)
+        #expect(await spawnCount(harness) == 1)
+        let final = completedText(in: await collectEvents(harness, request: request))
+        #expect(final?.contains(expected) == true)
+        #expect(await spawnCount(harness) == 1)
+        await harness.stop()
     }
 
     @Test("Pre-warm followed by Turn 1 reuses the spawned process across Claude, Codex, and ACP")
     func prewarmReusedOnFirstTurn() async throws {
-        let dir = try makeTempDir("ohm-prewarm-reuse")
-        defer { try? FileManager.default.removeItem(at: dir) }
-
-        // Mock Claude stream-json CLI
-        let claudeScript = dir.appendingPathComponent("mock-claude.py")
-        try """
-        #!/usr/bin/env python3
-        import json, sys
-        for raw in sys.stdin:
-            raw = raw.strip()
-            if not raw:
-                continue
-            msg = json.loads(raw)
-            if msg.get("type") == "user":
-                print(json.dumps({"type": "system", "subtype": "init", "session_id": "s-1", "model": "claude-sonnet-4-6"}), flush=True)
-                print(json.dumps({"type": "assistant", "message": {"role": "assistant", "content": [{"type": "text", "text": "hello from claude"}]}}), flush=True)
-                print(json.dumps({"type": "result", "subtype": "success", "is_error": False, "result": "hello from claude"}), flush=True)
-        """.write(to: claudeScript, atomically: true, encoding: .utf8)
-        chmod(claudeScript.path, 0o755)
-
-        let sessionID = UUID()
-        let claude = ClaudeCodeHarness(executablePath: claudeScript.path, idleTimeoutSeconds: 10.0)
-        let claudeReq = HarnessRequest(sessionID: sessionID, prompt: "first", persistSession: true)
-        await claude.prewarm(request: claudeReq)
-        #expect(await claude.hasWarmSession)
-        #expect(await claude.spawnCount == 1)
-        var claudeFinal = ""
-        for await event in await claude.start(request: claudeReq) {
-            if case .completed(let text) = event { claudeFinal = text }
+        try await withTempDir("ohm-prewarm-reuse") { dir in
+            let sessionID = UUID()
+            let req = HarnessRequest(sessionID: sessionID, prompt: "first", persistSession: true)
+            let claudeScript = try writeJSONLoop(
+                "mock-claude.py", in: dir,
+                handler: """
+                    if msg.get("type") == "user":
+                        send({"type": "system", "subtype": "init", "session_id": "s-1", "model": "claude-sonnet-4-6"})
+                        send({"type": "assistant", "message": {"role": "assistant", "content": [{"type": "text", "text": "hello from claude"}]}})
+                        send({"type": "result", "subtype": "success", "is_error": False, "result": "hello from claude"})
+                    """)
+            let codexScript = try writeJSONLoop(
+                "mock-codex.py", in: dir, prelude: "if \"features\" in sys.argv: sys.exit(1)",
+                handler: """
+                    if method == "initialize":
+                        send({"jsonrpc": "2.0", "id": rid, "result": {}})
+                    elif method == "thread/start":
+                        send({"jsonrpc": "2.0", "id": rid, "result": {"thread": {"id": "thr-prewarm"}}})
+                    elif method == "turn/start":
+                        send({"jsonrpc": "2.0", "id": rid, "result": {"turn": {"id": "turn-1"}}})
+                        send({"jsonrpc": "2.0", "method": "item/completed", "params": {"item": {"id": "m1", "type": "agentMessage", "text": "hello from codex"}}})
+                        send({"jsonrpc": "2.0", "method": "turn/completed", "params": {"turn": {"id": "turn-1", "status": "completed"}}})
+                    """)
+            await assertPrewarmReused(
+                ClaudeCodeHarness(executablePath: claudeScript.path, idleTimeoutSeconds: 10.0),
+                request: req, expected: "hello from claude", spawnCount: { await $0.spawnCount })
+            await assertPrewarmReused(
+                CodexHarness(executablePath: codexScript.path, mode: .appServer, idleTimeoutSeconds: 10.0),
+                request: req, expected: "hello from codex", spawnCount: { await $0.spawnCount })
+            let acpAgent = try MockACPAgent()
+            defer { acpAgent.remove() }
+            await assertPrewarmReused(
+                acpAgent.makeHarness(), request: req, expected: "first", spawnCount: { await $0.spawnCount })
         }
-        #expect(claudeFinal == "hello from claude")
-        #expect(await claude.spawnCount == 1)
-        await claude.stop()
-
-        // Mock Codex app-server CLI
-        let codexScript = dir.appendingPathComponent("mock-codex.py")
-        try """
-        #!/usr/bin/env python3
-        import json, sys
-        if "features" in sys.argv:
-            sys.exit(1)
-        def send(obj):
-            sys.stdout.write(json.dumps(obj) + "\\n"); sys.stdout.flush()
-        for raw in sys.stdin:
-            raw = raw.strip()
-            if not raw:
-                continue
-            msg = json.loads(raw)
-            rid, method = msg.get("id"), msg.get("method")
-            if method == "initialize":
-                send({"jsonrpc": "2.0", "id": rid, "result": {}})
-            elif method == "thread/start":
-                send({"jsonrpc": "2.0", "id": rid, "result": {"thread": {"id": "thr-prewarm"}}})
-            elif method == "turn/start":
-                send({"jsonrpc": "2.0", "id": rid, "result": {"turn": {"id": "turn-1"}}})
-                send({"jsonrpc": "2.0", "method": "item/completed", "params": {"item": {"id": "m1", "type": "agentMessage", "text": "hello from codex"}}})
-                send({"jsonrpc": "2.0", "method": "turn/completed", "params": {"turn": {"id": "turn-1", "status": "completed"}}})
-        """.write(to: codexScript, atomically: true, encoding: .utf8)
-        chmod(codexScript.path, 0o755)
-
-        let codex = CodexHarness(executablePath: codexScript.path, mode: .appServer, idleTimeoutSeconds: 10.0)
-        let codexReq = HarnessRequest(sessionID: sessionID, prompt: "first", persistSession: true)
-        await codex.prewarm(request: codexReq)
-        #expect(await codex.hasWarmSession)
-        #expect(await codex.spawnCount == 1)
-        var codexFinal = ""
-        for await event in await codex.start(request: codexReq) {
-            if case .completed(let text) = event { codexFinal = text }
-        }
-        #expect(codexFinal == "hello from codex")
-        #expect(await codex.spawnCount == 1)
-        await codex.stop()
-
-        // Mock ACP agent
-        let acpAgent = try MockACPAgent()
-        defer { acpAgent.remove() }
-        let acp = acpAgent.makeHarness()
-        let acpReq = HarnessRequest(sessionID: sessionID, prompt: "first", persistSession: true)
-        await acp.prewarm(request: acpReq)
-        #expect(await acp.hasWarmSession)
-        #expect(await acp.spawnCount == 1)
-        var acpFinal = ""
-        for await event in await acp.start(request: acpReq) {
-            if case .completed(let text) = event { acpFinal = text }
-        }
-        #expect(acpFinal.contains("first"))
-        #expect(await acp.spawnCount == 1)
-        await acp.stop()
-    }
-
-    private func waitForFile(_ url: URL, timeout: Duration = .seconds(5)) async -> Bool {
-        let clock = ContinuousClock()
-        let deadline = clock.now.advanced(by: timeout)
-        while !FileManager.default.fileExists(atPath: url.path) && clock.now < deadline {
-            try? await Task.sleep(for: .milliseconds(15))
-        }
-        return FileManager.default.fileExists(atPath: url.path)
     }
 
     @Test("Graceful interrupt on steer keeps warm processes alive across Claude, Codex, and ACP")
     func gracefulInterruptPreservesWarmSession() async throws {
-        let dir = try makeTempDir("ohm-graceful-interrupt")
-        defer { try? FileManager.default.removeItem(at: dir) }
+        try await withTempDir("ohm-graceful-interrupt") { dir in
+            let sessionID = UUID()
+            let slowReq = HarnessRequest(sessionID: sessionID, prompt: "slow", persistSession: true)
+            let redirectReq = HarnessRequest(sessionID: sessionID, prompt: "redirect", persistSession: true)
 
-        // 1. Claude control_request interrupt
-        let claudeReady = dir.appendingPathComponent("claude-turn1.ready")
-        let claudeScript = dir.appendingPathComponent("mock-claude-int.py")
-        try """
-        #!/usr/bin/env python3
-        import json, sys, threading
-        lock = threading.Lock()
-        ready_path = \(String(reflecting: claudeReady.path))
-        turn = 0
-        def send(obj):
-            with lock:
-                sys.stdout.write(json.dumps(obj) + "\\n"); sys.stdout.flush()
-        for raw in sys.stdin:
-            raw = raw.strip()
-            if not raw:
-                continue
-            msg = json.loads(raw)
-            if msg.get("type") == "user":
-                turn += 1
-                if turn == 1:
-                    send({"type": "system", "subtype": "init", "session_id": "ci-1"})
-                    send({"type": "stream_event", "event": {"type": "content_block_delta", "delta": {"type": "text_delta", "text": "thinking..."}}})
-                    open(ready_path, "w").close()
-                else:
-                    send({"type": "assistant", "message": {"role": "assistant", "content": [{"type": "text", "text": "steered"}]}})
-                    send({"type": "result", "subtype": "success", "is_error": False, "result": "steered"})
-            elif msg.get("type") == "control_request" and (msg.get("request") or {}).get("subtype") == "interrupt":
-                send({"type": "result", "subtype": "error_during_execution", "is_error": True, "errors": ["interrupted"]})
-        """.write(to: claudeScript, atomically: true, encoding: .utf8)
-        chmod(claudeScript.path, 0o755)
-
-        let claude = ClaudeCodeHarness(executablePath: claudeScript.path, idleTimeoutSeconds: 10.0)
-        let sessionID = UUID()
-        let firstClaude = await claude.start(
-            request: HarnessRequest(sessionID: sessionID, prompt: "slow", persistSession: true))
-        let claudeConsumer = Task {
-            for await event in firstClaude {
-                if case .textDelta = event { break }
+            func assertInterrupt<H: HarnessTransport>(
+                _ harness: H, ready: URL, expected: String, waitForDelta: Bool = false,
+                spawnCount: (H) async -> Int
+            ) async {
+                let stream = await harness.start(request: slowReq)
+                let consumer =
+                    waitForDelta ? Task { for await ev in stream { if case .textDelta = ev { break } } } : nil
+                #expect(await waitForFile(ready))
+                #expect(await harness.interrupt())
+                await consumer?.value
+                #expect(await harness.hasWarmSession)
+                #expect(await spawnCount(harness) == 1)
+                let steered = completedText(in: await collectEvents(harness, request: redirectReq))
+                #expect(steered == expected)
+                #expect(await spawnCount(harness) == 1)
+                await harness.stop()
             }
+
+            let claudeReady = dir.appendingPathComponent("claude-turn1.ready")
+            let claudeScript = try writeJSONLoop(
+                "mock-claude-int.py", in: dir, imports: "json, sys, threading",
+                prelude: "ready_path = \(String(reflecting: claudeReady.path))\nturn = 0",
+                handler: """
+                    if msg.get("type") == "user":
+                        turn += 1
+                        if turn == 1:
+                            send({"type": "system", "subtype": "init", "session_id": "ci-1"})
+                            send({"type": "stream_event", "event": {"type": "content_block_delta", "delta": {"type": "text_delta", "text": "thinking..."}}})
+                            open(ready_path, "w").close()
+                        else:
+                            send({"type": "assistant", "message": {"role": "assistant", "content": [{"type": "text", "text": "steered"}]}})
+                            send({"type": "result", "subtype": "success", "is_error": False, "result": "steered"})
+                    elif msg.get("type") == "control_request" and (msg.get("request") or {}).get("subtype") == "interrupt":
+                        send({"type": "result", "subtype": "error_during_execution", "is_error": True, "errors": ["interrupted"]})
+                    """)
+            await assertInterrupt(
+                ClaudeCodeHarness(executablePath: claudeScript.path, idleTimeoutSeconds: 10.0),
+                ready: claudeReady, expected: "steered", waitForDelta: true, spawnCount: { await $0.spawnCount })
+
+            let codexReady = dir.appendingPathComponent("codex-turn1.ready")
+            let codexLog = dir.appendingPathComponent("codex-interrupt.jsonl")
+            let codexScript = try writeJSONLoop(
+                "mock-codex-int.py", in: dir,
+                prelude: """
+                    if "features" in sys.argv: sys.exit(1)
+                    ready_path, log_path, turn = \(String(reflecting: codexReady.path)), \(String(reflecting: codexLog.path)), 0
+                    """,
+                handler: """
+                    if method == "initialize":
+                        send({"jsonrpc": "2.0", "id": rid, "result": {}})
+                    elif method == "thread/start":
+                        send({"jsonrpc": "2.0", "id": rid, "result": {"thread": {"id": "thr-int"}}})
+                    elif method == "turn/start":
+                        turn += 1
+                        if turn == 1:
+                            send({"jsonrpc": "2.0", "id": rid, "result": {"turn": {"id": "turn-1"}}})
+                            send({"jsonrpc": "2.0", "method": "turn/started", "params": {"turn": {"id": "turn-1"}}})
+                            open(ready_path, "w").close()
+                        else:
+                            send({"jsonrpc": "2.0", "id": rid, "result": {"turn": {"id": "turn-2"}}})
+                            send({"jsonrpc": "2.0", "method": "item/completed", "params": {"item": {"id": "m2", "type": "agentMessage", "text": "steered codex"}}})
+                            send({"jsonrpc": "2.0", "method": "turn/completed", "params": {"turn": {"id": "turn-2", "status": "completed"}}})
+                    elif method == "turn/interrupt":
+                        open(log_path, "a").write(json.dumps(msg.get("params")) + "\\n")
+                        send({"jsonrpc": "2.0", "id": rid, "result": {}})
+                        send({"jsonrpc": "2.0", "method": "turn/completed", "params": {"turn": {"id": "turn-1", "status": "interrupted"}}})
+                    """)
+            await assertInterrupt(
+                CodexHarness(executablePath: codexScript.path, mode: .appServer, idleTimeoutSeconds: 10.0),
+                ready: codexReady, expected: "steered codex", spawnCount: { await $0.spawnCount })
+            let loggedInterrupt = try String(contentsOf: codexLog, encoding: .utf8)
+            #expect(
+                loggedInterrupt.contains(#""threadId": "thr-int""#) && loggedInterrupt.contains(#""turnId": "turn-1""#))
+
+            let acpReady = dir.appendingPathComponent("acp-turn1.ready")
+            let acpScript = try writeJSONLoop(
+                "mock-acp-int.py", in: dir,
+                prelude: "ready_path, pending_prompt_id, turn = \(String(reflecting: acpReady.path)), None, 0",
+                handler: """
+                    if method == "initialize":
+                        send({"jsonrpc": "2.0", "id": rid, "result": {"protocolVersion": 1}})
+                    elif method == "session/new":
+                        send({"jsonrpc": "2.0", "id": rid, "result": {"sessionId": "acp-int-1"}})
+                    elif method == "session/prompt":
+                        turn += 1
+                        if turn == 1:
+                            pending_prompt_id = rid
+                            open(ready_path, "w").close()
+                        else:
+                            send({"jsonrpc": "2.0", "method": "session/update", "params": {"update": {"sessionUpdate": "agent_message_chunk", "content": {"text": "steered acp"}}}})
+                            send({"jsonrpc": "2.0", "id": rid, "result": {"stopReason": "end_turn"}})
+                    elif method == "session/cancel" and pending_prompt_id is not None:
+                        send({"jsonrpc": "2.0", "id": pending_prompt_id, "result": {"stopReason": "cancelled"}})
+                        pending_prompt_id = None
+                    """)
+            await assertInterrupt(
+                acpHarness(acpScript), ready: acpReady, expected: "steered acp", spawnCount: { await $0.spawnCount })
         }
-        #expect(await waitForFile(claudeReady))
-        #expect(await claude.interrupt())
-        await claudeConsumer.value
-        #expect(await claude.hasWarmSession)
-        #expect(await claude.spawnCount == 1)
-        var claudeSteered = ""
-        for await event in await claude.start(
-            request: HarnessRequest(sessionID: sessionID, prompt: "redirect", persistSession: true))
-        {
-            if case .completed(let text) = event { claudeSteered = text }
-        }
-        #expect(claudeSteered == "steered")
-        #expect(await claude.spawnCount == 1)
-        await claude.stop()
-
-        // 2. Codex turn/interrupt
-        let codexReady = dir.appendingPathComponent("codex-turn1.ready")
-        let codexLog = dir.appendingPathComponent("codex-interrupt.jsonl")
-        let codexScript = dir.appendingPathComponent("mock-codex-int.py")
-        try """
-        #!/usr/bin/env python3
-        import json, sys
-        if "features" in sys.argv:
-            sys.exit(1)
-        ready_path = \(String(reflecting: codexReady.path))
-        log_path = \(String(reflecting: codexLog.path))
-        def send(obj):
-            sys.stdout.write(json.dumps(obj) + "\\n"); sys.stdout.flush()
-        turn = 0
-        for raw in sys.stdin:
-            raw = raw.strip()
-            if not raw:
-                continue
-            msg = json.loads(raw)
-            rid, method = msg.get("id"), msg.get("method")
-            if method == "initialize":
-                send({"jsonrpc": "2.0", "id": rid, "result": {}})
-            elif method == "thread/start":
-                send({"jsonrpc": "2.0", "id": rid, "result": {"thread": {"id": "thr-int"}}})
-            elif method == "turn/start":
-                turn += 1
-                if turn == 1:
-                    send({"jsonrpc": "2.0", "id": rid, "result": {"turn": {"id": "turn-1"}}})
-                    send({"jsonrpc": "2.0", "method": "turn/started", "params": {"turn": {"id": "turn-1"}}})
-                    open(ready_path, "w").close()
-                else:
-                    send({"jsonrpc": "2.0", "id": rid, "result": {"turn": {"id": "turn-2"}}})
-                    send({"jsonrpc": "2.0", "method": "item/completed", "params": {"item": {"id": "m2", "type": "agentMessage", "text": "steered codex"}}})
-                    send({"jsonrpc": "2.0", "method": "turn/completed", "params": {"turn": {"id": "turn-2", "status": "completed"}}})
-            elif method == "turn/interrupt":
-                with open(log_path, "a") as f:
-                    f.write(json.dumps(msg.get("params")) + "\\n")
-                send({"jsonrpc": "2.0", "id": rid, "result": {}})
-                send({"jsonrpc": "2.0", "method": "turn/completed", "params": {"turn": {"id": "turn-1", "status": "interrupted"}}})
-        """.write(to: codexScript, atomically: true, encoding: .utf8)
-        chmod(codexScript.path, 0o755)
-
-        let codex = CodexHarness(executablePath: codexScript.path, mode: .appServer, idleTimeoutSeconds: 10.0)
-        _ = await codex.start(request: HarnessRequest(sessionID: sessionID, prompt: "slow", persistSession: true))
-        #expect(await waitForFile(codexReady))
-        #expect(await codex.interrupt())
-        #expect(await codex.hasWarmSession)
-        #expect(await codex.spawnCount == 1)
-        let loggedInterrupt = try String(contentsOf: codexLog, encoding: .utf8)
-        #expect(loggedInterrupt.contains(#""threadId": "thr-int""#))
-        #expect(loggedInterrupt.contains(#""turnId": "turn-1""#))
-        var codexSteered = ""
-        for await event in await codex.start(
-            request: HarnessRequest(sessionID: sessionID, prompt: "redirect", persistSession: true))
-        {
-            if case .completed(let text) = event { codexSteered = text }
-        }
-        #expect(codexSteered == "steered codex")
-        #expect(await codex.spawnCount == 1)
-        await codex.stop()
-
-        // 3. ACP session/cancel
-        let acpReady = dir.appendingPathComponent("acp-turn1.ready")
-        let acpScript = dir.appendingPathComponent("mock-acp-int.py")
-        try """
-        #!/usr/bin/env python3
-        import json, sys
-        ready_path = \(String(reflecting: acpReady.path))
-        def send(obj):
-            sys.stdout.write(json.dumps(obj) + "\\n"); sys.stdout.flush()
-        pending_prompt_id = None
-        turn = 0
-        for raw in sys.stdin:
-            raw = raw.strip()
-            if not raw:
-                continue
-            msg = json.loads(raw)
-            rid, method = msg.get("id"), msg.get("method")
-            if method == "initialize":
-                send({"jsonrpc": "2.0", "id": rid, "result": {"protocolVersion": 1}})
-            elif method == "session/new":
-                send({"jsonrpc": "2.0", "id": rid, "result": {"sessionId": "acp-int-1"}})
-            elif method == "session/prompt":
-                turn += 1
-                if turn == 1:
-                    pending_prompt_id = rid
-                    open(ready_path, "w").close()
-                else:
-                    send({"jsonrpc": "2.0", "method": "session/update", "params": {"update": {"sessionUpdate": "agent_message_chunk", "content": {"text": "steered acp"}}}})
-                    send({"jsonrpc": "2.0", "id": rid, "result": {"stopReason": "end_turn"}})
-            elif method == "session/cancel" and pending_prompt_id is not None:
-                send({"jsonrpc": "2.0", "id": pending_prompt_id, "result": {"stopReason": "cancelled"}})
-                pending_prompt_id = None
-        """.write(to: acpScript, atomically: true, encoding: .utf8)
-        chmod(acpScript.path, 0o755)
-
-        let acp = ACPHarness(
-            executablePath: "/usr/bin/python3", arguments: [acpScript.path], displayName: "MockACP",
-            idleTimeoutSeconds: 10.0, guardSetup: ACPGuard())
-        _ = await acp.start(request: HarnessRequest(sessionID: sessionID, prompt: "slow", persistSession: true))
-        #expect(await waitForFile(acpReady))
-        #expect(await acp.interrupt())
-        #expect(await acp.hasWarmSession)
-        #expect(await acp.spawnCount == 1)
-        var acpSteered = ""
-        for await event in await acp.start(
-            request: HarnessRequest(sessionID: sessionID, prompt: "redirect", persistSession: true))
-        {
-            if case .completed(let text) = event { acpSteered = text }
-        }
-        #expect(acpSteered == "steered acp")
-        #expect(await acp.spawnCount == 1)
-        await acp.stop()
-    }
-
-    @Test("Stale resume ID clears and retries cleanly as a fresh session on Claude and Codex")
-    func staleResumeAutoRecovery() async throws {
-        let dir = try makeTempDir("ohm-resume-recovery")
-        defer { try? FileManager.default.removeItem(at: dir) }
-
-        // Claude --resume returns "No conversation found" before any output -> retries with --session-id.
-        let claudeScript = dir.appendingPathComponent("mock-claude-stale.py")
-        try """
-        #!/usr/bin/env python3
-        import json, sys
-        has_resume = "--resume" in sys.argv
-        for raw in sys.stdin:
-            raw = raw.strip()
-            if not raw:
-                continue
-            msg = json.loads(raw)
-            if msg.get("type") == "user":
-                if has_resume:
-                    print(json.dumps({"type": "result", "subtype": "error_during_execution", "is_error": True, "errors": ["No conversation found with session ID: stale-1"]}), flush=True)
-                    break
-                print(json.dumps({"type": "assistant", "message": {"role": "assistant", "content": [{"type": "text", "text": "fresh claude"}]}}), flush=True)
-                print(json.dumps({"type": "result", "subtype": "success", "is_error": False, "result": "fresh claude"}), flush=True)
-        """.write(to: claudeScript, atomically: true, encoding: .utf8)
-        chmod(claudeScript.path, 0o755)
-
-        let claude = ClaudeCodeHarness(executablePath: claudeScript.path, idleTimeoutSeconds: 10.0)
-        var claudeFinal = ""
-        for await event in await claude.start(
-            request: HarnessRequest(prompt: "hi", resumeSessionID: "stale-1", persistSession: true))
-        {
-            if case .completed(let text) = event { claudeFinal = text }
-        }
-        #expect(claudeFinal == "fresh claude")
-        #expect(await claude.spawnCount == 2)
-        await claude.stop()
-
-        // Codex thread/resume returns RPC error -> clears stale ID and retries with thread/start.
-        let codexScript = dir.appendingPathComponent("mock-codex-stale.py")
-        try """
-        #!/usr/bin/env python3
-        import json, sys
-        if "features" in sys.argv:
-            sys.exit(1)
-        def send(obj):
-            sys.stdout.write(json.dumps(obj) + "\\n"); sys.stdout.flush()
-        for raw in sys.stdin:
-            raw = raw.strip()
-            if not raw:
-                continue
-            msg = json.loads(raw)
-            rid, method = msg.get("id"), msg.get("method")
-            if method == "initialize":
-                send({"jsonrpc": "2.0", "id": rid, "result": {}})
-            elif method == "thread/resume":
-                send({"jsonrpc": "2.0", "id": rid, "error": {"code": -32001, "message": "Thread not found"}})
-                break
-            elif method == "thread/start":
-                send({"jsonrpc": "2.0", "id": rid, "result": {"thread": {"id": "thr-fresh"}}})
-            elif method == "turn/start":
-                send({"jsonrpc": "2.0", "id": rid, "result": {"turn": {"id": "turn-1"}}})
-                send({"jsonrpc": "2.0", "method": "item/completed", "params": {"item": {"id": "m1", "type": "agentMessage", "text": "fresh codex"}}})
-                send({"jsonrpc": "2.0", "method": "turn/completed", "params": {"turn": {"id": "turn-1", "status": "completed"}}})
-        """.write(to: codexScript, atomically: true, encoding: .utf8)
-        chmod(codexScript.path, 0o755)
-
-        let codex = CodexHarness(executablePath: codexScript.path, mode: .appServer, idleTimeoutSeconds: 10.0)
-        var codexFinal = ""
-        for await event in await codex.start(
-            request: HarnessRequest(prompt: "hi", resumeSessionID: "thr-stale", persistSession: true))
-        {
-            if case .completed(let text) = event { codexFinal = text }
-        }
-        #expect(codexFinal == "fresh codex")
-        #expect(await codex.lastSessionID == "thr-fresh")
-        #expect(await codex.spawnCount == 1)
-        await codex.stop()
     }
 
     @Test("ACP uses session/load when advertised and falls back to session/new on load failure")
     func acpSessionLoadAndFallback() async throws {
-        let dir = try makeTempDir("ohm-acp-load")
-        defer { try? FileManager.default.removeItem(at: dir) }
-
-        let logURL = dir.appendingPathComponent("methods.jsonl")
-        let failLoadFlag = dir.appendingPathComponent("fail-load")
-        let script = dir.appendingPathComponent("mock-acp-load.py")
-        try """
-        #!/usr/bin/env python3
-        import json, os, sys
-        log_path = \(String(reflecting: logURL.path))
-        fail_flag = \(String(reflecting: failLoadFlag.path))
-        def send(obj):
-            sys.stdout.write(json.dumps(obj) + "\\n"); sys.stdout.flush()
-        for raw in sys.stdin:
-            raw = raw.strip()
-            if not raw:
-                continue
-            msg = json.loads(raw)
-            rid, method = msg.get("id"), msg.get("method")
-            with open(log_path, "a") as f:
-                f.write(json.dumps({"method": method, "params": msg.get("params")}) + "\\n")
-            if method == "initialize":
-                send({"jsonrpc": "2.0", "id": rid, "result": {"protocolVersion": 1, "agentCapabilities": {"loadSession": True}}})
-            elif method == "session/new":
-                send({"jsonrpc": "2.0", "id": rid, "result": {"sessionId": "sess-new-1"}})
-            elif method == "session/load":
-                if os.path.exists(fail_flag):
-                    send({"jsonrpc": "2.0", "id": rid, "error": {"code": -32004, "message": "Session not found"}})
-                else:
-                    send({"jsonrpc": "2.0", "id": rid, "result": {"sessionId": msg["params"]["sessionId"]}})
-            elif method == "session/prompt":
-                send({"jsonrpc": "2.0", "method": "session/update", "params": {"update": {"sessionUpdate": "agent_message_chunk", "content": {"text": "ok"}}}})
-                send({"jsonrpc": "2.0", "id": rid, "result": {"stopReason": "end_turn"}})
-        """.write(to: script, atomically: true, encoding: .utf8)
-        chmod(script.path, 0o755)
-
-        let sessionID = UUID()
-        let acp = ACPHarness(
-            executablePath: "/usr/bin/python3", arguments: [script.path], displayName: "MockACP",
-            idleTimeoutSeconds: 10.0, guardSetup: ACPGuard())
-        for await _ in await acp.start(
-            request: HarnessRequest(sessionID: sessionID, prompt: "t1", persistSession: true))
-        {}
-        #expect(await acp.canResumeSession(sessionID: sessionID))
-        #expect(await acp.lastSessionID == "sess-new-1")
-
-        // Simulate idle reap, then reconnect via session/load.
-        await acp.stop()
-        for await _ in await acp.start(
-            request: HarnessRequest(sessionID: sessionID, prompt: "t2", persistSession: true))
-        {}
-        #expect(await acp.lastSessionID == "sess-new-1")
-
-        // Simulate stale session on server -> falls back to session/new cleanly.
-        try Data().write(to: failLoadFlag)
-        await acp.stop()
-        var recovered = ""
-        for await event in await acp.start(
-            request: HarnessRequest(sessionID: sessionID, prompt: "t3", persistSession: true))
-        {
-            if case .completed(let text) = event { recovered = text }
+        try await withTempDir("ohm-acp-load") { dir in
+            let logURL = dir.appendingPathComponent("methods.jsonl")
+            let failLoadFlag = dir.appendingPathComponent("fail-load")
+            let script = try writeJSONLoop(
+                "mock-acp-load.py", in: dir, imports: "json, os, sys",
+                prelude:
+                    "log_path, fail_flag = \(String(reflecting: logURL.path)), \(String(reflecting: failLoadFlag.path))",
+                handler: """
+                    open(log_path, "a").write(json.dumps({"method": method, "params": msg.get("params")}) + "\\n")
+                    if method == "initialize":
+                        send({"jsonrpc": "2.0", "id": rid, "result": {"protocolVersion": 1, "agentCapabilities": {"loadSession": True}}})
+                    elif method == "session/new":
+                        send({"jsonrpc": "2.0", "id": rid, "result": {"sessionId": "sess-new-1"}})
+                    elif method == "session/load":
+                        if os.path.exists(fail_flag):
+                            send({"jsonrpc": "2.0", "id": rid, "error": {"code": -32004, "message": "Session not found"}})
+                        else:
+                            send({"jsonrpc": "2.0", "id": rid, "result": {"sessionId": msg["params"]["sessionId"]}})
+                    elif method == "session/prompt":
+                        send({"jsonrpc": "2.0", "method": "session/update", "params": {"update": {"sessionUpdate": "agent_message_chunk", "content": {"text": "ok"}}}})
+                        send({"jsonrpc": "2.0", "id": rid, "result": {"stopReason": "end_turn"}})
+                    """)
+            let sessionID = UUID()
+            let acp = acpHarness(script)
+            _ = await collectEvents(
+                acp, request: HarnessRequest(sessionID: sessionID, prompt: "t1", persistSession: true))
+            #expect(await acp.canResumeSession(sessionID: sessionID))
+            #expect(await acp.lastSessionID == "sess-new-1")
+            await acp.stop()
+            _ = await collectEvents(
+                acp, request: HarnessRequest(sessionID: sessionID, prompt: "t2", persistSession: true))
+            #expect(await acp.lastSessionID == "sess-new-1")
+            try Data().write(to: failLoadFlag)
+            await acp.stop()
+            let recovered = completedText(
+                in: await collectEvents(
+                    acp, request: HarnessRequest(sessionID: sessionID, prompt: "t3", persistSession: true)))
+            #expect(recovered == "ok")
+            await acp.stop()
+            #expect(
+                MockAgentScript.readJSONLines(at: logURL, as: [String: Any].self).compactMap { $0["method"] as? String }
+                    == [
+                        "initialize", "session/new", "session/prompt",
+                        "initialize", "session/load", "session/prompt",
+                        "initialize", "session/load", "session/new", "session/prompt",
+                    ])
         }
-        #expect(recovered == "ok")
-        await acp.stop()
-
-        let methods = try String(contentsOf: logURL, encoding: .utf8)
-            .split(separator: "\n")
-            .compactMap {
-                (try? JSONSerialization.jsonObject(with: Data($0.utf8)) as? [String: Any])?["method"] as? String
-            }
-        #expect(
-            methods == [
-                "initialize", "session/new", "session/prompt",
-                "initialize", "session/load", "session/prompt",
-                "initialize", "session/load", "session/new", "session/prompt",
-            ])
     }
 
     @Test("stop() during an in-flight prewarm prevents start() from running a turn")
     func stopDuringInFlightPrewarmCancelsTurn() async throws {
-        let dir = try makeTempDir("ohm-prewarm-stop")
-        defer { try? FileManager.default.removeItem(at: dir) }
-
-        let readyFlag = dir.appendingPathComponent("ready")
-        let promptsLog = dir.appendingPathComponent("prompts.log")
-        let script = dir.appendingPathComponent("slow-prewarm-acp.py")
-        try """
-        #!/usr/bin/env python3
-        import json, sys, time
-        ready_path = \(String(reflecting: readyFlag.path))
-        prompts_path = \(String(reflecting: promptsLog.path))
-        def send(obj):
-            sys.stdout.write(json.dumps(obj) + "\\n"); sys.stdout.flush()
-        for raw in sys.stdin:
-            raw = raw.strip()
-            if not raw:
-                continue
-            msg = json.loads(raw)
-            rid, method = msg.get("id"), msg.get("method")
-            if method == "initialize":
-                with open(ready_path, "w") as f:
-                    f.write("1")
-                time.sleep(5)
-                send({"jsonrpc": "2.0", "id": rid, "result": {"protocolVersion": 1}})
-            elif method == "session/new":
-                send({"jsonrpc": "2.0", "id": rid, "result": {"sessionId": "pw-sess-1"}})
-            elif method == "session/prompt":
-                with open(prompts_path, "a") as f:
-                    f.write(msg["params"]["prompt"][0]["text"] + "\\n")
-                send({"jsonrpc": "2.0", "method": "session/update", "params": {"update": {"sessionUpdate": "agent_message_chunk", "content": {"text": "should-not-run"}}}})
-                send({"jsonrpc": "2.0", "id": rid, "result": {"stopReason": "end_turn"}})
-        """.write(to: script, atomically: true, encoding: .utf8)
-        chmod(script.path, 0o755)
-
-        let harness = ACPHarness(
-            executablePath: "/usr/bin/python3", arguments: [script.path], displayName: "MockACP",
-            idleTimeoutSeconds: 10.0, guardSetup: ACPGuard())
-        let req = HarnessRequest(sessionID: UUID(), prompt: "late turn", persistSession: true)
-
-        let prewarmTask = Task { await harness.prewarm(request: req) }
-        let deadline = Date().addingTimeInterval(2.0)
-        while !FileManager.default.fileExists(atPath: readyFlag.path), Date() < deadline {
-            try await Task.sleep(for: .milliseconds(10))
+        try await withTempDir("ohm-prewarm-stop") { dir in
+            let readyFlag = dir.appendingPathComponent("ready")
+            let promptsLog = dir.appendingPathComponent("prompts.log")
+            let script = try writeJSONLoop(
+                "slow-prewarm-acp.py", in: dir, imports: "json, sys, time",
+                prelude:
+                    "ready_path, prompts_path = \(String(reflecting: readyFlag.path)), \(String(reflecting: promptsLog.path))",
+                handler: """
+                    if method == "initialize":
+                        open(ready_path, "w").write("1"); time.sleep(5)
+                        send({"jsonrpc": "2.0", "id": rid, "result": {"protocolVersion": 1}})
+                    elif method == "session/new":
+                        send({"jsonrpc": "2.0", "id": rid, "result": {"sessionId": "pw-sess-1"}})
+                    elif method == "session/prompt":
+                        open(prompts_path, "a").write(msg["params"]["prompt"][0]["text"] + "\\n")
+                        send({"jsonrpc": "2.0", "method": "session/update", "params": {"update": {"sessionUpdate": "agent_message_chunk", "content": {"text": "should-not-run"}}}})
+                        send({"jsonrpc": "2.0", "id": rid, "result": {"stopReason": "end_turn"}})
+                    """)
+            let harness = acpHarness(script)
+            let req = HarnessRequest(sessionID: UUID(), prompt: "late turn", persistSession: true)
+            let prewarmTask = Task { await harness.prewarm(request: req) }
+            #expect(await waitForFile(readyFlag, timeout: .seconds(2)))
+            let startTask = Task { await collectEvents(harness, request: req) }
+            while await harness.warm.turnGeneration == 0 { try await Task.sleep(for: .milliseconds(5)) }
+            await harness.stop()
+            let events = await startTask.value
+            await prewarmTask.value
+            #expect(events.isEmpty && !FileManager.default.fileExists(atPath: promptsLog.path))
         }
-        #expect(FileManager.default.fileExists(atPath: readyFlag.path))
-
-        let startTask = Task {
-            var events: [HarnessEvent] = []
-            for await event in await harness.start(request: req) {
-                events.append(event)
-            }
-            return events
-        }
-        while await harness.warm.turnGeneration == 0 { try await Task.sleep(for: .milliseconds(5)) }
-        await harness.stop()
-        let events = await startTask.value
-        await prewarmTask.value
-
-        #expect(events.isEmpty)
-        #expect(!FileManager.default.fileExists(atPath: promptsLog.path))
     }
 
     @Test("Adopted pre-warmed session is not killed by spare timer during an active turn")
     func spareTimerDoesNotKillActiveAdoptedTurn() async throws {
-        let dir = try makeTempDir("ohm-spare-timer")
-        defer { try? FileManager.default.removeItem(at: dir) }
-
-        let script = dir.appendingPathComponent("slow-turn-acp.py")
-        try """
-        #!/usr/bin/env python3
-        import json, sys, time
-        def send(obj):
-            sys.stdout.write(json.dumps(obj) + "\\n"); sys.stdout.flush()
-        for raw in sys.stdin:
-            raw = raw.strip()
-            if not raw:
-                continue
-            msg = json.loads(raw)
-            rid, method = msg.get("id"), msg.get("method")
-            if method == "initialize":
-                send({"jsonrpc": "2.0", "id": rid, "result": {"protocolVersion": 1}})
-            elif method == "session/new":
-                send({"jsonrpc": "2.0", "id": rid, "result": {"sessionId": "spare-sess-1"}})
-            elif method == "session/prompt":
-                time.sleep(1.3)
-                send({"jsonrpc": "2.0", "method": "session/update", "params": {"update": {"sessionUpdate": "agent_message_chunk", "content": {"text": "survived"}}}})
-                send({"jsonrpc": "2.0", "id": rid, "result": {"stopReason": "end_turn"}})
-        """.write(to: script, atomically: true, encoding: .utf8)
-        chmod(script.path, 0o755)
-
-        let harness = ACPHarness(
-            executablePath: "/usr/bin/python3",
-            arguments: [script.path],
-            displayName: "MockACP",
-            idleTimeoutSeconds: 10.0,
-            warmIdleTimeoutSeconds: 10.0,
-            spareWarmIdleTimeoutSeconds: 1.0, guardSetup: ACPGuard())
-        let req = HarnessRequest(sessionID: UUID(), prompt: "wait longer than spare timer", persistSession: true)
-        await harness.prewarm(request: req)
-        #expect(await harness.hasWarmSession)
-
-        var finalText = ""
-        for await event in await harness.start(request: req) {
-            if case .completed(let text) = event { finalText = text }
+        try await withTempDir("ohm-spare-timer") { dir in
+            let script = try writeJSONLoop(
+                "slow-turn-acp.py", in: dir, imports: "json, sys, time",
+                handler: """
+                    if method == "initialize":
+                        send({"jsonrpc": "2.0", "id": rid, "result": {"protocolVersion": 1}})
+                    elif method == "session/new":
+                        send({"jsonrpc": "2.0", "id": rid, "result": {"sessionId": "spare-sess-1"}})
+                    elif method == "session/prompt":
+                        time.sleep(1.3)
+                        send({"jsonrpc": "2.0", "method": "session/update", "params": {"update": {"sessionUpdate": "agent_message_chunk", "content": {"text": "survived"}}}})
+                        send({"jsonrpc": "2.0", "id": rid, "result": {"stopReason": "end_turn"}})
+                    """)
+            let harness = acpHarness(script, spare: 1.0)
+            let req = HarnessRequest(sessionID: UUID(), prompt: "wait longer than spare timer", persistSession: true)
+            await harness.prewarm(request: req)
+            #expect(await harness.hasWarmSession)
+            #expect(completedText(in: await collectEvents(harness, request: req)) == "survived")
+            #expect(await harness.warmSessionReuseCount == 1)
+            #expect(await harness.hasWarmSession)
+            await harness.stop()
         }
-        #expect(finalText == "survived")
-        #expect(await harness.warmSessionReuseCount == 1)
-        #expect(await harness.hasWarmSession)
-        await harness.stop()
     }
 
     @Test("Failed ACP session/load and stale Claude/Codex resume deliver resumeFallbackPrompt")
     func staleResumeDeliversFallbackPrompt() async throws {
-        let dir = try makeTempDir("ohm-fallback-prompt")
-        defer { try? FileManager.default.removeItem(at: dir) }
+        try await withTempDir("ohm-fallback-prompt") { dir in
+            func req(_ id: String) -> HarnessRequest {
+                HarnessRequest(
+                    prompt: "short", resumeFallbackPrompt: "HISTORY + short", resumeSessionID: id,
+                    persistSession: true)
+            }
 
-        // 1. ACP session/load fails -> falls back to session/new with resumeFallbackPrompt.
-        let acpLog = dir.appendingPathComponent("acp-prompts.jsonl")
-        let acpScript = dir.appendingPathComponent("acp-fail-load.py")
-        try """
-        #!/usr/bin/env python3
-        import json, sys
-        log_path = \(String(reflecting: acpLog.path))
-        def send(obj):
-            sys.stdout.write(json.dumps(obj) + "\\n"); sys.stdout.flush()
-        for raw in sys.stdin:
-            raw = raw.strip()
-            if not raw:
-                continue
-            msg = json.loads(raw)
-            rid, method = msg.get("id"), msg.get("method")
-            if method == "initialize":
-                send({"jsonrpc": "2.0", "id": rid, "result": {"protocolVersion": 1, "agentCapabilities": {"loadSession": True}}})
-            elif method == "session/load":
-                send({"jsonrpc": "2.0", "id": rid, "error": {"code": -32004, "message": "Session not found"}})
-            elif method == "session/new":
-                send({"jsonrpc": "2.0", "id": rid, "result": {"sessionId": "acp-fresh"}})
-            elif method == "session/prompt":
-                with open(log_path, "a") as f:
-                    f.write(json.dumps(msg["params"]["prompt"][0]["text"]) + "\\n")
-                send({"jsonrpc": "2.0", "method": "session/update", "params": {"update": {"sessionUpdate": "agent_message_chunk", "content": {"text": "acp-ok"}}}})
-                send({"jsonrpc": "2.0", "id": rid, "result": {"stopReason": "end_turn"}})
-        """.write(to: acpScript, atomically: true, encoding: .utf8)
-        chmod(acpScript.path, 0o755)
+            let acpLog = dir.appendingPathComponent("acp-prompts.jsonl")
+            let acpScript = try writeJSONLoop(
+                "acp-fail-load.py", in: dir, prelude: "log_path = \(String(reflecting: acpLog.path))",
+                handler: """
+                    if method == "initialize":
+                        send({"jsonrpc": "2.0", "id": rid, "result": {"protocolVersion": 1, "agentCapabilities": {"loadSession": True}}})
+                    elif method == "session/load":
+                        send({"jsonrpc": "2.0", "id": rid, "error": {"code": -32004, "message": "Session not found"}})
+                    elif method == "session/new":
+                        send({"jsonrpc": "2.0", "id": rid, "result": {"sessionId": "acp-fresh"}})
+                    elif method == "session/prompt":
+                        open(log_path, "a").write(json.dumps(msg["params"]["prompt"][0]["text"]) + "\\n")
+                        send({"jsonrpc": "2.0", "method": "session/update", "params": {"update": {"sessionUpdate": "agent_message_chunk", "content": {"text": "acp-ok"}}}})
+                        send({"jsonrpc": "2.0", "id": rid, "result": {"stopReason": "end_turn"}})
+                    """)
+            let acp = acpHarness(acpScript)
+            _ = await collectEvents(acp, request: req("stale-acp-id"))
+            await acp.stop()
+            #expect(decodeLines(acpLog, as: String.self) == ["HISTORY + short"])
 
-        let acp = ACPHarness(
-            executablePath: "/usr/bin/python3", arguments: [acpScript.path], displayName: "MockACP",
-            idleTimeoutSeconds: 10.0, guardSetup: ACPGuard())
-        for await _ in await acp.start(
-            request: HarnessRequest(
-                prompt: "short",
-                resumeFallbackPrompt: "HISTORY + short",
-                resumeSessionID: "stale-acp-id",
-                persistSession: true))
-        {}
-        await acp.stop()
-        let acpPrompts = try String(contentsOf: acpLog, encoding: .utf8)
-            .split(separator: "\n")
-            .compactMap { try? JSONDecoder().decode(String.self, from: Data($0.utf8)) }
-        #expect(acpPrompts == ["HISTORY + short"])
+            let claudeLog = dir.appendingPathComponent("claude-prompts.jsonl")
+            let claudeScript = try MockAgentScript.writePython(
+                "claude-stale.py", in: dir,
+                body: """
+                    log_path = \(String(reflecting: claudeLog.path))
+                    sys.stdin.readline()
+                    payload = json.loads(sys.stdin.readline())
+                    open(log_path, "a").write(json.dumps({"resume": "--resume" in sys.argv, "content": payload["message"]["content"]}) + "\\n")
+                    if "--resume" in sys.argv:
+                        print(json.dumps({"type": "result", "subtype": "error", "is_error": True, "result": "No conversation found with session ID"}), flush=True)
+                    else:
+                        print(json.dumps({"type": "assistant", "message": {"content": [{"type": "text", "text": "claude-ok"}]}}), flush=True)
+                        print(json.dumps({"type": "result", "subtype": "success", "result": "claude-ok"}), flush=True)
+                        _ = sys.stdin.readline()
+                    """)
+            let claude = ClaudeCodeHarness(executablePath: claudeScript.path, idleTimeoutSeconds: 10.0)
+            #expect(completedText(in: await collectEvents(claude, request: req("stale-claude-id"))) == "claude-ok")
+            #expect(await claude.spawnCount == 2)
+            await claude.stop()
+            let claudeEntries = MockAgentScript.readJSONLines(at: claudeLog, as: [String: Any].self)
+            #expect(claudeEntries.compactMap { $0["content"] as? String } == ["short", "HISTORY + short"])
 
-        // 2. Claude stale --resume -> retries fresh with resumeFallbackPrompt.
-        let claudeLog = dir.appendingPathComponent("claude-prompts.jsonl")
-        let claudeScript = dir.appendingPathComponent("claude-stale.py")
-        try """
-        #!/usr/bin/env python3
-        import json, sys
-        log_path = \(String(reflecting: claudeLog.path))
-        sys.stdin.readline()  # initialize
-        line = sys.stdin.readline()
-        payload = json.loads(line)
-        with open(log_path, "a") as f:
-            f.write(json.dumps({"resume": "--resume" in sys.argv, "content": payload["message"]["content"]}) + "\\n")
-        if "--resume" in sys.argv:
-            print(json.dumps({"type": "result", "subtype": "error", "is_error": True, "result": "No conversation found with session ID"}), flush=True)
-        else:
-            print(json.dumps({"type": "assistant", "message": {"content": [{"type": "text", "text": "claude-ok"}]}}), flush=True)
-            print(json.dumps({"type": "result", "subtype": "success", "result": "claude-ok"}), flush=True)
-            _ = sys.stdin.readline()
-        """.write(to: claudeScript, atomically: true, encoding: .utf8)
-        chmod(claudeScript.path, 0o755)
-
-        let claude = ClaudeCodeHarness(executablePath: claudeScript.path, idleTimeoutSeconds: 10.0)
-        var claudeFinal = ""
-        for await event in await claude.start(
-            request: HarnessRequest(
-                prompt: "short",
-                resumeFallbackPrompt: "HISTORY + short",
-                resumeSessionID: "stale-claude-id",
-                persistSession: true))
-        {
-            if case .completed(let text) = event { claudeFinal = text }
+            let codexLog = dir.appendingPathComponent("codex-prompts.jsonl")
+            let codexScript = try writeJSONLoop(
+                "codex-stale.py", in: dir, prelude: "log_path = \(String(reflecting: codexLog.path))",
+                handler: """
+                    if method == "initialize":
+                        send({"jsonrpc": "2.0", "id": rid, "result": {}})
+                    elif method == "thread/resume":
+                        send({"jsonrpc": "2.0", "id": rid, "error": {"code": -32001, "message": "Thread not found"}}); break
+                    elif method == "thread/start":
+                        send({"jsonrpc": "2.0", "id": rid, "result": {"thread": {"id": "thr-fresh"}}})
+                    elif method == "turn/start":
+                        open(log_path, "a").write(json.dumps(msg["params"]["input"][0]["text"]) + "\\n")
+                        send({"jsonrpc": "2.0", "id": rid, "result": {"turn": {"id": "turn-1"}}})
+                        send({"jsonrpc": "2.0", "method": "item/completed", "params": {"item": {"id": "m1", "type": "agentMessage", "text": "codex-ok"}}})
+                        send({"jsonrpc": "2.0", "method": "turn/completed", "params": {"turn": {"id": "turn-1", "status": "completed"}}})
+                    """)
+            let codex = CodexHarness(executablePath: codexScript.path, mode: .appServer, idleTimeoutSeconds: 10.0)
+            #expect(completedText(in: await collectEvents(codex, request: req("thr-stale"))) == "codex-ok")
+            #expect(await codex.lastSessionID == "thr-fresh")
+            #expect(await codex.spawnCount == 1)
+            await codex.stop()
+            #expect(decodeLines(codexLog, as: String.self) == ["HISTORY + short"])
         }
-        await claude.stop()
-        #expect(claudeFinal == "claude-ok")
-        let claudeEntries = try String(contentsOf: claudeLog, encoding: .utf8)
-            .split(separator: "\n")
-            .compactMap { try? JSONSerialization.jsonObject(with: Data($0.utf8)) as? [String: Any] }
-        #expect(claudeEntries.count == 2)
-        #expect(claudeEntries[0]["content"] as? String == "short")
-        #expect(claudeEntries[1]["content"] as? String == "HISTORY + short")
-
-        // 3. Codex thread/resume failure -> starts fresh with resumeFallbackPrompt.
-        let codexLog = dir.appendingPathComponent("codex-prompts.jsonl")
-        let codexScript = dir.appendingPathComponent("codex-stale.py")
-        try """
-        #!/usr/bin/env python3
-        import json, sys
-        log_path = \(String(reflecting: codexLog.path))
-        def send(obj):
-            sys.stdout.write(json.dumps(obj) + "\\n"); sys.stdout.flush()
-        for raw in sys.stdin:
-            raw = raw.strip()
-            if not raw:
-                continue
-            msg = json.loads(raw)
-            rid, method = msg.get("id"), msg.get("method")
-            if method == "initialize":
-                send({"jsonrpc": "2.0", "id": rid, "result": {}})
-            elif method == "thread/resume":
-                send({"jsonrpc": "2.0", "id": rid, "error": {"code": -32001, "message": "Thread not found"}})
-                break
-            elif method == "thread/start":
-                send({"jsonrpc": "2.0", "id": rid, "result": {"thread": {"id": "thr-fresh"}}})
-            elif method == "turn/start":
-                with open(log_path, "a") as f:
-                    f.write(json.dumps(msg["params"]["input"][0]["text"]) + "\\n")
-                send({"jsonrpc": "2.0", "id": rid, "result": {"turn": {"id": "turn-1"}}})
-                send({"jsonrpc": "2.0", "method": "item/completed", "params": {"item": {"id": "m1", "type": "agentMessage", "text": "codex-ok"}}})
-                send({"jsonrpc": "2.0", "method": "turn/completed", "params": {"turn": {"id": "turn-1", "status": "completed"}}})
-        """.write(to: codexScript, atomically: true, encoding: .utf8)
-        chmod(codexScript.path, 0o755)
-
-        let codex = CodexHarness(executablePath: codexScript.path, mode: .appServer, idleTimeoutSeconds: 10.0)
-        var codexFinal = ""
-        for await event in await codex.start(
-            request: HarnessRequest(
-                prompt: "short",
-                resumeFallbackPrompt: "HISTORY + short",
-                resumeSessionID: "thr-stale",
-                persistSession: true))
-        {
-            if case .completed(let text) = event { codexFinal = text }
-        }
-        await codex.stop()
-        #expect(codexFinal == "codex-ok")
-        let codexPrompts = try String(contentsOf: codexLog, encoding: .utf8)
-            .split(separator: "\n")
-            .compactMap { try? JSONDecoder().decode(String.self, from: Data($0.utf8)) }
-        #expect(codexPrompts == ["HISTORY + short"])
     }
 }

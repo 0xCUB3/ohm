@@ -79,6 +79,20 @@ public struct LinkRoute: Codable, Sendable, Hashable {
         self.port = port
         self.serviceName = serviceName
     }
+
+    /// Whether the route leads to the local network or the person's own tailnet, the only ones a linked device may name
+    /// for itself.
+    public var staysInOwnNetworks: Bool {
+        switch kind {
+        case .bonjourLAN: return true
+        case .tailscaleTCP:
+            if endpoint.lowercased().hasSuffix(".ts.net") { return true }
+            let parts = endpoint.split(separator: ".", omittingEmptySubsequences: false).map { UInt8($0) }
+            guard parts.count == 4, !parts.contains(nil), let second = parts[1] else { return false }
+            return parts[0] == 100 && (64...127).contains(second)
+        case .tailscaleHTTPS, .directURL, .cloudMailbox: return false
+        }
+    }
 }
 
 /// Compact persisted identity for a paired peer. Stale approvals and other devices' tab titles
@@ -93,6 +107,9 @@ public struct LinkedDevice: Identifiable, Codable, Sendable, Hashable {
     public var publicKeyData: Data
     /// Host-local grant controlling what this peer may ask THIS device to do.
     public var grantedScope: DeviceLinkScope
+    /// Host-local opt-in allowing this peer to view and drive live pages or windows during handoff.
+    /// Always defaults to `false` for both existing and newly paired peers.
+    public var allowsRemoteTakeover: Bool
     public var routes: [LinkRoute]
     public var pairedAt: Date
     public var lastSeenAt: Date
@@ -111,6 +128,7 @@ public struct LinkedDevice: Identifiable, Codable, Sendable, Hashable {
         publicKeyFingerprint: String,
         publicKeyData: Data = Data(),
         grantedScope: DeviceLinkScope,
+        allowsRemoteTakeover: Bool = false,
         routes: [LinkRoute] = [],
         pairedAt: Date = Date(),
         lastSeenAt: Date = Date()
@@ -121,6 +139,7 @@ public struct LinkedDevice: Identifiable, Codable, Sendable, Hashable {
         self.publicKeyFingerprint = publicKeyFingerprint
         self.publicKeyData = publicKeyData
         self.grantedScope = grantedScope
+        self.allowsRemoteTakeover = allowsRemoteTakeover
         self.routes = routes
         self.pairedAt = pairedAt
         self.lastSeenAt = lastSeenAt
@@ -134,6 +153,7 @@ public struct LinkedDevice: Identifiable, Codable, Sendable, Hashable {
         publicKeyFingerprint = try c.decode(String.self, forKey: .publicKeyFingerprint)
         publicKeyData = try c.decodeIfPresent(Data.self, forKey: .publicKeyData) ?? Data()
         grantedScope = try c.decode(DeviceLinkScope.self, forKey: .grantedScope)
+        allowsRemoteTakeover = try c.decodeIfPresent(Bool.self, forKey: .allowsRemoteTakeover) ?? false
         let rawRoutes = try c.decodeIfPresent([LenientRoute].self, forKey: .routes) ?? []
         routes = rawRoutes.compactMap(\.route)
         pairedAt = try c.decode(Date.self, forKey: .pairedAt)

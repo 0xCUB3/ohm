@@ -102,6 +102,10 @@ public struct AgentPaymentCheck: Sendable {
     ]
     private static let amountPattern =
         #"(?:[$€£¥₹₩₽₺₫฿]|\b(?:USD|EUR|GBP|CAD|AUD|CHF|JPY|INR|SEK|NOK|DKK|PLN|BRL|MXN)\s?)\s?\d[\d.,]*|\b\d[\d.,]*\s?(?:[€£¥₽₺₫₩]|zł|kr|USD|EUR|GBP|CHF)"#
+    private static let amountRx = try! NSRegularExpression(pattern: amountPattern, options: .caseInsensitive)
+    private static let totalRx = try! NSRegularExpression(
+        pattern: #"(?:total|amount due|due today|to pay|you pay|charged)[^\d$€£¥]{0,40}("# + amountPattern + ")",
+        options: .caseInsensitive)
 
     // MARK: - Variables
 
@@ -146,12 +150,11 @@ public struct AgentPaymentCheck: Sendable {
 
     /// The amount the page asks for: the one beside its total, or the only one it shows.
     public var amount: String? {
-        let total = #"(?:total|amount due|due today|to pay|you pay|charged)[^\d$€£¥]{0,40}("# + Self.amountPattern + ")"
-        if let match = Self.firstMatch(total, in: text, group: 1) { return match.uppercased() }
+        if let match = Self.firstMatch(Self.totalRx, in: text, group: 1) { return match.uppercased() }
         return shownAmount?.uppercased()
     }
 
-    private var shownAmount: String? { Self.firstMatch(Self.amountPattern, in: text, group: 0) }
+    private var shownAmount: String? { Self.firstMatch(Self.amountRx, in: text, group: 0) }
 
     private var namesCheckout: Bool {
         let parts = path.split { "/._?".contains($0) }.map(String.init)
@@ -246,9 +249,8 @@ public struct AgentPaymentCheck: Sendable {
             .map(String.init)
     }
 
-    private static func firstMatch(_ pattern: String, in text: String, group: Int) -> String? {
-        guard let expression = try? NSRegularExpression(pattern: pattern, options: .caseInsensitive),
-            let match = expression.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)),
+    private static func firstMatch(_ expression: NSRegularExpression, in text: String, group: Int) -> String? {
+        guard let match = expression.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)),
             let range = Range(match.range(at: group), in: text)
         else { return nil }
         return String(text[range]).trimmingCharacters(

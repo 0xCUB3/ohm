@@ -60,26 +60,10 @@ public enum FetchTargetPolicy {
 
     /// `isResolvedTargetAllowed`, with the lookup off the caller's thread.
     public static func isResolvedTargetAllowedAsync(initialURL: URL, candidateURL: URL?) async -> Bool {
-        guard isTargetURLAllowed(initialURL: initialURL, candidateURL: candidateURL),
-            let candidateURL,
-            let candidateRawHost = candidateURL.host,
-            let candidateHost = normalizeHostForScope(candidateRawHost),
-            let initRawHost = initialURL.host,
-            let initHost = normalizeHostForScope(initRawHost)
-        else {
-            return false
+        if let immediate = preflightResolvedTarget(initialURL: initialURL, candidateURL: candidateURL) {
+            return immediate
         }
-
-        if !parseIPv4Candidates(candidateHost).isEmpty || parseIPv6(candidateHost) != nil {
-            return true
-        }
-        if isLoopbackHost(initHost)
-            && (candidateHost == "localhost" || candidateHost.hasSuffix(".localhost")
-                || candidateHost == "localhost.localdomain")
-        {
-            return true
-        }
-
+        guard let candidateURL else { return false }
         return await withCheckedContinuation { continuation in
             DispatchQueue.global(qos: .utility).async {
                 continuation.resume(
@@ -90,78 +74,76 @@ public enum FetchTargetPolicy {
 
     /// Judges the address as written and every address its name resolves to.
     public static func isResolvedTargetAllowed(initialURL: URL, candidateURL: URL?) -> Bool {
-        guard isTargetURLAllowed(initialURL: initialURL, candidateURL: candidateURL),
-            let candidateURL,
+        if let immediate = preflightResolvedTarget(initialURL: initialURL, candidateURL: candidateURL) {
+            return immediate
+        }
+        guard let candidateURL,
             let candidateRawHost = candidateURL.host,
             let candidateHost = normalizeHostForScope(candidateRawHost),
             let initRawHost = initialURL.host,
             let initHost = normalizeHostForScope(initRawHost)
-        else {
-            return false
-        }
-
+        else { return false }
         let initIsLoopback = isLoopbackHost(initHost)
-        if !parseIPv4Candidates(candidateHost).isEmpty || parseIPv6(candidateHost) != nil {
-            return true
-        }
-        if initIsLoopback
-            && (candidateHost == "localhost" || candidateHost.hasSuffix(".localhost")
-                || candidateHost == "localhost.localdomain")
-        {
-            return true
-        }
 
         var hints = addrinfo()
         hints.ai_family = AF_UNSPEC
         hints.ai_socktype = SOCK_STREAM
-
         var resultList: UnsafeMutablePointer<addrinfo>?
-        guard getaddrinfo(candidateHost, nil, &hints, &resultList) == 0,
-            let first = resultList
-        else {
-            return false
-        }
+        guard getaddrinfo(candidateHost, nil, &hints, &resultList) == 0, let first = resultList else { return false }
         defer { freeaddrinfo(first) }
 
         var resolvedCount = 0
         var current: UnsafeMutablePointer<addrinfo>? = first
         while let info = current {
             if info.pointee.ai_family == AF_INET, let addrPtr = info.pointee.ai_addr {
-                let sin = addrPtr.withMemoryRebound(to: sockaddr_in.self, capacity: 1) { $0.pointee }
-                let ip = UInt32(bigEndian: sin.sin_addr.s_addr)
+                let ip = UInt32(
+                    bigEndian: addrPtr.withMemoryRebound(to: sockaddr_in.self, capacity: 1) {
+                        $0.pointee.sin_addr.s_addr
+                    })
                 resolvedCount += 1
-                if !isAllowedIPv4(ip, initIsLoopback: initIsLoopback) {
-                    return false
-                }
+                if !isAllowedIPv4(ip, initIsLoopback: initIsLoopback) { return false }
             } else if info.pointee.ai_family == AF_INET6, let addrPtr = info.pointee.ai_addr {
                 var sin6 = addrPtr.withMemoryRebound(to: sockaddr_in6.self, capacity: 1) { $0.pointee }
                 let bytes = withUnsafeBytes(of: &sin6.sin6_addr) { Array($0) }
                 resolvedCount += 1
-                if !isAllowedIPv6(bytes, initIsLoopback: initIsLoopback) {
-                    return false
-                }
+                if !isAllowedIPv6(bytes, initIsLoopback: initIsLoopback) { return false }
             }
             current = info.pointee.ai_next
         }
         return resolvedCount > 0
     }
 
-    private static func isAllowedIPv4(_ ip: UInt32, initIsLoopback: Bool) -> Bool {
-        let isLoopback = isLoopbackIPv4(ip)
-        let isPrivate = isLinkLocalOrPrivateIPv4(ip)
-        if initIsLoopback {
-            return !(isPrivate && !isLoopback)
+    private static func preflightResolvedTarget(initialURL: URL, candidateURL: URL?) -> Bool? {
+        guard isTargetURLAllowed(initialURL: initialURL, candidateURL: candidateURL),
+            let candidateURL,
+            let candidateRawHost = candidateURL.host,
+            let candidateHost = normalizeHostForScope(candidateRawHost),
+            let initRawHost = initialURL.host,
+            let initHost = normalizeHostForScope(initRawHost)
+        else { return false }
+        if !parseIPv4Candidates(candidateHost).isEmpty || parseIPv6(candidateHost) != nil { return true }
+        if isLoopbackHost(initHost)
+            && (candidateHost == "localhost" || candidateHost.hasSuffix(".localhost")
+                || candidateHost == "localhost.localdomain")
+        {
+            return true
         }
-        return !(isLoopback || isPrivate)
+        return nil
+    }
+
+    private static func isAllowedAddress(isLoopback: Bool, isPrivate: Bool, initIsLoopback: Bool) -> Bool {
+        initIsLoopback ? !(isPrivate && !isLoopback) : !(isLoopback || isPrivate)
+    }
+
+    private static func isAllowedIPv4(_ ip: UInt32, initIsLoopback: Bool) -> Bool {
+        isAllowedAddress(
+            isLoopback: isLoopbackIPv4(ip), isPrivate: isLinkLocalOrPrivateIPv4(ip), initIsLoopback: initIsLoopback)
     }
 
     private static func isAllowedIPv6(_ bytes: [UInt8], initIsLoopback: Bool) -> Bool {
-        let isLoopback = isLoopbackIPv6(bytes)
-        let isPrivate = isLinkLocalOrPrivateIPv6(bytes)
-        if initIsLoopback {
-            return !(isPrivate && !isLoopback)
-        }
-        return !(isLoopback || isPrivate)
+        isAllowedAddress(
+            isLoopback: isLoopbackIPv6(bytes), isPrivate: isLinkLocalOrPrivateIPv6(bytes),
+            initIsLoopback: initIsLoopback)
     }
 
     private static func isLoopbackHost(_ rawHost: String) -> Bool {
@@ -233,24 +215,13 @@ public enum FetchTargetPolicy {
         return withUnsafeBytes(of: &addr) { Array($0) }
     }
 
-    private static func ipv4FromMappedIPv6(_ bytes: [UInt8]) -> UInt32? {
-        guard bytes.count == 16,
-            bytes[0..<10].allSatisfy({ $0 == 0 }),
-            bytes[10] == 0xFF,
-            bytes[11] == 0xFF
-        else {
-            return nil
-        }
-        return (UInt32(bytes[12]) << 24) | (UInt32(bytes[13]) << 16) | (UInt32(bytes[14]) << 8) | UInt32(bytes[15])
-    }
-
-    private static func ipv4FromNAT64IPv6(_ bytes: [UInt8]) -> UInt32? {
-        guard bytes.count == 16,
-            bytes[0] == 0x00, bytes[1] == 0x64, bytes[2] == 0xFF, bytes[3] == 0x9B,
-            bytes[4..<12].allSatisfy({ $0 == 0 })
-        else {
-            return nil
-        }
+    private static func embeddedIPv4(from bytes: [UInt8]) -> UInt32? {
+        guard bytes.count == 16 else { return nil }
+        let isMapped = bytes[0..<10].allSatisfy { $0 == 0 } && bytes[10] == 0xFF && bytes[11] == 0xFF
+        let isNAT64 =
+            bytes[0] == 0x00 && bytes[1] == 0x64 && bytes[2] == 0xFF && bytes[3] == 0x9B
+            && bytes[4..<12].allSatisfy { $0 == 0 }
+        guard isMapped || isNAT64 else { return nil }
         return (UInt32(bytes[12]) << 24) | (UInt32(bytes[13]) << 16) | (UInt32(bytes[14]) << 8) | UInt32(bytes[15])
     }
 
@@ -260,52 +231,26 @@ public enum FetchTargetPolicy {
 
     private static func isLoopbackIPv6(_ bytes: [UInt8]) -> Bool {
         guard bytes.count == 16 else { return false }
-        let isLoopbackV6 = bytes[0..<15].allSatisfy({ $0 == 0 }) && bytes[15] == 1
-        let isUnspecifiedV6 = bytes.allSatisfy({ $0 == 0 })
-        if isLoopbackV6 || isUnspecifiedV6 { return true }
-        if let mappedV4 = ipv4FromMappedIPv6(bytes) {
-            return isLoopbackIPv4(mappedV4)
-        }
-        if let nat64V4 = ipv4FromNAT64IPv6(bytes) {
-            return isLoopbackIPv4(nat64V4)
-        }
-        return false
+        if (bytes[0..<15].allSatisfy({ $0 == 0 }) && bytes[15] == 1) || bytes.allSatisfy({ $0 == 0 }) { return true }
+        return embeddedIPv4(from: bytes).map(isLoopbackIPv4) ?? false
     }
 
     private static func isLinkLocalOrPrivateIPv6(_ bytes: [UInt8]) -> Bool {
         guard bytes.count == 16 else { return true }
-        let isLinkLocal = bytes[0] == 0xFE && (bytes[1] & 0xC0) == 0x80
-        let isUniqueLocal = (bytes[0] & 0xFE) == 0xFC
-        let isMulticast = bytes[0] == 0xFF
-        if isLinkLocal || isUniqueLocal || isMulticast { return true }
-        if let mappedV4 = ipv4FromMappedIPv6(bytes) {
-            return isLinkLocalOrPrivateIPv4(mappedV4)
+        if (bytes[0] == 0xFE && (bytes[1] & 0xC0) == 0x80) || (bytes[0] & 0xFE) == 0xFC || bytes[0] == 0xFF {
+            return true
         }
-        if let nat64V4 = ipv4FromNAT64IPv6(bytes) {
-            return isLinkLocalOrPrivateIPv4(nat64V4)
-        }
-        return false
+        return embeddedIPv4(from: bytes).map(isLinkLocalOrPrivateIPv4) ?? false
     }
 
+    /// 0/8, 10/8, 100.64/10, 169.254/16, 172.16/12, 192.0.0/24, 192.168/16, 198.18/15, 224/4 + 240/4.
+    private static let privateIPv4Ranges: [(mask: UInt32, network: UInt32)] = [
+        (0xFF00_0000, 0x0000_0000), (0xFF00_0000, 0x0A00_0000), (0xFFC0_0000, 0x6440_0000),
+        (0xFFFF_0000, 0xA9FE_0000), (0xFFF0_0000, 0xAC10_0000), (0xFFFF_FF00, 0xC000_0000),
+        (0xFFFF_0000, 0xC0A8_0000), (0xFFFE_0000, 0xC612_0000), (0xE000_0000, 0xE000_0000),
+    ]
+
     private static func isLinkLocalOrPrivateIPv4(_ ip: UInt32) -> Bool {
-        // 0.0.0.0/8 ("this" network)
-        if (ip & 0xFF00_0000) == 0x0000_0000 { return true }
-        // 10.0.0.0/8
-        if (ip & 0xFF00_0000) == 0x0A00_0000 { return true }
-        // 100.64.0.0/10 (CGNAT)
-        if (ip & 0xFFC0_0000) == 0x6440_0000 { return true }
-        // 169.254.0.0/16 (link-local)
-        if (ip & 0xFFFF_0000) == 0xA9FE_0000 { return true }
-        // 172.16.0.0/12
-        if (ip & 0xFFF0_0000) == 0xAC10_0000 { return true }
-        // 192.0.0.0/24 (IETF protocol assignments)
-        if (ip & 0xFFFF_FF00) == 0xC000_0000 { return true }
-        // 192.168.0.0/16
-        if (ip & 0xFFFF_0000) == 0xC0A8_0000 { return true }
-        // 198.18.0.0/15 (benchmarking)
-        if (ip & 0xFFFE_0000) == 0xC612_0000 { return true }
-        // 224.0.0.0/4 (multicast) & 240.0.0.0/4 (reserved)
-        if (ip & 0xE000_0000) == 0xE000_0000 { return true }
-        return false
+        privateIPv4Ranges.contains { (ip & $0.mask) == $0.network }
     }
 }

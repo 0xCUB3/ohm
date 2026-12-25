@@ -58,6 +58,14 @@ final class BrowserMemoryPressureMonitor {
     func relieve(_ level: MemoryPressureLevel, at time: Date = .now) {
         guard coalescer.shouldHandle(level, at: time) else { return }
         for owner in owners() { owner.relieveMemoryPressure(level) }
+        OrbitAskVisualPool.relieveMemoryPressureIfLoaded(level)
+        if level == .critical {
+            OrbitFaviconCache.relieveMemoryPressureIfLoaded()
+            Task {
+                await BrowserFaviconFallbackLoader.relieveMemoryPressureIfLoaded()
+                await BrowserSiteIconStore.relieveMemoryPressureIfLoaded()
+            }
+        }
         if let intelligence = ohmIntelligence?() { Task { await intelligence.relieveMemoryPressure() } }
         let changes = (try? core?.send(ReportMemoryPressure(level: level))) ?? []
         let unloaded = changes.compactMap(\.pageUnloaded).map(\.tabID)

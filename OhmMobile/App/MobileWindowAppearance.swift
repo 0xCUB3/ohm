@@ -12,27 +12,32 @@ struct MobileWindowAppearance: UIViewRepresentable {
         var style = UIUserInterfaceStyle.unspecified {
             didSet { window?.overrideUserInterfaceStyle = style }
         }
+        var onWindow: ((UIWindow?) -> Void)?
 
         override func didMoveToWindow() {
             super.didMoveToWindow()
             window?.overrideUserInterfaceStyle = style
+            onWindow?(window)
         }
     }
 
     // MARK: - Variables
 
     let colorScheme: ColorScheme?
+    var onWindow: ((UIWindow?) -> Void)? = nil
 
     // MARK: - UIViewRepresentable
 
     func makeUIView(context: Context) -> Anchor {
         let anchor = Anchor()
         anchor.isUserInteractionEnabled = false
+        anchor.onWindow = onWindow
         updateUIView(anchor, context: context)
         return anchor
     }
 
     func updateUIView(_ anchor: Anchor, context: Context) {
         anchor.style = UIUserInterfaceStyle(colorScheme)
+        anchor.onWindow = onWindow
     }
 }

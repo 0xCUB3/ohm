@@ -1,0 +1,392 @@
+import AppKit
+import Carbon.HIToolbox
+import Foundation
+import OhmAgentRuntime
+import OhmDeviceLink
+import OhmPageProbe
+
+/// Human-only input boundary translating normalized remote events into native input.
+/// Never touches clipboard or logs, and releases held inputs on teardown.
+@MainActor
+final class OhmTakeoverInput {
+    // MARK: - Types
+
+    enum Target {
+        case browserPage(BrowserPage)
+        case appWindow(OhmMacComputerWindow)
+    }
+
+    // MARK: - Static Variables
+
+    private static let inputTimeout: Duration = .seconds(2)
+    private static let focusQueryScript = """
+        const el = document.activeElement;
+        if (!el) return false;
+        const tag = (el.tagName || '').toUpperCase();
+        if (tag === 'TEXTAREA') return !el.disabled && !el.readOnly;
+        if (tag === 'INPUT') {
+          const t = (el.type || 'text').toLowerCase();
+          return !['button','submit','reset','checkbox','radio','file','image','range','color','hidden'].includes(t)
+            && !el.disabled && !el.readOnly;
+        }
+        return Boolean(el.isContentEditable);
+        """
+
+    private static let submitCodeScript = """
+        const code = String(codeValue ?? '').trim();
+        if (!code) return false;
+        function isVisible(el) {
+          if (!el) return false;
+          const r = el.getBoundingClientRect();
+          if (r.width <= 0 || r.height <= 0) return false;
+          const s = getComputedStyle(el);
+          return s.visibility !== 'hidden' && s.display !== 'none';
+        }
+        function setVal(input, value) {
+          const proto = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value');
+          if (proto && proto.set) proto.set.call(input, value);
+          else input.value = value;
+          input.dispatchEvent(new Event('input', { bubbles: true }));
+          input.dispatchEvent(new Event('change', { bubbles: true }));
+        }
+        const inputs = Array.from(document.querySelectorAll('input')).filter(el => !el.disabled && !el.readOnly && isVisible(el));
+        const otpSingle = inputs.find(el => (el.autocomplete || '').toLowerCase() === 'one-time-code')
+          || inputs.find(el => /otp|totp|2fa|mfa|code|token|verify|passcode/i.test((el.name || '') + ' ' + (el.id || '') + ' ' + (el.placeholder || '') + ' ' + (el.getAttribute('aria-label') || '')));
+        if (otpSingle) {
+          const maxLen = parseInt(otpSingle.getAttribute('maxlength') || '0', 10);
+          if (maxLen === 1) {
+            const digits = inputs.filter(el => parseInt(el.getAttribute('maxlength') || '0', 10) === 1);
+            if (digits.length >= code.length) {
+              for (let i = 0; i < code.length; i++) {
+                digits[i].focus();
+                setVal(digits[i], code[i]);
+              }
+              return true;
+            }
+          }
+          otpSingle.focus();
+          setVal(otpSingle, code);
+          return true;
+        }
+        const active = document.activeElement;
+        if (active && active.tagName === 'INPUT' && isVisible(active)) {
+          setVal(active, code);
+          return true;
+        }
+        const fallback = inputs.find(el => ['text', 'tel', 'number', 'password', ''].includes((el.type || '').toLowerCase()));
+        if (fallback) {
+          fallback.focus();
+          setVal(fallback, code);
+          return true;
+        }
+        return false;
+        """
+
+    // MARK: - Variables
+
+    private var heldKeyCodes: Set<UInt16> = []
+    private var heldMouseButtons: Set<Int> = []
+    private var lastPointerPoint: CGPoint = .zero
+
+    // MARK: - Actions - Input Dispatch
+
+    func apply(_ events: [TakeoverInputEvent], to target: Target) async {
+        for event in events {
+            switch target {
+            case .browserPage(let page): await applyToBrowserPage(event, page: page)
+            case .appWindow(let window): applyToAppWindow(event, window: window)
+            }
+        }
+    }
+
+    func submitCode(_ code: String, into page: BrowserPage) async -> Bool {
+        let trimmed = code.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, trimmed.count <= 32 else { return false }
+        let evaluated = try? await page.credentialMainFrameEvaluator?(Self.submitCodeScript, ["codeValue": trimmed])
+        let entered = (evaluated as? Bool) == true
+        if !entered, await page.enginePage.deliver(.type(trimmed), timeout: Self.inputTimeout) == nil { return false }
+        _ = await page.enginePage.deliver(.press(BrowserAgentKey.enter.pageKey), timeout: Self.inputTimeout)
+        return true
+    }
+
+    func isTextInputFocused(on target: Target) async -> Bool {
+        guard case .browserPage(let page) = target else { return false }
+        let scripts = OhmEnginePageScripts(page: page.enginePage, timeout: .milliseconds(400))
+        return (try? await OhmPageProbeExecutor(page: scripts).evaluate(Self.focusQueryScript)) as? Bool ?? false
+    }
+
+    func releaseHeldInputs(on target: Target) {
+        let buttons = heldMouseButtons
+        let keys = heldKeyCodes
+        heldMouseButtons.removeAll()
+        heldKeyCodes.removeAll()
+
+        switch target {
+        case .browserPage(let page):
+            let view = page.nativeView
+            for button in buttons {
+                _ = dispatchMouse(
+                    button == 1 ? .rightMouseUp : .leftMouseUp,
+                    point: lastPointerPoint, in: view, modifiers: [], clickCount: 1, pressure: 0)
+            }
+            for keyCode in keys { dispatchKey(.keyUp, keyCode: keyCode, characters: "", modifiers: [], in: view) }
+        case .appWindow(let window):
+            for keyCode in keys { postAppKey(keyCode, down: false, window: window) }
+            for button in buttons {
+                postAppMouse(button == 1 ? .rightMouseUp : .leftMouseUp, at: lastPointerPoint, window: window)
+            }
+        }
+    }
+
+    nonisolated static func clampedPoint(u: Double?, v: Double?, size: CGSize) -> CGPoint? {
+        guard let u, let v, u.isFinite, v.isFinite, (0...1).contains(u), (0...1).contains(v),
+            size.width > 0, size.height > 0
+        else { return nil }
+        return CGPoint(x: u * size.width, y: v * size.height)
+    }
+
+    // MARK: - Actions - Browser Page
+
+    private func applyToBrowserPage(_ event: TakeoverInputEvent, page: BrowserPage) async {
+        let view = page.nativeView
+        let size =
+            view.bounds.width > 0 && view.bounds.height > 0 ? view.bounds.size : CGSize(width: 1280, height: 800)
+        let mods = Self.nsModifiers(event.modifierSet)
+
+        switch event.kind {
+        case .pointerMove:
+            guard let topLeft = Self.clampedPoint(u: event.u, v: event.v, size: size) else { return }
+            lastPointerPoint = WebKitPageAgents.viewPoint(fromTopLeft: topLeft, in: view, size: size)
+            if heldMouseButtons.isEmpty
+                || !dispatchMouse(
+                    heldMouseButtons.contains(1) ? .rightMouseDragged : .leftMouseDragged,
+                    point: lastPointerPoint, in: view, modifiers: mods, clickCount: 1, pressure: 1)
+            {
+                _ = await page.enginePage.deliver(
+                    .hover(at: PagePoint(x: topLeft.x, y: topLeft.y)), timeout: Self.inputTimeout)
+            }
+
+        case .pointerDown:
+            guard let topLeft = Self.clampedPoint(u: event.u, v: event.v, size: size) else { return }
+            let button = event.button ?? 0
+            let isRight = button == 1
+            let count = max(1, event.clickCount ?? 1)
+            heldMouseButtons.insert(button)
+            lastPointerPoint = WebKitPageAgents.viewPoint(fromTopLeft: topLeft, in: view, size: size)
+            view.window?.makeFirstResponder(view)
+            if !dispatchMouse(
+                isRight ? .rightMouseDown : .leftMouseDown,
+                point: lastPointerPoint, in: view, modifiers: mods, clickCount: count, pressure: 1)
+            {
+                _ = await page.enginePage.deliver(
+                    .click(
+                        at: PagePoint(x: topLeft.x, y: topLeft.y), button: isRight ? .secondary : .primary,
+                        count: count, modifiers: Self.pageModifiers(event.modifierSet)),
+                    timeout: Self.inputTimeout)
+            }
+
+        case .pointerUp:
+            let button = event.button ?? 0
+            heldMouseButtons.remove(button)
+            guard let topLeft = Self.clampedPoint(u: event.u, v: event.v, size: size) else { return }
+            lastPointerPoint = WebKitPageAgents.viewPoint(fromTopLeft: topLeft, in: view, size: size)
+            _ = dispatchMouse(
+                button == 1 ? .rightMouseUp : .leftMouseUp,
+                point: lastPointerPoint, in: view, modifiers: mods, clickCount: max(1, event.clickCount ?? 1),
+                pressure: 0)
+
+        case .scroll:
+            guard let (dx, dy) = Self.clampedScroll(event) else { return }
+            if let window = view.window,
+                let scroll = WebKitPageAgents.scrollEvent(
+                    wheelDeltaX: dx, wheelDeltaY: dy, at: view.convert(lastPointerPoint, to: nil), in: window)
+            {
+                view.scrollWheel(with: scroll)
+            } else {
+                _ = await page.enginePage.evaluate(
+                    "window.scrollBy(\((-dx).rounded()), \((-dy).rounded()));", in: .agent, timeout: Self.inputTimeout)
+            }
+
+        case .keyDown:
+            guard let keyCode = event.keyCode else { return }
+            heldKeyCodes.insert(keyCode)
+            if let pageKey = Self.pageKey(for: keyCode) {
+                _ = await page.enginePage.deliver(
+                    .press(pageKey, modifiers: Self.pageModifiers(event.modifierSet)), timeout: Self.inputTimeout)
+            } else {
+                dispatchKey(.keyDown, keyCode: keyCode, characters: event.text ?? "", modifiers: mods, in: view)
+            }
+
+        case .keyUp:
+            guard let keyCode = event.keyCode else { return }
+            heldKeyCodes.remove(keyCode)
+            dispatchKey(.keyUp, keyCode: keyCode, characters: "", modifiers: mods, in: view)
+
+        case .text:
+            guard let text = event.text, !text.isEmpty, text.count <= 4096 else { return }
+            if let inputClient = view as? NSTextInputClient, view.window != nil {
+                inputClient.insertText(text, replacementRange: NSRange(location: NSNotFound, length: 0))
+            } else {
+                _ = await page.enginePage.deliver(.type(text), timeout: Self.inputTimeout)
+            }
+        }
+    }
+
+    private func dispatchMouse(
+        _ type: NSEvent.EventType, point: CGPoint, in view: NSView,
+        modifiers: NSEvent.ModifierFlags, clickCount: Int, pressure: Float
+    ) -> Bool {
+        guard let window = view.window,
+            let event = WebKitPageAgents.mouseEvent(
+                type: type, location: view.convert(point, to: nil), in: window,
+                modifierFlags: modifiers, clickCount: clickCount, pressure: pressure)
+        else { return false }
+        switch type {
+        case .leftMouseDown: view.mouseDown(with: event)
+        case .rightMouseDown: view.rightMouseDown(with: event)
+        case .leftMouseDragged: view.mouseDragged(with: event)
+        case .rightMouseDragged: view.rightMouseDragged(with: event)
+        case .rightMouseUp: view.rightMouseUp(with: event)
+        default: view.mouseUp(with: event)
+        }
+        return true
+    }
+
+    private func dispatchKey(
+        _ type: NSEvent.EventType, keyCode: UInt16, characters: String, modifiers: NSEvent.ModifierFlags,
+        in view: NSView
+    ) {
+        guard let window = view.window,
+            let event = WebKitPageAgents.keyEvent(
+                type: type, in: window, keyCode: keyCode, characters: characters, modifierFlags: modifiers)
+        else { return }
+        if type == .keyDown { view.keyDown(with: event) } else { view.keyUp(with: event) }
+    }
+
+    // MARK: - Actions - Native App Window
+
+    private func applyToAppWindow(_ event: TakeoverInputEvent, window: OhmMacComputerWindow) {
+        // Yield to local host input while the person is active.
+        let localKinds: [CGEventType] = [.leftMouseDown, .rightMouseDown, .keyDown]
+        let quiet = localKinds.map { CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: $0) }.min()
+        guard (quiet ?? 1) > 0.35 else { return }
+
+        let bounds = window.boundsNow
+        let mods = Self.nsModifiers(event.modifierSet)
+        let cgMods: CGEventFlags = Self.mapModifiers(
+            event.modifierSet, .maskShift, .maskControl, .maskAlternate, .maskCommand)
+
+        switch event.kind {
+        case .pointerMove:
+            guard let local = Self.clampedPoint(u: event.u, v: event.v, size: bounds.size) else { return }
+            lastPointerPoint = local
+            guard !heldMouseButtons.isEmpty else { return }
+            let type: NSEvent.EventType = heldMouseButtons.contains(1) ? .rightMouseDragged : .leftMouseDragged
+            postAppMouse(type, at: local, window: window, modifiers: mods, pressure: 1)
+
+        case .pointerDown:
+            guard let local = Self.clampedPoint(u: event.u, v: event.v, size: bounds.size) else { return }
+            let button = event.button ?? 0
+            heldMouseButtons.insert(button)
+            lastPointerPoint = local
+            postAppMouse(
+                button == 1 ? .rightMouseDown : .leftMouseDown, at: local, window: window,
+                modifiers: mods, clickCount: max(1, event.clickCount ?? 1), pressure: 1)
+
+        case .pointerUp:
+            let button = event.button ?? 0
+            heldMouseButtons.remove(button)
+            guard let local = Self.clampedPoint(u: event.u, v: event.v, size: bounds.size) else { return }
+            lastPointerPoint = local
+            postAppMouse(
+                button == 1 ? .rightMouseUp : .leftMouseUp, at: local, window: window,
+                modifiers: mods, clickCount: max(1, event.clickCount ?? 1))
+
+        case .scroll:
+            guard let (dx, dy) = Self.clampedScroll(event) else { return }
+            CGEvent(
+                scrollWheelEvent2Source: CGEventSource(stateID: .privateState), units: .pixel, wheelCount: 2,
+                wheel1: Int32(dy.rounded()), wheel2: Int32(dx.rounded()), wheel3: 0
+            )?.postToPid(window.pid)
+
+        case .keyDown:
+            guard let keyCode = event.keyCode else { return }
+            heldKeyCodes.insert(keyCode)
+            postAppKey(keyCode, down: true, window: window, flags: cgMods)
+
+        case .keyUp:
+            guard let keyCode = event.keyCode else { return }
+            heldKeyCodes.remove(keyCode)
+            postAppKey(keyCode, down: false, window: window, flags: cgMods)
+
+        case .text:
+            guard let text = event.text, !text.isEmpty, text.count <= 4096 else { return }
+            let source = CGEventSource(stateID: .privateState)
+            for character in text {
+                let units = Array(character.utf16.prefix(20))
+                for isDown in [true, false] {
+                    if let cg = CGEvent(keyboardEventSource: source, virtualKey: 0, keyDown: isDown) {
+                        cg.keyboardSetUnicodeString(stringLength: units.count, unicodeString: units)
+                        cg.postToPid(window.pid)
+                    }
+                }
+            }
+        }
+    }
+
+    private func postAppMouse(
+        _ type: NSEvent.EventType, at local: CGPoint, window: OhmMacComputerWindow,
+        modifiers: NSEvent.ModifierFlags = [], clickCount: Int = 1, pressure: Float = 0
+    ) {
+        let location = CGPoint(x: local.x, y: CGDisplayBounds(CGMainDisplayID()).height - local.y)
+        NSEvent.mouseEvent(
+            with: type, location: location, modifierFlags: modifiers,
+            timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: Int(window.id),
+            context: nil, eventNumber: 0, clickCount: clickCount, pressure: pressure
+        )?.cgEvent?.postToPid(window.pid)
+    }
+
+    private func postAppKey(
+        _ keyCode: UInt16, down: Bool, window: OhmMacComputerWindow, flags: CGEventFlags = []
+    ) {
+        guard
+            let cg = CGEvent(
+                keyboardEventSource: CGEventSource(stateID: .privateState), virtualKey: keyCode, keyDown: down)
+        else { return }
+        cg.flags = flags
+        cg.postToPid(window.pid)
+    }
+
+    // MARK: - Actions - Mapping
+
+    private static func clampedScroll(_ event: TakeoverInputEvent) -> (Double, Double)? {
+        guard let dx = event.deltaX, let dy = event.deltaY, dx.isFinite, dy.isFinite else { return nil }
+        return (max(-2400, min(2400, dx)), max(-2400, min(2400, dy)))
+    }
+
+    private static func mapModifiers<T: OptionSet>(
+        _ m: TakeoverModifiers, _ shift: T, _ control: T, _ option: T, _ command: T
+    ) -> T {
+        let pairs: [(TakeoverModifiers, T)] = [
+            (.shift, shift), (.control, control), (.option, option), (.command, command),
+        ]
+        return pairs.reduce(into: T()) { if m.contains($1.0) { $0.formUnion($1.1) } }
+    }
+
+    private static func nsModifiers(_ m: TakeoverModifiers) -> NSEvent.ModifierFlags {
+        mapModifiers(m, .shift, .control, .option, .command)
+    }
+
+    private static func pageModifiers(_ m: TakeoverModifiers) -> KeyModifiers {
+        mapModifiers(m, .shift, .control, .option, .command)
+    }
+
+    private static let pageKeys: [Int: BrowserAgentKey] = [
+        kVK_Return: .enter, kVK_ANSI_KeypadEnter: .enter, kVK_Tab: .tab, kVK_Escape: .escape,
+        kVK_Delete: .backspace, kVK_ForwardDelete: .delete, kVK_UpArrow: .arrowUp, kVK_DownArrow: .arrowDown,
+        kVK_LeftArrow: .arrowLeft, kVK_RightArrow: .arrowRight, kVK_Space: .space, kVK_Home: .home, kVK_End: .end,
+        kVK_PageUp: .pageUp, kVK_PageDown: .pageDown,
+    ]
+
+    private static func pageKey(for keyCode: UInt16) -> PageKey? { pageKeys[Int(keyCode)]?.pageKey }
+}

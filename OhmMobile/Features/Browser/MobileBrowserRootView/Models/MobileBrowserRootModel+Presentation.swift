@@ -45,9 +45,14 @@ extension MobileBrowserRootModel {
         send(.switchToSearch(address: shownAddress, inNewTab: !opensInShownTab))
     }
 
-    /// Asks from the address field, about the page when there is one.
+    /// Asks about the page when there is one: from the address field, or in a wide window beside the chats, with one
+    /// tap to any of them.
     func startAsking() {
-        send(.ask(attachingPage: attachesPageByDefault))
+        let page = attachesPageByDefault ? browser.shownTab : nil
+        send(.ask(attachingPage: page != nil))
+        guard isWide else { return }
+        openAskTab()
+        if let page { attachTab(page.id) }
     }
 
     /// Asks `question` from the address field. With another prompt left unsent
@@ -63,6 +68,34 @@ extension MobileBrowserRootModel {
         guard !selectedSpaceIsLocked else { return }
         openNewTab()
         send(.search(address: "", inNewTab: !opensInShownTab))
+    }
+
+    /// The tabs a swipe along the address goes through, none of them a locked Space's.
+    var neighboringTabs: [TabStateModel] {
+        guard let space = browser.shownSpace, !selectedSpaceIsLocked else { return [] }
+        return OrbitUnboxedTabListView.orderedTabs(in: space)
+    }
+
+    /// Whether past the last of `tabs` comes a new one, unless that one is empty.
+    func canAddTab(after tabs: [TabStateModel]) -> Bool {
+        guard let shown = browser.shownTab, !selectedSpaceIsLocked else { return false }
+        return !OrbitMobileTokens.isStartSurface(shown) && tabs.last?.id == shown.id
+    }
+
+    /// Shows the tab before (-1) or after (1) the shown one, or a new one
+    /// after the last, and answers whether the window does. A Settings tab
+    /// opens as a sheet over the shown one.
+    func showNeighbor(_ direction: Int) -> Bool {
+        let tabs = neighboringTabs
+        let canAddTab = canAddTab(after: tabs)
+        guard let target = OrbitMobilePageDrag.neighbor(direction, of: browser.shownTab, in: tabs) else {
+            guard direction > 0, canAddTab else { return false }
+            openNewTab()
+            // Wherever new tabs go, this one is where the finger went for it.
+            return browser.shownTab.map { browser.moveTab($0.id, to: .current) } == true
+        }
+        showInPlace(target.id)
+        return browser.shownTab?.id == target.id
     }
 
     /// Brings up the find bar, looking for `text` when given.

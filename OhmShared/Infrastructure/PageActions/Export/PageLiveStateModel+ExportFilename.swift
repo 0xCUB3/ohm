@@ -5,6 +5,7 @@ extension PageLiveStateModel {
 
     /// The longest name, before its extension, an exported page is saved as.
     private static let maximumExportNameLength = 120
+    private static let unsafeFilenameRegex = /[\x00-\x1F\x7F\/\\:*?"<>|]+/
 
     // MARK: - Actions - Export
 
@@ -16,11 +17,7 @@ extension PageLiveStateModel {
             Self.normalized(title)
             ?? Self.normalized(documentURL?.host())
             ?? "Web Page"
-        var candidate = source.replacingOccurrences(
-            of: #"[\x00-\x1F\x7F/\\:*?"<>|]+"#,
-            with: "-",
-            options: .regularExpression
-        )
+        var candidate = source.replacing(Self.unsafeFilenameRegex, with: "-")
         candidate =
             candidate
             .split(whereSeparator: \.isWhitespace)

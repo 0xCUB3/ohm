@@ -17,6 +17,7 @@ extension MobileBrowserPage: WKNavigationDelegate {
         beginGeolocationNavigation()
         // WebKit accepted the navigation Ohm asked for, so the authorization
         // that came with it is spent.
+        webKitPage.engine.bindAppInitiatedNavigation(navigation)
         consumeAppInitiatedURL()
         pendingServerTrustIdentity = nil
         credentialState.didStartNavigation()
@@ -39,8 +40,9 @@ extension MobileBrowserPage: WKNavigationDelegate {
         committedNavigationCount &+= 1
         // A new document drops the supplements that described the old one; a
         // return to history keeps the entries the person may go forward to.
+        webKitPage.engine.documentDidCommit(for: navigation)
         navigationHistory.documentDidCommit(in: webView.backForwardList)
-        refreshNavigationState()
+        reporter.stateChanged()
         webKitPage.resetAutomaticDownloads()
     }
 
@@ -63,6 +65,8 @@ extension MobileBrowserPage: WKNavigationDelegate {
         guard isCurrentNavigation(navigation),
             let redirectedURL = webView.url
         else { return }
+        webKitPage.engine.recordAppInitiatedRedirect(redirectedURL, for: navigation)
+        navigationHistory.redirectLink(to: redirectedURL)
         reporter.redirected(to: redirectedURL)
     }
 
@@ -97,10 +101,22 @@ extension MobileBrowserPage: WKNavigationDelegate {
             decisionHandler(.download)
             return
         }
-        navigationDecider.decision(
-            for: navigationAction,
-            isAppInitiated: isAppInitiated(navigationAction)
-        ).apply(to: self, for: navigationAction, in: webView, decisionHandler: decisionHandler)
+        let isApp = isAppInitiated(navigationAction)
+        if navigationAction.targetFrame?.isMainFrame == true, isApp, let url = navigationAction.request.url {
+            webKitPage.engine.recordAppInitiatedWebNavigation(url)
+        }
+        let decision =
+            !isApp && isAppInitiatedRedirect(navigationAction)
+            ? BrowserNavigationDecision.classify(
+                url: navigationAction.request.url,
+                hasTargetFrame: navigationAction.targetFrame != nil,
+                shouldPerformDownload: navigationAction.shouldPerformDownload,
+                isAppInitiated: false,
+                navigationType: navigationAction.navigationType,
+                isAppInitiatedRedirect: true
+            )
+            : navigationDecider.decision(for: navigationAction, isAppInitiated: isApp)
+        decision.apply(to: self, for: navigationAction, in: webView, decisionHandler: decisionHandler)
     }
 
     /// A Peek here comes up in the middle, not out of its link.
@@ -165,6 +181,7 @@ extension MobileBrowserPage: WKNavigationDelegate {
 
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
         webKitPage.engine.cancelPendingRestoreReload()
+        webKitPage.engine.clearAppInitiatedRedirect()
         faviconSession.invalidate()
         translation.reset()
         readerModeSession.invalidate()
@@ -179,6 +196,8 @@ extension MobileBrowserPage: WKNavigationDelegate {
         withError error: any Error
     ) {
         webKitPage.engine.cancelPendingRestoreReload()
+        webKitPage.engine.clearAppInitiatedRedirect(for: navigation)
+        if isCurrentNavigation(navigation) { navigationHistory.clearPendingLink() }
         httpAuthenticationSession.authenticationFailed()
         recordNavigationFailure(
             error,
@@ -193,6 +212,8 @@ extension MobileBrowserPage: WKNavigationDelegate {
         withError error: any Error
     ) {
         webKitPage.engine.cancelPendingRestoreReload()
+        webKitPage.engine.clearAppInitiatedRedirect(for: navigation)
+        if isCurrentNavigation(navigation) { navigationHistory.clearPendingLink() }
         httpAuthenticationSession.authenticationFailed()
         recordNavigationFailure(
             error,

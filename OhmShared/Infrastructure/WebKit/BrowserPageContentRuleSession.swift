@@ -16,6 +16,8 @@ final class BrowserPageContentRuleSession {
     /// the site it goes to.
     @ObservationIgnored private var policy: ContentBlockingPolicy?
     @ObservationIgnored private var balancedRuleLists: [WKContentRuleList] = []
+    /// The origin whose blocking decision is currently applied.
+    @ObservationIgnored private var appliedOrigin: SiteOrigin?
 
     init(
         ruleLists: [WKContentRuleList],
@@ -54,16 +56,19 @@ final class BrowserPageContentRuleSession {
         guard self.balancedRuleLists.isEmpty, !balancedRuleLists.isEmpty else { return }
         self.policy = policy
         self.balancedRuleLists = balancedRuleLists
+        appliedOrigin = nil
     }
 
     /// Gives a main-frame navigation to `url` the rules of its site before the
-    /// page loads it.
+    /// page loads it. Skips the core query when staying on the applied origin.
     func navigating(to url: URL, in webView: WKWebView) {
         guard policy != nil else { return }
+        if let origin = SiteOrigin(url: url), origin == appliedOrigin { return }
         install(for: url, in: webView, reloadsImmediately: false)
     }
 
     private func install(for url: URL?, in webView: WKWebView, reloadsImmediately: Bool) {
+        appliedOrigin = url.flatMap(SiteOrigin.init(url:))
         let blocks = policy?.blocksContent == true && blocksSite(url)
         let desired = blocks ? balancedRuleLists : []
         guard

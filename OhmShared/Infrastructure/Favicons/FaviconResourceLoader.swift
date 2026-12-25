@@ -16,6 +16,7 @@ enum BrowserFaviconResourceLoader {
     static let iconAccept = "image/avif,image/webp,image/png,image/svg+xml,image/*,*/*;q=0.5"
     static let manifestAccept = "application/manifest+json,application/json,*/*;q=0.5"
 
+    private static let resourceDelegate = PublicResourceDelegate()
     private static let session: URLSession = {
         let configuration = URLSessionConfiguration.ephemeral
         configuration.httpCookieStorage = nil
@@ -51,7 +52,7 @@ enum BrowserFaviconResourceLoader {
         }
         do {
             let (bytes, response) = try await (requestedSession ?? session).bytes(
-                for: request, delegate: PublicResourceDelegate()
+                for: request, delegate: resourceDelegate
             )
             defer { bytes.task.cancel() }
             guard let response = response as? HTTPURLResponse,
@@ -71,6 +72,9 @@ enum BrowserFaviconResourceLoader {
                 return nil
             }
             var data = Data()
+            if response.expectedContentLength > 0 {
+                data.reserveCapacity(Int(response.expectedContentLength))
+            }
             for try await byte in bytes {
                 guard data.count < maximumByteCount, !Task.isCancelled else { return nil }
                 data.append(byte)

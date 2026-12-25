@@ -6,8 +6,7 @@ import Synchronization
 /// Spawns `claude` in its own process group (`POSIX_SPAWN_SETPGROUP`), passes `--mcp-config`
 /// pointing to `ohm mcp` when browser tools are enabled, and supports `stop()` + warm-session idle hibernation.
 public actor ClaudeCodeHarness: WarmSessionHarness {
-    public nonisolated let kind: HarnessKind = .claudeCode
-    public nonisolated let offers = HarnessOffers()
+    // MARK: - Types
 
     struct WarmKey: WarmSessionKey {
         let sessionID: UUID?
@@ -21,15 +20,15 @@ public actor ClaudeCodeHarness: WarmSessionHarness {
         let systemPrompt: String
 
         init(request: HarnessRequest) {
-            self.sessionID = request.persistSession ? request.sessionID : nil
-            self.permissionMode = request.effectivePermissionMode
-            self.workingDirPath = request.spawnDirectory.path
-            self.mcpSocketPath = request.mcpSocketPath
-            self.mcpNonce = request.mcpNonce
-            self.model = request.model
-            self.reasoningEffort = request.reasoningEffort
-            self.fastMode = request.fastMode
-            self.systemPrompt = request.staticResolvedSystemInstructions ?? ""
+            sessionID = request.persistSession ? request.sessionID : nil
+            permissionMode = request.effectivePermissionMode
+            workingDirPath = request.spawnDirectory.path
+            mcpSocketPath = request.mcpSocketPath
+            mcpNonce = request.mcpNonce
+            model = request.model
+            reasoningEffort = request.reasoningEffort
+            fastMode = request.fastMode
+            systemPrompt = request.staticResolvedSystemInstructions ?? ""
         }
     }
 
@@ -40,18 +39,204 @@ public actor ClaudeCodeHarness: WarmSessionHarness {
         var readBuffer = LineBuffer()
     }
 
+    /// What a turn has printed so far.
+    struct TurnOutput {
+        var finalText = ""
+        fileprivate var work = AgentWorkReader()
+        fileprivate var sawOutput = false
+        fileprivate var resolvedModel: String?
+        fileprivate var failure: String?
+        private var wasCleared = false
+        fileprivate var nextSessionID: String?
+        fileprivate var rawTail: String?
+        private var toolNames: [String: String] = [:]
+        private var suppressedToolUseIDs: Set<String> = []
+        private var sawThinkingDelta = false
+        private var hasThought = false
+
+        mutating func events(from obj: [String: Any]) -> [HarnessEvent] {
+            let type = (obj["type"] as? String) ?? ""
+            switch type {
+            case "system":
+                if obj["subtype"] as? String == "init",
+                    let id = (obj["model"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !id.isEmpty
+                {
+                    return [.modelResolved(id)]
+                }
+                if obj["subtype"] as? String == "compact_boundary" {
+                    let id = obj["uuid"] as? String ?? UUID().uuidString
+                    return [
+                        .toolCallStarted(name: "compact", callID: id),
+                        .toolCallFinished(name: "compact", callID: id, isError: false),
+                    ]
+                }
+                return []
+            case "content_block_delta", "stream_event":
+                let event = type == "content_block_delta" ? obj : obj["event"] as? [String: Any]
+                guard event?["type"] as? String == "content_block_delta", let delta = event?["delta"] as? [String: Any]
+                else { return [] }
+                if let thinking = delta["thinking"] as? String, !thinking.isEmpty {
+                    let starts = hasThought && !sawThinkingDelta
+                    (sawThinkingDelta, hasThought) = (true, true)
+                    return [.reasoningDelta(starts ? "\n\n" + thinking : thinking)]
+                }
+                if let text = delta["text"] as? String, !text.isEmpty {
+                    finalText.append(text)
+                    return [.textDelta(text)]
+                }
+                return []
+            case "assistant":
+                guard let message = obj["message"] as? [String: Any],
+                    let content = message["content"] as? [[String: Any]]
+                else { return [] }
+                let isSubagent = (obj["parent_tool_use_id"] as? String).map { !$0.isEmpty } ?? false
+                let resolvedModel =
+                    isSubagent ? nil : (message["model"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+
+                var out: [HarnessEvent] = []
+                if !sawThinkingDelta {
+                    let thinking = content.compactMap { item -> String? in
+                        guard (item["type"] as? String) == "thinking" else { return nil }
+                        let val = (item["thinking"] as? String) ?? (item["text"] as? String)
+                        return val?.isEmpty == false ? val : nil
+                    }.joined()
+                    if !thinking.isEmpty { out.append(.reasoningDelta(thinking)) }
+                }
+                sawThinkingDelta = false
+
+                var sawToolUse = false
+                for item in content {
+                    guard (item["type"] as? String) == "tool_use", let name = item["name"] as? String else { continue }
+                    sawToolUse = true
+                    let id = (item["id"] as? String) ?? UUID().uuidString
+                    let canonical = HarnessToolKind.canonicalOhmToolName(name)
+                    let lowered = canonical.lowercased()
+                    if lowered == "toolsearch" {
+                        suppressedToolUseIDs.insert(id)
+                        continue
+                    }
+                    let normalized = (lowered == "todowrite" || lowered == "todo_write") ? "TodoWrite" : canonical
+                    let input = item["input"] as? [String: Any]
+                    toolNames[id] = normalized
+                    out.append(.toolCallStarted(name: normalized, callID: id))
+                    let detail = ClaudeCodeHarness.toolDetail(name: normalized, input: input)
+                    out.append(
+                        .toolCallDetail(
+                            callID: id, kind: detail.kind, target: detail.target, count: detail.count,
+                            intent: HarnessToolKind.intent(in: input)))
+                }
+                if sawToolUse {
+                    finalText = ""
+                } else {
+                    let text = content.compactMap { ($0["type"] as? String) == "text" ? $0["text"] as? String : nil }
+                        .joined()
+                    if finalText.isEmpty, !text.isEmpty {
+                        finalText = text
+                        out.append(.textDelta(text))
+                    }
+                }
+                if let resolvedModel, !resolvedModel.isEmpty { out.append(.modelResolved(resolvedModel)) }
+                return out
+            case "user":
+                guard let content = (obj["message"] as? [String: Any])?["content"] as? [[String: Any]] else {
+                    return []
+                }
+                return content.compactMap { item in
+                    guard (item["type"] as? String) == "tool_result" else { return nil }
+                    let callID = (item["tool_use_id"] as? String) ?? ""
+                    guard suppressedToolUseIDs.remove(callID) == nil else { return nil }
+                    let isError = (item["is_error"] as? Bool) ?? false
+                    return .toolCallFinished(
+                        name: toolNames.removeValue(forKey: callID) ?? "tool", callID: callID, isError: isError,
+                        failure: isError ? HarnessEvent.failureText(item["content"]) : nil)
+                }
+            case "conversation_reset":
+                wasCleared = true
+                return []
+            case "result":
+                if wasCleared { nextSessionID = obj["session_id"] as? String }
+                var events: [HarnessEvent] = []
+                let resultText = obj["result"] as? String ?? ""
+                let isError = (obj["is_error"] as? Bool) == true
+                if !isError, !resultText.isEmpty {
+                    if finalText.isEmpty { events.append(.textDelta(resultText)) }
+                    finalText = resultText
+                }
+                if let costUSD = obj["total_cost_usd"] as? Double {
+                    let usage = obj["usage"] as? [String: Any]
+                    let inputTokens = ["input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens"]
+                        .reduce(0) { $0 + ((usage?[$1] as? Int) ?? 0) }
+                    events.append(
+                        .usage(
+                            inputTokens: inputTokens, outputTokens: (usage?["output_tokens"] as? Int) ?? 0,
+                            costMicros: Int64((costUSD * 1_000_000.0).rounded())))
+                }
+                if isError {
+                    let errors = (obj["errors"] as? [String] ?? []).joined(separator: "; ")
+                    let fallback = ClaudeCodeHarness.resultErrorFallback(subtype: obj["subtype"] as? String)
+                    let raw = [resultText, errors].first { !$0.isEmpty } ?? fallback
+                    events.append(.failed(message: ClaudeCodeHarness.formatErrorMessage(raw)))
+                }
+                return events
+            case "error":
+                guard let msg = (obj["error"] as? [String: Any])?["message"] as? String else { return [] }
+                return [.failed(message: ClaudeCodeHarness.formatErrorMessage(msg))]
+            default:
+                return []
+            }
+        }
+    }
+
+    private struct ModelListAnswer: Decodable {
+        struct Outer: Decodable { let response: Inner? }
+        struct Inner: Decodable { let models: [Model]? }
+        struct Model: Decodable {
+            let value: String
+            let resolvedModel: String?
+            let displayName: String?
+            let description: String?
+            let supportedEffortLevels: [String]?
+            let supportsThinkingOff: Bool?
+            let supportsFastMode: Bool?
+        }
+        let response: Outer?
+    }
+
     // MARK: - Static Variables
 
+    private static let modelListDecoder = JSONDecoder()
     private static let recognizedSessionEventTypes: Set<String> = [
         "system", "assistant", "user", "result", "stream_event",
     ]
-    /// Claude Code's own tools that change files or run something.
     private static let changingTools = ["Edit", "Write", "NotebookEdit", "Bash"]
-    /// How Claude Code's model list describes its small models.
+    private static let resumeNotFoundNeedles = [
+        "no conversation found", "conversation not found", "no session found", "session not found",
+        "could not find session",
+    ]
+    private static let authErrorNeedles = [
+        "please run /login", "not logged in", "invalid api key", "api key is invalid", "invalid x-api-key",
+        "authentication_error", "authentication required", "not authenticated", "unauthenticated",
+        "oauth token has expired", "oauth token revoked", "failed to refresh oauth token",
+    ]
+    private static let toolTargets: [String: (HarnessToolKind, [String])] = {
+        let read: (HarnessToolKind, [String]) = (
+            .read, ["file_path", "path", "Path", "AbsolutePath", "target_file", "filePath"]
+        )
+        let search: (HarnessToolKind, [String]) = (.codeSearch, ["pattern", "glob", "query", "path"])
+        let web: (HarnessToolKind, [String]) = (.webSearch, ["query"])
+        let fetch: (HarnessToolKind, [String]) = (.fetch, ["url"])
+        let agent: (HarnessToolKind, [String]) = (.agent, ["description", "subagent_type", "role"])
+        return [
+            "read": read, "view": read, "read_file": read, "view_file": read, "view_image": read,
+            "grep": search, "glob": search, "grep_search": search, "find_by_name": search,
+            "websearch": web, "web_search": web, "search_web": web,
+            "webfetch": fetch, "web_fetch": fetch, "read_url_content": fetch,
+            "task": agent, "agent": agent, "invoke_subagent": agent,
+        ]
+    }()
     static let smallTier = HarnessSmallTier(
         signs: ["fastest", "quick", "affordable", "low-cost", "cheap", "small", "simple"],
         agingSigns: ["legacy", "previous"])
-    /// Arguments and input that have Claude Code list its models and exit, asking no model anything.
     static let listModelsArguments = [
         "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--tools", "",
         "--strict-mcp-config", "--disable-slash-commands", "--no-session-persistence",
@@ -61,29 +246,24 @@ public actor ClaudeCodeHarness: WarmSessionHarness {
 
     // MARK: - Variables
 
+    public nonisolated let kind: HarnessKind = .claudeCode
+    public nonisolated let offers = HarnessOffers()
     private let executablePath: String
     private let ohmBinaryPath: String
     private let ohmMCPBaseArgs: [String]
     private let idleTimeoutSeconds: TimeInterval
     private let extraEnvironment: [String: String]
     var warm: WarmSessionState<WarmSession>
-    /// The session a later run can go on with, once Claude Code has saved one.
     public private(set) var lastSessionID: String?
 
-    public func canResumeSession(sessionID: UUID) async -> Bool {
-        warm.savedSessionIDs[sessionID] != nil
-    }
+    public func canResumeSession(sessionID: UUID) async -> Bool { warm.savedSessionIDs[sessionID] != nil }
 
     // MARK: - Initializers
 
     public init(
-        executablePath: String,
-        ohmBinaryPath: String = "ohm",
-        ohmMCPBaseArgs: [String] = ["mcp"],
-        idleTimeoutSeconds: TimeInterval = 180.0,
-        warmIdleTimeoutSeconds: TimeInterval = 600.0,
-        spareWarmIdleTimeoutSeconds: TimeInterval = 90.0,
-        extraEnvironment: [String: String] = [:]
+        executablePath: String, ohmBinaryPath: String = "ohm", ohmMCPBaseArgs: [String] = ["mcp"],
+        idleTimeoutSeconds: TimeInterval = 180.0, warmIdleTimeoutSeconds: TimeInterval = 600.0,
+        spareWarmIdleTimeoutSeconds: TimeInterval = 90.0, extraEnvironment: [String: String] = [:]
     ) {
         self.executablePath = executablePath
         self.ohmBinaryPath = ohmBinaryPath
@@ -121,7 +301,7 @@ public actor ClaudeCodeHarness: WarmSessionHarness {
         let resumeID = resumeID(for: request)
 
         return AsyncStream { continuation in
-            let task = Task.detached { [weak self] in
+            self.warm.streamTask = Task.detached { [weak self] in
                 guard let self else {
                     resumed?.end()
                     continuation.finish()
@@ -144,12 +324,9 @@ public actor ClaudeCodeHarness: WarmSessionHarness {
                     await self.finishTurn(generation: generation, with: .failed(message: reason), on: continuation)
                 }
             }
-            self.warm.streamTask = task
         }
     }
 
-    /// Runs the turn in a process that stays for the next one, `resumed` or a new one. Answers false when that
-    /// process can't take the turn, so it runs by itself instead.
     private nonisolated func runPersistentTurn(
         _ original: HarnessRequest, key: WarmKey, resumed: WarmSession?, resumeID savedResumeID: String?,
         generation: Int, continuation: AsyncStream<HarnessEvent>.Continuation
@@ -239,7 +416,6 @@ public actor ClaudeCodeHarness: WarmSessionHarness {
         return false
     }
 
-    /// Runs the turn in a process that ends with it.
     private nonisolated func runOneShotTurn(
         _ request: HarnessRequest, generation: Int, continuation: AsyncStream<HarnessEvent>.Continuation
     ) async throws {
@@ -278,7 +454,6 @@ public actor ClaudeCodeHarness: WarmSessionHarness {
         await clearStreamTask(generation: generation)
     }
 
-    /// Answers Claude Code when `line` asks whether it may use a tool of its own.
     private nonisolated func answersQuestion(
         in line: Data, from child: SubprocessLifecycle.PersistentChild, for request: HarnessRequest,
         clock: ActivityClock
@@ -300,10 +475,8 @@ public actor ClaudeCodeHarness: WarmSessionHarness {
             ? ["behavior": "allow", "updatedInput": input]
             : ["behavior": "deny", "message": "The user didn't allow this. Don't try it another way."]
         _ = SubprocessLifecycle.writeJSONLine(
-            [
-                "type": "control_response",
-                "response": ["subtype": "success", "request_id": id, "response": answer],
-            ], to: child.inWriteFD)
+            ["type": "control_response", "response": ["subtype": "success", "request_id": id, "response": answer]],
+            to: child.inWriteFD)
         return true
     }
 
@@ -320,7 +493,6 @@ public actor ClaudeCodeHarness: WarmSessionHarness {
         return .failed(message: formatErrorMessage(output.rawTail ?? stderr?.annotate(reason) ?? reason))
     }
 
-    /// Notes that Claude Code keeps the session, which has the name Ohm gave it until a `/clear` starts another.
     private func markSessionSaved(_ id: UUID, as name: String? = nil) {
         let name = name ?? warm.savedSessionIDs[id] ?? id.uuidString
         warm.savedSessionIDs[id] = name
@@ -330,18 +502,13 @@ public actor ClaudeCodeHarness: WarmSessionHarness {
     // MARK: - Actions - Spawning & Arguments
 
     static func makeMCPConfig(
-        ohmPath: String,
-        baseMCPArgs: [String],
-        request: HarnessRequest,
+        ohmPath: String, baseMCPArgs: [String], request: HarnessRequest,
         writer: (String, [String], String, String?) throws -> (URL, URL) = writeMCPConfig
     ) throws -> (URL?, String?) {
-        guard let socketPath = request.mcpSocketPath else {
-            return (nil, nil)
-        }
+        guard let socketPath = request.mcpSocketPath else { return (nil, nil) }
         guard !socketPath.isEmpty else {
             throw CocoaError(
-                .fileWriteInvalidFileName,
-                userInfo: [NSLocalizedDescriptionKey: "Ohm MCP socket path is empty"])
+                .fileWriteInvalidFileName, userInfo: [NSLocalizedDescriptionKey: "Ohm MCP socket path is empty"])
         }
         let (dir, configFile) = try writer(ohmPath, baseMCPArgs, socketPath, request.mcpNonce)
         return (dir, configFile.path)
@@ -352,12 +519,10 @@ public actor ClaudeCodeHarness: WarmSessionHarness {
     ) async throws -> WarmSession? {
         guard let session = try spawnSession(for: request, key: key, resumeID: resumeID) else { return nil }
         await recordSpawn(pid: session.child.pid)
-        // Claude Code goes on in a saved session with the instructions it first had.
         if (resumeID ?? "").isEmpty { await noteTold(request) }
         return session
     }
 
-    /// Starts a process that takes turns on its stdin, or answers nil when it doesn't start.
     private nonisolated func spawnSession(
         for request: HarnessRequest, key: WarmKey, resumeID: String?
     ) throws -> WarmSession? {
@@ -373,7 +538,6 @@ public actor ClaudeCodeHarness: WarmSessionHarness {
             if let configDirectory { SubprocessLifecycle.removePrivateTempDir(configDirectory) }
             return nil
         }
-        // Its answer lists Claude Code's commands. Claude Code itself keeps to the person's setting for suggestions.
         _ = SubprocessLifecycle.writeJSONLine(
             [
                 "type": "control_request", "request_id": "offers",
@@ -382,15 +546,12 @@ public actor ClaudeCodeHarness: WarmSessionHarness {
         return WarmSession(key: key, child: child, configDirectory: configDirectory)
     }
 
-    /// Claude Code runs a command only when it is all of the message's last part.
     static func content(of request: HarnessRequest) -> Any {
         guard let command = request.commandParts else { return request.userMessageForPersistentTurn }
         return [command.context, command.words].compactMap { $0.map { ["type": "text", "text": $0] } }
     }
 
-    nonisolated func offer(
-        in message: [String: Any], from _: SubprocessLifecycle.PersistentChild
-    ) -> HarnessOffer? {
+    nonisolated func offer(in message: [String: Any], from _: SubprocessLifecycle.PersistentChild) -> HarnessOffer? {
         switch (message["type"] as? String, message["subtype"] as? String) {
         case ("prompt_suggestion", _): return .suggestion(from: message["suggestion"] as? String)
         case ("system", "commands_changed"): return .commands(from: message["commands"] as? [[String: Any]] ?? [])
@@ -402,34 +563,18 @@ public actor ClaudeCodeHarness: WarmSessionHarness {
     }
 
     static func isRecognizedSessionEvent(line: Data) -> Bool {
-        guard let obj = try? JSONSerialization.jsonObject(with: line) as? [String: Any] else {
-            return false
-        }
-        if let type = obj["type"] as? String, recognizedSessionEventTypes.contains(type) {
-            return true
-        }
-        if let sessionID = (obj["session_id"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
-            !sessionID.isEmpty
-        {
-            return true
-        }
-        return false
+        guard let obj = try? JSONSerialization.jsonObject(with: line) as? [String: Any] else { return false }
+        if let type = obj["type"] as? String, recognizedSessionEventTypes.contains(type) { return true }
+        return !((obj["session_id"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "").isEmpty
     }
 
     static func isResumeNotFoundError(_ message: String) -> Bool {
         let lower = message.lowercased()
-        return lower.contains("no conversation found")
-            || lower.contains("conversation not found")
-            || lower.contains("no session found")
-            || lower.contains("session not found")
-            || lower.contains("could not find session")
+        return resumeNotFoundNeedles.contains(where: lower.contains)
     }
 
-    /// Reads one line of output, handing on what it says. Answers whether it ends the turn.
     private static func processLine(
-        _ line: Data,
-        output: inout TurnOutput,
-        continuation: AsyncStream<HarnessEvent>.Continuation,
+        _ line: Data, output: inout TurnOutput, continuation: AsyncStream<HarnessEvent>.Continuation,
         hears: ([String: Any]) -> Bool = { _ in false }
     ) -> Bool {
         guard let obj = try? JSONSerialization.jsonObject(with: line) as? [String: Any] else {
@@ -447,11 +592,10 @@ public actor ClaudeCodeHarness: WarmSessionHarness {
                 }
             case .failed(let message):
                 if output.failure == nil { output.failure = message }
+            case .textDelta, .reasoningDelta, .toolCallStarted:
+                output.sawOutput = true
+                continuation.yield(event)
             default:
-                switch event {
-                case .textDelta, .reasoningDelta, .toolCallStarted: output.sawOutput = true
-                default: break
-                }
                 continuation.yield(event)
             }
         }
@@ -459,71 +603,50 @@ public actor ClaudeCodeHarness: WarmSessionHarness {
     }
 
     public static func buildArguments(
-        executablePath: String,
-        request: HarnessRequest,
-        mcpConfigPath: String?,
-        inputFormatStreamJSON: Bool = false,
-        overrideResumeID: String? = nil
+        executablePath: String, request: HarnessRequest, mcpConfigPath: String?,
+        inputFormatStreamJSON: Bool = false, overrideResumeID: String? = nil
     ) -> [String] {
-        var args: [String] = [executablePath, "-p", "--output-format", "stream-json"]
-        if inputFormatStreamJSON {
-            args.append(contentsOf: ["--input-format", "stream-json"])
-        }
-        args.append(contentsOf: [
-            "--verbose",
-            "--include-partial-messages",
-            "--effort", request.reasoningEffort.claudeFlag,
+        var args = [executablePath, "-p", "--output-format", "stream-json"]
+        if inputFormatStreamJSON { args += ["--input-format", "stream-json"] }
+        args += [
+            "--verbose", "--include-partial-messages", "--effort", request.reasoningEffort.claudeFlag,
             "--settings", settings(for: request),
-        ])
+        ]
         if let resume = overrideResumeID ?? request.resumeSessionID, !resume.isEmpty {
-            args.append(contentsOf: ["--resume", resume])
+            args += ["--resume", resume]
         } else {
-            args.append(contentsOf: ["--session-id", request.sessionID.uuidString])
+            args += ["--session-id", request.sessionID.uuidString]
         }
-        if let model = request.model, !model.isEmpty {
-            args.append(contentsOf: ["--model", model])
-        }
+        if let model = request.model, !model.isEmpty { args += ["--model", model] }
         let hasMCP = !(mcpConfigPath ?? "").isEmpty
         let instructions =
             inputFormatStreamJSON ? request.staticResolvedSystemInstructions : request.resolvedSystemInstructions
         if let instructions, !instructions.isEmpty {
-            args.append(contentsOf: [
-                request.usesLeanProfile ? "--system-prompt" : "--append-system-prompt", instructions,
-            ])
+            args += [request.usesLeanProfile ? "--system-prompt" : "--append-system-prompt", instructions]
         }
         if let mcpConfigPath, !mcpConfigPath.isEmpty {
-            args.append(contentsOf: ["--mcp-config", mcpConfigPath, "--strict-mcp-config"])
+            args += ["--mcp-config", mcpConfigPath, "--strict-mcp-config"]
         }
         let mode = request.effectivePermissionMode
         if mode == .fullAccess {
-            args.append(contentsOf: ["--permission-mode", "bypassPermissions"])
-            if let cwd = request.workingDirectory, !cwd.path.isEmpty {
-                args.append(contentsOf: ["--add-dir", cwd.path])
-            }
+            args += ["--permission-mode", "bypassPermissions"]
+            if let cwd = request.workingDirectory, !cwd.path.isEmpty { args += ["--add-dir", cwd.path] }
         } else {
-            // Only a process that takes turns on its stdin can ask there.
             let asks = mode == .askInFolder && inputFormatStreamJSON
             let tools = mode == .guardMode ? [] : ["Read", "Glob", "Grep"] + (asks ? changingTools : [])
-            if hasMCP { args.append(contentsOf: ["--allowedTools", "mcp__ohm__*"]) }
-            args.append(contentsOf: ["--tools", tools.joined(separator: ","), "--disable-slash-commands"])
+            if hasMCP { args += ["--allowedTools", "mcp__ohm__*"] }
+            args += ["--tools", tools.joined(separator: ","), "--disable-slash-commands"]
             if !hasMCP { args.append("--strict-mcp-config") }
-            if mode != .guardMode { args.append(contentsOf: ["--permission-mode", "default"]) }
-            if asks { args.append(contentsOf: ["--permission-prompt-tool", "stdio"]) }
+            if mode != .guardMode { args += ["--permission-mode", "default"] }
+            if asks { args += ["--permission-prompt-tool", "stdio"] }
         }
-        if !request.persistSession && request.resumeSessionID == nil {
-            args.append("--no-session-persistence")
-        }
-        if !inputFormatStreamJSON {
-            args.append(contentsOf: ["--", request.prompt])
-        }
+        if !request.persistSession && request.resumeSessionID == nil { args.append("--no-session-persistence") }
+        if !inputFormatStreamJSON { args += ["--", request.prompt] }
         return args
     }
 
-    /// The settings Ohm starts Claude Code with. In a folder, asking outranks any rule that would let a change through,
-    /// and no hook runs what nobody was asked about.
     private static func settings(for request: HarnessRequest) -> String {
         var settings: [String: Any] = ["fastMode": request.fastMode, "showThinkingSummaries": true]
-        // Its own instructions have these, and more of them than Claude Code reads.
         if let files = request.folderInstructions?.ruleFiles, !files.isEmpty { settings["claudeMdExcludes"] = files }
         if [.readFolder, .askInFolder].contains(request.effectivePermissionMode) {
             settings["disableAllHooks"] = true
@@ -532,54 +655,30 @@ public actor ClaudeCodeHarness: WarmSessionHarness {
         return OhmJSON.string(settings)
     }
 
-    /// Child environment. Guard browser turns skip user CLAUDE.md and auto-memory so no user-global memory
-    /// leaks into Guard or Private Space turns.
+    /// Child environment. Lean turns skip user CLAUDE.md and auto-memory so no user-global memory leaks in.
     static func environment(
-        for request: HarnessRequest,
-        extraEnvironment: [String: String] = [:],
-        base: [String: String]? = nil
+        for request: HarnessRequest, extraEnvironment: [String: String] = [:], base: [String: String]? = nil
     ) -> [String: String] {
         var env = SubprocessLifecycle.loginEnvironment(base: base, nonce: request.mcpNonce)
-        for (key, value) in extraEnvironment {
-            env[key] = value
-        }
+        for (key, value) in extraEnvironment { env[key] = value }
         if request.mcpSocketPath != nil {
             env["ENABLE_TOOL_SEARCH"] = "false"
-            // A tool call can wait a day for the person's answer.
             env["MCP_TOOL_TIMEOUT"] = "86400000"
         }
         if request.usesLeanProfile {
             env["CLAUDE_CODE_DISABLE_CLAUDE_MDS"] = "1"
             env["CLAUDE_CODE_DISABLE_AUTO_MEMORY"] = "1"
         }
-        if request.reasoningEffort == .off {
-            env["MAX_THINKING_TOKENS"] = "0"
-        }
+        if request.reasoningEffort == .off { env["MAX_THINKING_TOKENS"] = "0" }
         return env
     }
 
-    // MARK: - Actions - Model List
+    // MARK: - Actions - Model List & Diagnostics
 
-    /// The models Claude Code offers this account, from its answer to `listModelsInput`.
     static func listedModels(from output: String) -> [HarnessListedModel] {
-        struct Answer: Decodable {
-            struct Outer: Decodable { let response: Inner? }
-            struct Inner: Decodable { let models: [Model]? }
-            struct Model: Decodable {
-                let value: String
-                let resolvedModel: String?
-                let displayName: String?
-                let description: String?
-                let supportedEffortLevels: [String]?
-                let supportsThinkingOff: Bool?
-                let supportsFastMode: Bool?
-            }
-            let response: Outer?
-        }
         let models = output.split(whereSeparator: \.isNewline).lazy.compactMap {
-            try? JSONDecoder().decode(Answer.self, from: Data($0.utf8)).response?.response?.models
+            try? modelListDecoder.decode(ModelListAnswer.self, from: Data($0.utf8)).response?.response?.models
         }.first
-        // "default" repeats one of the others. A description reads "Name 5.5 · What it is for".
         return (models ?? []).filter { $0.value != "default" }.map { model in
             let parts = (model.description ?? "").components(separatedBy: " · ")
             let name = parts.count > 1 ? parts[0] : model.displayName ?? model.value
@@ -591,299 +690,77 @@ public actor ClaudeCodeHarness: WarmSessionHarness {
         }
     }
 
-    // MARK: - Actions - Stream Parsing
-
-    /// What a turn has printed so far.
-    struct TurnOutput {
-        var finalText = ""
-        fileprivate var work = AgentWorkReader()
-        fileprivate var sawOutput = false
-        fileprivate var resolvedModel: String?
-        fileprivate var failure: String?
-        private var wasCleared = false
-        /// The session Claude Code went on in after it cleared this one.
-        fileprivate var nextSessionID: String?
-        /// The last line that wasn't JSON, which says why Claude Code stopped.
-        fileprivate var rawTail: String?
-        private var toolNames: [String: String] = [:]
-        private var suppressedToolUseIDs: Set<String> = []
-        private var sawThinkingDelta = false
-        /// Whether a thought came before, which the next one starts a paragraph after.
-        private var hasThought = false
-
-        mutating func events(from obj: [String: Any]) -> [HarnessEvent] {
-            let type = (obj["type"] as? String) ?? ""
-
-            if type == "system",
-                (obj["subtype"] as? String) == "init",
-                let modelID = (obj["model"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
-                !modelID.isEmpty
-            {
-                return [.modelResolved(modelID)]
-            }
-
-            if type == "system", obj["subtype"] as? String == "compact_boundary" {
-                let id = obj["uuid"] as? String ?? UUID().uuidString
-                return [
-                    .toolCallStarted(name: "compact", callID: id),
-                    .toolCallFinished(name: "compact", callID: id, isError: false),
-                ]
-            }
-
-            let deltaObj: [String: Any]? =
-                if type == "content_block_delta" {
-                    obj["delta"] as? [String: Any]
-                } else if type == "stream_event",
-                    let event = obj["event"] as? [String: Any],
-                    (event["type"] as? String) == "content_block_delta"
-                {
-                    event["delta"] as? [String: Any]
-                } else {
-                    nil
-                }
-            if let deltaObj {
-                if let thinking = deltaObj["thinking"] as? String, !thinking.isEmpty {
-                    let starts = hasThought && !sawThinkingDelta
-                    (sawThinkingDelta, hasThought) = (true, true)
-                    return [.reasoningDelta(starts ? "\n\n" + thinking : thinking)]
-                }
-                if let text = deltaObj["text"] as? String, !text.isEmpty {
-                    finalText.append(text)
-                    return [.textDelta(text)]
-                }
-            }
-
-            if type == "assistant",
-                let message = obj["message"] as? [String: Any],
-                let content = message["content"] as? [[String: Any]]
-            {
-                let isSubagentMessage = (obj["parent_tool_use_id"] as? String).map { !$0.isEmpty } ?? false
-                let resolvedModel =
-                    isSubagentMessage
-                    ? nil
-                    : (message["model"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
-
-                var out: [HarnessEvent] = []
-                if !sawThinkingDelta {
-                    let thinking = content.compactMap { item -> String? in
-                        guard (item["type"] as? String) == "thinking" else { return nil }
-                        let val = (item["thinking"] as? String) ?? (item["text"] as? String)
-                        return (val?.isEmpty == false) ? val : nil
-                    }.joined()
-                    if !thinking.isEmpty { out.append(.reasoningDelta(thinking)) }
-                }
-                sawThinkingDelta = false
-
-                let toolUses: [(id: String, name: String, input: [String: Any]?)] = content.compactMap { item in
-                    guard (item["type"] as? String) == "tool_use", let name = item["name"] as? String else {
-                        return nil
-                    }
-                    return ((item["id"] as? String) ?? UUID().uuidString, name, item["input"] as? [String: Any])
-                }
-                var visibleToolUses: [(id: String, canonicalName: String, input: [String: Any]?)] = []
-                for call in toolUses {
-                    let canonicalName = HarnessToolKind.canonicalOhmToolName(call.name)
-                    let loweredName = canonicalName.lowercased()
-                    if loweredName == "toolsearch" {
-                        suppressedToolUseIDs.insert(call.id)
-                    } else {
-                        let normalizedName =
-                            (loweredName == "todowrite" || loweredName == "todo_write")
-                            ? "TodoWrite" : canonicalName
-                        visibleToolUses.append((call.id, normalizedName, call.input))
-                    }
-                }
-                guard toolUses.isEmpty else {
-                    finalText = ""
-                    for call in visibleToolUses {
-                        toolNames[call.id] = call.canonicalName
-                        out.append(.toolCallStarted(name: call.canonicalName, callID: call.id))
-                        let detail = ClaudeCodeHarness.toolDetail(name: call.canonicalName, input: call.input)
-                        out.append(
-                            .toolCallDetail(
-                                callID: call.id, kind: detail.kind, target: detail.target, count: detail.count,
-                                intent: HarnessToolKind.intent(in: call.input)))
-                    }
-                    if let resolvedModel, !resolvedModel.isEmpty { out.append(.modelResolved(resolvedModel)) }
-                    return out
-                }
-                let text = content.compactMap { ($0["type"] as? String) == "text" ? $0["text"] as? String : nil }
-                    .joined()
-                if finalText.isEmpty, !text.isEmpty {
-                    finalText = text
-                    out.append(.textDelta(text))
-                }
-                if let resolvedModel, !resolvedModel.isEmpty { out.append(.modelResolved(resolvedModel)) }
-                return out
-            }
-
-            if type == "user",
-                let content = (obj["message"] as? [String: Any])?["content"] as? [[String: Any]]
-            {
-                return content.compactMap { item in
-                    guard (item["type"] as? String) == "tool_result" else { return nil }
-                    let callID = (item["tool_use_id"] as? String) ?? ""
-                    if suppressedToolUseIDs.remove(callID) != nil {
-                        return nil
-                    }
-                    let isError = (item["is_error"] as? Bool) ?? false
-                    return .toolCallFinished(
-                        name: toolNames.removeValue(forKey: callID) ?? "tool", callID: callID, isError: isError,
-                        failure: isError ? HarnessEvent.failureText(item["content"]) : nil)
-                }
-            }
-
-            if type == "conversation_reset" { wasCleared = true }
-
-            if type == "result" {
-                if wasCleared { nextSessionID = obj["session_id"] as? String }
-                var events: [HarnessEvent] = []
-                let resultText = obj["result"] as? String ?? ""
-                let isError = (obj["is_error"] as? Bool) == true
-                if !isError, !resultText.isEmpty {
-                    if finalText.isEmpty { events.append(.textDelta(resultText)) }
-                    finalText = resultText
-                }
-                if let costUSD = obj["total_cost_usd"] as? Double {
-                    let usage = obj["usage"] as? [String: Any]
-                    let inputTokens = ["input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens"]
-                        .reduce(0) { $0 + ((usage?[$1] as? Int) ?? 0) }
-                    events.append(
-                        .usage(
-                            inputTokens: inputTokens, outputTokens: (usage?["output_tokens"] as? Int) ?? 0,
-                            costMicros: Int64((costUSD * 1_000_000.0).rounded())))
-                }
-                if isError {
-                    let errors = (obj["errors"] as? [String] ?? []).joined(separator: "; ")
-                    let fallback = ClaudeCodeHarness.resultErrorFallback(subtype: obj["subtype"] as? String)
-                    let raw = [resultText, errors].first { !$0.isEmpty } ?? fallback
-                    events.append(.failed(message: ClaudeCodeHarness.formatErrorMessage(raw)))
-                }
-                return events
-            }
-
-            if type == "error", let msg = (obj["error"] as? [String: Any])?["message"] as? String {
-                return [.failed(message: ClaudeCodeHarness.formatErrorMessage(msg))]
-            }
-            return []
-        }
-    }
-
     static func isAuthError(_ message: String) -> Bool {
         let lower = message.lowercased()
-        return lower.contains("please run /login")
-            || lower.contains("not logged in")
-            || lower.contains("invalid api key")
-            || lower.contains("api key is invalid")
-            || lower.contains("invalid x-api-key")
-            || lower.contains("authentication_error")
-            || lower.contains("authentication required")
-            || lower.contains("not authenticated")
-            || lower.contains("unauthenticated")
-            || lower.contains("oauth token has expired")
-            || lower.contains("oauth token revoked")
-            || lower.contains("failed to refresh oauth token")
+        return authErrorNeedles.contains(where: lower.contains)
     }
 
     static func formatErrorMessage(_ message: String) -> String {
-        if isAuthError(message) {
-            return "Sign in to Claude Code with `claude auth login` or check Settings → Providers."
-        }
-        return message
+        isAuthError(message)
+            ? "Sign in to Claude Code with `claude auth login` or check Settings → Providers." : message
     }
 
     static func resultErrorFallback(subtype: String?) -> String {
         switch subtype?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
-        case "error_max_turns":
-            return "Claude Code reached the maximum number of tool steps before finishing."
-        case "error_during_execution":
-            return "Claude Code hit an error while running the turn."
-        case "error_max_budget_usd":
-            return "Claude Code reached the configured spending limit for this turn."
+        case "error_max_turns": "Claude Code reached the maximum number of tool steps before finishing."
+        case "error_during_execution": "Claude Code hit an error while running the turn."
+        case "error_max_budget_usd": "Claude Code reached the configured spending limit for this turn."
         case "error_max_structured_output_retries":
-            return "Claude Code could not produce a valid structured response after retrying."
+            "Claude Code could not produce a valid structured response after retrying."
         case let raw? where !raw.isEmpty:
-            return "Claude Code turn ended with \(raw.replacingOccurrences(of: "_", with: " "))."
-        default:
-            return "Claude Code turn ended with an error."
+            "Claude Code turn ended with \(raw.replacingOccurrences(of: "_", with: " "))."
+        default: "Claude Code turn ended with an error."
         }
     }
 
     static func toolDetail(name: String, input: [String: Any]?) -> (kind: HarnessToolKind, target: String?, count: Int?)
     {
+        func extract(_ keys: [String]) -> (target: String?, count: Int?) {
+            HarnessToolKind.extractTarget(from: input, keys: keys)
+        }
         let lower = name.lowercased()
         if let mcpKind = HarnessToolKind.ohmToolKind(for: name) ?? (lower.hasPrefix("mcp__") ? .mcp : nil) {
-            let extracted = HarnessToolKind.extractTarget(
-                from: input, keys: ["url", "urls", "file_path", "path", "query", "selector"])
-            return (mcpKind, extracted.target, extracted.count)
+            let found = extract(["url", "urls", "file_path", "path", "query", "selector"])
+            return (mcpKind, found.target, found.count)
         }
+        if let spec = toolTargets[lower] { return (spec.0, extract(spec.1).target, nil) }
         switch lower {
-        case "read", "view", "read_file", "view_file":
-            return (
-                .read, HarnessToolKind.extractTarget(from: input, keys: ["file_path", "path", "target_file"]).target,
-                nil
-            )
         case "edit", "write", "multiedit", "notebookedit", "edit_file", "write_file":
-            let primaryPath = HarnessToolKind.extractTarget(
-                from: input, keys: ["file_path", "path", "notebook_path", "target_file"]
-            ).target
+            let primary = extract(["file_path", "path", "notebook_path", "target_file"]).target
             var firstEditPath: String?
             var distinctFiles = Set<String>()
-            if let primaryPath { distinctFiles.insert(primaryPath) }
+            if let primary { distinctFiles.insert(primary) }
             for edit in (input?["edits"] as? [[String: Any]]) ?? [] {
-                if let editPath = HarnessToolKind.extractTarget(
-                    from: edit, keys: ["file_path", "path", "target_file"]
-                ).target {
-                    if firstEditPath == nil { firstEditPath = editPath }
-                    distinctFiles.insert(editPath)
+                if let path = HarnessToolKind.extractTarget(from: edit, keys: ["file_path", "path", "target_file"])
+                    .target
+                {
+                    if firstEditPath == nil { firstEditPath = path }
+                    distinctFiles.insert(path)
                 }
             }
-            return (.edit, primaryPath ?? firstEditPath, distinctFiles.count > 1 ? distinctFiles.count : nil)
+            return (.edit, primary ?? firstEditPath, distinctFiles.count > 1 ? distinctFiles.count : nil)
         case "bash", "execute_command", "run_command":
-            let cmd = HarnessToolKind.extractTarget(from: input, keys: ["command", "cmd"]).target
-            return (.command, cmd.flatMap(HarnessToolKind.firstProgramToken), nil)
-        case "grep", "glob", "grep_search", "find_by_name":
-            return (
-                .codeSearch,
-                HarnessToolKind.extractTarget(from: input, keys: ["pattern", "glob", "query", "path"]).target, nil
-            )
-        case "websearch", "web_search", "search_web":
-            return (.webSearch, HarnessToolKind.extractTarget(from: input, keys: ["query"]).target, nil)
-        case "webfetch", "web_fetch", "read_url_content":
-            return (.fetch, HarnessToolKind.extractTarget(from: input, keys: ["url"]).target, nil)
-        case "todowrite", "todo_write":
-            return (.reasoning, nil, nil)
-        case "task", "agent", "invoke_subagent":
-            return (
-                .agent,
-                HarnessToolKind.extractTarget(from: input, keys: ["description", "subagent_type", "role"]).target,
-                nil
-            )
+            return (.command, extract(["command", "cmd"]).target.flatMap(HarnessToolKind.firstProgramToken), nil)
+        case "todowrite", "todo_write": return (.reasoning, nil, nil)
         default:
-            let fallback = HarnessToolKind.extractTarget(from: input, keys: ["file_path", "path", "url", "query"])
+            let fallback = extract(["file_path", "path", "url", "query"])
             return (.other, fallback.target, fallback.count)
         }
     }
 
     static func writeMCPConfig(
-        ohmBinaryPath: String,
-        ohmMCPBaseArgs: [String] = ["mcp"],
-        socketPath: String,
-        nonce: String?
+        ohmBinaryPath: String, ohmMCPBaseArgs: [String] = ["mcp"], socketPath: String, nonce: String?
     ) throws -> (URL, URL) {
         let dir = try SubprocessLifecycle.makePrivateTempDir(prefix: "ohm-claude-mcp")
         var mcpArgs = ohmMCPBaseArgs + ["--socket", socketPath]
         var env: [String: String] = [:]
         if let nonce, !nonce.isEmpty {
             env["OHM_MCP_NONCE"] = nonce
-            mcpArgs.append(contentsOf: ["--nonce", nonce])
+            mcpArgs += ["--nonce", nonce]
         }
-        let payload: [String: Any] = [
-            "mcpServers": ["ohm": ["command": ohmBinaryPath, "args": mcpArgs, "env": env]]
-        ]
+        let payload: [String: Any] = ["mcpServers": ["ohm": ["command": ohmBinaryPath, "args": mcpArgs, "env": env]]]
         let data = try JSONSerialization.data(
             withJSONObject: payload, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes])
-        let fileURL = try SubprocessLifecycle.writePrivateFile(data, named: "mcp-config.json", in: dir)
-        return (dir, fileURL)
+        return (dir, try SubprocessLifecycle.writePrivateFile(data, named: "mcp-config.json", in: dir))
     }
 }

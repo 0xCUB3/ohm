@@ -325,6 +325,7 @@ internal sealed class NativeWorkspaceImport {
         while (pending.TryPop(out var id))
             if (byId.TryGetValue(id, out var f) && f.ParentId is { } parent && required.Add(parent)) pending.Push(parent);
         Dictionary<Guid, Guid> mapping = [];
+        var usedFolderIds = folders.Select(f => f.Id).ToHashSet();
         foreach (var folder in FolderTree.RepairPreorder(sourceFolders).Where(f => required.Contains(f.Id))) {
             var original = byId[folder.Id];
             Guid? parent = folder.ParentId is { } p && mapping.TryGetValue(p, out var mapped) ? mapped : null;
@@ -333,7 +334,7 @@ internal sealed class NativeWorkspaceImport {
             if (match is not null) { mapping[folder.Id] = match.Id; continue; }
             if (folders.Count >= MaximumFolders) continue;
             var identity = folder.Id;
-            while (folders.Any(f => f.Id == identity)) identity = ids.Next();
+            while (!usedFolderIds.Add(identity)) identity = ids.Next();
             folders.Add(original with {
                 Id = identity,
                 ParentId = parent,
@@ -394,11 +395,12 @@ internal sealed class NativeWorkspaceImport {
         var held = isNew ? [] : destination.State.SplitGroups.ToList();
         var sources = input.State.SplitGroups.GroupBy(split => split.Id).ToDictionary(group => group.Key, group => group.First());
         Dictionary<Guid, Guid> identities = [];
+        var usedSplitIds = held.Select(split => split.Id).ToHashSet();
         Guid? Mapped(Guid? id) {
             if (id is not { } source || !sources.ContainsKey(source)) return null;
             if (identities.TryGetValue(source, out var mapped)) return mapped;
             var identity = source;
-            while (held.Any(split => split.Id == identity) || identities.ContainsValue(identity)) identity = ids.Next();
+            while (!usedSplitIds.Add(identity)) identity = ids.Next();
             return identities[source] = identity;
         }
         var asked = edited.Select(tab => Mapped(tab.SplitGroupId)).ToArray();
@@ -443,9 +445,15 @@ internal sealed class NativeWorkspaceImport {
         // Repair may replace colliding identities and move a Sub-Space beside
         // its primary, so hints and origins travel by where each Space went.
         var shown = new List<(int Space, int Tab)>();
-        for (int si = 0; si < spaces.Count; si++)
-            if (spaces[si].ShownTab is { } tab && spaces[si].State.Tabs.Select(t => t.Id).ToList().IndexOf(tab) is var ti and >= 0)
-                shown.Add((si, ti));
+        for (int si = 0; si < spaces.Count; si++) {
+            if (spaces[si].ShownTab is not { } tab) continue;
+            var tabs = spaces[si].State.Tabs;
+            for (int ti = 0; ti < tabs.Count; ti++)
+                if (tabs[ti].Id == tab) {
+                    shown.Add((si, ti));
+                    break;
+                }
+        }
         var before = spaces.Select(space => space.State).ToArray();
         var imported = session with {
             Spaces = before,

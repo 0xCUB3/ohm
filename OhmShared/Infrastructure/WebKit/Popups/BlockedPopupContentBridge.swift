@@ -7,65 +7,79 @@ import WebKit
 /// `WKUIDelegate`, where `BrowserPopupCoordinator` preserves opener semantics.
 @MainActor
 enum BrowserBlockedPopupContentBridge {
+    // MARK: - Static Variables
+
     static let messageHandlerName = "ohmBlockedPopup"
-    static let contentWorld = WKContentWorld.page
+    static let contentWorld = WKContentWorld.ohm
+
+    private static let relay = WebKitScriptMessageRelay(
+        messageHandlerName: messageHandlerName,
+        eventPrefix: "ohm-popup",
+        installedFlag: "__ohmBlockedPopupRelayInstalled",
+        pageQueueLimit: 4,
+        source: source
+    )
+
+    // MARK: - Actions
 
     static func install(
         in userContentController: WKUserContentController,
         receive: @escaping @MainActor (WKScriptMessage) -> Void
     ) -> BrowserScriptMessageProxy {
-        let proxy = BrowserScriptMessageProxy(receive: receive)
-        userContentController.add(
-            proxy,
-            contentWorld: contentWorld,
-            name: messageHandlerName
-        )
-        userContentController.addUserScript(
-            WKUserScript(
-                source: source,
-                injectionTime: .atDocumentStart,
-                forMainFrameOnly: true,
-                in: contentWorld
-            )
-        )
-        return proxy
+        relay.install(in: userContentController, receive: receive)
+    }
+
+    static func relaySource(handshakeNonce: String) -> String {
+        relay.relaySource(handshakeNonce: handshakeNonce)
+    }
+
+    static func pageSource(handshakeNonce: String) -> String {
+        relay.pageSource(handshakeNonce: handshakeNonce)
     }
 
     /// The smallest page-world seam capable of seeing WebKit's rejected result.
-    /// A `Proxy` keeps the native callable as the invocation target while
-    /// forwarding every argument, receiver, return value, exception, and
-    /// allowed `WindowProxy` unchanged.
+    /// A standard function wrapper preserves `name`, `length`, arguments,
+    /// receiver, return value, exceptions, and allowed `WindowProxy` values
+    /// without exposing a `Proxy` or page-world message handler.
     static let source = #"""
         (() => {
           "use strict";
-          const nativeOpen = globalThis.open;
           const descriptor = Object.getOwnPropertyDescriptor(globalThis, "open");
-          const handler = globalThis.webkit?.messageHandlers?.ohmBlockedPopup;
-          if (typeof nativeOpen !== "function" || !descriptor || !("value" in descriptor) || !handler) {
+          const nativeOpen = descriptor?.value;
+          if (typeof nativeOpen !== "function" || !descriptor || !("value" in descriptor)) {
             return;
           }
 
-          const documentIdentifier = globalThis.crypto?.randomUUID?.()
-            || `${Date.now()}-${Math.random()}`;
+          __OHM_RELAY_PAGE_HANDSHAKE__
+          const documentIdentifier = randomName();
           let didReport = false;
-          const observedOpen = new Proxy(nativeOpen, {
-            apply(target, receiver, argumentsList) {
-              const hadUserActivation = globalThis.navigator?.userActivation?.isActive === true;
-              const result = Reflect.apply(target, receiver, argumentsList);
-              if (result === null && !hadUserActivation && !didReport) {
-                didReport = true;
-                try {
-                  handler.postMessage({
-                    version: 1,
-                    event: "blocked",
-                    documentIdentifier,
-                    userActivated: false
-                  });
-                } catch (_) {}
-              }
-              return result;
+          startRelay();
+
+          const observedOpen = function open() {
+            const hadUserActivation = globalThis.navigator?.userActivation?.isActive === true;
+            const result = Reflect.apply(nativeOpen, this, arguments);
+            if (result === null && !hadUserActivation && !didReport) {
+              didReport = true;
+              sendToRelay({
+                version: 1,
+                event: "blocked",
+                documentIdentifier,
+                userActivated: false
+              });
             }
-          });
+            return result;
+          };
+
+          if (typeof nativeOpen.length === "number") {
+            try {
+              Object.defineProperty(observedOpen, "length", {
+                value: nativeOpen.length,
+                configurable: true,
+                enumerable: false,
+                writable: false
+              });
+            } catch (_) {}
+          }
 
           try {
             Object.defineProperty(globalThis, "open", {

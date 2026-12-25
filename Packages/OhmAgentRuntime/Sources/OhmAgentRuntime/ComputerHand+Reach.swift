@@ -144,10 +144,13 @@ extension ComputerHand {
         }
         /// Whether what the app does would show by now without the front.
         var isTelling: Bool { isInSight || drawsOnlyAwake != nil }
+        defer { if kind == .menu || kind == .shortcut { opened = .now } }
         return try inOneGo {
             let least = max(!isInSight && drawsOnlyAwake == true ? .awake : .behind, needed[kind] ?? .behind)
             for way in ways where !isVain.contains(skill(way)) {
                 if let taken {
+                    // A control that is gone did what it does, as a folder that opened.
+                    if kind == .press, let element, screen.read(element) == nil { return outcome(taken.method) }
                     if isKnown || !mayRepeat() { break }
                     if !isTelling, try isShown(standing: .front) { return outcome(taken.method) }
                 }
@@ -197,6 +200,17 @@ extension ComputerHand {
         // One that comes forward late has the front to give back too.
         self.stance = stance
         if stance == .awake { screen.wake() } else { try screen.bringForward(for: element) }
+    }
+
+    /// Waits a moment until the app says the same twice, the keyboard's place included.
+    func settle() {
+        var last = look()
+        for _ in 0..<10 {
+            screen.pause(0.04)
+            let now = look()
+            if now.isSaid(in: last), now.focused == last.focused { return }
+            last = now
+        }
     }
 
     /// Whether `condition` holds within `time`, asking less often as it goes by, and whether the app was told to draw
@@ -252,6 +266,6 @@ extension ComputerHand {
     }
 
     private var nothingShown: String {
-        "\(name) took it but shows no change\(stance == .front ? ", in front too" : ""). Look with `screenshot` before you repeat it."
+        "\(name) took it but shows no change\(stance == .front ? ", in front too" : ""). See what changed, or `read` it, before you repeat it."
     }
 }

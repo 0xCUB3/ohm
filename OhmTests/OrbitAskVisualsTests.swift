@@ -348,7 +348,7 @@ final class OrbitAskVisualsTests: XCTestCase {
         let model = OrbitAskVisualModel()
         model.set(drawing("<p>Starting</p>"))
         model.moved(isNear: true, width: 400)
-        try await wait { model.isLive }
+        try await waitUntil("the visual to go live") { model.isLive }
         let page = try XCTUnwrap(model.page)
         show(page.webView)
         model.set(drawing("<p>Finished</p>"))
@@ -370,7 +370,7 @@ final class OrbitAskVisualsTests: XCTestCase {
         for (index, model) in models.enumerated() {
             model.set(drawing(source + "<i>\(index)</i>"))
             model.moved(isNear: true, width: 300)
-            try await wait { model.isLive }
+            try await waitUntil("the visual to go live") { model.isLive }
         }
         XCTAssertLessThanOrEqual(OrbitAskVisualPool.shared.liveCount, OrbitAskVisualPool.limit)
         let last = try XCTUnwrap(models.last)
@@ -383,7 +383,7 @@ final class OrbitAskVisualsTests: XCTestCase {
         again.set(drawing(source + "<i>5</i>"))
         XCTAssertNotNil(again.height)
         again.moved(isNear: true, width: 300)
-        try await wait { again.isLive }
+        try await waitUntil("the visual to come back live") { again.isLive }
         let value = try await run(try XCTUnwrap(again.page), "return document.querySelector('output').textContent")
         XCTAssertEqual(value as? String, "80")
         for model in models + [again] { await model.putAway() }
@@ -443,7 +443,7 @@ final class OrbitAskVisualsTests: XCTestCase {
         let tab = WKWebView(frame: .zero, configuration: configuration)
         show(tab)
         tab.loadFileURL(file, allowingReadAccessTo: file)
-        try await wait { !tab.isLoading && tab.url != nil }
+        try await waitUntil("the tab to finish loading") { !tab.isLoading && tab.url != nil }
         var shown = false
         for _ in 0..<30 {
             if try await tab.find("Shown").matchFound {
@@ -470,11 +470,6 @@ final class OrbitAskVisualsTests: XCTestCase {
                 eventNumber: 1, clickCount: 1, pressure: 1)
             event.map(window.sendEvent)
         }
-    }
-
-    private func wait(_ condition: () -> Bool) async throws {
-        for _ in 0..<200 where !condition() { try await Task.sleep(for: .milliseconds(50)) }
-        XCTAssertTrue(condition())
     }
 
     override func tearDown() async throws {

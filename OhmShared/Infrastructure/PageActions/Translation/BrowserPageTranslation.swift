@@ -264,10 +264,7 @@ final class BrowserPageTranslation {
 
     func documentURLDidChange(from previous: URL?, to next: URL?) {
         // In-document anchors retain their translation; a new route does not.
-        guard
-            previous?.absoluteString.split(separator: "#", maxSplits: 1).first
-                != next?.absoluteString.split(separator: "#", maxSplits: 1).first
-        else { return }
+        guard Self.withoutFragment(previous) != Self.withoutFragment(next) else { return }
         let document = document
         reset()
         // A page that goes somewhere without loading has nobody else to say so.
@@ -275,6 +272,11 @@ final class BrowserPageTranslation {
             guard (try? await Task.sleep(for: Self.routeSettling)) != nil else { return }
             await self?.look(at: document)
         }
+    }
+
+    private static func withoutFragment(_ url: URL?) -> Substring? {
+        guard let string = url?.absoluteString else { return nil }
+        return string[..<(string.firstIndex(of: "#") ?? string.endIndex)]
     }
 
     /// Forgets the document, which another is about to replace.

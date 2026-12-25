@@ -113,19 +113,21 @@ final class BrowserPageTranslationTests: XCTestCase {
         let translator = StandInTranslator()
         let run = Task { await translation.run(using: translator) }
 
-        try await wait { translation.phase == .translated }
+        try await waitUntil("the page to translate") { translation.phase == .translated }
         XCTAssertEqual(translator.prepared, 1)
         let heading = try await text(of: "h1", in: web)
         XCTAssertEqual(heading, "en:Hola mundo")
         _ = try await web.evaluateJavaScript(
             "const added = document.createElement('p'); added.id = 'added'; added.textContent = 'Más noticias'; document.body.append(added); 0"
         )
-        try await wait { try await self.text(of: "#added", in: web) == "en:Más noticias" }
+        try await waitUntil("added content to translate") {
+            try await self.text(of: "#added", in: web) == "en:Más noticias"
+        }
         XCTAssertEqual(translation.phase, .translated)
 
         translation.act()
         await run.value
-        try await wait { try await self.text(of: "#added", in: web) == "Más noticias" }
+        try await waitUntil("added content to restore") { try await self.text(of: "#added", in: web) == "Más noticias" }
         let original = try await text(of: "h1", in: web)
         XCTAssertEqual(original, "Hola mundo")
         XCTAssertEqual(translation.phase, .offered)
@@ -142,7 +144,7 @@ final class BrowserPageTranslationTests: XCTestCase {
 
         XCTAssertEqual(translation.phase, .offered)
         XCTAssertNotNil(translation.problem)
-        try await wait { try await self.text(of: "h1", in: web) == "Hola mundo" }
+        try await waitUntil("the heading to restore") { try await self.text(of: "h1", in: web) == "Hola mundo" }
     }
 
     func testANewDocumentForgetsTheLastOnesTranslation() async throws {
@@ -151,7 +153,7 @@ final class BrowserPageTranslationTests: XCTestCase {
         await translation.look(at: BrowserTranslationDocument(webView: web))
         await translation.start()
         let run = Task { await translation.run(using: StandInTranslator()) }
-        try await wait { translation.phase == .translated }
+        try await waitUntil("the page to translate") { translation.phase == .translated }
 
         translation.reset()
         await run.value
@@ -171,15 +173,6 @@ final class BrowserPageTranslationTests: XCTestCase {
 
     private func text(of selector: String, in web: WKWebView) async throws -> String? {
         try await web.evaluateJavaScript("document.querySelector('\(selector)')?.textContent") as? String
-    }
-
-    private func wait(for condition: @MainActor () async throws -> Bool) async throws {
-        let deadline = ContinuousClock.now + .seconds(10)
-        while ContinuousClock.now < deadline {
-            if try await condition() { return }
-            try await Task.sleep(for: .milliseconds(30))
-        }
-        XCTFail("The translation never got there")
     }
 
     private static let news = """

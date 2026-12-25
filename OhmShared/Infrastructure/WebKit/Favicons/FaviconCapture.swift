@@ -11,379 +11,239 @@ struct BrowserFaviconDiscovery: Equatable, Sendable {
 
 @MainActor
 enum BrowserFaviconCapture {
+    // MARK: - Types
+
+    private struct IconCandidate {
+        let url: URL
+        let priority: Int
+        let maximumSize: Int
+        let documentOrder: Int
+    }
+
+    // MARK: - Static Variables
+
     nonisolated static let maximumByteCount = 128 * 1_024
+    private static let maximumRasterizedPixelSize = 512
+
+    // MARK: - Actions
 
     static func capture(from webView: WKWebView) async -> Data? {
         guard let pageURL = webView.url, isHTTPFamily(pageURL), !Task.isCancelled else { return nil }
+        func isCurrent() -> Bool { webView.url == pageURL && !Task.isCancelled }
 
         let value = try? await webView.callAsyncJavaScript(
-            script,
-            arguments: [:],
-            in: nil,
-            contentWorld: .defaultClient
-        )
+            script, arguments: [:], in: nil, contentWorld: .defaultClient)
         let discovered = discovery(from: value, pageURL: pageURL)
-        guard webView.url == pageURL, !Task.isCancelled else { return nil }
+        guard isCurrent() else { return nil }
+
         var manifestIcons: [URL] = []
         for manifestURL in discovered.manifestURLs {
             guard
                 let manifest = await downloadResource(
-                    manifestURL,
-                    in: webView,
-                    pageURL: pageURL,
-                    userAgent: discovered.userAgent,
-                    maximumByteCount: 1_024 * 1_024,
-                    accept: BrowserFaviconResourceLoader.manifestAccept
-                )
+                    manifestURL, in: webView, pageURL: pageURL, userAgent: discovered.userAgent,
+                    maximumByteCount: 1_024 * 1_024, accept: BrowserFaviconResourceLoader.manifestAccept)
             else { continue }
-            guard webView.url == pageURL, !Task.isCancelled else { return nil }
-            manifestIcons.append(
-                contentsOf: manifestIconURLs(
-                    from: manifest.data,
-                    manifestURL: manifest.url
-                )
-            )
+            guard isCurrent() else { return nil }
+            manifestIcons += manifestIconURLs(from: manifest.data, manifestURL: manifest.url)
         }
-        let fallbackURL = URL(string: "/favicon.ico", relativeTo: pageURL)?
-            .absoluteURL
-        let candidates = prioritizedCandidateURLs(
-            discoveredIconURLs: discovered.iconURLs,
-            manifestIconURLs: manifestIcons,
-            fallbackURL: fallbackURL
-        )
 
+        let candidates = prioritizedCandidateURLs(
+            discoveredIconURLs: discovered.iconURLs, manifestIconURLs: manifestIcons,
+            fallbackURL: URL(string: "/favicon.ico", relativeTo: pageURL)?.absoluteURL)
         var visited: Set<URL> = []
         for candidate in candidates where visited.insert(candidate).inserted {
-            guard webView.url == pageURL, !Task.isCancelled else { return nil }
-            if let data = decodeDataURL(candidate.absoluteString) {
-                if let renderableData = await renderableCandidateData(
-                    data,
-                    mimeType: dataURLMIMEType(candidate.absoluteString),
-                    in: webView
-                ) {
-                    guard webView.url == pageURL, !Task.isCancelled else { return nil }
-                    return renderableData
-                }
-                continue
-            }
-            if let downloadedCandidate = await downloadResource(
-                candidate,
-                in: webView,
-                pageURL: pageURL,
-                userAgent: discovered.userAgent,
-                maximumByteCount: maximumByteCount,
-                accept: BrowserFaviconResourceLoader.iconAccept
-            ), downloadedCandidate.isImage {
-                guard webView.url == pageURL, !Task.isCancelled else { return nil }
-                if let renderableData = await renderableCandidateData(
-                    downloadedCandidate.data,
-                    mimeType: downloadedCandidate.mimeType,
-                    in: webView
-                ) {
-                    guard webView.url == pageURL, !Task.isCancelled else { return nil }
-                    return renderableData
-                }
+            guard isCurrent() else { return nil }
+            let fetched = await fetchCandidate(
+                candidate, in: webView, pageURL: pageURL, userAgent: discovered.userAgent)
+            guard isCurrent() else { return nil }
+            if let fetched,
+                let data = await renderableCandidateData(fetched.data, mimeType: fetched.mimeType, in: webView)
+            {
+                return isCurrent() ? data : nil
             }
         }
         return nil
     }
 
+    private static func fetchCandidate(
+        _ candidate: URL, in webView: WKWebView, pageURL: URL, userAgent: String?
+    ) async -> (data: Data, mimeType: String?)? {
+        if let data = decodeDataURL(candidate.absoluteString) {
+            return (data, dataURLMIMEType(candidate.absoluteString))
+        }
+        let resource = await downloadResource(
+            candidate, in: webView, pageURL: pageURL, userAgent: userAgent,
+            maximumByteCount: maximumByteCount, accept: BrowserFaviconResourceLoader.iconAccept)
+        guard let resource, resource.isImage else { return nil }
+        return (resource.data, resource.mimeType)
+    }
+
     static func discovery(from value: Any?, pageURL: URL) -> BrowserFaviconDiscovery {
         guard let result = value as? [String: Any] else {
-            return BrowserFaviconDiscovery(
-                iconURLs: [],
-                manifestURLs: [],
-                userAgent: nil
-            )
+            return BrowserFaviconDiscovery(iconURLs: [], manifestURLs: [], userAgent: nil)
         }
         return BrowserFaviconDiscovery(
-            iconURLs: resolvedIconURLs(
-                result["icons"],
-                relativeTo: pageURL
-            ),
-            manifestURLs: resolvedURLs(
-                result["manifests"],
-                relativeTo: pageURL
-            ),
-            userAgent: normalizedUserAgent(result["userAgent"] as? String)
-        )
+            iconURLs: resolvedIconURLs(result["icons"], relativeTo: pageURL),
+            manifestURLs: resolvedURLs(result["manifests"], relativeTo: pageURL),
+            userAgent: normalizedUserAgent(result["userAgent"] as? String))
     }
 
     static func decodeDataURL(_ value: String) -> Data? {
-        guard value.starts(with: "data:image/"),
-            let separator = value.firstIndex(of: ",")
+        guard value.starts(with: "data:image/"), let separator = value.firstIndex(of: ","),
+            value[..<separator].hasSuffix(";base64")
         else { return nil }
-
-        let metadata = value[..<separator]
-        guard metadata.hasSuffix(";base64") else { return nil }
-
         let payload = value[value.index(after: separator)...]
         guard payload.utf8.count <= ((maximumByteCount * 4 / 3) + 8),
-            let data = Data(base64Encoded: String(payload)),
-            !data.isEmpty,
-            data.count <= maximumByteCount
+            let data = Data(base64Encoded: String(payload)), !data.isEmpty, data.count <= maximumByteCount
         else { return nil }
         return data
     }
 
     nonisolated static func downloadCandidate(
-        _ iconURL: URL,
-        userAgent: String? = nil,
-        session: URLSession? = nil
+        _ iconURL: URL, userAgent: String? = nil, session: URLSession? = nil
     ) async -> Data? {
-        guard
-            let resource = await BrowserFaviconResourceLoader.download(
-                iconURL,
-                maximumByteCount: maximumByteCount,
-                accept: BrowserFaviconResourceLoader.iconAccept,
-                userAgent: userAgent,
-                session: session
-            ), resource.isImage
-        else { return nil }
-        return resource.data
+        let resource = await BrowserFaviconResourceLoader.download(
+            iconURL, maximumByteCount: maximumByteCount, accept: BrowserFaviconResourceLoader.iconAccept,
+            userAgent: userAgent, session: session)
+        return resource?.isImage == true ? resource?.data : nil
     }
 
-    static func rasterizedSVGData(
-        _ data: Data,
-        in webView: WKWebView,
-        maximumPixelSize: Int = 128
-    ) async -> Data? {
+    static func rasterizedSVGData(_ data: Data, in webView: WKWebView, maximumPixelSize: Int = 128) async -> Data? {
         guard !data.isEmpty, data.count <= maximumByteCount else { return nil }
-        let pixelSize = min(
-            max(1, maximumPixelSize),
-            maximumRasterizedPixelSize
-        )
-        guard
-            let value = try? await webView.callAsyncJavaScript(
-                rasterizeSVGScript,
-                arguments: [
-                    "svgBase64": data.base64EncodedString(),
-                    "maximumPixelSize": pixelSize,
-                ],
-                in: nil,
-                contentWorld: .defaultClient
-            ),
-            let dataURL = value as? String
-        else { return nil }
-        return decodeDataURL(dataURL)
-    }
-
-    private static func downloadResource(
-        _ url: URL,
-        in webView: WKWebView,
-        pageURL: URL,
-        userAgent: String?,
-        maximumByteCount: Int,
-        accept: String
-    ) async -> BrowserFaviconResourceLoader.Resource? {
-        guard isHTTPFamily(url), webView.url == pageURL, !Task.isCancelled else { return nil }
-        // The isolated world keeps page scripts from replacing fetch. WebKit
-        // owns cookie scope, SameSite, Space storage, and redirect credentials.
-        // No referrer is needed for discovery, even when a policy permits one.
+        let args: [String: Any] = [
+            "svgBase64": data.base64EncodedString(),
+            "maximumPixelSize": min(max(1, maximumPixelSize), maximumRasterizedPixelSize),
+        ]
         let value = try? await webView.callAsyncJavaScript(
-            fetchResourceScript,
-            arguments: [
-                "resourceURL": url.absoluteString,
-                "pageURL": pageURL.absoluteString,
-                "maximumByteCount": maximumByteCount,
-                "accept": accept,
-            ],
-            in: nil,
-            contentWorld: .defaultClient
-        )
-        guard webView.url == pageURL, !Task.isCancelled else { return nil }
-        if let result = value as? [String: Any],
-            let base64 = result["base64"] as? String,
-            base64.utf8.count <= ((maximumByteCount + 2) / 3) * 4,
-            let data = Data(base64Encoded: base64),
-            !data.isEmpty, data.count <= maximumByteCount,
-            let source = result["url"] as? String, let responseURL = URL(string: source)
-        {
-            return .init(data: data, mimeType: result["mimeType"] as? String, url: responseURL)
-        }
-        // Public CDN icons may not grant CORS access. The native fallback
-        // carries neither the page URL nor its credentials, on any redirect.
-        return await BrowserFaviconResourceLoader.download(
-            url,
-            maximumByteCount: maximumByteCount,
-            accept: accept,
-            userAgent: userAgent
-        )
+            rasterizeSVGScript, arguments: args, in: nil, contentWorld: .defaultClient)
+        return (value as? String).flatMap(decodeDataURL)
     }
 
-    private static func renderableCandidateData(
-        _ data: Data,
-        mimeType: String?,
-        in webView: WKWebView
-    ) async -> Data? {
-        guard isSVG(data, mimeType: mimeType) else { return data }
-        return await rasterizedSVGData(data, in: webView)
-    }
-
-    private static func isSVG(_ data: Data, mimeType: String?) -> Bool {
-        if mimeType?.lowercased() == "image/svg+xml" { return true }
-        guard
-            let prefix = String(data: data.prefix(2_048), encoding: .utf8)?
-                .trimmingCharacters(
-                    in: .whitespacesAndNewlines.union(
-                        CharacterSet(charactersIn: "\u{feff}")
-                    )
-                )
-                .lowercased()
-        else { return false }
-        return prefix.hasPrefix("<svg")
-            || (prefix.hasPrefix("<?xml") && prefix.contains("<svg"))
-    }
-
-    private static func dataURLMIMEType(_ value: String) -> String? {
-        guard value.starts(with: "data:"),
-            let separator = value.firstIndex(of: ";")
-        else { return nil }
-        let start = value.index(value.startIndex, offsetBy: 5)
-        return String(value[start..<separator]).lowercased()
-    }
-
-    static func manifestIconURLs(
-        from data: Data,
-        manifestURL: URL
-    ) -> [URL] {
-        guard let object = try? JSONSerialization.jsonObject(with: data),
-            let manifest = object as? [String: Any],
+    static func manifestIconURLs(from data: Data, manifestURL: URL) -> [URL] {
+        guard let manifest = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
             let icons = manifest["icons"] as? [[String: Any]]
         else { return [] }
-        return icons.enumerated().compactMap {
-            index,
-            icon -> ManifestIconCandidate? in
-            guard let source = icon["src"] as? String,
-                let url = URL(string: source, relativeTo: manifestURL)?.absoluteURL,
-                isHTTPFamily(url)
-            else { return nil }
-            // Manifest-only maskable and monochrome assets are installation
-            // resources, not general browser chrome. Their safe-zone padding or
-            // single-color glyph can look broken when used as a tab favicon.
-            // The Web App Manifest default is `any` when purpose is omitted.
-            let purposes = Set(
-                (icon["purpose"] as? String ?? "any")
-                    .lowercased()
-                    .split(whereSeparator: \.isWhitespace)
-                    .map(String.init)
-            )
-            guard purposes.contains("any") else { return nil }
-            let sizes = (icon["sizes"] as? String ?? "")
-                .lowercased()
-                .split(whereSeparator: \.isWhitespace)
-            let maximumSize =
-                sizes
-                .compactMap { Int($0.split(separator: "x").first ?? "") }
-                .max() ?? 0
-            let type = (icon["type"] as? String)?.lowercased()
-            let isScalable =
-                sizes.contains("any")
-                || type == "image/svg+xml"
-                || url.pathExtension.lowercased() == "svg"
-            return ManifestIconCandidate(
-                url: url,
-                isScalable: isScalable,
-                maximumSize: maximumSize,
-                documentOrder: index
-            )
-        }
-        .sorted { first, second in
-            if first.isScalable != second.isScalable {
-                return first.isScalable
-            }
-            if first.maximumSize != second.maximumSize {
-                return first.maximumSize > second.maximumSize
-            }
-            return first.documentOrder < second.documentOrder
-        }
-        .map(\.url)
+        return rankedURLs(
+            icons.enumerated().compactMap { index, icon -> IconCandidate? in
+                guard let source = icon["src"] as? String,
+                    let url = URL(string: source, relativeTo: manifestURL)?.absoluteURL, isHTTPFamily(url),
+                    // Skip maskable/monochrome installation assets; Web App Manifest defaults purpose to `any`.
+                    tokens(icon["purpose"] as? String ?? "any").contains("any")
+                else { return nil }
+                let sizeTokens = tokens(icon["sizes"] as? String)
+                let isScalable =
+                    sizeTokens.contains("any") || (icon["type"] as? String)?.lowercased() == "image/svg+xml"
+                    || url.pathExtension.lowercased() == "svg"
+                return IconCandidate(
+                    url: url, priority: isScalable ? 1 : 0, maximumSize: maxSize(in: sizeTokens), documentOrder: index)
+            },
+            deduplicate: false)
     }
 
     static func prioritizedCandidateURLs(
-        discoveredIconURLs: [URL],
-        manifestIconURLs: [URL],
-        fallbackURL: URL?
+        discoveredIconURLs: [URL], manifestIconURLs: [URL], fallbackURL: URL?
     ) -> [URL] {
         var visited: Set<URL> = []
         return (manifestIconURLs + discoveredIconURLs + [fallbackURL].compactMap { $0 })
             .filter { visited.insert($0).inserted }
     }
 
-    private static func resolvedURLs(
-        _ value: Any?,
-        relativeTo pageURL: URL
-    ) -> [URL] {
+    private static func downloadResource(
+        _ url: URL, in webView: WKWebView, pageURL: URL, userAgent: String?, maximumByteCount: Int, accept: String
+    ) async -> BrowserFaviconResourceLoader.Resource? {
+        guard isHTTPFamily(url), webView.url == pageURL, !Task.isCancelled else { return nil }
+        // Isolated world keeps page scripts from replacing fetch and preserves WebKit cookie/Space scope.
+        let args: [String: Any] = [
+            "resourceURL": url.absoluteString, "pageURL": pageURL.absoluteString,
+            "maximumByteCount": maximumByteCount, "accept": accept,
+        ]
+        let value = try? await webView.callAsyncJavaScript(
+            fetchResourceScript, arguments: args, in: nil, contentWorld: .defaultClient)
+        guard webView.url == pageURL, !Task.isCancelled else { return nil }
+        if let result = value as? [String: Any], let base64 = result["base64"] as? String,
+            base64.utf8.count <= ((maximumByteCount + 2) / 3) * 4, let data = Data(base64Encoded: base64),
+            !data.isEmpty, data.count <= maximumByteCount,
+            let source = result["url"] as? String, let responseURL = URL(string: source)
+        {
+            return .init(data: data, mimeType: result["mimeType"] as? String, url: responseURL)
+        }
+        // Fallback for public CDN icons without CORS; sends neither page URL nor credentials.
+        return await BrowserFaviconResourceLoader.download(
+            url, maximumByteCount: maximumByteCount, accept: accept, userAgent: userAgent)
+    }
+
+    private static func renderableCandidateData(_ data: Data, mimeType: String?, in webView: WKWebView) async -> Data? {
+        isSVG(data, mimeType: mimeType) ? await rasterizedSVGData(data, in: webView) : data
+    }
+
+    private static func isSVG(_ data: Data, mimeType: String?) -> Bool {
+        if mimeType?.lowercased() == "image/svg+xml" { return true }
+        let trim = CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: "\u{feff}"))
+        let prefix = String(data: data.prefix(2_048), encoding: .utf8)?.trimmingCharacters(in: trim).lowercased()
+        guard let prefix else { return false }
+        return prefix.hasPrefix("<svg") || (prefix.hasPrefix("<?xml") && prefix.contains("<svg"))
+    }
+
+    private static func dataURLMIMEType(_ value: String) -> String? {
+        guard value.starts(with: "data:"), let separator = value.firstIndex(of: ";") else { return nil }
+        return String(value[value.index(value.startIndex, offsetBy: 5)..<separator]).lowercased()
+    }
+
+    private static func resolvedURLs(_ value: Any?, relativeTo pageURL: URL) -> [URL] {
         guard let strings = value as? [String] else { return [] }
         var visited: Set<URL> = []
         return strings.compactMap { string in
             guard let url = URL(string: string, relativeTo: pageURL)?.absoluteURL,
-                isHTTPFamily(url) || url.urlScheme == .data,
-                visited.insert(url).inserted
+                isHTTPFamily(url) || url.urlScheme == .data, visited.insert(url).inserted
             else { return nil }
             return url
         }
     }
 
-    private static func resolvedIconURLs(
-        _ value: Any?,
-        relativeTo pageURL: URL
-    ) -> [URL] {
-        guard let values = value as? [[String: Any]] else {
-            return resolvedURLs(value, relativeTo: pageURL)
-        }
-        let candidates = values.enumerated().compactMap {
-            index,
-            value -> IconCandidate? in
+    private static func resolvedIconURLs(_ value: Any?, relativeTo pageURL: URL) -> [URL] {
+        guard let values = value as? [[String: Any]] else { return resolvedURLs(value, relativeTo: pageURL) }
+        let candidates = values.enumerated().compactMap { index, value -> IconCandidate? in
             guard let source = value["url"] as? String,
                 let url = URL(string: source, relativeTo: pageURL)?.absoluteURL,
                 isHTTPFamily(url) || url.urlScheme == .data
             else { return nil }
-            let relationships = Set(
-                (value["rel"] as? String ?? "")
-                    .lowercased()
-                    .split(whereSeparator: \.isWhitespace)
-                    .map(String.init)
-            )
+            let rels = tokens(value["rel"] as? String)
             let isTouchIcon =
-                relationships.contains("apple-touch-icon")
-                || relationships.contains("apple-touch-icon-precomposed")
-            let isBrowserIcon =
-                !isTouchIcon
-                && (relationships.contains("icon")
-                    || relationships.contains("shortcut"))
-            let maximumSize =
-                (value["sizes"] as? String ?? "")
-                .split(whereSeparator: \.isWhitespace)
-                .compactMap { size in
-                    Int(size.split(separator: "x").first ?? "")
-                }
-                .max() ?? 0
+                rels.contains("apple-touch-icon") || rels.contains("apple-touch-icon-precomposed")
+            let isBrowserIcon = !isTouchIcon && (rels.contains("icon") || rels.contains("shortcut"))
             return IconCandidate(
-                url: url,
-                preference: isBrowserIcon ? 1 : 0,
-                maximumSize: maximumSize,
-                documentOrder: index
-            )
+                url: url, priority: isBrowserIcon ? 1 : 0,
+                maximumSize: maxSize(in: tokens(value["sizes"] as? String)), documentOrder: index)
         }
-        .sorted { first, second in
-            if first.preference != second.preference {
-                return first.preference > second.preference
-            }
-            if first.maximumSize != second.maximumSize {
-                return first.maximumSize > second.maximumSize
-            }
-            return first.documentOrder < second.documentOrder
-        }
-        var visited: Set<URL> = []
-        return candidates.compactMap { candidate in
-            visited.insert(candidate.url).inserted ? candidate.url : nil
-        }
+        return rankedURLs(candidates, deduplicate: true)
     }
 
-    private static func isHTTPFamily(_ url: URL?) -> Bool {
-        url?.webScheme != nil
+    private static func rankedURLs(_ candidates: [IconCandidate], deduplicate: Bool) -> [URL] {
+        let sorted = candidates.sorted {
+            ($0.priority, $0.maximumSize, -$0.documentOrder) > ($1.priority, $1.maximumSize, -$1.documentOrder)
+        }.map(\.url)
+        guard deduplicate else { return sorted }
+        var visited: Set<URL> = []
+        return sorted.filter { visited.insert($0).inserted }
     }
+
+    private static func tokens(_ value: String?) -> Set<String> {
+        Set((value ?? "").lowercased().split(whereSeparator: \.isWhitespace).map(String.init))
+    }
+
+    private static func maxSize(in sizeTokens: Set<String>) -> Int {
+        sizeTokens.compactMap { Int($0.split(separator: "x").first ?? "") }.max() ?? 0
+    }
+
+    private static func isHTTPFamily(_ url: URL?) -> Bool { url?.webScheme != nil }
+
+    private static func normalizedUserAgent(_ value: String?) -> String? {
+        guard let value, !value.isEmpty, value.utf8.count <= 1_024, !value.contains("\r"), !value.contains("\n")
+        else { return nil }
+        return value
+    }
+
+    // MARK: - Scripts
 
     private static let script = #"""
         const links = Array.from(document.querySelectorAll('link[rel][href]'));
@@ -410,16 +270,6 @@ enum BrowserFaviconCapture {
         };
         """#
 
-    private static func normalizedUserAgent(_ value: String?) -> String? {
-        guard let value,
-            !value.isEmpty,
-            value.utf8.count <= 1_024,
-            !value.contains("\r"),
-            !value.contains("\n")
-        else { return nil }
-        return value
-    }
-
     private static let fetchResourceScript = #"""
         if (location.href !== pageURL) return null;
         const target = new URL(resourceURL);
@@ -432,7 +282,7 @@ enum BrowserFaviconCapture {
                 credentials: 'same-origin',
                 referrer: '',
                 referrerPolicy: 'no-referrer',
-                cache: 'no-store',
+                cache: 'default',
                 headers: { Accept: accept },
                 signal: controller.signal
             });
@@ -488,20 +338,4 @@ enum BrowserFaviconCapture {
         context.drawImage(image, 0, 0, width, height);
         return canvas.toDataURL('image/png');
         """#
-
-    private static let maximumRasterizedPixelSize = 512
-
-    private struct IconCandidate {
-        let url: URL
-        let preference: Int
-        let maximumSize: Int
-        let documentOrder: Int
-    }
-
-    private struct ManifestIconCandidate {
-        let url: URL
-        let isScalable: Bool
-        let maximumSize: Int
-        let documentOrder: Int
-    }
 }

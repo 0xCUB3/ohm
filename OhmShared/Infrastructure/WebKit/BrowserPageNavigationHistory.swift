@@ -26,6 +26,8 @@ struct BrowserPageNavigationHistory {
     // MARK: - Variables
 
     private var entries: [WKBackForwardListItem] = []
+    private var indexByObjectID: [ObjectIdentifier: Int] = [:]
+    private var itemByID: [UUID: WKBackForwardListItem] = [:]
     private var linkItems: Set<ObjectIdentifier> = []
     /// Entries that became current since the last document commit. A commit
     /// onto one of them is a new document rather than a return to history.
@@ -56,7 +58,7 @@ struct BrowserPageNavigationHistory {
 
     /// The item for the entry `entryID` names, when the page still keeps it.
     func item(_ entryID: UUID) -> WKBackForwardListItem? {
-        entries.first { entryIDs[ObjectIdentifier($0)] == entryID }
+        itemByID[entryID]
     }
 
     /// The next entry the page commits takes `entryID`.
@@ -76,6 +78,27 @@ struct BrowserPageNavigationHistory {
         return PageHistoryEntry(id: id, url: item.url.absoluteString, title: item.title ?? "")
     }
 
+    private mutating func rebuildObjectIndex() {
+        indexByObjectID.removeAll(keepingCapacity: true)
+        for (index, item) in entries.enumerated() {
+            indexByObjectID[ObjectIdentifier(item)] = index
+        }
+    }
+
+    private mutating func rebuildIdentities() {
+        let retained = Set(indexByObjectID.keys)
+        linkItems.formIntersection(retained)
+        arrivals.formIntersection(retained)
+        entryIDs = entryIDs.filter { retained.contains($0.key) }
+        itemByID.removeAll(keepingCapacity: true)
+        for item in entries {
+            let objectID = ObjectIdentifier(item)
+            let id = entryIDs[objectID] ?? UUID()
+            entryIDs[objectID] = id
+            itemByID[id] = item
+        }
+    }
+
     mutating func recordLink(to url: URL?, in list: WKBackForwardList) {
         synchronize(with: list)
         if let current = list.currentItem {
@@ -85,63 +108,125 @@ struct BrowserPageNavigationHistory {
         pendingLinkURL = url
     }
 
+    mutating func redirectLink(to url: URL?) {
+        guard pendingLinkURL != nil, let url else { return }
+        pendingLinkURL = url
+    }
+
+    mutating func clearPendingLink() {
+        pendingLinkURL = nil
+        pendingLinkSource = nil
+    }
+
+    private static func matchesPendingLink(_ committed: URL, pending: URL) -> Bool {
+        if committed == pending { return true }
+        guard let lhs = URLComponents(url: committed, resolvingAgainstBaseURL: false),
+            let rhs = URLComponents(url: pending, resolvingAgainstBaseURL: false),
+            let lhsScheme = lhs.scheme?.lowercased(), let rhsScheme = rhs.scheme?.lowercased(),
+            let lhsHost = lhs.host?.lowercased(), let rhsHost = rhs.host?.lowercased(),
+            lhsHost == rhsHost,
+            lhs.port == rhs.port,
+            lhs.percentEncodedQuery == rhs.percentEncodedQuery,
+            lhs.percentEncodedFragment == rhs.percentEncodedFragment
+        else { return false }
+        let compatibleScheme = lhsScheme == rhsScheme || (rhsScheme == "http" && lhsScheme == "https")
+        guard compatibleScheme else { return false }
+        let lhsPath =
+            lhs.percentEncodedPath.hasSuffix("/") && lhs.percentEncodedPath.count > 1
+            ? String(lhs.percentEncodedPath.dropLast()) : lhs.percentEncodedPath
+        let rhsPath =
+            rhs.percentEncodedPath.hasSuffix("/") && rhs.percentEncodedPath.count > 1
+            ? String(rhs.percentEncodedPath.dropLast()) : rhs.percentEncodedPath
+        return (lhsPath.isEmpty ? "/" : lhsPath) == (rhsPath.isEmpty ? "/" : rhsPath)
+    }
+
     /// A document committed. A new entry replaces the document the supplements
     /// described, and WebKit may drop the entries it omits from its lists with
-    /// it, so history returns to WebKit's own list. Returning to an entry the
-    /// page already showed, by going back or forward or reloading, keeps them,
-    /// including the entries ahead that the person just left.
+    /// it, so history returns to WebKit's own list while preserving `linkItems`
+    /// and identities for entries WebKit still retains. Returning to an entry
+    /// the page already showed keeps them, including forward entries.
     mutating func documentDidCommit(in list: WKBackForwardList) {
         synchronize(with: list)
         defer { arrivals = [] }
         guard let current = list.currentItem, arrivals.contains(ObjectIdentifier(current)) else { return }
-        // Entries WebKit keeps keep the identities the core knows them by.
-        let kept = entryIDs
-        self = BrowserPageNavigationHistory()
-        entryIDs = kept
-        synchronize(with: list)
+        let nativeBack = list.backList
+        let nativeForward = list.forwardList
+        var retainedList = nativeBack + [current] + nativeForward
+        if retainedList.count > Self.capacity {
+            let removed = min(retainedList.count - Self.capacity, nativeBack.count)
+            retainedList = Array(retainedList.dropFirst(removed).prefix(Self.capacity))
+        }
+        entries = retainedList
+        rebuildObjectIndex()
+        currentIndex = indexByObjectID[ObjectIdentifier(current)] ?? 0
+        pendingLinkURL = nil
+        pendingLinkSource = nil
+        rebuildIdentities()
+        backItems = Array(entries.prefix(currentIndex))
+        forwardItems = Array(entries.dropFirst(currentIndex + 1))
     }
 
     mutating func synchronize(with list: WKBackForwardList) {
         guard let current = list.currentItem else { return }
         let nativeBack = list.backList
         let nativeForward = list.forwardList
+        let currentObjectID = ObjectIdentifier(current)
         if entries.isEmpty {
             entries = nativeBack + [current] + nativeForward
-            arrivals.insert(ObjectIdentifier(current))
+            rebuildObjectIndex()
+            arrivals.insert(currentObjectID)
             // A new page's only entry is the load the core asked for, never a
             // list WebKit restored.
             if nativeBack.isEmpty, nativeForward.isEmpty { takeExpectedEntry(current) }
-        } else if !entries.contains(where: { $0 === current }) {
+        } else if indexByObjectID[currentObjectID] == nil {
             // A new entry discards the old forward branch. A restored list may
             // contain entries we have not observed yet; seed those below too.
             entries = Array(entries.prefix(currentIndex + 1)) + [current]
-            arrivals.insert(ObjectIdentifier(current))
+            rebuildObjectIndex()
+            arrivals.insert(currentObjectID)
             takeExpectedEntry(current)
         }
-        // Merge native entries in their own order. This also seeds history
-        // restored by WebKit without manufacturing entries from URL strings.
-        var anchor = current
+        // Merge native entries in their own order in a single linear pass.
+        var beforeAnchor: [ObjectIdentifier: [WKBackForwardListItem]] = [:]
+        var afterAnchor: [ObjectIdentifier: [WKBackForwardListItem]] = [:]
+        var seen = Set(indexByObjectID.keys)
+        var anchor = currentObjectID
+        var hasInserts = false
         for item in nativeBack.reversed() {
-            if !entries.contains(where: { $0 === item }),
-                let index = entries.firstIndex(where: { $0 === anchor })
-            {
-                entries.insert(item, at: index)
+            let id = ObjectIdentifier(item)
+            if seen.insert(id).inserted {
+                beforeAnchor[anchor, default: []].append(item)
+                hasInserts = true
+            } else if indexByObjectID[id] != nil {
+                anchor = id
             }
-            anchor = item
         }
-        anchor = current
+        anchor = currentObjectID
         for item in nativeForward {
-            if !entries.contains(where: { $0 === item }),
-                let index = entries.firstIndex(where: { $0 === anchor })
-            {
-                entries.insert(item, at: index + 1)
+            let id = ObjectIdentifier(item)
+            if seen.insert(id).inserted {
+                afterAnchor[anchor, default: []].append(item)
+                hasInserts = true
+            } else if indexByObjectID[id] != nil {
+                anchor = id
             }
-            anchor = item
         }
-        currentIndex = entries.firstIndex(where: { $0 === current }) ?? 0
-        if let pendingLinkURL, pendingLinkSource != ObjectIdentifier(current) {
-            if current.url == pendingLinkURL {
-                linkItems.insert(ObjectIdentifier(current))
+        if hasInserts {
+            var merged: [WKBackForwardListItem] = []
+            merged.reserveCapacity(seen.count)
+            for item in entries {
+                let id = ObjectIdentifier(item)
+                if let prefix = beforeAnchor[id] { merged.append(contentsOf: prefix.reversed()) }
+                merged.append(item)
+                if let suffix = afterAnchor[id] { merged.append(contentsOf: suffix) }
+            }
+            entries = merged
+            rebuildObjectIndex()
+        }
+        currentIndex = indexByObjectID[currentObjectID] ?? 0
+        if let pendingLinkURL, pendingLinkSource != currentObjectID {
+            if Self.matchesPendingLink(current.url, pending: pendingLinkURL) {
+                linkItems.insert(currentObjectID)
             }
             self.pendingLinkURL = nil
             pendingLinkSource = nil
@@ -153,14 +238,9 @@ struct BrowserPageNavigationHistory {
             entries.removeFirst(removed)
             currentIndex -= removed
             entries = Array(entries.prefix(Self.capacity))
+            rebuildObjectIndex()
         }
-        let retained = Set(entries.map(ObjectIdentifier.init))
-        linkItems.formIntersection(retained)
-        arrivals.formIntersection(retained)
-        entryIDs = entryIDs.filter { retained.contains($0.key) }
-        for item in entries where entryIDs[ObjectIdentifier(item)] == nil {
-            entryIDs[ObjectIdentifier(item)] = UUID()
-        }
+        rebuildIdentities()
         let allowed = linkItems.union((nativeBack + nativeForward).map(ObjectIdentifier.init))
         backItems = entries.prefix(currentIndex).filter { allowed.contains(ObjectIdentifier($0)) }
         forwardItems = Array(entries.dropFirst(currentIndex + 1))

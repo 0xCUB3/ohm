@@ -15,6 +15,7 @@ struct OrbitSymbolGrid: View {
         private static let height: CGFloat = 44
         private static let columns = symbols.count / 2
     #endif
+    private static let gridColumns = Array(repeating: GridItem(.flexible(), spacing: 6), count: columns)
 
     // MARK: - Variables
 
@@ -24,7 +25,7 @@ struct OrbitSymbolGrid: View {
 
     var body: some View {
         let isKnown = selection.isEmpty || Self.symbols.contains(selection)
-        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 6), count: Self.columns), spacing: 6) {
+        LazyVGrid(columns: Self.gridColumns, spacing: 6) {
             ForEach(isKnown ? Self.symbols : [selection] + Self.symbols.dropLast(), id: \.self) { name in
                 let isChosen = name == selection
                 Button {

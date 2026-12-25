@@ -1,8 +1,8 @@
 import Foundation
 
-/// What a folder tells the agents that work in it: its CLAUDE.md, AGENTS.md and rules, those of the folders above it, and
-/// every file they import. Each agent's CLI reads only some of these, and drops some without a word, so Ohm reads them
-/// for all of them and turns the CLI's own reading of them off.
+/// What a folder tells the agents that work in it: the user's global agent rules, the folder's CLAUDE.md, AGENTS.md and
+/// rules, those of the folders above it, and every file they import. Each agent's CLI reads only some of these, and
+/// drops some without a word, so Ohm reads them for all of them and turns the CLI's own reading of them off.
 public struct FolderInstructions: Sendable, Equatable {
     // MARK: - Types
 
@@ -13,6 +13,13 @@ public struct FolderInstructions: Sendable, Equatable {
 
     // MARK: - Static Variables
 
+    /// User-global instruction files read before the folder chain so project rules can specialize them.
+    private static let globalRuleFiles = [
+        ".agents/AGENTS.md",
+        ".claude/CLAUDE.md",
+        ".gemini/GEMINI.md",
+        ".codex/AGENTS.md",
+    ]
     /// How far Claude Code follows an import within an import.
     private static let maximumDepth = 4
     private static let maximumBytes = 256 * 1024
@@ -45,6 +52,10 @@ public struct FolderInstructions: Sendable, Equatable {
     public init(of folder: URL, home: URL = FileManager.default.homeDirectoryForCurrentUser) {
         self.folder = OhmWorkspaceService.canonicalPath(folder.path) ?? folder.path
         let home = OhmWorkspaceService.canonicalPath(home.path) ?? home.path
+        let homeFolder = home as NSString
+        for name in Self.globalRuleFiles {
+            _ = take(homeFolder.appendingPathComponent(name))
+        }
         var places = [self.folder]
         while let parent = places.last.map({ ($0 as NSString).deletingLastPathComponent }),
             parent != places.last, parent != home, places.last != home
@@ -53,7 +64,7 @@ public struct FolderInstructions: Sendable, Equatable {
         }
         for place in places.reversed() {
             let place = place as NSString
-            // The home folder's `.claude` is Claude Code's own, for every folder.
+            // The home folder's `.claude` is loaded above with the other user-global files.
             let own = place as String == home ? [] : [".claude/CLAUDE.md"] + Self.rules(in: place)
             let override = "AGENTS.override.md"
             let isOverridden = FileManager.default.fileExists(atPath: place.appendingPathComponent(override))
@@ -62,6 +73,32 @@ public struct FolderInstructions: Sendable, Equatable {
                 if take(path), leftOut.last != path { ruleFiles.append(path) }
             }
         }
+    }
+
+    // MARK: - Actions - Changes
+
+    /// What an agent that was told `earlier` needs to hear, or nil when that is nothing: only the lines that changed. A
+    /// folder may keep notes among its rules that agents write in all the time.
+    func changes(since earlier: FolderInstructions) -> String? {
+        let known = Dictionary(earlier.files.map { ($0.path, $0.text) }, uniquingKeysWith: { first, _ in first })
+        let kept = Set(files.map(\.path))
+        var news = files.compactMap { file -> String? in
+            guard let old = known[file.path] else { return "Contents of \(file.path), which is new:\n\n\(file.text)" }
+            guard old != file.text else { return nil }
+            let lines = file.text.split(separator: "\n", omittingEmptySubsequences: false)
+            let edits = lines.difference(from: old.split(separator: "\n", omittingEmptySubsequences: false)).map {
+                switch $0 {
+                case .remove(_, let line, _): "- \(line)"
+                case .insert(_, let line, _): "+ \(line)"
+                }
+            }.joined(separator: "\n")
+            return edits.utf8.count < file.text.utf8.count
+                ? "Lines taken out (-) and put in (+) in \(file.path):\n\(edits)"
+                : "Contents of \(file.path) now:\n\n\(file.text)"
+        }
+        news += earlier.files.filter { !kept.contains($0.path) }.map { "\($0.path) no longer applies." }
+        guard !news.isEmpty else { return nil }
+        return "The folder's instructions changed. Follow them as they are now.\n\n" + news.joined(separator: "\n\n")
     }
 
     // MARK: - Actions - Reading

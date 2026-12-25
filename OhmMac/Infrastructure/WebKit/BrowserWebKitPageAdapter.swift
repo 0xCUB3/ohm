@@ -1,5 +1,4 @@
 import AppKit
-import Combine
 import Foundation
 import WebKit
 
@@ -30,12 +29,13 @@ final class BrowserWebKitPageAdapter: BrowserPageEngineAdapter {
     private(set) var reporter: EnginePageReporter?
     /// The document's address as WebKit last published it.
     private var documentURL: URL?
+    private var lastObservedTitle: String?
     let contentRuleSession: BrowserPageContentRuleSession
     var geolocationCoordinator: BrowserGeolocationCoordinator?
     private let geolocationService: any BrowserGeolocationServicing
     private let recoverGeolocationSystemAuthorization: BrowserGeolocationCoordinator.RecoverSystemAuthorization?
     private weak var page: BrowserPage?
-    private var observations: Set<AnyCancellable> = []
+    private var observations: [NSKeyValueObservation] = []
     private var monitorsUserActivity = false
     /// Names the document the hosted notification bridge answers; a new one
     /// begins with each navigation.
@@ -162,7 +162,6 @@ final class BrowserWebKitPageAdapter: BrowserPageEngineAdapter {
             BrowserLinkHoverContentBridge.install(in: controller)
             BrowserLinkDragContentBridge.install(in: controller)
             BrowserFirstPaintContentBridge.install(in: controller)
-            BrowserPage.installNoteBridge(in: controller)
             _ = BrowserLinkContextContentBridge.install(in: controller) { [weak page] message in
                 page?.receiveLinkContextMessage(message)
             }
@@ -235,9 +234,15 @@ final class BrowserWebKitPageAdapter: BrowserPageEngineAdapter {
         webView.menuHost = nil
         // WebKit's page closes too, once the core has kept its history.
         webKit.retire()
+        for observation in observations { observation.invalidate() }
         observations.removeAll()
+        activeNavigation = nil
+        documentURL = nil
+        lastObservedTitle = nil
         page.removeGeolocationRequests()
         geolocationCoordinator = nil
+        reporter = nil
+        self.page = nil
     }
 
     // MARK: - Actions - Page services
@@ -286,76 +291,98 @@ final class BrowserWebKitPageAdapter: BrowserPageEngineAdapter {
     // MARK: - Actions - Observation
 
     private func observeWebViewState() {
-        webView.publisher(for: \.url, options: [.initial, .new]).sink { [weak self] _ in
-            // WebKit publishes URL before finishing its back-forward-list
-            // mutation. Read the settled URL and list together on the next turn.
-            Task { @MainActor in
-                guard let self else { return }
-                let previous = self.documentURL
-                self.documentURL = self.webView.url
-                self.page?.receive(BrowserPageURLChanged(previous: previous, current: self.webView.url))
-                self.reporter?.stateChanged()
-                self.reportMoveWithinDocument()
+        observations.reserveCapacity(10)
+        observations.append(
+            webView.observe(\.url, options: [.initial, .new]) { [weak self] _, _ in
+                // Keep URL updates synchronous on the main actor so documentURL
+                // leads canGoBack, canGoForward, and isLoading notifications.
+                if Thread.isMainThread {
+                    MainActor.assumeIsolated { self?.handleURLChange() }
+                } else {
+                    Task { @MainActor [weak self] in self?.handleURLChange() }
+                }
             }
-        }
-        .store(in: &observations)
-        webView.publisher(for: \.title, options: [.initial, .new]).sink { [weak self] _ in
-            MainActor.assumeIsolated {
-                self?.page?.receive(BrowserPageTitleChanged())
-                self?.reporter?.titleChanged()
+        )
+        observations.append(
+            webView.observe(\.title, options: [.initial, .new]) { [weak self] webView, _ in
+                let title = webView.title
+                MainActor.assumeIsolated {
+                    guard let self, title != self.lastObservedTitle else { return }
+                    self.lastObservedTitle = title
+                    self.page?.receive(BrowserPageTitleChanged())
+                    self.reporter?.titleChanged()
+                }
             }
-        }
-        .store(in: &observations)
-        webView.publisher(for: \.estimatedProgress, options: [.initial, .new]).sink { [weak self] value in
-            MainActor.assumeIsolated { self?.page?.receive(BrowserPageProgressChanged(progress: value)) }
-        }
-        .store(in: &observations)
-        webView.publisher(for: \.isLoading, options: [.initial, .new]).sink { [weak self] _ in
-            MainActor.assumeIsolated {
-                self?.page?.receive(BrowserPageHistoryChanged())
-                self?.page?.refreshMediaActivity()
+        )
+        observations.append(
+            webView.observe(\.estimatedProgress, options: [.initial, .new]) { [weak self] webView, _ in
+                let value = webView.estimatedProgress
+                MainActor.assumeIsolated { self?.page?.receive(BrowserPageProgressChanged(progress: value)) }
             }
-        }
-        .store(in: &observations)
-        webView.publisher(for: \.hasOnlySecureContent, options: [.initial, .new]).sink { [weak self] _ in
-            MainActor.assumeIsolated { self?.reporter?.stateChanged() }
-        }
-        .store(in: &observations)
-        webView.publisher(for: \.serverTrust, options: [.new]).sink { [weak self] _ in
-            MainActor.assumeIsolated { self?.reporter?.stateChanged() }
-        }
-        .store(in: &observations)
-        webView.publisher(for: \.cameraCaptureState, options: [.new]).sink { [weak self] _ in
-            MainActor.assumeIsolated { self?.page?.refreshMediaActivity() }
-        }
-        .store(in: &observations)
-        webView.publisher(for: \.microphoneCaptureState, options: [.new]).sink { [weak self] _ in
-            MainActor.assumeIsolated { self?.page?.refreshMediaActivity() }
-        }
-        .store(in: &observations)
-        webView.publisher(for: \.themeColor, options: [.initial, .new]).sink { [weak self] value in
-            MainActor.assumeIsolated {
-                self?.page?.receive(BrowserPageThemeColorChanged(color: value))
-                self?.reporter?.themeChanged(self?.page?.siteThemeIconAccent)
+        )
+        observations.append(
+            webView.observe(\.isLoading, options: [.initial, .new]) { [weak self] webView, _ in
+                MainActor.assumeIsolated {
+                    guard let self else { return }
+                    self.page?.receive(BrowserPageHistoryChanged())
+                    self.page?.refreshMediaActivity()
+                    if !webView.isLoading, webView.url != nil {
+                        self.page?.topColor.settled()
+                    }
+                }
             }
-        }
-        .store(in: &observations)
-        webView.publisher(for: \.isLoading).combineLatest(webView.publisher(for: \.url)).sink {
-            [weak self] loading, url in
-            MainActor.assumeIsolated {
-                guard !loading, url != nil else { return }
-                self?.page?.topColor.settled()
+        )
+        observations.append(
+            webView.observe(\.hasOnlySecureContent, options: [.initial, .new]) { [weak self] _, _ in
+                MainActor.assumeIsolated { self?.reporter?.stateChanged() }
             }
+        )
+        observations.append(
+            webView.observe(\.serverTrust, options: [.new]) { [weak self] _, _ in
+                MainActor.assumeIsolated { self?.reporter?.stateChanged() }
+            }
+        )
+        observations.append(
+            webView.observe(\.cameraCaptureState, options: [.new]) { [weak self] _, _ in
+                MainActor.assumeIsolated { self?.page?.refreshMediaActivity() }
+            }
+        )
+        observations.append(
+            webView.observe(\.microphoneCaptureState, options: [.new]) { [weak self] _, _ in
+                MainActor.assumeIsolated { self?.page?.refreshMediaActivity() }
+            }
+        )
+        observations.append(
+            webView.observe(\.themeColor, options: [.initial, .new]) { [weak self] webView, _ in
+                let value = webView.themeColor
+                MainActor.assumeIsolated {
+                    self?.page?.receive(BrowserPageThemeColorChanged(color: value))
+                    self?.reporter?.themeChanged(self?.page?.siteThemeIconAccent)
+                }
+            }
+        )
+        observations.append(
+            webView.observe(\.canGoBack, options: [.initial, .new]) { [weak self] _, _ in
+                MainActor.assumeIsolated { self?.page?.receive(BrowserPageHistoryChanged()) }
+            }
+        )
+        observations.append(
+            webView.observe(\.canGoForward, options: [.initial, .new]) { [weak self] _, _ in
+                MainActor.assumeIsolated { self?.page?.receive(BrowserPageHistoryChanged()) }
+            }
+        )
+    }
+
+    private func handleURLChange() {
+        let previous = documentURL
+        let current = webView.url
+        documentURL = current
+        page?.receive(BrowserPageURLChanged(previous: previous, current: current))
+        reporter?.stateChanged()
+        reportMoveWithinDocument()
+        if !webView.isLoading, current != nil {
+            page?.topColor.settled()
         }
-        .store(in: &observations)
-        webView.publisher(for: \.canGoBack, options: [.initial, .new]).sink { [weak self] _ in
-            MainActor.assumeIsolated { self?.page?.receive(BrowserPageHistoryChanged()) }
-        }
-        .store(in: &observations)
-        webView.publisher(for: \.canGoForward, options: [.initial, .new]).sink { [weak self] _ in
-            MainActor.assumeIsolated { self?.page?.receive(BrowserPageHistoryChanged()) }
-        }
-        .store(in: &observations)
     }
 
     /// WebKit tells its delegate nothing about a move within the document,

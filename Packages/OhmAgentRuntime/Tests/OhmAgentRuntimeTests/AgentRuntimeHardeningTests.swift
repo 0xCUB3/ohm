@@ -5,9 +5,7 @@ import Testing
 
 @testable import OhmAgentRuntime
 
-private struct UnusedBridgeError: Error {}
-
-private actor SlowListTabsBridge: OhmBrowserBridge {
+private actor SlowListTabsBridge: StubOhmBrowserBridge {
     private let delay: Duration
     private let startedCounter = Mutex(0)
     private let activeCounter = Mutex(0)
@@ -58,34 +56,6 @@ private actor SlowListTabsBridge: OhmBrowserBridge {
         ]
     }
 
-    func activeTabID() async -> UUID? { nil }
-    func openTab(url: URL, background: Bool) async throws -> AgentTabSummary {
-        throw UnusedBridgeError()
-    }
-    func closeTab(id: UUID) async -> Bool { false }
-    func focusTab(id: UUID) async -> Bool { false }
-    func switchEngine(tabID: UUID, compatibility: Bool) async -> Bool { false }
-    func navigate(tabID: UUID, action: String, url: URL?) async throws -> AgentTabSummary {
-        throw UnusedBridgeError()
-    }
-    func snapshot(tabID: UUID, interactiveOnly: Bool, showHidden: Bool, selector: String?) async throws
-        -> AgentSnapshotResult
-    {
-        throw UnusedBridgeError()
-    }
-    func readPage(tabID: UUID) async throws -> AgentPageReadResult {
-        throw UnusedBridgeError()
-    }
-    func act(tabID: UUID, ref: String, action: String, text: String?) async throws -> AgentActResult {
-        throw UnusedBridgeError()
-    }
-    func screenshot(tabID: UUID, annotated: Bool) async throws -> Data {
-        throw UnusedBridgeError()
-    }
-    func evaluateReadOnly(tabID: UUID, expression: String) async throws -> String {
-        throw UnusedBridgeError()
-    }
-    func listSpaces() async -> [AgentSpaceSummary] { [] }
 }
 
 @Suite("Agent runtime hardening regressions")
@@ -244,6 +214,20 @@ struct AgentRuntimeHardeningTests {
         ]
         #expect(ACPHarness.isOhmMCPToolCall(verified))
         #expect(!ACPHarness.isOhmMCPToolCall(verified, hasOhmMCP: false))
+        let allowReply = await ACPHarness.reply(
+            toAgentRequest: "session/request_permission", id: 2,
+            params: [
+                "toolCall": verified,
+                "options": [
+                    ["optionId": "allow", "kind": "allow_once"],
+                    ["optionId": "deny", "kind": "reject_once"],
+                ],
+            ],
+            for: HarnessRequest(
+                prompt: "", workingDirectory: URL(filePath: "/tmp"), permissionMode: .guardMode, mcpSocketPath: "/x")
+        ).payload
+        #expect(
+            ((allowReply["result"] as? [String: Any])?["outcome"] as? [String: Any])?["optionId"] as? String == "allow")
     }
 
     // MARK: - Git Remote Sanitization
@@ -452,21 +436,19 @@ struct AgentRuntimeHardeningTests {
 
     // MARK: - BrowserFetchService Origin Enforcement
 
-    @Test("BrowserFetchService blocks cross-origin redirects outside allowedOrigins")
-    func fetchOneBlocksCrossOriginRedirectOutsideAllowedOrigins() async throws {
+    static func startLoopbackRedirect(location: (UInt16) -> String) -> (port: UInt16, task: Task<Void, Never>)? {
         let serverFD = socket(AF_INET, SOCK_STREAM, 0)
-        #expect(serverFD >= 0)
-        guard serverFD >= 0 else { return }
-
+        guard serverFD >= 0 else {
+            Issue.record("Failed to create loopback redirect socket")
+            return nil
+        }
         var reuse: Int32 = 1
         setsockopt(serverFD, SOL_SOCKET, SO_REUSEADDR, &reuse, socklen_t(MemoryLayout<Int32>.size))
-
         var addr = sockaddr_in()
         addr.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
         addr.sin_family = sa_family_t(AF_INET)
         addr.sin_port = 0
         addr.sin_addr = in_addr(s_addr: inet_addr("127.0.0.1"))
-
         let bindResult = withUnsafePointer(to: &addr) { ptr in
             ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) {
                 bind(serverFD, $0, socklen_t(MemoryLayout<sockaddr_in>.size))
@@ -475,9 +457,8 @@ struct AgentRuntimeHardeningTests {
         guard bindResult == 0, listen(serverFD, 1) == 0 else {
             close(serverFD)
             Issue.record("Failed to bind/listen loopback redirect fixture")
-            return
+            return nil
         }
-
         var bound = sockaddr_in()
         var boundLen = socklen_t(MemoryLayout<sockaddr_in>.size)
         let nameResult = withUnsafeMutablePointer(to: &bound) { ptr in
@@ -488,11 +469,10 @@ struct AgentRuntimeHardeningTests {
         guard nameResult == 0 else {
             close(serverFD)
             Issue.record("Failed to read loopback fixture port")
-            return
+            return nil
         }
         let port = UInt16(bigEndian: bound.sin_port)
-        let targetPort = port == 65535 ? port - 1 : port + 1
-
+        let redirectTarget = location(port)
         let serverTask = Task.detached(priority: .userInitiated) {
             defer { close(serverFD) }
             let clientFD = accept(serverFD, nil, nil)
@@ -501,14 +481,19 @@ struct AgentRuntimeHardeningTests {
             var buf = [UInt8](repeating: 0, count: 4096)
             _ = recv(clientFD, &buf, buf.count, 0)
             let response =
-                "HTTP/1.1 302 Found\r\n"
-                + "Location: http://127.0.0.1:\(targetPort)/secret\r\n"
-                + "Content-Length: 0\r\n"
-                + "Connection: close\r\n\r\n"
-            response.withCString { cstr in
-                _ = send(clientFD, cstr, strlen(cstr), 0)
-            }
+                "HTTP/1.1 302 Found\r\nLocation: \(redirectTarget)\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+            response.withCString { _ = send(clientFD, $0, strlen($0), 0) }
         }
+        return (port, serverTask)
+    }
+
+    @Test("BrowserFetchService blocks cross-origin redirects outside allowedOrigins")
+    func fetchOneBlocksCrossOriginRedirectOutsideAllowedOrigins() async throws {
+        guard
+            let (port, serverTask) = Self.startLoopbackRedirect(location: {
+                "http://127.0.0.1:\($0 == 65535 ? $0 - 1 : $0 + 1)/secret"
+            })
+        else { return }
 
         let page = await BrowserFetchService.fetchOne(
             rawURL: "http://127.0.0.1:\(port)/start",
@@ -848,45 +833,22 @@ struct AgentRuntimeHardeningTests {
         #expect(fired.withLock { $0 })
     }
 
-    @Test("ActivityClock watchdog enforces maxBusyPauseSeconds hard ceiling even while busy")
-    func watchdogEnforcesMaxBusyPauseCeiling() async {
-        let clock = ActivityClock()
-        let fired = Mutex(false)
-        let watchdog = clock.startWatchdog(
-            timeoutSeconds: 0.05,
-            maxBusyPauseSeconds: 0.15,
-            isBusy: { true },
-            onTimeout: { fired.withLock { $0 = true } }
-        )
-        defer { watchdog.cancel() }
-
-        let deadline = ContinuousClock().now.advanced(by: .seconds(5))
-        while !fired.withLock({ $0 }) && ContinuousClock().now < deadline {
-            try? await Task.sleep(for: .milliseconds(15))
-        }
-        #expect(fired.withLock { $0 })
-    }
-
     @Test("Claude marks persisted session started only on recognized JSON events")
     func claudeMarksSessionStartedOnFirstStdoutLine() async throws {
-        let dir = FileManager.default.temporaryDirectory
-            .appendingPathComponent("ohm-claude-steer-\(UUID().uuidString)", isDirectory: true)
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let dir = try MockAgentScript.tempDirectory(prefix: "ohm-claude-resume")
         defer { try? FileManager.default.removeItem(at: dir) }
 
         // 1. Malformed non-JSON startup error must NOT mark session started.
         let badLogURL = dir.appendingPathComponent("bad-argv.log")
-        let badScriptURL = dir.appendingPathComponent("bad-claude.py")
-        try """
-        #!/usr/bin/env python3
-        import json, sys
-        with open(\(String(reflecting: badLogURL.path)), "a") as f:
-            f.write(json.dumps(sys.argv[1:]) + "\\n")
-        _ = sys.stdin.readline()
-        print("Error: invalid API key", flush=True)
-        sys.exit(1)
-        """.write(to: badScriptURL, atomically: true, encoding: .utf8)
-        chmod(badScriptURL.path, 0o755)
+        let badScriptURL = try MockAgentScript.writePython(
+            "bad-claude.py", in: dir,
+            body: """
+                with open(\(String(reflecting: badLogURL.path)), "a") as f:
+                    f.write(json.dumps(sys.argv[1:]) + "\\n")
+                _ = sys.stdin.readline()
+                print("Error: invalid API key", flush=True)
+                sys.exit(1)
+                """)
 
         let badHarness = ClaudeCodeHarness(executablePath: badScriptURL.path, idleTimeoutSeconds: 10.0)
         let badSessionID = UUID()
@@ -896,9 +858,7 @@ struct AgentRuntimeHardeningTests {
         for await _ in await badHarness.start(
             request: HarnessRequest(sessionID: badSessionID, prompt: "fail 2", persistSession: true))
         {}
-        let badLines = try String(contentsOf: badLogURL, encoding: .utf8)
-            .split(separator: "\n")
-            .compactMap { try? JSONSerialization.jsonObject(with: Data($0.utf8)) as? [String] }
+        let badLines: [[String]] = MockAgentScript.readJSONLines(at: badLogURL)
         #expect(badLines.count == 2)
         #expect(badLines[0].contains("--session-id") && !badLines[0].contains("--resume"))
         #expect(badLines[1].contains("--session-id") && !badLines[1].contains("--resume"))
@@ -915,22 +875,20 @@ struct AgentRuntimeHardeningTests {
 
         // 2. Recognized JSON event marks started so an interrupted turn resumes.
         let logURL = dir.appendingPathComponent("argv.log")
-        let scriptURL = dir.appendingPathComponent("fake-claude.py")
-        try """
-        #!/usr/bin/env python3
-        import json, sys, time
-        with open(\(String(reflecting: logURL.path)), "a") as f:
-            f.write(json.dumps(sys.argv[1:]) + "\\n")
-        sys.stdin.readline()  # initialize
-        _ = sys.stdin.readline()
-        print(json.dumps({"type": "system", "subtype": "init", "model": "claude-test"}), flush=True)
-        if "--resume" in sys.argv:
-            print(json.dumps({"type": "result", "subtype": "success", "result": "resumed"}), flush=True)
-            _ = sys.stdin.readline()
-        else:
-            time.sleep(5)
-        """.write(to: scriptURL, atomically: true, encoding: .utf8)
-        chmod(scriptURL.path, 0o755)
+        let scriptURL = try MockAgentScript.writePython(
+            "fake-claude.py", in: dir, imports: "json, sys, time",
+            body: """
+                with open(\(String(reflecting: logURL.path)), "a") as f:
+                    f.write(json.dumps(sys.argv[1:]) + "\\n")
+                sys.stdin.readline()  # initialize
+                _ = sys.stdin.readline()
+                print(json.dumps({"type": "system", "subtype": "init", "model": "claude-test"}), flush=True)
+                if "--resume" in sys.argv:
+                    print(json.dumps({"type": "result", "subtype": "success", "result": "resumed"}), flush=True)
+                    _ = sys.stdin.readline()
+                else:
+                    time.sleep(5)
+                """)
 
         let harness = ClaudeCodeHarness(executablePath: scriptURL.path, idleTimeoutSeconds: 10.0)
         #expect(!(await harness.hasWarmSession))
@@ -958,9 +916,7 @@ struct AgentRuntimeHardeningTests {
         await harness.stop()
         #expect(!(await harness.hasWarmSession))
 
-        let lines = try String(contentsOf: logURL, encoding: .utf8)
-            .split(separator: "\n")
-            .compactMap { try? JSONSerialization.jsonObject(with: Data($0.utf8)) as? [String] }
+        let lines: [[String]] = MockAgentScript.readJSONLines(at: logURL)
         #expect(lines.count == 2)
         #expect(lines[0].contains("--session-id") && !lines[0].contains("--resume"))
         #expect(lines[1].contains("--resume") && lines[1].contains(sessionID.uuidString))

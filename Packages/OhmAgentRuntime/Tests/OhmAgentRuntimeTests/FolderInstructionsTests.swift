@@ -142,6 +142,58 @@ final class FolderInstructionsTests {
         #expect(request.folderBrief?.contains("too long: \(folder.path)/CLAUDE.md") == true)
     }
 
+    @Test("Loads user-global rules before folder rules and deduplicates symlinks")
+    func userGlobalRules() throws {
+        let home = root.appending(path: "home", directoryHint: .isDirectory)
+        let project = home.appending(path: "projects/app", directoryHint: .isDirectory)
+        try write("GLOBAL_AGENTS", to: "home/.agents/AGENTS.md")
+        try write("GLOBAL_CLAUDE", to: "home/.claude/CLAUDE.md")
+        try write("GLOBAL_CODEX", to: "home/.codex/AGENTS.md")
+        try FileManager.default.createDirectory(
+            at: home.appending(path: ".gemini", directoryHint: .isDirectory), withIntermediateDirectories: true)
+        try FileManager.default.createSymbolicLink(
+            at: home.appending(path: ".gemini/GEMINI.md"),
+            withDestinationURL: home.appending(path: ".agents/AGENTS.md"))
+        try write("LOCAL_AGENTS", to: "home/projects/app/AGENTS.md")
+
+        let read = FolderInstructions(of: project, home: home)
+        let text = try #require(read.text)
+        #expect(text.components(separatedBy: "GLOBAL_AGENTS").count == 2)
+        #expect(text.contains("GLOBAL_CLAUDE"))
+        #expect(text.contains("GLOBAL_CODEX"))
+        #expect(!text.contains(".gemini/GEMINI.md"))
+        let globalRange = try #require(text.range(of: "GLOBAL_AGENTS"))
+        let claudeRange = try #require(text.range(of: "GLOBAL_CLAUDE"))
+        let codexRange = try #require(text.range(of: "GLOBAL_CODEX"))
+        let localRange = try #require(text.range(of: "LOCAL_AGENTS"))
+        #expect(globalRange.lowerBound < claudeRange.lowerBound)
+        #expect(claudeRange.lowerBound < codexRange.lowerBound)
+        #expect(codexRange.lowerBound < localRange.lowerBound)
+    }
+
+    @Test("A session keeps the instructions it began with, and hears of each change once, as the lines that changed")
+    func changes() throws {
+        let plan = (1...40).map { "- step \($0)" }
+        try write("Teach me. @PLAN.md", to: "project/AGENTS.md")
+        try write(plan.joined(separator: "\n"), to: "project/PLAN.md")
+        let first = request(.fullAccess, socket: nil)
+        let told = try #require(first.folderInstructions)
+        #expect(told.changes(since: told) == nil)
+
+        try write((plan + ["- PERSIMMON"]).joined(separator: "\n"), to: "project/PLAN.md")
+        let second = request(.fullAccess, socket: nil)
+        let now = try #require(second.folderInstructions)
+        let kept = second.keeping(told, known: told)
+        #expect(kept.staticResolvedSystemInstructions == first.staticResolvedSystemInstructions)
+        #expect(kept.dynamicContextPrompt?.contains("+ - PERSIMMON") == true)
+        #expect(kept.dynamicContextPrompt?.contains("step 7") == false)
+        #expect(second.keeping(told, known: now).dynamicContextPrompt == second.dynamicContextPrompt)
+
+        try write("Teach me less.", to: "project/AGENTS.md")
+        let last = try #require(request(.fullAccess, socket: nil).folderInstructions?.changes(since: now))
+        #expect(last.contains("Teach me less.") && last.contains("PLAN.md no longer applies."))
+    }
+
     // MARK: - Actions - Going On
 
     @Test(
@@ -228,31 +280,29 @@ final class FolderInstructionsTests {
 
     /// `agent` played by a script that goes on in any session and writes down each message it gets to `file`.
     private func harness(for agent: Agent, writingTo file: URL) throws -> any HarnessTransport {
-        let script = root.appending(path: "agent")
-        try """
-        #!/usr/bin/env python3
-        import json, sys
-        def say(value): print(json.dumps(value), flush=True)
-        def note(text): open("\(file.path)", "a").write(text + "\\n")
-        if sys.argv[1:2] == ["exec"]:
-            note(sys.argv[-1])
-            say({"type": "thread.started", "thread_id": "t"})
-            say({"type": "item.completed", "item": {"type": "agent_message", "id": "m", "text": "ok"}})
-            say({"type": "turn.completed"})
-            sys.exit()
-        for raw in sys.stdin:
-            message = json.loads(raw)
-            if message.get("type") == "user":
-                note(json.dumps(message["message"]["content"]))
-                say({"type": "result", "result": "ok"})
-            method = message.get("method")
-            if method == "initialize": say({"id": message["id"], "result": {"agentCapabilities": {"loadSession": True}}})
-            if method == "session/load": say({"id": message["id"], "result": {}})
-            if method == "session/prompt":
-                note(json.dumps(message["params"]["prompt"]))
-                say({"id": message["id"], "result": {"stopReason": "end_turn", "text": "ok"}})
-        """.write(to: script, atomically: true, encoding: .utf8)
-        chmod(script.path, 0o755)
+        let script = try MockAgentScript.writePython(
+            "agent", in: root,
+            body: """
+                def say(value): print(json.dumps(value), flush=True)
+                def note(text): open("\(file.path)", "a").write(text + "\\n")
+                if sys.argv[1:2] == ["exec"]:
+                    note(sys.argv[-1])
+                    say({"type": "thread.started", "thread_id": "t"})
+                    say({"type": "item.completed", "item": {"type": "agent_message", "id": "m", "text": "ok"}})
+                    say({"type": "turn.completed"})
+                    sys.exit()
+                for raw in sys.stdin:
+                    message = json.loads(raw)
+                    if message.get("type") == "user":
+                        note(json.dumps(message["message"]["content"]))
+                        say({"type": "result", "result": "ok"})
+                    method = message.get("method")
+                    if method == "initialize": say({"id": message["id"], "result": {"agentCapabilities": {"loadSession": True}}})
+                    if method == "session/load": say({"id": message["id"], "result": {}})
+                    if method == "session/prompt":
+                        note(json.dumps(message["params"]["prompt"]))
+                        say({"id": message["id"], "result": {"stopReason": "end_turn", "text": "ok"}})
+                """)
         return switch agent {
         case .acp: ACPHarness(executablePath: script.path, arguments: [], displayName: "Agent", guardSetup: ACPGuard())
         case .codexExec: CodexHarness(executablePath: script.path, mode: .execJSON)

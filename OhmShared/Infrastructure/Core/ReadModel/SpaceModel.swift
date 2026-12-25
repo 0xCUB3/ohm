@@ -111,7 +111,7 @@ final class SpaceModel: ObservedModel, Identifiable {
 
     /// Whether the Space holds the tab, open or archived.
     func holds(tabID: UUID) -> Bool {
-        tabs.contains(tabID) || archive.contains(tabID: tabID)
+        tabs.holdsWithoutObservation(tabID) || archive.contains(tabID: tabID)
     }
 
     /// A tab the Space's sidebar shows: one the Space holds, or a pinned tab

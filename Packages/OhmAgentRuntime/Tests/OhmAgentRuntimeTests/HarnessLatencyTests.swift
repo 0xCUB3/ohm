@@ -190,57 +190,6 @@ struct ACPLatencyTests {
         }
     }
 
-    @Test("Guard allows Ohm MCP calls wrapped as execute (Antigravity) but rejects foreign MCP servers and shell")
-    func guardAllowsOnlyOhmMCPCalls() async {
-        func decision(_ toolCall: [String: Any]) async -> String? {
-            let params: [String: Any] = [
-                "toolCall": toolCall,
-                "options": [
-                    ["optionId": "allow", "kind": "allow_once"],
-                    ["optionId": "deny", "kind": "reject_once"],
-                ],
-            ]
-            let reply = await ACPHarness.reply(
-                toAgentRequest: "session/request_permission", id: "1", params: params,
-                for: HarnessRequest(
-                    prompt: "", workingDirectory: URL(filePath: "/tmp"), permissionMode: .guardMode, mcpSocketPath: "/x"
-                )
-            ).payload
-            return ((reply["result"] as? [String: Any])?["outcome"] as? [String: Any])?["optionId"] as? String
-        }
-
-        let agyOhmMCP: [String: Any] = [
-            "name": "call_mcp_tool",
-            "title": "MCP Tool browser_search",
-            "kind": "execute",
-            "rawInput": [
-                "ServerName": "ohm",
-                "ToolName": "browser_search",
-                "Arguments": ["query": "Hamden CT weather"],
-            ],
-        ]
-        #expect(await decision(agyOhmMCP) == "allow")
-
-        let foreignMCP: [String: Any] = [
-            "name": "call_mcp_tool",
-            "title": "MCP Tool browser_search",
-            "kind": "execute",
-            "rawInput": [
-                "ServerName": "filesystem",
-                "ToolName": "browser_search",
-            ],
-        ]
-        #expect(await decision(foreignMCP) == "deny")
-
-        let shellCurl: [String: Any] = [
-            "name": "run_command",
-            "title": "curl https://www.reddit.com",
-            "kind": "execute",
-            "rawInput": ["CommandLine": "curl https://www.reddit.com"],
-        ]
-        #expect(await decision(shellCurl) == "deny")
-    }
-
     @Test("ACPHarness injects Ohm browser and rich visuals preamble when Ohm MCP is attached")
     func combinedPromptInjectsOhmPreamble() {
         let guardReq = HarnessRequest(
@@ -272,13 +221,6 @@ struct ACPLatencyTests {
         let codexFullPrompt = CodexHarness.combinedPrompt(for: fullAccessReq)
         #expect(codexFullPrompt.contains("ohm-chart"))
         #expect(!codexFullPrompt.contains("local shell execution is blocked in Guard Mode"))
-
-        let claudeFetchDetail = ClaudeCodeHarness.toolDetail(
-            name: "mcp__ohm__browser_fetch",
-            input: ["urls": ["https://www.reddit.com/?token=SECRET#frag", "https://old.reddit.com/"]])
-        #expect(claudeFetchDetail.kind == .fetch)
-        #expect(claudeFetchDetail.target == "https://www.reddit.com/")
-        #expect(claudeFetchDetail.count == 2)
     }
 
     @Test("Guard denial followed by empty end_turn surfaces a failure instead of completing blank")

@@ -1,5 +1,3 @@
-using System.Text;
-
 using static OhmKernel.Application.ContentFilterLibrary;
 
 namespace OhmKernel.Application;
@@ -33,23 +31,8 @@ internal sealed class ContentFilterSlot : IDisposable {
     #region Actions - Matching
 
     /// Whether the filter in force blocks `request`.
-    public unsafe bool Blocks(ContentFilter.Request request) {
-        ArgumentNullException.ThrowIfNull(request);
-        var url = Encoding.UTF8.GetBytes(request.Url);
-        var source = Encoding.UTF8.GetBytes(request.SourceUrl);
-        Decision decision = default;
-        fixed (byte* urlBytes = url)
-        fixed (byte* sourceBytes = source) {
-            var lent = new ContentFilterLibrary.Request {
-                Url = new Text { Bytes = urlBytes, Length = (nuint)url.Length },
-                SourceUrl = new Text { Bytes = sourceBytes, Length = (nuint)source.Length },
-                Kind = (byte)request.Kind,
-                Method = (byte)request.Method
-            };
-            Require(ohm_content_filter_slot_check(handle, &lent, &decision), "check a request");
-        }
-        return decision.Verdict != Allow;
-    }
+    public unsafe bool Blocks(ContentFilter.Request request) =>
+        CheckRequest(request, (lent, decision) => ohm_content_filter_slot_check(handle, lent, decision));
 
     #endregion
 

@@ -6,6 +6,10 @@ import WebKit
 final class BrowserPictureInPictureContentBridge: NSObject, WKScriptMessageHandler {
     static let shared = BrowserPictureInPictureContentBridge()
     static let contentWorld = WKContentWorld.ohm
+    private static let userScript = WKUserScript(
+        source: BrowserPictureInPictureScript.source, injectionTime: .atDocumentStart,
+        forMainFrameOnly: false, in: contentWorld
+    )
     private let installedControllers = NSHashTable<WKUserContentController>.weakObjects()
     private let pages = NSMapTable<WKWebView, BrowserPictureInPicturePageController>.weakToWeakObjects()
 
@@ -13,11 +17,7 @@ final class BrowserPictureInPictureContentBridge: NSObject, WKScriptMessageHandl
         guard !installedControllers.contains(controller) else { return }
         installedControllers.add(controller)
         controller.add(self, contentWorld: Self.contentWorld, name: "ohmPictureInPicture")
-        controller.addUserScript(
-            WKUserScript(
-                source: BrowserPictureInPictureScript.source, injectionTime: .atDocumentStart,
-                forMainFrameOnly: false, in: Self.contentWorld
-            ))
+        controller.addUserScript(Self.userScript)
     }
 
     func register(_ page: BrowserPictureInPicturePageController, webView: WKWebView) {

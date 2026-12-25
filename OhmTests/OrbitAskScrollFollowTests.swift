@@ -27,4 +27,67 @@ final class OrbitAskScrollFollowTests: XCTestCase {
         XCTAssertFalse(follows(false, from: (500, 1000), to: (500, 1300), phase: .idle))
         XCTAssertTrue(follows(false, from: (850, 1300), to: (890, 1300), phase: .decelerating))
     }
+
+    @MainActor
+    func testFreshlyOpenedLongThreadAdoptsDisplayedSlotsAcrossWindow() {
+        let turns = (0..<25).map { index in
+            BrowserAskTurn(
+                id: UUID(),
+                prompt: "Prompt \(index)",
+                reply: String(repeating: "Reply line \(index).\n", count: 4)
+            )
+        }
+        let places = OrbitAskTurnPlaces()
+        let isNew = places.isNewThread(turns)
+        XCTAssertTrue(isNew)
+        let start = places.visibleStartIndex(for: turns)
+        let displayed = turns[start...].enumerated().map { offset, turn -> (id: UUID, slot: OrbitAskTurnPlaces.Slot) in
+            let index = start + offset
+            let slot = places.displaySlot(
+                for: turn, initiallyReal: index >= turns.count - 3, isNewThread: isNew)
+            return (turn.id, slot)
+        }
+
+        // `sync` runs after initial `body` and must adopt the exact displayed Slot instances.
+        places.sync(turns)
+        for entry in displayed {
+            XCTAssertTrue(
+                entry.slot === places.slot(of: entry.id),
+                "sync replaced displayed slot for turn \(entry.id)"
+            )
+        }
+
+        let measured = turns[start...].map { (id: $0.id, height: CGFloat?(300)) }
+        let heights = places.arrange(measured, width: 700, spacing: 16)
+        let totalHeight = heights.reduce(0, +) + 16 * CGFloat(max(0, heights.count - 1))
+        let room: CGFloat = 600
+        var offset = max(0, totalHeight - room)
+        while offset >= 0 {
+            places.look(offset: offset, room: room)
+            if offset == 0 { break }
+            offset = max(0, offset - room * 0.5)
+        }
+        for entry in displayed {
+            XCTAssertTrue(entry.slot.isReal, "turn \(entry.id) stayed blank after scrolling across window")
+        }
+
+        // Expanding to all 25 turns and scrolling through the full transcript realizes every earlier turn too.
+        places.loadEarlierTurns()
+        let allDisplayed = turns.map {
+            (id: $0.id, slot: places.displaySlot(for: $0, initiallyReal: false, isNewThread: false))
+        }
+        let allMeasured = turns.map { (id: $0.id, height: CGFloat?(300)) }
+        let allHeights = places.arrange(allMeasured, width: 700, spacing: 16)
+        let fullHeight = allHeights.reduce(0, +) + 16 * CGFloat(max(0, allHeights.count - 1))
+        offset = max(0, fullHeight - room)
+        while offset >= 0 {
+            places.look(offset: offset, room: room)
+            if offset == 0 { break }
+            offset = max(0, offset - room * 0.5)
+        }
+        for entry in allDisplayed {
+            XCTAssertTrue(entry.slot === places.slot(of: entry.id))
+            XCTAssertTrue(entry.slot.isReal, "turn \(entry.id) stayed blank after loading earlier turns")
+        }
+    }
 }

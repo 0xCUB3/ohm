@@ -45,12 +45,11 @@ actor KeychainPasskeyStore: VaultPasskeyStoring {
 
     func passkeys() async throws -> [VaultPasskeyMetadata] {
         await move.finish()
-        return await shown(
-            try await library.shown(under: locks).compactMap {
-                VaultPasskeyMetadata(account: $0.current.item.account, stored: $0.current.item.metadata)
-            }
-        )
-        .sorted { $0.createdAt < $1.createdAt }
+        let decoder = JSONDecoder()
+        let kept = try await library.shown(under: locks).compactMap {
+            VaultPasskeyMetadata(account: $0.current.item.account, stored: $0.current.item.metadata, using: decoder)
+        }
+        return await withUses(kept).sorted { $0.createdAt < $1.createdAt }
     }
 
     func homes() async throws -> [UUID: UUID] {
@@ -62,16 +61,16 @@ actor KeychainPasskeyStore: VaultPasskeyStoring {
         await move.finish()
         guard let item = try await library.item(id),
             let metadata = VaultPasskeyMetadata(account: item.account, stored: item.metadata),
-            let shown = await shown([metadata]).first
+            await locks([metadata.spaceID])[metadata.spaceID] != .locked,
+            let shown = await withUses([metadata]).first
         else { return nil }
         return VaultPasskeyRecord(metadata: shown, privateKeyData: item.secret)
     }
 
-    /// Those not behind a lock now, as far along as this device counted them.
-    private func shown(_ passkeys: [VaultPasskeyMetadata]) async -> [VaultPasskeyMetadata] {
-        let locks = await locks(Set(passkeys.map(\.spaceID)))
+    private func withUses(_ passkeys: [VaultPasskeyMetadata]) async -> [VaultPasskeyMetadata] {
+        guard !passkeys.isEmpty else { return [] }
         let uses = await uses.all()
-        return passkeys.filter { locks[$0.spaceID] != .locked }.map { passkey in
+        return passkeys.map { passkey in
             guard let use = uses[passkey.id] else { return passkey }
             var passkey = passkey
             passkey.lastUsedAt = [passkey.lastUsedAt, use.at].compactMap(\.self).max()

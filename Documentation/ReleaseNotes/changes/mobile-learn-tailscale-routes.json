@@ -1,0 +1,10 @@
+{
+  "entries": [
+    {
+      "id": "mobile-learn-mac-tailscale-routes",
+      "category": "fixed",
+      "message": "iPhone and iPad now automatically learn a linked Mac's Tailscale routes on pairing and reconnect so linked Macs stay reachable on different networks.",
+      "platforms": ["mac", "ios"]
+    }
+  ]
+}

@@ -7,14 +7,16 @@ struct OrbitIPhoneShellView: View {
     let model: MobileBrowserRootModel
     let transientBrowsing: BrowserTransientBrowsingCoordinator
     let hasActiveDownloads: Bool
-    let onTogglePrivateBrowsing: () -> Void
+    /// The room the presentation leaves the bar.
+    let presentedBars: BrowserPresentation.Bars
+    let isKeyboardShown: Bool
+    let canAsk: Bool
+    let privateBrowsing: MobilePrivateBrowsingSwitch
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.verticalSizeClass) private var verticalSizeClass
 
     @State private var scrollObserver = OrbitWebViewScrollObserver()
-    @State private var drag = OrbitMobilePageDrag()
-    @State private var cardFrames = OrbitMobileCardFrames()
     /// The safe areas with the keyboard down, which the page keeps while the
     /// keyboard comes and goes.
     @State private var safeArea = EdgeInsets()
@@ -25,17 +27,12 @@ struct OrbitIPhoneShellView: View {
     private var browser: BrowserStore { model.browser }
     private var pages: MobileBrowserPageStore { model.pages }
     private var spaceAccess: BrowserSpaceAccessController { model.spaceAccess }
-    private var presentation: BrowserPresentation { model.presentation }
-    private var activePage: MobileBrowserPage? { model.selectedSpaceIsLocked ? nil : model.selectedPage }
+    private var activePage: MobileBrowserPage? { model.selectedPage }
     private var isShowingEmptyState: Bool { browser.shownTab.map(OrbitMobileTokens.isStartSurface) ?? true }
-    private var isShowingOverview: Bool { presentation.surface == .overview }
-    /// The tabs are behind the page before the finger lets go of it.
-    private var showsTabs: Bool { isShowingOverview || drag.showsTabs }
-
+    private var overview: OrbitMobileOverviewTransition { model.overview }
     /// The bar over the page. It collapses only over a page that scrolls.
     private var bars: BrowserPresentation.Bars {
-        let bars = presentation.bars
-        return bars == .collapsed && (activePage == nil || isShowingEmptyState) ? .full : bars
+        presentedBars == .collapsed && (activePage == nil || isShowingEmptyState) ? .full : presentedBars
     }
 
     /// A phone on its side has its bar along the top, as Safari's does.
@@ -44,7 +41,8 @@ struct OrbitIPhoneShellView: View {
     /// Under the field the bar stays where it is, for the field to open out of
     /// and return to. On its side a phone puts the field over the bar instead.
     private var showsBar: Bool {
-        switch bars {
+        if overview.phase == .opening || overview.phase == .closing { return true }
+        return switch bars {
         case .full, .collapsed: true
         case .field: !barIsOnTop
         case .hidden: false
@@ -66,79 +64,72 @@ struct OrbitIPhoneShellView: View {
         case .full, .field: OrbitMobileTokens.iphoneCapsuleHeight + 18
         case .collapsed: OrbitMobileTokens.iphoneTuckedHeight + 12
         // The page leaves for its card, or gives its bottom to the keyboard.
-        case .hidden: isShowingOverview ? OrbitMobileTokens.iphoneCapsuleHeight + 18 : 0
+        case .hidden: overview.phase.hidesPage ? OrbitMobileTokens.iphoneCapsuleHeight + 18 : 0
         }
     }
 
     // MARK: - Body
 
     var body: some View {
-        let tabs =
-            browser.shownSpace.flatMap {
-                spaceAccess.isLocked($0) ? nil : OrbitUnboxedTabListView.orderedTabs(in: $0)
-            } ?? []
-        // Past the last tab a swipe makes a new one, unless that one is empty.
-        let canAddTab = !isShowingEmptyState && !model.selectedSpaceIsLocked && tabs.last?.id == browser.shownTab?.id
+        let tabs = model.neighboringTabs
+        let canAddTab = model.canAddTab(after: tabs)
 
         ZStack(alignment: barIsOnTop ? .top : .bottom) {
             Color(uiColor: .systemGroupedBackground).ignoresSafeArea()
 
-            ZStack {
-                if showsTabs || hasTabsReady {
-                    OrbitMobileTabOverview(
-                        model: model, hasDownloads: hasActiveDownloads, frames: cardFrames,
-                        togglePrivateBrowsing: onTogglePrivateBrowsing
-                    )
-                    .equatable()
-                    .modifier(OrbitMobileOverviewReveal(isShown: showsTabs, isHeld: !isShowingOverview))
-                }
+            if overview.phase != .closed || hasTabsReady {
+                OrbitMobileTabOverview(model: model, hasDownloads: hasActiveDownloads)
+                    .zIndex(1)
             }
-            .animation(OrbitMobileTokens.pageMotion, value: showsTabs)
 
             OrbitMobilePageStage(
                 model: model,
                 tabs: tabs,
-                drag: drag,
-                isInCard: isShowingOverview,
                 canAddTab: canAddTab,
                 topBarInset: topBarInset,
                 safeArea: safeArea,
-                coversBottomSafeArea: !(bars == .hidden && presentation.isKeyboardShown),
+                coversBottomSafeArea: !(bars == .hidden && isKeyboardShown),
                 bottomInset: pageBottomInset
             )
-            .modifier(
-                OrbitMobileStageZoom(
-                    frames: cardFrames, pictures: model.tabPictures, tabID: browser.shownTab?.id,
-                    isInCard: isShowingOverview))
+            .background { OrbitMobileOverviewAnchor { overview.pageView = $0 } }
+            .ignoresSafeArea(.container)
+            .opacity(overview.phase.hidesPage ? 0 : 1)
+            .allowsHitTesting(!overview.phase.hidesPage)
+            .accessibilityHidden(overview.phase.hidesPage)
+            .zIndex(2)
 
-            ZStack(alignment: .bottom) {
-                if showsBar {
-                    OrbitIPhoneBar(
-                        model: model, tabs: tabs, drag: drag, canAddTab: canAddTab, scroll: scrollObserver,
-                        bars: bars, isOnTop: barIsOnTop, onTogglePrivateBrowsing: onTogglePrivateBrowsing
-                    )
-                    .frame(maxWidth: barIsOnTop ? .infinity : OrbitMobileTokens.iphoneBarWidth)
-                    .padding(.horizontal, barIsOnTop ? 8 : 16)
-                    .padding(.vertical, barIsOnTop ? 10 : 0)
-                    .background {
-                        // Along the top it lies over the page's own color, which can be any.
-                        if barIsOnTop, activePage != nil, browser.shownTab?.surface == .webPage {
-                            Rectangle().fill(.bar).ignoresSafeArea()
-                        }
+            if showsBar {
+                OrbitIPhoneBar(
+                    model: model,
+                    tabs: tabs,
+                    canAddTab: canAddTab,
+                    canAsk: canAsk,
+                    scroll: scrollObserver,
+                    bars: bars,
+                    isOnTop: barIsOnTop,
+                    privateBrowsing: privateBrowsing
+                )
+                .frame(maxWidth: barIsOnTop ? .infinity : OrbitMobileTokens.iphoneBarWidth)
+                .padding(.horizontal, barIsOnTop ? 8 : 16)
+                .padding(.vertical, barIsOnTop ? 10 : 0)
+                .background {
+                    if barIsOnTop, activePage != nil, browser.shownTab?.surface == .webPage {
+                        Rectangle().fill(.bar).ignoresSafeArea()
                     }
-                    .transition(.opacity)
                 }
-                if showsTabs || hasTabsReady {
-                    OrbitMobileOverviewBar(model: model)
-                        .modifier(OrbitMobileOverviewReveal(isShown: showsTabs, isHeld: !isShowingOverview))
-                }
+                .allowsHitTesting(!overview.phase.isOpenOrOpening)
+                .frame(maxHeight: .infinity, alignment: barIsOnTop ? .top : .bottom)
+                .ignoresSafeArea(.keyboard)
+                .transition(.identity)
+                .animation(reduceMotion ? nil : OrbitMobileTokens.tabMotion, value: bars)
+                .modifier(OrbitMobileOverviewFade(overview: overview, opacity: \.pageBarOpacity))
+                .zIndex(10)
             }
-            .animation(OrbitMobileTokens.pageMotion, value: showsTabs)
-            .animation(reduceMotion ? nil : OrbitMobileTokens.tabMotion, value: bars)
-            // The field rides up with the keyboard. The bar it came out of stays.
-            .frame(maxHeight: .infinity, alignment: barIsOnTop ? .top : .bottom)
-            .ignoresSafeArea(.keyboard)
-            .zIndex(10)
+
+            OrbitMobileOverviewAnchor { overview.hostView = $0 }
+                .ignoresSafeArea()
+                .allowsHitTesting(false)
+                .zIndex(15)
 
             OrbitMobilePeekOverlay(
                 browser: browser,
@@ -164,9 +155,8 @@ struct OrbitIPhoneShellView: View {
                     safeArea = $0
                 }
         }
-        .onChange(of: drag.showsTabs) { _, showsTabs in cardFrames.isShownAway = showsTabs }
         .task {
-            try? await Task.sleep(for: .seconds(1))
+            try? await Task.sleep(for: .milliseconds(500))
             hasTabsReady = true
         }
         .onChange(of: activePage?.tabID, initial: true) { _, _ in
@@ -179,29 +169,13 @@ struct OrbitIPhoneShellView: View {
     }
 }
 
-/// Puts the page in its card, or back over the window, following where the
-/// presentation has it.
-private struct OrbitMobileStageZoom: ViewModifier {
-    let frames: OrbitMobileCardFrames
-    let pictures: MobileTabPictures
-    let tabID: UUID?
-    let isInCard: Bool
-
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
-    func body(content: Content) -> some View {
-        let card = frames.frame(of: tabID)
-        content
-            .allowsHitTesting(!isInCard)
-            .accessibilityHidden(isInCard)
-            .animation(reduceMotion ? OrbitMobileTokens.contentMotion : OrbitMobileTokens.pageMotion) {
-                $0.modifier(
-                    OrbitMobilePageZoom(
-                        progress: isInCard ? 1 : 0, card: card,
-                        cardIsPictured: tabID == nil || pictures.pendingTabID != tabID,
-                        reduceMotion: reduceMotion))
-            }
-            // Outermost, so the window's edges are what the page is cut to.
-            .ignoresSafeArea(.container)
+/// Compared by what it is given. Left to itself SwiftUI also compares the
+/// bytes between its values, which hold nothing and differ from one to the next.
+extension OrbitIPhoneShellView: Equatable {
+    nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.model === rhs.model && lhs.transientBrowsing === rhs.transientBrowsing
+            && lhs.privateBrowsing === rhs.privateBrowsing && lhs.hasActiveDownloads == rhs.hasActiveDownloads
+            && lhs.presentedBars == rhs.presentedBars && lhs.isKeyboardShown == rhs.isKeyboardShown
+            && lhs.canAsk == rhs.canAsk
     }
 }

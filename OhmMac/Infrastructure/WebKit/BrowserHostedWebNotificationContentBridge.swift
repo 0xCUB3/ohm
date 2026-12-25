@@ -7,51 +7,59 @@ import WebKit
 /// before acting on any message.
 @MainActor
 enum BrowserHostedWebNotificationContentBridge {
+    // MARK: - Static Variables
+
     static let messageHandlerName = "ohmHostedNotifications"
-    static let contentWorld = WKContentWorld.page
+    static let contentWorld = WKContentWorld.ohm
+
+    private static let relay = WebKitScriptMessageRelay(
+        messageHandlerName: messageHandlerName,
+        eventPrefix: "ohm-notif",
+        installedFlag: "__ohmHostedNotificationRelayInstalled",
+        relayGlobal: "__ohmHostedNotificationRelay",
+        relayQueueLimit: 32,
+        pageQueueLimit: 32,
+        source: source
+    )
+
+    // MARK: - Actions
 
     static func install(
         in userContentController: WKUserContentController,
         receive: @escaping @MainActor (WKScriptMessage) -> Void
     ) -> BrowserScriptMessageProxy {
-        let proxy = BrowserScriptMessageProxy(receive: receive)
-        userContentController.add(
-            proxy,
-            contentWorld: contentWorld,
-            name: messageHandlerName
-        )
-        userContentController.addUserScript(
-            WKUserScript(
-                source: source,
-                injectionTime: .atDocumentStart,
-                forMainFrameOnly: true,
-                in: contentWorld
-            )
-        )
-        return proxy
+        relay.install(in: userContentController, receive: receive)
+    }
+
+    static func relaySource(handshakeNonce: String) -> String {
+        relay.relaySource(handshakeNonce: handshakeNonce)
+    }
+
+    static func pageSource(handshakeNonce: String) -> String {
+        relay.pageSource(handshakeNonce: handshakeNonce)
     }
 
     static let source = #"""
         (() => {
           "use strict";
-          if (globalThis.__ohmHostedNotificationBridge || !globalThis.isSecureContext) return;
+          if (!globalThis.isSecureContext) return;
 
-          const handler = webkit.messageHandlers.ohmHostedNotifications;
+          __OHM_RELAY_PAGE_HANDSHAKE__
           const instances = new Map();
+          const identifiers = new WeakMap();
+          const eventHandlers = new WeakMap();
           const pendingPermissions = new Map();
           let nextIdentifier = 1;
           let permission = "default";
 
-          const post = (body) => {
-            try { handler.postMessage({ version: 1, ...body }); } catch (_) {}
-          };
+          const post = (body) => sendToRelay({ version: 1, ...body });
 
           const emit = (notification, type) => {
             if (!notification) return;
             notification.dispatchEvent(new Event(type));
           };
 
-          class OhmHostedNotification extends EventTarget {
+          class Notification extends EventTarget {
             static get permission() { return permission; }
             static get maxActions() { return 0; }
 
@@ -87,15 +95,13 @@ enum BrowserHostedWebNotificationContentBridge {
               this.icon = options.icon == null ? "" : String(options.icon);
               this.image = options.image == null ? "" : String(options.image);
               this.timestamp = Number.isFinite(options.timestamp) ? options.timestamp : Date.now();
-              this.onclick = null;
-              this.onshow = null;
-              this.onerror = null;
-              this.onclose = null;
-              this.__ohmIdentifier = `notification-${nextIdentifier++}`;
-              instances.set(this.__ohmIdentifier, this);
+              const identifier = `notification-${nextIdentifier++}`;
+              identifiers.set(this, identifier);
+              eventHandlers.set(this, Object.create(null));
+              instances.set(identifier, this);
               post({
                 action: "create",
-                identifier: this.__ohmIdentifier,
+                identifier,
                 title: this.title,
                 body: this.body,
                 silent: this.silent
@@ -103,58 +109,57 @@ enum BrowserHostedWebNotificationContentBridge {
             }
 
             close() {
-              if (!instances.delete(this.__ohmIdentifier)) return;
-              post({ action: "close", identifier: this.__ohmIdentifier });
+              const identifier = identifiers.get(this);
+              if (!identifier || !instances.delete(identifier)) return;
+              post({ action: "close", identifier });
               emit(this, "close");
             }
           }
 
           for (const type of ["click", "show", "error", "close"]) {
-            Object.defineProperty(OhmHostedNotification.prototype, `on${type}`, {
+            Object.defineProperty(Notification.prototype, `on${type}`, {
               configurable: true,
               enumerable: true,
-              get() { return this[`__ohm_on${type}`] || null; },
+              get() { return eventHandlers.get(this)?.[type] || null; },
               set(value) {
-                const key = `__ohm_on${type}`;
-                if (this[key]) this.removeEventListener(type, this[key]);
-                this[key] = typeof value === "function" ? value : null;
-                if (this[key]) this.addEventListener(type, this[key]);
+                let handlers = eventHandlers.get(this);
+                if (!handlers) {
+                  handlers = Object.create(null);
+                  eventHandlers.set(this, handlers);
+                }
+                if (handlers[type]) this.removeEventListener(type, handlers[type]);
+                handlers[type] = typeof value === "function" ? value : null;
+                if (handlers[type]) this.addEventListener(type, handlers[type]);
               }
             });
           }
 
-          const bridge = Object.freeze({
-            receive(message) {
-              if (!message || typeof message !== "object") return;
-              if (message.type === "permission") {
-                permission = message.permission === "granted"
-                  ? "granted"
-                  : message.permission === "denied" ? "denied" : "default";
-                const pending = pendingPermissions.get(message.requestID);
-                if (pending) {
-                  pendingPermissions.delete(message.requestID);
-                  pending.resolve(permission);
-                  if (typeof pending.callback === "function") pending.callback(permission);
-                }
-                return;
+          const receiveFromNative = (message) => {
+            if (!message || typeof message !== "object") return;
+            if (message.type === "permission") {
+              permission = message.permission === "granted"
+                ? "granted"
+                : message.permission === "denied" ? "denied" : "default";
+              const pending = pendingPermissions.get(message.requestID);
+              if (pending) {
+                pendingPermissions.delete(message.requestID);
+                pending.resolve(permission);
+                if (typeof pending.callback === "function") pending.callback(permission);
               }
-              if (message.type !== "event") return;
-              const notification = instances.get(message.identifier);
-              if (!notification) return;
-              if (message.event === "click") emit(notification, "click");
-              if (message.event === "show") emit(notification, "show");
-              if (message.event === "error") emit(notification, "error");
+              return;
             }
-          });
+            if (message.type !== "event") return;
+            const notification = instances.get(message.identifier);
+            if (!notification) return;
+            if (message.event === "click") emit(notification, "click");
+            if (message.event === "show") emit(notification, "show");
+            if (message.event === "error") emit(notification, "error");
+          };
 
-          Object.defineProperty(globalThis, "__ohmHostedNotificationBridge", {
-            value: bridge,
-            configurable: false,
-            enumerable: false,
-            writable: false
-          });
+          startRelay(receiveFromNative);
+
           Object.defineProperty(globalThis, "Notification", {
-            value: OhmHostedNotification,
+            value: Notification,
             configurable: false,
             enumerable: false,
             writable: false

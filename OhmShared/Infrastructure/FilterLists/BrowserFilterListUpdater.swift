@@ -37,8 +37,8 @@ final class BrowserFilterListUpdater {
     // MARK: - Static Variables
 
     private static let interval: Duration = .seconds(60 * 60)
-    /// How often it asks while a list is missing.
-    private static let missingInterval: Duration = .seconds(15)
+    /// How often it asks while a list is missing, matching the core's first missing retry.
+    private static let missingInterval: Duration = .seconds(60)
     /// How long after launch the first check waits.
     private static let launchDelay: Duration = .seconds(60)
     /// How long a list's server may go silent before the update gives up. The
@@ -173,7 +173,8 @@ final class BrowserFilterListUpdater {
             guard response.expectedContentLength <= maximumBytes, size <= maximumBytes else {
                 return FilterDownloadTooLarge(id: fetch.id)
             }
-            guard let text = String(data: try Data(contentsOf: file), encoding: .utf8) else {
+            let data = try Data(contentsOf: file, options: .mappedIfSafe)
+            guard let text = String(data: data, encoding: .utf8) else {
                 return FilterDownloadFailed(id: fetch.id)
             }
             guard text.contains(include) else {

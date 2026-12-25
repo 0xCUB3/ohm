@@ -8,7 +8,7 @@ import Testing
 @testable import OhmAgentRuntime
 
 /// A browser whose background tabs stay open until closed, and which records what reaches other apps.
-private actor ScriptBridge: OhmBrowserBridge {
+private actor ScriptBridge: StubOhmBrowserBridge {
     nonisolated let visible = AgentTabSummary(
         id: UUID(), title: "Mail", urlString: "https://mail.example.com/", isActive: true)
     private(set) var opened: [AgentTabSummary] = []
@@ -16,6 +16,8 @@ private actor ScriptBridge: OhmBrowserBridge {
     private(set) var settled: [UUID] = []
     private(set) var acts: [(tabID: UUID, ref: String, clearFirst: Bool)] = []
     private(set) var computerCalls: [(action: String, arguments: [String: JSONValue])] = []
+    /// Without the looks that follow an action.
+    var computerActions: [String] { computerCalls.map(\.action).filter { $0 != "tree" } }
     private let openDelay: Duration
     private let computerReply: String
     private var onComputer: (@Sendable (String) async throws -> Void)?
@@ -51,7 +53,6 @@ private actor ScriptBridge: OhmBrowserBridge {
     }
     func waitForNavigationSettle(tabID: UUID, timeoutMs: Int) async { settled.append(tabID) }
     func focusTab(id: UUID) async -> Bool { true }
-    func switchEngine(tabID: UUID, compatibility: Bool) async -> Bool { false }
     func snapshot(tabID: UUID, interactiveOnly: Bool, showHidden: Bool, selector: String?) async throws
         -> AgentSnapshotResult
     {
@@ -67,7 +68,6 @@ private actor ScriptBridge: OhmBrowserBridge {
         acts.append((tabID, ref, clearFirst))
         return AgentActResult(ok: true, ref: ref, action: action)
     }
-    func screenshot(tabID: UUID, annotated: Bool) async throws -> Data { Data() }
     func evaluateReadOnly(tabID: UUID, expression: String) async throws -> String {
         ([visible] + opened).first { $0.id == tabID }?.title ?? ""
     }
@@ -131,6 +131,9 @@ struct ExternalCLISetupAndScriptTests {
         try fm.removeItem(atPath: link)
 
         try fm.createSymbolicLink(atPath: link, withDestinationPath: "/Volumes/Old/Ohm.app/Contents/Helpers/ohm")
+        #expect(
+            setup.cliSymlinkStatus(expectedTarget: bundled)
+                == .linkedElsewhere("/Volumes/Old/Ohm.app/Contents/Helpers/ohm"))
         #expect(try setup.installCLISymlink(from: bundled) == .linked)
         #expect(try fm.contentsOfDirectory(atPath: home.appendingPathComponent(".local/bin").path) == ["ohm"])
         #expect(try setup.removeCLISymlink(from: bundled))
@@ -426,7 +429,7 @@ struct ComputerToolGateTests {
         #expect(await dispatcher.dispatch(type, context: context(true)).isError)
         await dispatcher.resetScopeForNewRun()
         #expect(await !dispatcher.dispatch(type, context: context(true)).isError)
-        #expect(await bridge.computerCalls.map(\.action) == ["apps", "type"])
+        #expect(await bridge.computerActions == ["apps", "type"])
         let request = try #require(asked.withLock { $0.last })
         #expect(request.computer?.app == ComputerApp(name: "Notes", bundleID: "com.apple.Notes"))
         #expect(request.domain.isEmpty)
@@ -434,7 +437,7 @@ struct ComputerToolGateTests {
         // Stop ends computer use too.
         await dispatcher.stopComputerUse()
         #expect(await dispatcher.dispatch(call(["action": "tree", "app": "Notes"]), context: context(true)).isError)
-        #expect(await bridge.computerCalls.count == 2)
+        #expect(await bridge.computerActions.count == 2)
     }
 
     @Test("Protected apps are refused, and apps that run commands ask in Full Access while that switch is off")
@@ -481,7 +484,7 @@ struct ComputerToolGateTests {
             ["action": "tree"],
         ]
         #expect(await !dispatcher.dispatch(steps(list), context: context).isError)
-        #expect(await bridge.computerCalls.map(\.action) == ["click", "type", "tree"])
+        #expect(await bridge.computerActions == ["click", "type"])
         #expect(await bridge.computerCalls.allSatisfy { $0.arguments["app"] == .string("Notes") })
         #expect(await bridge.computerCalls.allSatisfy { $0.arguments["bundleId"] == nil })
         let requests = asked.withLock { $0 }
@@ -491,16 +494,16 @@ struct ComputerToolGateTests {
         for bad: [[String: Any]] in [[], [["action": "steps"]], [["action": "apps"]], [["action": "click"]]] {
             #expect(await dispatcher.dispatch(steps(bad), context: context).isError)
         }
-        #expect(await bridge.computerCalls.count == 3)
+        #expect(await bridge.computerActions.count == 2)
 
         await bridge.setOnComputer { if $0 == "type" { throw BrowserBridgeError.scriptError("gone") } }
         let failed = await dispatcher.dispatch(steps(list + [["action": "key", "key": "Tab"]]), context: context)
         #expect(failed.contentJSON.contains("Step 2 of 4"))
-        #expect(await bridge.computerCalls.count == 5)
+        #expect(await bridge.computerActions.count == 4)
 
         await bridge.setOnComputer { _ in await dispatcher.stopComputerUse() }
         #expect(await dispatcher.dispatch(steps(Array(list.reversed())), context: context).isError)
-        #expect(await bridge.computerCalls.count == 6)
+        #expect(await bridge.computerActions.count == 4)
     }
 
     @Test("A screenshot is saved as a private file, and its image never enters the reply")

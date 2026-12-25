@@ -43,6 +43,17 @@ extension BrowserPlatformPage {
         return UrlScheme.named(scheme) == .file
     }
 
+    /// True when `navigationAction` is a same-site main-frame `.other`
+    /// redirect following a recent app-initiated web navigation. Never grants
+    /// access to non-web schemes such as `file:`.
+    func isAppInitiatedRedirect(_ navigationAction: WKNavigationAction) -> Bool {
+        guard navigationAction.targetFrame?.isMainFrame == true,
+            navigationAction.navigationType == .other,
+            let url = navigationAction.request.url
+        else { return false }
+        return webKitEngine?.matchesAppInitiatedRedirect(url) == true
+    }
+
     /// Lets the core judge the link `navigationAction` follows, once WebKit may
     /// load it, and answers WebKit. Each platform says where the person
     /// activated the link and opens a modified click's tab.
@@ -53,10 +64,14 @@ extension BrowserPlatformPage {
     ) {
         let sourcePresentation = linkSourcePresentation(for: navigationAction, in: webView)
         // The core decides what the link does, as it does for Chromium's.
+        // Non-user-activated navigations always load in place, so skip the
+        // core question for redirects, reloads, and app-initiated loads.
         let webKitPage = webKitEnginePage
+        let gesture = navigationAction.linkGesture
         let decision =
-            webKitPage?.linkActivation(to: navigationAction.request.url, gesture: navigationAction.linkGesture)
-            ?? .navigate
+            gesture.userActivated
+            ? (webKitPage?.linkActivation(to: navigationAction.request.url, gesture: gesture) ?? .navigate)
+            : .navigate
         // A Peek keeps its link's referrer through a staged request, as it
         // does on Chromium.
         let engineNavigation = decision.stagesLink ? webKitPage?.stageLink(navigationAction.request) : nil
@@ -80,8 +95,27 @@ extension BrowserPlatformPage {
                 navigationHistory.recordLink(to: navigationAction.request.url, in: webView.backForwardList)
             }
             let url = navigationAction.request.url
+            let isBackForward = navigationAction.navigationType == .backForward
+            // `prepareToLoad` already prepared this exact app-initiated URL
+            // right before calling `webView.load`, so avoid repeating it.
+            let alreadyPrepared = url != nil && url == appInitiatedURL
             let load: @MainActor () -> Void = { [self] in
-                prepareForNavigation(to: url)
+                if alreadyPrepared {
+                    if let url, let contentRules { contentRules.navigating(to: url, in: webView) }
+                } else if isBackForward, let url, scriptlets.reuseIfSameOrigin(for: url) {
+                    // Always keep content-rule invalidation active while letting
+                    // same-origin history traversals skip redundant scriptlet FFI.
+                    if let contentRules { contentRules.navigating(to: url, in: webView) }
+                    if webKitPage?.ownsUserContentController == true {
+                        scriptlets.navigating(
+                            to: url,
+                            in: webView.configuration.userContentController,
+                            reuseIfSameOrigin: true
+                        )
+                    }
+                } else {
+                    prepareForNavigation(to: url)
+                }
                 decisionHandler(.allow)
             }
             guard let webKitPage, let contentRules else { return load() }
@@ -120,7 +154,8 @@ extension BrowserPlatformPage {
         decisionHandler(
             BrowserNavigationDecider.decidePolicy(
                 canShowMIMEType: navigationResponse.canShowMIMEType,
-                response: navigationResponse.response
+                response: navigationResponse.response,
+                isForMainFrame: navigationResponse.isForMainFrame
             )
         )
     }

@@ -26,6 +26,8 @@ final class MobileBrowserWindowSceneModel {
     let pageStoreRegistry: MobileBrowserPageStoreRegistry
     let spaceAccess: BrowserSpaceAccessController
     let startupBehavior: StartupBehavior
+    /// The pages both of the window's workspaces picture, which stay while it goes from one to the other.
+    let tabPictures = MobileTabPictures()
 
     @ObservationIgnored private let privateDownloads: MobileBrowserDownloads?
     /// Whether the window closed, taking its private workspace with it.
@@ -93,12 +95,19 @@ final class MobileBrowserWindowSceneModel {
 
     func prepareForInactiveScene() {
         spaceAccess.lockAll(sceneWentInactive: true)
+        forgetLockedPictures()
         flushPendingPersistence()
     }
 
     func prepareForBackgroundScene() {
         spaceAccess.lockAll()
+        forgetLockedPictures()
         flushPendingPersistence()
+    }
+
+    /// Private Browsing doesn't follow the window's Spaces, so what locks behind it is forgotten here.
+    private func forgetLockedPictures() {
+        tabPictures.forget(spaces: Set(browser.spaceModels.filter(spaceAccess.isLocked).map(\.id)))
     }
 
     /// The window closed. Other windows still present the standard
@@ -180,6 +189,7 @@ final class MobileBrowserWindowSceneModel {
     /// their records go with it.
     private func closePrivateWorkspace() {
         cancelPrivateDownloadConfirmations()
+        tabPictures.forget(spaces: Set(privateBrowser.spaceModels.map(\.id)))
         for space in privateBrowser.spaceModels {
             privatePages.downloadCenter.deleteRecords(profileID: space.profileID, spaceID: space.id)
         }
@@ -214,6 +224,7 @@ final class MobileBrowserWindowSceneModel {
             await BrowserPersistenceFlush().run {
                 await browser.flushPendingSyncPersistenceUntilSettled()
                 await pages.flushPendingTabStateWrites()
+                await browser.core.engines.flushPersistentData()
             }
             backgroundTask.end()
         }

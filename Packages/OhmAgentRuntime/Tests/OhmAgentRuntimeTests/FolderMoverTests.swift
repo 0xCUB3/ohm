@@ -1,0 +1,235 @@
+import Foundation
+import OhmCore
+import Testing
+
+@testable import OhmAgentRuntime
+
+/// Two Macs' home folders and a remote both know, each a real repository in a scratch folder.
+private struct TwoMacs {
+    let root: URL
+    let first: URL
+    let second: URL
+    var bundle: URL { root.appending(path: "folder.bundle") }
+
+    init() throws {
+        root = URL(filePath: OhmWorkspaceService.canonicalPath("/tmp")!).appending(
+            path: "ohm-move-\(UUID().uuidString.prefix(8))")
+        first = root.appending(path: "first")
+        second = root.appending(path: "second")
+        for home in [first, second] {
+            try FileManager.default.createDirectory(at: home.appending(path: "Code"), withIntermediateDirectories: true)
+        }
+    }
+
+    /// A checkout on the first Mac with one commit the remote has.
+    func project() async throws -> String {
+        let folder = first.appending(path: "Code/trip").path
+        try await sh("git init -q --bare -b main remote.git && git init -q -b main \(folder)", in: root.path)
+        try write(["a.txt": "a\n", "gone.txt": "x\n", ".gitignore": ".env\n", "App/b.txt": "b\n"], in: folder)
+        try await sh("git add -A && git commit -qm one && git push -q ../../../remote.git main", in: folder)
+        try await sh("git remote add origin https://example.com/me/trip.git", in: folder)
+        try await sh("git update-ref refs/remotes/origin/main main", in: folder)
+        return folder
+    }
+
+    /// The same repository on the second Mac.
+    func clone() async throws -> String {
+        let folder = second.appending(path: "Code/trip").path
+        try await sh("git clone -q \(root.path)/remote.git \(folder)", in: root.path)
+        try await sh("git remote set-url origin https://example.com/me/trip.git", in: folder)
+        return folder
+    }
+
+    /// Work of every kind: a commit no remote has, and staged, changed, new, removed and secret files.
+    func work(in folder: String) async throws {
+        try write(["a.txt": "a\nmore\n"], in: folder)
+        try await sh("git commit -qam two", in: folder)
+        try write(["App/b.txt": "staged\n"], in: folder)
+        try await sh("git add -A && rm gone.txt", in: folder)
+        try write(["App/b.txt": "changed\n", "new folder/ü.txt": "new\n", ".env": "SECRET=1"], in: folder)
+    }
+
+    func mover(_ home: URL) -> FolderMover {
+        FolderMover(home: home, elsewhere: home.appending(path: "Ohm/Workspaces"))
+    }
+
+    /// Moves `folder` from one Mac to the other, asking for everything when it has to.
+    func move(_ folder: String, from: URL, to: URL, checkouts: [String] = [], isBusy: Bool = false) async throws
+        -> (path: String, moved: MovedFolder, tookAll: Bool)
+    {
+        for isWhole in [false, true] {
+            let id = UUID()
+            try? FileManager.default.removeItem(at: bundle)
+            let moved = try await mover(from).pack(folder, withWholeHistory: isWhole, id: id, to: bundle)
+            do {
+                let path = try await mover(to).unpack(
+                    moved, id: id, from: bundle, checkouts: checkouts, isBusy: { _ in isBusy })
+                await mover(from).keep(moved, in: folder)
+                return (path, moved, isWhole)
+            } catch FolderMover.Failure.needsWholeHistory where !isWhole { continue }
+        }
+        throw FolderMover.Failure.needsWholeHistory
+    }
+
+    /// What git says of `folder`: its branch, its last commit, and every change with its contents.
+    func state(_ folder: String) async throws -> String {
+        try await sh(
+            "git symbolic-ref --short HEAD; git log -1 --format=%H; git status --porcelain; git diff; git diff --cached",
+            in: folder)
+    }
+
+    func write(_ files: [String: String], in folder: String) throws {
+        for (name, text) in files {
+            let file = URL(filePath: folder).appending(path: name)
+            try FileManager.default.createDirectory(
+                at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try text.write(to: file, atomically: true, encoding: .utf8)
+        }
+    }
+
+    @discardableResult
+    func sh(_ command: String, in folder: String) async throws -> String {
+        let process = Process()
+        process.executableURL = URL(filePath: "/bin/sh")
+        process.arguments = ["-c", "cd '\(folder)' && \(command)"]
+        process.environment = [
+            "PATH": "/usr/bin:/bin", "HOME": root.path, "GIT_CONFIG_NOSYSTEM": "1", "GIT_AUTHOR_NAME": "A",
+            "GIT_AUTHOR_EMAIL": "a@example.com", "GIT_COMMITTER_NAME": "A", "GIT_COMMITTER_EMAIL": "a@example.com",
+        ]
+        let output = root.appending(path: "output-\(UUID().uuidString)")
+        try Data().write(to: output)
+        process.standardOutput = try FileHandle(forWritingTo: output)
+        process.standardError = process.standardOutput
+        try await withCheckedThrowingContinuation { (done: CheckedContinuation<Void, any Error>) in
+            process.terminationHandler = { _ in done.resume() }
+            do { try process.run() } catch { done.resume(throwing: error) }
+        }
+        let text = try String(contentsOf: output, encoding: .utf8)
+        guard process.terminationStatus == 0 else { throw WorkspaceError.io("\(command): \(text)") }
+        return text
+    }
+
+    func remove() { try? FileManager.default.removeItem(at: root) }
+}
+
+@Suite("Moving a chat's folder to another Mac")
+struct FolderMoverTests {
+    @Test("Work goes into the clean checkout there exactly as it was, and comes back into the one it left")
+    func thereAndBack() async throws {
+        let macs = try TwoMacs()
+        defer { macs.remove() }
+        let own = try await macs.project()
+        let other = try await macs.clone()
+        try await macs.work(in: own)
+        let before = try await macs.state(own)
+
+        let there = try await macs.move(own + "/App", from: macs.first, to: macs.second)
+        #expect(there.path == other + "/App" && !there.tookAll)
+        #expect(there.moved.leftBehind == [".env"])
+        #expect(!FileManager.default.fileExists(atPath: other + "/.env"))
+        #expect(try await macs.state(other) == before)
+        #expect(try await macs.state(own) == before)
+        #expect(try await macs.sh("git for-each-ref refs/ohm", in: other).isEmpty)
+
+        try await macs.sh("git add -A && git commit -qm three && rm a.txt", in: other)
+        try macs.write(["later.txt": "later\n"], in: other)
+        let after = try await macs.state(other)
+        let back = try await macs.move(other, from: macs.second, to: macs.first)
+        #expect(back.path == own)
+        #expect(try await macs.state(own) == after)
+        #expect(try String(contentsOfFile: own + "/.env", encoding: .utf8) == "SECRET=1")
+    }
+
+    @Test("A checkout with work of its own, or an agent in it, is left alone for a worktree beside it")
+    func besideOtherWork() async throws {
+        let macs = try TwoMacs()
+        defer { macs.remove() }
+        let own = try await macs.project()
+        let other = try await macs.clone()
+        try await macs.work(in: own)
+        let busy = try await macs.move(own, from: macs.first, to: macs.second, isBusy: true)
+        #expect(busy.path == macs.second.path + "/Ohm/Workspaces/trip-main-moved")
+
+        try macs.write(["mine.txt": "mine\n"], in: other)
+        try await macs.sh("git add -A && git commit -qm mine", in: other)
+        let theirs = try await macs.state(other)
+        let beside = try await macs.move(own, from: macs.first, to: macs.second)
+        #expect(beside.path == macs.second.path + "/Ohm/Workspaces/trip-main-moved-2")
+        #expect(try await macs.state(other) == theirs)
+        #expect(
+            try await macs.state(beside.path).replacing("main-moved-2\n", with: "main\n") == macs.state(own))
+    }
+
+    @Test("A Mac without the repository gets all of it, in the same place")
+    func wholeHistory() async throws {
+        let macs = try TwoMacs()
+        defer { macs.remove() }
+        let own = try await macs.project()
+        try await macs.work(in: own)
+        let moved = try await macs.move(own, from: macs.first, to: macs.second)
+        #expect(moved.tookAll && moved.path == macs.second.path + "/Code/trip")
+        #expect(try await macs.state(moved.path) == macs.state(own))
+        #expect(try await macs.sh("git log --format=%s", in: moved.path) == "two\none\n")
+        #expect(try await macs.sh("git remote get-url origin", in: moved.path) == "https://example.com/me/trip.git\n")
+    }
+
+    @Test("A repository without a remote comes back into the folder it left, and leaves nothing of the move there")
+    func noRemote() async throws {
+        let macs = try TwoMacs()
+        defer { macs.remove() }
+        let own = try await macs.project()
+        try await macs.sh("git remote remove origin", in: own)
+        try await macs.work(in: own)
+        let there = try await macs.move(own, from: macs.first, to: macs.second)
+        #expect(there.path == macs.second.path + "/Code/trip")
+        #expect(try await macs.sh("git for-each-ref refs/ohm", in: there.path).isEmpty)
+        try await macs.write(["later.txt": "later\n"], in: there.path)
+        let after = try await macs.state(there.path)
+        let back = try await macs.move(there.path, from: macs.second, to: macs.first)
+        #expect(back.path == own)
+        #expect(try await macs.state(own) == after)
+    }
+
+    @Test("A folder without Git arrives as files alone, never over another, and without what is made again or secret")
+    func plainFolder() async throws {
+        let macs = try TwoMacs()
+        defer { macs.remove() }
+        let own = macs.first.path + "/Code/notes"
+        try macs.write(["one.md": "1", "in/two.md": "2", ".env": "S", "node_modules/x/i.js": "x"], in: own)
+        for place in ["/Code/notes", "/Ohm/Workspaces/notes"] {
+            let moved = try await macs.move(own, from: macs.first, to: macs.second)
+            #expect(moved.path == macs.second.path + place && moved.moved.leftBehind == [".env"])
+            #expect(try await macs.sh("find . -type f | sort", in: moved.path) == "./in/two.md\n./one.md\n")
+        }
+        try await macs.sh("git init -q inner && cd inner && git commit -q --allow-empty -m x", in: own)
+        await #expect(throws: FolderMover.Failure.self) {
+            try await macs.move(own, from: macs.first, to: macs.second)
+        }
+    }
+
+    @Test("Half a merge stays put, and a bundle that isn't the one described leaves nothing behind")
+    func refusals() async throws {
+        let macs = try TwoMacs()
+        defer { macs.remove() }
+        let own = try await macs.project()
+        let other = try await macs.clone()
+        try await macs.work(in: own)
+        let id = UUID()
+        var moved = try await macs.mover(macs.first).pack(own, withWholeHistory: false, id: id, to: macs.bundle)
+        moved.snapshot = moved.checkout?.tip ?? ""
+        let theirs = try await macs.state(other)
+        await #expect(throws: FolderMover.Failure.self) {
+            try await macs.mover(macs.second).unpack(moved, id: id, from: macs.bundle, checkouts: [])
+        }
+        #expect(try await macs.state(other) == theirs)
+        #expect(try await macs.sh("git for-each-ref refs/ohm", in: other).isEmpty)
+        #expect(!FileManager.default.fileExists(atPath: macs.second.path + "/Ohm"))
+
+        try await macs.sh(
+            "git stash -qu && git checkout -qb side HEAD~1 && echo z > a.txt && git commit -qam z", in: own)
+        try await macs.sh("git merge main || true", in: own)
+        await #expect(throws: FolderMover.Failure.self) {
+            try await macs.move(own, from: macs.first, to: macs.second)
+        }
+    }
+}

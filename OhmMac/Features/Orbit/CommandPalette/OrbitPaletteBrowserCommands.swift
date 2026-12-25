@@ -163,6 +163,19 @@ enum OrbitPaletteBrowserCommands {
             )
         }
 
+        appendUnique(
+            OrbitPaletteBrowserCommand(
+                id: "cmd-device-simulator",
+                title: "Device Simulator",
+                symbol: "iphone",
+                keywords: ["simulator", "emulator", "ios", "android", "device", "iphone"],
+                action: { [windowID = model.windowID] in
+                    actions.chrome.dismissCommandPalette()
+                    NotificationCenter.default.post(name: .orbitDeviceDockToggle, object: windowID)
+                }
+            )
+        )
+
         if let onOpenSettings {
             appendUnique(
                 OrbitPaletteBrowserCommand(

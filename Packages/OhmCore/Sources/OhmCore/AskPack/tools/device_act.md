@@ -1,0 +1,1 @@
+Act on simulator/emulator: `tap`, `doubleTap`, `longPress`, `swipe`, `type`, `fill`, `key`, `button`, `rotate`, `openURL`, `install`, `launch`, `terminate`, `appearance`, `location`, `statusBar`, `pbcopy`, `pbpaste`. Use `ref` or `x`/`y` (0..1 iOS, px Android).

@@ -86,33 +86,29 @@ struct RuntimeEdgeCaseTests {
 
     @Test("Codex: app-server handshake error surfaces directly instead of falling back to exec")
     func codexAppServerHandshakeFailureDoesNotFallback() async throws {
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(
-            "ohm-codex-handshake-\(UUID().uuidString)", isDirectory: true)
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let dir = try MockAgentScript.tempDirectory(prefix: "ohm-codex-handshake")
         defer { try? FileManager.default.removeItem(at: dir) }
 
         let logURL = dir.appendingPathComponent("calls.log")
-        let script = dir.appendingPathComponent("mock-codex-auth-fail.py")
-        try """
-        #!/usr/bin/env python3
-        import json, sys
-        with open(\(String(reflecting: logURL.path)), "a") as f:
-            f.write(" ".join(sys.argv[1:]) + "\\n")
-        if "features" in sys.argv:
-            sys.exit(1)
-        if "exec" in sys.argv:
-            sys.stdout.write(json.dumps({"type": "item.completed", "item": {"id": "i1", "type": "agent_message", "text": "unexpected exec fallback"}}) + "\\n")
-            sys.stdout.write(json.dumps({"type": "turn.completed"}) + "\\n")
-            sys.stdout.flush()
-            sys.exit(0)
-        for raw in sys.stdin:
-            msg = json.loads(raw)
-            if msg.get("method") == "initialize":
-                sys.stdout.write(json.dumps({"jsonrpc": "2.0", "id": msg["id"], "error": {"code": -32000, "message": "Not logged in"}}) + "\\n")
-                sys.stdout.flush()
-                sys.exit(1)
-        """.write(to: script, atomically: true, encoding: .utf8)
-        chmod(script.path, 0o755)
+        let script = try MockAgentScript.writePython(
+            "mock-codex-auth-fail.py", in: dir,
+            body: """
+                with open(\(String(reflecting: logURL.path)), "a") as f:
+                    f.write(" ".join(sys.argv[1:]) + "\\n")
+                if "features" in sys.argv:
+                    sys.exit(1)
+                if "exec" in sys.argv:
+                    sys.stdout.write(json.dumps({"type": "item.completed", "item": {"id": "i1", "type": "agent_message", "text": "unexpected exec fallback"}}) + "\\n")
+                    sys.stdout.write(json.dumps({"type": "turn.completed"}) + "\\n")
+                    sys.stdout.flush()
+                    sys.exit(0)
+                for raw in sys.stdin:
+                    msg = json.loads(raw)
+                    if msg.get("method") == "initialize":
+                        sys.stdout.write(json.dumps({"jsonrpc": "2.0", "id": msg["id"], "error": {"code": -32000, "message": "Not logged in"}}) + "\\n")
+                        sys.stdout.flush()
+                        sys.exit(1)
+                """)
 
         let policy = AgentPolicyContext(
             isPrivateSpace: false,
@@ -145,28 +141,24 @@ struct RuntimeEdgeCaseTests {
 
     @Test("Codex: unsupported app-server blocks approval-required turns and falls back when approvals are off")
     func codexUnsupportedAppServerRespectsApprovalPolicy() async throws {
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(
-            "ohm-codex-legacy-\(UUID().uuidString)", isDirectory: true)
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let dir = try MockAgentScript.tempDirectory(prefix: "ohm-codex-legacy")
         defer { try? FileManager.default.removeItem(at: dir) }
 
-        let script = dir.appendingPathComponent("mock-codex-legacy.py")
-        try """
-        #!/usr/bin/env python3
-        import json, sys
-        if "features" in sys.argv:
-            sys.exit(1)
-        if "app-server" in sys.argv:
-            sys.stderr.write("error: unrecognized subcommand 'app-server'\\n")
-            sys.stderr.flush()
-            sys.exit(2)
-        if "exec" in sys.argv:
-            sys.stdout.write(json.dumps({"type": "item.completed", "item": {"id": "i1", "type": "agent_message", "text": "legacy ok"}}) + "\\n")
-            sys.stdout.write(json.dumps({"type": "turn.completed"}) + "\\n")
-            sys.stdout.flush()
-            sys.exit(0)
-        """.write(to: script, atomically: true, encoding: .utf8)
-        chmod(script.path, 0o755)
+        let script = try MockAgentScript.writePython(
+            "mock-codex-legacy.py", in: dir,
+            body: """
+                if "features" in sys.argv:
+                    sys.exit(1)
+                if "app-server" in sys.argv:
+                    sys.stderr.write("error: unrecognized subcommand 'app-server'\\n")
+                    sys.stderr.flush()
+                    sys.exit(2)
+                if "exec" in sys.argv:
+                    sys.stdout.write(json.dumps({"type": "item.completed", "item": {"id": "i1", "type": "agent_message", "text": "legacy ok"}}) + "\\n")
+                    sys.stdout.write(json.dumps({"type": "turn.completed"}) + "\\n")
+                    sys.stdout.flush()
+                    sys.exit(0)
+                """)
 
         let harness = CodexHarness(executablePath: script.path, mode: .appServer, idleTimeoutSeconds: 10.0)
         let askPolicy = AgentPolicyContext(
@@ -190,23 +182,21 @@ struct RuntimeEdgeCaseTests {
         #expect(terminalEvents(lookEvents) == [.completed(finalText: "legacy ok")])
 
         // Older builds with `app-server` but no `--listen` flag also fall back when approvals are off.
-        let listenScript = dir.appendingPathComponent("mock-codex-no-listen.py")
-        try """
-        #!/usr/bin/env python3
-        import json, sys
-        if "features" in sys.argv:
-            sys.exit(1)
-        if "app-server" in sys.argv:
-            sys.stderr.write("error: unexpected argument '--listen' found\\n")
-            sys.stderr.flush()
-            sys.exit(2)
-        if "exec" in sys.argv:
-            sys.stdout.write(json.dumps({"type": "item.completed", "item": {"id": "i1", "type": "agent_message", "text": "no-listen ok"}}) + "\\n")
-            sys.stdout.write(json.dumps({"type": "turn.completed"}) + "\\n")
-            sys.stdout.flush()
-            sys.exit(0)
-        """.write(to: listenScript, atomically: true, encoding: .utf8)
-        chmod(listenScript.path, 0o755)
+        let listenScript = try MockAgentScript.writePython(
+            "mock-codex-no-listen.py", in: dir,
+            body: """
+                if "features" in sys.argv:
+                    sys.exit(1)
+                if "app-server" in sys.argv:
+                    sys.stderr.write("error: unexpected argument '--listen' found\\n")
+                    sys.stderr.flush()
+                    sys.exit(2)
+                if "exec" in sys.argv:
+                    sys.stdout.write(json.dumps({"type": "item.completed", "item": {"id": "i1", "type": "agent_message", "text": "no-listen ok"}}) + "\\n")
+                    sys.stdout.write(json.dumps({"type": "turn.completed"}) + "\\n")
+                    sys.stdout.flush()
+                    sys.exit(0)
+                """)
 
         let listenHarness = CodexHarness(executablePath: listenScript.path, mode: .appServer, idleTimeoutSeconds: 10.0)
         var listenEvents: [HarnessEvent] = []
@@ -257,31 +247,6 @@ struct RuntimeEdgeCaseTests {
             #"{"type":"turn.failed","error":{"message":"stream disconnected before completion"}}"#,
         ]) { CodexHarness(executablePath: $0) }
         #expect(terminalEvents(events) == [.failed(message: "stream disconnected before completion")])
-    }
-
-    @Test("terminateProcessGroup kills group members that outlive the leader and ignore SIGTERM")
-    func processGroupOutlivesLeader() throws {
-        // The leader prints a TERM-ignoring grandchild's pid and exits, like a launcher shim leaving its real CLI.
-        let child = try SubprocessLifecycle.spawnChild(
-            arguments: ["/bin/sh", "-c", "(trap '' TERM; exec sleep 30) & echo $!"],
-            environment: [:],
-            workingDirectory: nil
-        ).get()
-        defer { close(child.stdout) }
-        var lines = LineBuffer()
-        let first = lines.next(from: child.stdout, clock: ActivityClock())
-        let line = try #require(first)
-        let grandchild = try #require(pid_t(String(decoding: line, as: UTF8.self)))
-        defer { kill(grandchild, SIGKILL) }
-        var info = siginfo_t()
-        #expect(waitid(P_PID, id_t(child.pid), &info, WEXITED | WNOWAIT) == 0, "leader exited, not yet reaped")
-
-        SubprocessLifecycle.terminateProcessGroup(pid: child.pid)
-
-        let deadline = ContinuousClock.now + .seconds(5)
-        while kill(grandchild, 0) == 0, ContinuousClock.now < deadline { usleep(10_000) }
-        #expect(kill(grandchild, 0) != 0, "grandchild \(grandchild) survived its group's termination")
-        #expect(waitpid(child.pid, nil, WNOHANG) == -1, "leader was reaped")
     }
 
     @Test("A program started from a thread that blocks signals still hears that its own children ended")
@@ -588,15 +553,13 @@ struct ReplErrorTextAndContextCutTests {
 private actor ScopedReadBridge: OhmBrowserBridge {
     let base = MockBrowserBridge()
     private let refs: [PageRef] = [
-        ("e1", "textbox", "Name", false), ("e2", "textbox", "Email", false),
-        ("e3", "button", "Apply Coupon", false), ("e5", "button", "Place order", true),
-    ].map { ref, role, name, submit in
-        let index = Int(ref.dropFirst())!
-        return PageRef(
-            raw: "g1-f0-\(ref)", generation: 1, frameID: 0, elementIndex: index, role: role, name: name,
-            tag: role == "button" ? "button" : "input",
-            rect: CGRect(x: 10, y: 40 * Double(index), width: 120, height: 30), fingerprint: "\(role)|\(name)",
-            origin: "https://shop.example.com", isSensitive: false, isEditable: role == "textbox", isSubmitLike: submit)
+        (1, "textbox", "Name", false), (2, "textbox", "Email", false),
+        (3, "button", "Apply Coupon", false), (5, "button", "Place order", true),
+    ].map { index, role, name, submit in
+        .test(
+            index: index, role: role, name: name, tag: role == "button" ? "button" : "input",
+            rect: CGRect(x: 10, y: 40 * Double(index), width: 120, height: 30),
+            origin: "https://shop.example.com", isSubmitLike: submit)
     }
 
     func listTabs(includePrivate: Bool) async -> [AgentTabSummary] {

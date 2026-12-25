@@ -98,11 +98,7 @@ extension BrowserStore {
     /// Opens `url` in a new tab of Space `spaceID` for a modified link,
     /// selected when `selecting`, and answers the tab with its Space.
     func openModifiedLink(_ url: URL, in spaceID: UUID, selecting: Bool) -> BrowserModifiedLinkRegistration? {
-        let opened =
-            selecting
-            ? openNewTab(url: url, in: spaceID, selecting: true, placesAsNewTab: true)
-            : openBackgroundTab(url: url, in: spaceID)
-        guard let tabID = opened,
+        guard let tabID = openNewTab(url: url, in: spaceID, selecting: selecting, placesAsNewTab: true),
             let space = spaceModel(spaceID),
             let tab = space.shownTab(tabID)
         else { return nil }
@@ -114,18 +110,25 @@ extension BrowserStore {
     /// which retires the page first, so this path leaves it alone.
     @discardableResult
     func closeTab(_ id: UUID, in spaceID: UUID) -> Bool {
-        guard let space = spaceModel(spaceID), let tab = space.shownTab(id), !tab.placement.isDurable
-        else { return false }
+        guard let space = spaceModel(spaceID) else { return false }
+        return closeTab(id, in: space)
+    }
+
+    private func closeTab(_ id: UUID, in space: SpaceModel) -> Bool {
+        guard let tab = space.shownTab(id), !tab.placement.isDurable else { return false }
+        let spaceID = space.id
         let assignment = BrowserTabRuntimeAssignment(tabID: id, spaceID: spaceID, profileID: space.profileID)
         // The core asks the tab's page whether it may go before it closes the tab.
         return performPageDismissal(of: [assignment]) { [weak self] in
             guard let self, let space = self.spaceModel(spaceID) else { return false }
             // Saved and pinned tabs are there whether a window is open or not, and a Start Page behind them isn't listed.
-            let isLast = !space.tabs.models.contains {
-                $0.id != id && !$0.placement.isDurable && $0.agentID == nil && $0.surface != .startPage
-            }
+            let closesWindow =
+                BrowserAppPreferenceStore.shared.closesWindowWithLastTab
+                && !space.tabs.models.contains {
+                    $0.id != id && !$0.placement.isDurable && $0.agentID == nil && $0.surface != .startPage
+                }
             guard self.closeSessionTab(id, in: spaceID) else { return false }
-            if isLast, BrowserAppPreferenceStore.shared.closesWindowWithLastTab { self.closesWithLastTab?() }
+            if closesWindow { self.closesWithLastTab?() }
             return true
         }
     }
@@ -149,7 +152,7 @@ extension BrowserStore {
     @discardableResult
     func closeTab(_ id: UUID) -> Bool {
         guard let space = shownSpace, space.shownTab(id)?.placement == .current else { return false }
-        return closeTab(id, in: space.id)
+        return closeTab(id, in: space)
     }
 
     @discardableResult
@@ -157,8 +160,8 @@ extension BrowserStore {
         _ id: UUID,
         matching assignment: BrowserSpaceRuntimeAssignment
     ) -> Bool {
-        guard spaceModel(matching: assignment)?.shownTab(id) != nil else { return false }
-        return closeTab(id, in: assignment.spaceID)
+        guard let space = spaceModel(matching: assignment) else { return false }
+        return closeTab(id, in: space)
     }
 
     /// Archives the open tabs `ids` together, once each of their pages agrees to go.
@@ -220,10 +223,7 @@ extension BrowserStore {
         for id: UUID,
         in spaceID: UUID
     ) -> Bool {
-        guard renameSessionTab(title, tabID: id, in: spaceID) else {
-            return false
-        }
-        return true
+        renameSessionTab(title, tabID: id, in: spaceID)
     }
 
     func setTabFavicon(
@@ -232,26 +232,19 @@ extension BrowserStore {
         for id: UUID,
         in spaceID: UUID
     ) {
-        guard
-            setSessionTabIcon(
-                .pulled, faviconData: faviconData,
-                iconAccent: iconAccent, tabID: id, in: spaceID)
-        else { return }
+        _ = setSessionTabIcon(.pulled, faviconData: faviconData, iconAccent: iconAccent, tabID: id, in: spaceID)
     }
 
     /// Archives the tab this window shows, where the core allows it.
     @discardableResult
     func archiveSelectedTab() -> UUID? {
-        guard allows(.archiveTab), let space = shownSpace, let tab = shownTab, closeTab(tab.id, in: space.id) else {
+        guard allows(.archiveTab), let space = shownSpace, let id = selectedTabID(in: space.id), closeTab(id, in: space)
+        else {
             return nil
         }
-        return tab.id
+        return id
     }
 
-    /// Gives the selected tab `url` to load when it shows a native view or the
-    /// Start Page, so a page can open for it. An existing web page stays at its
-    /// accepted location until its engine reports the new navigation, which
-    /// the core records.
     /// Gives the selected tab, while it shows a native view or the Start
     /// Page, the address `input` names by its Space's rules, so a page can
     /// open for it. False when it changed nothing: the tab shows a web page,

@@ -1,4 +1,5 @@
 import Foundation
+import OhmCore
 import WebKit
 
 /// What a WebKit page does with one navigation before the core judges its link.
@@ -78,11 +79,14 @@ struct BrowserNavigationDecision: Equatable, Sendable {
         url: URL?,
         hasTargetFrame: Bool,
         shouldPerformDownload: Bool,
-        isAppInitiated: Bool = false
+        isAppInitiated: Bool = false,
+        navigationType: WKNavigationType = .other,
+        isAppInitiatedRedirect: Bool = false
     ) -> BrowserNavigationDecision {
         // The scheme is settled first: a `mailto:` link with `target="_blank"`
         // belongs to the mail client, not to a new Ohm tab, and a scheme Ohm
         // refuses must not become a download either.
+        // Only strict `isAppInitiated` may authorize non-web schemes such as `file:`.
         switch SchemeHandling.disposition(
             for: url,
             isAppInitiated: isAppInitiated
@@ -96,13 +100,68 @@ struct BrowserNavigationDecision: Equatable, Sendable {
                 return .handOffToSystem(url)
             }
         }
-        if shouldPerformDownload {
+        // Only explicit link clicks (including local `file:` documents with
+        // `<a download>`) and web-initiated programmatic downloads honor
+        // `shouldPerformDownload`. App-initiated loads, redirects from them,
+        // reloads, and history traversals must never download a page.
+        let allowsActionDownload =
+            navigationType == .linkActivated
+            || (!isAppInitiated && !isAppInitiatedRedirect
+                && navigationType != .backForward && navigationType != .reload)
+        if shouldPerformDownload && allowsActionDownload {
             return .download
         }
         if !hasTargetFrame, let url {
             return .openInNewTab(url)
         }
         return .allow
+    }
+
+    /// True when two web URLs share the same registrable domain (for example
+    /// `youtube.com` and `www.youtube.com`).
+    static func sameRegistrableSite(_ lhs: URL, as rhs: URL) -> Bool {
+        guard lhs.webScheme != nil, rhs.webScheme != nil,
+            let lhsDomain = registrableDomain(of: lhs),
+            let rhsDomain = registrableDomain(of: rhs)
+        else { return false }
+        return lhsDomain == rhsDomain
+    }
+
+    private static let multiPartCountrySecondLevelLabels: Set<Substring> = [
+        "co", "com", "org", "net", "gov", "edu", "ac",
+    ]
+    private static let redirectOnlyMultiTenantSuffixes: Set<String> = [
+        "tumblr.com", "squarespace.com",
+    ]
+
+    private static func registrableDomain(of url: URL) -> String? {
+        guard
+            let host = url.host()?.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: ".[]")),
+            !host.isEmpty
+        else { return nil }
+        if host == "localhost" || host.hasSuffix(".localhost") || host.contains(":") {
+            return host
+        }
+        let labels = host.split(separator: ".")
+        if (labels.count >= 3 && labels[labels.count - 2] == "blogspot")
+            || (labels.count >= 4 && labels[labels.count - 3] == "blogspot")
+        {
+            return host
+        }
+        if labels.count >= 3,
+            redirectOnlyMultiTenantSuffixes.contains(labels.suffix(2).joined(separator: "."))
+        {
+            return labels.suffix(3).joined(separator: ".")
+        }
+        let etld = PublicSuffix.etldPlusOne(for: host)
+        if labels.count >= 3,
+            let last = labels.last, last.count == 2,
+            multiPartCountrySecondLevelLabels.contains(labels[labels.count - 2]),
+            etld == labels.suffix(2).joined(separator: ".")
+        {
+            return labels.suffix(3).joined(separator: ".")
+        }
+        return etld
     }
 
     /// Answers WebKit for `navigationAction` on `page`.

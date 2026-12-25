@@ -10,6 +10,11 @@ import Observation
 @MainActor
 @Observable
 final class FaviconAssets {
+    // MARK: - Static Variables
+
+    /// Whose the icons of pages that haven't opened are, which no Space's data clears.
+    private static let unopened = UUID()
+
     // MARK: - Types
 
     /// The images the issuer of a command holds: `assigned` for the tab the
@@ -63,9 +68,6 @@ final class FaviconAssets {
 
     // MARK: - Variables
 
-    /// Whose the icons of pages that haven't opened are, which no Space's data clears.
-    private static let unopened = UUID()
-
     @ObservationIgnored private var slots: [UUID: Slot] = [:]
     /// The image each saved or pinned tab keeps for the page at its saved
     /// address, which it wears again when it returns there. Read only then,
@@ -98,6 +100,9 @@ final class FaviconAssets {
     /// The open tabs of the kept workspace whose images `keeper` last took,
     /// each with the fingerprint of the image it wore then, or none.
     @ObservationIgnored private var kept: [UUID: BrowserFaviconPayloadIdentity?] = [:]
+
+    /// Tabs whose membership or image may have changed since the last save.
+    @ObservationIgnored private var pending: Set<UUID> = []
 
     // MARK: - Actions - Reading
 
@@ -135,38 +140,35 @@ final class FaviconAssets {
     func keep(_ workspace: WorkspaceModel, in store: any BrowserFaviconStoring) {
         keeper = (workspace.id, store)
         kept = [:]
+        pending = Set(workspace.spaces.models.lazy.flatMap { $0.tabs.models.lazy.map(\.id) })
         keepImages(of: workspace, pruning: true)
     }
 
-    /// Brings the kept images in line with `workspace`, when it is the kept
-    /// one: an open tab whose image changed since the store last took it is
-    /// written, one that wore an image and now wears none loses it from the
-    /// store too, and the images of tabs it no longer holds open go, or with
-    /// `pruning` the images of every tab it does not hold open.
+    /// Reconcile only tabs touched since the last batch. Check membership
+    /// after every move, archive and restore in the batch has landed.
     func keepImages(of workspace: WorkspaceModel, pruning: Bool = false) {
         guard let keeper, keeper.workspaceID == workspace.id else { return }
-        var open: [UUID: BrowserFaviconPayloadIdentity?] = [:]
-        for space in workspace.spaces.models {
-            for tab in space.tabs.models {
-                let icon = slots[tab.id]?.image
-                open.updateValue(icon?.identity, forKey: tab.id)
-                let previous = kept[tab.id]
-                if let previous, previous == icon?.identity { continue }
-                if icon == nil, let previous, previous != nil {
-                    keeper.store.forgetFavicon(tabID: tab.id)
-                } else {
-                    keeper.store.reconcile(icon?.data, tabID: tab.id)
-                }
+        var prune = pruning
+        for tabID in pending {
+            guard pruning || workspace.holdsOpen(tabID: tabID) else {
+                if kept.removeValue(forKey: tabID) != nil { prune = true }
+                continue
+            }
+            let icon = slots[tabID]?.image
+            let previous = kept.updateValue(icon?.identity, forKey: tabID)
+            if let previous, previous == icon?.identity { continue }
+            if icon == nil, let previous, previous != nil {
+                keeper.store.forgetFavicon(tabID: tabID)
+            } else {
+                keeper.store.reconcile(icon?.data, tabID: tabID)
             }
         }
-        for tabID in savedChanges where open.index(forKey: tabID) != nil {
+        pending.removeAll()
+        for tabID in savedChanges where kept.index(forKey: tabID) != nil {
             keeper.store.keepSavedFavicon(savedImages[tabID], tabID: tabID)
         }
         savedChanges.removeAll()
-        if pruning || kept.keys.contains(where: { open.index(forKey: $0) == nil }) {
-            keeper.store.pruneFavicons(keeping: Set(open.keys))
-        }
-        kept = open
+        if prune { keeper.store.pruneFavicons(keeping: Set(kept.keys)) }
     }
 
     // MARK: - Actions - Offers
@@ -190,6 +192,7 @@ final class FaviconAssets {
         let offer = offers[workspaceID]
         for tabID in tabIDs {
             detached.remove(tabID)
+            if keeper?.workspaceID == workspaceID { pending.insert(tabID) }
             guard slots[tabID]?.data == nil else { continue }
             setImage(offer?.placed[tabID], of: tabID)
         }
@@ -239,7 +242,10 @@ final class FaviconAssets {
 
     /// Tabs a change removed keep their images until the batch ends.
     func detach(_ tabIDs: some Sequence<UUID>) {
-        detached.formUnion(tabIDs)
+        for tabID in tabIDs {
+            detached.insert(tabID)
+            if kept.index(forKey: tabID) != nil { pending.insert(tabID) }
+        }
     }
 
     /// A copy shows the image its source wears, or the one offered for it.
@@ -286,8 +292,10 @@ final class FaviconAssets {
     private func setImage(_ data: Data?, of tabID: UUID) {
         if let slot = slots[tabID] {
             guard slot.data != data else { return }
+            if kept.index(forKey: tabID) != nil { pending.insert(tabID) }
             slot.image = data.map(Image.init)
         } else {
+            if kept.index(forKey: tabID) != nil { pending.insert(tabID) }
             slots[tabID] = Slot(data: data)
             if data != nil { additions &+= 1 }
         }

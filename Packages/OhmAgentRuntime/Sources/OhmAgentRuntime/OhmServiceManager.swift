@@ -210,13 +210,9 @@ public struct OhmServiceManager: Sendable {
         nonce: String? = nil,
         timeoutSeconds: Int = 60
     ) throws -> [String: Any] {
-        var signed = payload
-        if let resolvedNonce = resolveSessionNonce(override: nonce) {
-            signed["nonce"] = resolvedNonce
-        }
-        return try callSocket(
+        try callSocket(
             at: appControlSocketURL.path,
-            payload: signed,
+            payload: signed(payload, nonce: nonce),
             timeoutSeconds: timeoutSeconds,
             notRunningMessage:
                 "Ohm isn't running with Command Line enabled. Open Ohm (Settings → Advanced → Command Line) and try again."
@@ -231,11 +227,7 @@ public struct OhmServiceManager: Sendable {
         timeoutSeconds: Int = 60
     ) throws -> [String: Any] {
         if let fd = OhmMCPStdioBridge.connectUnixSocket(path: appControlSocketURL.path) {
-            var signed = payload
-            if let resolvedNonce = resolveSessionNonce(override: nonce) {
-                signed["nonce"] = resolvedNonce
-            }
-            return try exchange(fd: fd, payload: signed, timeoutSeconds: timeoutSeconds)
+            return try exchange(fd: fd, payload: signed(payload, nonce: nonce), timeoutSeconds: timeoutSeconds)
         }
         return try callSocket(
             at: controlSocketURL.path,
@@ -244,6 +236,14 @@ public struct OhmServiceManager: Sendable {
             notRunningMessage:
                 "Neither Ohm nor ohmd is running. Open Ohm or start `ohmd` (`ohm service install`)."
         )
+    }
+
+    private func signed(_ payload: [String: Any], nonce: String?) -> [String: Any] {
+        var copy = payload
+        if let resolvedNonce = resolveSessionNonce(override: nonce) {
+            copy["nonce"] = resolvedNonce
+        }
+        return copy
     }
 
     private func resolveSessionNonce(override: String?) -> String? {
@@ -269,7 +269,6 @@ public struct OhmServiceManager: Sendable {
 
     private func exchange(fd: Int32, payload: [String: Any], timeoutSeconds: Int) throws -> [String: Any] {
         defer { close(fd) }
-        SubprocessLifecycle.disableSigpipe(fd: fd)
         var timeout = timeval(tv_sec: max(1, timeoutSeconds), tv_usec: 0)
         _ = setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size))
         let data = Data((OhmJSON.string(payload) + "\n").utf8)

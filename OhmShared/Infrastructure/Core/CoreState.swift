@@ -40,6 +40,58 @@ final class CoreState {
     /// page opens or goes, so a page's new title redraws only its readers.
     var pages: [UUID: PageStateModel] { observed(\.pagesStorage, as: \.pages) }
     @ObservationIgnored var pagesStorage: [UUID: PageStateModel] = [:]
+    /// Per-tab lookup index of open pages so tab rows do not scan `pages` or
+    /// redraw when unrelated tabs open or close.
+    @ObservationIgnored var pageIDsByTabID: [UUID: [UUID]] = [:]
+    @ObservationIgnored private var tabPageSlots: [UUID: ObservedSlot] = [:]
+
+    /// The active page held by an engine for `tabID`, observing only that tab.
+    func enginePage(forTab tabID: UUID) -> PageStateModel? {
+        tabPageSlot(for: tabID).read()
+        guard let ids = pageIDsByTabID[tabID] else { return nil }
+        for id in ids {
+            if let page = pagesStorage[id], page.phase.holdsEnginePage { return page }
+        }
+        return nil
+    }
+
+    func indexPageOpened(_ page: PageStateModel) {
+        guard let tabID = page.tabID else { return }
+        pageIDsByTabID[tabID, default: []].append(page.id)
+        tabPageSlots[tabID]?.announce()
+    }
+
+    func indexPageChanged(pageID: UUID, from oldTabID: UUID?, to newTabID: UUID?, phaseChanged: Bool) {
+        if oldTabID != newTabID {
+            if let oldTabID, var ids = pageIDsByTabID[oldTabID] {
+                ids.removeAll { $0 == pageID }
+                pageIDsByTabID[oldTabID] = ids.isEmpty ? nil : ids
+                tabPageSlots[oldTabID]?.announce()
+            }
+            if let newTabID {
+                if pageIDsByTabID[newTabID]?.contains(pageID) != true {
+                    pageIDsByTabID[newTabID, default: []].append(pageID)
+                }
+                tabPageSlots[newTabID]?.announce()
+            }
+        } else if phaseChanged, let newTabID {
+            tabPageSlots[newTabID]?.announce()
+        }
+    }
+
+    func indexPageRemoved(_ page: PageStateModel) {
+        guard let tabID = page.tabID, var ids = pageIDsByTabID[tabID] else { return }
+        ids.removeAll { $0 == page.id }
+        pageIDsByTabID[tabID] = ids.isEmpty ? nil : ids
+        tabPageSlots[tabID]?.announce()
+    }
+
+    private func tabPageSlot(for tabID: UUID) -> ObservedSlot {
+        if let slot = tabPageSlots[tabID] { return slot }
+        let slot = ObservedSlot()
+        tabPageSlots[tabID] = slot
+        return slot
+    }
     /// What the content filter stopped of the document each page shows, by
     /// page. A page nothing was stopped on yet is absent.
     var pageBlocking: [UUID: PageBlocking] {

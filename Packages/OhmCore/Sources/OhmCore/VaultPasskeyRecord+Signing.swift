@@ -58,7 +58,7 @@ extension VaultPasskeyRecord {
         data.append(contentsOf: SHA256.hash(data: Data(rpId.utf8)))
         data.append(flags)
         var counterBE = signCount.bigEndian
-        data.append(Data(bytes: &counterBE, count: 4))
+        withUnsafeBytes(of: &counterBE) { data.append(contentsOf: $0) }
         return data
     }
 
@@ -69,16 +69,11 @@ extension VaultPasskeyRecord {
         cosePublicKey: Data,
         flags: UInt8
     ) -> Data {
-        var data = Data()
-        data.append(contentsOf: SHA256.hash(data: Data(rpId.utf8)))
-        // AT (0x40) says a credential follows.
-        data.append(flags | 0x40)
-        var counterBE = signCount.bigEndian
-        data.append(Data(bytes: &counterBE, count: 4))
+        var data = makeAssertionAuthenticatorData(rpId: rpId, signCount: signCount, flags: flags | 0x40)
         // Attested Credential Data: 16-byte AAGUID (all zeros) + 2-byte credIdLen + credId + COSE_Key
-        data.append(Data(repeating: 0, count: 16))
+        data.append(contentsOf: repeatElement(UInt8(0), count: 16))
         var lenBE = UInt16(credentialID.count).bigEndian
-        data.append(Data(bytes: &lenBE, count: 2))
+        withUnsafeBytes(of: &lenBE) { data.append(contentsOf: $0) }
         data.append(credentialID)
         data.append(cosePublicKey)
         return data
@@ -117,21 +112,14 @@ extension VaultPasskeyRecord {
 
     private static func cborHeader(major: UInt8, length: Int) -> Data {
         let prefix = major << 5
-        if length < 24 {
-            return Data([prefix | UInt8(length)])
-        } else if length <= Int(UInt8.max) {
-            return Data([prefix | 24, UInt8(length)])
-        } else if length <= Int(UInt16.max) {
+        if length < 24 { return Data([prefix | UInt8(length)]) }
+        if length <= Int(UInt8.max) { return Data([prefix | 24, UInt8(length)]) }
+        if length <= Int(UInt16.max) {
             var val = UInt16(length).bigEndian
-            var data = Data([prefix | 25])
-            data.append(Data(bytes: &val, count: 2))
-            return data
-        } else {
-            var val = UInt32(length).bigEndian
-            var data = Data([prefix | 26])
-            data.append(Data(bytes: &val, count: 4))
-            return data
+            return withUnsafeBytes(of: &val) { Data([prefix | 25]) + $0 }
         }
+        var val = UInt32(length).bigEndian
+        return withUnsafeBytes(of: &val) { Data([prefix | 26]) + $0 }
     }
 
     private static func cborByteString(_ bytes: Data) -> Data {

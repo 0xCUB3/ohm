@@ -89,11 +89,11 @@ internal sealed partial class PageHistory {
     public IReadOnlyList<PageHistoryEntry> Entries => [.. runs.SelectMany(run => run.Entries)];
 
     /// The index of the entry the page shows in `Entries`, or -1.
-    public int Current =>
-        live < 0 || runs[live].Current < 0 ? -1 : runs.Take(live).Sum(run => run.Entries.Count) + runs[live].Current;
+    public int Current => live < 0 || runs[live].Current < 0 ? -1 : EntriesBefore(live) + runs[live].Current;
 
     /// The entry the page shows, or null.
-    public PageHistoryEntry? Shown => Current >= 0 ? Entries[Current] : null;
+    public PageHistoryEntry? Shown =>
+        live >= 0 && runs[live].Current >= 0 ? runs[live].Entries[runs[live].Current] : null;
 
     /// The engine of the run the page shows, or null.
     public EngineKind? Engine => live >= 0 ? runs[live].Engine : null;
@@ -101,17 +101,43 @@ internal sealed partial class PageHistory {
     /// How many entries lie behind the page, and the index of the first ahead
     /// of it. A page that just moved engine shows no entry until that engine
     /// reports one, and lies between what it left behind and what lay ahead.
-    private int Behind => live < 0 ? 0 : runs.Take(live).Sum(run => run.Entries.Count) + Math.Max(runs[live].Current, 0);
+    private int Behind => live < 0 ? 0 : EntriesBefore(live) + Math.Max(runs[live].Current, 0);
     private int Ahead => live < 0 ? 0 : Behind + (runs[live].Current < 0 ? 0 : 1);
 
     public bool CanGoBack => Behind > 0;
-    public bool CanGoForward => live >= 0 && Ahead < Entries.Count;
+    public bool CanGoForward {
+        get {
+            if (live < 0) return false;
+            var current = runs[live];
+            if (current.Current + 1 < current.Entries.Count) return true;
+            for (int index = live + 1; index < runs.Count; index++)
+                if (runs[index].Entries.Count > 0) return true;
+            return false;
+        }
+    }
 
     /// The entries the page can go back to, nearest first.
     public IReadOnlyList<PageHistoryEntry> Back => [.. Entries.Take(Behind).Reverse()];
 
     /// The entries the page can go forward to, nearest first.
     public IReadOnlyList<PageHistoryEntry> Forward => live < 0 ? [] : [.. Entries.Skip(Ahead)];
+
+    private int EntriesBefore(int runIndex) {
+        int total = 0;
+        for (int index = 0; index < runIndex; index++) total += runs[index].Entries.Count;
+        return total;
+    }
+
+    private PageHistoryEntry? EntryAt(int flatIndex) {
+        if (flatIndex < 0) return null;
+        int remaining = flatIndex;
+        for (int index = 0; index < runs.Count; index++) {
+            var list = runs[index].Entries;
+            if (remaining < list.Count) return list[remaining];
+            remaining -= list.Count;
+        }
+        return null;
+    }
 
     #endregion
 
@@ -270,7 +296,9 @@ internal sealed partial class PageHistory {
     /// A run that lost its first entries starts at the first it keeps, so
     /// they do not come back when its engine reports them.
     private void Trim() {
-        while (runs.Sum(run => run.Entries.Count) > Capacity) {
+        int total = 0;
+        for (int index = 0; index < runs.Count; index++) total += runs[index].Entries.Count;
+        while (total > Capacity) {
             var oldest = runs[0];
             if (live == 0 && oldest.Current <= 0) return;
             if (oldest.Entries.Count == 0) {
@@ -279,6 +307,7 @@ internal sealed partial class PageHistory {
                 continue;
             }
             oldest.Entries.RemoveAt(0);
+            total--;
             // A run the page left on the entry it drops returns to the first
             // entry it keeps.
             oldest.Current = oldest.Entries.Count == 0 ? -1 : Math.Max(oldest.Current - 1, 0);
@@ -450,16 +479,22 @@ internal sealed partial class PageHistory {
     /// The entry `offset` steps from the current one, back when negative, or
     /// null when the history has none there.
     public PageHistoryEntry? Step(int offset) {
-        int index = offset < 0 ? Behind + offset : Ahead + offset - 1;
-        var entries = Entries;
-        return offset != 0 && live >= 0 && index >= 0 && index < entries.Count ? entries[index] : null;
+        if (offset == 0 || live < 0) return null;
+        return EntryAt(offset < 0 ? Behind + offset : Ahead + offset - 1);
     }
 
     /// Whether the history holds the entry `entryId` names, other than the
     /// current one.
     public bool Reaches(Guid entryId) {
+        if (live < 0) return false;
         int current = Current;
-        return live >= 0 && Entries.Where((entry, index) => index != current).Any(entry => entry.Id == entryId);
+        int flat = 0;
+        for (int runIndex = 0; runIndex < runs.Count; runIndex++) {
+            var list = runs[runIndex].Entries;
+            for (int index = 0; index < list.Count; index++, flat++)
+                if (flat != current && list[index].Id == entryId) return true;
+        }
+        return false;
     }
 
     /// Whether the page's engine holds the entry `entryId` names now, so it
@@ -476,7 +511,14 @@ internal sealed partial class PageHistory {
     public EngineKind? EngineOf(Guid entryId) => runs.FirstOrDefault(run => run.Holds(entryId))?.Engine;
 
     /// The entry `entryId` names, or null.
-    public PageHistoryEntry? Entry(Guid entryId) => Entries.FirstOrDefault(entry => entry.Id == entryId);
+    public PageHistoryEntry? Entry(Guid entryId) {
+        for (int runIndex = 0; runIndex < runs.Count; runIndex++) {
+            var list = runs[runIndex].Entries;
+            for (int index = 0; index < list.Count; index++)
+                if (list[index].Id == entryId) return list[index];
+        }
+        return null;
+    }
 
     #endregion
 }

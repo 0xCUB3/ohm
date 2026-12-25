@@ -18,6 +18,14 @@ import WebKit
 enum BrowserLinkContextContentBridge {
     static let messageHandlerName = "ohmLinkContext"
     static let contentWorld = WKContentWorld.ohm
+    private static let userScript = WKUserScript(
+        source: source,
+        injectionTime: .atDocumentStart,
+        // A link inside an iframe opens the same menu as one in the
+        // main frame, so every frame reports for itself.
+        forMainFrameOnly: false,
+        in: contentWorld
+    )
 
     static func install(
         in userContentController: WKUserContentController,
@@ -29,16 +37,7 @@ enum BrowserLinkContextContentBridge {
             contentWorld: contentWorld,
             name: messageHandlerName
         )
-        userContentController.addUserScript(
-            WKUserScript(
-                source: source,
-                injectionTime: .atDocumentStart,
-                // A link inside an iframe opens the same menu as one in the
-                // main frame, so every frame reports for itself.
-                forMainFrameOnly: false,
-                in: contentWorld
-            )
-        )
+        userContentController.addUserScript(userScript)
         return proxy
     }
 
@@ -145,11 +144,17 @@ enum BrowserLinkContextContentBridge {
           };
 
           const linkFromEvent = (event) => {
-            return elementFromEvent(event, "a[href], area[href]");
+            const path = typeof event.composedPath === "function" ? event.composedPath() : [];
+            const found = path.find((node) =>
+              node.nodeType === 1 && (node.localName === "a" || node.localName === "area") && node.hasAttribute("href")
+            );
+            if (found) return found;
+            return event.target instanceof Element
+              ? event.target.closest("a[href], area[href]")
+              : null;
           };
 
-          const destination = (event) => {
-            const link = linkFromEvent(event);
+          const destinationFromLink = (link) => {
             if (!link) return null;
             // An SVG anchor answers `href` with an SVGAnimatedString rather
             // than a resolved URL string, so fall back to the attribute and
@@ -169,6 +174,8 @@ enum BrowserLinkContextContentBridge {
             }
             return resolved.href;
           };
+
+          const destination = (event) => destinationFromLink(linkFromEvent(event));
 
           const mediaDestination = (event) => {
             const media = elementFromEvent(
@@ -208,8 +215,9 @@ enum BrowserLinkContextContentBridge {
               return;
             }
             const link = linkFromEvent(event);
-            const href = destination(event);
-            if (!link || !href) return;
+            if (!link) return;
+            const href = destinationFromLink(link);
+            if (!href) return;
             postActivation(event, link, href);
           }, { capture: true, passive: true });
 

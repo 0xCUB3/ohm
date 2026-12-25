@@ -1,9 +1,9 @@
 import SwiftUI
+import UIKit
 
 /// The shown page under a finger on the address bar, or between two that pinch
 /// it, and until it comes to rest: sideways to the tab beside, and up into the
-/// tab overview. Which tab
-/// is shown stays the core's, and what covers the page the presentation's.
+/// tab overview. Which tab is shown stays the core's, and what covers the page the presentation's.
 ///
 /// Every number here is Safari's, measured from its own drags.
 @Observable
@@ -54,8 +54,6 @@ final class OrbitMobilePageDrag {
 
     /// How far ahead of the finger its speed counts, in seconds.
     private static let lookahead: CGFloat = 0.25
-    /// How far a flick carries the page on its way to its card, in seconds.
-    private static let carry: CGFloat = 0.06
     /// The share of the way to the next tab a drag has to be headed for.
     private static let commitShare: CGFloat = 0.5
     /// The shares of the window's height that a drag has to be headed for to
@@ -69,6 +67,8 @@ final class OrbitMobilePageDrag {
 
     // MARK: - Variables
 
+    /// The tabs that come up behind the page, which it goes to when let go of on its way there.
+    @ObservationIgnored weak var overview: OrbitMobileOverviewTransition?
     private(set) var place = Place() { didSet { moveBar() } }
     private(set) var phase = Phase.resting { didSet { moveBar() } }
     /// The bar makes way for a page on its way up, unless letting go would
@@ -138,13 +138,18 @@ final class OrbitMobilePageDrag {
 
     /// Follows two fingers that have the page at `scale` of its size.
     func pinch(to scale: CGFloat) {
-        guard window.height > 0 else { return }
+        guard window.height > 0, overview?.canOpen == true else { return }
         _ = begin(at: .zero)
         follow(Place(lift: max(0, pinchLift(of: 1 - scale))), in: .pinched)
     }
 
+    /// Lets go with the page growing at `speed` times its size a second.
+    func endPinch(speed: CGFloat) {
+        end(velocity: CGSize(width: 0, height: pinchLift(of: speed)))
+    }
+
     /// How far up a finger would have the page smaller by `share`.
-    func pinchLift(of share: CGFloat) -> CGFloat {
+    private func pinchLift(of share: CGFloat) -> CGFloat {
         share * window.height * OrbitMobilePagePlacement.shrinkHeights
     }
 
@@ -161,6 +166,9 @@ final class OrbitMobilePageDrag {
         var transaction = Transaction()
         transaction.tracksVelocity = true
         withTransaction(transaction) { place = next }
+        if nextPhase != .sliding || overview?.phase == .interactive {
+            overview?.pull(to: min(1, place.lift / (window.height * Self.revealShare)))
+        }
     }
 
     private func moveBar() {
@@ -169,31 +177,32 @@ final class OrbitMobilePageDrag {
         if !hides, barTravel != place.travel { barTravel = place.travel }
     }
 
-    /// Lets go with the finger moving at `velocity`. `show` goes to the tab in
-    /// a direction and answers whether the window shows it. `rested` runs once
-    /// the pages stand still, with the one just left still on screen.
+    /// Lets go with the finger moving at `velocity`: into the tabs when the
+    /// page is headed there, and otherwise aside or back. `show` goes to the
+    /// tab in a direction and answers whether the window shows it. `rested`
+    /// runs once the pages stand still, with the one just left still on screen.
     func end(
-        velocity: CGSize, shown: TabStateModel?, isAdding: Bool, animation: Animation?,
-        show: (Int) -> Bool, showTabs: () -> Void, rested: @escaping () -> Void
+        velocity: CGSize, shown: TabStateModel? = nil, isAdding: Bool = false, show: (Int) -> Bool = { _ in false },
+        rested: @escaping () -> Void = {}
     ) {
         guard start != nil else { return }
         start = nil
+        let lift = place.lift - velocity.height * Self.lookahead
+        if phase == .overTabs
+            || lift > window.height * Self.openShare && abs(velocity.height) >= abs(velocity.width)
+        {
+            return open(velocity: velocity)
+        }
         let ending = generation
         let travel = place.travel + velocity.width * Self.lookahead / (window.width * Self.reach)
-        let lift = place.lift - velocity.height * Self.lookahead
-        let opensTabs =
-            phase == .overTabs
-            || lift > window.height * Self.openShare && abs(velocity.height) >= abs(velocity.width)
         let direction = travel < 0 ? 1 : -1
+        let animation =
+            UIAccessibility.isReduceMotionEnabled ? OrbitMobileTokens.contentMotion : OrbitMobileTokens.pageMotion
         withAnimation(animation) {
             phase = .settling
             settling = animation
-            // A page on its way to its card stays in the finger's place, which
-            // counts for less the closer it gets. A flick carries it on.
-            place = opensTabs ? Place(travel: place.travel, lift: place.lift - velocity.height * Self.carry) : Place()
-            if opensTabs {
-                showTabs()
-            } else if abs(travel) >= Self.commitShare {
+            place = Place()
+            if abs(travel) >= Self.commitShare {
                 // Each page animates its own place, so the tab beside goes on
                 // from where the finger left it as it becomes the shown one.
                 // Showing it can draw at once, so its place comes first.
@@ -204,15 +213,32 @@ final class OrbitMobilePageDrag {
         } completion: { [weak self] in
             guard let self, self.generation == ending else { return }
             rested()
-            (phase, settling) = (.resting, nil)
-            outgoing = nil
-            showsNewTab = false
+            overview?.letGo()
+            rest()
         }
     }
 
-    /// Forgets at once where the finger left a page that has since gone to its card.
-    func rest() {
-        if start == nil { (settling, place) = (nil, Place()) }
+    /// Hands the page to the tabs from where the finger left it.
+    private func open(velocity: CGSize) {
+        let (lift, travel) = (max(0, drawn.place.lift), drawn.place.travel)
+        let scale = OrbitMobilePagePlacement.scale(lift: lift, height: window.height)
+        let frame = CGRect(
+            x: window.width * (1 - scale) / 2 + travel * (window.width + OrbitMobileTokens.pageGap) * scale,
+            y: window.height * (1 - scale) / 2 - lift * OrbitMobilePagePlacement.rise,
+            width: window.width * scale, height: window.height * scale)
+        overview?.open(
+            from: frame,
+            velocity: CGVector(
+                dx: min(2, max(-2, velocity.width / window.width)),
+                dy: min(2, max(-2, velocity.height / window.height))))
+        generation += 1
+        rest()
+    }
+
+    private func rest() {
+        (phase, settling) = (.resting, nil)
+        (outgoing, showsNewTab) = (nil, false)
+        place = Place()
     }
 
     /// UIKit's rubber band: what is left of `distance` past an end.
@@ -232,7 +258,7 @@ struct OrbitMobilePagePlacement: GeometryEffect {
     private static let smallest: CGFloat = 0.62
     private static let resistance: CGFloat = 0.4
     /// The share of the finger's way up that the page's middle goes.
-    private static let rise: CGFloat = 0.34
+    static let rise: CGFloat = 0.34
     /// Where the pages beside begin to shrink at half the pace.
     private static let besideScale: CGFloat = 0.75
     private static let newTabScale: CGFloat = 0.8
@@ -242,8 +268,6 @@ struct OrbitMobilePagePlacement: GeometryEffect {
     var position: CGFloat
     var lift: CGFloat
     let isNew: Bool
-    /// How far the page is into its card, where the finger no longer has it.
-    let landed: CGFloat
     /// Set for the shown page, whose place the next drag picks up from.
     let drawn: OrbitMobilePageDrag.Drawn?
 
@@ -261,8 +285,6 @@ struct OrbitMobilePagePlacement: GeometryEffect {
     }
 
     func effectValue(size: CGSize) -> ProjectionTransform {
-        let position = position * (1 - landed)
-        let lift = lift * (1 - landed)
         drawn?.place = .init(travel: position, lift: lift)
         let shown = Self.scale(lift: lift, height: size.height)
         let beside = max(shown, (shown + Self.besideScale) / 2)

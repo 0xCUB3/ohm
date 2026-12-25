@@ -7,20 +7,14 @@ extension EnvironmentValues {
 
 extension Binding where Value == Bool {
     static func isPresent<T>(_ item: Binding<T?>) -> Binding<Bool> {
-        Binding(
-            get: { item.wrappedValue != nil },
-            set: { if !$0 { item.wrappedValue = nil } }
-        )
+        Binding(get: { item.wrappedValue != nil }, set: { if !$0 { item.wrappedValue = nil } })
     }
 }
 
-/// The unified Orbit Settings experience shared by macOS (Safari-style native
-/// `NSWindow` with an icon toolbar) and iOS/iPadOS (native `NavigationSplitView` sheet).
+/// The unified Orbit Settings experience shared by macOS and iOS/iPadOS.
 struct OrbitSettingsView: View {
     // MARK: - Types
 
-    /// The Settings sections. On the Mac each is a pane, in the toolbar's order, which is Safari's with Ohm's own
-    /// beside their nearest relative.
     enum SectionID: String, CaseIterable, Identifiable, Hashable {
         case general
         #if os(macOS)
@@ -33,115 +27,70 @@ struct OrbitSettingsView: View {
         case privacy
         case adBlocker
         case spaces
-        #if os(macOS)
-            case extensions
-        #endif
+        case extensions
         case aiAndMemory
         case devices
         #if os(macOS)
             case shortcuts
             case advanced
             case featureFlags
+
+            static let showsFeatureFlagsKey = "ohm.settings.showsFeatureFlags"
         #endif
 
         var id: String { rawValue }
+        var title: String { metadata.title }
+        var symbol: String { metadata.symbol }
 
-        var title: String {
+        private var metadata: (title: String, symbol: String) {
             switch self {
-            case .general: String(localized: "General")
+            case .general: (String(localized: "General"), "gearshape")
+            case .passwords: (String(localized: "Passwords"), "key")
+            case .privacy: (String(localized: "Privacy"), "hand.raised")
+            case .adBlocker: (String(localized: "Ad Blocker"), "shield.lefthalf.filled")
+            case .spaces: (String(localized: "Spaces"), "square.grid.2x2")
+            case .extensions: (String(localized: "Extensions"), "puzzlepiece.extension")
+            case .devices: (String(localized: "Devices"), "laptopcomputer.and.iphone")
             #if os(macOS)
-                case .tabs: String(localized: "Tabs")
-                case .search: String(localized: "Search")
+                case .tabs: (String(localized: "Tabs"), "square.on.square")
+                case .search: (String(localized: "Search"), "magnifyingglass")
+                case .shortcuts: (String(localized: "Shortcuts"), "keyboard")
+                case .advanced: (String(localized: "Advanced"), "gearshape.2")
+                case .featureFlags: (String(localized: "Feature Flags"), "flag.2.crossed")
+                case .aiAndMemory: (String(localized: "Ask"), "bubble.left.and.text.bubble.right")
+            #else
+                case .aiAndMemory: (String(localized: "Ask & Memory"), "cpu")
             #endif
-            case .adBlocker: String(localized: "Ad Blocker")
-            case .spaces: String(localized: "Spaces")
-            #if os(macOS)
-                case .shortcuts: String(localized: "Shortcuts")
-                case .extensions: String(localized: "Extensions")
-                case .advanced: String(localized: "Advanced")
-                case .featureFlags: String(localized: "Feature Flags")
-            #endif
-            case .aiAndMemory:
-                #if os(macOS)
-                    String(localized: "Ask")
-                #else
-                    String(localized: "Ask & Memory")
-                #endif
-            case .devices: String(localized: "Devices")
-            case .passwords:
-                String(localized: "Passwords")
-            case .privacy: String(localized: "Privacy")
             }
         }
 
-        var symbol: String {
-            switch self {
-            case .general: "gearshape"
+        static func from(_ destination: BrowserSettingsDestination?) -> SectionID {
+            switch destination {
+            case .adBlocking: .adBlocker
+            case .spaces: .spaces
+            case .extensions: .extensions
+            case .ask, .memory, .agents: .aiAndMemory
+            case .devices: .devices
+            case .passwords: .passwords
+            case .privacy: .privacy
             #if os(macOS)
-                case .tabs: "square.on.square"
-                case .search: "magnifyingglass"
+                case .tabs: .tabs
+                case .search: .search
+                case .shortcuts: .shortcuts
+                case .advanced: .advanced
+                case .featureFlags: .featureFlags
             #endif
-            case .adBlocker: "shield.lefthalf.filled"
-            case .spaces: "square.grid.2x2"
-            #if os(macOS)
-                case .shortcuts: "keyboard"
-                case .extensions: "puzzlepiece.extension"
-                case .advanced: "gearshape.2"
-                case .featureFlags: "flag.2.crossed"
-            #endif
-            case .aiAndMemory:
-                #if os(macOS)
-                    "bubble.left.and.text.bubble.right"
-                #else
-                    "cpu"
-                #endif
-            case .devices: "laptopcomputer.and.iphone"
-            case .passwords: "key"
-            case .privacy: "hand.raised"
+            default: .general
             }
         }
 
-        #if !os(macOS)
-            private var searchKeywords: [String] {
-                switch self {
-                case .general:
-                    [
-                        "appearance", "theme", "dark", "light", "search", "search engine",
-                        "suggestions", "working", "thread rows", "startup", "new tab", "private", "icon",
-                    ]
-                case .adBlocker:
-                    [
-                        "ad block", "adblock", "ad blocker", "blocker", "content blocking", "filter",
-                        "filter lists", "exception", "exceptions", "tracker", "trackers",
-                    ]
-                case .spaces:
-                    [
-                        "space", "spaces", "profile", "profiles", "cookies", "isolated", "workspace",
-                        "rename", "delete",
-                    ]
-                case .aiAndMemory:
-                    [
-                        "ai", "ask", "agent", "agents", "memory", "vault", "notes", "mac", "default mac",
-                    ]
-                case .devices:
-                    [
-                        "device", "devices", "sync", "icloud", "cloud", "conflict", "link",
-                        "device link", "pair", "pairing", "mac", "iphone", "ipad", "handoff",
-                        "network", "nearby", "invite",
-                    ]
-                case .passwords:
-                    [
-                        "password", "passwords", "vault", "passkey", "passkeys", "totp", "2fa",
-                        "otp", "autofill", "credentials", "login", "keychain", "import", "cxf",
-                    ]
-                case .privacy:
-                    [
-                        "privacy", "security", "clear", "browsing data", "history", "cache", "cookies",
-                        "website data", "storage", "remove",
-                    ]
+        #if os(macOS)
+            static func panes(offersExtensions: Bool, showsFeatureFlags: Bool) -> [SectionID] {
+                allCases.filter {
+                    ($0 != .extensions || offersExtensions) && ($0 != .featureFlags || showsFeatureFlags)
                 }
             }
-
+        #else
             struct SidebarGroup: Identifiable {
                 let id: String
                 let title: String
@@ -150,64 +99,62 @@ struct OrbitSettingsView: View {
 
             static var sidebarGroups: [SidebarGroup] {
                 [
-                    SidebarGroup(
-                        id: "browser", title: String(localized: "Browser"), items: [.general, .spaces, .adBlocker]),
-                    SidebarGroup(id: "agents", title: String(localized: "Agents"), items: [.aiAndMemory, .devices]),
-                    SidebarGroup(id: "privacy", title: String(localized: "Privacy"), items: [.passwords, .privacy]),
+                    .init(
+                        id: "browser", title: String(localized: "Browser"),
+                        items: [.general, .spaces, .adBlocker, .extensions]),
+                    .init(id: "agents", title: String(localized: "Agents"), items: [.aiAndMemory, .devices]),
+                    .init(id: "privacy", title: String(localized: "Privacy"), items: [.passwords, .privacy]),
                 ]
             }
 
+            private var searchKeywords: [String] {
+                switch self {
+                case .general:
+                    [
+                        "appearance", "theme", "dark", "light", "search", "search engine", "suggestions", "working",
+                        "thread rows", "startup", "new tab", "private", "icon",
+                    ]
+                case .adBlocker:
+                    [
+                        "ad block", "adblock", "ad blocker", "blocker", "content blocking", "filter", "filter lists",
+                        "exception", "exceptions", "tracker", "trackers",
+                    ]
+                case .spaces:
+                    ["space", "spaces", "profile", "profiles", "cookies", "isolated", "workspace", "rename", "delete"]
+                case .extensions:
+                    ["extension", "extensions", "add-on", "addon", "chrome", "web store", "plugin", "plugins"]
+                case .aiAndMemory:
+                    ["ai", "ask", "agent", "agents", "memory", "vault", "notes", "mac", "default mac"]
+                case .devices:
+                    [
+                        "device", "devices", "sync", "icloud", "cloud", "conflict", "link", "device link", "pair",
+                        "pairing", "mac", "iphone", "ipad", "handoff", "network", "nearby", "invite",
+                    ]
+                case .passwords:
+                    [
+                        "password", "passwords", "vault", "passkey", "passkeys", "totp", "2fa", "otp", "autofill",
+                        "credentials", "login", "keychain", "import", "cxf",
+                    ]
+                case .privacy:
+                    [
+                        "privacy", "security", "clear", "browsing data", "history", "cache", "cookies", "website data",
+                        "storage", "remove",
+                    ]
+                }
+            }
+
             func matchesSearch(_ normalizedQuery: String, groupTitle: String) -> Bool {
-                if normalizedQuery.isEmpty { return true }
-                if title.lowercased().contains(normalizedQuery) { return true }
-                if groupTitle.lowercased().contains(normalizedQuery) { return true }
-                return searchKeywords.contains { $0.contains(normalizedQuery) }
+                normalizedQuery.isEmpty || title.lowercased().contains(normalizedQuery)
+                    || groupTitle.lowercased().contains(normalizedQuery)
+                    || searchKeywords.contains { $0.contains(normalizedQuery) }
             }
 
             static func filteredSidebarGroups(matching query: String) -> [SidebarGroup] {
                 let normalized = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-                if normalized.isEmpty { return sidebarGroups }
+                guard !normalized.isEmpty else { return sidebarGroups }
                 return sidebarGroups.compactMap { group in
                     let matches = group.items.filter { $0.matchesSearch(normalized, groupTitle: group.title) }
-                    guard !matches.isEmpty else { return nil }
-                    return SidebarGroup(id: group.id, title: group.title, items: matches)
-                }
-            }
-        #endif
-
-        static func from(_ destination: BrowserSettingsDestination?) -> SectionID {
-            guard let destination else { return .general }
-            switch destination {
-            case .adBlocking: return .adBlocker
-            case .spaces: return .spaces
-            #if os(macOS)
-                case .tabs: return .tabs
-                case .search: return .search
-                case .shortcuts: return .shortcuts
-                case .extensions: return .extensions
-                case .advanced: return .advanced
-                case .featureFlags: return .featureFlags
-            #endif
-            case .ask, .memory, .agents: return .aiAndMemory
-            case .devices: return .devices
-            case .passwords: return .passwords
-            case .privacy: return .privacy
-            default: return .general
-            }
-        }
-
-        #if os(macOS)
-            /// Whether the toolbar offers Feature Flags, which Advanced turns on.
-            static let showsFeatureFlagsKey = "ohm.settings.showsFeatureFlags"
-
-            /// The panes the toolbar offers: Extensions where an engine runs them, and Feature Flags once asked for.
-            static func panes(offersExtensions: Bool, showsFeatureFlags: Bool) -> [SectionID] {
-                allCases.filter {
-                    switch $0 {
-                    case .extensions: offersExtensions
-                    case .featureFlags: showsFeatureFlags
-                    default: true
-                    }
+                    return matches.isEmpty ? nil : SidebarGroup(id: group.id, title: group.title, items: matches)
                 }
             }
         #endif
@@ -222,7 +169,6 @@ struct OrbitSettingsView: View {
         let shortcuts: BrowserShortcutStore
         @Binding var sectionSelection: SectionID
         @Binding var focusedProviderID: String?
-        /// Has the window take the height of the pane it shows.
         let onHeightChange: (CGFloat) -> Void
     #else
         var initialSection: SectionID = .general
@@ -231,9 +177,7 @@ struct OrbitSettingsView: View {
         @Environment(\.horizontalSizeClass) private var horizontalSizeClass
         var onDismiss: (() -> Void)? = nil
     #endif
-
     @State private var searchCatalog: BrowserSearchCatalog
-
     @Environment(OhmIntelligenceHost.self) private var ohm: OhmIntelligenceHost?
     @Environment(\.filterListUpdater) private var filterListUpdater
 
@@ -241,12 +185,9 @@ struct OrbitSettingsView: View {
 
     #if os(macOS)
         init(
-            browser: BrowserStore,
-            spaceAccess: BrowserSpaceAccessController,
-            dataDeleter: any BrowserSpaceDataDeleting,
-            shortcuts: BrowserShortcutStore,
-            selection: Binding<SectionID>,
-            focusedProviderID: Binding<String?>,
+            browser: BrowserStore, spaceAccess: BrowserSpaceAccessController,
+            dataDeleter: any BrowserSpaceDataDeleting, shortcuts: BrowserShortcutStore,
+            selection: Binding<SectionID>, focusedProviderID: Binding<String?>,
             onHeightChange: @escaping (CGFloat) -> Void
         ) {
             self.browser = browser
@@ -260,10 +201,8 @@ struct OrbitSettingsView: View {
         }
     #else
         init(
-            browser: BrowserStore,
-            spaceAccess: BrowserSpaceAccessController,
-            dataDeleter: any BrowserSpaceDataDeleting,
-            initialSection: SectionID = .general,
+            browser: BrowserStore, spaceAccess: BrowserSpaceAccessController,
+            dataDeleter: any BrowserSpaceDataDeleting, initialSection: SectionID = .general,
             onDismiss: (() -> Void)? = nil
         ) {
             self.browser = browser
@@ -280,20 +219,8 @@ struct OrbitSettingsView: View {
 
     var body: some View {
         #if os(macOS)
-            macBody
-        #else
-            iosBody
-        #endif
-    }
-
-    // MARK: - Actions - macOS Layout
-
-    #if os(macOS)
-        /// The pane at its own height, which the window takes. It scrolls only on a screen too short for it.
-        private var macBody: some View {
             ScrollView {
-                macPane
-                    .frame(width: OrbitSettingsMetrics.paneWidth)
+                macPane.frame(width: OrbitSettingsMetrics.paneWidth)
                     .onGeometryChange(for: CGFloat.self) {
                         $0.size.height
                     } action: {
@@ -301,77 +228,27 @@ struct OrbitSettingsView: View {
                     }
             }
             .scrollBounceBehavior(.basedOnSize)
-            // They would flash while the window grows to a taller pane.
             .scrollIndicators(.never)
-        }
-
-        @ViewBuilder
-        private var macPane: some View {
-            switch sectionSelection {
-            case .general:
-                OrbitGeneralSettingsPane(searchCatalog: searchCatalog)
-            case .tabs:
-                OrbitTabsSettingsPane(core: browser.core)
-            case .passwords:
-                OrbitVaultSettingsPane(browser: browser, spaceAccess: spaceAccess)
-            case .search:
-                OrbitSearchSettingsPane(searchCatalog: searchCatalog)
-            case .privacy:
-                OrbitPrivacySettingsPane(browser: browser, spaceAccess: spaceAccess)
-            case .adBlocker:
-                OrbitAdBlockerSettingsPane(
-                    browser: browser, core: browser.core, spaceAccess: spaceAccess, filterListUpdater: filterListUpdater
-                )
-            case .spaces:
-                OrbitSpacesSettingsPane(browser: browser, spaceAccess: spaceAccess, dataDeleter: dataDeleter)
-            case .extensions:
-                OrbitExtensionsSettingsPane(browser: browser, spaceAccess: spaceAccess)
-                    .frame(minHeight: OrbitSettingsMetrics.listHeight)
-            case .aiAndMemory:
-                OrbitAIMemorySettingsPane(browser: browser, ohm: ohm, focusedProviderID: $focusedProviderID)
-            case .devices:
-                OrbitDevicesSettingsPane(ohm: ohm)
-            case .shortcuts:
-                OrbitShortcutsSettingsPane(shortcuts: shortcuts)
-            case .advanced:
-                OrbitAdvancedSettingsPane(browser: browser, commandLineFailure: ohm?.commandLineFailure)
-            case .featureFlags:
-                OrbitFeatureFlagsSettingsPane()
-            }
-        }
-    #endif
-
-    // MARK: - Actions - iOS Layout
-
-    #if !os(macOS)
-        private var iosBody: some View {
+        #else
             let filteredGroups = SectionID.filteredSidebarGroups(matching: searchQuery)
-            return NavigationSplitView {
+            NavigationSplitView {
                 List(selection: $splitSelection) {
                     ForEach(filteredGroups) { group in
                         Section(group.title) {
                             ForEach(group.items) { section in
                                 NavigationLink(value: section) {
-                                    Label(section.title, systemImage: section.symbol)
-                                        .symbolRenderingMode(.monochrome)
+                                    Label(section.title, systemImage: section.symbol).symbolRenderingMode(.monochrome)
                                 }
                             }
                         }
                     }
                 }
-                .overlay {
-                    if filteredGroups.isEmpty {
-                        ContentUnavailableView.search(text: searchQuery)
-                    }
-                }
+                .overlay { if filteredGroups.isEmpty { ContentUnavailableView.search(text: searchQuery) } }
                 .searchable(text: $searchQuery, prompt: Text("Search"))
                 .navigationTitle("Settings")
-                .toolbar {
-                    if horizontalSizeClass == .compact { doneToolbar }
-                }
+                .toolbar { if horizontalSizeClass == .compact { doneToolbar } }
             } detail: {
                 let activeSection = splitSelection ?? .general
-                // A stack of its own, so what a section leads to has a way back on iPad.
                 NavigationStack {
                     iosSectionView(for: activeSection)
                         .navigationTitle(activeSection.title)
@@ -380,35 +257,59 @@ struct OrbitSettingsView: View {
                 }
                 .id(activeSection)
             }
-            .onAppear {
-                if horizontalSizeClass == .regular, splitSelection == nil {
-                    splitSelection = .general
-                }
-            }
+            .onAppear { if horizontalSizeClass == .regular, splitSelection == nil { splitSelection = .general } }
             .onChange(of: initialSection) { _, newValue in
                 splitSelection = (horizontalSizeClass == .compact && newValue == .general) ? nil : newValue
             }
-        }
+        #endif
+    }
 
+    // MARK: - Actions - Platform Layout
+
+    #if os(macOS)
+        @ViewBuilder
+        private var macPane: some View {
+            switch sectionSelection {
+            case .general: OrbitGeneralSettingsPane(searchCatalog: searchCatalog)
+            case .tabs: OrbitTabsSettingsPane(core: browser.core)
+            case .passwords: OrbitVaultSettingsPane(browser: browser, spaceAccess: spaceAccess)
+            case .search: OrbitSearchSettingsPane(searchCatalog: searchCatalog)
+            case .privacy: OrbitPrivacySettingsPane(browser: browser, spaceAccess: spaceAccess)
+            case .adBlocker:
+                OrbitAdBlockerSettingsPane(
+                    browser: browser, core: browser.core, spaceAccess: spaceAccess,
+                    filterListUpdater: filterListUpdater)
+            case .spaces:
+                OrbitSpacesSettingsPane(browser: browser, spaceAccess: spaceAccess, dataDeleter: dataDeleter)
+            case .extensions:
+                OrbitExtensionsSettingsPane(browser: browser, spaceAccess: spaceAccess)
+                    .frame(minHeight: OrbitSettingsMetrics.listHeight)
+            case .aiAndMemory:
+                OrbitAIMemorySettingsPane(browser: browser, ohm: ohm, focusedProviderID: $focusedProviderID)
+            case .devices: OrbitDevicesSettingsPane(ohm: ohm)
+            case .shortcuts: OrbitShortcutsSettingsPane(shortcuts: shortcuts)
+            case .advanced: OrbitAdvancedSettingsPane(browser: browser, commandLineFailure: ohm?.commandLineFailure)
+            case .featureFlags: OrbitFeatureFlagsSettingsPane()
+            }
+        }
+    #else
         @ViewBuilder
         private func iosSectionView(for section: SectionID) -> some View {
             switch section {
-            case .general:
-                OrbitGeneralSettingsPane(searchCatalog: searchCatalog, core: browser.core)
+            case .general: OrbitGeneralSettingsPane(searchCatalog: searchCatalog, core: browser.core)
             case .adBlocker:
                 OrbitAdBlockerSettingsPane(
-                    browser: browser, core: browser.core, spaceAccess: spaceAccess, filterListUpdater: filterListUpdater
-                )
+                    browser: browser, core: browser.core, spaceAccess: spaceAccess,
+                    filterListUpdater: filterListUpdater)
             case .spaces:
                 OrbitSpacesSettingsPane(browser: browser, spaceAccess: spaceAccess, dataDeleter: dataDeleter)
+            case .extensions:
+                OrbitMobileExtensionsSettingsPane(browser: browser, spaceAccess: spaceAccess, onDismiss: onDismiss)
             case .aiAndMemory:
                 OrbitAIMemorySettingsPane(browser: browser, ohm: ohm, onOpenDevices: { splitSelection = .devices })
-            case .devices:
-                OrbitDevicesSettingsPane(ohm: ohm)
-            case .passwords:
-                OrbitVaultSettingsPane(browser: browser, spaceAccess: spaceAccess)
-            case .privacy:
-                OrbitPrivacySettingsPane(browser: browser, spaceAccess: spaceAccess)
+            case .devices: OrbitDevicesSettingsPane(ohm: ohm)
+            case .passwords: OrbitVaultSettingsPane(browser: browser, spaceAccess: spaceAccess)
+            case .privacy: OrbitPrivacySettingsPane(browser: browser, spaceAccess: spaceAccess)
             }
         }
 
@@ -416,8 +317,7 @@ struct OrbitSettingsView: View {
         private var doneToolbar: some ToolbarContent {
             if let onDismiss {
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("Done", action: onDismiss)
-                        .keyboardShortcut(.cancelAction)
+                    Button("Done", action: onDismiss).keyboardShortcut(.cancelAction)
                 }
             }
         }
@@ -428,10 +328,7 @@ struct OrbitSettingsView: View {
 
 struct OrbitSettingsProgressRow: View {
     let text: LocalizedStringKey
-
-    init(_ text: LocalizedStringKey) {
-        self.text = text
-    }
+    init(_ text: LocalizedStringKey) { self.text = text }
 
     var body: some View {
         HStack(spacing: 8) {
@@ -449,9 +346,7 @@ struct OrbitSettingsSpacePickerSection: View {
         if spaces.count > 1 {
             Section("Space") {
                 Picker("Space", selection: $selection) {
-                    ForEach(spaces) { space in
-                        Text(space.settings.name).tag(Optional(space.id))
-                    }
+                    ForEach(spaces) { Text($0.settings.name).tag(Optional($0.id)) }
                 }
             }
         }

@@ -1,1 +1,1 @@
-Write or patch a file inside the bound workspace folder.
+Write or patch a file in bound workspace.

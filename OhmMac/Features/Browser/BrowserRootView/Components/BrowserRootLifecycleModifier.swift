@@ -42,14 +42,14 @@ private struct BrowserRootSessionFollower: ViewModifier {
         content
             .onChange(of: model.browser.sessionRevision, initial: true) {
                 model.browser.followSession()
-                runtimeSessionProjection = model.pages.runtimeProjection
+                let next = model.pages.runtimeProjection
+                if next != runtimeSessionProjection {
+                    runtimeSessionProjection = next
+                }
                 model.reconcilePages()
             }
             .onChange(of: model.browser.core.state.contentBlockingPolicy) {
                 runtimeSessionProjection = model.pages.runtimeProjection
-            }
-            .onChange(of: runtimeSessionProjection.tabIconState, initial: true) {
-                model.reconcileTabIcons()
             }
             .onChange(of: runtimeSessionProjection.contentBlockingState, initial: true) {
                 model.reconcileContentBlocking()

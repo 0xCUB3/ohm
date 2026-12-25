@@ -57,11 +57,13 @@ extension BrowserMacApplication {
     }
 
     func flushPendingPersistenceBeforeQuit() async {
+        intelligence?.ask.saveNow()
         let pools = [pages] + windowCoordinator.openWindowPages
         for pool in pools { pool.archiveResidentTabStates() }
         await BrowserPersistenceFlush().run { [browser] in
             await browser.flushPendingSyncPersistenceUntilSettled()
             for pool in pools { await pool.flushPendingTabStateWrites() }
+            await browser.core.engines.flushPersistentData()
         }
     }
 

@@ -71,9 +71,11 @@ struct WireWriter {
     }
 
     mutating func writeString(_ value: String) {
-        let utf8 = Array(value.utf8)
-        writeCount(utf8.count)
-        bytes.append(contentsOf: utf8)
+        var text = value
+        text.withUTF8 { utf8 in
+            writeCount(utf8.count)
+            bytes.append(contentsOf: utf8)
+        }
     }
 
     mutating func writeData(_ value: Data) {
@@ -97,14 +99,30 @@ struct WireReader {
     // MARK: - Variables
 
     private let bytes: [UInt8]
+    private let borrowed: UnsafeRawBufferPointer?
     private var position = 0
 
-    var remaining: Int { bytes.count - position }
+    var remaining: Int { (borrowed?.count ?? bytes.count) - position }
 
     // MARK: - Initializers
 
     init(_ bytes: [UInt8]) {
         self.bytes = bytes
+        borrowed = nil
+    }
+
+    private init(borrowing buffer: UnsafeRawBufferPointer) {
+        bytes = []
+        borrowed = buffer
+    }
+
+    /// The core owns these bytes until the callback returns. Decode only
+    /// within this scope. Strings and Data take their own storage.
+    static func withBorrowedBytes<Result>(
+        _ bytes: UnsafePointer<UInt8>?, count: Int, decode: (inout WireReader) -> Result
+    ) -> Result {
+        var reader = WireReader(borrowing: UnsafeRawBufferPointer(start: bytes, count: count))
+        return decode(&reader)
     }
 
     // MARK: - Actions - Structure
@@ -155,20 +173,25 @@ struct WireReader {
     }
 
     private mutating func readByte() throws(WireError) -> UInt8 {
-        guard position < bytes.count else { throw WireError.truncated }
+        guard remaining > 0 else { throw WireError.truncated }
         defer { position += 1 }
-        return bytes[position]
+        return borrowed?[position] ?? bytes[position]
     }
 
-    private mutating func take(_ count: Int) throws(WireError) -> ArraySlice<UInt8> {
+    private mutating func take<Value>(_ count: Int, _ read: (UnsafeRawBufferPointer) -> Value) throws(WireError)
+        -> Value
+    {
         guard count <= remaining else { throw WireError.truncated }
-        defer { position += count }
-        return bytes[position..<position + count]
+        let range = position..<position + count
+        position += count
+        if let borrowed { return read(UnsafeRawBufferPointer(rebasing: borrowed[range])) }
+        return bytes.withUnsafeBytes { read(UnsafeRawBufferPointer(rebasing: $0[range])) }
     }
 
-    private mutating func littleEndian(_ count: Int) throws(WireError) -> UInt64 {
-        let slice = try take(count)
-        return slice.reversed().reduce(0) { $0 << 8 | UInt64($1) }
+    private mutating func littleEndian<Value: FixedWidthInteger & BitwiseCopyable>(_ type: Value.Type) throws(WireError)
+        -> Value
+    {
+        try take(MemoryLayout<Value>.size) { Value(littleEndian: $0.loadUnaligned(as: type)) }
     }
 
     // MARK: - Actions - Values
@@ -183,25 +206,25 @@ struct WireReader {
 
     /// A C# `int`: four bytes.
     mutating func readInt() throws(WireError) -> Int {
-        Int(Int32(bitPattern: UInt32(truncatingIfNeeded: try littleEndian(4))))
+        Int(try littleEndian(Int32.self))
     }
 
     mutating func readInt64() throws(WireError) -> Int64 {
-        Int64(bitPattern: try littleEndian(8))
+        try littleEndian(Int64.self)
     }
 
     /// A C# `ulong`: eight bytes.
     mutating func readUInt64() throws(WireError) -> UInt64 {
-        try littleEndian(8)
+        try littleEndian(UInt64.self)
     }
 
     mutating func readDouble() throws(WireError) -> Double {
-        Double(bitPattern: try littleEndian(8))
+        Double(bitPattern: try littleEndian(UInt64.self))
     }
 
     mutating func readString() throws(WireError) -> String {
         let length = try readBounded(UInt64(remaining), "string length")
-        guard let value = String(bytes: try take(length), encoding: .utf8) else {
+        guard let value = try take(length, { String(validating: $0, as: UTF8.self) }) else {
             throw WireError.malformed("a string is not UTF-8")
         }
         return value
@@ -209,16 +232,11 @@ struct WireReader {
 
     mutating func readData() throws(WireError) -> Data {
         let length = try readBounded(UInt64(remaining), "byte length")
-        return Data(try take(length))
+        return try take(length) { Data($0) }
     }
 
     mutating func readUUID() throws(WireError) -> UUID {
-        let raw = Array(try take(16))
-        return UUID(
-            uuid: (
-                raw[0], raw[1], raw[2], raw[3], raw[4], raw[5], raw[6], raw[7],
-                raw[8], raw[9], raw[10], raw[11], raw[12], raw[13], raw[14], raw[15]
-            ))
+        try take(16) { UUID(uuid: $0.loadUnaligned(as: uuid_t.self)) }
     }
 
     mutating func readDate() throws(WireError) -> Date {

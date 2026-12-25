@@ -26,7 +26,12 @@ internal sealed record ShowTabGroup(Guid WorkspaceId, Guid SpaceId, Guid FolderI
             if (LeavingTabIds.Count > 0) {
                 var leaving = LeavingTabIds.ToHashSet();
                 var tabs = edited.Tabs;
-                int last = tabs.ToList().FindLastIndex(tab => tab.FolderId == FolderId);
+                int last = -1;
+                for (int index = tabs.Count - 1; index >= 0; index--)
+                    if (tabs[index].FolderId == FolderId) {
+                        last = index;
+                        break;
+                    }
                 var after = tabs.Skip(last + 1).FirstOrDefault(tab => !leaving.Contains(tab.Id) && tab.Placement == folder.Location);
                 edited.FileTabs(LeavingTabIds, folder.Location, folder.ParentId, turn.Now,
                     before: after is { } next && next.FolderId == folder.ParentId ? next.Id : null);

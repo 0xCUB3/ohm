@@ -1,5 +1,3 @@
-using System.Security.Cryptography;
-using System.Text;
 using System.Text.Json.Nodes;
 
 using OhmKernel.Contracts;
@@ -286,14 +284,14 @@ internal sealed partial class FilterLibrary {
             (key, inputs, resources) = WithResources(key, inputs, writes);
             built = SavedEngine(key, inputs, resources);
             if (built is null) {
-                if (InputTexts(inputs, customFilters, writes) is { } texts) {
+                if (InputTexts(inputs, customFilters, writes, engineConditions) is { } texts) {
                     // Ohm's own baseline and the catalog's lists may run the
                     // scriptlets uBlock keeps for trusted lists; the lists the
                     // person added and their own filters may not.
                     var chosen = new List<string> { BaselineRules };
                     var added = new List<string>();
                     foreach (var (name, text) in texts)
-                        (FilterList.Named(name) is not null ? chosen : added).Add(text.Resolved(engineConditions));
+                        (FilterList.Named(name) is not null ? chosen : added).Add(text);
                     built = ContentFilter.Compile(chosen, added, resources);
                     built.HoldsLists = HoldsLists(inputs);
                     if (folder is not null) compiled = built.Save();
@@ -376,12 +374,7 @@ internal sealed partial class FilterLibrary {
 
     /// The key of the engine filter `inputs` compile to: it changes with any
     /// list's text, with the engine and with the conditions.
-    private string EngineKey(IReadOnlyList<Input> inputs) {
-        var description = new StringBuilder("engine:").Append(EngineRevision).Append(':').Append(BaselineDigest).Append('\n');
-        description.AppendJoin(',', engineConditions.Order(StringComparer.Ordinal)).Append('\n');
-        foreach (var input in inputs) description.Append(input).Append('\n');
-        return Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(description.ToString())));
-    }
+    private string EngineKey(IReadOnlyList<Input> inputs) => FilterKey("engine:" + EngineRevision, engineConditions, inputs);
 
     /// The engine filter an earlier compile saved for `key`, with `resources`,
     /// or null. A filter this library cannot read, such as one a previous

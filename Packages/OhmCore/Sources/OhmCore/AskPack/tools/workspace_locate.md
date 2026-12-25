@@ -1,1 +1,1 @@
-Locate an existing local project folder.
+Locate a local project folder.

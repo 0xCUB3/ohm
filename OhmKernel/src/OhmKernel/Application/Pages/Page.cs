@@ -117,9 +117,21 @@ internal sealed class Page {
     private readonly Dictionary<string, int> blocked = [];
 
     /// What the content filter stopped of the document the page shows.
-    public PageBlocking Blocking => blocked.Count == 0 ? PageBlocking.None : new(blocked.Values.Sum(),
-        [.. blocked.Select(entry => new BlockedTracker(entry.Key, entry.Value))
-            .OrderByDescending(tracker => tracker.Requests).ThenBy(tracker => tracker.Domain, StringComparer.Ordinal)]);
+    public PageBlocking Blocking {
+        get {
+            if (blocked.Count == 0) return PageBlocking.None;
+            int total = 0;
+            var trackers = new BlockedTracker[blocked.Count];
+            int index = 0;
+            foreach (var (domain, count) in blocked) {
+                total += count;
+                trackers[index++] = new BlockedTracker(domain, count);
+            }
+            Array.Sort(trackers, static (a, b) => b.Requests != a.Requests
+                ? b.Requests.CompareTo(a.Requests) : string.CompareOrdinal(a.Domain, b.Domain));
+            return new(total, trackers);
+        }
+    }
 
     /// What the page's engine last reported it shows, with the address the
     /// core asked it to load since.
@@ -402,7 +414,11 @@ internal sealed class Page {
 
     /// Lets go of each answer the page holds that `ends` says no longer does.
     internal void ReleaseHeld(Func<PermissionQuestion, bool> ends) {
-        foreach (var question in heldAnswers.Keys.Where(ends).ToArray()) heldAnswers.Remove(question);
+        List<PermissionQuestion>? expired = null;
+        foreach (var question in heldAnswers.Keys)
+            if (ends(question)) (expired ??= []).Add(question);
+        if (expired is not null)
+            foreach (var question in expired) heldAnswers.Remove(question);
     }
 
     /// Whether the page ever moved to another engine for `reason`.

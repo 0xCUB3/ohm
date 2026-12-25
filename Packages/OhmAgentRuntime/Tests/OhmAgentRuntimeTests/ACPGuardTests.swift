@@ -12,38 +12,35 @@ struct ACPGuardTests {
         let directory: URL
         var executable: String { directory.appendingPathComponent("agent").path }
         var log: [[String: Any]] {
-            ((try? String(contentsOf: directory.appendingPathComponent("log"), encoding: .utf8)) ?? "")
-                .split(separator: "\n").compactMap { OhmJSON.parseObject(String($0)) }
+            MockAgentScript.readJSONLines(at: directory.appendingPathComponent("log"))
         }
         func sent(_ method: String) -> [[String: Any]] {
             log.filter { $0["method"] as? String == method }.compactMap { $0["params"] as? [String: Any] }
         }
 
         init(refusesModes: Bool = false) throws {
-            directory = FileManager.default.temporaryDirectory.appendingPathComponent("ohm-guard-\(UUID().uuidString)")
-            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-            try """
-            #!/usr/bin/env python3
-            import json, os, sys
-            def note(value):
-                with open(os.path.dirname(os.path.abspath(__file__)) + "/log", "a") as log: log.write(json.dumps(value) + "\\n")
-            note({"args": sys.argv[1:], "env": {k: v for k, v in os.environ.items() if k.startswith(("OPENCODE_", "FX_"))}})
-            options = {"model": ["a", "b"], "effortLevel": ["low", "xhigh"]}
-            current = {"model": "a", "effortLevel": "low"}
-            def listed(): return {"configOptions": [{"id": k, "currentValue": current[k], "options": [{"value": v} for v in options[k]]} for k in options]}
-            for raw in sys.stdin:
-                request = json.loads(raw)
-                note(request)
-                method, params, reply = request["method"], request.get("params", {}), {"result": {}}
-                if method == "session/new": reply = {"result": {"sessionId": "s", **listed()}}
-                if method == "session/set_config_option": current[params["configId"]] = params["value"]; reply = {"result": listed()}
-                if method == "session/set_model": reply = {"error": {"code": -32601, "message": "gone"}}
-                if method == "session/set_mode" and \(refusesModes ? "True" : "False"): reply = {"error": {"code": -32602, "message": "mode not found"}}
-                if method == "session/prompt":
-                    print(json.dumps({"jsonrpc": "2.0", "method": "session/update", "params": {"update": {"sessionUpdate": "agent_message_chunk", "content": {"text": json.dumps(current, sort_keys=True)}}}}), flush=True)
-                print(json.dumps({"jsonrpc": "2.0", "id": request["id"], **reply}), flush=True)
-            """.write(toFile: directory.appendingPathComponent("agent").path, atomically: true, encoding: .utf8)
-            chmod(executable, 0o755)
+            directory = try MockAgentScript.tempDirectory(prefix: "ohm-guard")
+            try MockAgentScript.writePython(
+                "agent", in: directory, imports: "json, os, sys",
+                body: """
+                    def note(value):
+                        with open(os.path.dirname(os.path.abspath(__file__)) + "/log", "a") as log: log.write(json.dumps(value) + "\\n")
+                    note({"args": sys.argv[1:], "env": {k: v for k, v in os.environ.items() if k.startswith(("OPENCODE_", "FX_"))}})
+                    options = {"model": ["a", "b"], "effortLevel": ["low", "xhigh"]}
+                    current = {"model": "a", "effortLevel": "low"}
+                    def listed(): return {"configOptions": [{"id": k, "currentValue": current[k], "options": [{"value": v} for v in options[k]]} for k in options]}
+                    for raw in sys.stdin:
+                        request = json.loads(raw)
+                        note(request)
+                        method, params, reply = request["method"], request.get("params", {}), {"result": {}}
+                        if method == "session/new": reply = {"result": {"sessionId": "s", **listed()}}
+                        if method == "session/set_config_option": current[params["configId"]] = params["value"]; reply = {"result": listed()}
+                        if method == "session/set_model": reply = {"error": {"code": -32601, "message": "gone"}}
+                        if method == "session/set_mode" and \(refusesModes ? "True" : "False"): reply = {"error": {"code": -32602, "message": "mode not found"}}
+                        if method == "session/prompt":
+                            print(json.dumps({"jsonrpc": "2.0", "method": "session/update", "params": {"update": {"sessionUpdate": "agent_message_chunk", "content": {"text": json.dumps(current, sort_keys=True)}}}}), flush=True)
+                        print(json.dumps({"jsonrpc": "2.0", "id": request["id"], **reply}), flush=True)
+                    """)
         }
 
         func transport(_ id: String, arguments: [String]? = nil) -> any HarnessTransport {

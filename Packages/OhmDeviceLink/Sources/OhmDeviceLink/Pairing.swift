@@ -86,15 +86,11 @@ public struct DeviceInvitePayload: Codable, Sendable, Equatable {
 
     /// Universal link encoded into QR codes and `"Copy Invite Link"`.
     public func toUniversalURL() -> URL? {
-        guard let json = try? JSONEncoder().encode(self) else { return nil }
-        let b64 = json.base64EncodedString()
-            .replacingOccurrences(of: "+", with: "-")
-            .replacingOccurrences(of: "/", with: "_")
-            .replacingOccurrences(of: "=", with: "")
+        guard let json = try? DeviceLinkCodec.encode(self) else { return nil }
         var comps = URLComponents()
         comps.scheme = "ohm"
         comps.host = "pair"
-        comps.queryItems = [URLQueryItem(name: "d", value: b64)]
+        comps.queryItems = [URLQueryItem(name: "d", value: VaultBase64URL.encode(json))]
         return comps.url
     }
 
@@ -102,17 +98,12 @@ public struct DeviceInvitePayload: Codable, Sendable, Equatable {
         guard let comps = URLComponents(url: url, resolvingAgainstBaseURL: false),
             (comps.scheme?.lowercased() == "ohm" && comps.host?.lowercased() == "pair")
                 || (comps.host?.lowercased() == "pair.ohm.app"),
-            let raw = comps.queryItems?.first(where: { $0.name == "d" })?.value
+            let raw = comps.queryItems?.first(where: { $0.name == "d" })?.value,
+            let data = VaultBase64URL.decode(raw)
         else {
             return nil
         }
-        var b64 =
-            raw
-            .replacingOccurrences(of: "-", with: "+")
-            .replacingOccurrences(of: "_", with: "/")
-        while b64.count % 4 != 0 { b64.append("=") }
-        guard let data = Data(base64Encoded: b64) else { return nil }
-        return try? JSONDecoder().decode(DeviceInvitePayload.self, from: data)
+        return try? DeviceLinkCodec.decode(DeviceInvitePayload.self, from: data)
     }
 }
 
@@ -163,14 +154,19 @@ public enum UniversalLinkInputParser {
             return .invite(invite)
         }
 
-        // 2. Direct Tailscale HTTPS or LAN/WSS address (`https://mini.tailnet.ts.net`, `wss://...`, `192.168.1.24:8443`)
-        let candidateStr = trimmed.contains("://") ? trimmed : "https://\(trimmed)"
+        // 2. Direct Tailscale TCP/HTTPS or LAN/WSS address (`mini.tailnet.ts.net`, `100.104.44.70`, `https://mini.tailnet.ts.net`, `wss://...`)
+        let hasExplicitScheme = trimmed.contains("://")
+        let candidateStr = hasExplicitScheme ? trimmed : "https://\(trimmed)"
         guard let url = URL(string: candidateStr),
             let scheme = url.scheme?.lowercased(),
             ["https", "http", "wss", "ws"].contains(scheme),
             let host = url.host?.lowercased(), !host.isEmpty
         else {
             return nil
+        }
+        let tailscaleCandidate = LinkRoute(kind: .tailscaleTCP, endpoint: host, port: url.port ?? 48_921)
+        if !hasExplicitScheme && tailscaleCandidate.staysInOwnNetworks {
+            return .directRoute(tailscaleCandidate)
         }
         if host.hasSuffix(".ts.net") || host.hasSuffix(".tailscale.net") {
             return .directRoute(LinkRoute(kind: .tailscaleHTTPS, endpoint: url.absoluteString, port: url.port))

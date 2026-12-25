@@ -42,7 +42,9 @@ struct CredentialLibrary: Sendable {
     /// stands for none until its Space opens.
     func shown(under locks: CredentialSpaceLocks) async throws -> [Entry] {
         let items = try await store.descriptorItems(in: service)
+        guard !items.isEmpty else { return [] }
         let spaces = Set(items.compactMap { shelf.label($0.account, $0.metadata)?.spaceID })
+        guard !spaces.isEmpty else { return [] }
         let locks = await locks(spaces)
         return settled(items, hiding: Set(spaces.filter { locks[$0] == .locked }))
     }

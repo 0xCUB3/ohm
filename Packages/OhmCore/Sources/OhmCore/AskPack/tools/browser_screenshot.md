@@ -1,1 +1,1 @@
-Picture what a tab shows now, or all of its page with `fullPage`, a long one in `parts` you ask for by `part`, optionally with element refs drawn on it. Reads only: it never scrolls. `format: "pdf"` saves the page as a PDF in Downloads and returns its path.
+Capture tab viewport, `fullPage` (paginated via `part`), or `ref`/`selector` in background. `show: true` redacts secrets, saves file, returns `path` + `markdown` for visual proof. `format: "pdf"` saves PDF to Downloads.

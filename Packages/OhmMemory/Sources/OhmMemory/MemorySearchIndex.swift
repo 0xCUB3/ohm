@@ -3,11 +3,10 @@ import SQLite3
 
 public enum MemorySearchIndexError: Error, Sendable, Equatable {
     case sqlite(code: Int32, message: String)
-
-    /// Whether SQLite can't make sense of the file.
     var isCorruption: Bool {
         guard case .sqlite(let code, _) = self else { return false }
-        return [SQLITE_CORRUPT, SQLITE_NOTADB].contains(code & 0xFF)
+        let primary = code & 0xFF
+        return primary == SQLITE_CORRUPT || primary == SQLITE_NOTADB
     }
 }
 
@@ -18,29 +17,33 @@ public protocol MemorySearchIndexSpy: Sendable {
 
 final class SQLiteHandleBox: @unchecked Sendable {
     var pointer: OpaquePointer?
-    /// Prepared hot-path statements owned alongside `pointer` so `deinit` finalizes them before closing.
     var statementCache: [String: OpaquePointer] = [:]
-
     @discardableResult
     func close() -> Bool {
-        for statement in statementCache.values {
-            sqlite3_finalize(statement)
-        }
+        for statement in statementCache.values { sqlite3_finalize(statement) }
         statementCache.removeAll()
         guard let pointer else { return false }
         sqlite3_close_v2(pointer)
         self.pointer = nil
         return true
     }
-
-    deinit {
-        close()
-    }
+    deinit { close() }
 }
 
 /// Disposable SQLite FTS5 search index over verified accepted Markdown files.
 /// Stored separately from `browser.sqlite` and never indexes `quarantine/` or `routines/`.
 public actor MemorySearchIndex {
+    // MARK: - Static Variables
+
+    private static let stopwords: Set<String> = [
+        "a", "about", "an", "and", "are", "as", "at", "be", "by", "can", "did", "do", "does", "for", "from", "had",
+        "has", "have", "how", "i", "in", "is", "it", "me", "my", "of", "on", "or", "our", "should", "that", "the",
+        "this", "to", "was", "we", "were", "what", "when", "where", "which", "who", "why", "will", "with", "you",
+        "your",
+    ]
+
+    // MARK: - Variables
+
     public let databaseURL: URL
     let spy: (any MemorySearchIndexSpy)?
     let handleBox = SQLiteHandleBox()
@@ -48,61 +51,42 @@ public actor MemorySearchIndex {
     /// Owner -> FTS5 table name, cleared by `close()` and transaction rollback.
     var ftsTableCache: [MemoryOwner: String] = [:]
 
+    // MARK: - Initializers
+
     public init(databaseURL: URL, spy: (any MemorySearchIndexSpy)? = nil) {
         self.databaseURL = databaseURL.standardizedFileURL
         self.spy = spy
     }
 
-    /// Searches accepted memories using SQLite FTS5 (`porter unicode61 remove_diacritics 2`) + `bm25`.
-    /// Tries, in order, until one returns hits: every whitespace-separated term as an exact phrase (so `gpt-5.5`
-    /// or `project-7` match as written), the same phrases as prefixes (search-as-you-type, `NSGlass` finds
-    /// `NSGlassEffectView`), then any non-stopword word so natural-language questions still find notes.
-    /// Only the host section and note text are searched, never file paths or block IDs.
+    // MARK: - Actions - Search
+
+    /// Searches accepted memories using FTS5 (`porter unicode61 remove_diacritics 2`) + `bm25`.
     /// Returns `[]` immediately with zero SQLite I/O when `isPrivateSpace == true`.
-    public func search(
-        query: String,
-        limit: Int = 10,
-        isPrivateSpace: Bool
-    ) throws -> [MemorySearchHit] {
+    public func search(query: String, limit: Int = 10, isPrivateSpace: Bool) throws -> [MemorySearchHit] {
         guard !isPrivateSpace else { return [] }
         let expressions = Self.matchExpressions(for: query)
         guard !expressions.isEmpty else { return [] }
-
         let handle = try openIfNeeded()
         spy?.recordIndexOperation("search:\(query)")
-
         let clampedLimit = Int32(max(1, min(limit, 100)))
         var hits: [MemorySearchHit] = []
-        for expression in expressions where hits.isEmpty {
-            hits = try match(handle, expression, limit: clampedLimit)
-        }
+        for expression in expressions where hits.isEmpty { hits = try match(handle, expression, limit: clampedLimit) }
         return hits
     }
-
     private func match(_ handle: OpaquePointer, _ expression: String, limit: Int32) throws -> [MemorySearchHit] {
         // The limit is a literal: SQLite re-prepares a statement on every run when its LIMIT is a bound parameter.
         let sql = """
             SELECT path, section, block_id, snippet(doc_fts, 3, '[', ']', '...', 16), bm25(doc_fts)
-            FROM doc_fts
-            WHERE doc_fts MATCH ?
-            ORDER BY bm25(doc_fts) ASC
-            LIMIT \(limit)
+            FROM doc_fts WHERE doc_fts MATCH ? ORDER BY bm25(doc_fts) ASC LIMIT \(limit)
             """
         return try queryRows(
             handle, sql,
-            bind: { stmt in
-                bindText(stmt, 1, expression)
-            },
+            bind: { bindText($0, 1, expression) },
             row: { stmt in
                 MemorySearchHit(
-                    relativePath: textColumn(stmt, 0),
-                    section: textColumn(stmt, 1),
-                    blockID: textColumn(stmt, 2),
-                    snippet: textColumn(stmt, 3),
-                    rank: sqlite3_column_double(stmt, 4)
-                )
-            }
-        )
+                    relativePath: textColumn(stmt, 0), section: textColumn(stmt, 1), blockID: textColumn(stmt, 2),
+                    snippet: textColumn(stmt, 3), rank: sqlite3_column_double(stmt, 4))
+            })
     }
 
     // MARK: - SQLite Helpers
@@ -115,18 +99,15 @@ public actor MemorySearchIndex {
             try FileManager.default.createDirectory(at: parent, withIntermediateDirectories: true)
         }
         var handle: OpaquePointer?
-        let flags = SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_FULLMUTEX
-        let code = sqlite3_open_v2(databaseURL.path, &handle, flags, nil)
+        let code = sqlite3_open_v2(
+            databaseURL.path, &handle, SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_FULLMUTEX, nil)
         guard code == SQLITE_OK, let handle else {
             let message = handle.flatMap { String(cString: sqlite3_errmsg($0)) } ?? "open failed"
             sqlite3_close(handle)
             throw MemorySearchIndexError.sqlite(code: code, message: message)
         }
-        // busy_timeout first so switching to WAL waits out another connection's lock instead of failing fast.
-        // The index is disposable (rebuilt from the vault, and from scratch when corrupt), so checkpoints use plain
-        // fsync instead of F_FULLFSYNC, which cost about 1 ms on every fresh open and every closing checkpoint.
-        // The schema is one deferred transaction: one commit, and no write lock when every table already exists.
         do {
+            // busy_timeout first so WAL waits out locks; plain fsync because the index is disposable.
             try exec(
                 handle,
                 """
@@ -136,12 +117,7 @@ public actor MemorySearchIndex {
                 PRAGMA synchronous=NORMAL;
                 BEGIN;
                 CREATE VIRTUAL TABLE IF NOT EXISTS doc_fts USING fts5(
-                    path,
-                    section,
-                    block_id,
-                    content,
-                    tokenize='porter unicode61 remove_diacritics 2'
-                );
+                    path, section, block_id, content, tokenize='porter unicode61 remove_diacritics 2');
                 \(Self.noteSchema)
                 COMMIT;
                 """)
@@ -164,19 +140,15 @@ public actor MemorySearchIndex {
             throw error
         }
     }
-
     func exec(_ handle: OpaquePointer, _ sql: String) throws {
         var errmsg: UnsafeMutablePointer<CChar>?
         let code = sqlite3_exec(handle, sql, nil, nil, &errmsg)
-        if code != SQLITE_OK {
+        guard code == SQLITE_OK else {
             let msg = errmsg.map { String(cString: $0) } ?? "exec error"
             sqlite3_free(errmsg)
             throw MemorySearchIndexError.sqlite(code: code, message: msg)
         }
     }
-
-    /// The cached prepared statement for `sql`, prepared on first use. `handleBox.close()` finalizes every cached
-    /// statement; callers reset it after use so no read or write lock outlives the call.
     func preparedStatement(_ handle: OpaquePointer, _ sql: String) throws -> OpaquePointer {
         if let cached = handleBox.statementCache[sql] { return cached }
         var stmt: OpaquePointer?
@@ -187,98 +159,152 @@ public actor MemorySearchIndex {
         handleBox.statementCache[sql] = stmt
         return stmt
     }
-
-    func write(
-        _ handle: OpaquePointer,
-        _ sql: String,
-        bind: (OpaquePointer) -> Void
-    ) throws {
+    private func withStatement<T>(
+        _ handle: OpaquePointer, _ sql: String, bind: (OpaquePointer) -> Void, _ body: (OpaquePointer) throws -> T
+    ) throws -> T {
         let stmt = try preparedStatement(handle, sql)
         defer {
             sqlite3_reset(stmt)
             sqlite3_clear_bindings(stmt)
         }
         bind(stmt)
-        let stepCode = sqlite3_step(stmt)
-        guard stepCode == SQLITE_DONE else {
-            throw MemorySearchIndexError.sqlite(code: stepCode, message: String(cString: sqlite3_errmsg(handle)))
-        }
+        return try body(stmt)
     }
-
-    func queryRows<T>(
-        _ handle: OpaquePointer,
-        _ sql: String,
-        bind: (OpaquePointer) -> Void,
-        row: (OpaquePointer) -> T
-    ) throws -> [T] {
-        let stmt = try preparedStatement(handle, sql)
-        defer {
-            sqlite3_reset(stmt)
-            sqlite3_clear_bindings(stmt)
-        }
-        bind(stmt)
-        var results: [T] = []
-        while true {
+    func write(_ handle: OpaquePointer, _ sql: String, bind: (OpaquePointer) -> Void) throws {
+        try withStatement(handle, sql, bind: bind) { stmt in
             let stepCode = sqlite3_step(stmt)
-            if stepCode == SQLITE_ROW {
-                results.append(row(stmt))
-            } else if stepCode == SQLITE_DONE {
-                break
-            } else {
+            guard stepCode == SQLITE_DONE else {
                 throw MemorySearchIndexError.sqlite(code: stepCode, message: String(cString: sqlite3_errmsg(handle)))
             }
         }
-        return results
     }
-
-    func bindText(_ stmt: OpaquePointer, _ index: Int32, _ value: String) {
-        _ = value.withCString { cstr in
-            sqlite3_bind_text(stmt, index, cstr, -1, transient)
+    func queryRows<T>(
+        _ handle: OpaquePointer, _ sql: String, bind: (OpaquePointer) -> Void, row: (OpaquePointer) -> T
+    ) throws -> [T] {
+        try withStatement(handle, sql, bind: bind) { stmt in
+            var results: [T] = []
+            while true {
+                let stepCode = sqlite3_step(stmt)
+                if stepCode == SQLITE_ROW {
+                    results.append(row(stmt))
+                } else if stepCode == SQLITE_DONE {
+                    return results
+                } else {
+                    throw MemorySearchIndexError.sqlite(
+                        code: stepCode, message: String(cString: sqlite3_errmsg(handle)))
+                }
+            }
         }
     }
-
+    func bindText(_ stmt: OpaquePointer, _ index: Int32, _ value: String) {
+        _ = value.withCString { sqlite3_bind_text(stmt, index, $0, -1, transient) }
+    }
     func textColumn(_ stmt: OpaquePointer, _ col: Int32) -> String {
-        guard let ptr = sqlite3_column_text(stmt, col) else { return "" }
-        return String(cString: ptr)
+        sqlite3_column_text(stmt, col).map { String(cString: $0) } ?? ""
     }
 
-    /// Splits a query into at most 32 unique lowercased whitespace-separated terms, each broken into its
-    /// alphanumeric words, so pasted paragraphs stay fast and punctuation never reaches FTS5.
+    private static func alphanumericWords(in text: String) -> [String] {
+        text.split { $0.unicodeScalars.contains { !CharacterSet.alphanumerics.contains($0) } }.map(String.init)
+    }
+
+    /// Splits a token on camelCase / PascalCase boundaries while keeping digits attached.
+    static func splitIdentifierSubwords(_ token: Substring) -> [String] {
+        var parts: [String] = []
+        var current = ""
+        func flush() {
+            guard !current.isEmpty else { return }
+            parts.append(current.lowercased())
+            current.removeAll(keepingCapacity: true)
+        }
+        let scalars = Array(token.unicodeScalars)
+        for index in scalars.indices {
+            let scalar = scalars[index]
+            guard CharacterSet.alphanumerics.contains(scalar) else {
+                flush()
+                continue
+            }
+            if CharacterSet.uppercaseLetters.contains(scalar), !current.isEmpty {
+                let prev = scalars[index - 1]
+                let prevIsLowerOrDigit =
+                    CharacterSet.lowercaseLetters.contains(prev) || CharacterSet.decimalDigits.contains(prev)
+                let nextIsLower =
+                    index + 1 < scalars.count && CharacterSet.lowercaseLetters.contains(scalars[index + 1])
+                if prevIsLowerOrDigit || nextIsLower { flush() }
+            }
+            current.unicodeScalars.append(scalar)
+        }
+        flush()
+        return parts
+    }
+
+    /// Splits a query into at most 32 unique lowercased whitespace-separated terms of alphanumeric words.
     static func queryTerms(from raw: String) -> [[String]] {
         var seen = Set<[String]>()
-        return raw.lowercased()
-            .split(whereSeparator: \.isWhitespace)
-            .map { $0.components(separatedBy: CharacterSet.alphanumerics.inverted).filter { !$0.isEmpty } }
-            .filter { !$0.isEmpty && seen.insert($0).inserted }
-            .prefix(32)
-            .map { $0 }
+        var result: [[String]] = []
+        for token in raw.lowercased().split(whereSeparator: \.isWhitespace) {
+            let words = alphanumericWords(in: String(token))
+            guard !words.isEmpty, seen.insert(words).inserted else { continue }
+            result.append(words)
+            if result.count == 32 { break }
+        }
+        return result
     }
 
-    /// Ordered FTS5 match expressions (exact phrases, prefix phrases, any word), skipping repeats.
-    /// Terms are rebuilt from alphanumeric words only, so operators (`OR`, `NEAR`), quotes, hyphens, dots,
-    /// or colons never throw FTS5 syntax errors.
-    static func matchExpressions(for raw: String, columns: String = "{section content}") -> [String] {
+    /// Ordered FTS5 match plans with precision tier metadata.
+    static func matchPlans(
+        for raw: String, columns: String = "{section content}"
+    ) -> [(expression: String, isFallbackOR: Bool)] {
         let terms = queryTerms(from: raw)
         guard !terms.isEmpty else { return [] }
         let phrases = terms.map { "\"" + $0.joined(separator: " ") + "\"" }
-        var seen = Set<String>()
-        let words = terms.flatMap { $0 }.filter { seen.insert($0).inserted }.prefix(32)
-        let keywords = words.filter { !stopwords.contains($0) }
-        let anyWord = (keywords.isEmpty ? Array(words) : keywords).map { "\"\($0)\"" }
-        let candidates = [
-            phrases.joined(separator: " "),
-            phrases.map { $0 + "*" }.joined(separator: " "),
-            anyWord.joined(separator: " OR "),
-        ]
-        var unique = Set<String>()
-        return candidates.filter { unique.insert($0).inserted }.map { "\(columns) : (\($0))" }
-    }
 
-    /// Filler words dropped from the any-word fallback so questions rank by their meaningful words.
-    private static let stopwords: Set<String> = [
-        "a", "about", "an", "and", "are", "as", "at", "be", "by", "can", "did", "do", "does", "for", "from", "had",
-        "has",
-        "have", "how", "i", "in", "is", "it", "me", "my", "of", "on", "or", "our", "should", "that", "the", "this",
-        "to", "was", "we", "were", "what", "when", "where", "which", "who", "why", "will", "with", "you", "your",
-    ]
+        var identifierWords: [String] = []
+        var sawIdentifierSplit = false
+        if raw.unicodeScalars.contains(where: \.properties.isUppercase) {
+            for token in raw.split(whereSeparator: \.isWhitespace).prefix(32) {
+                let subwords = splitIdentifierSubwords(token)
+                guard !subwords.isEmpty else { continue }
+                if subwords != alphanumericWords(in: token.lowercased()) { sawIdentifierSplit = true }
+                identifierWords.append(contentsOf: subwords)
+            }
+        }
+
+        var seenWords = Set<String>()
+        var allWords: [String] = []
+        for group in terms {
+            for word in group where allWords.count < 32 && seenWords.insert(word).inserted { allWords.append(word) }
+        }
+        if sawIdentifierSplit {
+            for word in identifierWords where allWords.count < 32 && seenWords.insert(word).inserted {
+                allWords.append(word)
+            }
+        }
+        let keywords = allWords.filter { !stopwords.contains($0) }
+        let meaningful = keywords.isEmpty ? allWords : keywords
+
+        var candidates: [(body: String, isFallbackOR: Bool)] = [
+            (phrases.joined(separator: " "), false),
+            (phrases.map { $0 + "*" }.joined(separator: " "), false),
+        ]
+        if sawIdentifierSplit {
+            let splitKeywords = identifierWords.filter { !stopwords.contains($0) }
+            if !splitKeywords.isEmpty {
+                candidates.append((splitKeywords.map { "\"\($0)\"*" }.joined(separator: " "), false))
+            }
+        }
+        if !meaningful.isEmpty {
+            if meaningful.count > 1 {
+                candidates.append((meaningful.map { "\"\($0)\"" }.joined(separator: " "), false))
+            }
+            candidates.append((meaningful.map { "\"\($0)\"*" }.joined(separator: " "), false))
+            candidates.append((meaningful.map { "\"\($0)\"" }.joined(separator: " OR "), true))
+        }
+        var unique = Set<String>()
+        return candidates.compactMap { candidate in
+            unique.insert(candidate.body).inserted ? ("\(columns) : (\(candidate.body))", candidate.isFallbackOR) : nil
+        }
+    }
+    static func matchExpressions(for raw: String, columns: String = "{section content}") -> [String] {
+        matchPlans(for: raw, columns: columns).map(\.expression)
+    }
 }

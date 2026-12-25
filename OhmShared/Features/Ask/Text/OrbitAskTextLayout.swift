@@ -37,6 +37,10 @@ final class OrbitAskLineMark: NSObject {
 /// The icon is drawn there, so it neither makes the line taller nor moves a word when it comes later.
 enum OrbitAskSiteMark {
     static let letter = "\u{2060}"
+    #if os(macOS)
+        /// What stands for an icon, which the system would make again for each link.
+        @MainActor private static var globes: [CGFloat: NSImage] = [:]
+    #endif
 
     /// A little taller than a capital letter, and centered on it: smaller, nobody would know the icon.
     static func side(in font: OrbitPlatformFont) -> CGFloat { (font.capHeight * 1.35).rounded() }
@@ -56,8 +60,10 @@ enum OrbitAskSiteMark {
             #if os(macOS)
                 let look = NSImage.SymbolConfiguration(pointSize: box.height * 0.92, weight: .regular)
                     .applying(.init(hierarchicalColor: .secondaryLabelColor))
-                let globe = NSImage(systemSymbolName: "globe", accessibilityDescription: nil)?
-                    .withSymbolConfiguration(look)
+                let globe =
+                    globes[box.height]
+                    ?? NSImage(systemSymbolName: "globe", accessibilityDescription: nil)?.withSymbolConfiguration(look)
+                globes[box.height] = globe
                 globe?.draw(in: box, from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
             #else
                 UIImage(systemName: "globe")?.withTintColor(.secondaryLabel).draw(in: box)
@@ -89,14 +95,16 @@ enum OrbitAskSiteMark {
 
 /// Keeps the place of something that isn't text, so a selection runs over it and takes its source along.
 enum OrbitAskStandIn {
+    #if os(macOS)
+        @MainActor private static let blank = NSImage(size: CGSize(width: 1, height: 1))
+    #else
+        @MainActor private static let blank = UIImage()
+    #endif
+
     @MainActor
     static func text(_ source: String, size: CGSize) -> NSAttributedString {
         let attachment = NSTextAttachment(data: nil, ofType: nil)
-        #if os(macOS)
-            attachment.image = NSImage(size: size)
-        #else
-            attachment.image = UIImage()
-        #endif
+        attachment.image = blank
         attachment.bounds = CGRect(origin: .zero, size: CGSize(width: size.width, height: max(1, size.height - 4)))
         let text = NSMutableAttributedString(attachment: attachment)
         text.addAttributes(
@@ -127,9 +135,11 @@ final class OrbitAskTextLayout: NSLayoutManager {
     var selected: NSRange? {
         didSet { if selected != oldValue { changed() } }
     }
-    /// The words that came in last, and when, until they are fully there.
-    private var coming: [(range: NSRange, start: CFTimeInterval)] = []
-    private var time: CFTimeInterval = 0
+    /// The alpha used for a newly revealed trailing chunk before it settles to full opacity.
+    private static let entryAlpha: CGFloat = 0.52
+
+    /// The trailing chunk that just arrived, settled in a single step instead of redrawing at 120 Hz.
+    private var coming: (range: NSRange, start: CFTimeInterval)?
     var isInFront = true {
         didSet { if isInFront != oldValue, selected != nil { changed() } }
     }
@@ -167,10 +177,9 @@ final class OrbitAskTextLayout: NSLayoutManager {
         let characters = characterRange(forGlyphRange: glyphs, actualGlyphRange: nil)
         storage.enumerateAttribute(.orbitChip, in: characters) { color, range, _ in
             guard let color = color as? OrbitPlatformColor else { return }
-            let start = self.coming.first { NSIntersectionRange($0.range, range).length > 0 }?.start
-            let strength = start.map(self.strength) ?? 1
+            let isComing = self.coming.map { NSIntersectionRange($0.range, range).length > 0 } ?? false
             self.fill(
-                range, with: strength == 1 ? color : color.withAlphaComponent(color.cgColor.alpha * strength),
+                range, with: isComing ? color.withAlphaComponent(color.cgColor.alpha * Self.entryAlpha) : color,
                 at: origin,
                 in: storage)
         }
@@ -197,25 +206,27 @@ final class OrbitAskTextLayout: NSLayoutManager {
         invalidateDisplay(forCharacterRange: NSRange(location: 0, length: storage.length))
     }
 
-    /// Has the words in `range` fade in from now on.
+    /// Marks `range` to draw softly once; any previous chunk promotes to full opacity immediately.
     func comeIn(_ range: NSRange) {
         guard range.length > 0 else { return }
-        time = CACurrentMediaTime()
-        coming.append((range, time))
+        if let previous = coming, let length = textStorage?.length, NSMaxRange(previous.range) <= length {
+            invalidateDisplay(forCharacterRange: previous.range)
+        }
+        coming = (range, CACurrentMediaTime())
     }
 
-    /// Draws the words that come in as they are at `time`, and answers whether there are any left.
+    /// Promotes the trailing chunk to full opacity once its hold elapses, avoiding 120 Hz CPU redraws.
     func fadeOn(to time: CFTimeInterval) -> Bool {
+        guard let entry = coming else { return false }
         let length = textStorage?.length ?? 0
-        self.time = time
-        for (range, _) in coming where NSMaxRange(range) <= length { invalidateDisplay(forCharacterRange: range) }
-        coming.removeAll { NSMaxRange($0.range) > length || time - $0.start >= OrbitAskPace.fade }
-        return !coming.isEmpty
-    }
-
-    private func strength(since start: CFTimeInterval) -> CGFloat {
-        let part = min(1, max(0, (time - start) / OrbitAskPace.fade))
-        return 1 - (1 - part) * (1 - part)
+        guard NSMaxRange(entry.range) <= length else {
+            coming = nil
+            return false
+        }
+        guard time - entry.start >= OrbitAskPace.fade * 0.5 else { return true }
+        coming = nil
+        invalidateDisplay(forCharacterRange: entry.range)
+        return false
     }
 
     override func drawGlyphs(forGlyphRange glyphs: NSRange, at origin: CGPoint) {
@@ -225,18 +236,18 @@ final class OrbitAskTextLayout: NSLayoutManager {
             let context = UIGraphicsGetCurrentContext()
         #endif
         guard let context else { return }
-        var next = glyphs.location
-        for (range, start) in coming {
-            let part = NSIntersectionRange(glyphRange(forCharacterRange: range, actualCharacterRange: nil), glyphs)
-            guard part.length > 0, part.location >= next else { continue }
-            draw(NSRange(location: next, length: part.location - next), at: origin, in: context)
-            context.saveGState()
-            context.setAlpha(strength(since: start))
-            draw(part, at: origin, in: context)
-            context.restoreGState()
-            next = NSMaxRange(part)
+        guard let entry = coming, let length = textStorage?.length, NSMaxRange(entry.range) <= length else {
+            return draw(glyphs, at: origin, in: context)
         }
-        draw(NSRange(location: next, length: NSMaxRange(glyphs) - next), at: origin, in: context)
+        let part = NSIntersectionRange(glyphRange(forCharacterRange: entry.range, actualCharacterRange: nil), glyphs)
+        guard part.length > 0 else { return draw(glyphs, at: origin, in: context) }
+        draw(NSRange(location: glyphs.location, length: part.location - glyphs.location), at: origin, in: context)
+        context.saveGState()
+        context.setAlpha(Self.entryAlpha)
+        draw(part, at: origin, in: context)
+        context.restoreGState()
+        draw(
+            NSRange(location: NSMaxRange(part), length: NSMaxRange(glyphs) - NSMaxRange(part)), at: origin, in: context)
     }
 
     private func draw(_ glyphs: NSRange, at origin: CGPoint, in context: CGContext) {

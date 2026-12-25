@@ -14,6 +14,11 @@ final class BrowserPageScriptletSession {
 
     /// The world of the scriptlets the page's scripts cannot reach.
     static let isolatedWorld = WKContentWorld.world(name: "com.pauldavis.ohm.scriptlets")
+    #if os(macOS)
+        /// WebKit's private single-script removal selector avoids wiping and
+        /// re-adding every other bridge script on cross-site navigations.
+        private static let removeUserScriptSelector = NSSelectorFromString("_removeUserScript:")
+    #endif
 
     // MARK: - Variables
 
@@ -22,6 +27,8 @@ final class BrowserPageScriptletSession {
     private let scriptlets: @MainActor (_ site: URL, _ document: URL) -> DocumentScriptlets
     /// The page's site, once it navigates.
     private var site: URL?
+    /// The origin whose main-frame scriptlets are currently installed.
+    private var appliedOrigin: SiteOrigin?
     /// What the main frame's document runs.
     private var installed: [WKUserScript] = []
     /// What the frames of each host the page has shown run.
@@ -45,16 +52,29 @@ final class BrowserPageScriptletSession {
 
     // MARK: - Actions - Navigation
 
+    /// True when `url` shares the origin whose scriptlets are already applied,
+    /// letting same-origin `.backForward` navigations skip FFI and controller
+    /// mutations.
+    func reuseIfSameOrigin(for url: URL) -> Bool {
+        guard let origin = SiteOrigin(url: url), origin == appliedOrigin else { return false }
+        site = url
+        return true
+    }
+
     /// Gives a main-frame navigation to `url` the scriptlets of its site before
     /// the page loads it. The scripts already installed stay when the site's
     /// scriptlets are the same, as between two pages of one site.
-    func navigating(to url: URL, in controller: WKUserContentController) {
+    func navigating(to url: URL, in controller: WKUserContentController, reuseIfSameOrigin: Bool = false) {
+        if reuseIfSameOrigin, self.reuseIfSameOrigin(for: url) { return }
         site = url
+        appliedOrigin = SiteOrigin(url: url)
         let wanted = scripts(scriptlets(url, url))
         // Scripts the controller no longer holds, as after something removed
         // its user scripts, are no longer installed.
-        let held = controller.userScripts
-        installed.removeAll { script in !held.contains { $0 === script } }
+        if !installed.isEmpty {
+            let held = controller.userScripts
+            installed.removeAll { script in !held.contains { $0 === script } }
+        }
         // Compared byte for byte, as JavaScript compares source: Swift's own
         // equality holds a composed and a decomposed accent the same.
         let keeps = installed.elementsEqual(wanted) { $0.source.utf8.elementsEqual($1.source.utf8) }
@@ -90,12 +110,19 @@ final class BrowserPageScriptletSession {
             }
     }
 
-    /// Removes `scripts` and nothing else. WebKit removes user scripts only
-    /// all at once, so the others go back, but for an extension's: the
-    /// controller lists them too, and keeps them, so putting them back would
-    /// list them once more with every site.
+    /// Removes `scripts` and nothing else. On macOS, uses WebKit's
+    /// `_removeUserScript:` when available so other bridges stay untouched;
+    /// otherwise falls back to clearing and re-adding non-extension scripts.
     private func remove(_ scripts: [WKUserScript], from controller: WKUserContentController) {
         guard !scripts.isEmpty else { return }
+        #if os(macOS)
+            if controller.responds(to: Self.removeUserScriptSelector) {
+                for script in scripts {
+                    controller.perform(Self.removeUserScriptSelector, with: script)
+                }
+                return
+            }
+        #endif
         let others = controller.userScripts.filter { script in !scripts.contains { $0 === script } }
         controller.removeAllUserScripts()
         let kept = controller.userScripts

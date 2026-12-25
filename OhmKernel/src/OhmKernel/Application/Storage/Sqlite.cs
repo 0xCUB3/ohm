@@ -49,10 +49,16 @@ internal static partial class Sqlite {
     }
 
     /// The column's bytes, copied out before the statement moves on.
-    public static unsafe byte[] ColumnBlob(nint statement, int column) {
+    public static byte[] ColumnBlob(nint statement, int column) => BlobBytes(statement, column).ToArray();
+
+    /// Compares in place while the statement still owns the column.
+    public static bool BlobEquals(nint statement, int column, ReadOnlySpan<byte> data) =>
+        BlobBytes(statement, column).SequenceEqual(data);
+
+    private static unsafe ReadOnlySpan<byte> BlobBytes(nint statement, int column) {
         int count = sqlite3_column_bytes(statement, column);
         var source = sqlite3_column_blob(statement, column);
-        return count == 0 || source == null ? [] : new ReadOnlySpan<byte>(source, count).ToArray();
+        return count == 0 || source == null ? [] : new ReadOnlySpan<byte>(source, count);
     }
 
     public static int BindNull(nint statement, int index) => sqlite3_bind_null(statement, index);
@@ -89,6 +95,12 @@ internal static partial class Sqlite {
 
     [LibraryImport(Library)]
     public static partial int sqlite3_step(nint statement);
+
+    [LibraryImport(Library)]
+    public static partial int sqlite3_reset(nint statement);
+
+    [LibraryImport(Library)]
+    public static partial int sqlite3_clear_bindings(nint statement);
 
     [LibraryImport(Library)]
     public static partial int sqlite3_finalize(nint statement);

@@ -11,8 +11,8 @@ import AppKit
 struct BrowserMacWindowUndo {
     // MARK: - Static Variables
 
-    static let undo = Selector(("undo:"))
-    static let redo = Selector(("redo:"))
+    static let undo = NSSelectorFromString("undo:")
+    static let redo = NSSelectorFromString("redo:")
 
     // MARK: - Variables
 

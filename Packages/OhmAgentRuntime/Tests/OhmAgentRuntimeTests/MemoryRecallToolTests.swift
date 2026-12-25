@@ -7,7 +7,7 @@ import Testing
 @testable import OhmAgentRuntime
 
 /// A bridge whose Ohm stores hold one history page and one finished Ask turn per Space, recording each recall.
-private final class RecallBridge: OhmBrowserBridge, @unchecked Sendable {
+private final class RecallBridge: StubOhmBrowserBridge, @unchecked Sendable {
     let calls = Mutex<[MemoryAccessContext]>([])
     let hasWindow = Mutex(true)
     let bringBack = Mutex<(@Sendable () async throws -> Void)?>(nil)
@@ -16,22 +16,6 @@ private final class RecallBridge: OhmBrowserBridge, @unchecked Sendable {
     func offerUndo(ofForgetting note: String, bringingBack: @escaping @Sendable () async throws -> Void) async {
         bringBack.withLock { $0 = bringingBack }
     }
-    func listTabs(includePrivate: Bool) async -> [AgentTabSummary] { [] }
-    func activeTabID() async -> UUID? { nil }
-    func openTab(url: URL, background: Bool) async throws -> AgentTabSummary { throw BrowserBridgeError.noActiveTab }
-    func closeTab(id: UUID) async -> Bool { false }
-    func focusTab(id: UUID) async -> Bool { false }
-    func switchEngine(tabID: UUID, compatibility: Bool) async -> Bool { false }
-    func snapshot(tabID: UUID, interactiveOnly: Bool, showHidden: Bool, selector: String?) async throws
-        -> AgentSnapshotResult
-    { throw BrowserBridgeError.noActiveTab }
-    func readPage(tabID: UUID) async throws -> AgentPageReadResult { throw BrowserBridgeError.noActiveTab }
-    func act(tabID: UUID, ref: String, action: String, text: String?) async throws -> AgentActResult {
-        throw BrowserBridgeError.noActiveTab
-    }
-    func screenshot(tabID: UUID, annotated: Bool) async throws -> Data { Data() }
-    func evaluateReadOnly(tabID: UUID, expression: String) async throws -> String { "" }
-
     func recall(query: String, sources: Set<RecallHit.Source>, access: MemoryAccessContext, limit: Int) async
         -> [[RecallHit]]
     {

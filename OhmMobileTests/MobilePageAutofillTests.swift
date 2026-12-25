@@ -59,8 +59,8 @@ final class MobilePageAutofillTests: XCTestCase {
 
     // MARK: - Actions - Offering
 
-    /// Saved logins are the system's to offer, so nobody is offered one twice.
-    func testOnlyAnAccountFromElsewhereIsOfferedOverTheKeyboard() async throws {
+    /// The system matches no site for an app without Apple's browser entitlement, so Ohm offers what it keeps.
+    func testSavedLoginsAndAccountsFromElsewhereAreOfferedOverTheKeyboard() async throws {
         try await save("mine")
         try await browser.rememberProviderSignIn(
             ProviderSignIn(
@@ -68,7 +68,7 @@ final class MobilePageAutofillTests: XCTestCase {
                 page: "/", control: "Continue with Google"), in: space.id)
         try await focusField()
         try await waitUntil("the account") { !self.offered.isEmpty }
-        XCTAssertEqual(offered.map(\.mark), [.provider])
+        XCTAssertEqual(Set(offered.map(\.mark)), [.password, .provider])
     }
 
     func testAnotherSitesFrameAndOtherFieldsAreOfferedNothing() throws {

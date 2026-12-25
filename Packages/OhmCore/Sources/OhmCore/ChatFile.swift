@@ -32,3 +32,96 @@ public struct ChatFilePiece: Codable, Sendable, Equatable {
         self.data = data
     }
 }
+
+/// A local file referenced in a reply: its path (absolute, `~/`, `file://`, or relative to a chat's folder)
+/// without any `#page=N` fragment or `:line` suffix, plus the 1-based PDF page requested by `#page=N`, if any.
+public struct ChatFileLink: Sendable, Equatable, Hashable {
+    // MARK: - Variables
+
+    public let path: String
+    public let page: Int?
+    public let filename: String
+
+    public var isPDF: Bool {
+        (filename as NSString).pathExtension.lowercased() == "pdf"
+    }
+
+    // MARK: - Initializers
+
+    /// Parses `url` as a reference to a file on the chat's Mac, or returns nil for web, mail, or other non-file links.
+    public init?(url: URL) {
+        if let scheme = url.scheme?.lowercased(), scheme != "file" { return nil }
+        guard url.host == nil || url.host?.isEmpty == true || url.host?.lowercased() == "localhost" else { return nil }
+        self.init(rawPath: url.path(percentEncoded: false), fragment: url.fragment())
+    }
+
+    /// Parses a raw Markdown link target such as `pdfs/6s095/book.pdf#page=3`, `~/a.pdf`, `/abs/a.pdf`,
+    /// or `file:///abs/a.pdf#page=2`.
+    public init?(target: String) {
+        let trimmed = target.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        if trimmed.hasPrefix("file://") {
+            guard let url = URL(string: trimmed) else { return nil }
+            self.init(url: url)
+            return
+        }
+        if trimmed.contains("://") || trimmed.hasPrefix("mailto:") || trimmed.hasPrefix("tel:")
+            || trimmed.hasPrefix("#") || trimmed.hasPrefix("data:") || trimmed.hasPrefix("javascript:")
+        {
+            return nil
+        }
+        let parts = trimmed.split(separator: "#", maxSplits: 1, omittingEmptySubsequences: false)
+        self.init(
+            rawPath: String(parts[0]).removingPercentEncoding ?? String(parts[0]),
+            fragment: parts.count > 1 ? String(parts[1]) : nil)
+    }
+
+    private init?(rawPath: String, fragment: String?) {
+        let clean = Self.stripLineSuffix(rawPath)
+        guard !clean.isEmpty, !clean.hasSuffix("/"), clean.contains("/") || !(clean as NSString).pathExtension.isEmpty
+        else { return nil }
+        self.path = clean
+        self.page = Self.pageNumber(from: fragment)
+        self.filename = (clean as NSString).lastPathComponent
+    }
+
+    // MARK: - Actions
+
+    /// Resolves `path` against `workspacePath` on the host. Absolute paths and `~/` resolve on their own;
+    /// relative paths require an absolute `workspacePath`.
+    public static func resolve(_ path: String, in workspacePath: String?) -> String? {
+        let withoutFragment = path.split(separator: "#", maxSplits: 1, omittingEmptySubsequences: false)[0]
+        let decoded = String(withoutFragment)
+        let clean: String
+        if decoded.hasPrefix("file://"), let url = URL(string: decoded), url.isFileURL {
+            clean = stripLineSuffix(url.path(percentEncoded: false))
+        } else {
+            clean = stripLineSuffix(decoded)
+        }
+        guard !clean.isEmpty else { return nil }
+        if clean.hasPrefix("/") {
+            return clean
+        }
+        if clean == "~" || clean.hasPrefix("~/") {
+            return (clean as NSString).expandingTildeInPath
+        }
+        guard let workspacePath, workspacePath.hasPrefix("/") else { return nil }
+        return URL(filePath: workspacePath, directoryHint: .isDirectory)
+            .appending(path: clean).standardizedFileURL.path(percentEncoded: false)
+    }
+
+    private static func pageNumber(from fragment: String?) -> Int? {
+        guard let fragment, !fragment.isEmpty else { return nil }
+        for part in fragment.split(separator: "&") {
+            let pair = part.split(separator: "=", maxSplits: 1)
+            if pair.count == 2, pair[0].lowercased() == "page", let number = Int(pair[1]), number >= 1 {
+                return number
+            }
+        }
+        return nil
+    }
+
+    private static func stripLineSuffix(_ path: String) -> String {
+        path.replacing(/:\d+(?:[:-]\d+)?$/, with: "")
+    }
+}

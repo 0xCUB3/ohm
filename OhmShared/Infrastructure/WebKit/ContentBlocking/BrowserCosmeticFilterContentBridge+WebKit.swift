@@ -5,6 +5,8 @@ import WebKit
 
 extension BrowserCosmeticFilterContentBridge {
     static let contentWorld = WKContentWorld.ohm
+    private static let userScript = WKUserScript(
+        source: source, injectionTime: .atDocumentStart, forMainFrameOnly: false, in: contentWorld)
 
     /// Installs the bridge in every document `userContentController` serves.
     static func install(
@@ -13,8 +15,7 @@ extension BrowserCosmeticFilterContentBridge {
     ) -> BrowserScriptMessageProxy {
         let proxy = BrowserScriptMessageProxy(receive: receive)
         userContentController.add(proxy, contentWorld: contentWorld, name: messageHandlerName)
-        userContentController.addUserScript(
-            WKUserScript(source: source, injectionTime: .atDocumentStart, forMainFrameOnly: false, in: contentWorld))
+        userContentController.addUserScript(userScript)
         return proxy
     }
 }

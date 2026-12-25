@@ -1,0 +1,16 @@
+{
+  "entries": [
+    {
+      "id": "ios-start-page-opens-selected-chat",
+      "category": "fixed",
+      "platforms": ["ios"],
+      "message": "Open the selected chat directly when tapping a recent chat on the Start Page on iPhone and iPad."
+    },
+    {
+      "id": "ipad-scratchpad-persists-across-restarts",
+      "category": "improved",
+      "platforms": ["ios"],
+      "message": "Preserve unsent iPad scratch pad drawings and open state across restarts."
+    }
+  ]
+}

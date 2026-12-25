@@ -14,9 +14,26 @@ extension BrowserPage {
     /// Pictures what the page shows, for a moment's use. WebKit hands over the image itself, which is
     /// quicker than the encoded capture any engine makes.
     func takePicture(_ completion: @escaping @MainActor (NSImage?) -> Void) {
+        takePicture(area: nil, completion)
+    }
+
+    /// Pictures `area` of what the page shows, or the whole view when nil,
+    /// optionally scaled to `width` points.
+    func takePicture(
+        area: CGRect?,
+        width: CGFloat? = nil,
+        _ completion: @escaping @MainActor (NSImage?) -> Void
+    ) {
         guard let webKitView else {
-            let size = nativeView.bounds.size
-            enginePage.capture { data in
+            let size = area?.size ?? nativeView.bounds.size
+            let capture: (@escaping @MainActor (Data?) -> Void) -> Void = { done in
+                if let area {
+                    self.enginePage.capture(area: area, completion: done)
+                } else {
+                    self.enginePage.capture(completion: done)
+                }
+            }
+            capture { data in
                 let picture = data.flatMap(NSImage.init(data:))
                 picture?.size = size
                 completion(picture)
@@ -25,6 +42,8 @@ extension BrowserPage {
         }
         let configuration = WKSnapshotConfiguration()
         configuration.afterScreenUpdates = false
+        if let area { configuration.rect = area }
+        if let width, width > 0 { configuration.snapshotWidth = NSNumber(value: Double(width)) }
         webKitView.takeSnapshot(with: configuration) { image, _ in MainActor.assumeIsolated { completion(image) } }
     }
 
@@ -154,24 +173,27 @@ extension BrowserPage {
     }
 
     private static let noteWorld = WKContentWorld.ohm
+    private static let noteInstalled = NSHashTable<WKUserContentController>.weakObjects()
+    private static let noteUserScript = WKUserScript(
+        source: noteScript.source, injectionTime: .atDocumentStart, forMainFrameOnly: true, in: noteWorld)
 
     /// Installs the note bridge in every main document `controller` serves. A popup shares its opener's controller, so
     /// each message goes to the page that owns the web view it came from.
     static func installNoteBridge(in controller: WKUserContentController) {
+        guard !noteInstalled.contains(controller) else { return }
+        noteInstalled.add(controller)
         controller.add(
             BrowserScriptMessageProxy { message in
                 guard message.frameInfo.isMainFrame, let webView = message.webView as? BrowserDesktopWebView else {
                     return
                 }
-                (webView.menuHost as? BrowserPage)?.receiveNoteMessage(message.body) { [weak webView] body, arguments in
+                webView.menuHost?.receiveNoteMessage(message.body) { [weak webView] body, arguments in
                     try await webView?.callAsyncJavaScript(
                         body, arguments: arguments, in: message.frameInfo, contentWorld: noteWorld)
                 }
             },
             contentWorld: noteWorld, name: noteScript.handlerName)
-        controller.addUserScript(
-            WKUserScript(
-                source: noteScript.source, injectionTime: .atDocumentStart, forMainFrameOnly: true, in: noteWorld))
+        controller.addUserScript(noteUserScript)
     }
 
     /// Records the link the person just right-clicked, moments before WebKit
@@ -203,6 +225,9 @@ extension BrowserPage: WebKitPageHosting {
     /// The page shows itself heading to `url`, which only an app-initiated
     /// load may reach when it is a local file.
     func prepareToLoad(_ url: URL) {
+        if url.isFileURL, let webKitView, webKitAdapter?.ownsUserContentController == true {
+            Self.installNoteBridge(in: webKitView.configuration.userContentController)
+        }
         appInitiatedURL = url
         prepareForNavigation(to: url)
     }

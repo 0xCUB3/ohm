@@ -5,6 +5,12 @@ import WebKit
 
 extension BrowserCredentialContentBridge {
     static let contentWorld = WKContentWorld.ohm
+    private static let userScript = WKUserScript(
+        source: source,
+        injectionTime: .atDocumentStart,
+        forMainFrameOnly: false,
+        in: contentWorld
+    )
 
     static func install(
         in userContentController: WKUserContentController,
@@ -16,14 +22,7 @@ extension BrowserCredentialContentBridge {
             contentWorld: contentWorld,
             name: messageHandlerName
         )
-        userContentController.addUserScript(
-            WKUserScript(
-                source: source,
-                injectionTime: .atDocumentStart,
-                forMainFrameOnly: false,
-                in: contentWorld
-            )
-        )
+        userContentController.addUserScript(userScript)
         return proxy
     }
 }

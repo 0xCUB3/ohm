@@ -6,273 +6,277 @@ extension ProbeScript {
 
     /// Wraps an arbitrary JS `expression` evaluated on a page so any live value held by
     /// `<input type="password">`, `autocomplete="current-password"|"new-password"|"one-time-code"`,
-    /// or `[data-ohm-vault-filled]` elements is scrubbed to `[REDACTED]` before leaving the page.
+    /// or vault-filled elements recorded in the isolated-world `WeakSet` is scrubbed to
+    /// `[REDACTED]` before leaving the page.
     public static func redactedEvaluateScript(_ expression: String) -> String {
-        let encodedExpr = encodeJSONLiteral(expression)
+        let encodedExpr = ProbeScript.encodeJSONString(expression)
         return """
             (async () => {
-              const REDACTED = '[REDACTED]';
-              const collectSecretValues = () => {
-                const secrets = new Set();
-                const walk = (root) => {
-                  if (!root || typeof root.querySelectorAll !== 'function') return;
-                  const selector = [
-                    'input[type="password"]',
-                    'input[autocomplete~="current-password"]',
-                    'input[autocomplete~="new-password"]',
-                    'input[autocomplete~="one-time-code"]',
-                    '[data-ohm-vault-filled]',
-                    '[data-ohm-sensitive]'
-                  ].join(', ');
-                  const singleChars = [];
-                  const flushSingleChars = () => {
-                    if (singleChars.length >= 3) secrets.add(singleChars.join(''));
-                    singleChars.length = 0;
-                  };
-                  for (const el of root.querySelectorAll(selector)) {
-                    const val = typeof el.value === 'string' ? el.value : '';
-                    if (val.length >= 3) {
-                      flushSingleChars();
-                      secrets.add(val);
-                    } else if (val.length === 1 && el.hasAttribute('data-ohm-vault-filled')) {
-                      singleChars.push(val);
-                    } else {
-                      flushSingleChars();
-                    }
-                  }
-                  flushSingleChars();
-                  for (const node of root.querySelectorAll('*')) {
-                    if (node.shadowRoot) walk(node.shadowRoot);
-                    try {
-                      if (node.tagName === 'IFRAME' && node.contentDocument) walk(node.contentDocument);
-                    } catch (_) {}
-                  }
-                };
-                walk(document);
-                return Array.from(secrets).sort((a, b) => b.length - a.length);
-              };
-
-              const scrubText = (text, secrets) => {
-                let out = String(text ?? '');
-                for (const s of secrets) {
-                  if (s && out.includes(s)) out = out.split(s).join(REDACTED);
-                  try {
-                    const enc = encodeURIComponent(s);
-                    if (enc && enc !== s && out.includes(enc)) out = out.split(enc).join(REDACTED);
-                  } catch (_) {}
-                }
-                return out;
-              };
-
-              const scrubValue = (val, secrets) => {
-                if (typeof val === 'string') return scrubText(val, secrets);
-                if (Array.isArray(val)) return val.map((item) => scrubValue(item, secrets));
-                if (val instanceof Map) {
-                  return Array.from(val.entries()).map(([k, v]) => [scrubValue(k, secrets), scrubValue(v, secrets)]);
-                }
-                if (val instanceof Set) {
-                  return Array.from(val.values()).map((v) => scrubValue(v, secrets));
-                }
-                if (ArrayBuffer.isView(val)) {
-                  let text = '';
-                  if (val instanceof Uint16Array || val instanceof Int16Array || val instanceof Uint32Array) {
-                    text = Array.from(val).map((c) => String.fromCharCode(c)).join('');
-                  } else {
-                    const bytes = new Uint8Array(val.buffer, val.byteOffset, val.byteLength);
-                    try {
-                      text = new TextDecoder().decode(bytes);
-                    } catch (_) {
-                      text = Array.from(bytes).map((b) => String.fromCharCode(b)).join('');
-                    }
-                  }
-                  const scrubbedText = scrubText(text, secrets);
-                  if (scrubbedText !== text) return scrubbedText;
-                  const items = val instanceof DataView
-                    ? new Uint8Array(val.buffer, val.byteOffset, val.byteLength)
-                    : val;
-                  return scrubText(Array.from(items).join(','), secrets);
-                }
-                if (val && typeof val === 'object') {
-                  const out = {};
-                  for (const [k, v] of Object.entries(val)) out[k] = scrubValue(v, secrets);
-                  return out;
-                }
-                return val;
-              };
-
-              const secretsBefore = collectSecretValues();
-              const expr = \(encodedExpr);
-              let result;
-              try {
-                result = await (0, eval)('(async () => { return (' + expr + '); })()');
-              } catch (firstErr) {
-                result = await (0, eval)('(async () => { ' + expr + ' })()');
-              }
-              const secretsAfter = collectSecretValues();
-              const allSecrets = Array.from(new Set([...secretsBefore, ...secretsAfter])).sort((a, b) => b.length - a.length);
-              const scrubbed = scrubValue(result, allSecrets);
-              if (typeof scrubbed === 'string') return scrubbed;
-              try {
-                return JSON.stringify(scrubbed);
-              } catch (_) {
-                return scrubText(String(scrubbed), allSecrets);
-              }
+            const REDACTED = '[REDACTED]';
+            const vaultFilled = globalThis.__ohmVaultFilledElements instanceof WeakSet
+              ? globalThis.__ohmVaultFilledElements : null;
+            const collectSecretValues = () => {
+            const secrets = new Set();
+            const walk = (root) => {
+            if (!root || typeof root.querySelectorAll !== 'function') return;
+            const selector = [
+            'input[type="password"]',
+            'input[autocomplete~="current-password"]',
+            'input[autocomplete~="new-password"]',
+            'input[autocomplete~="one-time-code"]',
+            '[data-ohm-vault-filled]',
+            '[data-ohm-sensitive]'
+            ].join(', ');
+            const singleChars = [];
+            const flushSingleChars = () => {
+            if (singleChars.length >= 3) secrets.add(singleChars.join(''));
+            singleChars.length = 0;
+            };
+            for (const el of root.querySelectorAll('input, textarea, [data-ohm-vault-filled], [data-ohm-sensitive]')) {
+            const isVaultFilled = vaultFilled?.has(el) === true || el.hasAttribute('data-ohm-vault-filled');
+            if (!isVaultFilled && !el.matches(selector)) continue;
+            const val = typeof el.value === 'string' ? el.value : '';
+            if (val.length >= 3) {
+            flushSingleChars();
+            secrets.add(val);
+            } else if (val.length === 1 && isVaultFilled) {
+            singleChars.push(val);
+            } else {
+            flushSingleChars();
+            }
+            }
+            flushSingleChars();
+            for (const node of root.querySelectorAll('*')) {
+            if (node.shadowRoot) walk(node.shadowRoot);
+            try {
+            if (node.tagName === 'IFRAME' && node.contentDocument) walk(node.contentDocument);
+            } catch (_) {}
+            }
+            };
+            walk(document);
+            return Array.from(secrets).sort((a, b) => b.length - a.length);
+            };
+            const scrubText = (text, secrets) => {
+            let out = String(text ?? '');
+            for (const s of secrets) {
+            if (s && out.includes(s)) out = out.split(s).join(REDACTED);
+            try {
+            const enc = encodeURIComponent(s);
+            if (enc && enc !== s && out.includes(enc)) out = out.split(enc).join(REDACTED);
+            } catch (_) {}
+            }
+            return out;
+            };
+            const scrubValue = (val, secrets) => {
+            if (typeof val === 'string') return scrubText(val, secrets);
+            if (Array.isArray(val)) return val.map((item) => scrubValue(item, secrets));
+            if (val instanceof Map) {
+            return Array.from(val.entries()).map(([k, v]) => [scrubValue(k, secrets), scrubValue(v, secrets)]);
+            }
+            if (val instanceof Set) {
+            return Array.from(val.values()).map((v) => scrubValue(v, secrets));
+            }
+            if (ArrayBuffer.isView(val)) {
+            let text = '';
+            if (val instanceof Uint16Array || val instanceof Int16Array || val instanceof Uint32Array) {
+            text = Array.from(val).map((c) => String.fromCharCode(c)).join('');
+            } else {
+            const bytes = new Uint8Array(val.buffer, val.byteOffset, val.byteLength);
+            try {
+            text = new TextDecoder().decode(bytes);
+            } catch (_) {
+            text = Array.from(bytes).map((b) => String.fromCharCode(b)).join('');
+            }
+            }
+            const scrubbedText = scrubText(text, secrets);
+            if (scrubbedText !== text) return scrubbedText;
+            const items = val instanceof DataView
+            ? new Uint8Array(val.buffer, val.byteOffset, val.byteLength)
+            : val;
+            return scrubText(Array.from(items).join(','), secrets);
+            }
+            if (val && typeof val === 'object') {
+            const out = {};
+            for (const [k, v] of Object.entries(val)) out[k] = scrubValue(v, secrets);
+            return out;
+            }
+            return val;
+            };
+            const secretsBefore = collectSecretValues();
+            const expr = \(encodedExpr);
+            let result;
+            try {
+            result = await (0, eval)('(async () => { return (' + expr + '); })()');
+            } catch (firstErr) {
+            result = await (0, eval)('(async () => { ' + expr + ' })()');
+            }
+            const secretsAfter = collectSecretValues();
+            const allSecrets = Array.from(new Set([...secretsBefore, ...secretsAfter])).sort((a, b) => b.length - a.length);
+            const scrubbed = scrubValue(result, allSecrets);
+            if (typeof scrubbed === 'string') return scrubbed;
+            try {
+            return JSON.stringify(scrubbed);
+            } catch (_) {
+            return scrubText(String(scrubbed), allSecrets);
+            }
             })()
             """
     }
 
     // MARK: - Actions - Blind Vault Injection
 
-    /// What both fills begin with: the checks that the page is still the one expected and ran no script of an agent's,
-    /// the mark that it holds a secret now, its fields a person can see, and how one is filled.
-    private static func vaultFillHelpers(expectedOrigin: String?) -> String {
+    /// Origin/custom-script checks and field helpers shared by all vault fill scripts.
+    private static func vaultPreamble(expectedOrigin: String?) -> String {
         """
-          const EXPECTED_ORIGIN = \(encodeJSONLiteral(expectedOrigin));
-          if (EXPECTED_ORIGIN && window.location.origin !== EXPECTED_ORIGIN) {
+            const EXPECTED_ORIGIN = \(ProbeScript.encodeJSONString(expectedOrigin));
+            if (EXPECTED_ORIGIN && window.location.origin !== EXPECTED_ORIGIN) {
             return { ok: false, filled: [], error: 'origin_mismatch' };
-          }
-          if (window.__ohmCustomScriptRan === true) {
+            }
+            if (window.__ohmCustomScriptRan === true) {
             return { ok: false, filled: [], error: 'custom_script_ran' };
-          }
-          if (window.__ohmVaultDocumentFilled !== true) {
-            Object.defineProperty(window, '__ohmVaultDocumentFilled', {
-              value: true, writable: false, configurable: false
-            });
-          }
-          const isVisible = (el) => {
+            }
+            const markVaultFilled = () => {
+            if (window.__ohmVaultDocumentFilled !== true) {
+            Object.defineProperty(window, '__ohmVaultDocumentFilled', { value: true, writable: false, configurable: false });
+            }
+            };
+            const isVisible = (el) => {
             if (!el || el.disabled || el.readOnly) return false;
             const style = window.getComputedStyle(el);
             if (style.display === 'none' || style.visibility === 'hidden' || style.opacity === '0') return false;
             const rect = el.getBoundingClientRect();
             return rect.width > 0 && rect.height > 0;
-          };
-          const setNativeValue = (el, val) => {
+            };
+            const setNativeValue = (el, val) => {
             const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set;
             el.focus();
             if (setter) setter.call(el, val); else el.value = val;
             el.dispatchEvent(new Event('input', { bubbles: true, composed: true }));
             el.dispatchEvent(new Event('change', { bubbles: true, composed: true }));
-          };
-          const setSecret = (el, val) => {
-            el.setAttribute('data-ohm-vault-filled', '1');
-            el.setAttribute('data-ohm-sensitive', '1');
-            // Dots even where the page reveals its password, for a picture an agent takes.
+            };
+            const vaultFilledElements = (() => {
+            if (globalThis.__ohmVaultFilledElements instanceof WeakSet) return globalThis.__ohmVaultFilledElements;
+            const set = new WeakSet();
+            try {
+            Object.defineProperty(globalThis, '__ohmVaultFilledElements', {
+            value: set,
+            enumerable: false,
+            writable: false,
+            configurable: false
+            });
+            } catch (_) {}
+            return set;
+            })();
+            const setSecret = (el, val) => {
+            markVaultFilled();
+            vaultFilledElements.add(el);
             el.style.setProperty('-webkit-text-security', 'disc', 'important');
             setNativeValue(el, val);
-          };
-          const collectInputs = (root, out = []) => {
+            };
+            const collectInputs = (root, out = []) => {
             if (!root || typeof root.querySelectorAll !== 'function') return out;
             for (const el of root.querySelectorAll('input')) out.push(el);
-            for (const node of root.querySelectorAll('*')) {
-              if (node.shadowRoot) collectInputs(node.shadowRoot, out);
-            }
+            for (const node of root.querySelectorAll('*')) if (node.shadowRoot) collectInputs(node.shadowRoot, out);
             return out;
-          };
-          const inputs = collectInputs(document).filter(isVisible);
+            };
+            const inputs = collectInputs(document).filter(isVisible);
         """
     }
 
-    /// Injects `username` and/or `password` natively into the page's login form, stamping filled
-    /// password fields with `data-ohm-vault-filled="1"` and `data-ohm-sensitive="1"`, and returns
+    private static func vaultFillHelpers(expectedOrigin: String?) -> String {
+        vaultPreamble(expectedOrigin: expectedOrigin) + "\nmarkVaultFilled();"
+    }
+
+    /// Injects `username` and/or `password` natively into the page's login form, recording filled
+    /// password fields in the isolated-world `WeakSet` without mutating DOM attributes, and returns
     /// ONLY `{ ok, filled: [...] }` with zero secret values.
     public static func vaultFillLoginScript(
         username: String?,
         password: String?,
         expectedOrigin: String? = nil
     ) -> String {
-        let userLiteral = encodeJSONLiteral(username)
-        let passLiteral = encodeJSONLiteral(password)
+        let userLiteral = ProbeScript.encodeJSONString(username)
+        let passLiteral = ProbeScript.encodeJSONString(password)
         return """
             (() => {
             \(vaultFillHelpers(expectedOrigin: expectedOrigin))
-              const USERNAME = \(userLiteral);
-              const PASSWORD = \(passLiteral);
-              const passwordInput = inputs.find((el) => {
-                const type = (el.type || '').toLowerCase();
-                const ac = (el.getAttribute('autocomplete') || '').toLowerCase();
-                return type === 'password' || ac.includes('current-password');
-              }) || null;
-
-              const formScope = passwordInput?.form
-                ? inputs.filter((el) => el.form === passwordInput.form)
-                : inputs;
-
-              const usernameInput = formScope.find((el) => {
-                if (el === passwordInput) return false;
-                const type = (el.type || 'text').toLowerCase();
-                if (!['text', 'email', 'tel', 'search', ''].includes(type)) return false;
-                const ac = (el.getAttribute('autocomplete') || '').toLowerCase();
-                const hint = [el.name, el.id, el.placeholder, el.getAttribute('aria-label')].filter(Boolean).join(' ').toLowerCase();
-                return ac.includes('username') || ac.includes('email') || type === 'email' ||
-                  /(user|email|login|account|identifier|handle)/i.test(hint);
-              }) || formScope.find((el) => {
-                if (el === passwordInput) return false;
-                const type = (el.type || 'text').toLowerCase();
-                return ['text', 'email'].includes(type);
-              }) || null;
-
-              const filled = [];
-              if (USERNAME && USERNAME.length > 0 && usernameInput) {
-                setNativeValue(usernameInput, USERNAME);
-                filled.push('username');
-              }
-              if (PASSWORD && PASSWORD.length > 0 && passwordInput) {
-                setSecret(passwordInput, PASSWORD);
-                filled.push('password');
-              }
-              return { ok: filled.length > 0, filled };
+            const USERNAME = \(userLiteral);
+            const PASSWORD = \(passLiteral);
+            const passwordInput = inputs.find((el) => {
+            const type = (el.type || '').toLowerCase();
+            const ac = (el.getAttribute('autocomplete') || '').toLowerCase();
+            return type === 'password' || ac.includes('current-password');
+            }) || null;
+            const formScope = passwordInput?.form
+            ? inputs.filter((el) => el.form === passwordInput.form)
+            : inputs;
+            const usernameInput = formScope.find((el) => {
+            if (el === passwordInput) return false;
+            const type = (el.type || 'text').toLowerCase();
+            if (!['text', 'email', 'tel', 'search', ''].includes(type)) return false;
+            const ac = (el.getAttribute('autocomplete') || '').toLowerCase();
+            const hint = [el.name, el.id, el.placeholder, el.getAttribute('aria-label')].filter(Boolean).join(' ').toLowerCase();
+            return ac.includes('username') || ac.includes('email') || type === 'email' ||
+            /(user|email|login|account|identifier|handle)/i.test(hint);
+            }) || formScope.find((el) => {
+            if (el === passwordInput) return false;
+            const type = (el.type || 'text').toLowerCase();
+            return ['text', 'email'].includes(type);
+            }) || null;
+            const filled = [];
+            if (USERNAME && USERNAME.length > 0 && usernameInput) {
+            setNativeValue(usernameInput, USERNAME);
+            filled.push('username');
+            }
+            if (PASSWORD && PASSWORD.length > 0 && passwordInput) {
+            setSecret(passwordInput, PASSWORD);
+            filled.push('password');
+            }
+            return { ok: filled.length > 0, filled };
             })()
             """
     }
 
     /// Injects a TOTP `code` natively into the one OTP input or the split single-digit OTP boxes the page has for one,
-    /// marking every filled field with `data-ohm-vault-filled="1"` and `data-ohm-sensitive="1"`,
+    /// recording every filled field in the isolated-world `WeakSet` without mutating DOM attributes,
     /// and returns ONLY `{ ok, filled: ["totp"] }` without echoing the code.
     public static func vaultFillTOTPScript(code: String, expectedOrigin: String? = nil) -> String {
-        let codeLiteral = encodeJSONLiteral(code)
+        let codeLiteral = ProbeScript.encodeJSONString(code)
         return """
             (() => {
             \(vaultFillHelpers(expectedOrigin: expectedOrigin))
-              const CODE = \(codeLiteral);
-              if (!CODE) return { ok: false, filled: [] };
-
-              // A field counts only by what the page says it is for, as in the core's `OneTimeCodeFields`: a masked one
-              // only when it declares a code, and none for merely having focus or a keypad of digits.
-              const tokens = (el, name) => (el.getAttribute(name) || '').split(/\\s+/).filter(Boolean);
-              const declares = (el, token) => tokens(el, 'autocomplete').some((said) => token.test(said));
-              const isCalled = (el, words) => [
-                el.name, el.id, el.placeholder, el.getAttribute('aria-label'), ...Array.from(el.labels || [], (l) => l.textContent),
-                ...tokens(el, 'aria-labelledby').map((id) => el.getRootNode().getElementById?.(id)?.textContent)
-              ].some((said) => said && words.test(said.trim()));
-              const CODE_TOKEN = /^one-time-code$/i;
-              const OTHER_TOKEN = /^(username|email|(current|new)-password|postal-code|tel(-.+)?|cc-.+)$/i;
-              const CALLED_CODE = /(^|[^a-z])(otp|mfa)|(otp|mfa)([^a-z]|$)|2fa|totp|one.?time|two.?factor|authenticator|passcode|security.?code|token|(verification|verify|auth|authentication).?code|^\\W*verification\\W*$/i;
-              const CALLED_SHORT = /Otp|Mfa/;
-              const CALLED_SOME_CODE = /(^|[^a-z])code([^a-z]|$)/i;
-              const CALLED_OTHER = /coupon|promo|voucher|discount|referral|invit|gift|postal|post.?code|zip|pin.?code|(area|country|sort|dial(ing)?|product|item).?code|captcha|phone.?(num|no([^a-z]|$))|^\\W*(phone|mobile|tel)/i;
-              const CALLED_CARD = /card.?(num|no([^a-z]|$)|security|verification|code|holder)|cc.?num|credit.?card|cvc|cvv|cvn/i;
-              const hasCard = inputs.some((el) => declares(el, /^cc-/i) || isCalled(el, CALLED_CARD));
-              const candidates = inputs.filter((el) => declares(el, CODE_TOKEN)
-                ? ['text', 'tel', 'number', 'password'].includes(el.type)
-                : ['text', 'tel', 'number'].includes(el.type)
-                  && !(hasCard || declares(el, OTHER_TOKEN) || isCalled(el, CALLED_OTHER)));
-
-              // 1. Split boxes of one character each, as many as the code has.
-              const boxes = candidates.filter((el) => el.maxLength === 1);
-              if (boxes.length === CODE.length) {
-                boxes.forEach((el, place) => setSecret(el, CODE[place]));
-                return { ok: true, filled: ['totp'] };
-              }
-
-              // 2. One field the page declares or calls a code's, or gives a keypad of digits for some "code".
-              const fits = candidates.filter((el) => el.maxLength < 0 || el.maxLength >= CODE.length);
-              const target = fits.find((el) => declares(el, CODE_TOKEN)) || fits.find((el) =>
-                isCalled(el, CALLED_CODE) || isCalled(el, CALLED_SHORT)
-                  || ((el.type !== 'text' || el.inputMode === 'numeric') && el.maxLength <= 10 && isCalled(el, CALLED_SOME_CODE)));
-
-              if (!target) return { ok: false, filled: [] };
-              setSecret(target, CODE);
-              return { ok: true, filled: ['totp'] };
+            const CODE = \(codeLiteral);
+            if (!CODE) return { ok: false, filled: [] };
+            const tokens = (el, name) => (el.getAttribute(name) || '').split(/\\s+/).filter(Boolean);
+            const declares = (el, token) => tokens(el, 'autocomplete').some((said) => token.test(said));
+            const isCalled = (el, words) => [
+            el.name, el.id, el.placeholder, el.getAttribute('aria-label'), ...Array.from(el.labels || [], (l) => l.textContent),
+            ...tokens(el, 'aria-labelledby').map((id) => el.getRootNode().getElementById?.(id)?.textContent)
+            ].some((said) => said && words.test(said.trim()));
+            const CODE_TOKEN = /^one-time-code$/i;
+            const OTHER_TOKEN = /^(username|email|(current|new)-password|postal-code|tel(-.+)?|cc-.+)$/i;
+            const CALLED_CODE = /(^|[^a-z])(otp|mfa)|(otp|mfa)([^a-z]|$)|2fa|totp|one.?time|two.?factor|authenticator|passcode|security.?code|token|(verification|verify|auth|authentication).?code|^\\W*verification\\W*$/i;
+            const CALLED_SHORT = /Otp|Mfa/;
+            const CALLED_SOME_CODE = /(^|[^a-z])code([^a-z]|$)/i;
+            const CALLED_OTHER = /coupon|promo|voucher|discount|referral|invit|gift|postal|post.?code|zip|pin.?code|(area|country|sort|dial(ing)?|product|item).?code|captcha|phone.?(num|no([^a-z]|$))|^\\W*(phone|mobile|tel)/i;
+            const CALLED_CARD = /card.?(num|no([^a-z]|$)|security|verification|code|holder)|cc.?num|credit.?card|cvc|cvv|cvn/i;
+            const hasCard = inputs.some((el) => declares(el, /^cc-/i) || isCalled(el, CALLED_CARD));
+            const candidates = inputs.filter((el) => declares(el, CODE_TOKEN)
+            ? ['text', 'tel', 'number', 'password'].includes(el.type)
+            : ['text', 'tel', 'number'].includes(el.type)
+            && !(hasCard || declares(el, OTHER_TOKEN) || isCalled(el, CALLED_OTHER)));
+            const boxes = candidates.filter((el) => el.maxLength === 1);
+            if (boxes.length === CODE.length) {
+            boxes.forEach((el, place) => setSecret(el, CODE[place]));
+            return { ok: true, filled: ['totp'] };
+            }
+            const fits = candidates.filter((el) => el.maxLength < 0 || el.maxLength >= CODE.length);
+            const target = fits.find((el) => declares(el, CODE_TOKEN)) || fits.find((el) =>
+            isCalled(el, CALLED_CODE) || isCalled(el, CALLED_SHORT)
+            || ((el.type !== 'text' || el.inputMode === 'numeric') && el.maxLength <= 10 && isCalled(el, CALLED_SOME_CODE)));
+            if (!target) return { ok: false, filled: [] };
+            setSecret(target, CODE);
+            return { ok: true, filled: ['totp'] };
             })()
             """
     }
@@ -281,10 +285,10 @@ extension ProbeScript {
     /// secret stands in plain sight. Fields that draw dots are left out.
     public static let plainlyVisibleText = """
         (() => {
-          const fields = [...document.querySelectorAll('input, textarea')].filter((el) =>
-            (el.type || '').toLowerCase() !== 'password'
-              && (getComputedStyle(el).webkitTextSecurity || 'none') === 'none');
-          return [document.body?.innerText || '', ...fields.map((el) => el.value)].join('\\n');
+        const fields = [...document.querySelectorAll('input, textarea')].filter((el) =>
+        (el.type || '').toLowerCase() !== 'password'
+        && (getComputedStyle(el).webkitTextSecurity || 'none') === 'none');
+        return [document.body?.innerText || '', ...fields.map((el) => el.value)].join('\\n');
         })()
         """
 
@@ -293,72 +297,55 @@ extension ProbeScript {
     /// the current one too, and the account it names.
     public static func vaultNewPasswordScript(password: String?, expectedOrigin: String) -> String {
         """
-        (() => {
-          if (window.location.origin !== \(encodeJSONLiteral(expectedOrigin))) return { ok: false, error: 'origin_mismatch' };
-          if (window.__ohmCustomScriptRan === true) return { ok: false, error: 'custom_script_ran' };
-          const PASSWORD = \(encodeJSONLiteral(password));
-          const isVisible = (el) => {
-            const style = getComputedStyle(el);
-            const rect = el.getBoundingClientRect();
-            return !el.disabled && !el.readOnly && style.display !== 'none' && style.visibility !== 'hidden'
-              && style.opacity !== '0' && rect.width > 0 && rect.height > 0;
-          };
-          const says = (el, words) => words.test(
-            [el.autocomplete, el.name, el.id, el.placeholder, el.getAttribute('aria-label')].join(' '));
-          const all = [...document.querySelectorAll('input[type=password]')].filter(isVisible);
-          const marked = all.filter((el) => (el.autocomplete || '').includes('new-password'));
-          const rest = all.filter((el) => !says(el, /current|old|existing/i));
-          const fields = marked.length ? marked : rest.length > 2 ? rest.slice(1) : rest;
-          if (!fields.length) return { ok: false };
-          const scope = fields[0].form || document;
-          const named = [...scope.querySelectorAll('input')].find((el) =>
-            ['text', 'email', 'tel', ''].includes((el.type || 'text').toLowerCase())
-              && says(el, /user|email|login|account/i) && el.value);
-          if (PASSWORD === null) return { ok: true, account: named?.value || '', asksForCurrent: all.length > fields.length };
-          if (window.__ohmVaultDocumentFilled !== true) {
-            Object.defineProperty(window, '__ohmVaultDocumentFilled', { value: true, writable: false, configurable: false });
-          }
-          const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set;
-          for (const el of fields) {
-            el.setAttribute('data-ohm-vault-filled', '1');
-            el.setAttribute('data-ohm-sensitive', '1');
-            el.style.setProperty('-webkit-text-security', 'disc', 'important');
-            el.focus();
-            if (set) set.call(el, PASSWORD); else el.value = PASSWORD;
-            el.dispatchEvent(new Event('input', { bubbles: true, composed: true }));
-            el.dispatchEvent(new Event('change', { bubbles: true, composed: true }));
-          }
-          return { ok: true, filled: ['new_password'] };
-        })()
+            (() => {
+            \(vaultPreamble(expectedOrigin: expectedOrigin))
+            const PASSWORD = \(ProbeScript.encodeJSONString(password));
+            const says = (el, words) => words.test([el.autocomplete, el.name, el.id, el.placeholder, el.getAttribute('aria-label')].join(' '));
+            const all = inputs.filter((el) => (el.type || '').toLowerCase() === 'password');
+            const marked = all.filter((el) => (el.autocomplete || '').includes('new-password'));
+            const rest = all.filter((el) => !says(el, /current|old|existing/i));
+            const fields = marked.length ? marked : rest.length > 2 ? rest.slice(1) : rest;
+            if (!fields.length) return { ok: false };
+            const scope = fields[0].form || document;
+            const named = [...scope.querySelectorAll('input')].find((el) =>
+            ['text', 'email', 'tel', ''].includes((el.type || 'text').toLowerCase()) && says(el, /user|email|login|account/i) && el.value);
+            if (PASSWORD === null) return { ok: true, account: named?.value || '', asksForCurrent: all.length > fields.length };
+            for (const el of fields) setSecret(el, PASSWORD);
+            return { ok: true, filled: ['new_password'] };
+            })()
         """
     }
 
     // MARK: - Actions - WebAuthn Virtual Authenticator Bridge
 
-    /// Shared WebAuthn `navigator.credentials.get` / `.create` override that constructs
+    /// Shared WebAuthn `CredentialsContainer.prototype.get` / `.create` override that constructs
     /// prototype-linked `PublicKeyCredential` and `AuthenticatorAssertionResponse` /
-    /// `AuthenticatorAttestationResponse` objects and delegates transport to `sendPayload`.
+    /// `AuthenticatorAttestationResponse` objects and delegates transport to `sendPayload`
+    /// without exposing `globalThis.__ohm*` globals.
     private static func webAuthnOverrideBody(transportSetupJS: String) -> String {
         """
-        (() => {
-          if (globalThis.__ohmWebAuthnInstalled) return;
-          if (!navigator.credentials || typeof navigator.credentials.get !== 'function') return;
-          globalThis.__ohmWebAuthnInstalled = true;
-
-          const origGet = navigator.credentials.get.bind(navigator.credentials);
-          const origCreate = navigator.credentials.create.bind(navigator.credentials);
-          const pending = new Map();
-          let seq = 0;
-
-          const toBase64URL = (buf) => {
+            (() => {
+            if (!navigator.credentials) return;
+            const credsProto = globalThis.CredentialsContainer?.prototype;
+            const getOwner = credsProto && Object.getOwnPropertyDescriptor(credsProto, 'get')
+            ? credsProto : navigator.credentials;
+            const createOwner = credsProto && Object.getOwnPropertyDescriptor(credsProto, 'create')
+            ? credsProto : navigator.credentials;
+            const getDesc = Object.getOwnPropertyDescriptor(getOwner, 'get');
+            const createDesc = Object.getOwnPropertyDescriptor(createOwner, 'create');
+            if (typeof getDesc?.value !== 'function' || typeof createDesc?.value !== 'function') return;
+            const origGet = getDesc.value;
+            const origCreate = createDesc.value;
+            const pending = new Map();
+            let seq = 0;
+            const toBase64URL = (buf) => {
             if (!buf) return '';
             const bytes = ArrayBuffer.isView(buf) ? new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength) : new Uint8Array(buf);
             let bin = '';
             for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
             return btoa(bin).replace(/\\+/g, '-').replace(/\\//g, '_').replace(/=+$/, '');
-          };
-
-          const fromBase64URL = (str) => {
+            };
+            const fromBase64URL = (str) => {
             if (!str) return new ArrayBuffer(0);
             let b64 = String(str).replace(/-/g, '+').replace(/_/g, '/');
             while (b64.length % 4) b64 += '=';
@@ -366,307 +353,365 @@ extension ProbeScript {
             const bytes = new Uint8Array(bin.length);
             for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
             return bytes.buffer;
-          };
-
-          const resolvePending = (requestId, response) => {
+            };
+            const resolvePending = (requestId, response) => {
             const cb = pending.get(requestId);
             if (!cb) return;
             pending.delete(requestId);
             cb(response);
-          };
-
-          globalThis.__ohmResolveWebAuthn = resolvePending;
-
-          \(transportSetupJS)
-
-          // Asks Ohm, which may ask the person: a password typed instead of a
-          // fingerprint takes its time, so only an Ohm that never answers is
-          // given up on. A page that stops waiting tells Ohm.
-          const askNative = (payload, { patience = 300000, signal } = {}) => new Promise((resolve, reject) => {
+            };
+            \(transportSetupJS)
+            if (typeof sendToBridge !== 'function') return;
+            const askNative = (payload, { patience = 300000, signal } = {}) => new Promise((resolve, reject) => {
             if (signal?.aborted) { reject(signal.reason); return; }
             const requestId = 'webauthn-' + (++seq) + '-' + Date.now();
             const settle = (finish) => {
-              clearTimeout(timer);
-              pending.delete(requestId);
-              finish();
+            clearTimeout(timer);
+            pending.delete(requestId);
+            finish();
             };
             const timer = setTimeout(() => settle(() => resolve({ fallback: true })), patience);
             signal?.addEventListener('abort', () => {
-              if (pending.has(requestId)) settle(() => reject(signal.reason));
+            if (pending.has(requestId)) settle(() => reject(signal.reason));
             }, { once: true });
             pending.set(requestId, (response) => settle(() => resolve(response || { fallback: true })));
             if (!sendToBridge({ ...payload, requestId })) settle(() => resolve({ fallback: true }));
-          });
-
-          // What Ohm said no to, as the error a page expects for it.
-          const refusal = (name) => new DOMException(
+            });
+            const refusal = (name) => new DOMException(
             name === 'InvalidStateError'
-              ? 'A passkey for this account is already saved.'
-              : 'The operation either timed out or was not allowed.', name);
-
-          // An object of one of the page's own types: its values can be listed,
-          // its calls can't.
-          const make = (type, values, calls = {}) => {
+            ? 'A passkey for this account is already saved.'
+            : 'The operation either timed out or was not allowed.', name);
+            const make = (type, values, calls = {}) => {
             const object = Object.create(globalThis[type]?.prototype ?? Object.prototype);
             for (const [name, value] of Object.entries(values)) {
-              Object.defineProperty(object, name, { value, enumerable: true });
+            Object.defineProperty(object, name, { value, enumerable: true });
             }
             for (const [name, value] of Object.entries(calls)) {
-              Object.defineProperty(object, name, { value, enumerable: false });
+            Object.defineProperty(object, name, { value, enumerable: false });
             }
             return object;
-          };
-
-          const buildCredential = (res, response, responseJSON, extensions = {}) => {
+            };
+            const buildCredential = (res, response, responseJSON, extensions = {}) => {
             const described = { type: 'public-key', authenticatorAttachment: 'platform' };
             return make('PublicKeyCredential', {
-              id: res.credentialID, rawId: fromBase64URL(res.credentialID), ...described, response
+            id: res.credentialID, rawId: fromBase64URL(res.credentialID), ...described, response
             }, {
-              getClientExtensionResults: () => extensions,
-              toJSON: () => ({
-                id: res.credentialID, rawId: res.credentialID, ...described,
-                response: responseJSON, clientExtensionResults: extensions
-              })
+            getClientExtensionResults: () => extensions,
+            toJSON: () => ({
+            id: res.credentialID, rawId: res.credentialID, ...described,
+            response: responseJSON, clientExtensionResults: extensions
+            })
             });
-          };
-
-          const buildAssertionCredential = (res) => buildCredential(res, make('AuthenticatorAssertionResponse', {
+            };
+            const buildAssertionCredential = (res) => buildCredential(res, make('AuthenticatorAssertionResponse', {
             clientDataJSON: fromBase64URL(res.clientDataJSON),
             authenticatorData: fromBase64URL(res.authenticatorData),
             signature: fromBase64URL(res.signature),
             userHandle: res.userHandle ? fromBase64URL(res.userHandle) : null
-          }), {
+            }), {
             clientDataJSON: res.clientDataJSON,
             authenticatorData: res.authenticatorData,
             signature: res.signature,
             userHandle: res.userHandle || null
-          });
-
-          // A request the page leaves waiting for the person to pick a passkey
-          // from a field's suggestions. The system's own wait runs beside
-          // Ohm's, and the page hears only of a passkey the person chose:
-          // never whether Ohm keeps one, nor that nothing was found. Ohm hears
-          // when the page stops waiting, so it offers no passkey after that.
-          const waitForChoice = (options, payload) => new Promise((resolve, reject) => {
+            });
+            const waitForChoice = (receiver, options, payload) => new Promise((resolve, reject) => {
             const signal = options.signal;
             if (signal?.aborted) { reject(signal.reason); return; }
             const system = new AbortController();
             const requestId = 'webauthn-' + (++seq) + '-' + Date.now();
             const settle = (finish) => {
-              if (pending.delete(requestId)) sendToBridge({ kind: 'cancel', requestId });
-              finish();
+            if (pending.delete(requestId)) sendToBridge({ kind: 'cancel', requestId });
+            finish();
             };
             signal?.addEventListener('abort', () => {
-              system.abort(signal.reason);
-              settle(() => reject(signal.reason));
+            system.abort(signal.reason);
+            settle(() => reject(signal.reason));
             }, { once: true });
             pending.set(requestId, (response) => {
-              if (!response || response.fallback) return;
-              system.abort();
-              resolve(buildAssertionCredential(response));
+            if (!response || response.fallback) return;
+            system.abort();
+            resolve(buildAssertionCredential(response));
             });
             sendToBridge({ ...payload, requestId });
-            origGet({ ...options, signal: system.signal }).then(
-              (credential) => settle(() => resolve(credential)),
-              (error) => {
-                if (error?.name !== 'NotAllowedError' && error?.name !== 'AbortError') settle(() => reject(error));
-              });
-          });
-
-          // Without passkeys of the system's own, the engine tells sites that
-          // nothing here verifies a person or suggests a passkey, and they
-          // never ask. Ohm does both, so where it can, the page hears so.
-          // Whether Ohm keeps a passkey for the site stays out of it.
-          const answers = async (native, ours) => {
+            origGet.call(receiver, { ...options, signal: system.signal }).then(
+            (credential) => settle(() => resolve(credential)),
+            (error) => {
+            if (error?.name !== 'NotAllowedError' && error?.name !== 'AbortError') settle(() => reject(error));
+            });
+            });
+            const answers = async (native, ours) => {
             const support = await askNative({ kind: 'support' }, { patience: 2000 });
             return support.supported ? ours(support, native) : await native();
-          };
-          const override = (name, ours) => {
-            const native = PublicKeyCredential[name]?.bind(PublicKeyCredential);
+            };
+            const override = (name, ours) => {
+            const descriptor = Object.getOwnPropertyDescriptor(PublicKeyCredential, name);
+            const native = descriptor?.value?.bind(PublicKeyCredential);
             if (!native) return;
+            const wrapped = { async [name]() { return await answers(native, ours); } }[name];
             Object.defineProperty(PublicKeyCredential, name, {
-              value: { async [name]() { return await answers(native, ours); } }[name],
-              configurable: true, enumerable: true, writable: true
+            value: wrapped,
+            configurable: descriptor.configurable,
+            enumerable: descriptor.enumerable,
+            writable: descriptor.writable
             });
-          };
-          if (typeof PublicKeyCredential === 'function') {
+            };
+            if (typeof PublicKeyCredential === 'function') {
             override('isConditionalMediationAvailable', () => true);
             override('isUserVerifyingPlatformAuthenticatorAvailable', () => true);
             override('getClientCapabilities', async (support, native) => ({
-              ...await native(),
-              // What only the system can do, it does only for an app it lets.
-              ...(support.system ? {} : {
-                conditionalCreate: false, hybridTransport: false, relatedOrigins: false,
-                'extension:prf': false, 'extension:largeBlob': false
-              }),
-              conditionalGet: true, passkeyPlatformAuthenticator: true, userVerifyingPlatformAuthenticator: true
+            ...await native(),
+            ...(support.system ? {} : {
+            conditionalCreate: false, hybridTransport: false, relatedOrigins: false,
+            'extension:prf': false, 'extension:largeBlob': false
+            }),
+            conditionalGet: true, passkeyPlatformAuthenticator: true, userVerifyingPlatformAuthenticator: true
             }));
-          }
-
-          const buildAttestationCredential = (res) => {
+            }
+            const buildAttestationCredential = (res) => {
             const authenticatorData = fromBase64URL(res.authenticatorData);
             const publicKey = res.publicKeySPKI ? fromBase64URL(res.publicKeySPKI) : null;
             const response = make('AuthenticatorAttestationResponse', {
-              clientDataJSON: fromBase64URL(res.clientDataJSON),
-              attestationObject: fromBase64URL(res.attestationObject)
+            clientDataJSON: fromBase64URL(res.clientDataJSON),
+            attestationObject: fromBase64URL(res.attestationObject)
             }, {
-              getAuthenticatorData: () => authenticatorData,
-              getTransports: () => ['internal'],
-              getPublicKey: () => publicKey,
-              getPublicKeyAlgorithm: () => -7
+            getAuthenticatorData: () => authenticatorData,
+            getTransports: () => ['internal'],
+            getPublicKey: () => publicKey,
+            getPublicKeyAlgorithm: () => -7
             });
             return buildCredential(res, response, {
-              clientDataJSON: res.clientDataJSON,
-              attestationObject: res.attestationObject,
-              authenticatorData: res.authenticatorData,
-              publicKey: res.publicKeySPKI,
-              publicKeyAlgorithm: -7,
-              transports: ['internal']
+            clientDataJSON: res.clientDataJSON,
+            attestationObject: res.attestationObject,
+            authenticatorData: res.authenticatorData,
+            publicKey: res.publicKeySPKI,
+            publicKeyAlgorithm: -7,
+            transports: ['internal']
             }, res.isDiscoverable ? { credProps: { rk: true } } : {});
-          };
-
-          navigator.credentials.get = async function(options) {
+            };
+            const defineMethod = (owner, name, descriptor, fn) => {
+            Object.defineProperty(fn, 'length', {
+            value: descriptor.value.length,
+            configurable: true,
+            enumerable: false,
+            writable: false
+            });
+            Object.defineProperty(owner, name, {
+            value: fn,
+            configurable: descriptor.configurable,
+            enumerable: descriptor.enumerable,
+            writable: descriptor.writable
+            });
+            };
+            defineMethod(getOwner, 'get', getDesc, async function get(options) {
             const pk = options && options.publicKey;
-            if (!pk) return origGet(options);
+            if (!pk) return origGet.call(this, options);
             const named = Array.isArray(pk.allowCredentials) ? pk.allowCredentials : [];
             const payload = {
-              kind: 'get',
-              rpId: pk.rpId || location.hostname,
-              origin: location.origin,
-              challenge: toBase64URL(pk.challenge),
-              allowCredentials: named.map((c) => toBase64URL(c.id)).filter(Boolean),
-              // Whether only a security key could answer.
-              isForSecurityKey: named.length > 0 && named.every((c) => c.transports?.length
-                && c.transports.every((t) => ['usb', 'nfc', 'ble', 'smart-card'].includes(t))),
-              isActivated: navigator.userActivation?.isActive ?? true,
-              mediation: options.mediation || 'optional',
-              userVerification: pk.userVerification || 'preferred'
+            kind: 'get',
+            rpId: pk.rpId || location.hostname,
+            origin: location.origin,
+            challenge: toBase64URL(pk.challenge),
+            allowCredentials: named.map((c) => toBase64URL(c.id)).filter(Boolean),
+            isForSecurityKey: named.length > 0 && named.every((c) => c.transports?.length
+            && c.transports.every((t) => ['usb', 'nfc', 'ble', 'smart-card'].includes(t))),
+            isActivated: navigator.userActivation?.isActive ?? true,
+            mediation: options.mediation || 'optional',
+            userVerification: pk.userVerification || 'preferred'
             };
-            if (payload.mediation === 'conditional') return waitForChoice(options, payload);
+            if (payload.mediation === 'conditional') return waitForChoice(this, options, payload);
             const res = await askNative(payload, { signal: options.signal });
-            if (!res || res.fallback) return origGet(options);
+            if (!res || res.fallback) return origGet.call(this, options);
             if (res.refused) throw refusal(res.refused);
             return buildAssertionCredential(res);
-          };
-
-          navigator.credentials.create = async function(options) {
+            });
+            defineMethod(createOwner, 'create', createDesc, async function create(options) {
             const pk = options && options.publicKey;
-            if (!pk) return origCreate(options);
+            if (!pk) return origCreate.call(this, options);
             const res = await askNative({
-              kind: 'create',
-              rpId: pk.rp?.id || location.hostname,
-              origin: location.origin,
-              challenge: toBase64URL(pk.challenge),
-              userHandle: toBase64URL(pk.user?.id),
-              userName: pk.user?.name || '',
-              userDisplayName: pk.user?.displayName || pk.user?.name || '',
-              algorithms: (pk.pubKeyCredParams || []).map((parameter) => Number(parameter.alg)),
-              excludeCredentials: (pk.excludeCredentials || []).map((c) => toBase64URL(c.id)).filter(Boolean),
-              isForSecurityKey: pk.authenticatorSelection?.authenticatorAttachment === 'cross-platform',
-              asksForProperties: pk.extensions?.credProps === true,
-              isActivated: navigator.userActivation?.isActive ?? true,
-              mediation: options.mediation || 'optional'
+            kind: 'create',
+            rpId: pk.rp?.id || location.hostname,
+            origin: location.origin,
+            challenge: toBase64URL(pk.challenge),
+            userHandle: toBase64URL(pk.user?.id),
+            userName: pk.user?.name || '',
+            userDisplayName: pk.user?.displayName || pk.user?.name || '',
+            algorithms: (pk.pubKeyCredParams || []).map((parameter) => Number(parameter.alg)),
+            excludeCredentials: (pk.excludeCredentials || []).map((c) => toBase64URL(c.id)).filter(Boolean),
+            isForSecurityKey: pk.authenticatorSelection?.authenticatorAttachment === 'cross-platform',
+            asksForProperties: pk.extensions?.credProps === true,
+            isActivated: navigator.userActivation?.isActive ?? true,
+            mediation: options.mediation || 'optional'
             }, { signal: options.signal });
-            if (!res || res.fallback) return origCreate(options);
+            if (!res || res.fallback) return origCreate.call(this, options);
             if (res.refused) throw refusal(res.refused);
             return buildAttestationCredential(res);
-          };
-        })();
+            });
+            })();
         """
     }
 
-    /// Direct page-world bridge script (used on WebKit where the message handler is registered
-    /// in `.page` world). Intercepts `navigator.credentials.get` / `.create`, queries Ohm Vault,
-    /// and transparently falls back to macOS `ASAuthorization` when Ohm Vault returns `{ fallback: true }`.
+    /// Direct page-world bridge script kept for source compatibility; WebKit and
+    /// Chromium both route through `webAuthnIsolatedRelayScript` and
+    /// `webAuthnMainWorldRelayBridgeScript` so `.page` exposes zero message handlers or globals.
     public static let webAuthnPageBridgeScript = webAuthnOverrideBody(transportSetupJS: postToNative)
 
     /// Defines `sendToBridge`, which posts a request to the native message handler and says whether
     /// there is one.
     private static let postToNative = """
         const sendToBridge = (payload) => {
-          const handler = globalThis.webkit?.messageHandlers?.ohmWebAuthn;
-          if (typeof handler?.postMessage === 'function') {
-            handler.postMessage(payload);
-            return true;
-          }
-          if (typeof globalThis.__ohmPostMessage === 'function') {
-            globalThis.__ohmPostMessage('ohmWebAuthn', payload);
-            return true;
-          }
-          return false;
+        const handler = globalThis.webkit?.messageHandlers?.ohmWebAuthn;
+        if (typeof handler?.postMessage === 'function') {
+        handler.postMessage(payload);
+        return true;
+        }
+        if (typeof globalThis.__ohmPostMessage === 'function') {
+        globalThis.__ohmPostMessage('ohmWebAuthn', payload);
+        return true;
+        }
+        return false;
         };
         """
 
-    /// Main-world bridge script for engines whose content scripts run in an isolated world
-    /// (such as Chromium). Communicates with `webAuthnIsolatedRelayScript` over a per-page
-    /// random-nonce `CustomEvent` pair and also accepts direct `globalThis.__ohmResolveWebAuthn` calls.
+    /// Main-world bridge script for engines with isolated content worlds (WebKit `.ohm`
+    /// and Chromium). Negotiates a per-document random-nonce `CustomEvent` pair with
+    /// `webAuthnIsolatedRelayScript` via a symmetric order-independent handshake.
     public static func webAuthnMainWorldRelayBridgeScript(channelNonce: String) -> String {
-        let reqEvent = encodeJSONLiteral("__ohm_webauthn_req_\(channelNonce)")
-        let resEvent = encodeJSONLiteral("__ohm_webauthn_res_\(channelNonce)")
+        let handshakeEvent = ProbeScript.encodeJSONString("ohm-wa-hs-\(channelNonce)")
+        let readyEvent = ProbeScript.encodeJSONString("ohm-wa-rdy-\(channelNonce)")
         let transport = """
-              const REQ_EVENT = \(reqEvent);
-              const RES_EVENT = \(resEvent);
-              document.addEventListener(RES_EVENT, (ev) => {
-                try {
-                  const data = typeof ev.detail === 'string' ? JSON.parse(ev.detail) : ev.detail;
-                  if (data && data.requestId) resolvePending(data.requestId, data.response);
-                } catch (_) {}
-              });
-              const sendToBridge = (payload) => {
-                try {
-                  document.dispatchEvent(new CustomEvent(REQ_EVENT, { detail: JSON.stringify(payload) }));
-                  return true;
-                } catch (_) {
-                  return false;
-                }
-              };
+            const HANDSHAKE_EVENT = \(handshakeEvent);
+            const READY_EVENT = \(readyEvent);
+            const add = EventTarget.prototype.addEventListener;
+            const remove = EventTarget.prototype.removeEventListener;
+            const dispatch = EventTarget.prototype.dispatchEvent;
+            const stop = Event.prototype.stopImmediatePropagation;
+            const CE = CustomEvent;
+            const stringify = JSON.stringify;
+            const parse = JSON.parse;
+            const detailOf = Object.getOwnPropertyDescriptor(CE.prototype, 'detail')?.get;
+            const randomName = () => {
+            if (typeof globalThis.crypto?.randomUUID === 'function') return globalThis.crypto.randomUUID();
+            const bytes = new Uint8Array(16);
+            globalThis.crypto.getRandomValues(bytes);
+            return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+            };
+            const reqEvent = randomName();
+            const resEvent = randomName();
+            let relayReady = false;
+            const pendingToRelay = [];
+            const flushToRelay = () => {
+            while (relayReady && pendingToRelay.length) {
+            try { dispatch.call(document, new CE(reqEvent, { detail: stringify(pendingToRelay.shift()) })); } catch (_) {}
+            }
+            };
+            let sendToBridge = null;
+            const sendHandshake = () => dispatch.call(document, new CE(HANDSHAKE_EVENT, {
+            detail: stringify({ reqEvent, resEvent }),
+            cancelable: true
+            }));
+            const onRelayReady = (ev) => {
+            stop.call(ev);
+            remove.call(document, READY_EVENT, onRelayReady, true);
+            if (!relayReady) sendHandshake();
+            };
+            add.call(document, resEvent, (ev) => {
+            stop.call(ev);
+            try {
+            const raw = detailOf ? detailOf.call(ev) : ev.detail;
+            const data = typeof raw === 'string' ? parse(raw) : raw;
+            if (data && data.__ohmAck === true) {
+            relayReady = true;
+            remove.call(document, READY_EVENT, onRelayReady, true);
+            flushToRelay();
+            return;
+            }
+            if (data && data.requestId) resolvePending(data.requestId, data.response);
+            } catch (_) {}
+            }, { capture: true });
+            add.call(document, READY_EVENT, onRelayReady, { capture: true });
+            if (sendHandshake()) {
+            sendToBridge = (payload) => {
+            if (!relayReady) {
+            if (pendingToRelay.length < 32) pendingToRelay.push(payload);
+            return true;
+            }
+            try {
+            dispatch.call(document, new CE(reqEvent, { detail: stringify(payload) }));
+            return true;
+            } catch (_) {
+            return false;
+            }
+            };
+            } else {
+            remove.call(document, READY_EVENT, onRelayReady, true);
+            }
             """
         return webAuthnOverrideBody(transportSetupJS: transport)
     }
 
-    /// Isolated-world relay script installed via `BrowserPageContentScripting` on Chromium.
-    /// Listens for main-world WebAuthn requests keyed by `channelNonce`, forwards them to the
-    /// native message handler, and exposes `globalThis.__ohmResolveWebAuthnRelay` for relaying
-    /// responses back into the main world.
+    /// Isolated-world relay script installed in `WKContentWorld.ohm` on WebKit and via
+    /// `BrowserPageContentScripting` on Chromium. Performs a symmetric order-independent
+    /// handshake keyed by `channelNonce`, binds per-document random-nonce request/response
+    /// events, forwards requests to native, and exposes `globalThis.__ohmResolveWebAuthnRelay`
+    /// solely inside the isolated world.
     public static func webAuthnIsolatedRelayScript(channelNonce: String) -> String {
-        let reqEvent = encodeJSONLiteral("__ohm_webauthn_req_\(channelNonce)")
-        let resEvent = encodeJSONLiteral("__ohm_webauthn_res_\(channelNonce)")
+        let handshakeEvent = ProbeScript.encodeJSONString("ohm-wa-hs-\(channelNonce)")
+        let readyEvent = ProbeScript.encodeJSONString("ohm-wa-rdy-\(channelNonce)")
         return """
             (() => {
-              if (globalThis.__ohmWebAuthnRelayInstalled) return;
-              globalThis.__ohmWebAuthnRelayInstalled = true;
-              const REQ_EVENT = \(reqEvent);
-              const RES_EVENT = \(resEvent);
-
-              \(postToNative)
-
-              globalThis.__ohmResolveWebAuthnRelay = (requestId, response) => {
-                document.dispatchEvent(new CustomEvent(RES_EVENT, {
-                  detail: JSON.stringify({ requestId, response })
-                }));
-              };
-
-              document.addEventListener(REQ_EVENT, (ev) => {
-                try {
-                  const payload = typeof ev.detail === 'string' ? JSON.parse(ev.detail) : ev.detail;
-                  if (!payload || !payload.requestId) return;
-                  if (!sendToBridge(payload)) {
-                    globalThis.__ohmResolveWebAuthnRelay(payload.requestId, { fallback: true });
-                  }
-                } catch (_) {}
-              });
+            if (globalThis.__ohmWebAuthnRelayInstalled) return;
+            globalThis.__ohmWebAuthnRelayInstalled = true;
+            const HANDSHAKE_EVENT = \(handshakeEvent);
+            const READY_EVENT = \(readyEvent);
+            const add = EventTarget.prototype.addEventListener;
+            const dispatch = EventTarget.prototype.dispatchEvent;
+            const stop = Event.prototype.stopImmediatePropagation;
+            const prevent = Event.prototype.preventDefault;
+            const CE = CustomEvent;
+            const stringify = JSON.stringify;
+            const parse = JSON.parse;
+            const detailOf = Object.getOwnPropertyDescriptor(CE.prototype, 'detail')?.get;
+            let resEvent = null;
+            let claimed = false;
+            \(postToNative)
+            globalThis.__ohmResolveWebAuthnRelay = (requestId, response) => {
+            if (!resEvent) return;
+            try {
+            dispatch.call(document, new CE(resEvent, { detail: stringify({ requestId, response }) }));
+            } catch (_) {}
+            };
+            add.call(document, HANDSHAKE_EVENT, (ev) => {
+            stop.call(ev);
+            if (claimed) {
+            prevent.call(ev);
+            return;
+            }
+            let info;
+            try {
+            const raw = detailOf ? detailOf.call(ev) : ev.detail;
+            info = typeof raw === 'string' ? parse(raw) : raw;
+            } catch (_) {
+            return;
+            }
+            if (!info || typeof info.reqEvent !== 'string' || !info.reqEvent) return;
+            if (typeof info.resEvent !== 'string' || !info.resEvent) return;
+            claimed = true;
+            resEvent = info.resEvent;
+            add.call(document, info.reqEvent, (reqEv) => {
+            stop.call(reqEv);
+            try {
+            const raw = detailOf ? detailOf.call(reqEv) : reqEv.detail;
+            const payload = typeof raw === 'string' ? parse(raw) : raw;
+            if (!payload || !payload.requestId) return;
+            if (!sendToBridge(payload)) globalThis.__ohmResolveWebAuthnRelay(payload.requestId, { fallback: true });
+            } catch (_) {}
+            }, { capture: true });
+            try {
+            dispatch.call(document, new CE(resEvent, { detail: stringify({ __ohmAck: true }) }));
+            } catch (_) {}
+            }, { capture: true });
+            dispatch.call(document, new CE(READY_EVENT));
             })();
             """
-    }
-
-    private static func encodeJSONLiteral(_ string: String?) -> String {
-        guard let string else { return "null" }
-        guard let data = try? JSONSerialization.data(withJSONObject: [string], options: []),
-            let encoded = String(data: data, encoding: .utf8),
-            encoded.count >= 2
-        else {
-            return "null"
-        }
-        return String(encoded.dropFirst().dropLast())
     }
 }

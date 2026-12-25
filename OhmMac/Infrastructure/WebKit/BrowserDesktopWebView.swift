@@ -48,28 +48,22 @@ final class BrowserDesktopWebView: WKWebView {
         getter: "WKPageRubberBandsAtRight", setter: "WKPageSetRubberBandsAtRight")
     private static let utf16PlainTextPasteboardType = NSPasteboard.PasteboardType("public.utf16-external-plain-text")
     private static let webURLsWithTitlesPasteboardType = NSPasteboard.PasteboardType("WebURLsWithTitlesPboardType")
-    private static let webKitCustomPasteboardDataType = NSPasteboard.PasteboardType(
-        "com.apple.WebKit.custom-pasteboard-data")
-    private static let webArchivePasteboardType = NSPasteboard.PasteboardType("com.apple.webarchive")
-    private static let legacyWebArchivePasteboardType = NSPasteboard.PasteboardType("Apple Web Archive pasteboard type")
     private static let secondaryLinkPasteboardTypes: Set<NSPasteboard.PasteboardType> = [
-        webKitCustomPasteboardDataType, webArchivePasteboardType, legacyWebArchivePasteboardType,
+        .init("com.apple.WebKit.custom-pasteboard-data"), .init("com.apple.webarchive"),
+        .init("Apple Web Archive pasteboard type"),
     ]
     private static let filePromisePasteboardTypes: Set<NSPasteboard.PasteboardType> = [
-        NSPasteboard.PasteboardType("com.apple.pasteboard.promised-file-content-type"),
-        NSPasteboard.PasteboardType("com.apple.pasteboard.promised-file-url"),
-        NSPasteboard.PasteboardType("com.apple.pasteboard.promised-suggested-file-name"),
-        NSPasteboard.PasteboardType("com.apple.pasteboard.promised-file-name"),
-        NSPasteboard.PasteboardType("NSFilesPromisePboardType"),
-        NSPasteboard.PasteboardType("com.apple.NSFilePromiseItemMetaData"),
+        .init("com.apple.pasteboard.promised-file-content-type"), .init("com.apple.pasteboard.promised-file-url"),
+        .init("com.apple.pasteboard.promised-suggested-file-name"), .init("com.apple.pasteboard.promised-file-name"),
+        .init("NSFilesPromisePboardType"), .init("com.apple.NSFilePromiseItemMetaData"),
     ]
     private static let htmlHrefAttributeRegex = try! NSRegularExpression(
-        pattern: #"(?i)(\bhref\s*=\s*)(["'])([^"']*)\2"#
-    )
-    private static let htmlTextNodeRegex = try! NSRegularExpression(
-        pattern: #"(?<=>)(\s*)([^<]*?)(\s*)(?=<)"#
-    )
+        pattern: #"(?i)(\bhref\s*=\s*)(["'])([^"']*)\2"#)
+    private static let htmlTextNodeRegex = try! NSRegularExpression(pattern: #"(?<=>)(\s*)([^<]*?)(\s*)(?=<)"#)
     private static let externalDragLifetime: TimeInterval = 2.0
+    private static let backSwipeEdgeReleaseDelay: Duration = .seconds(2)
+    private static let backSwipeDirectionDeadzone: CGFloat = 2
+    private static let backSwipeHorizontalRatio: CGFloat = 1.5
 
     // MARK: - Variables
 
@@ -82,16 +76,22 @@ final class BrowserDesktopWebView: WKWebView {
     /// Told each time the view joins or leaves a window, while an agent holds its page.
     var onWindowChange: (() -> Void)?
     private var wheelGestureStart: TimeInterval?
+    private var latchedBackSwipeDirection: CGFloat?
+    private var awaitingBackSwipeDirection = false
+    private var pendingBackSwipeDelta = CGPoint.zero
     private var backSwipeIndicator: BackSwipeIndicator?
     private var restoreBackSwipeEdge: (() -> Void)?
+    private var backSwipeEdgeTimeout: Task<Void, Never>?
+    private var backSwipeWindowResignObserver: NSObjectProtocol?
     private var pendingExternalLinkDrag: (url: URL, label: String?)?
     private var pendingExternalLinkDragTime: TimeInterval = 0
+
+    var isBackSwiping: Bool { wheelGestureStart != nil || backSwipeIndicator != nil }
 
     private var webKitPageReference: OpaquePointer? {
         let selector = Self.pageReferenceSelector
         guard responds(to: selector) else { return nil }
-        let getter = unsafeBitCast(method(for: selector), to: WebKitPageReference.self)
-        return getter(self, selector)
+        return unsafeBitCast(method(for: selector), to: WebKitPageReference.self)(self, selector)
     }
 
     // MARK: - Actions - Presentation and input
@@ -118,6 +118,7 @@ final class BrowserDesktopWebView: WKWebView {
             pendingExternalLinkDrag = nil
             linkHover?.invalidate()
             linkDrag?.detach()
+            cancelBackSwipe()
         }
         onWindowChange?()
     }
@@ -142,37 +143,24 @@ final class BrowserDesktopWebView: WKWebView {
         return session
     }
 
-    /// WebKit's print view has the web view show what it has pending before
-    /// it turns the window's display off. Once a job leaves the print panel,
-    /// AppKit runs it on a thread of its own, where that pass would walk
-    /// Ohm's main-actor views and stop the app. There the view skips it, as
-    /// WebKit does when the window's display is already off; WebKit displays
-    /// the view again on the main thread when the job ends.
+    /// AppKit runs print jobs off the main thread, where WebKit's display pass would touch main-actor views.
     nonisolated override func displayIfNeeded() {
         guard Thread.isMainThread else { return }
         MainActor.assumeIsolated { super.displayIfNeeded() }
     }
 
     override func becomeFirstResponder() -> Bool {
-        guard focusRestoration?.allowsNativeFocusAcquisition != false else {
-            return false
-        }
+        guard focusRestoration?.allowsNativeFocusAcquisition != false else { return false }
         let becameFirstResponder = super.becomeFirstResponder()
-        if becameFirstResponder {
-            focusRestoration?.remember(self)
-        }
+        if becameFirstResponder { focusRestoration?.remember(self) }
         return becameFirstResponder
     }
 
-    override func acceptsFirstMouse(for event: NSEvent?) -> Bool {
-        true
-    }
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 
     // MARK: - Actions - Swipes
 
-    /// WebKit takes a swipe back through its own list and drops one it has no
-    /// entry for. That one goes on to the window, which goes back through the
-    /// core: there, the first page of a tab another tab opened closes it.
+    /// Forwards unhandled back swipes to the window so core closes opener-created tabs on their first page.
     override func swipe(with event: NSEvent) {
         guard event.deltaX > 0, !canGoBack else {
             super.swipe(with: event)
@@ -181,28 +169,32 @@ final class BrowserDesktopWebView: WKWebView {
         nextResponder?.swipe(with: event)
     }
 
-    /// Records the start WebKit is about to offer to its page. Its reply can
-    /// arrive after the scroll ended or a different gesture took its place.
     override func scrollWheel(with event: NSEvent) {
         if event.phase == .began {
             cancelBackSwipe()
-            if let direction = backSwipeDirection(for: event) {
-                wheelGestureStart = event.timestamp
-                reserveBackSwipeEdge(direction: direction)
-            }
+            awaitingBackSwipeDirection = true
+            latchBackSwipeIfNeeded(for: event)
+        } else if event.phase == .changed, awaitingBackSwipeDirection {
+            latchBackSwipeIfNeeded(for: event)
         }
         super.scrollWheel(with: event)
         if event.phase == .ended || event.phase == .cancelled {
-            wheelGestureStart = nil
-            releaseBackSwipeEdge()
+            awaitingBackSwipeDirection = false
+            pendingBackSwipeDelta = .zero
+            if backSwipeIndicator == nil {
+                cancelBackSwipe()
+            } else {
+                wheelGestureStart = nil
+            }
         }
     }
 
     func trackBackSwipe(_ event: NSEvent) {
-        guard event.timestamp == wheelGestureStart, let direction = backSwipeDirection(for: event),
-            backSwipeIndicator == nil, let host = superview as? BrowserWebHostView
+        guard let start = wheelGestureStart, let direction = latchedBackSwipeDirection,
+            event.timestamp >= start, event.phase == .began || event.phase == .changed,
+            canStartBackSwipe(for: event), backSwipeIndicator == nil,
+            let host = superview as? BrowserWebHostView
         else { return }
-
         let indicator = BackSwipeIndicator()
         backSwipeIndicator = indicator
         host.addSubview(indicator, positioned: .above, relativeTo: self)
@@ -222,31 +214,66 @@ final class BrowserDesktopWebView: WKWebView {
         }
     }
 
-    private func backSwipeDirection(for event: NSEvent) -> CGFloat? {
-        let direction: CGFloat = userInterfaceLayoutDirection == .rightToLeft ? -1 : 1
-        guard event.phase == .began, event.hasPreciseScrollingDeltas, event.momentumPhase.isEmpty,
-            direction * event.scrollingDeltaX > abs(event.scrollingDeltaY),
-            NSEvent.isSwipeTrackingFromScrollEventsEnabled, allowsBackForwardNavigationGestures,
-            !canGoBack, menuHost?.canUseBackSwipeFallback == true
-        else { return nil }
-        return direction
+    private func canStartBackSwipe(for event: NSEvent) -> Bool {
+        event.hasPreciseScrollingDeltas && event.momentumPhase.isEmpty
+            && NSEvent.isSwipeTrackingFromScrollEventsEnabled && allowsBackForwardNavigationGestures
+            && !canGoBack && menuHost?.canUseBackSwipeFallback == true
     }
 
-    /// WebKit reserves an edge for its own history swipes by disabling its
-    /// rubber band there. At the first page it would otherwise consume this
-    /// gesture for rubber banding. Briefly reserve the back edge so WebKit
-    /// can report the wheel event unused when the page has no scroll to take.
+    private func latchBackSwipeIfNeeded(for event: NSEvent) {
+        guard canStartBackSwipe(for: event) else {
+            awaitingBackSwipeDirection = false
+            pendingBackSwipeDelta = .zero
+            return
+        }
+        pendingBackSwipeDelta.x += event.scrollingDeltaX
+        pendingBackSwipeDelta.y += event.scrollingDeltaY
+        let absX = abs(pendingBackSwipeDelta.x)
+        let absY = abs(pendingBackSwipeDelta.y)
+        guard absX >= Self.backSwipeDirectionDeadzone || absY >= Self.backSwipeDirectionDeadzone else { return }
+        awaitingBackSwipeDirection = false
+        let direction: CGFloat = userInterfaceLayoutDirection == .rightToLeft ? -1 : 1
+        let forwardDelta = direction * pendingBackSwipeDelta.x
+        pendingBackSwipeDelta = .zero
+        guard forwardDelta >= Self.backSwipeDirectionDeadzone, absX > absY * Self.backSwipeHorizontalRatio else {
+            return
+        }
+        wheelGestureStart = event.timestamp
+        latchedBackSwipeDirection = direction
+        reserveBackSwipeEdge(direction: direction)
+    }
+
+    /// Briefly disables rubber banding on the back edge so WebKit reports unused wheel events at page start.
     private func reserveBackSwipeEdge(direction: CGFloat) {
-        let edge = direction > 0 ? Self.leftRubberBandEdge : Self.rightRubberBandEdge
-        guard let edge, let page = webKitPageReference, edge.read(page) else { return }
-        edge.set(page, false)
-        restoreBackSwipeEdge = { [weak self] in
-            guard self?.webKitPageReference == page else { return }
-            edge.set(page, true)
+        if let edge = direction > 0 ? Self.leftRubberBandEdge : Self.rightRubberBandEdge,
+            let page = webKitPageReference, edge.read(page)
+        {
+            edge.set(page, false)
+            restoreBackSwipeEdge = { [weak self] in
+                guard self?.webKitPageReference == page else { return }
+                edge.set(page, true)
+            }
+        }
+        backSwipeEdgeTimeout?.cancel()
+        backSwipeEdgeTimeout = Task { @MainActor [weak self] in
+            do { try await Task.sleep(for: Self.backSwipeEdgeReleaseDelay) } catch { return }
+            self?.cancelBackSwipe()
+        }
+        if let window {
+            if let existing = backSwipeWindowResignObserver { NotificationCenter.default.removeObserver(existing) }
+            backSwipeWindowResignObserver = NotificationCenter.default.addObserver(
+                forName: NSWindow.didResignKeyNotification, object: window, queue: .main
+            ) { [weak self] _ in MainActor.assumeIsolated { self?.cancelBackSwipe() } }
         }
     }
 
     private func releaseBackSwipeEdge() {
+        backSwipeEdgeTimeout?.cancel()
+        backSwipeEdgeTimeout = nil
+        if let observer = backSwipeWindowResignObserver {
+            NotificationCenter.default.removeObserver(observer)
+            backSwipeWindowResignObserver = nil
+        }
         restoreBackSwipeEdge?()
         restoreBackSwipeEdge = nil
     }
@@ -255,13 +282,16 @@ final class BrowserDesktopWebView: WKWebView {
         guard let symbols = dlopen(nil, RTLD_LAZY) else { return nil }
         defer { dlclose(symbols) }
         guard let getter = dlsym(symbols, getter), let setter = dlsym(symbols, setter) else { return nil }
-        return RubberBandEdge(
+        return .init(
             read: unsafeBitCast(getter, to: ReadRubberBanding.self),
             set: unsafeBitCast(setter, to: SetRubberBanding.self))
     }
 
     private func cancelBackSwipe() {
+        awaitingBackSwipeDirection = false
+        pendingBackSwipeDelta = .zero
         wheelGestureStart = nil
+        latchedBackSwipeDirection = nil
         releaseBackSwipeEdge()
         backSwipeIndicator?.removeFromSuperview()
         backSwipeIndicator = nil
@@ -269,15 +299,11 @@ final class BrowserDesktopWebView: WKWebView {
 
     // MARK: - Actions - Menus
 
-    /// Adds Ohm's actions ahead of WebKit's native and extension items, led
-    /// by WebKit's own row that opens a link in a new tab.
     override func willOpenMenu(_ menu: NSMenu, with event: NSEvent) {
         super.willOpenMenu(menu, with: event)
         let newTab = menuHost?.opensLinksInCurrentSpace == true ? menu.webKitOpenLinkInNewTabItem() : nil
         menu.removeWebKitSelectionSearch()
         guard let menuHost else { return }
-        // Without a capture of what the right-click landed on, Ohm adds no
-        // rows of its own, and the new-tab row still leads.
         let context = menuHost.takeMenuContext()
         BrowserPageContextMenu(
             actions: context.map {
@@ -285,12 +311,7 @@ final class BrowserDesktopWebView: WKWebView {
             } ?? menuHost.pageOnlyContextMenuActions(),
             host: menuHost, view: self
         ).insert(into: menu, leading: newTab)
-        Self.configureCopyLinkItem(
-            in: menu,
-            linkURL: context?.linkURL,
-            target: self,
-            action: #selector(copyLink(_:))
-        )
+        Self.configureCopyLinkItem(in: menu, linkURL: context?.linkURL, target: self, action: #selector(copyLink(_:)))
         guard let context else { return }
         if context.isEditable, let paste = menu.webKitPasteItem {
             let item = NSMenuItem(
@@ -301,26 +322,18 @@ final class BrowserDesktopWebView: WKWebView {
             item.isEnabled = paste.isEnabled
             menu.insertItem(item, at: menu.index(of: paste) + 1)
         }
-        if let imageDownloadURL = context.imageDownloadURL,
-            let item = menu.webKitDownloadImageItem
-        {
+        if let imageDownloadURL = context.imageDownloadURL, let item = menu.webKitDownloadImageItem {
             item.target = self
             item.action = #selector(downloadImage(_:))
             item.representedObject = imageDownloadURL
         }
     }
 
-    /// Rebinds WebKit's native Copy Link item to Ohm's Super Copy action when a
-    /// validated link capture exists, or removes it (fail closed) otherwise.
-    static func configureCopyLinkItem(
-        in menu: NSMenu,
-        linkURL: URL?,
-        target: AnyObject,
-        action: Selector
-    ) {
+    /// Rebinds WebKit's Copy Link item to Super Copy when a link capture exists, or removes it (fail closed).
+    static func configureCopyLinkItem(in menu: NSMenu, linkURL: URL?, target: AnyObject, action: Selector) {
         guard let linkURL else {
-            for item in menu.items.reversed() where item.identifier == .copyLink {
-                menu.removeItem(at: menu.index(of: item))
+            for index in menu.items.indices.reversed() where menu.items[index].identifier == .copyLink {
+                menu.removeItem(at: index)
             }
             return
         }
@@ -331,25 +344,16 @@ final class BrowserDesktopWebView: WKWebView {
         }
     }
 
-    /// A capture belongs to one menu. Whatever this one did not use is dropped
-    /// here, so the next right-click starts from nothing even if its own report
-    /// never arrives.
     override func didCloseMenu(_ menu: NSMenu, with event: NSEvent?) {
         super.didCloseMenu(menu, with: event)
         menuHost?.discardSplitViewLinkCapture()
     }
 
-    /// Named apart from `pasteAsPlainText:` so WebKit's own handler is the one
-    /// the paste reaches.
-    @objc private func pasteAsPlainTextFromMenu(_ sender: NSMenuItem) {
-        BrowserPlainTextPaste(for: self)?.perform()
-    }
-
+    @objc private func pasteAsPlainTextFromMenu(_ sender: NSMenuItem) { BrowserPlainTextPaste(for: self)?.perform() }
     @objc private func downloadImage(_ sender: NSMenuItem) {
         guard let url = sender.representedObject as? URL else { return }
         menuHost?.downloadImage(from: url)
     }
-
     @objc private func copyLink(_ sender: NSMenuItem) {
         guard let url = sender.representedObject as? URL, let menuHost else { return }
         BrowserPageLinkClipboard.copy(menuHost.downloadCenter.core.linkToCopy(url))
@@ -368,60 +372,45 @@ final class BrowserDesktopWebView: WKWebView {
     private func sanitizeDraggingItems(
         _ items: [NSDraggingItem], fallbackLink: (url: URL, label: String?)?, core: OhmKernel
     ) -> (items: [NSDraggingItem], hasOpaqueItem: Bool, hasFilePromise: Bool) {
+        func replacing(_ original: NSDraggingItem, writer: any NSPasteboardWriting) -> NSDraggingItem {
+            let updated = NSDraggingItem(pasteboardWriter: writer)
+            updated.draggingFrame = original.draggingFrame
+            updated.imageComponentsProvider = original.imageComponentsProvider
+            return updated
+        }
         var sanitized: [NSDraggingItem] = []
         sanitized.reserveCapacity(items.count)
         var hasOpaqueItem = false
         var hasFilePromise = false
 
-        for draggingItem in items {
-            if draggingItem.item is NSFilePromiseProvider {
+        for item in items {
+            switch item.item {
+            case is NSFilePromiseProvider:
                 hasFilePromise = true
-                sanitized.append(draggingItem)
-            } else if let pasteboardItem = draggingItem.item as? NSPasteboardItem {
-                if Self.hasFilePromiseType(pasteboardItem) {
+                sanitized.append(item)
+            case let pb as NSPasteboardItem:
+                if Self.hasFilePromiseType(pb) {
                     hasFilePromise = true
-                    sanitized.append(draggingItem)
-                } else if let replacement = sanitizedPasteboardItem(
-                    pasteboardItem, fallbackLink: fallbackLink, core: core)
-                {
-                    if let replacement {
-                        let updated = NSDraggingItem(pasteboardWriter: replacement)
-                        updated.draggingFrame = draggingItem.draggingFrame
-                        updated.imageComponentsProvider = draggingItem.imageComponentsProvider
-                        sanitized.append(updated)
-                    }
+                    sanitized.append(item)
+                } else if let result = sanitizedPasteboardItem(pb, fallbackLink: fallbackLink, core: core) {
+                    if let replacement = result { sanitized.append(replacing(item, writer: replacement)) }
                 } else {
-                    sanitized.append(draggingItem)
+                    sanitized.append(item)
                 }
-            } else if let nsURL = draggingItem.item as? NSURL, let url = nsURL as URL?, ExternalWebLink.accepts(url) {
+            case let nsURL as NSURL where ExternalWebLink.accepts(nsURL as URL):
+                let url = nsURL as URL
                 let title = fallbackLink.flatMap { $0.url == url ? $0.label : nil }
-                guard let cleanedURL = core.linkToCopy(url, title: title).url else { continue }
-                if cleanedURL != url {
-                    let updated = NSDraggingItem(pasteboardWriter: cleanedURL as NSURL)
-                    updated.draggingFrame = draggingItem.draggingFrame
-                    updated.imageComponentsProvider = draggingItem.imageComponentsProvider
-                    sanitized.append(updated)
-                } else {
-                    sanitized.append(draggingItem)
-                }
-            } else if let nsString = draggingItem.item as? NSString,
-                let fallbackLink,
-                (nsString as String) == fallbackLink.url.absoluteString
-            {
-                guard let cleanedURL = core.linkToCopy(fallbackLink.url, title: fallbackLink.label).url else {
+                guard let cleaned = core.linkToCopy(url, title: title).url else { continue }
+                sanitized.append(cleaned != url ? replacing(item, writer: cleaned as NSURL) : item)
+            case let nsString as NSString where fallbackLink?.url.absoluteString == (nsString as String):
+                guard let link = fallbackLink, let cleaned = core.linkToCopy(link.url, title: link.label).url else {
                     continue
                 }
-                if cleanedURL != fallbackLink.url {
-                    let updated = NSDraggingItem(pasteboardWriter: cleanedURL.absoluteString as NSString)
-                    updated.draggingFrame = draggingItem.draggingFrame
-                    updated.imageComponentsProvider = draggingItem.imageComponentsProvider
-                    sanitized.append(updated)
-                } else {
-                    sanitized.append(draggingItem)
-                }
-            } else {
+                let writer: any NSPasteboardWriting = cleaned.absoluteString as NSString
+                sanitized.append(cleaned != link.url ? replacing(item, writer: writer) : item)
+            default:
                 hasOpaqueItem = true
-                sanitized.append(draggingItem)
+                sanitized.append(item)
             }
         }
         return (sanitized, hasOpaqueItem, hasFilePromise)
@@ -430,69 +419,66 @@ final class BrowserDesktopWebView: WKWebView {
     private func sanitizeDraggingPasteboard(
         _ pasteboard: NSPasteboard, fallbackLink: (url: URL, label: String?)?, core: OhmKernel
     ) {
-        guard let existingItems = pasteboard.pasteboardItems, !existingItems.isEmpty else { return }
-        // Never clear a pasteboard carrying file promises (e.g. image drags to Finder),
-        // because clearing drops the underlying NSFilePromiseProvider delegate.
-        if existingItems.contains(where: Self.hasFilePromiseType) {
-            return
-        }
+        // Never clear a pasteboard carrying file promises (drops NSFilePromiseProvider delegate).
+        guard let existingItems = pasteboard.pasteboardItems, !existingItems.isEmpty,
+            !existingItems.contains(where: Self.hasFilePromiseType)
+        else { return }
         var changed = false
         var replacements: [NSPasteboardItem] = []
         replacements.reserveCapacity(existingItems.count)
-
         for item in existingItems {
             if let result = sanitizedPasteboardItem(item, fallbackLink: fallbackLink, core: core) {
                 changed = true
-                if let replacement = result {
-                    replacements.append(replacement)
-                }
+                if let replacement = result { replacements.append(replacement) }
             } else {
-                replacements.append(clonePasteboardItem(item))
+                let copy = NSPasteboardItem()
+                for type in item.types {
+                    if let data = item.data(forType: type) { copy.setData(data, forType: type) }
+                }
+                replacements.append(copy)
             }
         }
         guard changed else { return }
         pasteboard.clearContents()
-        if !replacements.isEmpty {
-            pasteboard.writeObjects(replacements)
-        }
+        if !replacements.isEmpty { pasteboard.writeObjects(replacements) }
     }
 
     private static func hasFilePromiseType(_ item: NSPasteboardItem) -> Bool {
         item.types.contains { filePromisePasteboardTypes.contains($0) }
     }
 
-    /// Returns `.none` when no sanitization is needed, `.some(nil)` when the item must be dropped
-    /// because preparation failed, or `.some(item)` with sanitized URL payloads.
+    /// Returns `.none` when unchanged, `.some(nil)` when dropped, or `.some(item)` with sanitized URLs.
     private func sanitizedPasteboardItem(
         _ item: NSPasteboardItem, fallbackLink: (url: URL, label: String?)?, core: OhmKernel
     ) -> NSPasteboardItem?? {
-        var urlReplacements: [String: String] = [:]
-        var droppedRawURLs = Set<String>()
+        var replacements: [String: String] = [:]
+        var dropped = Set<String>()
         var changed = false
 
-        var sanitizedURLValue: String?
-        if let rawURLString = item.string(forType: .URL), let rawURL = Self.parsedWebURL(rawURLString) {
-            let title = fallbackLink.flatMap { $0.url == rawURL ? $0.label : nil }
-            if let cleaned = core.linkToCopy(rawURL, title: title).url?.absoluteString {
-                if cleaned != rawURLString {
-                    urlReplacements[rawURLString] = cleaned
-                    urlReplacements[rawURL.absoluteString] = cleaned
-                    sanitizedURLValue = cleaned
+        func clean(_ url: URL, raw: String, title: String?) -> String? {
+            if let cleaned = core.linkToCopy(url, title: title).url?.absoluteString {
+                if cleaned != raw {
+                    replacements[raw] = cleaned
+                    replacements[url.absoluteString] = cleaned
                     changed = true
                 }
-            } else {
-                droppedRawURLs.insert(rawURLString)
-                droppedRawURLs.insert(rawURL.absoluteString)
-                changed = true
+                return cleaned
             }
+            dropped.insert(raw)
+            dropped.insert(url.absoluteString)
+            changed = true
+            return nil
         }
 
-        var sanitizedURLsWithTitles: [Any]?
-        if let plist = item.propertyList(forType: Self.webURLsWithTitlesPasteboardType) as? [Any],
-            plist.count == 2,
-            let urls = plist[0] as? [String],
-            let titles = plist[1] as? [String],
-            urls.count == titles.count
+        var sanitizedURLValue: String?
+        if let raw = item.string(forType: .URL), let url = Self.parsedWebURL(raw) {
+            let cleaned = clean(url, raw: raw, title: fallbackLink.flatMap { $0.url == url ? $0.label : nil })
+            if cleaned != raw { sanitizedURLValue = cleaned }
+        }
+
+        var sanitizedPlist: [Any]?
+        if let plist = item.propertyList(forType: Self.webURLsWithTitlesPasteboardType) as? [Any], plist.count == 2,
+            let urls = plist[0] as? [String], let titles = plist[1] as? [String], urls.count == titles.count
         {
             var newURLs: [String] = []
             var newTitles: [String] = []
@@ -503,98 +489,54 @@ final class BrowserDesktopWebView: WKWebView {
                     newTitles.append(title)
                     continue
                 }
-                let effectiveTitle = title.isEmpty ? fallbackLink.flatMap { $0.url == parsed ? $0.label : nil } : title
-                if let cleaned = core.linkToCopy(parsed, title: effectiveTitle).url?.absoluteString {
-                    if cleaned != raw {
-                        urlReplacements[raw] = cleaned
-                        urlReplacements[parsed.absoluteString] = cleaned
-                        plistChanged = true
-                    }
+                let label = title.isEmpty ? fallbackLink.flatMap { $0.url == parsed ? $0.label : nil } : title
+                if let cleaned = clean(parsed, raw: raw, title: label) {
+                    if cleaned != raw { plistChanged = true }
                     newURLs.append(cleaned)
                     newTitles.append(title)
                 } else {
-                    droppedRawURLs.insert(raw)
-                    droppedRawURLs.insert(parsed.absoluteString)
                     plistChanged = true
                 }
             }
-            if plistChanged {
-                sanitizedURLsWithTitles = [newURLs, newTitles]
-                changed = true
-            }
+            if plistChanged { sanitizedPlist = [newURLs, newTitles] }
         }
 
-        if let fallbackLink, urlReplacements.isEmpty, droppedRawURLs.isEmpty {
-            let matchesFallback =
-                item.string(forType: .string) == fallbackLink.url.absoluteString
-                || item.string(forType: Self.utf16PlainTextPasteboardType) == fallbackLink.url.absoluteString
-            if matchesFallback {
-                if let cleaned = core.linkToCopy(fallbackLink.url, title: fallbackLink.label).url?.absoluteString {
-                    if cleaned != fallbackLink.url.absoluteString {
-                        urlReplacements[fallbackLink.url.absoluteString] = cleaned
-                        changed = true
-                    }
-                } else {
-                    droppedRawURLs.insert(fallbackLink.url.absoluteString)
-                    changed = true
-                }
+        if let link = fallbackLink, replacements.isEmpty, dropped.isEmpty {
+            let fallback = link.url.absoluteString
+            if item.string(forType: .string) == fallback
+                || item.string(forType: Self.utf16PlainTextPasteboardType) == fallback
+            {
+                _ = clean(link.url, raw: fallback, title: link.label)
             }
         }
 
         guard changed else { return .none }
-
         let copy = NSPasteboardItem()
-        for type in item.types {
-            if Self.secondaryLinkPasteboardTypes.contains(type) {
-                continue
-            }
-            if type == .URL {
+        for type in item.types where !Self.secondaryLinkPasteboardTypes.contains(type) {
+            switch type {
+            case .URL:
                 if let sanitizedURLValue {
                     copy.setString(sanitizedURLValue, forType: type)
-                } else if let raw = item.string(forType: type), !droppedRawURLs.contains(raw) {
-                    copy.setString(urlReplacements[raw] ?? raw, forType: type)
+                } else if let raw = item.string(forType: type), !dropped.contains(raw) {
+                    copy.setString(replacements[raw] ?? raw, forType: type)
                 }
-                continue
-            }
-            if type == Self.webURLsWithTitlesPasteboardType {
-                if let sanitizedURLsWithTitles,
-                    let first = sanitizedURLsWithTitles.first as? [String],
-                    !first.isEmpty
-                {
-                    copy.setPropertyList(sanitizedURLsWithTitles, forType: type)
+            case Self.webURLsWithTitlesPasteboardType:
+                if let sanitizedPlist, let first = sanitizedPlist.first as? [String], !first.isEmpty {
+                    copy.setPropertyList(sanitizedPlist, forType: type)
                 }
-                continue
-            }
-            if type == .string || type == Self.utf16PlainTextPasteboardType {
-                if let raw = item.string(forType: type) {
-                    if droppedRawURLs.contains(raw) { continue }
-                    copy.setString(urlReplacements[raw] ?? raw, forType: type)
+            case .string, Self.utf16PlainTextPasteboardType:
+                if let raw = item.string(forType: type), !dropped.contains(raw) {
+                    copy.setString(replacements[raw] ?? raw, forType: type)
                 }
-                continue
-            }
-            if type == .html, let rawHTML = item.string(forType: type) {
-                if Self.htmlContainsExactURL(rawHTML, urls: droppedRawURLs) {
-                    continue
+            case .html:
+                if let html = item.string(forType: type), !Self.htmlContainsExactURL(html, urls: dropped) {
+                    copy.setString(Self.rewriteHTML(html, replacements: replacements), forType: type)
                 }
-                let updatedHTML = Self.rewriteHTML(rawHTML, replacements: urlReplacements)
-                copy.setString(updatedHTML, forType: type)
-                continue
-            }
-            if let data = item.data(forType: type) {
-                copy.setData(data, forType: type)
+            default:
+                if let data = item.data(forType: type) { copy.setData(data, forType: type) }
             }
         }
         return .some(copy.types.isEmpty ? nil : copy)
-    }
-
-    private func clonePasteboardItem(_ item: NSPasteboardItem) -> NSPasteboardItem {
-        let copy = NSPasteboardItem()
-        for type in item.types {
-            if let data = item.data(forType: type) {
-                copy.setData(data, forType: type)
-            }
-        }
-        return copy
     }
 
     private static func parsedWebURL(_ string: String) -> URL? {
@@ -606,94 +548,93 @@ final class BrowserDesktopWebView: WKWebView {
         return url
     }
 
-    private static func htmlEscaped(_ value: String) -> String {
-        value.replacingOccurrences(of: "&", with: "&amp;")
-    }
+    private static func htmlEscaped(_ value: String) -> String { value.replacingOccurrences(of: "&", with: "&amp;") }
 
-    /// Replaces exact URL matches inside HTML `href` attribute values and exact
-    /// element text nodes without modifying longer URLs that share the same prefix.
+    /// Replaces exact URL matches inside HTML `href` attribute values and element text nodes.
     static func rewriteHTML(_ html: String, replacements: [String: String]) -> String {
         guard !replacements.isEmpty else { return html }
         var lookup: [String: String] = [:]
+        lookup.reserveCapacity(replacements.count * 2)
         for (raw, cleaned) in replacements {
             lookup[raw] = cleaned
             lookup[htmlEscaped(raw)] = htmlEscaped(cleaned)
         }
-        let withAttributes = replaceRegexMatches(
-            in: html,
-            regex: htmlHrefAttributeRegex
-        ) { nsHTML, match in
-            let valueRange = match.range(at: 3)
-            let value = nsHTML.substring(with: valueRange)
-            guard let replacement = lookup[value] else { return nil }
+        let withAttributes = replaceRegexMatches(in: html, regex: htmlHrefAttributeRegex) { nsHTML, match in
+            guard let replacement = lookup[nsHTML.substring(with: match.range(at: 3))] else { return nil }
             let prefix = nsHTML.substring(with: match.range(at: 1))
             let quote = nsHTML.substring(with: match.range(at: 2))
             return prefix + quote + replacement + quote
         }
-        return replaceRegexMatches(
-            in: withAttributes,
-            regex: htmlTextNodeRegex
-        ) { nsHTML, match in
-            let value = nsHTML.substring(with: match.range(at: 2))
-            guard let replacement = lookup[value] else { return nil }
-            let leading = nsHTML.substring(with: match.range(at: 1))
-            let trailing = nsHTML.substring(with: match.range(at: 3))
-            return leading + replacement + trailing
+        return replaceRegexMatches(in: withAttributes, regex: htmlTextNodeRegex) { nsHTML, match in
+            guard let replacement = lookup[nsHTML.substring(with: match.range(at: 2))] else { return nil }
+            return nsHTML.substring(with: match.range(at: 1)) + replacement + nsHTML.substring(with: match.range(at: 3))
         }
     }
 
-    /// Returns whether `html` contains any URL in `urls` as an exact `href`
-    /// attribute value or exact element text node.
+    /// Returns whether `html` contains any URL in `urls` as an exact `href` attribute value or text node.
     static func htmlContainsExactURL(_ html: String, urls: Set<String>) -> Bool {
         guard !urls.isEmpty else { return false }
         var targets = Set<String>()
+        targets.reserveCapacity(urls.count * 2)
         for url in urls {
             targets.insert(url)
             targets.insert(htmlEscaped(url))
         }
         let nsHTML = html as NSString
         let fullRange = NSRange(location: 0, length: nsHTML.length)
-        for match in htmlHrefAttributeRegex.matches(in: html, range: fullRange) {
-            if targets.contains(nsHTML.substring(with: match.range(at: 3))) {
-                return true
+        func contains(regex: NSRegularExpression, group: Int) -> Bool {
+            var found = false
+            regex.enumerateMatches(in: html, range: fullRange) { match, _, stop in
+                guard let match, targets.contains(nsHTML.substring(with: match.range(at: group))) else { return }
+                found = true
+                stop.pointee = true
             }
+            return found
         }
-        for match in htmlTextNodeRegex.matches(in: html, range: fullRange) {
-            if targets.contains(nsHTML.substring(with: match.range(at: 2))) {
-                return true
-            }
-        }
-        return false
+        return contains(regex: htmlHrefAttributeRegex, group: 3) || contains(regex: htmlTextNodeRegex, group: 2)
     }
 
     private static func replaceRegexMatches(
-        in string: String,
-        regex: NSRegularExpression,
+        in string: String, regex: NSRegularExpression,
         transform: (NSString, NSTextCheckingResult) -> String?
     ) -> String {
         let nsString = string as NSString
         let matches = regex.matches(in: string, range: NSRange(location: 0, length: nsString.length))
         guard !matches.isEmpty else { return string }
-        let mutable = NSMutableString(string: string)
+        var mutable: NSMutableString?
         for match in matches.reversed() {
-            if let replacement = transform(nsString, match) {
-                mutable.replaceCharacters(in: match.range, with: replacement)
-            }
+            guard let replacement = transform(nsString, match) else { continue }
+            let buffer = mutable ?? NSMutableString(string: string)
+            mutable = buffer
+            buffer.replaceCharacters(in: match.range, with: replacement)
         }
-        return mutable as String
+        return mutable.map { $0 as String } ?? string
     }
 }
 
-// WebKit's hover observer remains with its adapter. Other native engine views
-// use the same host without inheriting WebKit-specific presentation work.
 extension BrowserDesktopWebView: BrowserNativePageSurfaceLifecycle {
-    func didAttach(to host: BrowserWebHostView) { linkHover?.attach(to: host) }
+    var shouldKeepInWindowOnDismantle: Bool {
+        guard let menuHost else { return false }
+        guard let pool = menuHost.host, let context = menuHost.navigationContext, pool.presentationWindow === window
+        else { return true }
+        return pool.presentedTabIDs.contains(context.tabID)
+    }
+
+    func didAttach(to host: BrowserWebHostView) {
+        if host.presentation == .presented { linkHover?.attach(to: host) }
+    }
+
     func willDetach(from host: BrowserWebHostView) {
         linkHover?.detach(from: host)
         cancelBackSwipe()
     }
 
     func presentationDidChange(in host: BrowserWebHostView) {
-        if host.presentation != .presented { cancelBackSwipe() }
+        if host.presentation == .presented {
+            linkHover?.attach(to: host)
+        } else {
+            linkHover?.detach(from: host)
+            cancelBackSwipe()
+        }
     }
 }

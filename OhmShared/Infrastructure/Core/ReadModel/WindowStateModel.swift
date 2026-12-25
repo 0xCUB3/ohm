@@ -16,34 +16,9 @@ final class WindowStateModel: ObservedModel, Identifiable {
     /// Each retained Space observes its own presentation, so changing a tab
     /// never invalidates the content trees of neighboring Spaces.
     @MainActor
-    @Observable
-    fileprivate final class SpacePresentation: BrowserStoreFirstObservable {
-        var tabID: UUID? {
-            get { observed(\.tabIDStorage, as: \.tabID) }
-            set { publish(newValue, into: \.tabIDStorage, as: \.tabID) }
-        }
-        @ObservationIgnored private var tabIDStorage: UUID?
-        var cards: ShownCards? {
-            get { observed(\.cardsStorage, as: \.cards) }
-            set {
-                let couldClearOthers = cardsStorage?.canClearOthers ?? true
-                publish(newValue, into: \.cardsStorage, as: \.cards)
-                if couldClearOthers != (cardsStorage?.canClearOthers ?? true) {
-                    withMutation(keyPath: \.canClearOthers) {}
-                }
-            }
-        }
-        @ObservationIgnored private var cardsStorage: ShownCards?
-
-        var canClearOthers: Bool {
-            access(keyPath: \.canClearOthers)
-            return cardsStorage?.canClearOthers ?? true
-        }
-
-        init(tabID: UUID?, cards: ShownCards?) {
-            tabIDStorage = tabID
-            cardsStorage = cards
-        }
+    private struct SpacePresentation {
+        let tab = ObservedSlot()
+        let cards = ObservedSlot()
     }
 
     // MARK: - Variables
@@ -78,6 +53,8 @@ final class WindowStateModel: ObservedModel, Identifiable {
         set { publish(newValue, into: \.cardsStorage, as: \.cards) }
     }
     @ObservationIgnored private var cardsStorage: [ShownCards]
+    @ObservationIgnored private var tabsBySpace: [UUID: ShownTab]
+    @ObservationIgnored private var cardsBySpace: [UUID: ShownCards]
     @ObservationIgnored private var spacePresentations: [UUID: SpacePresentation] = [:]
     /// The tabs the window shows, one per Space it has shown, each observed
     /// on its own. A tab lives in one Space, so a row of any Space's sidebar
@@ -103,6 +80,8 @@ final class WindowStateModel: ObservedModel, Identifiable {
         shownTabsStorage = value.shownTabs
         splitColumnSharesStorage = value.splitColumnShares
         cardsStorage = value.cards
+        tabsBySpace = Self.index(value.shownTabs, by: \.spaceID)
+        cardsBySpace = Self.index(value.cards, by: \.spaceID)
         shownTabIDs = ObservedSet(Set(value.shownTabs.compactMap(\.tabID)))
         unavailableCommands = ObservedSet(Set(value.unavailableCommands))
     }
@@ -112,24 +91,26 @@ final class WindowStateModel: ObservedModel, Identifiable {
     /// The tabs the window's content shows side by side in the Space, or nil
     /// where it shows no tab.
     func cards(in spaceID: UUID) -> ShownCards? {
-        _ = presentation(in: spaceID).cards
-        return cardsStorage.first { $0.spaceID == spaceID }
+        presentation(in: spaceID).cards.read()
+        return cardsBySpace[spaceID]
     }
 
     /// The tab shown in one Space, observed independently of every other
     /// Space, split arrangement, and command availability.
     func shownTabID(in spaceID: UUID) -> UUID? {
-        _ = presentation(in: spaceID).tabID
-        return shownTabsStorage.first { $0.spaceID == spaceID }?.tabID
+        presentation(in: spaceID).tab.read()
+        return tabsBySpace[spaceID]?.tabID
     }
 
     private func presentation(in spaceID: UUID) -> SpacePresentation {
         if let held = spacePresentations[spaceID] { return held }
-        let presentation = SpacePresentation(
-            tabID: shownTabsStorage.first { $0.spaceID == spaceID }?.tabID,
-            cards: cardsStorage.first { $0.spaceID == spaceID })
+        let presentation = SpacePresentation()
         spacePresentations[spaceID] = presentation
         return presentation
+    }
+
+    private static func index<Value>(_ values: [Value], by key: KeyPath<Value, UUID>) -> [UUID: Value] {
+        Dictionary(values.lazy.map { ($0[keyPath: key], $0) }, uniquingKeysWith: { first, _ in first })
     }
 
     // MARK: - Actions - Changes
@@ -138,18 +119,27 @@ final class WindowStateModel: ObservedModel, Identifiable {
     /// and the tabs that are shown or no longer shown.
     func update(_ value: WindowState) {
         precondition(value.id == id, "A WindowStateModel takes only its own WindowState's values.")
+        // Install both indexes before notifying any reader. A callback for
+        // one Space can synchronously read the new selection in another.
+        let previousTabs = tabsBySpace
+        let previousCards = cardsBySpace
+        let tabsChanged = shownTabsStorage != value.shownTabs
+        let cardsChanged = cardsStorage != value.cards
+        if tabsChanged { tabsBySpace = Self.index(value.shownTabs, by: \.spaceID) }
+        if cardsChanged { cardsBySpace = Self.index(value.cards, by: \.spaceID) }
         workspaceID = value.workspaceID
         shownSpaceID = value.shownSpaceID
-        shownTabs = value.shownTabs
+        if tabsChanged {
+            shownTabs = value.shownTabs
+            shownTabIDs.replace(with: Set(value.shownTabs.lazy.compactMap(\.tabID)))
+        }
         splitColumnShares = value.splitColumnShares
-        cards = value.cards
-        shownTabIDs.replace(with: Set(value.shownTabs.compactMap(\.tabID)))
+        if cardsChanged { cards = value.cards }
         unavailableCommands.replace(with: Set(value.unavailableCommands))
-        // Store the whole record before announcing any scoped presentation.
-        // A reader notified of one Space can already read the others' values.
-        for (spaceID, presentation) in spacePresentations {
-            presentation.tabID = shownTabsStorage.first { $0.spaceID == spaceID }?.tabID
-            presentation.cards = cardsStorage.first { $0.spaceID == spaceID }
+        guard tabsChanged || cardsChanged else { return }
+        for (id, presentation) in spacePresentations {
+            if tabsChanged, previousTabs[id]?.tabID != tabsBySpace[id]?.tabID { presentation.tab.announce() }
+            if cardsChanged, previousCards[id] != cardsBySpace[id] { presentation.cards.announce() }
         }
     }
 }

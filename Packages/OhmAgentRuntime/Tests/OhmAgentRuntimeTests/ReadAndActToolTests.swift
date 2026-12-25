@@ -6,7 +6,7 @@ import Testing
 @testable import OhmAgentRuntime
 
 /// One tab the person has open, and what tools did to it.
-private actor PersonsTabBridge: OhmBrowserBridge {
+private actor PersonsTabBridge: StubOhmBrowserBridge {
     // MARK: - Variables
 
     let tabID = UUID()
@@ -62,7 +62,6 @@ private actor PersonsTabBridge: OhmBrowserBridge {
         visible.append("focus")
         return true
     }
-    func switchEngine(tabID: UUID, compatibility: Bool) async -> Bool { false }
     func snapshot(tabID: UUID, interactiveOnly: Bool, showHidden: Bool, selector: String?) async throws
         -> AgentSnapshotResult
     {

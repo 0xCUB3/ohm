@@ -12,6 +12,9 @@ struct OhmIconPicker: View {
     #endif
     /// Drawn once, as they never change.
     private static let pictures = OhmIconBackground.all.map { $0.image(side: Int(side * 3)) }
+    #if !os(macOS)
+        private static let gridColumns = Array(repeating: GridItem(spacing: 0), count: 4)
+    #endif
 
     // MARK: - Variables
 
@@ -31,7 +34,7 @@ struct OhmIconPicker: View {
             // The label meets the middle of the icons.
             .alignmentGuide(.firstTextBaseline) { $0[VerticalAlignment.center] + 4 }
         #else
-            LazyVGrid(columns: Array(repeating: GridItem(spacing: 0), count: 4)) { icons }
+            LazyVGrid(columns: Self.gridColumns) { icons }
         #endif
     }
 

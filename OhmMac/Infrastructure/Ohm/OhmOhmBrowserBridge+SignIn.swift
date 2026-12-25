@@ -6,10 +6,13 @@ import OhmCore
 extension OhmOhmBrowserBridge {
     // MARK: - Actions - Signing in
 
+    /// A hidden copy signs in on a tab of its own, where the person can do their part.
+    func tabToSignIn(for tabID: UUID) async throws -> UUID {
+        guard let address = hiddenCopies.address(tabID) else { return tabID }
+        return try await openTab(url: address, background: true).id
+    }
+
     func signIn(tabID: UUID, _ turn: SignInTurn) async throws -> SignInOutcome {
-        guard hiddenCopies.page(tabID) == nil else {
-            throw BrowserBridgeError.scriptError("This is a hidden copy. Sign in on a tab: open one with browser_open.")
-        }
         let signIn: AgentSignIn
         switch turn {
         case .begin(let account):
@@ -48,11 +51,15 @@ extension OhmOhmBrowserBridge {
     func signInHint(tabID: UUID) async -> String? {
         guard !browser.isPrivateBrowsing else { return nil }
         let page = TabSignIn(tabID: tabID, bridge: self)
+        guard page.canLook else { return nil }
         var look = try? await page.look()
-        // A page that just came says nothing for a moment.
-        for _ in 0..<5 where look == nil {
-            try? await Task.sleep(for: .milliseconds(100))
-            look = try? await page.look()
+        // Wait briefly only when an HTTP(S) page is still loading or looks like a sign-in page.
+        if look == nil, page.shouldRetryLook {
+            for _ in 0..<2 where look == nil && page.canLook {
+                try? await Task.sleep(for: .milliseconds(60))
+                guard !Task.isCancelled else { return nil }
+                look = try? await page.look()
+            }
         }
         guard let look, look.isUnfinished, !look.isAtProvider,
             let ways = try? await savedSignIns(at: look.url, named: nil)
@@ -68,10 +75,33 @@ extension OhmOhmBrowserBridge {
 /// A tab an agent signs in on, with the window it opens at a provider.
 @MainActor
 private final class TabSignIn: AgentSignInPage {
+    // MARK: - Static Variables
+
+    private static let signInURLHints = ["login", "log-in", "signin", "sign-in", "sso", "oauth"]
+
     // MARK: - Variables
 
     private let tabID: UUID
     private let bridge: OhmOhmBrowserBridge
+
+    var canLook: Bool {
+        guard let page = try? page(),
+            page.credentialMainFrameEvaluator != nil,
+            let url = page.live.documentURL,
+            url.webScheme != nil,
+            url.pathExtension.lowercased() != "pdf"
+        else { return false }
+        return true
+    }
+
+    var shouldRetryLook: Bool {
+        guard let page = try? page(), let url = page.live.documentURL else { return false }
+        if page.live.isLoading || page.live.pendingURL != nil || page.corePage.signInStage != .none { return true }
+        let host = (url.host() ?? "").lowercased()
+        let path = url.path().lowercased()
+        return host.hasPrefix("auth.") || host.hasPrefix("accounts.") || path.contains("/auth")
+            || Self.signInURLHints.contains { host.contains($0) || path.contains($0) }
+    }
 
     // MARK: - Initializers
 

@@ -19,7 +19,12 @@ public sealed record FinishDeletingSpace(Guid WorkspaceId, Guid WindowId, Guid S
         var (space, pending) = workspace.Deleting(turn.Basis, SpaceId);
         if (pending is null || pending.Id != OperationId) throw new Rejected(new WrongDeletionOperation(space.Id));
         SessionState.RequireRemovable(turn.Basis.Spaces.Count);
-        var index = turn.Basis.Spaces.ToList().IndexOf(space);
+        int index = 0;
+        for (int position = 0; position < turn.Basis.Spaces.Count; position++)
+            if (Equals(turn.Basis.Spaces[position], space)) {
+                index = position;
+                break;
+            }
         var remaining = turn.Basis.SpaceDeletions.Where(deletion => deletion != pending).Select(deletion => deletion.SpaceId).ToHashSet();
         var spaces = SpaceGroup.Regrouped([.. turn.Basis.Spaces.Where(candidate => candidate.Id != space.Id)], remaining);
         var neighbor = spaces[Math.Min(index, spaces.Count - 1)].Id;

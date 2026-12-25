@@ -11,6 +11,7 @@ extension BrowserPage: WKNavigationDelegate {
         translation.reset()
         linkHover?.beginNavigation()
         linkDrag?.beginNavigation()
+        linkDrag?.clearFrames()
         focusRestoration.invalidate()
         sitePermissionSession.resetMediaGrants()
         sitePermissionRequests.cancelAll()
@@ -27,6 +28,7 @@ extension BrowserPage: WKNavigationDelegate {
         beginHostedWebNotificationNavigation()
         // WebKit accepted the navigation Ohm asked for, so the authorization
         // that came with it is spent.
+        webKitAdapter?.webKitPage.engine.bindAppInitiatedNavigation(navigation)
         consumeAppInitiatedURL()
         pendingServerTrustIdentity = nil
         credentialState.didStartNavigation()
@@ -48,16 +50,21 @@ extension BrowserPage: WKNavigationDelegate {
         blockedRequests.startDocument()
         zoomSession.committed(webView.url)
         linkHover?.didCommitNavigation()
-        linkDrag?.didFinishNavigation()
+        linkDrag?.didCommitNavigation()
         mediaSessionCoordinator?.didCommitNavigation()
         pictureInPicture?.navigationDidCommit()
         committedNavigationCount += 1
         // A new document drops the supplements that described the old one; a
         // return to history keeps the entries the person may go forward to.
+        webKitAdapter?.webKitPage.engine.documentDidCommit(for: navigation)
         navigationHistory.documentDidCommit(in: webView.backForwardList)
-        refreshNavigationState()
+        if !pageEngine.reportsNavigationState {
+            webKitAdapter?.reporter?.stateChanged()
+        }
         webKitAdapter?.webKitPage.resetAutomaticDownloads()
     }
+
+    private static let blockedLoadSelector = NSSelectorFromString("blockedLoad")
 
     /// WebKit names this only privately. A system without it reports nothing, and the page shows no count.
     @objc(_webView:contentRuleListWithIdentifier:performedAction:forURL:)
@@ -65,8 +72,11 @@ extension BrowserPage: WKNavigationDelegate {
         _ webView: WKWebView, contentRuleListWithIdentifier identifier: String, performedAction action: NSObject,
         forURL url: URL
     ) {
-        guard action.responds(to: NSSelectorFromString("blockedLoad")),
-            action.value(forKey: "blockedLoad") as? Bool == true, let host = url.host()
+        typealias BooleanGetter = @convention(c) (AnyObject, Selector) -> Bool
+        guard action.responds(to: Self.blockedLoadSelector),
+            unsafeBitCast(action.method(for: Self.blockedLoadSelector), to: BooleanGetter.self)(
+                action, Self.blockedLoadSelector),
+            let host = url.host()
         else { return }
         blockedRequests.record(host)
     }
@@ -78,6 +88,8 @@ extension BrowserPage: WKNavigationDelegate {
         guard isCurrentNavigation(navigation),
             let redirectedURL = webView.url
         else { return }
+        webKitAdapter?.webKitPage.engine.recordAppInitiatedRedirect(redirectedURL, for: navigation)
+        navigationHistory.redirectLink(to: redirectedURL)
         webKitAdapter?.reporter?.redirected(to: redirectedURL)
     }
 
@@ -88,11 +100,31 @@ extension BrowserPage: WKNavigationDelegate {
     ) {
         if navigationAction.targetFrame?.isMainFrame == true {
             webKitAdapter?.webKitPage.engine.noteRestoredRequest(navigationAction.request)
+            if let url = navigationAction.request.url {
+                if url.isFileURL, webKitAdapter?.ownsUserContentController == true {
+                    Self.installNoteBridge(in: webView.configuration.userContentController)
+                }
+                if #available(macOS 15.4, *), let webKitPage = webKitAdapter?.webKitPage {
+                    webKitPage.binding?.extensions?.prepareStorefront(for: url, on: webKitPage)
+                }
+            }
         }
-        navigationDecider.decision(
-            for: navigationAction,
-            isAppInitiated: isAppInitiated(navigationAction)
-        ).apply(to: self, for: navigationAction, in: webView, decisionHandler: decisionHandler)
+        let isApp = isAppInitiated(navigationAction)
+        if navigationAction.targetFrame?.isMainFrame == true, isApp, let url = navigationAction.request.url {
+            webKitAdapter?.webKitPage.engine.recordAppInitiatedWebNavigation(url)
+        }
+        let decision =
+            !isApp && isAppInitiatedRedirect(navigationAction)
+            ? BrowserNavigationDecision.classify(
+                url: navigationAction.request.url,
+                hasTargetFrame: navigationAction.targetFrame != nil,
+                shouldPerformDownload: navigationAction.shouldPerformDownload,
+                isAppInitiated: false,
+                navigationType: navigationAction.navigationType,
+                isAppInitiatedRedirect: true
+            )
+            : navigationDecider.decision(for: navigationAction, isAppInitiated: isApp)
+        decision.apply(to: self, for: navigationAction, in: webView, decisionHandler: decisionHandler)
     }
 
     /// Where the pointer clicked the link `navigationAction` follows, for a
@@ -229,12 +261,14 @@ extension BrowserPage: WKNavigationDelegate {
 
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
         webKitAdapter?.webKitPage.engine.cancelPendingRestoreReload()
+        webKitAdapter?.webKitPage.engine.clearAppInitiatedRedirect()
         faviconSession?.invalidate()
         invalidateFindDocument()
         translation.reset()
         readerModeSession?.invalidate()
         linkHover?.beginNavigation()
         linkDrag?.beginNavigation()
+        linkDrag?.clearFrames()
         focusRestoration.invalidate()
         mediaSessionCoordinator?.webContentProcessDidTerminate()
         pictureInPicture?.invalidate()
@@ -259,22 +293,32 @@ extension BrowserPage: WKNavigationDelegate {
         guard isCurrentNavigation(navigation) else { return }
         activeNavigation = nil
         let committedNavigation = committedNavigationCount
-        Task { @MainActor [weak self, weak webView] in
-            guard let self, let webView else { return }
-            let documentTitle = try? await webView.evaluateJavaScript("document.title") as? String
-            // A move within the document while its title was read, such as a
-            // script router's first `replaceState`, belongs to this load,
-            // which finishes where the document is now.
-            guard self.activeNavigation == nil,
+        let finish: @MainActor (String?) -> Void = { [weak self, weak webView] title in
+            guard let self, let webView,
+                self.activeNavigation == nil,
                 self.committedNavigationCount == committedNavigation,
                 let finishedURL = webView.url
             else { return }
-            let title = documentTitle?.isEmpty == false ? documentTitle : webView.title
             self.completedNavigationCount += 1
             // The page keeps a clear under-page colour until its first load
             // finishes, so it follows the count once the count has moved.
             self.updateUnderPageBackground()
             self.webKitAdapter?.reporter?.finished(finishedURL, title: title)
+        }
+        if let cachedTitle = webView.title, !cachedTitle.isEmpty {
+            finish(cachedTitle)
+        } else {
+            Task { @MainActor [weak self, weak webView] in
+                guard let self, let webView else { return }
+                let documentTitle = try? await webView.evaluateJavaScript("document.title") as? String
+                // A move within the document while its title was read, such as a
+                // script router's first `replaceState`, belongs to this load,
+                // which finishes where the document is now.
+                guard self.activeNavigation == nil,
+                    self.committedNavigationCount == committedNavigation
+                else { return }
+                finish(documentTitle?.isEmpty == false ? documentTitle : webView.title)
+            }
         }
         mediaSessionCoordinator?.didFinishNavigation()
         refreshFavicon()
@@ -295,7 +339,9 @@ extension BrowserPage: WKNavigationDelegate {
         withError error: any Error
     ) {
         webKitAdapter?.webKitPage.engine.cancelPendingRestoreReload()
+        webKitAdapter?.webKitPage.engine.clearAppInitiatedRedirect(for: navigation)
         if isCurrentNavigation(navigation) {
+            navigationHistory.clearPendingLink()
             linkHover?.didFailNavigation()
             linkDrag?.didFinishNavigation()
         }
@@ -313,7 +359,9 @@ extension BrowserPage: WKNavigationDelegate {
         withError error: any Error
     ) {
         webKitAdapter?.webKitPage.engine.cancelPendingRestoreReload()
+        webKitAdapter?.webKitPage.engine.clearAppInitiatedRedirect(for: navigation)
         if isCurrentNavigation(navigation) {
+            navigationHistory.clearPendingLink()
             linkHover?.didFailNavigation()
             linkDrag?.didFinishNavigation()
         }

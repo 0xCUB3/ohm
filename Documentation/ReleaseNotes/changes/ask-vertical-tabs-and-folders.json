@@ -1,0 +1,29 @@
+{
+  "entries": [
+    {
+      "id": "ask-fits-vertical-tabs",
+      "category": "fixed",
+      "message": "Ask fits the window with vertical tabs, in its own tab and beside a page.",
+      "platforms": [
+        "mac"
+      ]
+    },
+    {
+      "id": "linked-mac-folders-like-finder",
+      "category": "improved",
+      "message": "Choosing a folder on a linked Mac works like the Open window on Mac and like Files on iPhone and iPad.",
+      "platforms": [
+        "mac",
+        "ios"
+      ]
+    },
+    {
+      "id": "settled-chats-open-smoothly",
+      "category": "fixed",
+      "message": "Settled chats open and close smoothly in Ask’s chat list.",
+      "platforms": [
+        "mac"
+      ]
+    }
+  ]
+}

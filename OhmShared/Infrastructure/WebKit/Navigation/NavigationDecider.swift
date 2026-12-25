@@ -11,17 +11,20 @@ final class BrowserNavigationDecider {
             url: action.request.url,
             hasTargetFrame: action.targetFrame != nil,
             shouldPerformDownload: action.shouldPerformDownload,
-            isAppInitiated: isAppInitiated
+            isAppInitiated: isAppInitiated,
+            navigationType: action.navigationType
         )
     }
 
     nonisolated static func decidePolicy(
         canShowMIMEType: Bool,
-        response: URLResponse? = nil
+        response: URLResponse? = nil,
+        isForMainFrame: Bool = true
     ) -> WKNavigationResponsePolicy {
         switch BrowserNavigationResponseIntent.classify(
             canShowMIMEType: canShowMIMEType,
-            response: response
+            response: response,
+            isForMainFrame: isForMainFrame
         ) {
         case .display:
             .allow

@@ -1,0 +1,94 @@
+{
+  "entries": [
+    {
+      "id": "computer-use-native-mark",
+      "category": "improved",
+      "message": "While an agent uses one of your apps, macOS itself marks the window with its purple sharing button, which also stops the agent. Ohm no longer puts a bar over your screen.",
+      "platforms": ["mac"]
+    },
+    {
+      "id": "computer-use-quicker-surer",
+      "category": "improved",
+      "message": "Agents use your apps in fewer steps: an app opens by itself, typing reaches apps that read one letter at a time, and each action answers with what is on screen.",
+      "platforms": ["mac"]
+    },
+    {
+      "id": "codex-chats-fewer-turns",
+      "category": "improved",
+      "message": "Chats with Codex reach Ohm’s tools directly, which makes them quicker and uses less of your plan.",
+      "platforms": ["mac"]
+    },
+    {
+      "id": "closed-tab-not-private",
+      "category": "fixed",
+      "message": "An agent whose attached tab was closed opens the page again instead of being told that it is private.",
+      "platforms": ["mac"]
+    },
+    {
+      "id": "every-counted-chat-in-reach",
+      "category": "fixed",
+      "message": "Chats from a Space you deleted show on your other devices, and unread chats of other Spaces are listed, so every chat the badge counts can be opened.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "linked-macs-list-each-others-chats",
+      "category": "new",
+      "message": "Linked Macs list each other’s chats, so you can read and continue them from either one.",
+      "platforms": ["mac"]
+    },
+    {
+      "id": "settled-chat-stays-in-sight",
+      "category": "improved",
+      "message": "A settled chat you open shows in the chat list while the Settled section is closed.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "ipad-compact-tabs",
+      "category": "new",
+      "message": "iPad has compact tabs, which share the toolbar with the address. Choose them in Settings, General, Tab layout.",
+      "platforms": ["ios"]
+    },
+    {
+      "id": "ipad-address-in-place",
+      "category": "improved",
+      "message": "On iPad the address opens where it is, with suggestions under it, new tabs open at the end of the row, and the toolbar holds still.",
+      "platforms": ["ios"]
+    },
+    {
+      "id": "ipad-ask-beside-chats",
+      "category": "improved",
+      "message": "Ask on iPad opens beside your chats in one tap, with the page you were on attached and everything a prompt goes with in one card.",
+      "platforms": ["ios"]
+    },
+    {
+      "id": "ios-saved-logins-over-keyboard",
+      "category": "fixed",
+      "message": "Your saved passwords and codes for a site show above the keyboard on iPhone and iPad.",
+      "platforms": ["ios"]
+    },
+    {
+      "id": "choose-any-mac-folder",
+      "category": "new",
+      "message": "Choose any folder on a linked Mac for a chat, or make a new one, from your iPhone, iPad or another Mac.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "agents-open-apps-and-sign-in",
+      "category": "fixed",
+      "message": "Agents no longer give up on an app that isn’t open, or on a page they need to sign in to.",
+      "platforms": ["mac"]
+    },
+    {
+      "id": "computer-use-writes-in-mail",
+      "category": "fixed",
+      "message": "Agents write whole messages in Mail and other rich text editors, not only the first line.",
+      "platforms": ["mac"]
+    },
+    {
+      "id": "codex-chats-answer-sooner",
+      "category": "improved",
+      "message": "Codex chats answer sooner: they use its fast level, and a chat whose folder keeps notes no longer starts Codex over with every message.",
+      "platforms": ["mac"]
+    }
+  ]
+}

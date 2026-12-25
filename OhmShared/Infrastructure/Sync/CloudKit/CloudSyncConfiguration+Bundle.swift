@@ -17,7 +17,7 @@ extension BrowserCloudSyncConfiguration {
 
     private static func isGranted(_ identifier: String) -> Bool {
         #if os(macOS)
-            let key = "com.apple.developer.icloud-container-identifiers" as CFString
+            let key = CloudKitBrowserCloudSyncRemoteService.containerEntitlementName as CFString
             guard let task = SecTaskCreateFromSelf(nil) else { return false }
             return (SecTaskCopyValueForEntitlement(task, key, nil) as? [String])?.contains(identifier) == true
         #else

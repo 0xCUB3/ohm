@@ -98,14 +98,20 @@ public sealed class ContentFilterTests {
 
     [Fact]
     public void ContentRulesKeepExceptionsApartFromTheRulesTheyUndo() {
-        var rules = ContentRulesFor(["||track.example^\nnews.example##.sponsored", "@@||track.example/ok^"]);
-        static string Action(string rule) => JsonNode.Parse(rule)!["action"]!["type"]!.GetValue<string>();
+        static string Action(ReadOnlySpan<byte> rule) => JsonNode.Parse(rule)!["action"]!["type"]!.GetValue<string>();
+        var actions = WithContentRules(["||track.example^\nnews.example##.sponsored", "@@||track.example/ok^"], (json, rules) => {
+            var blocking = new List<string>();
+            var exceptions = new List<string>();
+            foreach (var range in rules.Rules) blocking.Add(Action(json[range]));
+            foreach (var range in rules.Exceptions) exceptions.Add(Action(json[range]));
+            return (blocking, exceptions);
+        });
 
-        Assert.Contains(rules.Rules, rule => Action(rule) == "block");
-        Assert.Contains(rules.Rules, rule => Action(rule) == "css-display-none");
-        Assert.NotEmpty(rules.Exceptions);
-        Assert.All(rules.Exceptions, rule => Assert.Equal("ignore-previous-rules", Action(rule)));
-        Assert.DoesNotContain(rules.Rules, rule => Action(rule) == "ignore-previous-rules");
+        Assert.Contains("block", actions.blocking);
+        Assert.Contains("css-display-none", actions.blocking);
+        Assert.NotEmpty(actions.exceptions);
+        Assert.All(actions.exceptions, action => Assert.Equal("ignore-previous-rules", action));
+        Assert.DoesNotContain("ignore-previous-rules", actions.blocking);
     }
 
     [Fact]

@@ -76,16 +76,12 @@ struct OrbitAskTableView: View {
         let alignment = column < alignments.count ? alignments[column] : .leading
         return Group {
             if isPicture {
-                // A picture is drawn without the system's text views.
-                BrowserAskRichParagraph(
-                    text: text, font: metrics.font.weight(place.row == 0 ? .semibold : .regular),
-                    mathFontSize: metrics.mathSize
-                )
-                .lineSpacing(metrics.lineSpacing)
-                .multilineTextAlignment(alignment.textAlignment)
+                richCell(text, row: place.row, alignment: alignment)
             } else if let pictures = BrowserAskMathParser.pictures(in: text) {
                 // Its row and column say what it is of.
                 OrbitAskPicturesView(pictures: pictures, isInTable: true).frame(minWidth: 140)
+            } else if found.words.isEmpty {
+                richCell(text, row: place.row, alignment: alignment).textSelection(.enabled)
             } else {
                 OrbitAskText(
                     parts: [prose.cell(text, isHeader: place.row == 0, alignment: alignment.nsAlignment)], shape: .hug,
@@ -103,6 +99,15 @@ struct OrbitAskTableView: View {
             alignment: Alignment(horizontal: alignment.horizontalAlignment, vertical: .top)
         )
         .gridColumnAlignment(alignment.horizontalAlignment)
+    }
+
+    private func richCell(_ text: String, row: Int, alignment: BrowserAskMathParser.TableAlignment) -> some View {
+        BrowserAskRichParagraph(
+            text: text, font: metrics.font.weight(row == 0 ? .semibold : .regular),
+            mathFontSize: metrics.mathSize
+        )
+        .lineSpacing(metrics.lineSpacing)
+        .multilineTextAlignment(alignment.textAlignment)
     }
 
     /// Columns with pictures share the room.

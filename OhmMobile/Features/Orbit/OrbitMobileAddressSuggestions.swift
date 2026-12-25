@@ -1,8 +1,7 @@
 import SwiftUI
 import UIKit
 
-/// What the address field offers for the words in it, and what choosing one
-/// does.
+/// Address field suggestions, inline completion, and row actions.
 @MainActor
 struct OrbitMobileAddressSuggestions {
     // MARK: - Types
@@ -19,7 +18,6 @@ struct OrbitMobileAddressSuggestions {
     struct Section: Identifiable {
         let title: String
         let rows: [Row]
-
         var id: String { title }
     }
 
@@ -31,41 +29,40 @@ struct OrbitMobileAddressSuggestions {
 
     let model: MobileBrowserRootModel
     let engine: OrbitPaletteSearchEngine
+    let completes: Bool
     let supportsSplit: Bool
     let toggleLayout: (() -> Void)?
     let togglePrivateBrowsing: () -> Void
-
     private var browser: BrowserStore { model.browser }
     private var pages: MobileBrowserPageStore { model.pages }
     private var text: String { model.presentation.search?.text ?? "" }
     private var trimmedText: String { text.trimmingCharacters(in: .whitespacesAndNewlines) }
     private var canAsk: Bool { model.presentation.conversation != nil }
-
-    /// Whether the words are something to look up rather than the address
-    /// the field opened with.
     var isSearching: Bool { model.presentation.search?.typed != nil && !trimmedText.isEmpty }
 
-    var sections: [Section] {
-        guard !model.selectedSpaceIsLocked, isSearching else { return [] }
-        if trimmedText.hasPrefix("?"), canAsk { return [question] }
-        let sections = trimmedText.hasPrefix(">") ? [commands] : searchSections
-        return sections.filter { !$0.rows.isEmpty }
+    var completion: AddressCompletion? {
+        guard completes, isSearching, !model.selectedSpaceIsLocked, let space = browser.shownSpace else { return nil }
+        if let found = engine.inlineCompletion, !found.suffix.isEmpty, found.typed.lowercased() == text.lowercased() {
+            return found
+        }
+        return OrbitPaletteCompletionHelper.inlineCompletion(
+            for: text, historyURLs: space.groupHistory.map(\.url), tabURLs: space.tabs.models.compactMap(\.url))
     }
 
-    /// A question mark first asks instead of searching.
+    func sections(with completion: AddressCompletion?) -> [Section] {
+        guard !model.selectedSpaceIsLocked, isSearching else { return [] }
+        if trimmedText.hasPrefix("?"), canAsk { return [question] }
+        return (trimmedText.hasPrefix(">") ? [commands] : searchSections(with: completion)).filter { !$0.rows.isEmpty }
+    }
+
     private var question: Section {
         let prompt = trimmedText.dropFirst().trimmingCharacters(in: .whitespaces)
         let title = prompt.isEmpty ? String(localized: "Ask Ohm") : String(localized: "Ask “\(prompt)”")
         return Section(
             title: String(localized: "Ask"),
-            rows: [
-                Row(id: "ask", symbol: "sparkles", title: title) {
-                    model.ask(prompt)
-                }
-            ])
+            rows: [Row(id: "ask", symbol: "sparkles", title: title) { model.ask(prompt) }])
     }
 
-    /// Where the words are typed, which what ranks for them holds to.
     private var origin: PaletteOrigin? {
         browser.shownSpace.map {
             PaletteOrigin(
@@ -74,32 +71,38 @@ struct OrbitMobileAddressSuggestions {
         }
     }
 
-    private var searchSections: [Section] {
+    private func searchSections(with completion: AddressCompletion?) -> [Section] {
         guard let origin else { return [] }
         let raw = trimmedText
+        let (spaces, shownSpace) = (browser.spaceModels, browser.shownSpace)
         let items = engine.mappedNavigationItems(
-            for: text, origin: origin, favicons: browser.core.state.favicons, includeFolders: false, limit: 12
-        )
-        .filter {
-            $0.isAllowed(
-                spaces: browser.spaceModels, shownSpace: browser.shownSpace,
-                isSpaceLocked: model.spaceAccess.isLocked)
-        }
-        let library = items.filter(\.isInLibrary)
-        // The first row already opens or searches for the words themselves.
-        let guesses = items.filter { !$0.isInLibrary && $0.kind != .search && $0.kind != .openAddress }
-
-        var suggestions = [
-            Row(id: "typed", symbol: Self.looksLikeAddress(raw) ? "globe" : "magnifyingglass", title: raw) {
-                model.send(.submit)
+            for: text, origin: origin, favicons: browser.core.state.favicons, includeFolders: false, limit: 12)
+        var library: [OrbitPaletteNavigationItem] = []
+        var guesses: [OrbitPaletteNavigationItem] = []
+        for item in items
+        where item.isAllowed(spaces: spaces, shownSpace: shownSpace, isSpaceLocked: model.spaceAccess.isLocked) {
+            if item.isInLibrary {
+                library.append(item)
+            } else if item.kind != .search && item.kind != .openAddress {
+                guesses.append(item)
             }
+        }
+        let isAddress = Self.looksLikeAddress(raw)
+        var suggestions = [
+            Row(id: "typed", symbol: isAddress ? "globe" : "magnifyingglass", title: raw) { model.send(.submit) }
         ]
+        if let completion {
+            let address = completion.typed + completion.suffix
+            let known = library.first { $0.subtitle.map { address.hasPrefix($0) } == true }
+            suggestions.insert(
+                Row(id: "completion", symbol: "globe", title: address, faviconData: known?.faviconData) {
+                    perform(.openAddress(completion.accepted))
+                }, at: 0)
+        }
         suggestions += guesses.prefix(Self.sectionLimit - 1).map(row(from:))
-        if canAsk, !Self.looksLikeAddress(raw) {
+        if canAsk, !isAddress {
             suggestions.append(
-                Row(id: "ask", symbol: "sparkles", title: String(localized: "Ask “\(raw)”")) {
-                    model.ask(raw)
-                })
+                Row(id: "ask", symbol: "sparkles", title: String(localized: "Ask “\(raw)”")) { model.ask(raw) })
         }
         return [
             Section(title: String(localized: "Suggestions"), rows: suggestions),
@@ -121,29 +124,24 @@ struct OrbitMobileAddressSuggestions {
     func refresh() {
         guard isSearching, !trimmedText.hasPrefix(">"), !trimmedText.hasPrefix("?"), !model.selectedSpaceIsLocked,
             let origin
-        else {
-            engine.clear()
-            return
-        }
+        else { return engine.clear() }
         engine.query(
-            text: text, origin: origin, core: browser.core, allowsCompletion: false,
+            text: text, origin: origin, core: browser.core, allowsCompletion: true,
             allowsRemoteSuggestions: !browser.isPrivateBrowsing)
     }
 
     private static func looksLikeAddress(_ input: String) -> Bool {
         guard !input.contains(" ") else { return false }
         let lower = input.lowercased()
-        if lower.hasPrefix("http://") || lower.hasPrefix("https://") || lower.hasPrefix("localhost") { return true }
-        return input.contains(".") && !input.hasPrefix(".") && !input.hasSuffix(".")
+        return lower.hasPrefix("http://") || lower.hasPrefix("https://") || lower.hasPrefix("localhost")
+            || (input.contains(".") && !input.hasPrefix(".") && !input.hasSuffix("."))
     }
 
     // MARK: - Actions - Rows
 
     private func row(from item: OrbitPaletteNavigationItem) -> Row {
-        Row(
-            id: item.id, symbol: item.symbol, title: item.title, subtitle: item.subtitle,
-            faviconData: item.faviconData
-        ) { perform(item.action) }
+        Row(id: item.id, symbol: item.symbol, title: item.title, subtitle: item.subtitle, faviconData: item.faviconData)
+        { perform(item.action) }
     }
 
     private func findRow(_ query: String) -> [Row] {
@@ -156,13 +154,18 @@ struct OrbitMobileAddressSuggestions {
     }
 
     private var commandRows: [Row] {
+        func cmd(_ id: String, _ symbol: String, _ title: String, _ action: @escaping @MainActor () -> Void) -> Row {
+            Row(id: id, symbol: symbol, title: title) {
+                model.send(.close)
+                action()
+            }
+        }
         var rows: [Row] = []
         if let space = browser.shownSpace, let page = model.selectedPage,
             let blocking = SiteContentBlockingSwitch(core: browser.core, spaceID: space.id, url: page.live.documentURL)
         {
             rows.append(
-                Row(id: "blocking", symbol: blocking.menuSystemImage, title: blocking.menuTitle) {
-                    model.send(.close)
+                cmd("blocking", blocking.menuSystemImage, blocking.menuTitle) {
                     Task { await model.toggleAdBlocker(blocking) }
                 })
             if model.canHideElements {
@@ -183,49 +186,32 @@ struct OrbitMobileAddressSuggestions {
         }
         if supportsSplit, browser.allows(.separateSplitTabs), let tabID = browser.shownTab?.id {
             rows.append(
-                Row(id: "separate", symbol: "rectangle.split.2x1.slash", title: String(localized: "Separate Tabs")) {
-                    model.send(.close)
+                cmd("separate", "rectangle.split.2x1.slash", String(localized: "Separate Tabs")) {
                     model.separateSplit(containing: tabID)
                 })
         }
         if let toggleLayout {
-            rows.append(
-                Row(id: "layout", symbol: "sidebar.left", title: String(localized: "Toggle Topbar / Sidebar")) {
-                    model.send(.close)
-                    toggleLayout()
-                })
+            rows.append(cmd("layout", "sidebar.left", String(localized: "Toggle Topbar / Sidebar")) { toggleLayout() })
         }
         if let page = model.selectedPage {
             rows.append(
                 Row(id: "find", symbol: "text.page.badge.magnifyingglass", title: String(localized: "Find on Page")) {
                     model.findOnPage()
                 })
-            rows.append(
-                Row(id: "reload", symbol: "arrow.clockwise", title: String(localized: "Reload Page")) {
-                    model.send(.close)
-                    page.reload()
-                })
+            rows.append(cmd("reload", "arrow.clockwise", String(localized: "Reload Page")) { page.reload() })
         }
         for space in browser.spaceModels where space.id != browser.selectedSpaceID {
             rows.append(
-                Row(
-                    id: "space-\(space.id)",
-                    symbol: OrbitSpacePicker.symbolName(for: space, isLocked: model.spaceAccess.isLocked(space)),
-                    title: String(localized: "Switch Space: \(space.settings.name)")
-                ) {
-                    model.send(.close)
-                    model.selectSpace(space.id)
-                })
+                cmd(
+                    "space-\(space.id)",
+                    OrbitSpacePicker.symbolName(for: space, isLocked: model.spaceAccess.isLocked(space)),
+                    String(localized: "Switch Space: \(space.settings.name)")
+                ) { model.selectSpace(space.id) })
         }
-        rows.append(
-            Row(
-                id: "private", symbol: "hand.raised",
-                title: browser.isPrivateBrowsing
-                    ? String(localized: "Exit Private Browsing") : String(localized: "Private Browsing")
-            ) {
-                model.send(.close)
-                togglePrivateBrowsing()
-            })
+        let privateTitle =
+            browser.isPrivateBrowsing
+            ? String(localized: "Exit Private Browsing") : String(localized: "Private Browsing")
+        rows.append(cmd("private", "hand.raised", privateTitle) { togglePrivateBrowsing() })
         return rows
     }
 
@@ -238,12 +224,9 @@ struct OrbitMobileAddressSuggestions {
             UINotificationFeedbackGenerator().notificationOccurred(.success)
             pages.notices.show(.copied)
             model.send(.close)
-        case .switchToTab(let tabID):
-            showTab(tabID)
-        case .switchToSpace(let spaceID, let commit):
-            commitPick(commit, leavingFor: spaceID)
-        case .commitDirect(let commit):
-            commitPick(commit)
+        case .switchToTab(let tabID): showTab(tabID)
+        case .switchToSpace(let spaceID, let commit): commitPick(commit, leavingFor: spaceID)
+        case .commitDirect(let commit): commitPick(commit)
         case .commitPick(let commit, _):
             commitPick(
                 CommitPalettePick(
@@ -256,17 +239,11 @@ struct OrbitMobileAddressSuggestions {
         }
     }
 
-    /// Sends a pick the core ranked, while it still answers the words, tab
-    /// and Space it was ranked for.
     private func commitPick(_ commit: CommitPalettePick, leavingFor spaceID: UUID? = nil) {
         guard !isLocked(commit.origin.spaceID), spaceID.map(isLocked) != true,
             commit.origin.spaceID == browser.selectedSpaceID,
-            spaceID != nil || commit.origin.tabID == browser.shownTab?.id,
-            commit.text == text
-        else {
-            model.send(.close)
-            return
-        }
+            spaceID != nil || commit.origin.tabID == browser.shownTab?.id, commit.text == text
+        else { return model.send(.close) }
         model.send(.opened)
         guard (try? browser.core.send(commit)) != nil else { return }
         pages.select()
@@ -289,9 +266,10 @@ struct OrbitMobileAddressSuggestions {
 }
 
 extension OrbitPaletteNavigationItem {
-    /// Whether it is something this browser already has, not a guess at what
-    /// the words mean.
     fileprivate var isInLibrary: Bool {
-        [.history, .tab, .pinnedTab, .savedTab, .archivedTab, .space].contains(kind)
+        switch kind {
+        case .history, .tab, .pinnedTab, .savedTab, .archivedTab, .space: true
+        default: false
+        }
     }
 }

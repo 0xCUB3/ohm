@@ -1,1 +1,1 @@
-Forget a Sovereign Memory note by `id` (requires approval).
+Forget a Sovereign Memory note by `id` (needs approval).

@@ -18,21 +18,39 @@ struct MemoryJSONLFile: Sendable {
         return data.split(separator: 0x0A).map { Data($0) }
     }
 
+    static func makeEncoder(withoutEscapingSlashes: Bool = true) -> JSONEncoder {
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        encoder.outputFormatting =
+            withoutEscapingSlashes ? [.sortedKeys, .withoutEscapingSlashes] : [.sortedKeys]
+        return encoder
+    }
+
+    static func makeDecoder() -> JSONDecoder {
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        return decoder
+    }
+
     func append(_ line: Data) throws {
         try prepareDirectory()
         let fd = open(url.path, O_WRONLY | O_APPEND | O_CREAT | O_NOFOLLOW, 0o600)
         guard fd >= 0 else { throw MemoryVaultError.invalidRelativePath(url.path) }
         defer { Darwin.close(fd) }
-        let payload = line + Data([0x0A])
+        var payload = Data(capacity: line.count + 1)
+        payload.append(line)
+        payload.append(0x0A)
         let written = payload.withUnsafeBytes { Darwin.write(fd, $0.baseAddress, $0.count) }
         guard written == payload.count else { throw CocoaError(.fileWriteUnknown) }
     }
 
     func rewrite(_ lines: [Data]) throws {
         try prepareDirectory()
-        let payload = lines.reduce(into: Data()) {
-            $0.append($1)
-            $0.append(0x0A)
+        let totalBytes = lines.reduce(0) { $0 + $1.count + 1 }
+        var payload = Data(capacity: totalBytes)
+        for line in lines {
+            payload.append(line)
+            payload.append(0x0A)
         }
         try payload.write(to: url, options: [.atomic])
     }
@@ -87,8 +105,7 @@ struct MemoryApprovalLedger: Sendable {
         guard current != loadedStamp || (current == nil && lineCount > 0) else { return }
         digests = [:]
         lineCount = 0
-        let decoder = JSONDecoder()
-        decoder.dateDecodingStrategy = .iso8601
+        let decoder = MemoryJSONLFile.makeDecoder()
         for data in try file.readLines() {
             guard let line = try? decoder.decode(Line.self, from: data) else { continue }
             digests[line.key] = line.digest
@@ -108,9 +125,7 @@ struct MemoryApprovalLedger: Sendable {
 
     private mutating func record(_ line: Line) throws {
         try refreshIfChanged()
-        let encoder = JSONEncoder()
-        encoder.dateEncodingStrategy = .iso8601
-        encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+        let encoder = MemoryJSONLFile.makeEncoder()
         try file.append(try encoder.encode(line))
         digests[line.key] = line.digest
         lineCount += 1

@@ -63,15 +63,3 @@ extension BrowserPageAutofill {
     /// The page's own icon, already loaded for its tab.
     var siteIcon: NSImage? { page?.faviconData.flatMap(NSImage.init(data:)) }
 }
-
-// MARK: - Actions - Filling
-
-extension BrowserPageAutofill {
-    /// The live request for `request`'s form, once the person proved who they
-    /// are where Safari asks.
-    func proven(_ request: BrowserCredentialFillRequest) async throws -> BrowserCredentialFillRequest {
-        try await liveRequest(
-            after: request, formID: page?.credentialState.fillTarget(for: request.id)?.formID,
-            asking: String(localized: "fill your sign-in for \(request.origin.host)"), with: authenticator)
-    }
-}

@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 
 // MARK: - Types
 
@@ -14,6 +15,7 @@ struct BrowserFaviconFallbackRequestLease: Sendable {
 
 actor BrowserFaviconFallbackLoader {
     static let shared = BrowserFaviconFallbackLoader()
+    private static let isLoaded = Mutex(false)
     private static let maximumCachedByteCount = 4 * 1_024 * 1_024
     private static let maximumMissingCount = 256
     private let downloadData: @Sendable (URL) async -> Data?
@@ -31,6 +33,20 @@ actor BrowserFaviconFallbackLoader {
         }
     ) {
         downloadData = download
+        Self.isLoaded.withLock { $0 = true }
+    }
+
+    /// Drops cached fallback favicon bytes under critical memory pressure.
+    func relieveMemoryPressure() {
+        cachedData.removeAll()
+        cacheRecency.removeAll()
+        cachedByteCount = 0
+    }
+
+    /// Relieves memory pressure without instantiating the loader if unused.
+    static func relieveMemoryPressureIfLoaded() async {
+        guard isLoaded.withLock({ $0 }) else { return }
+        await shared.relieveMemoryPressure()
     }
 
     func data(for pageURL: URL, profileID: UUID) async -> Data? {

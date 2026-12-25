@@ -1,1 +1,1 @@
-Read console log/warn/error entries from a tab (for localhost and web debugging).
+Read tab console logs/warnings/errors (localhost/web debug).

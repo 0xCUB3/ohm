@@ -31,34 +31,29 @@ struct OhmDaemonMain {
         }
 
         let printInvite = args.contains("--pair") || args.contains("--print-invite")
-        var hostNameOverride: String?
-        if let idx = args.firstIndex(of: "--name"), idx + 1 < args.count {
-            hostNameOverride = args[idx + 1]
-        }
-
+        let hostNameOverride = args.firstIndex(of: "--name").flatMap { $0 + 1 < args.count ? args[$0 + 1] : nil }
         let serviceManager = OhmServiceManager()
+
         // Refuse to clobber an already-running `ohmd`. If `--pair` was requested, ask the live daemon
         // to start a pairing ceremony over its local `0600` control socket instead.
         if let liveStatus = try? serviceManager.callControl(["action": "status"], timeoutSeconds: 2),
             liveStatus["ok"] as? Bool == true
         {
-            if printInvite {
-                do {
-                    let reply = try serviceManager.callControl(["action": "pair"], timeoutSeconds: 5)
-                    if reply["ok"] as? Bool == true {
-                        if let url = reply["url"] as? String { print("Invite link:  \(url)") }
-                        fflush(stdout)
-                        return
-                    }
-                    fputs("ohmd: pairing failed: \(reply["error"] as? String ?? "unknown error")\n", stderr)
-                } catch {
-                    fputs("ohmd: pairing request failed: \(error.localizedDescription)\n", stderr)
-                }
-                exit(1)
+            guard printInvite else {
+                log("already running\((liveStatus["pid"] as? Int).map { " (PID \($0))" } ?? "").")
+                return
             }
-            let pid = (liveStatus["pid"] as? Int).map { " (PID \($0))" } ?? ""
-            fputs("ohmd: already running\(pid).\n", stderr)
-            return
+            do {
+                let reply = try serviceManager.callControl(["action": "pair"], timeoutSeconds: 5)
+                if reply["ok"] as? Bool == true {
+                    printInviteURL(reply["url"] as? String)
+                    return
+                }
+                log("pairing failed: \(reply["error"] as? String ?? "unknown error")")
+            } catch {
+                log("pairing request failed: \(error.localizedDescription)")
+            }
+            exit(1)
         }
 
         let state = OhmDaemonState(hostNameOverride: hostNameOverride)
@@ -76,21 +71,19 @@ struct OhmDaemonMain {
 
         await server.register(
             TabsLinkCapability(
-                fetchShareableTabs: {
-                    Self.fetchLiveAppTabs()
-                },
-                onReceiveSharedTab: { request, _ in
-                    Self.openLiveAppTab(urlString: request.urlString)
-                }
-            )
-        )
+                fetchShareableTabs: { Self.fetchLiveAppTabs() },
+                onReceiveSharedTab: { request, _ in Self.openLiveAppTab(urlString: request.urlString) }))
 
         await server.register(
             AgentRelayCapability(
                 onListChatSessions: { RemoteChatList(await runner.listSessions()) },
-                onFetchChatSession: { id in await runner.fetchSession(id) },
+                onFetchChatSession: { await runner.fetchSession($0) },
                 onSendChatMessage: { request, _ in await runner.send(request) },
                 onStopChatSession: { id, turnID, _ in await runner.stop(id, turnID: turnID) },
+                onProvideRoutes: {
+                    let port = await server.waitUntilListeningPortReady(timeout: .seconds(1))
+                    return await TailscaleRouteDetector.buildHostRoutes(serviceName: identity.name, port: port)
+                },
                 onFetchProviderSettings: { forceRefresh in
                     await Task.detached(priority: .userInitiated) {
                         providerSettings.latestSnapshot(forceRefresh: forceRefresh).redactedForRemote()
@@ -99,14 +92,11 @@ struct OhmDaemonMain {
                 onUpdateProviderSettings: { patch, _ in
                     let localOnlyFields = patch.localOnlyRemoteFields
                     guard localOnlyFields.isEmpty else {
-                        fputs(
-                            "ohmd: rejected remote update to local-only fields: \(localOnlyFields.joined(separator: ", "))\n",
-                            stderr
-                        )
+                        log("rejected remote update to local-only fields: \(localOnlyFields.joined(separator: ", "))")
                         return nil
                     }
                     guard patch == patch.withoutPermissions else {
-                        fputs("ohmd: rejected remote update to permissions, which need Ohm open to allow\n", stderr)
+                        log("rejected remote update to permissions, which need Ohm open to allow")
                         return nil
                     }
                     do {
@@ -119,7 +109,7 @@ struct OhmDaemonMain {
                         }
                         return updated.redactedForRemote()
                     } catch {
-                        fputs("ohmd: failed to persist provider settings: \(error.localizedDescription)\n", stderr)
+                        log("failed to persist provider settings: \(error.localizedDescription)")
                         return nil
                     }
                 },
@@ -128,21 +118,12 @@ struct OhmDaemonMain {
             )
         )
 
-        await server.register(
-            ApprovalsLinkCapability { decision, _ in
-                await runner.answerApproval(decision)
-            }
-        )
-
+        await server.register(ApprovalsLinkCapability { decision, _ in await runner.answerApproval(decision) })
         await server.startHosting()
 
-        let pairedWatcher = PairedDevicesWatcher(
-            directoryURL: state.deviceLinkDir,
-            fileURL: state.pairedURL,
-            onChange: {
-                Task { await server.refreshPeers() }
-            }
-        )
+        let pairedWatcher = PairedDevicesWatcher(directoryURL: state.deviceLinkDir, fileURL: state.pairedURL) {
+            Task { await server.refreshPeers() }
+        }
         pairedWatcher.start()
 
         let controlServer = DaemonLocalControl(state: state, identity: identity, server: server)
@@ -150,54 +131,54 @@ struct OhmDaemonMain {
         do {
             try controlServer.start()
         } catch {
-            fputs("ohmd: failed to bind local control socket: \(error.localizedDescription)\n", stderr)
+            log("failed to bind local control socket: \(error.localizedDescription)")
             await server.stopHosting()
             exit(1)
         }
 
-        fputs("ohmd: hosting '\(identity.name)' (fp: \(identity.shortFingerprint))\n", stderr)
+        log("hosting '\(identity.name)' (fp: \(identity.shortFingerprint))")
 
         if printInvite {
             let port = await server.waitUntilListeningPortReady(timeout: .seconds(2))
             let routes = await TailscaleRouteDetector.buildHostRoutes(serviceName: identity.name, port: port)
-            let invite = await server.startPairingCeremony(routes: routes)
-            if let url = invite.toUniversalURL() {
-                print("Invite link:  \(url.absoluteString)")
-            }
-            fflush(stdout)
+            printInviteURL(await server.startPairingCeremony(routes: routes).toUniversalURL()?.absoluteString)
         }
 
-        // Retain signal sources for the entire lifetime of the daemon so SIGTERM / SIGINT
-        // cleanly shut down child harnesses, control socket, and Bonjour hosting.
-        signal(SIGTERM, SIG_IGN)
-        signal(SIGINT, SIG_IGN)
-        let sigterm = DispatchSource.makeSignalSource(signal: SIGTERM, queue: .global())
-        let sigint = DispatchSource.makeSignalSource(signal: SIGINT, queue: .global())
-        let resumed = Mutex(false)
-        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
-            let trigger: @Sendable () -> Void = {
-                let shouldResume = resumed.withLock { flag -> Bool in
-                    if flag { return false }
-                    flag = true
-                    return true
-                }
-                if shouldResume {
-                    continuation.resume()
-                }
-            }
-            sigterm.setEventHandler(handler: trigger)
-            sigint.setEventHandler(handler: trigger)
-            sigterm.resume()
-            sigint.resume()
-        }
-        sigterm.cancel()
-        sigint.cancel()
-
+        await waitForShutdownSignal()
         pairedWatcher.stop()
         controlServer.stop()
         await runner.shutdown()
         await server.stopHosting()
         SubprocessLifecycle.terminateAllTrackedProcessGroupsSynchronously()
+    }
+
+    static func log(_ message: String) { fputs("ohmd: \(message)\n", stderr) }
+
+    private static func printInviteURL(_ url: String?) {
+        if let url { print("Invite link:  \(url)") }
+        fflush(stdout)
+    }
+
+    /// Retain signal sources for the daemon's lifetime so SIGTERM / SIGINT shut down cleanly.
+    private static func waitForShutdownSignal() async {
+        signal(SIGTERM, SIG_IGN)
+        signal(SIGINT, SIG_IGN)
+        let sources = [SIGTERM, SIGINT].map { DispatchSource.makeSignalSource(signal: $0, queue: .global()) }
+        let resumed = Mutex(false)
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            let trigger: @Sendable () -> Void = {
+                let first = resumed.withLock { flag in
+                    defer { flag = true }
+                    return !flag
+                }
+                if first { continuation.resume() }
+            }
+            for source in sources {
+                source.setEventHandler(handler: trigger)
+                source.resume()
+            }
+        }
+        for source in sources { source.cancel() }
     }
 
     // MARK: - Live Ohm.app Bridge
@@ -218,43 +199,29 @@ struct OhmDaemonMain {
         let isActive: Bool
     }
 
+    private static func isHTTPURL(_ string: String) -> URL? {
+        guard let url = URL(string: string), let scheme = url.scheme?.lowercased(),
+            scheme == "http" || scheme == "https"
+        else { return nil }
+        return url
+    }
+
     private static func fetchLiveAppTabs() -> [ShareableTab] {
-        let client = OhmSocketClient(timeoutSeconds: 3)
-        guard let json = try? client.callTool("browser_tabs"),
-            let tabs = try? JSONDecoder().decode([DaemonLiveTabSummary].self, from: Data(json.utf8))
+        guard let json = try? OhmSocketClient(timeoutSeconds: 3).callTool("browser_tabs"),
+            let tabs = try? DeviceLinkCodec.decode([DaemonLiveTabSummary].self, from: Data(json.utf8))
         else { return [] }
-        return
-            tabs
-            .filter { !$0.isPrivate }
-            .compactMap { tab in
-                guard let copiedURLString = tab.copiedURLString,
-                    let url = URL(string: copiedURLString),
-                    let scheme = url.scheme?.lowercased(),
-                    scheme == "http" || scheme == "https"
-                else { return nil }
-                return ShareableTab(
-                    id: tab.id,
-                    spaceName: tab.spaceName ?? "",
-                    title: tab.title,
-                    urlString: url.absoluteString,
-                    isActive: tab.isActive
-                )
-            }
+        return tabs.compactMap { tab in
+            guard !tab.isPrivate, let url = tab.copiedURLString.flatMap(isHTTPURL) else { return nil }
+            return ShareableTab(
+                id: tab.id, spaceName: tab.spaceName ?? "", title: tab.title,
+                urlString: url.absoluteString, isActive: tab.isActive)
+        }
     }
 
     private static func openLiveAppTab(urlString: String) -> Bool {
-        guard let url = URL(string: urlString),
-            let scheme = url.scheme?.lowercased(),
-            scheme == "http" || scheme == "https"
-        else { return false }
-        let client = OhmSocketClient(timeoutSeconds: 5)
-        if (try? client.callTool(
-            "browser_open", arguments: ["url": url.absoluteString, "background": false, "returnSnapshot": false]))
-            != nil
-        {
-            return true
-        }
-        return false
+        guard let url = isHTTPURL(urlString) else { return false }
+        let args: [String: Any] = ["url": url.absoluteString, "background": false, "returnSnapshot": false]
+        return (try? OhmSocketClient(timeoutSeconds: 5).callTool("browser_open", arguments: args)) != nil
     }
 }
 
@@ -265,11 +232,13 @@ private actor OhmDaemonState {
     let deviceLinkDir: URL
     let pairedURL: URL
     private var devices: [LinkedDevice] = []
+    private var lastStamp: PairedArchiveStamp?
 
     init(hostNameOverride: String?) {
         self.hostNameOverride = hostNameOverride
         self.deviceLinkDir = DeviceLinkSharedStorage.directoryURL()
         self.pairedURL = DeviceLinkSharedStorage.pairedDevicesURL()
+        self.lastStamp = PairedArchiveStamp.read(path: pairedURL.path)
         self.devices = Self.readPaired(from: pairedURL)
     }
 
@@ -288,13 +257,20 @@ private actor OhmDaemonState {
     }
 
     func pairedDevices() -> [LinkedDevice] {
-        devices = Self.readPaired(from: pairedURL)
+        reloadIfChanged()
         return devices
     }
 
     func device(fingerprint: String) -> LinkedDevice? {
-        devices = Self.readPaired(from: pairedURL)
+        reloadIfChanged()
         return devices.first { $0.publicKeyFingerprint == fingerprint }
+    }
+
+    private func reloadIfChanged() {
+        let stamp = PairedArchiveStamp.read(path: pairedURL.path)
+        if stamp == lastStamp { return }
+        lastStamp = stamp
+        devices = stamp == nil ? [] : Self.readPaired(from: pairedURL)
     }
 
     func remember(_ device: LinkedDevice) {
@@ -303,33 +279,26 @@ private actor OhmDaemonState {
                 var current = try Self.readPairedOrThrowIfCorrupt(from: pairedURL)
                 current.removeAll { $0.id == device.id || $0.publicKeyFingerprint == device.publicKeyFingerprint }
                 current.insert(device, at: 0)
-                let encoder = JSONEncoder()
-                encoder.dateEncodingStrategy = .iso8601
-                let data = try encoder.encode(current)
+                let data = try DeviceLinkCodec.iso8601Encoder.encode(current)
                 try FileManager.default.createDirectory(at: deviceLinkDir, withIntermediateDirectories: true)
                 chmod(deviceLinkDir.path, 0o700)
                 try data.write(to: pairedURL, options: .atomic)
                 chmod(pairedURL.path, 0o600)
                 devices = current
+                lastStamp = PairedArchiveStamp.read(path: pairedURL.path)
             }
         } catch {
-            fputs("ohmd: failed to persist paired devices: \(error.localizedDescription)\n", stderr)
+            OhmDaemonMain.log("failed to persist paired devices: \(error.localizedDescription)")
         }
     }
 
     private static func readPaired(from url: URL) -> [LinkedDevice] {
-        guard let data = try? Data(contentsOf: url) else { return [] }
-        let decoder = JSONDecoder()
-        decoder.dateDecodingStrategy = .iso8601
-        return (try? decoder.decode([LinkedDevice].self, from: data)) ?? []
+        (try? readPairedOrThrowIfCorrupt(from: url)) ?? []
     }
 
     private static func readPairedOrThrowIfCorrupt(from url: URL) throws -> [LinkedDevice] {
         guard FileManager.default.fileExists(atPath: url.path) else { return [] }
-        let data = try Data(contentsOf: url)
-        let decoder = JSONDecoder()
-        decoder.dateDecodingStrategy = .iso8601
-        return try decoder.decode([LinkedDevice].self, from: data)
+        return try DeviceLinkCodec.iso8601Decoder.decode([LinkedDevice].self, from: try Data(contentsOf: url))
     }
 }
 
@@ -338,12 +307,7 @@ private actor OhmDaemonState {
 /// Observes `DeviceLink/paired.json` via its parent directory (so atomic renames keep firing)
 /// with a lightweight timer fallback when the directory doesn't exist yet.
 private final class PairedDevicesWatcher: @unchecked Sendable {
-    private struct FileStamp: Equatable {
-        let inode: ino_t
-        let size: off_t
-        let mtimeSec: Int
-        let mtimeNsec: Int
-    }
+    private static let fallbackBackoffSeconds: [Int] = [2, 5, 15, 30, 60]
 
     private let directoryURL: URL
     private let fileURL: URL
@@ -351,38 +315,60 @@ private final class PairedDevicesWatcher: @unchecked Sendable {
     private let queue = DispatchQueue(label: "app.ohm.ohmd.paired-watch")
     private var dirSource: DispatchSourceFileSystemObject?
     private var fallbackTimer: DispatchSourceTimer?
-    private var lastStamp: FileStamp?
+    private var fallbackStep = 0
+    private var lastStamp: PairedArchiveStamp?
     private var stopped = false
 
     init(directoryURL: URL, fileURL: URL, onChange: @escaping @Sendable () -> Void) {
         self.directoryURL = directoryURL
         self.fileURL = fileURL
         self.onChange = onChange
-        self.lastStamp = Self.readStamp(path: fileURL.path)
+        self.lastStamp = PairedArchiveStamp.read(path: fileURL.path)
     }
 
     func start() {
         queue.async { [weak self] in
             guard let self, !self.stopped else { return }
             self.installDirSourceIfNeeded()
-            let timer = DispatchSource.makeTimerSource(queue: self.queue)
-            timer.schedule(deadline: .now() + .seconds(2), repeating: .seconds(2), leeway: .milliseconds(500))
-            timer.setEventHandler { [weak self] in
-                self?.checkForChange()
-            }
-            self.fallbackTimer = timer
-            timer.resume()
+            self.updateFallbackTimer()
         }
     }
 
     func stop() {
         queue.sync {
             stopped = true
-            fallbackTimer?.cancel()
-            fallbackTimer = nil
+            cancelFallbackTimer()
             dirSource?.cancel()
             dirSource = nil
         }
+    }
+
+    private func updateFallbackTimer() {
+        guard dirSource == nil else {
+            fallbackStep = 0
+            cancelFallbackTimer()
+            return
+        }
+        guard !stopped else { return }
+        // Exponentially back off while the DeviceLink directory does not exist yet so idle `ohmd`
+        // stays near zero wakeups/min.
+        let delay = Self.fallbackBackoffSeconds[min(fallbackStep, Self.fallbackBackoffSeconds.count - 1)]
+        fallbackStep = min(fallbackStep + 1, Self.fallbackBackoffSeconds.count - 1)
+        let timer: DispatchSourceTimer
+        if let existing = fallbackTimer {
+            timer = existing
+        } else {
+            timer = DispatchSource.makeTimerSource(queue: queue)
+            timer.setEventHandler { [weak self] in self?.checkForChange() }
+            fallbackTimer = timer
+            timer.resume()
+        }
+        timer.schedule(deadline: .now() + .seconds(delay), leeway: .seconds(max(1, delay / 4)))
+    }
+
+    private func cancelFallbackTimer() {
+        fallbackTimer?.cancel()
+        fallbackTimer = nil
     }
 
     private func installDirSourceIfNeeded() {
@@ -390,10 +376,7 @@ private final class PairedDevicesWatcher: @unchecked Sendable {
         let fd = open(directoryURL.path, O_EVTONLY)
         guard fd >= 0 else { return }
         let source = DispatchSource.makeFileSystemObjectSource(
-            fileDescriptor: fd,
-            eventMask: [.write, .rename, .delete, .extend, .attrib],
-            queue: queue
-        )
+            fileDescriptor: fd, eventMask: [.write, .rename, .delete, .extend, .attrib], queue: queue)
         source.setEventHandler { [weak self, weak source] in
             guard let self else { return }
             if let flags = source?.data, flags.contains(.delete) || flags.contains(.rename) {
@@ -402,9 +385,7 @@ private final class PairedDevicesWatcher: @unchecked Sendable {
             }
             self.checkForChange()
         }
-        source.setCancelHandler {
-            close(fd)
-        }
+        source.setCancelHandler { close(fd) }
         dirSource = source
         source.resume()
     }
@@ -412,21 +393,11 @@ private final class PairedDevicesWatcher: @unchecked Sendable {
     private func checkForChange() {
         guard !stopped else { return }
         installDirSourceIfNeeded()
-        let current = Self.readStamp(path: fileURL.path)
+        updateFallbackTimer()
+        let current = PairedArchiveStamp.read(path: fileURL.path)
         guard current != lastStamp else { return }
         lastStamp = current
         onChange()
-    }
-
-    private static func readStamp(path: String) -> FileStamp? {
-        var st = stat()
-        guard stat(path, &st) == 0 else { return nil }
-        return FileStamp(
-            inode: st.st_ino,
-            size: st.st_size,
-            mtimeSec: st.st_mtimespec.tv_sec,
-            mtimeNsec: st.st_mtimespec.tv_nsec
-        )
     }
 }
 
@@ -449,6 +420,17 @@ private actor HeadlessAgentRunner {
         var providerID: String?
         var runtimeFingerprint: HarnessRuntimeFingerprint?
         var transport: (any HarnessTransport)?
+
+        mutating func refreshSummary(
+            preview: String, isRunning: Bool, modelLabel: String? = nil, workspacePath: String?? = nil
+        ) {
+            let wsPath = workspacePath ?? summary.workspacePath
+            summary = RemoteChatSessionSummary(
+                id: summary.id, title: summary.title, spaceName: summary.spaceName,
+                preview: String(preview.prefix(160)), modelLabel: modelLabel ?? summary.modelLabel,
+                workspaceName: wsPath.map { URL(fileURLWithPath: $0).lastPathComponent }, workspacePath: wsPath,
+                updatedAt: Date(), isRunning: isRunning, messageCount: messages.count)
+        }
     }
 
     private let server: DeviceLinkHostServer
@@ -473,19 +455,13 @@ private actor HeadlessAgentRunner {
         }
     }
 
-    func fetchSession(_ id: UUID) -> RemoteChatSessionDetail? {
-        guard let state = sessions[id] else { return nil }
-        return RemoteChatSessionDetail(session: state.summary, messages: state.messages).boundedForTransport()
-    }
+    func fetchSession(_ id: UUID) -> RemoteChatSessionDetail? { sessions[id].map(Self.detail(for:)) }
 
     func runOneShot(_ req: RemoteAskRequest) async -> RemoteAskResponse {
         let detail = await send(
             RemoteChatSendRequest(
-                prompt: req.prompt,
-                activeTabURL: req.activeTabURL,
-                activeTabTitle: req.activeTabTitle,
-                workspacePath: req.workspacePath
-            ))
+                prompt: req.prompt, activeTabURL: req.activeTabURL,
+                activeTabTitle: req.activeTabTitle, workspacePath: req.workspacePath))
         guard let detail else {
             return RemoteAskResponse(accepted: false, threadLabel: "", summary: "No CLI harness installed on this Mac")
         }
@@ -494,10 +470,10 @@ private actor HeadlessAgentRunner {
 
     func invalidateProvider(_ providerID: String) async {
         HarnessDiscovery.invalidateCache()
-        let matching = sessions.filter { $0.value.providerID == providerID }
-        for (sessionID, state) in matching {
-            guard state.activeTurnID == nil, let transport = state.transport else { continue }
-            guard sessions[sessionID]?.transport === transport else { continue }
+        for (sessionID, state) in sessions where state.providerID == providerID {
+            guard state.activeTurnID == nil, let transport = state.transport,
+                sessions[sessionID]?.transport === transport
+            else { continue }
             sessions[sessionID]?.transport = nil
             sessions[sessionID]?.runtimeFingerprint = nil
             await transport.stop()
@@ -507,10 +483,8 @@ private actor HeadlessAgentRunner {
     func answerApproval(_ decision: RemoteApprovalDecisionRequest) -> Bool {
         guard
             let result = approvalLedger.resolve(
-                approvalID: decision.approvalID,
-                approved: decision.approved,
-                isTurnActive: { sid, tid in self.sessions[sid]?.activeTurnID == tid }
-            )
+                approvalID: decision.approvalID, approved: decision.approved,
+                isTurnActive: { sid, tid in self.sessions[sid]?.activeTurnID == tid })
         else { return false }
         if result.answered, decision.approved, decision.always, let folder = askedFolders[decision.approvalID] {
             allowedFolders[result.sessionID, default: []].insert(folder)
@@ -520,53 +494,54 @@ private actor HeadlessAgentRunner {
         return result.answered
     }
 
-    func send(_ request: RemoteChatSendRequest) async -> RemoteChatSessionDetail? {
-        let clientTurnID: String? = {
-            guard let raw = request.turnID?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else {
-                return nil
+    private func preflightSend(
+        sessionID: UUID?, clientTurnID: String?
+    ) -> (blocked: Bool, duplicate: RemoteChatSessionDetail?) {
+        if let duplicate = duplicateSessionDetail(sessionID: sessionID, clientTurnID: clientTurnID) {
+            return (true, duplicate)
+        }
+        guard canAcceptTurn(for: sessionID) else {
+            OhmDaemonMain.log("rejected remote turn — concurrent turn limit (\(Self.maxConcurrentTurns)) reached")
+            return (true, nil)
+        }
+        return (false, nil)
+    }
+
+    private func resolveWorkspace(for request: RemoteChatSendRequest) -> (ok: Bool, path: String?) {
+        if request.clearWorkspace { return (true, nil) }
+        if let requested = request.workspacePath {
+            let clean = OhmWorkspaceService.validatedWorkspaceDirectory(requested)
+            return (clean != nil, clean)
+        }
+        if let stored = request.sessionID.flatMap({ sessions[$0]?.summary.workspacePath }) {
+            guard let clean = OhmWorkspaceService.validatedWorkspaceDirectory(stored) else {
+                OhmDaemonMain.log("rejected stored workspace path that failed revalidation: \(stored)")
+                return (false, nil)
             }
-            return raw
-        }()
-        if let duplicate = duplicateSessionDetail(sessionID: request.sessionID, clientTurnID: clientTurnID) {
-            return duplicate
+            return (true, clean)
         }
-        guard canAcceptTurn(for: request.sessionID) else {
-            fputs("ohmd: rejected remote turn — concurrent turn limit (\(Self.maxConcurrentTurns)) reached\n", stderr)
-            return nil
-        }
+        return (true, nil)
+    }
+
+    func send(_ request: RemoteChatSendRequest) async -> RemoteChatSessionDetail? {
+        let trimmedTurnID = request.turnID?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let clientTurnID = trimmedTurnID?.isEmpty == false ? trimmedTurnID : nil
+        let initialCheck = preflightSend(sessionID: request.sessionID, clientTurnID: clientTurnID)
+        if initialCheck.blocked { return initialCheck.duplicate }
 
         let settingsService = providerSettings
         let (config, enabled) = await Task.detached(priority: .userInitiated) {
             (settingsService.loadConfig(), settingsService.enabledHarnesses())
         }.value
-        if let duplicate = duplicateSessionDetail(sessionID: request.sessionID, clientTurnID: clientTurnID) {
-            return duplicate
-        }
-        guard canAcceptTurn(for: request.sessionID) else {
-            fputs("ohmd: rejected remote turn — concurrent turn limit (\(Self.maxConcurrentTurns)) reached\n", stderr)
-            return nil
-        }
+        let postCheck = preflightSend(sessionID: request.sessionID, clientTurnID: clientTurnID)
+        if postCheck.blocked { return postCheck.duplicate }
         guard let selected = pickHarness(from: enabled, defaultProviderID: config.defaultProviderID) else { return nil }
         let providerConfig = config.providers[selected.providerID]
         let nextFingerprint = selected.runtimeFingerprint(
-            credentialEpoch: ProviderAuthController.credentialEpoch(for: selected.providerID)
-        )
-
-        let validatedWorkspace: String?
-        if request.clearWorkspace {
-            validatedWorkspace = nil
-        } else if let requestedPath = request.workspacePath {
-            guard let clean = Self.validatedWorkspaceDirectory(requestedPath) else { return nil }
-            validatedWorkspace = clean
-        } else if let storedPath = request.sessionID.flatMap({ sessions[$0]?.summary.workspacePath }) {
-            guard let clean = Self.validatedWorkspaceDirectory(storedPath) else {
-                fputs("ohmd: rejected stored workspace path that failed revalidation: \(storedPath)\n", stderr)
-                return nil
-            }
-            validatedWorkspace = clean
-        } else {
-            validatedWorkspace = nil
-        }
+            credentialEpoch: ProviderAuthController.credentialEpoch(for: selected.providerID))
+        let workspace = resolveWorkspace(for: request)
+        guard workspace.ok else { return nil }
+        let validatedWorkspace = workspace.path
 
         let sessionID = request.sessionID ?? UUID()
         let turnID = UUID()
@@ -574,38 +549,32 @@ private actor HeadlessAgentRunner {
         let assistantMessageID = UUID()
         let now = Date()
 
-        let switchedProvider =
-            sessions[sessionID].map { $0.transport != nil && $0.providerID != selected.providerID } ?? false
-        let reusableTransport: (any HarnessTransport)? = {
-            guard let existing = sessions[sessionID],
-                existing.activeTurnID == nil,
-                let kept = existing.transport,
-                existing.providerID == selected.providerID,
-                existing.runtimeFingerprint == nextFingerprint
-            else { return nil }
-            return kept
-        }()
+        let existing = sessions[sessionID]
+        let switchedProvider = existing.map { $0.transport != nil && $0.providerID != selected.providerID } ?? false
+        let reusableTransport: (any HarnessTransport)? =
+            existing.flatMap {
+                $0.activeTurnID == nil && $0.providerID == selected.providerID
+                    && $0.runtimeFingerprint == nextFingerprint
+                    ? $0.transport : nil
+            }
 
         // Reserve turn ownership and clientTurnID synchronously BEFORE any transport teardown suspension
         // so duplicate retries hit deduplication and a racing `send` or `stop` cannot be clobbered on resume.
         let transportToStop: (any HarnessTransport)?
-        if var existing = sessions[sessionID] {
-            let oldTurnID = existing.activeTurnID
-            let oldTask = existing.task
-            let oldTransport = existing.transport
-            Self.recordClientTurnID(clientTurnID, in: &existing)
-            existing.activeTurnID = turnID
-            existing.activeTurnWireID = turnWireID
-            existing.task = nil
-            existing.nextSequence = 0
+        if var cur = existing {
+            let oldTurnID = cur.activeTurnID
+            let oldTask = cur.task
+            transportToStop = reusableTransport == nil ? cur.transport : nil
+            Self.recordClientTurnID(clientTurnID, in: &cur)
+            cur.activeTurnID = turnID
+            cur.activeTurnWireID = turnWireID
+            cur.task = nil
+            cur.nextSequence = 0
             if reusableTransport == nil {
-                transportToStop = oldTransport
-                existing.transport = nil
-                existing.runtimeFingerprint = nil
-            } else {
-                transportToStop = nil
+                cur.transport = nil
+                cur.runtimeFingerprint = nil
             }
-            sessions[sessionID] = existing
+            sessions[sessionID] = cur
             if let oldTurnID {
                 denyPendingApprovals(sessionID: sessionID, turnID: oldTurnID)
                 oldTask?.cancel()
@@ -620,9 +589,7 @@ private actor HeadlessAgentRunner {
         }
 
         let ohmPath = URL(fileURLWithPath: OhmCLIArgParser.currentExecutablePath())
-            .deletingLastPathComponent()
-            .appendingPathComponent("ohm")
-            .path
+            .deletingLastPathComponent().appendingPathComponent("ohm").path
         let transport =
             reusableTransport
             ?? selected.makeTransport(ohmBinaryPath: ohmPath, ohmMCPBaseArgs: ["mcp", "--chat", sessionID.uuidString])
@@ -631,37 +598,23 @@ private actor HeadlessAgentRunner {
             sessions[sessionID]
             ?? SessionState(
                 summary: RemoteChatSessionSummary(
-                    id: sessionID,
-                    title: String(request.prompt.prefix(64)),
-                    spaceName: "Headless",
-                    preview: "",
+                    id: sessionID, title: String(request.prompt.prefix(64)), spaceName: "Headless", preview: "",
                     modelLabel: selected.displayName,
                     workspaceName: validatedWorkspace.map { URL(fileURLWithPath: $0).lastPathComponent },
-                    workspacePath: validatedWorkspace,
-                    updatedAt: now,
-                    isRunning: true,
-                    messageCount: 0
-                ),
-                messages: []
-            )
+                    workspacePath: validatedWorkspace, updatedAt: now, isRunning: true, messageCount: 0),
+                messages: [])
 
         var effectivePrompt = request.prompt
         if switchedProvider {
-            let priorMessages = state.messages.map { msg in
+            let priorMessages = state.messages.map {
                 HarnessHandoffTurn(
-                    id: msg.id,
-                    role: msg.role == "user" ? .user : .assistant,
-                    text: msg.text,
-                    provider: msg.routeLabel,
-                    failed: msg.errorMessage != nil
-                )
+                    id: $0.id, role: $0.role == "user" ? .user : .assistant,
+                    text: $0.text, provider: $0.routeLabel, failed: $0.errorMessage != nil)
             }
             if let packet = OhmContextLayer.buildHandoffContext(
-                messages: priorMessages,
-                targetHarness: selected.displayName,
-                activeURLs: [request.activeTabURL].compactMap { $0 },
-                isPrivateSpace: false
-            ) {
+                messages: priorMessages, targetHarness: selected.displayName,
+                activeURLs: [request.activeTabURL].compactMap { $0 }, isPrivateSpace: false)
+            {
                 effectivePrompt = packet.wrapping(request.prompt)
             }
         }
@@ -669,21 +622,12 @@ private actor HeadlessAgentRunner {
         state.messages.append(RemoteChatMessage(id: UUID(), role: "user", text: request.prompt, timestamp: now))
         state.messages.append(
             RemoteChatMessage(
-                id: assistantMessageID, role: "assistant", text: "", timestamp: now, isStreaming: true,
-                routeLabel: selected.displayName))
+                id: assistantMessageID, role: "assistant", text: "", timestamp: now,
+                isStreaming: true, routeLabel: selected.displayName))
         Self.trimMessagesIfNeeded(in: &state)
-        state.summary = RemoteChatSessionSummary(
-            id: sessionID,
-            title: state.summary.title,
-            spaceName: state.summary.spaceName,
-            preview: String(state.summary.preview.prefix(160)),
-            modelLabel: selected.displayName,
-            workspaceName: validatedWorkspace.map { URL(fileURLWithPath: $0).lastPathComponent },
-            workspacePath: validatedWorkspace,
-            updatedAt: now,
-            isRunning: true,
-            messageCount: state.messages.count
-        )
+        state.refreshSummary(
+            preview: state.summary.preview, isRunning: true, modelLabel: selected.displayName,
+            workspacePath: .some(validatedWorkspace))
         state.activeTurnID = turnID
         state.activeTurnWireID = turnWireID
         Self.recordClientTurnID(clientTurnID, in: &state)
@@ -694,33 +638,22 @@ private actor HeadlessAgentRunner {
 
         let modelID = providerConfig?.defaultModelID
         let effort = providerConfig?.defaultEffortID.flatMap(HarnessReasoningEffort.init(rawValue:)) ?? .low
-        let task = Task<Void, Never> { [weak self] in
-            guard let self else { return }
-            await self.runTurn(
-                sessionID: sessionID,
-                turnID: turnID,
-                turnWireID: turnWireID,
-                assistantMessageID: assistantMessageID,
-                prompt: effectivePrompt,
-                modelID: modelID,
-                effort: effort,
-                workspacePath: validatedWorkspace,
-                takenOutPages: request.takenOutPages ?? [],
-                transport: transport
-            )
+        state.task = Task<Void, Never> { [weak self] in
+            await self?.runTurn(
+                sessionID: sessionID, turnID: turnID, turnWireID: turnWireID,
+                assistantMessageID: assistantMessageID, prompt: effectivePrompt, modelID: modelID,
+                effort: effort, workspacePath: validatedWorkspace,
+                takenOutPages: request.takenOutPages ?? [], transport: transport)
         }
-        state.task = task
         sessions[sessionID] = state
-        let detail = RemoteChatSessionDetail(session: state.summary, messages: state.messages).boundedForTransport()
+        let detail = Self.detail(for: state)
         await pruneSessionsIfNeeded()
         return detail
     }
 
     func stop(_ id: UUID, turnID: String? = nil) async -> Bool {
         guard var state = sessions[id] else { return false }
-        if let turnID, state.activeTurnWireID != turnID {
-            return true
-        }
+        if let turnID, state.activeTurnWireID != turnID { return true }
         let stoppedTurnID = state.activeTurnID
         let stoppedTurnWireID = state.activeTurnWireID
         let sequence = nextSequence(for: id, turnID: stoppedTurnID)
@@ -732,29 +665,18 @@ private actor HeadlessAgentRunner {
         state.transport = nil
         state.runtimeFingerprint = nil
         if let idx = state.messages.indices.last, state.messages[idx].role == "assistant" {
-            let cur = state.messages[idx]
-            state.messages[idx] = RemoteChatMessage(
-                id: cur.id, role: "assistant", text: cur.text, timestamp: cur.timestamp,
-                isStreaming: false, routeLabel: cur.routeLabel, wasStopped: true)
+            state.messages[idx] = state.messages[idx].replacing(isStreaming: false, wasStopped: true)
         }
-        state.summary = RemoteChatSessionSummary(
-            id: state.summary.id, title: state.summary.title, spaceName: state.summary.spaceName,
-            preview: String((state.messages.last?.text ?? "").prefix(160)), modelLabel: state.summary.modelLabel,
-            workspaceName: state.summary.workspaceName, workspacePath: state.summary.workspacePath,
-            updatedAt: Date(), isRunning: false, messageCount: state.messages.count)
+        state.refreshSummary(preview: state.messages.last?.text ?? "", isRunning: false)
         sessions[id] = state
         denyPendingApprovals(sessionID: id, turnID: stoppedTurnID)
-        if let transport {
-            await transport.stop()
-        }
+        await transport?.stop()
         await broadcast(.stopped, sessionID: id, turnWireID: stoppedTurnWireID, sequence: sequence)
         return true
     }
 
     func shutdown() async {
-        for id in Array(sessions.keys) {
-            _ = await stop(id)
-        }
+        for id in Array(sessions.keys) { _ = await stop(id) }
     }
 
     // MARK: - Turn Execution
@@ -804,6 +726,9 @@ private actor HeadlessAgentRunner {
             persistSession: true
         )
 
+        func sendEvent(_ event: RemoteAgentStreamEvent) async {
+            await emit(event, sessionID: sessionID, turnID: turnID, turnWireID: turnWireID)
+        }
         var accumulated = ""
         for await event in await transport.start(request: req) {
             if Task.isCancelled || sessions[sessionID]?.activeTurnID != turnID { break }
@@ -812,45 +737,35 @@ private actor HeadlessAgentRunner {
                 accumulated += chunk
                 updateAssistant(
                     sessionID: sessionID, messageID: assistantMessageID, text: accumulated, isStreaming: true)
-                await emit(.textDelta(chunk), sessionID: sessionID, turnID: turnID, turnWireID: turnWireID)
+                await sendEvent(.textDelta(chunk))
             case .reasoningDelta(let chunk):
-                await emit(.reasoningDelta(chunk), sessionID: sessionID, turnID: turnID, turnWireID: turnWireID)
+                await sendEvent(.reasoningDelta(chunk))
             case .modelResolved(let model):
-                await emit(.modelResolved(model), sessionID: sessionID, turnID: turnID, turnWireID: turnWireID)
+                await sendEvent(.modelResolved(model))
             case .toolCallStarted(let name, let callID):
-                await emit(
-                    .toolCallStarted(id: callID, toolName: name),
-                    sessionID: sessionID, turnID: turnID, turnWireID: turnWireID)
+                await sendEvent(.toolCallStarted(id: callID, toolName: name))
             case .toolCallDetail(let callID, let kind, let target, _, let intent):
                 if target?.isEmpty == false || intent != nil {
-                    await emit(
-                        .toolCallDetail(id: callID, detail: target ?? "", kind: kind.rawValue, intent: intent),
-                        sessionID: sessionID, turnID: turnID, turnWireID: turnWireID)
+                    await sendEvent(
+                        .toolCallDetail(id: callID, detail: target ?? "", kind: kind.rawValue, intent: intent))
                 }
             case .toolCallFinished(_, let callID, let isError, _):
-                await emit(
-                    .toolCallFinished(id: callID, isError: isError),
-                    sessionID: sessionID, turnID: turnID, turnWireID: turnWireID)
+                await sendEvent(.toolCallFinished(id: callID, isError: isError))
             case .toolCallWork(let callID, let work):
-                await emit(
-                    .toolCallWork(id: callID, work), sessionID: sessionID, turnID: turnID, turnWireID: turnWireID)
+                await sendEvent(.toolCallWork(id: callID, work))
             case .toolCallOutput(let callID, let chunk):
-                await emit(
-                    .toolCallOutput(id: callID, chunk), sessionID: sessionID, turnID: turnID, turnWireID: turnWireID)
+                await sendEvent(.toolCallOutput(id: callID, chunk))
             case .approvalRequired, .usage:
                 break
             case .completed(let finalText):
                 let text = finalText.isEmpty ? accumulated : finalText
                 updateAssistant(sessionID: sessionID, messageID: assistantMessageID, text: text, isStreaming: false)
-                let wireFinalText = text.utf8.count > 256_000 ? nil : text
-                await emit(
-                    .completed(finalText: wireFinalText), sessionID: sessionID, turnID: turnID,
-                    turnWireID: turnWireID)
+                await sendEvent(.completed(finalText: text.utf8.count > 256_000 ? nil : text))
             case .failed(let message):
                 updateAssistant(
                     sessionID: sessionID, messageID: assistantMessageID, text: accumulated, isStreaming: false,
                     errorMessage: message)
-                await emit(.failed(message: message), sessionID: sessionID, turnID: turnID, turnWireID: turnWireID)
+                await sendEvent(.failed(message: message))
             }
         }
         denyPendingApprovals(sessionID: sessionID, turnID: turnID)
@@ -862,11 +777,7 @@ private actor HeadlessAgentRunner {
     }
 
     private func requestApproval(
-        _ request: AgentApprovalRequest,
-        sessionID: UUID,
-        turnID: UUID,
-        turnWireID: String,
-        messageID: UUID
+        _ request: AgentApprovalRequest, sessionID: UUID, turnID: UUID, turnWireID: String, messageID: UUID
     ) async -> Bool {
         guard !Task.isCancelled, sessions[sessionID]?.activeTurnID == turnID else { return false }
         if let folder = request.folder {
@@ -878,14 +789,9 @@ private actor HeadlessAgentRunner {
         defer { askedFolders[request.requestID] = nil }
         let approvalID = request.requestID
         let wire = RemoteChatApproval(
-            id: approvalID,
-            summary: request.actionSummary,
-            site: request.domain,
-            toolName: request.toolName,
-            detail: request.detail,
-            isUndoable: request.proposedAction.tier < .tier2Irreversible,
-            reason: request.reason, alwaysTitle: request.folder.map { _ in "Allow in This Chat" }
-        )
+            id: approvalID, summary: request.actionSummary, site: request.domain, toolName: request.toolName,
+            detail: request.detail, isUndoable: request.proposedAction.tier < .tier2Irreversible,
+            reason: request.reason, alwaysTitle: request.folder.map { _ in "Allow in This Chat" })
         return await withTaskCancellationHandler {
             await withCheckedContinuation { continuation in
                 guard !Task.isCancelled, self.sessions[sessionID]?.activeTurnID == turnID else {
@@ -893,15 +799,8 @@ private actor HeadlessAgentRunner {
                     return
                 }
                 self.approvalLedger.register(
-                    approvalID: approvalID,
-                    sessionID: sessionID,
-                    turnID: turnID,
-                    messageID: messageID,
-                    continuation: continuation,
-                    onTimeout: { [weak self] id in
-                        await self?.cancelPendingApproval(id)
-                    }
-                )
+                    approvalID: approvalID, sessionID: sessionID, turnID: turnID, messageID: messageID,
+                    continuation: continuation, onTimeout: { [weak self] in await self?.cancelPendingApproval($0) })
                 self.appendPendingApproval(wire, sessionID: sessionID, messageID: messageID)
                 Task { [weak self] in
                     await self?.emitPendingApprovalIfActive(
@@ -909,18 +808,12 @@ private actor HeadlessAgentRunner {
                 }
             }
         } onCancel: {
-            Task { [weak self] in
-                await self?.cancelPendingApproval(approvalID)
-            }
+            Task { [weak self] in await self?.cancelPendingApproval(approvalID) }
         }
     }
 
     private func emitPendingApprovalIfActive(
-        _ approval: RemoteChatApproval,
-        approvalID: UUID,
-        sessionID: UUID,
-        turnID: UUID,
-        turnWireID: String
+        _ approval: RemoteChatApproval, approvalID: UUID, sessionID: UUID, turnID: UUID, turnWireID: String
     ) async {
         guard approvalLedger.isPending(approvalID), sessions[sessionID]?.activeTurnID == turnID else { return }
         await emit(.approvalRequired(approval), sessionID: sessionID, turnID: turnID, turnWireID: turnWireID)
@@ -939,33 +832,27 @@ private actor HeadlessAgentRunner {
     }
 
     private func appendPendingApproval(_ approval: RemoteChatApproval, sessionID: UUID, messageID: UUID) {
-        guard var state = sessions[sessionID],
-            let idx = state.messages.firstIndex(where: { $0.id == messageID })
-        else { return }
-        let cur = state.messages[idx]
-        var list = cur.pendingApprovals ?? []
-        if !list.contains(where: { $0.id == approval.id }) {
-            list.append(approval)
+        updateMessage(sessionID: sessionID, messageID: messageID) { cur in
+            var list = cur.pendingApprovals ?? []
+            if !list.contains(where: { $0.id == approval.id }) { list.append(approval) }
+            return cur.replacing(pendingApprovals: list)
         }
-        state.messages[idx] = RemoteChatMessage(
-            id: cur.id, role: cur.role, text: cur.text, timestamp: cur.timestamp,
-            isStreaming: cur.isStreaming, routeLabel: cur.routeLabel, errorMessage: cur.errorMessage,
-            wasStopped: cur.wasStopped, memoryReceipts: cur.memoryReceipts,
-            pendingApprovals: list, actionReceipts: cur.actionReceipts)
-        sessions[sessionID] = state
     }
 
     private func removePendingApproval(approvalID: UUID, sessionID: UUID, messageID: UUID) {
-        guard var state = sessions[sessionID],
-            let idx = state.messages.firstIndex(where: { $0.id == messageID })
-        else { return }
-        let cur = state.messages[idx]
-        let remaining = (cur.pendingApprovals ?? []).filter { $0.id != approvalID }
-        state.messages[idx] = RemoteChatMessage(
-            id: cur.id, role: cur.role, text: cur.text, timestamp: cur.timestamp,
-            isStreaming: cur.isStreaming, routeLabel: cur.routeLabel, errorMessage: cur.errorMessage,
-            wasStopped: cur.wasStopped, memoryReceipts: cur.memoryReceipts,
-            pendingApprovals: remaining.isEmpty ? nil : remaining, actionReceipts: cur.actionReceipts)
+        updateMessage(sessionID: sessionID, messageID: messageID) { cur in
+            let remaining = (cur.pendingApprovals ?? []).filter { $0.id != approvalID }
+            return cur.replacing(pendingApprovals: remaining.isEmpty ? nil : remaining)
+        }
+    }
+
+    private func updateMessage(
+        sessionID: UUID, messageID: UUID, _ transform: (RemoteChatMessage) -> RemoteChatMessage
+    ) {
+        guard var state = sessions[sessionID], let idx = state.messages.firstIndex(where: { $0.id == messageID }) else {
+            return
+        }
+        state.messages[idx] = transform(state.messages[idx])
         sessions[sessionID] = state
     }
 
@@ -977,8 +864,8 @@ private actor HeadlessAgentRunner {
     }
 
     private func emit(_ event: RemoteAgentStreamEvent, sessionID: UUID, turnID: UUID, turnWireID: String) async {
-        let sequence = nextSequence(for: sessionID, turnID: turnID)
-        await broadcast(event, sessionID: sessionID, turnWireID: turnWireID, sequence: sequence)
+        let seq = nextSequence(for: sessionID, turnID: turnID)
+        await broadcast(event, sessionID: sessionID, turnWireID: turnWireID, sequence: seq)
     }
 
     private func broadcast(
@@ -991,11 +878,7 @@ private actor HeadlessAgentRunner {
     }
 
     private func updateAssistant(
-        sessionID: UUID,
-        messageID: UUID,
-        text: String,
-        isStreaming: Bool,
-        errorMessage: String? = nil
+        sessionID: UUID, messageID: UUID, text: String, isStreaming: Bool, errorMessage: String? = nil
     ) {
         guard var state = sessions[sessionID] else { return }
         if let idx = state.messages.firstIndex(where: { $0.id == messageID }) {
@@ -1004,30 +887,26 @@ private actor HeadlessAgentRunner {
                 id: cur.id, role: "assistant", text: text, timestamp: cur.timestamp,
                 isStreaming: isStreaming, routeLabel: cur.routeLabel, errorMessage: errorMessage)
         }
-        state.summary = RemoteChatSessionSummary(
-            id: state.summary.id, title: state.summary.title, spaceName: state.summary.spaceName,
-            preview: String(text.prefix(160)), modelLabel: state.summary.modelLabel,
-            workspaceName: state.summary.workspaceName, workspacePath: state.summary.workspacePath,
-            updatedAt: Date(), isRunning: isStreaming, messageCount: state.messages.count)
+        state.refreshSummary(preview: text, isRunning: isStreaming)
         sessions[sessionID] = state
     }
 
     private func duplicateSessionDetail(sessionID: UUID?, clientTurnID: String?) -> RemoteChatSessionDetail? {
-        guard let sessionID,
-            let clientTurnID,
-            let existing = sessions[sessionID],
+        guard let sessionID, let clientTurnID, let existing = sessions[sessionID],
             existing.activeTurnWireID == clientTurnID || existing.seenClientTurnIDs.contains(clientTurnID)
         else { return nil }
-        return RemoteChatSessionDetail(session: existing.summary, messages: existing.messages).boundedForTransport()
+        return Self.detail(for: existing)
+    }
+
+    private static func detail(for state: SessionState) -> RemoteChatSessionDetail {
+        RemoteChatSessionDetail(session: state.summary, messages: state.messages).boundedForTransport()
     }
 
     private static func recordClientTurnID(_ clientTurnID: String?, in state: inout SessionState) {
-        guard let clientTurnID else { return }
-        if !state.seenClientTurnIDs.contains(clientTurnID) {
-            state.seenClientTurnIDs.append(clientTurnID)
-            if state.seenClientTurnIDs.count > maxSeenTurnIDsPerSession {
-                state.seenClientTurnIDs.removeFirst(state.seenClientTurnIDs.count - maxSeenTurnIDsPerSession)
-            }
+        guard let clientTurnID, !state.seenClientTurnIDs.contains(clientTurnID) else { return }
+        state.seenClientTurnIDs.append(clientTurnID)
+        if state.seenClientTurnIDs.count > maxSeenTurnIDsPerSession {
+            state.seenClientTurnIDs.removeFirst(state.seenClientTurnIDs.count - maxSeenTurnIDsPerSession)
         }
     }
 
@@ -1036,24 +915,20 @@ private actor HeadlessAgentRunner {
         let sortedIdle = sessions.values
             .filter { !$0.summary.isRunning && $0.activeTurnID == nil }
             .sorted { $0.summary.updatedAt < $1.summary.updatedAt }
-        let excess = sessions.count - Self.maxStoredSessions
         var evictedTransports: [any HarnessTransport] = []
-        for victim in sortedIdle.prefix(excess) {
-            if let removed = sessions.removeValue(forKey: victim.summary.id),
-                let transport = removed.transport
-            {
+        for victim in sortedIdle.prefix(sessions.count - Self.maxStoredSessions) {
+            if let transport = sessions.removeValue(forKey: victim.summary.id)?.transport {
                 evictedTransports.append(transport)
             }
         }
-        for transport in evictedTransports {
-            await transport.stop()
-        }
+        for transport in evictedTransports { await transport.stop() }
     }
 
     private func canAcceptTurn(for sessionID: UUID?) -> Bool {
-        let activeOtherTurns = sessions.values.filter {
-            $0.activeTurnID != nil && $0.summary.id != sessionID
-        }.count
+        var activeOtherTurns = 0
+        for state in sessions.values where state.activeTurnID != nil && state.summary.id != sessionID {
+            activeOtherTurns += 1
+        }
         return activeOtherTurns < Self.maxConcurrentTurns
     }
 
@@ -1062,20 +937,13 @@ private actor HeadlessAgentRunner {
         state.messages.removeFirst(state.messages.count - maxMessagesPerSession)
     }
 
-    private static func validatedWorkspaceDirectory(_ rawPath: String) -> String? {
-        OhmWorkspaceService.validatedWorkspaceDirectory(rawPath)
-    }
-
     private func pickHarness(from harnesses: [DiscoveredHarness], defaultProviderID: String?) -> DiscoveredHarness? {
-        if let defaultProviderID,
-            let preferred = harnesses.first(where: { $0.providerID == defaultProviderID })
-        {
+        if let defaultProviderID, let preferred = harnesses.first(where: { $0.providerID == defaultProviderID }) {
             return preferred
         }
-        for kind in [HarnessKind.claudeCode, .codex, .acp] {
-            if let hit = harnesses.first(where: { $0.harnessKind == kind }) { return hit }
-        }
-        return nil
+        return [HarnessKind.claudeCode, .codex, .acp].lazy.compactMap { kind in
+            harnesses.first { $0.harnessKind == kind }
+        }.first
     }
 }
 
@@ -1096,6 +964,15 @@ private struct DaemonLocalControl: Sendable {
         }
     }
 
+    private func fail(_ message: String) -> [String: Any] { ["ok": false, "error": message] }
+
+    private func resolvePeer(named targetName: String) async -> LinkedDevice? {
+        await state.pairedDevices().first {
+            $0.id.uuidString.caseInsensitiveCompare(targetName) == .orderedSame
+                || $0.name.localizedCaseInsensitiveCompare(targetName) == .orderedSame
+        }
+    }
+
     private func dispatch(action: String, params: [String: Any]) async -> [String: Any] {
         switch action {
         case "status":
@@ -1103,13 +980,8 @@ private struct DaemonLocalControl: Sendable {
             let port = await server.listeningPort
             let ts = await TailscaleRouteDetector.detectNodeInfo()
             var reply: [String: Any] = [
-                "ok": true,
-                "source": "ohmd",
-                "host": identity.name,
-                "deviceID": identity.deviceID.uuidString,
-                "fingerprint": identity.shortFingerprint,
-                "isHosting": hosting,
-                "pid": Int(getpid()),
+                "ok": true, "source": "ohmd", "host": identity.name, "deviceID": identity.deviceID.uuidString,
+                "fingerprint": identity.shortFingerprint, "isHosting": hosting, "pid": Int(getpid()),
             ]
             if let port { reply["listeningPort"] = Int(port) }
             if let dns = ts.magicDNSName { reply["tailscaleDNS"] = dns }
@@ -1120,8 +992,7 @@ private struct DaemonLocalControl: Sendable {
             let routes = await TailscaleRouteDetector.buildHostRoutes(serviceName: identity.name, port: port)
             let invite = await server.startPairingCeremony(routes: routes)
             var reply: [String: Any] = [
-                "ok": true,
-                "url": invite.toUniversalURL()?.absoluteString ?? "",
+                "ok": true, "url": invite.toUniversalURL()?.absoluteString ?? "",
                 "routes": routes.map { route -> [String: Any] in
                     var obj: [String: Any] = ["kind": route.kind.rawValue, "endpoint": route.endpoint]
                     if let p = route.port { obj["port"] = p }
@@ -1131,80 +1002,72 @@ private struct DaemonLocalControl: Sendable {
             if let port { reply["listeningPort"] = Int(port) }
             return reply
         case "tabs", "open", "send", "steer", "stop":
-            guard let targetName = params["device"] as? String else {
-                return ["ok": false, "error": "Missing device name or ID"]
-            }
-            let devices = await state.pairedDevices()
-            guard
-                let peer = devices.first(where: {
-                    $0.id.uuidString.caseInsensitiveCompare(targetName) == .orderedSame
-                        || $0.name.localizedCaseInsensitiveCompare(targetName) == .orderedSame
-                })
-            else {
-                return ["ok": false, "error": "No paired device matching '\(targetName)'"]
+            guard let targetName = params["device"] as? String else { return fail("Missing device name or ID") }
+            guard let peer = await resolvePeer(named: targetName) else {
+                return fail("No paired device matching '\(targetName)'")
             }
             do {
                 let client = try await dialPeer(peer)
                 defer { Task { await client.close() } }
                 switch action {
                 case "tabs":
-                    let tabs = try await client.listShareableTabs()
-                    return ["ok": true, "tabs": OhmJSON.object(tabs)]
+                    return ["ok": true, "tabs": OhmJSON.object(try await client.listShareableTabs())]
                 case "open":
-                    guard let url = params["url"] as? String else { return ["ok": false, "error": "Missing url"] }
+                    guard let url = params["url"] as? String else { return fail("Missing url") }
                     try await client.sendTab(urlString: url, title: nil)
                     return ["ok": true]
                 case "send", "steer":
-                    guard let prompt = params["prompt"] as? String else {
-                        return ["ok": false, "error": "Missing prompt"]
-                    }
+                    guard let prompt = params["prompt"] as? String else { return fail("Missing prompt") }
                     var sessionID: UUID?
                     if let rawSession = params["sessionID"] as? String {
                         guard let parsed = UUID(uuidString: rawSession) else {
-                            return ["ok": false, "error": "Invalid session ID '\(rawSession)'"]
+                            return fail("Invalid session ID '\(rawSession)'")
                         }
                         sessionID = parsed
                     }
-                    let cwd = params["cwd"] as? String
-                    let detail = try await client.sendChatMessage(
-                        RemoteChatSendRequest(
-                            sessionID: sessionID, prompt: prompt, steer: action == "steer", workspacePath: cwd))
-                    return ["ok": true, "session": OhmJSON.object(detail)]
+                    let req = RemoteChatSendRequest(
+                        sessionID: sessionID, prompt: prompt, steer: action == "steer",
+                        workspacePath: params["cwd"] as? String)
+                    return ["ok": true, "session": OhmJSON.object(try await client.sendChatMessage(req))]
                 case "stop":
                     guard let rawSession = params["sessionID"] as? String, let sessionID = UUID(uuidString: rawSession)
-                    else {
-                        return ["ok": false, "error": "Missing or invalid sessionID"]
-                    }
-                    let stopped = try await client.stopChatSession(sessionID)
-                    return ["ok": stopped]
+                    else { return fail("Missing or invalid sessionID") }
+                    return ["ok": try await client.stopChatSession(sessionID)]
                 default:
-                    return ["ok": false, "error": "Unknown action"]
+                    return fail("Unknown action")
                 }
             } catch {
-                return ["ok": false, "error": error.localizedDescription]
+                return fail(error.localizedDescription)
             }
         default:
-            return ["ok": false, "error": "Unknown action '\(action)'"]
+            return fail("Unknown action '\(action)'")
         }
     }
 
     private func dialPeer(_ device: LinkedDevice) async throws -> DeviceLinkClient {
-        let lan = LANLinkTransport(identity: identity)
-        let direct = DirectURLLinkTransport()
         let routes =
             device.routes.isEmpty
-            ? [LinkRoute(kind: .bonjourLAN, endpoint: device.name, serviceName: device.name)]
-            : device.routes
+            ? [LinkRoute(kind: .bonjourLAN, endpoint: device.name, serviceName: device.name)] : device.routes
         let established = try await DeviceLinkRouteDialer.dial(
-            routes: routes,
-            localIdentity: identity,
-            expectedPeerFingerprint: device.publicKeyFingerprint,
-            lanTransport: lan,
-            directTransport: direct,
-            attemptTimeout: Self.dialHandshakeTimeout
-        )
+            routes: routes, localIdentity: identity, expectedPeerFingerprint: device.publicKeyFingerprint,
+            lanTransport: LANLinkTransport(identity: identity), directTransport: DirectURLLinkTransport(),
+            attemptTimeout: Self.dialHandshakeTimeout)
         let session = LinkSession(channel: established.channel, grantedScope: device.grantedScope)
         await session.start()
         return DeviceLinkClient(session: session)
+    }
+}
+
+extension RemoteChatMessage {
+    fileprivate func replacing(
+        isStreaming: Bool? = nil,
+        wasStopped: Bool?? = nil,
+        pendingApprovals: [RemoteChatApproval]?? = nil
+    ) -> RemoteChatMessage {
+        RemoteChatMessage(
+            id: id, role: role, text: text, timestamp: timestamp,
+            isStreaming: isStreaming ?? self.isStreaming, routeLabel: routeLabel, errorMessage: errorMessage,
+            wasStopped: wasStopped ?? self.wasStopped, memoryReceipts: memoryReceipts,
+            pendingApprovals: pendingApprovals ?? self.pendingApprovals, actionReceipts: actionReceipts)
     }
 }

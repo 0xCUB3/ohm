@@ -13,26 +13,47 @@ final class OrbitAskRailPlace {
     /// Whether the chat is longer than its view, as a rail is of no use otherwise.
     private(set) var isLong = false
     @ObservationIgnored private var tops: [CGFloat] = []
-    @ObservationIgnored private var height: CGFloat = 0
+    @ObservationIgnored private var startIndex = 0
+    @ObservationIgnored private var height: CGFloat = -1
+    @ObservationIgnored private var lastRevision = -1
+    @ObservationIgnored private var lastBucket = Int.min
 
     // MARK: - Actions
 
-    /// Takes in where the chat is. `tops` says where its turns start, and is only asked once their layout changed.
-    func move(to metrics: OrbitAskScrollFollow.Metrics, tops measure: () -> [CGFloat]) {
-        if metrics.contentHeight != height || tops.isEmpty { (height, tops) = (metrics.contentHeight, measure()) }
+    /// Takes in where the chat is, quantized to coarse buckets so per-pixel scrolling doesn't rebuild the rail.
+    /// `tops` says where the visible slice's turns start and is only queried when layout height or revision changes.
+    func move(
+        to metrics: OrbitAskScrollFollow.Metrics, revision: Int = 0,
+        tops measure: () -> (startIndex: Int, tops: [CGFloat])
+    ) {
+        let nextIsAtEnd = metrics.distanceFromBottom < 2
+        let nextIsLong = metrics.contentHeight > metrics.viewportHeight + 1
+        let heightChanged = abs(metrics.contentHeight - height) > 0.5 || revision != lastRevision || tops.isEmpty
+        let step = max(24, metrics.viewportHeight / 12)
+        let bucket = Int((metrics.contentOffsetY / step).rounded())
+        guard heightChanged || bucket != lastBucket || nextIsAtEnd != isAtEnd || nextIsLong != isLong else { return }
+        if heightChanged {
+            let measured = measure()
+            height = metrics.contentHeight
+            lastRevision = revision
+            startIndex = measured.startIndex
+            tops = measured.tops
+        }
+        lastBucket = bucket
         let top = metrics.contentOffsetY
         let bottom = top + metrics.viewportHeight
         // A turn lasts up to the next one, so a long reply keeps its mark.
-        let first = max(0, (tops.firstIndex { $0 > top } ?? tops.count) - 1)
-        let last = max(first, tops.firstIndex { $0 >= bottom } ?? tops.count)
-        let isStart = tops.indices.contains(first) && tops[first] >= top - 1
-        let current: Int? = tops.isEmpty ? nil : isStart || first + 1 >= last ? first : first + 1
-        let isAtEnd = metrics.distanceFromBottom < 2
-        let isLong = metrics.contentHeight > metrics.viewportHeight + 1
-        if shown != first..<last { shown = first..<last }
-        if self.current != current { self.current = current }
-        if self.isAtEnd != isAtEnd { self.isAtEnd = isAtEnd }
-        if self.isLong != isLong { self.isLong = isLong }
+        let localFirst = max(0, (tops.firstIndex { $0 > top } ?? tops.count) - 1)
+        let localLast = max(localFirst, tops.firstIndex { $0 >= bottom } ?? tops.count)
+        let isStart = tops.indices.contains(localFirst) && tops[localFirst] >= top - 1
+        let localCurrent: Int? =
+            tops.isEmpty ? nil : isStart || localFirst + 1 >= localLast ? localFirst : localFirst + 1
+        let nextShown = (startIndex + localFirst)..<(startIndex + localLast)
+        let nextCurrent = localCurrent.map { startIndex + $0 }
+        if shown != nextShown { shown = nextShown }
+        if current != nextCurrent { current = nextCurrent }
+        if isAtEnd != nextIsAtEnd { isAtEnd = nextIsAtEnd }
+        if isLong != nextIsLong { isLong = nextIsLong }
     }
 }
 

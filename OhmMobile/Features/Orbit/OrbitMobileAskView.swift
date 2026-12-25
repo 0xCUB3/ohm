@@ -15,7 +15,12 @@ struct OrbitMobileAskView: View {
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @State private var isSearching = false
     @State private var composerHeight: CGFloat = 0
+    @State private var scratchpadStore = OrbitAskScratchpadStore.shared
 
+    private var isIPad: Bool { UIDevice.current.userInterfaceIdiom == .pad }
+    private var composerScratchpadKey: OrbitAskScratchpadStore.Key {
+        .init(chatID: model.shownChat?.id, turnID: nil)
+    }
     private var showsComposer: Bool { model.canChat && !(isSearching && model.openedChatID == nil) }
 
     // MARK: - Body
@@ -48,6 +53,7 @@ struct OrbitMobileAskView: View {
                 }
             }
         }
+        .onChange(of: model.movedChat?.id) { if let chat = model.movedChat { model.openChat(chat) } }
     }
 
     // MARK: - Actions - Subviews
@@ -59,24 +65,97 @@ struct OrbitMobileAskView: View {
                 OrbitAskQueuedFollowUpsStrip(ask: ask, threadID: id) { model.shownChat?.id == id }
             }
             OrbitMobileAskTabs(model: model)
-            OrbitMobilePromptOptions(model: model)
-            HStack(alignment: .bottom, spacing: 8) {
-                OrbitMobilePromptField(model: model, followsPresentation: false)
-                    .padding(.vertical, 13)
-                OrbitMobilePromptButton(model: model)
-                    .padding(.bottom, 9)
+            if showsPad {
+                OrbitAskScratchpadView(
+                    key: composerScratchpadKey,
+                    canSend: model.askIsReadyForScratchpad,
+                    onClose: {
+                        if let turnID = activeInlineScratchpadTurnID {
+                            scratchpadStore.dismissTurn(turnID)
+                        }
+                        scratchpadStore.setComposerOpen(false, for: model.shownChat?.id)
+                    }
+                ) { url in
+                    model.sendScratchpad(url, key: composerScratchpadKey)
+                }
+            } else if horizontalSizeClass == .regular {
+                card
+            } else {
+                OrbitMobilePromptOptions(model: model)
+                HStack(alignment: .bottom, spacing: 8) {
+                    OrbitMobilePromptField(model: model, followsPresentation: false)
+                        .padding(.vertical, 13)
+                        .contentShape(.rect)
+                        .simultaneousGesture(TapGesture().onEnded { onComposerFocus?() })
+                    if isIPad { padButton.padding(.bottom, 9) }
+                    OrbitMobilePromptButton(model: model)
+                        .padding(.bottom, 9)
+                }
+                .padding(.leading, 16)
+                .padding(.trailing, 9)
+                .frame(minHeight: OrbitMobileTokens.iphoneCapsuleHeight)
+                .glassEffect(.regular.interactive(), in: .rect(cornerRadius: OrbitMobileTokens.iphoneCapsuleHeight / 2))
             }
-            .padding(.leading, 16)
-            .padding(.trailing, 9)
-            .frame(minHeight: OrbitMobileTokens.iphoneCapsuleHeight)
-            .glassEffect(.regular.interactive(), in: .rect(cornerRadius: OrbitMobileTokens.iphoneCapsuleHeight / 2))
-            .simultaneousGesture(TapGesture().onEnded { onComposerFocus?() })
         }
         .frame(maxWidth: OrbitMobileAskConversation.readingWidth)
         .padding(.horizontal, 16)
-        .padding(.vertical, 8)
-        .padding(.bottom, bottomOverlayInset)
+        .padding(.top, 8)
+        // An iPad's home indicator lies under it, and the drawing tools under the pad.
+        .padding(
+            .bottom,
+            bottomOverlayInset
+                + (showsPad ? OrbitAskScratchpadView.toolsHeight : horizontalSizeClass == .regular ? 20 : 8)
+        )
         .frame(maxWidth: .infinity)
+    }
+
+    /// The last finished turn requesting an inline scratch pad, if any.
+    private var activeInlineScratchpadTurnID: UUID? {
+        guard let turn = model.shownChat?.turns.last, !turn.state.isRunning,
+            OrbitAskMarkdown.strippingScratchpad(from: turn.reply, isStreaming: false).showsScratchpad
+        else { return nil }
+        return turn.id
+    }
+
+    /// Whether the person writes by hand, where the field was.
+    private var showsPad: Bool { isIPad && scratchpadStore.isComposerOpen(for: model.shownChat?.id) }
+
+    private var padButton: some View {
+        Button("Scratch Pad", systemImage: "pencil.and.scribble") {
+            if let chatID = model.shownChat?.id, let turnID = activeInlineScratchpadTurnID {
+                scratchpadStore.adoptDrawing(
+                    from: .init(chatID: chatID, turnID: turnID),
+                    to: composerScratchpadKey)
+            }
+            scratchpadStore.setComposerOpen(true, for: model.shownChat?.id)
+        }
+        .labelStyle(.iconOnly)
+        .font(.body)
+        .foregroundStyle(.secondary)
+        .frame(width: 30, height: 30)
+        .contentShape(.circle.inset(by: -7))
+        .buttonStyle(.plain)
+    }
+
+    /// The words over what they go with, in one card, as on the Mac.
+    private var card: some View {
+        VStack(spacing: 8) {
+            OrbitMobilePromptField(model: model, followsPresentation: false)
+                .padding(.horizontal, 18)
+                .padding(.top, 16)
+                .contentShape(.rect)
+                .simultaneousGesture(TapGesture().onEnded { onComposerFocus?() })
+            HStack(spacing: 8) {
+                OrbitMobilePromptOptions(model: model, isInCard: true)
+                if isIPad { padButton }
+                OrbitMobilePromptButton(model: model)
+            }
+            .padding(.leading, 6)
+            .padding(.trailing, 10)
+            .padding(.bottom, 8)
+        }
+        .clipShape(.rect(cornerRadius: 24))
+        .glassEffect(.regular, in: .rect(cornerRadius: 24))
     }
 }
 
@@ -95,12 +174,14 @@ struct OrbitMobileAskPane: View {
     // MARK: - Body
 
     var body: some View {
+        let shownChat = model.shownChat
+        let openedChatID = shownChat.flatMap { $0.turns.isEmpty && $0.remoteSessionID == nil ? nil : $0.id }
         ZStack {
-            if model.canChat, !showsBeside, model.openedChatID == nil {
+            if model.canChat, !showsBeside, openedChatID == nil {
                 OrbitMobileAskChatList(model: model).transition(.move(edge: .leading))
             } else {
-                OrbitMobileAskConversation(model: model, chatID: model.shownChat?.id)
-                    .safeAreaBar(edge: .top, spacing: 0) { if model.canChat { header } }
+                OrbitMobileAskConversation(model: model, chatID: shownChat?.id)
+                    .safeAreaBar(edge: .top, spacing: 0) { if model.canChat { header(for: shownChat) } }
                     .gesture(
                         DragGesture(minimumDistance: 20).onEnded {
                             if $0.startLocation.x < 30, $0.predictedEndTranslation.width > 120 { model.startNewChat() }
@@ -110,13 +191,13 @@ struct OrbitMobileAskPane: View {
             }
         }
         .clipped()
-        .animation(reduceMotion ? nil : OrbitMobileTokens.pageMotion, value: showsBeside ? nil : model.openedChatID)
+        .animation(reduceMotion ? nil : OrbitMobileTokens.pageMotion, value: showsBeside ? nil : openedChatID)
     }
 
     // MARK: - Actions - Subviews
 
     /// The name of the chat, the way back to the list where it isn't beside, and what can be done with the chat.
-    private var header: some View {
+    private func header(for shownChat: BrowserAskThread?) -> some View {
         HStack(spacing: 12) {
             if !showsBeside {
                 Button("Chats", systemImage: "chevron.left") { model.startNewChat() }
@@ -124,11 +205,11 @@ struct OrbitMobileAskPane: View {
                     .contentShape(.circle)
                     .glassEffect(.regular.interactive(), in: .circle)
             }
-            Text(verbatim: model.shownChat?.title ?? String(localized: "Ask"))
+            Text(verbatim: shownChat?.title ?? String(localized: "Ask"))
                 .font(.headline)
                 .lineLimit(1)
                 .frame(maxWidth: .infinity, alignment: .leading)
-            if let chat = model.shownChat {
+            if let chat = shownChat {
                 Menu {
                     OrbitMobileAskChatMenu(model: model, chat: chat, isOpen: true, opensNext: showsBeside)
                 } label: {

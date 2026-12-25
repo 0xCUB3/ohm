@@ -63,7 +63,19 @@ internal sealed class Extensions(Device device, Engines engines, Prompts prompts
 
     /// The engine a person's install goes to first, or null where none runs
     /// extensions.
-    internal Engine? Lead => Runners is [var lead, ..] ? lead : null;
+    internal Engine? Lead {
+        get {
+            Engine? best = null;
+            foreach (var engine in engines.All) {
+                if (!engine.Supports(EngineCapability.Extensions)) continue;
+                if (best is null
+                    || engine.Kind.RunsInApp && !best.Kind.RunsInApp
+                    || engine.Kind.RunsInApp == best.Kind.RunsInApp && engine.IsDefault && !best.IsDefault)
+                    best = engine;
+            }
+            return best;
+        }
+    }
 
     #endregion
 
@@ -150,15 +162,27 @@ internal sealed class Extensions(Device device, Engines engines, Prompts prompts
     internal void Follow(Action<Engine, EngineCommand> issue) {
         // A page its engine has not made yet may wait for the engine to start,
         // and until then the engine answers only from what it left on disk.
-        var hosting = pages.All.Where(page => page.Phase == PagePhase.Live && page.Engine.Supports(EngineCapability.Extensions)
-                && IsPersonal(page.ProfileId))
-            .Select(page => (page.Engine, page.ProfileId)).ToHashSet();
-        var running = hosting.Select(page => (page.Engine.Kind, page.ProfileId)).ToHashSet();
-        foreach (var place in followed.Where(place => !running.Contains(place)).ToArray()) {
-            followed.Remove(place);
-            if (place.Engine.RunsInApp || !device.Platform.SupportsMultipleEngines) continue;
-            heard.Remove(place);
-            foreach (var key in requests.Keys.Where(key => (key.Engine, key.ProfileId) == place).ToArray()) requests.Remove(key);
+        var hosting = new HashSet<(Engine Engine, Guid ProfileId)>();
+        var running = new HashSet<(EngineKind Engine, Guid ProfileId)>();
+        foreach (var page in pages.All)
+            if (page.Phase == PagePhase.Live && page.Engine.Supports(EngineCapability.Extensions) && IsPersonal(page.ProfileId)) {
+                hosting.Add((page.Engine, page.ProfileId));
+                running.Add((page.Engine.Kind, page.ProfileId));
+            }
+        List<(EngineKind Engine, Guid ProfileId)>? dropped = null;
+        foreach (var place in followed)
+            if (!running.Contains(place)) (dropped ??= []).Add(place);
+        if (dropped is not null) {
+            foreach (var place in dropped) {
+                followed.Remove(place);
+                if (place.Engine.RunsInApp || !device.Platform.SupportsMultipleEngines) continue;
+                heard.Remove(place);
+                List<(EngineKind Engine, Guid ProfileId, string ExtensionId)>? stale = null;
+                foreach (var key in requests.Keys)
+                    if ((key.Engine, key.ProfileId) == place) (stale ??= []).Add(key);
+                if (stale is not null)
+                    foreach (var key in stale) requests.Remove(key);
+            }
         }
         foreach (var (engine, profileId) in hosting)
             if (followed.Add((engine.Kind, profileId))) issue(engine, new ListEngineExtensions(profileId));
@@ -535,14 +559,16 @@ internal sealed class Extensions(Device device, Engines engines, Prompts prompts
     /// failed is. The engine finishes an install it already began, and the
     /// core ignores it. Then each review ends as `PruneReviews` ends it.
     public void Prune(ChangeFeed changes, Action<Engine, EngineCommand> issue) {
-        foreach (var install in installs.Values.ToArray()) {
-            var sourceGone = install.InstalledCount == 0 && Reach(install.SpaceId, out _) is null;
-            var targetGone = install.InstallingSpaceId is { } target && Reach(target, out _) is null;
-            if (sourceGone || targetGone && install.InstallingFirst) {
-                End(install, ExtensionInstallFailure.SpaceUnavailable, changes, issue);
-            } else if (targetGone) {
-                install.Skipped();
-                Advance(install, changes, issue);
+        if (installs.Count > 0) {
+            foreach (var install in installs.Values.ToArray()) {
+                var sourceGone = install.InstalledCount == 0 && Reach(install.SpaceId, out _) is null;
+                var targetGone = install.InstallingSpaceId is { } target && Reach(target, out _) is null;
+                if (sourceGone || targetGone && install.InstallingFirst) {
+                    End(install, ExtensionInstallFailure.SpaceUnavailable, changes, issue);
+                } else if (targetGone) {
+                    install.Skipped();
+                    Advance(install, changes, issue);
+                }
             }
         }
         PruneReviews(changes, issue);
@@ -555,13 +581,24 @@ internal sealed class Extensions(Device device, Engines engines, Prompts prompts
     /// review: one `InstallExtension` begins has no owner, and nothing here
     /// touches it.
     public void PruneReviews(ChangeFeed changes, Action<Engine, EngineCommand> issue) {
-        foreach (var install in installs.Values.ToArray())
-            if (install.Consent is null && install.Owner is { } owner && !Reviewable(owner))
-                End(install, ExtensionInstallFailure.Canceled, changes, issue, reviewDismissed: true);
-        foreach (var (id, install) in endedReviews.ToArray())
-            if (install.Owner is { } owner && (device.OpenWindow(owner.WindowId)?.WorkspaceId != owner.WorkspaceId
-                || device.Platform.ExtensionReviews.ProtectsEndedReviewSpaces && ReviewSpaceIsGone(owner)))
-                endedReviews.Remove(id);
+        if (installs.Count > 0) {
+            List<ExtensionInstall>? canceling = null;
+            foreach (var install in installs.Values)
+                if (install.Consent is null && install.Owner is { } owner && !Reviewable(owner))
+                    (canceling ??= []).Add(install);
+            if (canceling is not null)
+                foreach (var install in canceling)
+                    End(install, ExtensionInstallFailure.Canceled, changes, issue, reviewDismissed: true);
+        }
+        if (endedReviews.Count > 0) {
+            List<Guid>? expired = null;
+            foreach (var (id, install) in endedReviews)
+                if (install.Owner is { } owner && (device.OpenWindow(owner.WindowId)?.WorkspaceId != owner.WorkspaceId
+                    || device.Platform.ExtensionReviews.ProtectsEndedReviewSpaces && ReviewSpaceIsGone(owner)))
+                    (expired ??= []).Add(id);
+            if (expired is not null)
+                foreach (var id in expired) endedReviews.Remove(id);
+        }
     }
 
     /// Whether the review's Space has gone or is leaving its workspace.

@@ -46,17 +46,27 @@ struct PasskeyRefusal: Sendable {
 // MARK: - Actions - Passkeys
 
 extension BrowserPlatformPage {
-    /// Puts Ohm's passkeys behind `navigator.credentials` in the documents
-    /// `controller` serves, and answers what holds the channel open.
+    /// Puts Ohm's passkeys behind `CredentialsContainer.prototype` via an
+    /// isolated-world relay in `WKContentWorld.ohm`, keeping `.page` free of
+    /// Ohm message handlers and globals.
     static func installPasskeyBridge(
         in controller: WKUserContentController, receive: @escaping @MainActor (WKScriptMessage) -> Void
     ) -> BrowserScriptMessageProxy {
+        let channelNonce = UUID().uuidString.replacingOccurrences(of: "-", with: "")
         let proxy = BrowserScriptMessageProxy(receive: receive)
-        controller.add(proxy, contentWorld: .page, name: passkeyMessageHandlerName)
+        controller.add(proxy, contentWorld: .ohm, name: passkeyMessageHandlerName)
         controller.addUserScript(
             WKUserScript(
-                source: ProbeScript.webAuthnPageBridgeScript, injectionTime: .atDocumentStart,
-                forMainFrameOnly: true, in: .page))
+                source: ProbeScript.webAuthnIsolatedRelayScript(channelNonce: channelNonce),
+                injectionTime: .atDocumentStart,
+                forMainFrameOnly: true,
+                in: .ohm))
+        controller.addUserScript(
+            WKUserScript(
+                source: ProbeScript.webAuthnMainWorldRelayBridgeScript(channelNonce: channelNonce),
+                injectionTime: .atDocumentStart,
+                forMainFrameOnly: true,
+                in: .page))
         return proxy
     }
 
@@ -185,24 +195,24 @@ extension BrowserPlatformPage {
     func sendWebAuthnResponse(_ response: [String: Any], requestID: String, expectedOrigin: String?) async {
         guard let payloadData = try? JSONSerialization.data(withJSONObject: response),
             let payloadJSON = String(data: payloadData, encoding: .utf8),
-            let idLiteral = Self.jsStringLiteral(requestID)
+            let idLiteral = BrowserContentMessage.jsonStringLiteral(requestID)
         else { return }
         let js: String
         if let expectedOrigin {
-            guard let originLiteral = Self.jsStringLiteral(expectedOrigin) else { return }
+            guard let originLiteral = BrowserContentMessage.jsonStringLiteral(expectedOrigin) else { return }
             js =
-                "if (window.location.origin === \(originLiteral)) { globalThis.__ohmResolveWebAuthn?.(\(idLiteral), \(payloadJSON)); }"
+                "if (window.location.origin === \(originLiteral)) { globalThis.__ohmResolveWebAuthnRelay?.(\(idLiteral), \(payloadJSON)); }"
         } else {
-            js = "globalThis.__ohmResolveWebAuthn?.(\(idLiteral), \(payloadJSON));"
+            js = "globalThis.__ohmResolveWebAuthnRelay?.(\(idLiteral), \(payloadJSON));"
         }
-        await runInPage(js)
-    }
-
-    private static func jsStringLiteral(_ value: String) -> String? {
-        guard let data = try? JSONSerialization.data(withJSONObject: [value]),
-            let array = String(data: data, encoding: .utf8),
-            array.count >= 2
-        else { return nil }
-        return String(array.dropFirst().dropLast())
+        if let webView = webKitView {
+            _ = try? await webView.callAsyncJavaScript(js, arguments: [:], in: nil, contentWorld: .ohm)
+            return
+        }
+        #if os(macOS)
+            if let scripting = pageEngine.contentScripting {
+                _ = try? await scripting.callAsyncJavaScriptInMainFrame(js, arguments: [:])
+            }
+        #endif
     }
 }

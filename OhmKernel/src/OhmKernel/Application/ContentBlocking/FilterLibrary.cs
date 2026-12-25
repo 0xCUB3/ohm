@@ -128,8 +128,7 @@ internal sealed partial class FilterLibrary {
     /// split into compiled lists, which no saved engine filter depends on.
     private const string RulesRevision = EngineRevision + ";140k-shards;quick-patterns";
 
-    private static readonly string BaselineDigest =
-        Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(BaselineRules)));
+    private static readonly string BaselineDigest = Digest(BaselineRules);
 
     internal const string IdentifierPrefix = "app.ohm.browser.content-filter.";
 
@@ -254,9 +253,10 @@ internal sealed partial class FilterLibrary {
     /// an unrelated download or a file left stale on disk.
     private long copyWrites;
     private readonly Dictionary<string, long> copyWriteAt = [];
-    /// Without a folder: each list's text, and each compiled list's source.
-    private readonly Dictionary<string, string> heldTexts = [];
-    private readonly Dictionary<string, string> heldSources = [];
+    /// Without a folder, keep the original UTF-8 bytes used for the digest
+    /// and the compressed JSON WebKit needs only on a rule store miss.
+    private readonly Dictionary<string, byte[]> heldTexts = [];
+    private readonly Dictionary<string, (byte[] Compressed, int Characters)> heldSources = [];
     private readonly Dictionary<string, DateTimeOffset> leases = [];
     /// The link-tracking list's filters, with the digest of the copy they
     /// were read from, so each copy is read once, and how many times memory
@@ -363,7 +363,16 @@ internal sealed partial class FilterLibrary {
 
     private static string HostOf(string url) => Uri.TryCreate(url, UriKind.Absolute, out var address) ? address.Host : url;
 
-    private static string Digest(string text) => Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(text)));
+    private static string Digest(ReadOnlySpan<byte> bytes) => Convert.ToHexStringLower(SHA256.HashData(bytes));
+
+    private static string Digest(string text) => Digest(Encoding.UTF8.GetBytes(text));
+
+    private static string FilterKey(string prefix, IReadOnlySet<string> activeConditions, IReadOnlyList<Input> inputs) {
+        var description = new StringBuilder(prefix).Append(':').Append(BaselineDigest).Append('\n');
+        description.AppendJoin(',', activeConditions.Order(StringComparer.Ordinal)).Append('\n');
+        foreach (var input in inputs) description.Append(input).Append('\n');
+        return Digest(description.ToString());
+    }
 
     /// The lists the device subscribes to: the catalog's, then the person's.
     private IEnumerable<Download> Lists(FilterPreferences chosen) =>
@@ -423,10 +432,12 @@ internal sealed partial class FilterLibrary {
     /// a list it holds no copy of.
     public string? Text(Guid id) {
         string name = FilterList.All.FirstOrDefault(list => IdOf(list) == id)?.Name ?? NameOf(id);
+        byte[]? held;
         lock (gate) {
             if (!copies.TryGetValue(name, out var copy) || copy.Digest is null) return null;
-            if (folder is null) return heldTexts.GetValueOrDefault(name);
+            held = heldTexts.GetValueOrDefault(name);
         }
+        if (folder is null) return held is null ? null : Encoding.UTF8.GetString(held);
         try {
             return File.ReadAllText(Path.Combine(folder, "lists", name + ".txt"));
         } catch (Exception error) when (error is IOException or UnauthorizedAccessException) {
@@ -511,7 +522,7 @@ internal sealed partial class FilterLibrary {
         ArgumentNullException.ThrowIfNull(text);
         if (DownloadOf(id, nativeAddress) is not { } source) return false;
         var bytes = Encoding.UTF8.GetBytes(text);
-        string digest = Convert.ToHexStringLower(SHA256.HashData(bytes));
+        string digest = Digest(bytes);
         // Resources run in pages, so only the pinned bytes are kept.
         if (source == resourcesDownload && digest != resourcesDigest) {
             Fail(source, tooLarge: false);
@@ -535,7 +546,7 @@ internal sealed partial class FilterLibrary {
             changed = !copies.TryGetValue(source.Name, out var previous) || previous.Digest != digest
                 || previous.Native != fromNative;
             if (changed) {
-                WriteText(source.Name, bytes, text);
+                WriteText(source.Name, bytes);
                 RecordCopyWrite(source.Name);
             }
             // What the mirror says of its copy means nothing to the source.
@@ -569,9 +580,9 @@ internal sealed partial class FilterLibrary {
         string key = NameOf(id);
         var now = clock.Now;
         lock (gate) {
-            WriteText(key, bytes, text);
+            WriteText(key, bytes);
             RecordCopyWrite(key);
-            copies[key] = new(Convert.ToHexStringLower(SHA256.HashData(bytes)), null, null, now, DateTimeOffset.MaxValue, UsualRefresh, 0,
+            copies[key] = new(Digest(bytes), null, null, now, DateTimeOffset.MaxValue, UsualRefresh, 0,
                 new FilterListText(text).Title() ?? (name.Length > 0 ? name : copies.GetValueOrDefault(key)?.Title));
             SaveState();
         }
@@ -652,12 +663,18 @@ internal sealed partial class FilterLibrary {
     public void SubscriptionsChanged() {
         var kept = preferences().CustomLists.Select(NameOf).ToHashSet();
         lock (gate) {
-            foreach (var gone in copies.Keys.Where(name => name.StartsWith("custom-", StringComparison.Ordinal) && !kept.Contains(name)).ToList()) {
-                copies.Remove(gone);
-                leases.Remove(gone);
-                heldTexts.Remove(gone);
-                RecordCopyWrite(gone);
-                if (folder is not null && !closed) File.Delete(Path.Combine(folder, "lists", gone + ".txt"));
+            List<string>? removed = null;
+            foreach (var name in copies.Keys)
+                if (name.StartsWith("custom-", StringComparison.Ordinal) && !kept.Contains(name))
+                    (removed ??= []).Add(name);
+            if (removed is not null) {
+                foreach (var gone in removed) {
+                    copies.Remove(gone);
+                    leases.Remove(gone);
+                    heldTexts.Remove(gone);
+                    RecordCopyWrite(gone);
+                    if (folder is not null && !closed) File.Delete(Path.Combine(folder, "lists", gone + ".txt"));
+                }
             }
             SaveState();
         }

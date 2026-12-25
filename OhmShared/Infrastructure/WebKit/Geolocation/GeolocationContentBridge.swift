@@ -7,44 +7,78 @@ import WebKit
 /// cannot honor.
 @MainActor
 enum BrowserGeolocationContentBridge {
+    // MARK: - Static Variables
+
     static let messageHandlerName = "ohmGeolocation"
-    static let contentWorld = WKContentWorld.page
+    static let contentWorld = WKContentWorld.ohm
+
+    private static let relay = WebKitScriptMessageRelay(
+        messageHandlerName: messageHandlerName,
+        eventPrefix: "ohm-geo",
+        installedFlag: "__ohmGeolocationRelayInstalled",
+        forMainFrameOnly: false,
+        relayGlobal: "__ohmGeolocationRelay",
+        relayQueueLimit: 32,
+        pageQueueLimit: 64,
+        source: source
+    )
+
+    // MARK: - Actions
 
     static func install(
         in userContentController: WKUserContentController,
         receive: @escaping @MainActor (WKScriptMessage) -> Void
     ) -> BrowserScriptMessageProxy {
-        let proxy = BrowserScriptMessageProxy(receive: receive)
-        userContentController.add(
-            proxy,
-            contentWorld: contentWorld,
-            name: messageHandlerName
-        )
-        userContentController.addUserScript(
-            WKUserScript(
-                source: source,
-                injectionTime: .atDocumentStart,
-                forMainFrameOnly: false,
-                in: contentWorld
-            )
-        )
-        return proxy
+        relay.install(in: userContentController, receive: receive)
+    }
+
+    static func relaySource(handshakeNonce: String) -> String {
+        relay.relaySource(handshakeNonce: handshakeNonce)
+    }
+
+    static func pageSource(handshakeNonce: String) -> String {
+        relay.pageSource(handshakeNonce: handshakeNonce)
     }
 
     static let source = #"""
         (() => {
           "use strict";
-          if (globalThis.__ohmGeolocationBridge || !globalThis.isSecureContext) return;
+          if (!globalThis.isSecureContext) return;
+          const geoProto = globalThis.Geolocation?.prototype;
+          if (!geoProto) return;
+          const nativeGetCurrent = Object.getOwnPropertyDescriptor(geoProto, "getCurrentPosition");
+          const nativeWatch = Object.getOwnPropertyDescriptor(geoProto, "watchPosition");
+          const nativeClear = Object.getOwnPropertyDescriptor(geoProto, "clearWatch");
+          if (typeof nativeGetCurrent?.value !== "function"
+              || typeof nativeWatch?.value !== "function"
+              || typeof nativeClear?.value !== "function") return;
 
-          const handler = webkit.messageHandlers.ohmGeolocation;
-          const documentIdentifier = crypto.randomUUID();
+          __OHM_RELAY_PAGE_HANDSHAKE__
+          const documentIdentifier = randomName();
           const pending = new Map();
           const watches = new Map();
+          const onChangeHandlers = new WeakMap();
           let nextIdentifier = 1;
           let permissionState = "prompt";
+          let permissionReady = null;
+          let resolvePermissionReady = null;
 
-          const post = (body) => {
-            try { handler.postMessage({ version: 1, documentIdentifier, ...body }); } catch (_) {}
+          const post = (body) => sendToRelay({ version: 1, documentIdentifier, ...body });
+
+          const ensurePermissionQueried = () => {
+            if (!permissionReady) {
+              permissionReady = new Promise((resolve) => {
+                const timer = setTimeout(() => resolvePermissionReady?.(), 2000);
+                resolvePermissionReady = () => {
+                  if (!resolvePermissionReady) return;
+                  resolvePermissionReady = null;
+                  clearTimeout(timer);
+                  resolve(permissionStatus);
+                };
+              });
+              post({ action: "queryPermission" });
+            }
+            return permissionReady;
           };
 
           const documentAllowsGeolocation = () => {
@@ -101,8 +135,30 @@ enum BrowserGeolocationContentBridge {
             )));
           };
 
-          const geolocation = Object.freeze({
-            getCurrentPosition(success, error, options) {
+          const assertGeolocationReceiver = (receiver) => {
+            if (!(receiver instanceof globalThis.Geolocation)) {
+              throw new TypeError("Illegal invocation");
+            }
+          };
+
+          const defineMethod = (target, name, descriptor, fn) => {
+            Object.defineProperty(fn, "length", {
+              value: descriptor.value.length,
+              configurable: true,
+              enumerable: false,
+              writable: false
+            });
+            Object.defineProperty(target, name, {
+              value: fn,
+              configurable: descriptor.configurable,
+              enumerable: descriptor.enumerable,
+              writable: descriptor.writable
+            });
+          };
+
+          try {
+            defineMethod(geoProto, "getCurrentPosition", nativeGetCurrent, function getCurrentPosition(success, error, options) {
+              assertGeolocationReceiver(this);
               if (typeof success !== "function") {
                 throw new TypeError("The success callback must be a function.");
               }
@@ -115,10 +171,11 @@ enum BrowserGeolocationContentBridge {
                 "current", identifier, success, error, options
               );
               pending.set(identifier, registration);
+              ensurePermissionQueried();
               post({ action: "getCurrentPosition", identifier, options: registration.options });
-            },
-
-            watchPosition(success, error, options) {
+            });
+            defineMethod(geoProto, "watchPosition", nativeWatch, function watchPosition(success, error, options) {
+              assertGeolocationReceiver(this);
               if (typeof success !== "function") {
                 throw new TypeError("The success callback must be a function.");
               }
@@ -132,126 +189,125 @@ enum BrowserGeolocationContentBridge {
                 "watch", identifier, success, error, options
               );
               watches.set(watchID, registration);
+              ensurePermissionQueried();
               post({ action: "watchPosition", identifier, options: registration.options });
               return watchID;
-            },
-
-            clearWatch(watchID) {
+            });
+            defineMethod(geoProto, "clearWatch", nativeClear, function clearWatch(watchID) {
+              assertGeolocationReceiver(this);
               const registration = watches.get(Number(watchID));
               if (!registration) return;
               watches.delete(Number(watchID));
               if (registration.timer) clearTimeout(registration.timer);
               post({ action: "cancel", identifier: registration.identifier });
-            }
-          });
-
-          class OhmGeolocationPermissionStatus extends EventTarget {
-            get state() { return permissionState; }
-            get onchange() { return this.__ohmOnChange || null; }
-            set onchange(value) {
-              if (this.__ohmOnChange) {
-                this.removeEventListener("change", this.__ohmOnChange);
-              }
-              this.__ohmOnChange = typeof value === "function" ? value : null;
-              if (this.__ohmOnChange) {
-                this.addEventListener("change", this.__ohmOnChange);
-              }
-            }
-          }
-          const permissionStatus = new OhmGeolocationPermissionStatus();
-
-          const bridge = Object.freeze({
-            receive(message) {
-              if (!message || typeof message !== "object") return;
-              if (message.documentIdentifier && message.documentIdentifier !== documentIdentifier) return;
-              if (message.type === "permission") {
-                const nextState = message.state === "granted"
-                  ? "granted" : message.state === "denied" ? "denied" : "prompt";
-                if (permissionState !== nextState) {
-                  permissionState = nextState;
-                  permissionStatus.dispatchEvent(new Event("change"));
-                }
-                return;
-              }
-              const current = pending.get(message.identifier);
-              const watch = Array.from(watches.values()).find(
-                (registration) => registration.identifier === message.identifier
-              );
-              const registration = current || watch;
-              if (!registration) return;
-              if (registration.timer) {
-                clearTimeout(registration.timer);
-                registration.timer = null;
-              }
-              if (message.type === "position") {
-                if (current) pending.delete(message.identifier);
-                registration.success(Object.freeze({
-                  coords: Object.freeze(message.coords),
-                  timestamp: message.timestamp
-                }));
-                if (watch) scheduleTimeout(registration);
-                return;
-              }
-              if (message.type === "error") {
-                if (current) pending.delete(message.identifier);
-                if (message.code === 1 && watch) {
-                  for (const [watchID, candidate] of watches) {
-                    if (candidate === watch) watches.delete(watchID);
-                  }
-                }
-                registration.error?.(positionError(message.code, message.message));
-                if (watch && message.code !== 1) scheduleTimeout(registration);
-              }
-            }
-          });
-
-          let installed = false;
-          try {
-            Object.defineProperty(navigator, "geolocation", {
-              value: geolocation,
-              configurable: false,
-              enumerable: true,
-              writable: false
             });
-            installed = true;
           } catch (_) {
-            try {
-              Object.defineProperty(Object.getPrototypeOf(navigator), "geolocation", {
-                get: () => geolocation,
-                configurable: true,
-                enumerable: true
-              });
-              installed = true;
-            } catch (_) {}
+            return;
           }
-          if (!installed) return;
 
-          Object.defineProperty(globalThis, "__ohmGeolocationBridge", {
-            value: bridge,
-            configurable: false,
-            enumerable: false,
-            writable: false
+          class PermissionStatus extends EventTarget {
+            get state() { return permissionState; }
+            get onchange() { return onChangeHandlers.get(this) || null; }
+            set onchange(value) {
+              const previous = onChangeHandlers.get(this);
+              if (previous) {
+                this.removeEventListener("change", previous);
+              }
+              const next = typeof value === "function" ? value : null;
+              if (next) {
+                onChangeHandlers.set(this, next);
+                this.addEventListener("change", next);
+              } else {
+                onChangeHandlers.delete(this);
+              }
+            }
+          }
+          Object.defineProperty(PermissionStatus.prototype, Symbol.toStringTag, {
+            value: "PermissionStatus",
+            configurable: true
           });
+          const permissionStatus = new PermissionStatus();
 
-          const permissions = navigator.permissions;
-          if (permissions && typeof permissions.query === "function") {
-            const nativeQuery = permissions.query.bind(permissions);
-            try {
-              Object.defineProperty(permissions, "query", {
-                configurable: true,
-                value(descriptor) {
-                  return descriptor?.name === "geolocation"
-                    ? Promise.resolve(permissionStatus)
-                    : nativeQuery(descriptor);
+          const receiveFromNative = (message) => {
+            if (!message || typeof message !== "object") return;
+            if (message.documentIdentifier && message.documentIdentifier !== documentIdentifier) return;
+            if (message.type === "permission") {
+              const nextState = message.state === "granted"
+                ? "granted" : message.state === "denied" ? "denied" : "prompt";
+              if (permissionState !== nextState) {
+                permissionState = nextState;
+                permissionStatus.dispatchEvent(new Event("change"));
+              }
+              resolvePermissionReady?.();
+              return;
+            }
+            const current = pending.get(message.identifier);
+            const watch = Array.from(watches.values()).find(
+              (registration) => registration.identifier === message.identifier
+            );
+            const registration = current || watch;
+            if (!registration) return;
+            if (registration.timer) {
+              clearTimeout(registration.timer);
+              registration.timer = null;
+            }
+            if (message.type === "position") {
+              if (current) pending.delete(message.identifier);
+              registration.success(Object.freeze({
+                coords: Object.freeze(message.coords),
+                timestamp: message.timestamp
+              }));
+              if (watch) scheduleTimeout(registration);
+              return;
+            }
+            if (message.type === "error") {
+              if (current) pending.delete(message.identifier);
+              if (message.code === 1 && watch) {
+                for (const [watchID, candidate] of watches) {
+                  if (candidate === watch) watches.delete(watchID);
                 }
+              }
+              registration.error?.(positionError(message.code, message.message));
+              if (watch && message.code !== 1) scheduleTimeout(registration);
+            }
+          };
+
+          startRelay(receiveFromNative);
+
+          const permissionsProto = globalThis.Permissions?.prototype;
+          const nativeQueryDescriptor = permissionsProto
+            ? Object.getOwnPropertyDescriptor(permissionsProto, "query")
+            : null;
+          if (permissionsProto && typeof nativeQueryDescriptor?.value === "function") {
+            const nativeQuery = nativeQueryDescriptor.value;
+            try {
+              defineMethod(permissionsProto, "query", nativeQueryDescriptor, function query(descriptor) {
+                if (descriptor?.name === "geolocation") {
+                  return ensurePermissionQueried();
+                }
+                return Reflect.apply(nativeQuery, this, arguments);
+              });
+            } catch (_) {}
+          } else if (navigator.permissions && typeof navigator.permissions.query === "function") {
+            const nativeQuery = navigator.permissions.query;
+            const ownDescriptor = Object.getOwnPropertyDescriptor(navigator.permissions, "query")
+              ?? { configurable: true, enumerable: true, writable: true, value: nativeQuery };
+            try {
+              defineMethod(navigator.permissions, "query", ownDescriptor, function query(descriptor) {
+                if (descriptor?.name === "geolocation") {
+                  return ensurePermissionQueried();
+                }
+                return Reflect.apply(nativeQuery, this, arguments);
               });
             } catch (_) {}
           }
 
-          addEventListener("pagehide", () => post({ action: "cancelAll" }), {
-            once: true
+          addEventListener("pagehide", () => {
+            if (pending.size || watches.size) post({ action: "cancelAll" });
+          }, {
+            once: true,
+            passive: true
           });
-          post({ action: "queryPermission" });
         })();
         """#
 }

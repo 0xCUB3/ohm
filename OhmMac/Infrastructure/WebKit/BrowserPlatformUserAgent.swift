@@ -2,31 +2,29 @@ import AppKit
 import Foundation
 
 enum BrowserPlatformUserAgent {
+    // MARK: - Static Variables
+
     private static let safariBundleIdentifier = "com.apple.Safari"
     private static let safariVersionKey = "CFBundleShortVersionString"
 
     static let applicationName: String? = {
-        guard
-            let applicationURL = NSWorkspace.shared.urlForApplication(
-                withBundleIdentifier: safariBundleIdentifier
-            ),
-            let safariBundle = Bundle(url: applicationURL)
-        else {
-            return nil
-        }
-
-        return applicationName(
-            safariVersion: safariBundle.object(
-                forInfoDictionaryKey: safariVersionKey
-            ) as? String
-        )
+        let safariVersion =
+            NSWorkspace.shared.urlForApplication(withBundleIdentifier: safariBundleIdentifier)
+            .flatMap(Bundle.init(url:))
+            .flatMap { $0.object(forInfoDictionaryKey: safariVersionKey) as? String }
+        return applicationName(safariVersion: safariVersion)
     }()
 
-    static func applicationName(safariVersion: String?) -> String? {
-        guard let safariVersion = normalizedSafariVersion(safariVersion) else {
-            return nil
-        }
-        return "Version/\(safariVersion) Safari/605.1.15"
+    // MARK: - Actions
+
+    static func applicationName(
+        safariVersion: String?,
+        fallbackOSVersion: OperatingSystemVersion = ProcessInfo.processInfo.operatingSystemVersion
+    ) -> String {
+        let version =
+            normalizedSafariVersion(safariVersion)
+            ?? "\(fallbackOSVersion.majorVersion).\(fallbackOSVersion.minorVersion)"
+        return "Version/\(version) Safari/605.1.15"
     }
 
     private static func normalizedSafariVersion(_ value: String?) -> String? {

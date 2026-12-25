@@ -2,7 +2,39 @@ import UIKit
 import UserNotifications
 
 /// Takes what iOS hands the app outside its windows: iCloud's pushes, and what the person does to a notification.
+@MainActor
 final class OhmMobileDelegate: NSObject, UIApplicationDelegate, @preconcurrency UNUserNotificationCenterDelegate {
+    // MARK: - Types
+
+    private struct PendingAction {
+        let actionIdentifier: String
+        let replyText: String?
+        let run: AgentRun?
+
+        init?(response: UNNotificationResponse) {
+            let id = response.actionIdentifier
+            switch id {
+            case AgentNotice.allowAction, AgentNotice.denyAction, UNNotificationDefaultActionIdentifier:
+                replyText = nil
+            case AgentNotice.replyAction:
+                guard let textResponse = response as? UNTextInputNotificationResponse else { return nil }
+                replyText = textResponse.userText
+            default:
+                return nil
+            }
+            actionIdentifier = id
+            run = AgentNotice.run(of: response.notification.request.content)
+        }
+    }
+
+    // MARK: - Static Variables
+
+    private static var pendingActions: [PendingAction] = []
+    private static var pendingBackgroundTask: MobileBackgroundTask?
+    private static var isDraining = false
+
+    // MARK: - Actions - Lifecycle
+
     func application(
         _ application: UIApplication, didFinishLaunchingWithOptions _: [UIApplication.LaunchOptionsKey: Any]? = nil
     ) -> Bool {
@@ -21,6 +53,8 @@ final class OhmMobileDelegate: NSObject, UIApplicationDelegate, @preconcurrency 
         return .newData
     }
 
+    // MARK: - Actions - Notifications
+
     /// A chat the person has in front of them needs no banner over it.
     func userNotificationCenter(_: UNUserNotificationCenter, willPresent notification: UNNotification) async
         -> UNNotificationPresentationOptions
@@ -30,14 +64,63 @@ final class OhmMobileDelegate: NSObject, UIApplicationDelegate, @preconcurrency 
     }
 
     func userNotificationCenter(_: UNUserNotificationCenter, didReceive response: UNNotificationResponse) async {
-        var run = AgentNotice.run(of: response.notification.request.content)
+        guard let action = PendingAction(response: response) else { return }
+        guard let agentRuns = MobileAgentRuns.current, !Self.isDraining else {
+            Self.enqueue(action)
+            return
+        }
+        await Self.perform(action, with: agentRuns)
+    }
+
+    /// Replays notification actions received during cold launch once `MobileAgentRuns` attaches.
+    static func drainPendingActions(into agentRuns: MobileAgentRuns) {
+        guard !isDraining, !pendingActions.isEmpty else { return }
+        isDraining = true
+        let actions = pendingActions
+        pendingActions.removeAll()
+        Task { @MainActor in
+            defer {
+                isDraining = false
+                if pendingActions.isEmpty {
+                    pendingBackgroundTask?.end()
+                    pendingBackgroundTask = nil
+                } else {
+                    drainPendingActions(into: agentRuns)
+                }
+            }
+            for action in actions {
+                await perform(action, with: agentRuns)
+            }
+        }
+    }
+
+    private static func enqueue(_ action: PendingAction) {
+        pendingActions.append(action)
+        if pendingBackgroundTask == nil {
+            pendingBackgroundTask = MobileBackgroundTask(named: "Pending notification action")
+        }
+    }
+
+    private static func perform(_ action: PendingAction, with agentRuns: MobileAgentRuns) async {
         // One the extension didn't get to word names no run, so it is about the one that needs the person most.
-        if run == nil { run = await MobileAgentRuns.current?.lead() }
-        guard let run else { return }
-        switch response.actionIdentifier {
-        case AgentNotice.allowAction: await MobileAgentRuns.current?.answer(run, isAllowed: true)
-        case AgentNotice.denyAction: await MobileAgentRuns.current?.answer(run, isAllowed: false)
-        case UNNotificationDefaultActionIdentifier: await UIApplication.shared.open(run.link)
+        let resolved: AgentRun?
+        if let run = action.run {
+            resolved = run
+        } else {
+            resolved = await agentRuns.lead()
+        }
+        guard let run = resolved else { return }
+        switch action.actionIdentifier {
+        case AgentNotice.allowAction: await agentRuns.answer(run, isAllowed: true)
+        case AgentNotice.denyAction: await agentRuns.answer(run, isAllowed: false)
+        case AgentNotice.replyAction:
+            if let text = action.replyText {
+                await agentRuns.sendReply(text, to: run)
+            }
+        case UNNotificationDefaultActionIdentifier:
+            if !(await agentRuns.open(run)) {
+                await UIApplication.shared.open(run.link)
+            }
         default: break
         }
     }

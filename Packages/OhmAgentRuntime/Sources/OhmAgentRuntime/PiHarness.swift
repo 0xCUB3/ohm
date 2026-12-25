@@ -17,25 +17,22 @@ public actor PiHarness: WarmSessionHarness {
         init(request: HarnessRequest) {
             sessionID = request.persistSession ? request.sessionID : nil
             permissionMode = request.effectivePermissionMode
-            workingDirPath = request.spawnDirectory.path
-            mcpSocketPath = request.mcpSocketPath
-            mcpNonce = request.mcpNonce
+            (workingDirPath, mcpSocketPath, mcpNonce) = (
+                request.spawnDirectory.path, request.mcpSocketPath, request.mcpNonce
+            )
             systemPrompt = request.staticResolvedSystemInstructions ?? ""
         }
     }
 
-    /// A model as Pi describes it. Only a provider and an id together name one.
     struct Model: Decodable, Sendable, Equatable {
         let id: String
         let provider: String
         let name: String?
         let reasoning: Bool?
-        /// How the provider spells each level. One that is null isn't offered.
         let thinkingLevelMap: [String: String?]?
 
         var reference: String { "\(provider)/\(id)" }
 
-        /// The levels Pi offers for it, by Pi's own rule: the two highest only when the map has them.
         var efforts: [HarnessReasoningEffort] {
             guard reasoning == true else { return [.off] }
             return HarnessReasoningEffort.allCases.filter { level in
@@ -60,10 +57,8 @@ public actor PiHarness: WarmSessionHarness {
         let key: WarmKey
         let child: SubprocessLifecycle.PersistentChild
         let configDirectory: URL?
-        /// Whether it should go on with a saved chat, which Pi starts over when it can't find it.
         var expectsHistory: Bool
         var readBuffer = LineBuffer()
-        /// What Pi said about itself when it started.
         var state: State?
         var model: Model?
         var effort: HarnessReasoningEffort?
@@ -74,15 +69,13 @@ public actor PiHarness: WarmSessionHarness {
 
     // MARK: - Static Variables
 
-    /// Ohm's server has a name of its own in Pi, since an `ohm` in the person's `mcp.json` would replace it.
     static let serverName = "ohm_ask"
     static let toolPrefix = "mcp__\(serverName)__"
-    /// Arguments and input that have Pi list its models and exit, asking no model anything.
     static let listModelsArguments = ["--mode", "rpc", "--no-session", "--offline"]
     static let listModelsInput = Data("{\"type\":\"get_state\"}\n{\"type\":\"get_available_models\"}\n".utf8)
     private static let dialogMethods: Set<String> = ["select", "confirm", "input", "editor"]
-
-    /// The title of the question Ohm's own hook asks, which no other extension's is taken for.
+    private static let readTools: Set<String> = ["read", "grep", "find", "ls"]
+    private static let emptyStopReasons = ["aborted": "cancelled", "length": "max_tokens"]
     private static let questionTitle = "ohm-approval"
 
     /// Everything secret comes from the environment. Pi has no permission modes, so the hook is what keeps one: Guard
@@ -133,24 +126,16 @@ public actor PiHarness: WarmSessionHarness {
     var warm: WarmSessionState<WarmSession>
     public private(set) var lastSessionID: String?
 
-    public func canResumeSession(sessionID: UUID) async -> Bool {
-        warm.savedSessionIDs[sessionID] != nil
-    }
+    public func canResumeSession(sessionID: UUID) async -> Bool { warm.savedSessionIDs[sessionID] != nil }
 
     // MARK: - Initializers
 
     public init(
-        executablePath: String,
-        ohmBinaryPath: String = "ohm",
-        ohmMCPBaseArgs: [String] = ["mcp"],
-        idleTimeoutSeconds: TimeInterval = 180.0,
-        warmIdleTimeoutSeconds: TimeInterval = 600.0,
-        spareWarmIdleTimeoutSeconds: TimeInterval = 90.0,
-        extraEnvironment: [String: String] = [:]
+        executablePath: String, ohmBinaryPath: String = "ohm", ohmMCPBaseArgs: [String] = ["mcp"],
+        idleTimeoutSeconds: TimeInterval = 180.0, warmIdleTimeoutSeconds: TimeInterval = 600.0,
+        spareWarmIdleTimeoutSeconds: TimeInterval = 90.0, extraEnvironment: [String: String] = [:]
     ) {
-        self.executablePath = executablePath
-        self.ohmBinaryPath = ohmBinaryPath
-        self.ohmMCPBaseArgs = ohmMCPBaseArgs
+        (self.executablePath, self.ohmBinaryPath, self.ohmMCPBaseArgs) = (executablePath, ohmBinaryPath, ohmMCPBaseArgs)
         self.idleTimeoutSeconds = max(1.0, idleTimeoutSeconds)
         self.extraEnvironment = extraEnvironment
         warm = WarmSessionState(idleTimeout: warmIdleTimeoutSeconds, spareIdleTimeout: spareWarmIdleTimeoutSeconds)
@@ -185,27 +170,24 @@ public actor PiHarness: WarmSessionHarness {
         let key = WarmKey(request: request)
         guard let generation = await beginTurn(key: key) else { return AsyncStream { $0.finish() } }
         let resumeID = resumeID(for: request)
-        let explicitResume = request.explicitResumeID
-        let resumed = takeWarmSession(key: key) { explicitResume == nil || explicitResume == $0.state?.sessionId }
+        let explicit = request.explicitResumeID
+        let resumed = takeWarmSession(key: key) { explicit == nil || explicit == $0.state?.sessionId }
         let session: WarmSession
         do {
             session = try resumed ?? spawn(for: request, key: key, resumeID: resumeID)
         } catch {
             let reason = (error as? SubprocessLifecycle.SpawnError)?.reason ?? error.localizedDescription
-            return AsyncStream { continuation in
-                continuation.yield(.failed(message: "Pi couldn't start: \(reason)."))
-                continuation.finish()
+            return AsyncStream {
+                $0.yield(.failed(message: "Pi couldn't start: \(reason)."))
+                $0.finish()
             }
         }
         if resumed == nil { countSpawn() }
-        // The actor knows the process before any blocking read, so stop() can always end one that hangs.
         let turn = InterruptibleTurn(child: session.child)
         setTurn(turn, pid: session.child.pid)
-
         return AsyncStream { continuation in
             self.warm.streamTask = Task.detached {
-                await self.run(
-                    request, in: session, turn: turn, generation: generation, continuation: continuation)
+                await self.run(request, in: session, turn: turn, generation: generation, continuation: continuation)
             }
         }
     }
@@ -226,30 +208,26 @@ public actor PiHarness: WarmSessionHarness {
             let isStale = session.expectsHistory && session.state?.messageCount == 0
             session.expectsHistory = false
             var message = (isStale ? request.withPrompt(request.fallbackPrompt) : request).userMessageForPersistentTurn
-            // Only Full Access has slash commands. Pi reads one only at the very start.
             if message.hasPrefix("/"), request.effectivePermissionMode != .fullAccess { message = "\n" + message }
             if let command = request.commandParts {
-                // A skill reads on past its name. Whatever follows another command's is taken as its arguments.
                 let context = command.words.hasPrefix("/skill:") ? command.context : nil
-                message = [command.words, context].compactMap(\.self).joined(separator: " \n\n")
+                message = context.map { "\(command.words) \n\n\($0)" } ?? command.words
             }
-
             var output = TurnOutput()
             var work = AgentWorkReader()
             func handle(_ record: [String: Any]) {
-                for event in output.events(from: record) + work.pi(record) { continuation.yield(event) }
+                for event in output.events(from: record) { continuation.yield(event) }
+                for event in work.pi(record) { continuation.yield(event) }
             }
             let answer = try await call(
                 "prompt", ["message": message], on: &session, for: request, clock: clock, onEvent: handle)
             turn.allowInterrupt(["type": "abort"])
-            // A slash command of Pi's own is done with its answer, and no run follows.
             if answer["disposition"] as? String != "handled" {
                 while !output.isSettled { handle(try await next(from: &session, for: request, clock: clock)) }
             }
             if let usage = output.usage { continuation.yield(usage) }
             outcome = output.outcome
             canPark = request.persistSession
-            // An extension can add a command at any time, and Pi doesn't say so.
             askForCommands(on: session)
         } catch {
             outcome = .failed(message: clock.timeoutMessage(agentName: "Pi") ?? error.message)
@@ -273,9 +251,7 @@ public actor PiHarness: WarmSessionHarness {
 
     // MARK: - Actions - Spawning & Arguments
 
-    private nonisolated func spawn(
-        for request: HarnessRequest, key: WarmKey, resumeID: String?
-    ) throws -> WarmSession {
+    private nonisolated func spawn(for request: HarnessRequest, key: WarmKey, resumeID: String?) throws -> WarmSession {
         let directory = try SubprocessLifecycle.makePrivateTempDir(prefix: "ohm-pi")
         do {
             let file = try SubprocessLifecycle.writePrivateFile(
@@ -283,12 +259,11 @@ public actor PiHarness: WarmSessionHarness {
             let environment = Self.environment(
                 for: request, ohmBinaryPath: ohmBinaryPath, ohmMCPBaseArgs: ohmMCPBaseArgs,
                 extraEnvironment: extraEnvironment)
+            let args = Self.buildArguments(
+                executablePath: executablePath, request: request, extensionPath: file.path, resumeID: resumeID,
+                environment: environment)
             let child = try SubprocessLifecycle.spawnPersistentChild(
-                arguments: Self.buildArguments(
-                    executablePath: executablePath, request: request, extensionPath: file.path, resumeID: resumeID,
-                    environment: environment),
-                environment: environment,
-                workingDirectory: request.spawnDirectory
+                arguments: args, environment: environment, workingDirectory: request.spawnDirectory
             ).get()
             return WarmSession(key: key, child: child, configDirectory: directory, expectsHistory: resumeID != nil)
         } catch {
@@ -297,9 +272,7 @@ public actor PiHarness: WarmSessionHarness {
         }
     }
 
-    /// The person's own Pi extensions load, since a model can come from one, but not in a Private Space, where their
-    /// code would run on what it says. Guard gives them no tool to be called by, and Pi decides on its own whether it
-    /// trusts a project.
+    /// Loads user extensions outside Private Spaces; Guard disables tools, skills, templates, and approvals.
     static func buildArguments(
         executablePath: String, request: HarnessRequest, extensionPath: String, resumeID: String?,
         environment: [String: String] = ProcessInfo.processInfo.environment
@@ -311,38 +284,32 @@ public actor PiHarness: WarmSessionHarness {
             args.append("--no-session")
         }
         if request.policyContext.isPrivateSpace { args += ["--no-extensions", "--extension", "builtin:mcp"] }
-        let isGuard = request.effectivePermissionMode == .guardMode
-        // Only Full Access runs a project's own extensions.
-        if !isGuard, request.effectivePermissionMode != .fullAccess { args.append("--no-approve") }
-        if request.effectivePermissionMode == .readFolder {
-            args += ["--tools", (["read", "grep", "find", "ls"] + ["\(toolPrefix)*"]).joined(separator: ",")]
-        }
+        let mode = request.effectivePermissionMode
+        let isGuard = mode == .guardMode
+        if !isGuard, mode != .fullAccess { args.append("--no-approve") }
+        if mode == .readFolder { args += ["--tools", "read,grep,find,ls,\(toolPrefix)*"] }
         if isGuard {
             args += request.hasOhmMCP ? ["--tools", "\(toolPrefix)*"] : ["--no-tools"]
             args += ["--no-skills", "--no-prompt-templates", "--no-approve"]
         }
-        // Ohm's instructions have the folder's files, and more of them than Pi reads. Left out with them are the
-        // person's own for Pi.
         args.append("--no-context-files")
-        let instructions = [
-            isGuard ? nil : personInstructions(in: agentFolder(in: environment)),
-            request.staticResolvedSystemInstructions,
-        ]
-        .compactMap(\.self).joined(separator: "\n\n")
+        let personal = isGuard ? nil : personInstructions(in: agentFolder(in: environment))
+        let resolved = request.staticResolvedSystemInstructions
+        let instructions =
+            if let personal, let resolved { "\(personal)\n\n\(resolved)" } else { personal ?? resolved ?? "" }
         if !instructions.isEmpty { args += [isGuard ? "--system-prompt" : "--append-system-prompt", instructions] }
         return args
     }
 
-    /// What the person tells Pi in every folder.
     private static func personInstructions(in agentFolder: URL) -> String? {
         ["AGENTS.override.md", "AGENTS.md", "CLAUDE.md"].lazy
             .compactMap { try? String(contentsOf: agentFolder.appending(path: $0), encoding: .utf8) }.first
     }
 
-    /// Where Pi keeps what is the person's.
     private static func agentFolder(in environment: [String: String]) -> URL {
-        let path = environment["PI_CODING_AGENT_DIR"].flatMap { $0.isEmpty ? nil : $0 } ?? "~/.pi/agent"
-        return URL(filePath: (path as NSString).expandingTildeInPath, directoryHint: .isDirectory)
+        let path =
+            HarnessDiscovery.expandTildePath(environment["PI_CODING_AGENT_DIR"]) ?? (NSHomeDirectory() + "/.pi/agent")
+        return URL(filePath: path, directoryHint: .isDirectory)
     }
 
     static func environment(
@@ -362,14 +329,12 @@ public actor PiHarness: WarmSessionHarness {
 
     // MARK: - Actions - RPC
 
-    /// Asks a new process what it starts with, then sets the turn's model and effort where they differ.
     private nonisolated func prepare(
         _ session: inout WarmSession, for request: HarnessRequest, clock: ActivityClock
     ) async throws(CallError) {
         if session.state == nil {
             let state: State = try decoded(try await call("get_state", on: &session, for: request, clock: clock))
-            session.state = state
-            session.model = state.model
+            (session.state, session.model) = (state, state.model)
             askForCommands(on: session)
         }
         let named = request.model.flatMap { $0.isEmpty || $0 == "default" ? nil : $0 }
@@ -380,17 +345,18 @@ public actor PiHarness: WarmSessionHarness {
             else {
                 throw CallError(
                     message: models.models.isEmpty
-                        ? "Pi can't be used in a Private Space here: without its extensions, which stay off there, it has no model."
-                        : "That model comes from a Pi extension, which stays off in a Private Space. Choose another model."
-                )
+                        ? "Pi can't be used in a Private Space here: without its extensions, which stay off there, "
+                            + "it has no model."
+                        : "That model comes from a Pi extension, which stays off in a Private Space. "
+                            + "Choose another model.")
             }
         }
         if let target = named ?? session.state?.model?.reference, target != session.model?.reference {
             let parts = target.split(separator: "/", maxSplits: 1).map(String.init)
             guard parts.count == 2 else { throw CallError(message: "Pi has no model called \(target).") }
-            session.model = try decoded(
-                try await call(
-                    "set_model", ["provider": parts[0], "modelId": parts[1]], on: &session, for: request, clock: clock))
+            let data = try await call(
+                "set_model", ["provider": parts[0], "modelId": parts[1]], on: &session, for: request, clock: clock)
+            session.model = try decoded(data)
             session.effort = nil
         }
         if session.effort != request.reasoningEffort {
@@ -406,23 +372,19 @@ public actor PiHarness: WarmSessionHarness {
         _ = SubprocessLifecycle.writeJSONLine(["id": "offers", "type": "get_commands"], to: session.child.inWriteFD)
     }
 
-    nonisolated func offer(
-        in message: [String: Any], from _: SubprocessLifecycle.PersistentChild
-    ) -> HarnessOffer? {
+    nonisolated func offer(in message: [String: Any], from _: SubprocessLifecycle.PersistentChild) -> HarnessOffer? {
         guard message["type"] as? String == "response", message["command"] as? String == "get_commands" else {
             return nil
         }
         return .commands(from: (message["data"] as? [String: Any])?["commands"] as? [[String: Any]] ?? [])
     }
 
-    /// Sends one command and reads until its answer, handing on every event that comes first.
     private nonisolated func call(
         _ command: String, _ fields: [String: Any] = [:], on session: inout WarmSession, for request: HarnessRequest,
         clock: ActivityClock, onEvent: ([String: Any]) -> Void = { _ in }
     ) async throws(CallError) -> [String: Any] {
         let id = "ohm-\(session.nextCommandID)"
         session.nextCommandID += 1
-        // A process that is already gone says why on its way out, which `next` reads.
         _ = SubprocessLifecycle.writeJSONLine(
             fields.merging(["id": id, "type": command]) { $1 }, to: session.child.inWriteFD)
         while true {
@@ -438,8 +400,6 @@ public actor PiHarness: WarmSessionHarness {
         }
     }
 
-    /// The next record. The question Ohm's own hook asks goes to the person. A dialog one of their extensions opens is
-    /// dismissed, since nobody can see it.
     private nonisolated func next(
         from session: inout WarmSession, for request: HarnessRequest, clock: ActivityClock
     ) async throws(CallError) -> [String: Any] {
@@ -470,20 +430,20 @@ public actor PiHarness: WarmSessionHarness {
         return value
     }
 
-    /// What the hook's question is about.
     private static func approval(asked question: String) -> AgentApprovalRequest? {
         guard let call = OhmJSON.parseObject(question), let tool = call["toolName"] as? String else { return nil }
         let input = call["input"] as? [String: Any] ?? [:]
+        var detail: [String] = []
+        if let content = input["content"] as? String { detail.append(content) }
+        for edit in input["edits"] as? [[String: Any]] ?? [] {
+            if let old = edit["oldText"] as? String { detail.append(old) }
+            if let new = edit["newText"] as? String { detail.append(new) }
+        }
         return .ofOwnTool(
             tool, command: input["command"] as? String, path: input["path"] as? String,
-            isReading: ["read", "grep", "find", "ls"].contains(tool),
-            detail: [input["content"] as? String].compactMap(\.self)
-                + (input["edits"] as? [[String: Any]] ?? []).flatMap {
-                    [$0["oldText"] as? String, $0["newText"] as? String].compactMap(\.self)
-                })
+            isReading: readTools.contains(tool), detail: detail)
     }
 
-    /// Pi's own advice names commands that only its terminal has.
     static func plain(_ message: String) -> String {
         message.contains("/login") || message.localizedCaseInsensitiveContains("no api key")
             ? "Sign in to Pi first: run `pi` in Terminal, then /login." : message
@@ -491,7 +451,6 @@ public actor PiHarness: WarmSessionHarness {
 
     // MARK: - Actions - Model List
 
-    /// The models Pi offers, its own default first, and that default's provider, from its answers to `listModelsInput`.
     static func listedModels(from output: String) -> (models: [HarnessListedModel], provider: String?)? {
         struct Answer: Decodable {
             struct Contents: Decodable {
@@ -501,31 +460,29 @@ public actor PiHarness: WarmSessionHarness {
             }
             let data: Contents?
         }
+        let decoder = JSONDecoder()
         let answers = output.split(whereSeparator: \.isNewline).compactMap {
-            try? JSONDecoder().decode(Answer.self, from: Data($0.utf8)).data
+            try? decoder.decode(Answer.self, from: Data($0.utf8)).data
         }
         guard let models = answers.lazy.compactMap(\.models).first else { return nil }
         let state = answers.first { $0.model != nil }
         let isShared = Set(models.map(\.provider)).count > 1
         let ordered = models.filter { $0 == state?.model } + models.filter { $0 != state?.model }
-        return (
-            ordered.map { model in
-                let name = model.name ?? model.id
-                return HarnessListedModel(
-                    id: model.reference, name: isShared ? "\(name) (\(model.provider))" : name, summary: "",
-                    fullName: model.id, efforts: model.efforts.map(\.rawValue), defaultEffort: state?.thinkingLevel)
-            }, models.isEmpty ? nil : state?.model?.provider
-        )
+        let listed = ordered.map { model in
+            let name = model.name ?? model.id
+            return HarnessListedModel(
+                id: model.reference, name: isShared ? "\(name) (\(model.provider))" : name, summary: "",
+                fullName: model.id, efforts: model.efforts.map(\.rawValue), defaultEffort: state?.thinkingLevel)
+        }
+        return (listed, models.isEmpty ? nil : state?.model?.provider)
     }
 
     // MARK: - Actions - Stream Parsing
 
-    /// `name` without what marks a tool as Ohm's own.
     static func plainToolName(_ name: String) -> String {
         name.hasPrefix(toolPrefix) ? String(name.dropFirst(toolPrefix.count)) : name
     }
 
-    /// What a turn has said so far.
     struct TurnOutput {
         private(set) var isSettled = false
         private var finalText = ""
@@ -544,7 +501,7 @@ public actor PiHarness: WarmSessionHarness {
             if stopReason == "error" {
                 return .failed(message: PiHarness.plain(failure ?? "Pi stopped with an error."))
             }
-            if finalText.isEmpty, let reason = ["aborted": "cancelled", "length": "max_tokens"][stopReason] {
+            if finalText.isEmpty, let reason = PiHarness.emptyStopReasons[stopReason] {
                 return .failed(message: ACPHarness.emptyResponseFailureMessage(stopReason: reason, agentName: "Pi"))
             }
             return .completed(finalText: finalText)
@@ -554,8 +511,7 @@ public actor PiHarness: WarmSessionHarness {
             let message = record["message"] as? [String: Any]
             let isAnswer = message?["role"] as? String == "assistant"
             switch record["type"] as? String {
-            case "message_start" where isAnswer:
-                finalText = ""
+            case "message_start" where isAnswer: finalText = ""
             case "message_update":
                 let update = record["assistantMessageEvent"] as? [String: Any]
                 guard let delta = update?["delta"] as? String, !delta.isEmpty else { break }
@@ -567,7 +523,9 @@ public actor PiHarness: WarmSessionHarness {
                 stopReason = message?["stopReason"] as? String ?? ""
                 failure = message?["errorMessage"] as? String
                 let usage = message?["usage"] as? [String: Any]
-                tokens.input += ["input", "cacheRead", "cacheWrite"].reduce(0) { $0 + (usage?[$1] as? Int ?? 0) }
+                tokens.input +=
+                    (usage?["input"] as? Int ?? 0) + (usage?["cacheRead"] as? Int ?? 0)
+                    + (usage?["cacheWrite"] as? Int ?? 0)
                 tokens.output += usage?["output"] as? Int ?? 0
                 tokens.cost += (usage?["cost"] as? [String: Any])?["total"] as? Double ?? 0
                 let blocks = message?["content"] as? [[String: Any]] ?? []
@@ -593,16 +551,14 @@ public actor PiHarness: WarmSessionHarness {
                         name: name, callID: callID, isError: isError,
                         failure: isError ? HarnessEvent.failureText(record["result"]) : nil)
                 ]
-            case "agent_settled":
-                isSettled = true
+            case "agent_settled": isSettled = true
             default: break
             }
             return []
         }
 
         private func call(in record: [String: Any]) -> (name: String, callID: String) {
-            let name = record["toolName"] as? String ?? "tool"
-            return (PiHarness.plainToolName(name), record["toolCallId"] as? String ?? "")
+            (PiHarness.plainToolName(record["toolName"] as? String ?? "tool"), record["toolCallId"] as? String ?? "")
         }
     }
 }

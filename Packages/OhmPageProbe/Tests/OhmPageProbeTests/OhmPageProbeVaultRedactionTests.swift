@@ -222,6 +222,11 @@ struct OhmPageProbeVaultRedactionTests {
         #expect(!result.contains(splitCode))
         #expect(!result.contains("FrameSecret!99"))
         #expect(result.contains("[REDACTED]"))
+        let domMarkerCount =
+            try await webView.evaluateJavaScript(
+                "document.querySelectorAll('[data-ohm-vault-filled], [data-ohm-sensitive]').length"
+            ) as? Int
+        #expect(domMarkerCount == 0)
     }
 
     @Test(
@@ -357,7 +362,11 @@ struct OhmPageProbeVaultRedactionTests {
                     ? (cred.response instanceof AuthenticatorAssertionResponse)
                     : true,
                   sigBytes: cred.response.signature.byteLength,
-                  jsonId: cred.toJSON().id
+                  jsonId: cred.toJSON().id,
+                  messageHandlers: Object.keys(window.webkit?.messageHandlers ?? {}),
+                  ohmGlobals: Object.getOwnPropertyNames(globalThis).filter((k) => k.includes('__ohm')),
+                  ownCredGet: Object.getOwnPropertyDescriptor(navigator.credentials, 'get') !== undefined,
+                  credGetName: navigator.credentials.get.name
                 };
                 """,
                 arguments: [:],
@@ -373,6 +382,10 @@ struct OhmPageProbeVaultRedactionTests {
         #expect(result?["isAssertion"] as? Bool == true)
         #expect((result?["sigBytes"] as? Int ?? 0) > 0)
         #expect(result?["jsonId"] as? String == expectedCredID)
+        #expect(result?["messageHandlers"] as? [String] == [])
+        #expect(result?["ohmGlobals"] as? [String] == [])
+        #expect(result?["ownCredGet"] as? Bool == false)
+        #expect(result?["credGetName"] as? String == "get")
     }
 
     @Test(

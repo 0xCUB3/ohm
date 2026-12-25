@@ -1,5 +1,6 @@
 import Darwin
 import Foundation
+import OhmCore
 import Testing
 
 @testable import OhmAgentRuntime
@@ -80,6 +81,42 @@ private func errorText(_ reply: (isError: Bool, json: [String: Any])) -> String 
 
 @Suite("Workspace tools: host-enforced project folders")
 struct OhmWorkspaceServiceTests {
+    @Test("A linked device sees and makes folders of the person's own, and only the one it chooses is approved")
+    func browsing() async throws {
+        let box = try Sandbox()
+        defer { box.remove() }
+        let trip = try box.folder("Trip 2/Photos", files: ["a.txt": "a"]).replacing("/Photos", with: "")
+        try box.folder("Trip 10")
+        try box.folder(".ssh")
+        try box.folder("Library/Keychains")
+        try box.folder("Game.app/Contents")
+        let home = canonical(box.home.path)
+        try FileManager.default.createSymbolicLink(atPath: home + "/Outside", withDestinationPath: "/etc")
+        let service = box.service()
+
+        let start = try #require(await service.browse(.open(path: nil)))
+        #expect(start.path == home && !start.isChoosable)
+        #expect(start.folders.map(\.name) == ["Trip 2", "Trip 10"])
+        #expect(await service.browse(.open(path: trip))?.folders.map(\.name) == ["Photos"])
+        for path in [
+            "/", "/etc", home + "/.ssh", home + "/Library/Keychains", home + "/Outside", trip + "/../..", trip + "/a",
+        ] {
+            #expect(await service.browse(.open(path: path)) == nil, "\(path)")
+        }
+
+        let made = try #require(await service.browse(.create(name: "New", inside: trip)))
+        #expect(made == FolderListing(path: trip + "/New") && made.isChoosable)
+        for name in ["New", "../Up", ".hidden", " "] {
+            #expect(await service.browse(.create(name: name, inside: trip)) == nil, "\(name)")
+        }
+        #expect(await service.browse(.create(name: "New", inside: "/tmp")) == nil)
+
+        #expect(box.store.approvedPaths().isEmpty)
+        #expect(await service.browse(.choose(path: home)) == nil)
+        #expect(await service.browse(.choose(path: made.path))?.path == made.path)
+        #expect(box.store.approvedPaths() == [made.path])
+    }
+
     @Test("workspace_create makes an exclusive new folder, never reusing one, and binds it without asking")
     func exclusiveCreate() async throws {
         let box = try Sandbox()
@@ -385,7 +422,10 @@ struct OhmWorkspaceServiceTests {
         }
         let read = await call(dispatcher, "workspace_read", ["path": "big.txt"])
         #expect(read.json["truncated"] as? Bool == true)
-        #expect((read.json["content"] as? String)?.utf8.count == OhmWorkspaceService.maxReadBytes)
+        #expect((read.json["content"] as? String)?.utf8.count == OhmWorkspaceService.maxDefaultReadBytes)
+        let ranged = await call(dispatcher, "workspace_read", ["path": "big.txt", "startLine": 1, "endLine": 1])
+        #expect(ranged.json["truncated"] as? Bool == true)
+        #expect((ranged.json["content"] as? String)?.utf8.count == OhmWorkspaceService.maxReadBytes)
         let fingerprint = try #require(await dispatcher.workspaceService.fileSnapshots[root + "/big.txt"])
         #expect(fingerprint.truncated && fingerprint.version.size == Int64(big.utf8.count))
         #expect(fingerprint.sha256 == read.json["sha256"] as? String)
@@ -589,8 +629,11 @@ struct OhmWorkspaceServiceTests {
     @Test("External MCP sockets never list or run workspace tools; Ohm's Ask socket and its bridge do")
     func externalExclusionAskInclusion() async throws {
         #expect(AgentToolCatalog.mcpToolNames.isDisjoint(with: AgentToolCatalog.workspaceToolNames))
+        #expect(AgentToolCatalog.mcpToolNames.isDisjoint(with: AgentToolCatalog.orchestrationToolNames))
         #expect(
-            AgentToolCatalog.askMCPToolNames == AgentToolCatalog.mcpToolNames.union(AgentToolCatalog.workspaceToolNames)
+            AgentToolCatalog.askMCPToolNames
+                == AgentToolCatalog.mcpToolNames.union(AgentToolCatalog.workspaceToolNames).union(
+                    AgentToolCatalog.orchestrationToolNames)
         )
         #expect(Set(AgentToolCatalog.workspaceTools.map(\.name)) == AgentToolCatalog.workspaceToolNames)
 
@@ -808,5 +851,56 @@ struct OhmWorkspaceServiceTests {
             candidatePath: app, timeoutSeconds: 5, context: allowPolicy)
         #expect(detached.exitCode == 0)
         #expect(Date().timeIntervalSince(start) < 2.5)
+    }
+
+    @Test("workspace_run kills backgrounded descendants in the process group on normal exit")
+    func sandboxedRunKillsDescendantsOnExit() async throws {
+        let box = try Sandbox()
+        defer { box.remove() }
+        let root = try box.folder("Projects/app")
+        box.store.approve(root)
+        let dispatcher = box.dispatcher()
+        await dispatcher.workspaceService.setPreboundWorkspace(root)
+
+        let run = await call(dispatcher, "workspace_run", ["command": "(sleep 0.3; echo leaked > leak.txt) & echo ok"])
+        #expect(!run.isError)
+        #expect(run.json["exitCode"] as? Int == 0)
+        #expect((run.json["stdout"] as? String ?? "").contains("ok"))
+        try await Task.sleep(for: .milliseconds(500))
+        #expect(!FileManager.default.fileExists(atPath: root + "/leak.txt"))
+    }
+
+    @Test("workspace_write refuses full overwrite after truncated default read while oldText edit still works")
+    func writeRefusesOverwriteAfterTruncatedRead() async throws {
+        let box = try Sandbox()
+        defer { box.remove() }
+        let line = String(repeating: "a", count: 99) + "\n"
+        let original = "MARKER_START\n" + String(repeating: line, count: 550) + "MARKER_END\n"
+        #expect(original.utf8.count > OhmWorkspaceService.maxDefaultReadBytes)
+        let root = try box.folder("Projects/app", files: ["large.txt": original])
+        box.store.approve(root)
+        let dispatcher = box.dispatcher()
+        await dispatcher.workspaceService.setPreboundWorkspace(root)
+
+        let read = await call(dispatcher, "workspace_read", ["path": "large.txt"])
+        #expect(read.json["truncated"] as? Bool == true)
+        let snapshot = try #require(await dispatcher.workspaceService.fileSnapshots[root + "/large.txt"])
+        #expect(!snapshot.isComplete)
+
+        let overwrite = await call(dispatcher, "workspace_write", ["path": "large.txt", "content": "short"])
+        #expect(overwrite.isError)
+        #expect(errorText(overwrite) == WorkspaceError.partialReadBeforeOverwrite("large.txt").description)
+        #expect(try String(contentsOfFile: root + "/large.txt", encoding: .utf8) == original)
+
+        let edited = await call(
+            dispatcher, "workspace_write",
+            ["path": "large.txt", "oldText": "MARKER_START", "newText": "MARKER_UPDATED"])
+        #expect(!edited.isError)
+        let afterEdit = try String(contentsOfFile: root + "/large.txt", encoding: .utf8)
+        #expect(afterEdit.hasPrefix("MARKER_UPDATED\n") && afterEdit.hasSuffix("MARKER_END\n"))
+
+        let overwriteAfterEdit = await call(dispatcher, "workspace_write", ["path": "large.txt", "content": "short"])
+        #expect(overwriteAfterEdit.isError)
+        #expect(errorText(overwriteAfterEdit) == WorkspaceError.partialReadBeforeOverwrite("large.txt").description)
     }
 }

@@ -6,7 +6,7 @@ import Testing
 @testable import OhmAgentRuntime
 
 /// A Mac that isn't there: what it answers about an app, whether it gives a permission, and what reached the app.
-private actor FakeMac: OhmBrowserBridge {
+private actor FakeMac: StubOhmBrowserBridge {
     // MARK: - Variables
 
     var target: ComputerTarget
@@ -49,10 +49,18 @@ private actor FakeMac: OhmBrowserBridge {
     }
     func computerAction(action: String, arguments: [String: JSONValue]) async throws -> String {
         calls.append(action)
-        return action == "tree" ? tree : reply
+        guard action == "tree" else { return reply }
+        if looksUntilReady > 0 {
+            looksUntilReady -= 1
+            throw BrowserBridgeError.scriptError("Notes offers no controls to read.")
+        }
+        return tree
     }
     private var reply = #"{"ok":true}"#
     func answer(_ reply: String) { self.reply = reply }
+    /// How many looks an app that just launched has nothing for.
+    private var looksUntilReady = 0
+    func launch(readyAfter looks: Int) { looksUntilReady = looks }
     /// What the app shows, for an agent that reads it.
     private var tree = #"{"ok":true}"#
     func show(_ text: String) {
@@ -61,23 +69,6 @@ private actor FakeMac: OhmBrowserBridge {
             .replacingOccurrences(of: #"\(text)"#, with: text)
     }
 
-    func listTabs(includePrivate: Bool) async -> [AgentTabSummary] { [] }
-    func activeTabID() async -> UUID? { nil }
-    func openTab(url: URL, background: Bool) async throws -> AgentTabSummary {
-        throw BrowserBridgeError.unsupportedAction("open")
-    }
-    func closeTab(id: UUID) async -> Bool { false }
-    func focusTab(id: UUID) async -> Bool { false }
-    func switchEngine(tabID: UUID, compatibility: Bool) async -> Bool { false }
-    func snapshot(tabID: UUID, interactiveOnly: Bool, showHidden: Bool, selector: String?) async throws
-        -> AgentSnapshotResult
-    { throw BrowserBridgeError.tabNotFound(tabID) }
-    func readPage(tabID: UUID) async throws -> AgentPageReadResult { throw BrowserBridgeError.tabNotFound(tabID) }
-    func act(tabID: UUID, ref: String, action: String, text: String?) async throws -> AgentActResult {
-        throw BrowserBridgeError.tabNotFound(tabID)
-    }
-    func screenshot(tabID: UUID, annotated: Bool) async throws -> Data { Data() }
-    func evaluateReadOnly(tabID: UUID, expression: String) async throws -> String { "" }
 }
 
 @Suite("Computer permission")
@@ -144,6 +135,16 @@ struct ComputerPermissionTests {
         #expect(person.questions == ["use", "use"])
     }
 
+    @Test("Opening an app waits until it can be read, and answers an agent in plain lines")
+    func opensWithOutline() async throws {
+        let mac = FakeMac()
+        await mac.show("Groceries")
+        await mac.launch(readyAfter: 3)
+        let result = await AgentToolDispatcher(bridge: mac).dispatch(call("open", [:]), context: Person().context)
+        let content = OhmMCPProtocol.toolCallResult(result)["content"] as? [[String: String]]
+        #expect(content?.first?["text"]?.split(separator: "\n").last == #"c1 window "Groceries""#)
+    }
+
     @Test("A no is final for the task: nothing runs, and the next try isn't asked")
     func declined() async {
         let mac = FakeMac()
@@ -172,7 +173,7 @@ struct ComputerPermissionTests {
         never.grants.set(.never, for: await mac.target.app)
         #expect(await AgentToolDispatcher(bridge: mac).dispatch(call("click"), context: never.context).isError)
         #expect(never.questions.isEmpty)
-        #expect(await mac.calls == ["click"])
+        #expect(await mac.calls.filter { $0 != "tree" } == ["click"])
     }
 
     @Test("Full Access asks only for payments, one by one")
@@ -327,7 +328,7 @@ struct ComputerPermissionTests {
         let reply = await AgentToolDispatcher(bridge: mac).dispatch(
             call("steps", ["steps": steps]), context: Person().context)
         #expect(reply.contentJSON.contains("Step 1 of 2") && reply.contentJSON.contains("Notes shows no change."))
-        #expect(await mac.calls == ["click"])
+        #expect(await mac.calls.filter { $0 != "tree" } == ["click"])
     }
 
     @Test("A wait ends with what it waits for, and a stop ends it first")

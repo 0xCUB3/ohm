@@ -11,11 +11,14 @@ struct OrbitPasswordsList: View {
 
     var body: some View {
         let listed = model.listed(in: .named(orderID), reversed: isReversed)
+        #if os(macOS)
+            let categoryCount = model.query.isEmpty ? listed.count : model.count(of: model.category)
+        #endif
         list(of: listed)
             .overlay { if listed.isEmpty { placeholder } }
             .navigationTitle(Text(model.category.title))
             #if os(macOS)
-                .navigationSubtitle("\(model.count(of: model.category)) Items")
+                .navigationSubtitle("\(categoryCount) Items")
                 .safeAreaInset(edge: .top, spacing: 0) {
                     OrbitSettingsSearchField(text: $model.query)
                     .accessibilityLabel("Search passwords")
@@ -103,9 +106,9 @@ struct OrbitPasswordsList: View {
 private struct OrbitPasswordRow: View {
     // MARK: - Static Variables
 
-    private static let iconSize: CGFloat = 32
-    private static let spacing: CGFloat = 12
-    static let titleInset = iconSize + spacing
+    private nonisolated static let iconSize: CGFloat = 32
+    private nonisolated static let spacing: CGFloat = 12
+    nonisolated static let titleInset = iconSize + spacing
 
     // MARK: - Variables
 

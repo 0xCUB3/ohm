@@ -3,6 +3,58 @@ import SwiftUI
 
 /// Searchable conversation history shared by Ask tabs and the inspector.
 struct OrbitAskThreadSidebar: View {
+    // MARK: - Types
+
+    private struct RowHeader: Equatable {
+        let id: UUID
+        let isPinned: Bool
+        let isSettled: Bool
+        let hasUnread: Bool
+        let lifecycleState: BrowserAskLifecycleState
+        let hostDeviceID: UUID?
+        let workspacePath: String?
+        let leaseHeldByUser: Bool
+    }
+
+    private final class RowSnapshotCache {
+        struct Key: Hashable {
+            let id: UUID
+            let groupID: String?
+        }
+
+        struct Signature: Equatable {
+            let updatedAt: Date
+            let title: String
+            let isPinned, isSettled, hostIsReachable: Bool
+            let status: BrowserAskLifecycleState
+            let providerID, hostName, workspacePath, spaceName, spaceSymbol, lastTurnProviderID, summary: String?
+            let hostDeviceID, lastTurnID: UUID?
+            let turnCount, minuteBucket: Int
+        }
+
+        var entries: [Key: (signature: Signature, snapshot: OrbitAskSidebarRowSnapshot)] = [:]
+
+        func prune(keeping validIDs: Set<UUID>) {
+            guard entries.count > validIDs.count * 2 + 32 else { return }
+            entries = entries.filter { validIDs.contains($0.key.id) }
+        }
+    }
+
+    /// What the list shows, which few of the words its chats get change.
+    private struct ListKey: Equatable {
+        let ids: [[UUID]]
+        let rows: [OrbitAskSidebarRowSnapshot]
+        let headers: [RowHeader]
+        let summaries: [String]
+        let folders: [String]
+        let isExpanded: [Bool]
+        let marked: [UUID?]
+        let rename: String
+        let isRenaming: Bool
+        let isUndoOffered: Bool
+        let showsHost: Bool
+    }
+
     // MARK: - Variables
 
     let ask: AskSessionStore
@@ -18,6 +70,7 @@ struct OrbitAskThreadSidebar: View {
     /// Whether the list has its own button for a new chat.
     let showsNewThread: Bool
     let onExitSearch: () -> Void
+    var onPrefetch: ((UUID) -> Void)? = nil
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @FocusState private var renamingFieldFocused: Bool
     @State private var searchText = ""
@@ -35,6 +88,7 @@ struct OrbitAskThreadSidebar: View {
 
     @AppStorage(OrbitAskFolderFilter.groupsKey) private var groupsByFolder = false
     private let closedFolders = OrbitAskClosedFolders()
+    @State private var rowCache = RowSnapshotCache()
 
     private var showHost: Bool { ask.hosts.count > 1 }
 
@@ -61,39 +115,22 @@ struct OrbitAskThreadSidebar: View {
                 }
             }
             .padding(.horizontal, 10)
-            .padding(.vertical, 8)
+            .frame(height: 36)
 
             if currentBuckets.isEmpty {
                 Text(searchText.isEmpty ? "No Chats" : "No Results")
                     .foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else if !searchText.isEmpty {
-                threadList {
-                    threadSection("Pinned", isExpanded: .constant(true), items: currentBuckets.pinned)
-                    threadSection("Active", isExpanded: .constant(true), items: currentBuckets.active)
-                    threadSection("Working", isExpanded: .constant(true), items: currentBuckets.working)
-                    threadSection("Settled", isExpanded: .constant(true), items: currentBuckets.settled)
-                }
             } else {
-                threadList {
-                    threadSection("Pinned", isExpanded: $pinnedExpanded, items: currentBuckets.pinned)
-                    if groupsByFolder, !folders.isEmpty {
-                        ForEach(ask.folderGroups(of: currentBuckets.active + currentBuckets.working)) {
-                            folderSection($0)
-                        }
-                    } else {
-                        threadSection("Active", isExpanded: $activeExpanded, items: currentBuckets.active)
-                        threadSection("Working", isExpanded: $workingExpanded, items: currentBuckets.working)
-                    }
-                    threadSection("Other Spaces", isExpanded: $elsewhereExpanded, items: currentBuckets.elsewhere)
+                OrbitAskKept(key: key(of: currentBuckets, folders: folders)) {
+                    list(of: currentBuckets, folders: folders)
                 }
+                .equatable()
             }
-            if isUndoOffered || searchText.isEmpty { settledShelf(currentBuckets.settled) }
         }
         // What the person types filters at once. A chat that leaves a shelf goes as the others close the gap.
         .transaction(value: searchText) { $0.animation = nil }
         .animation(reduceMotion ? nil : .default, value: currentBuckets.ids)
-        .animation(reduceMotion ? nil : .default, value: settledExpanded)
         .animation(reduceMotion ? nil : .default, value: isUndoOffered)
         .onChange(of: currentBuckets.ids) { rowsAreMoving = true }
         .task { await ask.readFolders() }
@@ -103,49 +140,76 @@ struct OrbitAskThreadSidebar: View {
         }
     }
 
-    // MARK: - Actions - Lists
+    // MARK: - Actions - List
 
-    private func threadList(@ViewBuilder content: () -> some View) -> some View {
-        List(selection: Binding(get: { selectedThreadID }, set: { if let id = $0 { onSelect(id) } }), content: content)
-            .listStyle(.sidebar)
-            .scrollContentBackground(.hidden)
+    private func list(of currentBuckets: AskSessionStore.TriageBuckets, folders: [AskFolderGroup]) -> some View {
+        List(selection: Binding(get: { selectedThreadID }, set: { if let id = $0 { onSelect(id) } })) {
+            threadSection("Pinned", isExpanded: $pinnedExpanded, items: currentBuckets.pinned)
+            if groupsByFolder, !folders.isEmpty, searchText.isEmpty {
+                ForEach(ask.folderGroups(of: currentBuckets.active + currentBuckets.working)) {
+                    folderSection($0)
+                }
+            } else {
+                threadSection("Active", isExpanded: $activeExpanded, items: currentBuckets.active)
+                threadSection("Working", isExpanded: $workingExpanded, items: currentBuckets.working)
+            }
+            threadSection("Other Spaces", isExpanded: $elsewhereExpanded, items: currentBuckets.elsewhere)
+            settledSection(currentBuckets.settled)
+        }
+        .listStyle(.sidebar)
+        .scrollContentBackground(.hidden)
     }
 
-    /// The settled chats, behind a bar that stays at the bottom, says how many there are and opens upward.
-    @ViewBuilder
-    private func settledShelf(_ items: [BrowserAskThread]) -> some View {
-        if !items.isEmpty {
-            Divider()
-            Button {
-                settledExpanded.toggle()
-            } label: {
-                HStack(spacing: 6) {
-                    Text("Settled")
-                    Text(items.count, format: .number).monospacedDigit().foregroundStyle(.tertiary)
-                        .contentTransition(.numericText(value: Double(items.count)))
-                    Spacer()
-                    Image(systemName: "chevron.up")
-                        .font(.caption.weight(.semibold))
-                        .rotationEffect(.degrees(settledExpanded ? 180 : 0))
-                        .accessibilityHidden(true)
-                }
-                .font(.subheadline.weight(.medium))
-                .foregroundStyle(.secondary)
-                .padding(.horizontal, 16)
-                .frame(height: 32)
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .accessibilityValue(settledExpanded ? Text("Expanded") : Text("Collapsed"))
-            .overlay(alignment: .trailing) {
-                if isUndoOffered {
-                    Button("Undo", action: onUndoSettle).controlSize(.small).padding(.trailing, 36)
-                }
-            }
-            if settledExpanded, searchText.isEmpty {
-                threadList { ForEach(items) { threadRow($0).tag($0.id) } }
-            }
+    private func key(of buckets: AskSessionStore.TriageBuckets, folders: [AskFolderGroup]) -> ListKey {
+        let chats = buckets.pinned + buckets.active + buckets.working + buckets.elsewhere + buckets.settled
+        let now = Date()
+        let minuteBucket = Int(now.timeIntervalSince1970 / 60)
+        var rows: [OrbitAskSidebarRowSnapshot] = []
+        rows.reserveCapacity(chats.count)
+        var headers: [RowHeader] = []
+        headers.reserveCapacity(chats.count)
+        for chat in chats {
+            rows.append(snapshot(of: chat, now: now, minuteBucket: minuteBucket))
+            headers.append(
+                RowHeader(
+                    id: chat.id,
+                    isPinned: chat.isPinned,
+                    isSettled: chat.isSettled,
+                    hasUnread: chat.hasUnread,
+                    lifecycleState: chat.lifecycleState,
+                    hostDeviceID: chat.hostDeviceID,
+                    workspacePath: chat.workspacePath,
+                    leaseHeldByUser: chat.leaseHeldByUser))
         }
+        rowCache.prune(keeping: Set(chats.map(\.id)))
+        return ListKey(
+            ids: buckets.ids, rows: rows, headers: headers,
+            summaries: groupsByFolder ? chats.map(\.shortLiveSummary) : [], folders: folders.map(\.id),
+            isExpanded: [pinnedExpanded, activeExpanded, workingExpanded, elsewhereExpanded, settledExpanded]
+                + folders.map { closedFolders.isExpanded($0.id).wrappedValue } + [groupsByFolder, searchText.isEmpty],
+            marked: [selectedThreadID, rowsAreMoving ? nil : hoveredThreadID, renamingThreadID], rename: renameDraft,
+            isRenaming: renamingFieldFocused, isUndoOffered: isUndoOffered, showsHost: showHost)
+    }
+
+    private func snapshot(
+        of item: BrowserAskThread, group: AskFolderGroup? = nil, now: Date = Date(), minuteBucket: Int? = nil
+    ) -> OrbitAskSidebarRowSnapshot {
+        let host = ask.host(of: item)
+        let space = browser?.otherSpace(of: item, in: ask)
+        let lastTurn = item.turns.last
+        let signature = RowSnapshotCache.Signature(
+            updatedAt: item.updatedAt, title: item.title, isPinned: item.isPinned, isSettled: item.isSettled,
+            hostIsReachable: host?.isReachable ?? false, status: item.lifecycleState, providerID: item.providerID,
+            hostName: host?.name, workspacePath: item.workspacePath, spaceName: space?.settings.name,
+            spaceSymbol: space?.settings.symbol, lastTurnProviderID: lastTurn?.providerID,
+            summary: group == nil ? nil : item.shortLiveSummary, hostDeviceID: item.hostDeviceID,
+            lastTurnID: lastTurn?.id, turnCount: item.turnCount,
+            minuteBucket: minuteBucket ?? Int(now.timeIntervalSince1970 / 60))
+        let cacheKey = RowSnapshotCache.Key(id: item.id, groupID: group?.id)
+        if let entry = rowCache.entries[cacheKey], entry.signature == signature { return entry.snapshot }
+        let built = OrbitAskSidebarRowSnapshot.from(thread: item, ask: ask, space: space, group: group, now: now)
+        rowCache.entries[cacheKey] = (signature, built)
+        return built
     }
 
     // MARK: - Actions - Rows
@@ -155,8 +219,37 @@ struct OrbitAskThreadSidebar: View {
         _ title: LocalizedStringKey, isExpanded: Binding<Bool>, items: [BrowserAskThread]
     ) -> some View {
         if !items.isEmpty {
-            Section(title, isExpanded: isExpanded) {
+            Section(title, isExpanded: shown(isExpanded)) {
                 ForEach(items) { threadRow($0).tag($0.id) }
+            }
+        }
+    }
+
+    /// A search opens every section, and leaves them as they were.
+    private func shown(_ isExpanded: Binding<Bool>) -> Binding<Bool> {
+        searchText.isEmpty ? isExpanded : .constant(true)
+    }
+
+    /// The settled chats, last in the list. Closed, the section still shows the chat that is open.
+    @ViewBuilder
+    private func settledSection(_ items: [BrowserAskThread]) -> some View {
+        if !items.isEmpty {
+            let isExpanded = shown($settledExpanded)
+            Section(isExpanded: isExpanded) {
+                ForEach(items) { threadRow($0).tag($0.id) }
+            } header: {
+                HStack(spacing: 6) {
+                    Text("Settled")
+                    Text(items.count, format: .number).monospacedDigit().foregroundStyle(.tertiary)
+                    Spacer(minLength: 4)
+                    // No taller than the words, so the rows stay where they are when it comes and goes.
+                    if isUndoOffered { Button("Undo", action: onUndoSettle).controlSize(.small).frame(height: 14) }
+                }
+                // The list shows its own arrow there under the pointer.
+                .padding(.trailing, 16)
+            }
+            if !isExpanded.wrappedValue, let open = items.first(where: { $0.id == selectedThreadID }) {
+                threadRow(open).tag(open.id)
             }
         }
     }
@@ -186,11 +279,11 @@ struct OrbitAskThreadSidebar: View {
         } else {
             let isHovered = item.id == hoveredThreadID && !rowsAreMoving
             OrbitAskSidebarRowContent(
-                snapshot: OrbitAskSidebarRowSnapshot.from(
-                    thread: item, ask: ask, space: browser?.otherSpace(of: item, in: ask), group: group),
+                snapshot: snapshot(of: item, group: group),
                 showHost: showHost,
                 isSelected: item.id == selectedThreadID,
-                hidesRelativeTime: isHovered
+                hidesRelativeTime: isHovered,
+                onPrefetch: onPrefetch.map { prefetch in { prefetch(item.id) } }
             )
             // Over the time, which keeps its place, so nothing in the row moves under the pointer.
             .overlay(alignment: .topTrailing) {
@@ -222,6 +315,7 @@ struct OrbitAskThreadSidebar: View {
                         renamingThreadID = item.id
                     }
                     if let browser { AskChatSpaceMenu(chat: item, ask: ask, browser: browser) }
+                    AskChatMacMenu(chat: item, ask: ask)
                     AskChatActionButton(action: .delete, chat: item, perform: perform)
                 }
                 .labelStyle(.titleAndIcon)

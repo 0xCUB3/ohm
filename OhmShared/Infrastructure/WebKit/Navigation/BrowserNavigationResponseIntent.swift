@@ -6,12 +6,23 @@ enum BrowserNavigationResponseIntent: Equatable {
 
     static func classify(
         canShowMIMEType: Bool,
-        response: URLResponse?
+        response: URLResponse?,
+        isForMainFrame: Bool = true
     ) -> BrowserNavigationResponseIntent {
-        if !canShowMIMEType || requestsDownload(response) {
+        if requestsDownload(response) {
+            return .download
+        }
+        if !canShowMIMEType && !(isForMainFrame && isHTMLDocument(response)) {
             return .download
         }
         return .display
+    }
+
+    private static func isHTMLDocument(_ response: URLResponse?) -> Bool {
+        guard let mimeType = response?.mimeType?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() else {
+            return false
+        }
+        return mimeType == "text/html" || mimeType == "application/xhtml+xml"
     }
 
     private static func requestsDownload(_ response: URLResponse?) -> Bool {

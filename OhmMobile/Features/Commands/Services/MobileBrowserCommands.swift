@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 struct MobileBrowserCommands: Commands {
     // MARK: - Variables
@@ -23,7 +24,16 @@ struct MobileBrowserCommands: Commands {
         CommandGroup(replacing: .printItem) {
             MobileBrowserCommandButton(command: .printPage, shortcuts: shortcuts, context: context)
         }
-        CommandGroup(after: .sidebar) { menu(.view) }
+        CommandGroup(after: .sidebar) {
+            menu(.view)
+            if UIDevice.current.userInterfaceIdiom == .pad {
+                Divider()
+                Button("Customize Toolbar…", systemImage: "slider.horizontal.3") {
+                    context?.model.send(.present(.customizeToolbar))
+                }
+                .disabled(context == nil)
+            }
+        }
     }
 
     // MARK: - Actions - Menus

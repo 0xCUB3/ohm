@@ -21,4 +21,21 @@ final class MobileBrowserPageConfigurationTests: XCTestCase {
         XCTAssertTrue(source.configuration.preferences.javaScriptCanOpenWindowsAutomatically)
         XCTAssertNil(source.url)
     }
+
+    func testPlatformUserAgentMatchesSafariTokensForPhoneAndPad() {
+        let version = OperatingSystemVersion(majorVersion: 18, minorVersion: 4, patchVersion: 2)
+
+        XCTAssertEqual(
+            BrowserPlatformUserAgent.applicationName(version: version, idiom: .phone),
+            "Version/18.4 Mobile/15E148 Safari/604.1"
+        )
+        XCTAssertEqual(
+            BrowserPlatformUserAgent.applicationName(version: version, idiom: .pad),
+            "Version/18.4 Safari/605.1.15"
+        )
+        XCTAssertEqual(
+            BrowserPlatformUserAgent.applicationName(version: version, idiom: .pad, isMobileContentMode: true),
+            "Version/18.4 Mobile/15E148 Safari/604.1"
+        )
+    }
 }

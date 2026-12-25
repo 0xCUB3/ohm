@@ -28,10 +28,22 @@ final class HistoryModel {
     /// other. `order`, when present, names every entry in its new order.
     func apply(_ change: HistoryChanged) {
         guard !change.recorded.isEmpty || !change.removed.isEmpty || change.order != nil else { return }
-        let gone = Set(change.removed).union(change.recorded.map(\.id))
-        var next = change.recorded + entriesStorage.filter { !gone.contains($0.id) }
+        // A title or visit count often changes the newest entry alone.
+        if change.order == nil, change.removed.isEmpty, change.recorded.count == 1,
+            let first = change.recorded.first, first.id == entriesStorage.first?.id
+        {
+            guard entriesStorage[0] != first else { return }
+            entriesStorage[0] = first
+            withMutation(keyPath: \.entries) {}
+            return
+        }
+        var gone = Set(change.removed)
+        gone.formUnion(change.recorded.lazy.map(\.id))
+        var next = change.recorded
+        next.reserveCapacity(entriesStorage.count + change.recorded.count)
+        for entry in entriesStorage where !gone.contains(entry.id) { next.append(entry) }
         if let order = change.order {
-            let byID = Dictionary(next.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+            let byID = Dictionary(next.lazy.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
             next = order.compactMap { byID[$0] }
         }
         replace(with: next)

@@ -4,6 +4,10 @@ import WebKit
 enum BrowserLinkHoverContentBridge {
     static let name = "ohmLinkHover"
     static let world = WKContentWorld.ohm
+    private static let userScript = WKUserScript(
+        source: source, injectionTime: .atDocumentStart,
+        forMainFrameOnly: false, in: world
+    )
 
     static func install(in controller: WKUserContentController) {
         // A popup shares this controller. Route by the sending web view rather
@@ -15,11 +19,7 @@ enum BrowserLinkHoverContentBridge {
             contentWorld: world,
             name: name
         )
-        controller.addUserScript(
-            WKUserScript(
-                source: source, injectionTime: .atDocumentStart,
-                forMainFrameOnly: false, in: world
-            ))
+        controller.addUserScript(userScript)
     }
 
     static let validation = #"""
@@ -31,7 +31,16 @@ enum BrowserLinkHoverContentBridge {
           "use strict";
           if (globalThis.__ohmLinkHover) return;
           const documentID = `${Date.now()}-${Math.random()}`;
-          let sequence = 0, link = null, href = null, point = null, scheduled = false;
+          let sequence = 0, linkRef = null, href = null, point = null, scheduled = false;
+          let lastTarget = null;
+          const currentLink = () => {
+            const element = linkRef?.deref() ?? null;
+            if (element && !element.isConnected) {
+              linkRef = null;
+              return null;
+            }
+            return element;
+          };
           const options = { capture: true, passive: true };
           const destination = (element) => {
             if (!element?.isConnected) return null;
@@ -44,8 +53,9 @@ enum BrowserLinkHoverContentBridge {
               return url.href.length <= 8192 ? url.href : null;
             } catch (_) { return null; }
           };
-          const anchor = (nodes) => nodes.find(node =>
-            node instanceof Element && node.matches("a[href], area[href]")) ?? null;
+          const isAnchor = (node) =>
+            node.nodeType === 1 && (node.localName === "a" || node.localName === "area") && node.hasAttribute("href");
+          const anchor = (nodes) => nodes.find(isAnchor) ?? null;
           const atPoint = () => {
             if (!point) return null;
             let element = document.elementFromPoint(point.x, point.y);
@@ -74,6 +84,7 @@ enum BrowserLinkHoverContentBridge {
             if (!recheck) recheck = setTimeout(() => { recheck = 0; schedule(); }, 100);
           });
           const watch = () => {
+            const link = currentLink();
             if (watching || !link) return;
             watching = true;
             const config = { subtree: true, childList: true, attributes: true,
@@ -88,12 +99,13 @@ enum BrowserLinkHoverContentBridge {
             observer.disconnect();
           };
           const update = (next) => {
+            const link = currentLink();
             const value = destination(next);
             if (next === link && value === href) { watch(); return; }
             unwatch();
             clearTimeout(recheck);
             recheck = 0;
-            link = value ? next : null;
+            linkRef = value && next ? new WeakRef(next) : null;
             href = value;
             post();
             watch();
@@ -106,7 +118,7 @@ enum BrowserLinkHoverContentBridge {
               update(atPoint());
             });
           };
-          const clear = () => { point = null; update(null); };
+          const clear = () => { point = null; lastTarget = null; update(null); };
           globalThis.__ohmLinkHover = {
             retire: (expectedDocument, expectedSequence) => {
               if (expectedDocument !== documentID || expectedSequence !== sequence) return;
@@ -114,35 +126,43 @@ enum BrowserLinkHoverContentBridge {
               clearTimeout(recheck);
               recheck = 0;
               point = null;
-              link = null;
+              lastTarget = null;
+              linkRef = null;
               href = null;
               sequence++;
             },
-            validate: (expectedDocument, expectedSequence, expectedHref) =>
-              expectedDocument === documentID && expectedSequence === sequence
-              && expectedHref === href && !!link?.isConnected
-              && link.matches(":hover") && destination(link) === href
-              && (link.localName === "area" || atPoint() === link)
+            validate: (expectedDocument, expectedSequence, expectedHref) => {
+              const link = currentLink();
+              return expectedDocument === documentID && expectedSequence === sequence
+                && expectedHref === href && !!link
+                && link.matches(":hover") && destination(link) === href
+                && (link.localName === "area" || atPoint() === link);
+            }
           };
           addEventListener("pointerover", event => {
             if (!event.isTrusted || event.pointerType !== "mouse" || event.buttons) return;
             point = { x: event.clientX, y: event.clientY };
+            lastTarget = event.target ? new WeakRef(event.target) : null;
             const next = anchor(event.composedPath());
-            if (next !== link) update(next);
+            if (next !== currentLink()) update(next);
           }, options);
           addEventListener("pointermove", event => {
             if (!event.isTrusted || event.pointerType !== "mouse" || event.buttons) return;
             point = { x: event.clientX, y: event.clientY };
+            const target = event.target;
+            if (target && target === lastTarget?.deref()) return;
+            lastTarget = target ? new WeakRef(target) : null;
             // Reading the composed path is cheap; DOM hit tests happen only
             // after a layout change or before publishing a delayed preview.
             const next = anchor(event.composedPath());
-            if (next !== link) update(next);
+            if (next !== currentLink()) update(next);
           }, options);
           addEventListener("pointerout", event => {
             if (!event.isTrusted || event.pointerType !== "mouse") return;
+            lastTarget = null;
             const next = event.relatedTarget instanceof Element
               ? event.relatedTarget.closest("a[href], area[href]") : null;
-            if (next !== link) update(null);
+            if (next !== currentLink()) update(null);
             if (!event.relatedTarget) point = null;
           }, options);
           // What the pointer rests on is looked up once the page stands still: a

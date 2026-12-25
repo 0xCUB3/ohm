@@ -19,6 +19,8 @@ final class OrbitAskFinder {
     var words = ""
     private(set) var places: [Place] = []
     private(set) var position = 0
+    @ObservationIgnored private var searchedWords = ""
+    @ObservationIgnored private var pendingLook: Task<Void, Never>?
 
     var place: Place? { places.indices.contains(position) ? places[position] : nil }
 
@@ -26,18 +28,38 @@ final class OrbitAskFinder {
 
     /// Looks through `turns` again, staying at the place shown while it is still there.
     func look(in turns: [BrowserAskTurn], links: (BrowserAskTurn) -> OrbitAskLinks?) {
+        cancelPendingLook()
         let shown = place
+        searchedWords = words.isEmpty || !isShown ? "" : words
         places =
-            words.isEmpty || !isShown
+            searchedWords.isEmpty
             ? []
             : turns.flatMap { turn in
                 let reply = OrbitAskMarkdown.pieces(of: turn.reply, about: turn.citedPage)
                 let texts = [turn.displayPrompt] + Self.texts(in: reply, links: links(turn))
-                let count = texts.reduce(0) { $0 + OrbitAskTextView.places(of: words, in: $1).count }
+                let count = texts.reduce(0) { $0 + OrbitAskTextView.places(of: searchedWords, in: $1).count }
                 return (0..<count).map { Place(turnID: turn.id, index: $0) }
             }
         // A new search starts at the newest place, where the person is reading.
         position = shown.flatMap(places.firstIndex) ?? max(0, places.count - 1)
+    }
+
+    /// Debounces repeated `words` updates so typing over long chats stays responsive.
+    func scheduleLook(
+        in turns: [BrowserAskTurn], links: @escaping @MainActor (BrowserAskTurn) -> OrbitAskLinks?
+    ) {
+        pendingLook?.cancel()
+        pendingLook = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(80))
+            guard !Task.isCancelled, let self else { return }
+            self.pendingLook = nil
+            self.look(in: turns, links: links)
+        }
+    }
+
+    func cancelPendingLook() {
+        pendingLook?.cancel()
+        pendingLook = nil
     }
 
     func move(by step: Int) {
@@ -46,15 +68,17 @@ final class OrbitAskFinder {
     }
 
     func close() {
+        cancelPendingLook()
         isShown = false
         words = ""
+        searchedWords = ""
         places = []
     }
 
     /// What `turn` marks.
     func found(in turn: BrowserAskTurn) -> OrbitAskFound {
-        guard isShown, !words.isEmpty else { return OrbitAskFound() }
-        return OrbitAskFound(words: words, current: place?.turnID == turn.id ? place?.index : nil)
+        guard isShown, !searchedWords.isEmpty else { return OrbitAskFound() }
+        return OrbitAskFound(words: searchedWords, current: place?.turnID == turn.id ? place?.index : nil)
     }
 
     /// The texts `pieces` of a reply are set as, in order.
@@ -153,11 +177,22 @@ struct OrbitAskFinding: ViewModifier {
                     .opacity(0)
                     .accessibilityHidden(true)
             }
-            .onChange(of: [
-                finder.words, "\(finder.isShown)", "\(thread.turns.count)",
-                "\(thread.turns.last?.state.isRunning == true)",
-            ]) {
+            .onChange(of: finder.words) { _, words in
+                if words.isEmpty || !finder.isShown {
+                    finder.look(in: thread.turns) { ask.links(of: $0, in: thread) }
+                } else {
+                    finder.scheduleLook(in: thread.turns) { ask.links(of: $0, in: thread) }
+                }
+            }
+            .onChange(of: finder.isShown) {
                 finder.look(in: thread.turns) { ask.links(of: $0, in: thread) }
             }
+            .onChange(of: thread.turns.count) {
+                finder.look(in: thread.turns) { ask.links(of: $0, in: thread) }
+            }
+            .onChange(of: thread.turns.last?.state.isRunning == true) {
+                finder.look(in: thread.turns) { ask.links(of: $0, in: thread) }
+            }
+            .onDisappear { finder.cancelPendingLook() }
     }
 }

@@ -1,1 +1,1 @@
-Reload or navigate a tab in place (`tabID` defaults to the attached/active tab), replacing what the person is looking at there; use it when they want that tab to go somewhere. `action` is goto (requires `url`), back, forward, or reload (optional `engine`: compatibility or default). Use `browser_open` only for a new tab.
+Navigate `tabID` in place (`goto` with `url`, `back`, `forward`, or `reload` with optional `engine`: compatibility/default). Use `browser_open` for new tabs.

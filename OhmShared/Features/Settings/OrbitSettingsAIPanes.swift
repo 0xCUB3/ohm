@@ -1,20 +1,24 @@
 import OhmCore
+import OhmMemory
 import SwiftUI
+#if os(macOS)
+    import AudioToolbox
+    import UniformTypeIdentifiers
+#endif
 
 // MARK: - AI & Memory
 
 struct OrbitAIMemorySettingsPane: View {
+    // MARK: - Types
+
     private struct MemoryTaskKey: Equatable {
         let spaceID: UUID?
         let isPrivate: Bool
         let query: String
-        let mutationGeneration: UInt64
+        let generation: UInt64
     }
 
-    /// Which of a chat's news macOS tells the person.
-    private enum ChatNews {
-        case all, needed, none
-    }
+    private enum ChatNews { case all, needed, none }
 
     // MARK: - Variables
 
@@ -26,47 +30,41 @@ struct OrbitAIMemorySettingsPane: View {
         @State private var showsTrustedSites = false
         @AppStorage("ohm.ask.notifies") private var notifies = true
         @AppStorage("ohm.ask.notifiesOnlyWhenNeeded") private var notifiesOnlyWhenNeeded = false
+        @AppStorage("ohm.ask.completionSound") private var completionSound = false
+        @AppStorage(AskFollowUpBehavior.storageKey) private var followUpBehavior = AskFollowUpBehavior.standard
+        @State private var externalFolders = ExternalMemoryPreferences.load()
+        @State private var choosesNotesFolder = false
         @State private var chosenScope = ProviderSettingsScope.thisMac
     #else
         let onOpenDevices: () -> Void
-    #endif
-
-    @State private var memoryQuery = ""
-    @State private var memoryNotes: [BrowserMemoryBlockRow] = []
-    @State private var memoryMutationGeneration: UInt64 = 0
-    @State private var forgotten: (title: String, note: ForgottenMemory)?
-    /// Which Macs kept their settings after the last change, if any did.
-    @State private var scopeWarning: String?
-    @State private var isMatching = false
-    #if os(iOS)
         @State private var chosenScope: ProviderSettingsScope?
         @AppStorage("ohm.ask.attachesPage") private var attachesPageByDefault = true
         @AppStorage(OrbitGeneralSettingsPane.workingShelfKey) private var workingShelfEnabled = true
     #endif
+    @State private var memoryQuery = ""
+    @State private var memoryNotes: [BrowserMemoryBlockRow] = []
+    @State private var memoryGeneration: UInt64 = 0
+    @State private var forgotten: (title: String, note: ForgottenMemory)?
+    @State private var scopeWarning: String?
+    @State private var isMatching = false
 
     private var memoryTaskKey: MemoryTaskKey {
-        MemoryTaskKey(
-            spaceID: browser.selectedSpaceID,
-            isPrivate: browser.isPrivateBrowsing,
-            query: memoryQuery,
-            mutationGeneration: memoryMutationGeneration
-        )
+        .init(
+            spaceID: browser.selectedSpaceID, isPrivate: browser.isPrivateBrowsing, query: memoryQuery,
+            generation: memoryGeneration)
     }
 
     // MARK: - Body
 
-    var body: some View {
-        content
-            .task(id: memoryTaskKey) {
-                await loadMemory(for: memoryTaskKey)
-            }
-    }
+    var body: some View { content.task(id: memoryTaskKey) { await loadMemory(for: memoryTaskKey) } }
 
     #if os(macOS)
         @ViewBuilder
         private var content: some View {
             if let ask = ohm?.intelligence?.ask {
-                let macs = macScope(ask)
+                let macs = macScope(
+                    ask, macs: ohm?.intelligence?.deviceLink.pairedMacs ?? [], chosen: chosenScope,
+                    fallback: .thisMac, baseID: nil)
                 VStack(spacing: 0) {
                     if !macs.macs.isEmpty { scopeRows(macs) }
                     OrbitProviderSettingsPane(
@@ -85,61 +83,42 @@ struct OrbitAIMemorySettingsPane: View {
                 }
             } else {
                 OrbitSettingsProgressRow("Starting Ohm intelligence…")
-                    .padding(OrbitSettingsMetrics.margin)
-                    .frame(maxWidth: .infinity)
+                    .padding(OrbitSettingsMetrics.margin).frame(maxWidth: .infinity)
             }
         }
 
-        private func macScope(_ ask: AskSessionStore) -> OrbitAskMacScope {
-            let macs = ohm?.intelligence?.deviceLink.pairedMacs ?? []
-            let isValid =
-                switch chosenScope {
-                case .thisMac: true
-                case .linkedMac(let id): macs.contains { $0.id == id }
-                case .allMacs: !macs.isEmpty
-                }
-            return OrbitAskMacScope(ask: ask, macs: macs, scope: isValid ? chosenScope : .thisMac, baseID: nil)
-        }
+        // MARK: - Actions - macOS
 
-        /// The one control for whose settings the whole pane shows and changes.
         private func scopeRows(_ macs: OrbitAskMacScope) -> some View {
             Form {
-                OrbitSettingsPopUp("Settings for", selection: Binding(get: { macs.scope }, set: { chosenScope = $0 })) {
+                OrbitSettingsPopUp("Settings for", selection: scopeBinding(macs)) {
                     Text("This Mac").tag(ProviderSettingsScope.thisMac)
-                    ForEach(macs.macs) { mac in
-                        Text(mac.isReachable ? mac.name : "\(mac.name) (Offline)")
-                            .tag(ProviderSettingsScope.linkedMac(mac.id))
-                    }
+                    linkedMacOptions(macs)
                     Divider()
                     Text("All Macs").tag(ProviderSettingsScope.allMacs)
                 }
                 ForEach(macs.notes, id: \.self) { OrbitSettingsCaption(Text(verbatim: $0)) }
                 OrbitSettingsCaption(failure: scopeWarning)
-                if macs.canMatch {
-                    Button("Make All Match This Mac") { match(macs) }.disabled(isMatching)
-                }
+                if macs.canMatch { Button("Make All Match This Mac") { match(macs) }.disabled(isMatching) }
             }
-            .formStyle(.columns)
-            .fixedSize()
-            .padding(.top, OrbitSettingsMetrics.margin)
+            .formStyle(.columns).fixedSize().padding(.top, OrbitSettingsMetrics.margin)
         }
 
         private var chatNews: Binding<ChatNews> {
-            Binding {
-                notifies ? notifiesOnlyWhenNeeded ? .needed : .all : .none
-            } set: { news in
-                notifies = news != .none
-                notifiesOnlyWhenNeeded = news == .needed
-            }
+            Binding(
+                get: { notifies ? (notifiesOnlyWhenNeeded ? .needed : .all) : .none },
+                set: {
+                    notifies = $0 != .none
+                    notifiesOnlyWhenNeeded = $0 == .needed
+                })
         }
 
-        /// What agents may do.
         @ViewBuilder
         private func permissionRows(_ macs: OrbitAskMacScope) -> some View {
             if let permissions = macs.snapshot?.permissions {
                 OrbitSettingsPictures(
                     title: "Agent permissions", choices: TrustDialMode.allCases,
-                    selection: Binding(get: { permissions.dial }, set: { send(.init(trustDial: $0), to: macs) })
+                    selection: patchBinding({ permissions.dial }, macs, { .init(trustDial: $0) })
                 ) {
                     $0.title
                 } picture: {
@@ -151,21 +130,13 @@ struct OrbitAIMemorySettingsPane: View {
                         Text(
                             "After one check with Touch ID or your password, Ask signs in with the passwords, codes and passkeys saved in Ohm, on the websites they belong to, until you choose another mode. Logins you set to Never or Ask keep that."
                         )
-                    )
-                    .padding(.top, 4)
+                    ).padding(.top, 4)
                 }
-                if permissions.dial == .ask {
-                    Toggle(
-                        "Edit files and run commands without asking",
-                        isOn: Binding(get: { permissions.editsFiles }, set: { send(.init(editsFiles: $0), to: macs) })
-                    )
-                    .padding(.top, 4)
-                }
+                editsFilesToggle(permissions, macs)
             }
             if macs.scope == .thisMac, macs.ask.givesFullAccess { OrbitAskQuestionsRow() }
         }
 
-        /// A page an agent only reads, one where it asks first, and one where it presses the button itself.
         private func page(under mode: TrustDialMode) -> some View {
             VStack(alignment: .leading, spacing: 5) {
                 OrbitSettingsPictureBar(isAccent: mode == .look)
@@ -173,11 +144,8 @@ struct OrbitAIMemorySettingsPane: View {
                 OrbitSettingsPictureBar(width: 52)
                 OrbitSettingsPictureBar(width: 36)
             }
-            .padding(7)
-            .overlay {
-                switch mode {
-                case .look: EmptyView()
-                case .ask:
+            .padding(7).overlay {
+                if mode == .ask {
                     VStack(spacing: 5) {
                         OrbitSettingsPictureBar(width: 26, height: 4)
                         HStack(spacing: 3) {
@@ -185,15 +153,12 @@ struct OrbitAIMemorySettingsPane: View {
                             OrbitSettingsPictureBar(isAccent: true, width: 14, height: 7)
                         }
                     }
-                    .padding(6)
-                    .background(Color(nsColor: .windowBackgroundColor), in: .rect(cornerRadius: 4))
+                    .padding(6).background(Color(nsColor: .windowBackgroundColor), in: .rect(cornerRadius: 4))
                     .overlay(RoundedRectangle(cornerRadius: 4).strokeBorder(.separator))
-                case .handsFree:
-                    OrbitSettingsPictureBar(isAccent: true, width: 34, height: 13)
-                        .overlay(alignment: .bottomTrailing) {
-                            Image(systemName: "cursorarrow").font(.system(size: 13, weight: .semibold))
-                                .offset(x: 3, y: 9)
-                        }
+                } else if mode == .handsFree {
+                    OrbitSettingsPictureBar(isAccent: true, width: 34, height: 13).overlay(alignment: .bottomTrailing) {
+                        Image(systemName: "cursorarrow").font(.system(size: 13, weight: .semibold)).offset(x: 3, y: 9)
+                    }
                 }
             }
         }
@@ -205,35 +170,32 @@ struct OrbitAIMemorySettingsPane: View {
                     Text("When a chat finishes or needs me").tag(ChatNews.all)
                     Text("Only when a chat needs me").tag(ChatNews.needed)
                     Text("Never").tag(ChatNews.none)
-                }
-                .orbitSettingsGroup()
+                }.orbitSettingsGroup()
+                Toggle("Play sound when a chat finishes", isOn: $completionSound)
+                    .padding(.leading, OrbitSettingsMetrics.checkboxIndent)
+                    .onChange(of: completionSound) { _, on in
+                        if on { AudioServicesPlaySystemSound(kSystemSoundID_UserPreferredAlert) }
+                    }
+                OrbitSettingsPopUp("While a reply is running", selection: $followUpBehavior) {
+                    ForEach(AskFollowUpBehavior.allCases) { Text(verbatim: $0.title).tag($0) }
+                }.orbitSettingsGroup()
+                OrbitSettingsCaption(Text("Return uses your default; ⌘Return uses the other."))
             }
             if let snapshot = macs.snapshot, let choice = snapshot.titleChoice {
-                OrbitSettingsPopUp(
-                    "Chat titles",
-                    selection: Binding(get: { choice }, set: { send(.init(titleChoice: $0), to: macs) })
-                ) {
-                    OrbitChatTitleOptions(choice: choice, snapshot: snapshot)
-                }
-                if let note = OrbitChatTitleOptions.note(for: choice, snapshot: snapshot) {
-                    OrbitSettingsCaption(Text(verbatim: note))
-                }
+                chatTitlesPicker(choice, snapshot, macs)
             }
             if macs.scope == .thisMac {
                 AskChatSwipeSettings()
                 if let memory = ohm?.intelligence?.memory {
-                    OrbitSettingsRow("Memory") {
-                        Button("Manage Memory…") { showsMemory = true }
-                    }
-                    .orbitSettingsGroup()
+                    OrbitSettingsRow("Memory") { Button("Manage Memory…") { showsMemory = true } }
+                        .orbitSettingsGroup()
                     if let waiting = memory.summary?.proposals.count, waiting > 0 {
                         OrbitSettingsCaption(Text("\(waiting) to review"))
                     }
                 }
+                OrbitActivityWatcherSettingsRows()
                 if !macs.ask.trust.trustedSites.isEmpty {
-                    OrbitSettingsRow("Trusted sites") {
-                        Button("Manage Trusted Sites…") { showsTrustedSites = true }
-                    }
+                    OrbitSettingsRow("Trusted sites") { Button("Manage Trusted Sites…") { showsTrustedSites = true } }
                 }
             }
         }
@@ -241,63 +203,57 @@ struct OrbitAIMemorySettingsPane: View {
         private func trustedSitesSheet(_ ask: AskSessionStore) -> some View {
             OrbitSettingsSheet {
                 List(ask.trust.trustedSites, id: \.self) { site in
-                    HStack {
-                        Text(verbatim: site)
-                        Spacer()
-                        Button("Remove") { ask.trust.distrust(site) }.buttonStyle(.link)
-                    }
+                    removableRow({ Text(verbatim: site) }) { ask.trust.distrust(site) }
                 }
                 .orbitSettingsList(empty: ask.trust.trustedSites.isEmpty ? "No Trusted Sites" : nil)
             }
         }
 
         private func memorySheet(_ memory: MemorySessionStore) -> some View {
-            let proposals = memory.summary?.proposals ?? []
+            let isEmpty = (memory.summary?.proposals ?? []).isEmpty && memoryNotes.isEmpty && forgotten == nil
             return OrbitSettingsSheet {
                 OrbitSettingsSearchField(text: $memoryQuery)
                 OrbitSettingsCaption(failure: memory.failure.flatMap { $0.isEmpty ? nil : $0 })
                 List {
-                    if !proposals.isEmpty {
-                        Section("Pending Review") {
-                            ForEach(proposals) { proposal in
-                                memoryRow(proposal.title, proposal.body, warning: proposal.warning) {
-                                    proposalButtons(proposal, memory)
-                                }
+                    proposalsSection(memory)
+                    memoryNoteRows(memory)
+                }
+                .orbitSettingsList(empty: isEmpty ? "No Memory Notes" : nil)
+                if !externalFolders.isEmpty {
+                    VStack(alignment: .leading, spacing: 4) {
+                        ForEach(externalFolders, id: \.self) { folder in
+                            removableRow({
+                                Label(URL(fileURLWithPath: folder).lastPathComponent, systemImage: "folder")
+                                    .font(.subheadline).help(folder)
+                            }) {
+                                externalFolders.removeAll { $0 == folder }
+                                ExternalMemoryPreferences.save(externalFolders)
                             }
                         }
                     }
-                    forgottenRow(memory)
-                    ForEach(memoryNotes) { note in
-                        memoryRow(note.title, note.excerpt) {
-                            Button("Forget") { forget(note, in: memory) }.buttonStyle(.link)
-                        }
-                    }
                 }
-                .orbitSettingsList(
-                    empty: proposals.isEmpty && memoryNotes.isEmpty && forgotten == nil ? "No Memory Notes" : nil)
             } actions: {
-                if let vaultURL = memory.summary?.vaultURL {
-                    Button("Show in Finder") { OrbitSettingsPlatform.revealInFinder(vaultURL) }
+                if let url = memory.summary?.vaultURL {
+                    Button("Show in Finder") { OrbitSettingsPlatform.revealInFinder(url) }
                 }
+                Button("Add Notes Folder…") { choosesNotesFolder = true }
                 if let summary = memory.summary {
                     OrbitSettingsCaption(Text("\(summary.sharedNotes) shared · \(summary.spaceNotes) in space"))
                 }
             }
+            .fileImporter(isPresented: $choosesNotesFolder, allowedContentTypes: [.folder]) { result in
+                guard case .success(let url) = result else { return }
+                externalFolders.append(url.path)
+                ExternalMemoryPreferences.save(externalFolders)
+                externalFolders = ExternalMemoryPreferences.load()
+            }
         }
 
-        private func memoryRow(
-            _ title: String, _ text: String, warning: String? = nil, @ViewBuilder buttons: () -> some View
-        ) -> some View {
+        private func removableRow(@ViewBuilder _ label: () -> some View, onRemove: @escaping () -> Void) -> some View {
             HStack {
-                VStack(alignment: .leading) {
-                    Text(verbatim: title)
-                    // One that needs a second look is there to read whole.
-                    Text(verbatim: text).font(.subheadline).foregroundStyle(.secondary)
-                        .lineLimit(warning == nil ? 2 : nil)
-                    memoryWarning(warning)
-                }
+                label()
                 Spacer()
-                buttons()
+                Button("Remove", action: onRemove).buttonStyle(.link)
             }
         }
     #else
@@ -307,68 +263,166 @@ struct OrbitAIMemorySettingsPane: View {
                     mobileAskSection(deviceLink)
                     AskChatSwipeSettings()
                     if let ask = ohm?.intelligence?.ask, let mac = ask.macForNewChat(in: browser.selectedSpaceID) {
-                        mobileMacSections(macScope(ask, deviceLink, baseID: mac.id))
+                        mobileMacSections(
+                            macScope(
+                                ask, macs: deviceLink.pairedMacs, chosen: chosenScope ?? .linkedMac(mac.id),
+                                fallback: .linkedMac(mac.id), baseID: mac.id))
                     }
                 } else {
-                    Section("Ask") {
-                        OrbitSettingsProgressRow("Starting Ohm intelligence…")
-                    }
+                    Section("Ask") { OrbitSettingsProgressRow("Starting Ohm intelligence…") }
                 }
-                if let memory = ohm?.intelligence?.memory {
-                    memorySections(memory)
-                }
+                if let memory = ohm?.intelligence?.memory { memorySections(memory) }
             }
             .formStyle(.grouped)
         }
     #endif
 
-    /// Forgets `note`, which its row's Undo brings back.
-    private func forget(_ note: BrowserMemoryBlockRow, in memory: MemorySessionStore) {
-        runMemoryMutation(memory) { forgotten = await memory.forget(blockID: note.id).map { (note.title, $0) } }
+    // MARK: - Actions - Shared Helpers
+
+    private func macScope(
+        _ ask: AskSessionStore, macs: [BrowserLinkedDevice], chosen: ProviderSettingsScope,
+        fallback: ProviderSettingsScope, baseID: UUID?
+    ) -> OrbitAskMacScope {
+        let isValid =
+            switch chosen {
+            case .thisMac: baseID == nil
+            case .linkedMac(let id): macs.contains { $0.id == id }
+            case .allMacs: baseID != nil || !macs.isEmpty
+            }
+        return OrbitAskMacScope(ask: ask, macs: macs, scope: isValid ? chosen : fallback, baseID: baseID)
     }
 
-    /// The note just forgotten, with the way back.
+    private func linkedMacOptions(_ macs: OrbitAskMacScope) -> some View {
+        ForEach(macs.macs) { mac in
+            Text(mac.isReachable ? mac.name : "\(mac.name) (Offline)").tag(ProviderSettingsScope.linkedMac(mac.id))
+        }
+    }
+
+    private func scopeBinding(_ macs: OrbitAskMacScope) -> Binding<ProviderSettingsScope> {
+        Binding(get: { macs.scope }, set: { chosenScope = $0 })
+    }
+
+    private func patchBinding<T>(
+        _ get: @escaping () -> T, _ macs: OrbitAskMacScope, _ patch: @escaping (T) -> RemoteProviderSettingsPatch
+    ) -> Binding<T> { Binding(get: get, set: { send(patch($0), to: macs) }) }
+
     @ViewBuilder
-    private func forgottenRow(_ memory: MemorySessionStore) -> some View {
+    private func editsFilesToggle(_ permissions: AskPermissions, _ macs: OrbitAskMacScope) -> some View {
+        if permissions.dial == .ask {
+            let binding = patchBinding({ permissions.editsFiles }, macs, { .init(editsFiles: $0) })
+            #if os(macOS)
+                Toggle("Edit files and run commands without asking", isOn: binding).padding(.top, 4)
+            #else
+                Toggle("Edit Files and Run Commands Without Asking", isOn: binding)
+            #endif
+        }
+    }
+
+    @ViewBuilder
+    private func chatTitlesPicker(
+        _ choice: ChatTitleChoice, _ snapshot: RemoteProviderSettingsSnapshot, _ macs: OrbitAskMacScope
+    ) -> some View {
+        let binding = patchBinding({ choice }, macs, { .init(titleChoice: $0) })
+        let note = OrbitChatTitleOptions.note(for: choice, snapshot: snapshot)
+        #if os(macOS)
+            OrbitSettingsPopUp("Chat titles", selection: binding) {
+                OrbitChatTitleOptions(choice: choice, snapshot: snapshot)
+            }
+            if let note { OrbitSettingsCaption(Text(verbatim: note)) }
+        #else
+            Picker(selection: binding) {
+                OrbitChatTitleOptions(choice: choice, snapshot: snapshot)
+            } label: {
+                Text("Chat Titles")
+                if let note { Text(verbatim: note) }
+            }
+        #endif
+    }
+
+    @ViewBuilder
+    private func proposalsSection(_ memory: MemorySessionStore) -> some View {
+        let proposals = memory.summary?.proposals ?? []
+        if !proposals.isEmpty {
+            Section("Pending Review") {
+                ForEach(proposals) { p in
+                    memoryRow(p.title, p.body, warning: p.warning, expands: true) {
+                        Button("Approve") {
+                            mutate(memory) { await memory.approveProposal(blockID: p.id, expectedDigest: p.digest) }
+                        }.buttonStyle(.borderless)
+                        Button("Reject", role: .destructive) {
+                            mutate(memory) { await memory.rejectProposal(blockID: p.id, expectedDigest: p.digest) }
+                        }.buttonStyle(.borderless)
+                    }
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func memoryNoteRows(_ memory: MemorySessionStore) -> some View {
         if let forgotten {
             HStack {
                 Text("“\(forgotten.title)” forgotten").foregroundStyle(.secondary)
                 Spacer()
                 Button("Undo") {
                     self.forgotten = nil
-                    runMemoryMutation(memory) { await memory.bringBack(forgotten.note) }
+                    mutate(memory) { await memory.bringBack(forgotten.note) }
                 }
                 #if os(macOS)
                     .buttonStyle(.link)
                 #endif
             }
         }
-    }
-
-    @ViewBuilder
-    private func memoryWarning(_ warning: String?) -> some View {
-        if let warning {
-            Label(warning, systemImage: "exclamationmark.triangle").font(.caption).foregroundStyle(.orange)
-        }
-    }
-
-    @ViewBuilder
-    private func proposalButtons(_ proposal: BrowserMemoryProposal, _ memory: MemorySessionStore) -> some View {
-        Button("Approve") {
-            runMemoryMutation(memory) {
-                await memory.approveProposal(blockID: proposal.id, expectedDigest: proposal.digest)
+        ForEach(memoryNotes) { note in
+            let row = memoryRow(note.title, note.excerpt) {
+                #if os(macOS)
+                    Button("Forget") { forget(note, in: memory) }.buttonStyle(.link)
+                #else
+                    Button("Forget", role: .destructive) { forget(note, in: memory) }.buttonStyle(.borderless)
+                #endif
             }
+            #if os(macOS)
+                row
+            #else
+                row.swipeActions(edge: .trailing, allowsFullSwipe: false) {
+                    Button("Forget", systemImage: "trash") { forget(note, in: memory) }.tint(.red)
+                }
+            #endif
         }
-        .buttonStyle(.borderless)
-        Button("Reject", role: .destructive) {
-            runMemoryMutation(memory) {
-                await memory.rejectProposal(blockID: proposal.id, expectedDigest: proposal.digest)
-            }
-        }
-        .buttonStyle(.borderless)
     }
 
-    // MARK: - Actions - Scope
+    private func memoryRow(
+        _ title: String, _ text: String, warning: String? = nil, expands: Bool = false,
+        @ViewBuilder buttons: () -> some View
+    ) -> some View {
+        #if os(macOS)
+            let isMobile = false
+        #else
+            let isMobile = true
+        #endif
+        return HStack(alignment: isMobile ? .top : .center, spacing: isMobile ? 10 : nil) {
+            VStack(alignment: .leading, spacing: isMobile ? 2 : nil) {
+                Text(verbatim: title).fontWeight(isMobile ? .medium : nil)
+                let body = Text(verbatim: text).font(isMobile ? .caption : .subheadline).foregroundStyle(.secondary)
+                if isMobile && expands {
+                    body.fixedSize(horizontal: false, vertical: true)
+                } else {
+                    body.lineLimit(!isMobile && warning != nil ? nil : 2)
+                }
+                if let warning {
+                    Label(warning, systemImage: "exclamationmark.triangle").font(.caption).foregroundStyle(.orange)
+                }
+            }
+            Spacer()
+            buttons()
+        }
+    }
+
+    private func forget(_ note: BrowserMemoryBlockRow, in memory: MemorySessionStore) {
+        mutate(memory) { forgotten = await memory.forget(blockID: note.id).map { (note.title, $0) } }
+    }
+
+    // MARK: - Actions - Scope & Data
 
     private func send(_ patch: RemoteProviderSettingsPatch, to macs: OrbitAskMacScope) {
         Task { scopeWarning = await macs.send(patch) }
@@ -382,17 +436,14 @@ struct OrbitAIMemorySettingsPane: View {
         }
     }
 
-    // MARK: - Actions - Data
-
     private func loadMemory(for key: MemoryTaskKey) async {
         guard let intel = ohm?.activate() else { return }
         let nextAccess = BrowserMemoryAccess(spaceID: key.spaceID, isPrivate: key.isPrivate)
-        let accessChanged = intel.memory.access != nextAccess
-        intel.memory.access = nextAccess
-        if accessChanged {
+        if intel.memory.access != nextAccess {
             memoryNotes = []
             forgotten = nil
         }
+        intel.memory.access = nextAccess
         await intel.memory.refresh()
         guard !Task.isCancelled, key == memoryTaskKey else { return }
         let results = await intel.memory.blocks(matching: key.query)
@@ -400,23 +451,19 @@ struct OrbitAIMemorySettingsPane: View {
         memoryNotes = results
     }
 
-    private func runMemoryMutation(_ memory: MemorySessionStore, _ action: @escaping @MainActor () async -> Void) {
-        let expectedAccess = BrowserMemoryAccess(
-            spaceID: browser.selectedSpaceID,
-            isPrivate: browser.isPrivateBrowsing
-        )
+    private func mutate(_ memory: MemorySessionStore, _ action: @escaping @MainActor () async -> Void) {
+        let expected = BrowserMemoryAccess(spaceID: browser.selectedSpaceID, isPrivate: browser.isPrivateBrowsing)
         Task {
-            guard memory.access == expectedAccess else { return }
+            guard memory.access == expected else { return }
             await action()
-            guard memory.access == expectedAccess, memory.failure == nil else { return }
-            memoryMutationGeneration &+= 1
+            guard memory.access == expected, memory.failure == nil else { return }
+            memoryGeneration &+= 1
         }
     }
 
-    // MARK: - Actions - Sections
+    // MARK: - Actions - iOS
 
     #if os(iOS)
-        @ViewBuilder
         private func mobileAskSection(_ deviceLink: DeviceLinkSessionStore) -> some View {
             Section {
                 Toggle("Attach Current Page by Default", isOn: $attachesPageByDefault)
@@ -424,41 +471,22 @@ struct OrbitAIMemorySettingsPane: View {
                     Text("Working section")
                     Text("Group chats running in the background into a collapsible Working section.")
                 }
-
-                if deviceLink.pairedMacs.isEmpty {
-                    Button("Open Devices Settings", action: onOpenDevices)
-                }
+                if deviceLink.pairedMacs.isEmpty { Button("Open Devices Settings", action: onOpenDevices) }
             } header: {
                 Text("Ask on Your Mac")
             } footer: {
-                if deviceLink.pairedMacs.isEmpty {
-                    Text("Ask runs on your Mac. Connect to one in Settings > Devices.")
-                } else {
-                    Text("Ask runs on your Mac and follows the permissions you set there.")
-                }
+                Text(
+                    deviceLink.pairedMacs.isEmpty
+                        ? "Ask runs on your Mac. Connect to one in Settings > Devices."
+                        : "Ask runs on your Mac and follows the permissions you set there.")
             }
         }
 
-        private func macScope(_ ask: AskSessionStore, _ deviceLink: DeviceLinkSessionStore, baseID: UUID)
-            -> OrbitAskMacScope
-        {
-            let macs = deviceLink.pairedMacs
-            var scope = chosenScope ?? .linkedMac(baseID)
-            if case .linkedMac(let id) = scope, !macs.contains(where: { $0.id == id }) {
-                scope = .linkedMac(baseID)
-            }
-            return OrbitAskMacScope(ask: ask, macs: macs, scope: scope, baseID: baseID)
-        }
-
-        /// The settings a linked Mac keeps for the chats it runs, for that Mac or all of them.
         @ViewBuilder
         private func mobileMacSections(_ macs: OrbitAskMacScope) -> some View {
             Section {
-                Picker("Settings For", selection: Binding(get: { macs.scope }, set: { chosenScope = $0 })) {
-                    ForEach(macs.macs) { mac in
-                        Text(mac.isReachable ? mac.name : "\(mac.name) (Offline)")
-                            .tag(ProviderSettingsScope.linkedMac(mac.id))
-                    }
+                Picker("Settings For", selection: scopeBinding(macs)) {
+                    linkedMacOptions(macs)
                     if macs.macs.count > 1 { Text("All Macs").tag(ProviderSettingsScope.allMacs) }
                 }
                 if macs.canMatch, let base = macs.macs.first(where: { $0.id == macs.baseID }) {
@@ -472,15 +500,22 @@ struct OrbitAIMemorySettingsPane: View {
                 macs.ask.refreshHosts()
             }
             if let snapshot = macs.snapshot {
-                mobileProviderSection(snapshot, macs).disabled(isSilent(macs))
-                mobilePermissionSection(snapshot, macs).disabled(isSilent(macs))
+                let disabled: Bool = {
+                    if case .linkedMac(let id) = macs.scope { return macs.ask.silence(of: id) != nil }
+                    return false
+                }()
+                mobileProviderSection(snapshot, macs).disabled(disabled)
+                Section {
+                    if let permissions = snapshot.permissions {
+                        Picker(
+                            "Agent Permissions",
+                            selection: patchBinding({ permissions.dial }, macs, { .init(trustDial: $0) })
+                        ) { ForEach(TrustDialMode.allCases, id: \.self) { Text($0.title).tag($0) } }
+                        editsFilesToggle(permissions, macs)
+                    }
+                    if let choice = snapshot.titleChoice { chatTitlesPicker(choice, snapshot, macs) }
+                }.disabled(disabled)
             }
-        }
-
-        /// Whether the one Mac on screen can't take a change now.
-        private func isSilent(_ macs: OrbitAskMacScope) -> Bool {
-            guard case .linkedMac(let id) = macs.scope else { return false }
-            return macs.ask.silence(of: id) != nil
         }
 
         private func mobileProviderSection(
@@ -489,9 +524,8 @@ struct OrbitAIMemorySettingsPane: View {
             Section("Providers") {
                 ForEach(snapshot.providers.filter(\.isInstalled)) { provider in
                     Toggle(
-                        isOn: Binding(
-                            get: { provider.isEnabled },
-                            set: { send(.init(providerID: provider.id, isEnabled: $0), to: macs) })
+                        isOn: patchBinding(
+                            { provider.isEnabled }, macs, { .init(providerID: provider.id, isEnabled: $0) })
                     ) {
                         Label {
                             Text(verbatim: provider.title)
@@ -503,59 +537,18 @@ struct OrbitAIMemorySettingsPane: View {
                     if provider.isEnabled, let model = provider.startingModel {
                         Picker(
                             "Default Model",
-                            selection: Binding(
-                                get: { model.id },
-                                set: { id in
-                                    let effort = provider.models.first { $0.id == id }?.defaultEffortID
-                                    send(
-                                        .init(providerID: provider.id, defaultModelID: id, defaultEffortID: effort),
-                                        to: macs)
-                                })
-                        ) {
-                            ForEach(provider.models) { Text(verbatim: $0.title).tag($0.id) }
-                        }
+                            selection: patchBinding({ model.id }, macs) { id in
+                                let effort = provider.models.first { $0.id == id }?.defaultEffortID
+                                return .init(providerID: provider.id, defaultModelID: id, defaultEffortID: effort)
+                            }
+                        ) { ForEach(provider.models) { Text(verbatim: $0.title).tag($0.id) } }
                         if model.efforts.count > 1 {
                             Picker(
                                 "Effort",
-                                selection: Binding(
-                                    get: { provider.defaultEffortID ?? model.defaultEffortID ?? "" },
-                                    set: { send(.init(providerID: provider.id, defaultEffortID: $0), to: macs) })
-                            ) {
-                                ForEach(model.efforts) { Text(verbatim: $0.title).tag($0.id) }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        private func mobilePermissionSection(
-            _ snapshot: RemoteProviderSettingsSnapshot, _ macs: OrbitAskMacScope
-        ) -> some View {
-            Section {
-                if let permissions = snapshot.permissions {
-                    Picker(
-                        "Agent Permissions",
-                        selection: Binding(get: { permissions.dial }, set: { send(.init(trustDial: $0), to: macs) })
-                    ) {
-                        ForEach(TrustDialMode.allCases, id: \.self) { Text($0.title).tag($0) }
-                    }
-                    if permissions.dial == .ask {
-                        Toggle(
-                            "Edit Files and Run Commands Without Asking",
-                            isOn: Binding(
-                                get: { permissions.editsFiles }, set: { send(.init(editsFiles: $0), to: macs) }))
-                    }
-                }
-                if let choice = snapshot.titleChoice {
-                    Picker(
-                        selection: Binding(get: { choice }, set: { send(.init(titleChoice: $0), to: macs) })
-                    ) {
-                        OrbitChatTitleOptions(choice: choice, snapshot: snapshot)
-                    } label: {
-                        Text("Chat Titles")
-                        if let note = OrbitChatTitleOptions.note(for: choice, snapshot: snapshot) {
-                            Text(verbatim: note)
+                                selection: patchBinding(
+                                    { provider.defaultEffortID ?? model.defaultEffortID ?? "" }, macs,
+                                    { .init(providerID: provider.id, defaultEffortID: $0) })
+                            ) { ForEach(model.efforts) { Text(verbatim: $0.title).tag($0.id) } }
                         }
                     }
                 }
@@ -564,71 +557,18 @@ struct OrbitAIMemorySettingsPane: View {
 
         @ViewBuilder
         private func memorySections(_ memory: MemorySessionStore) -> some View {
-            let proposals = memory.summary?.proposals ?? []
-
-            if !proposals.isEmpty {
-                Section("Pending Review") {
-                    ForEach(proposals) { proposal in
-                        HStack(alignment: .top, spacing: 10) {
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(proposal.title)
-                                    .fontWeight(.medium)
-                                Text(proposal.body)
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                                    .fixedSize(horizontal: false, vertical: true)
-                                memoryWarning(proposal.warning)
-                            }
-                            Spacer()
-                            proposalButtons(proposal, memory)
-                        }
-                    }
-                }
-            }
-
+            proposalsSection(memory)
             Section("Memory") {
                 if let failure = memory.failure, !failure.isEmpty {
-                    Text(failure)
-                        .font(.caption)
-                        .foregroundStyle(.red)
+                    Text(failure).font(.caption).foregroundStyle(.red)
                 }
-
                 if let summary = memory.summary {
                     LabeledContent("Notes for Every Space", value: "\(summary.sharedNotes)")
                     LabeledContent("Notes for One Space", value: "\(summary.spaceNotes)")
                 }
-
                 TextField("Search", text: $memoryQuery)
-
-                forgottenRow(memory)
-                if memoryNotes.isEmpty {
-                    Text("No Notes")
-                        .foregroundStyle(.secondary)
-                } else {
-                    ForEach(memoryNotes) { note in
-                        HStack(alignment: .top, spacing: 10) {
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(note.title)
-                                    .fontWeight(.medium)
-                                Text(note.excerpt)
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                                    .lineLimit(2)
-                            }
-                            Spacer()
-                            Button("Forget", role: .destructive) {
-                                forget(note, in: memory)
-                            }
-                            .buttonStyle(.borderless)
-                        }
-                        .swipeActions(edge: .trailing, allowsFullSwipe: false) {
-                            Button("Forget", systemImage: "trash") {
-                                forget(note, in: memory)
-                            }
-                            .tint(.red)
-                        }
-                    }
-                }
+                memoryNoteRows(memory)
+                if memoryNotes.isEmpty { Text("No Notes").foregroundStyle(.secondary) }
             }
         }
     #endif
@@ -636,44 +576,32 @@ struct OrbitAIMemorySettingsPane: View {
 
 // MARK: - Chat Titles
 
-/// Who may name the chats a Mac runs: the model Automatic picks now, one the person picks, or nobody.
 struct OrbitChatTitleOptions: View {
     // MARK: - Variables
 
     let choice: ChatTitleChoice
     let snapshot: RemoteProviderSettingsSnapshot?
-
     private var models: [ChatTitleModel] { snapshot?.titleModels ?? [] }
 
-    /// The model that names chats with the Mac's default provider.
     private var automatic: ChatTitleModel? {
         snapshot.flatMap { ChatTitleChoice.automatic.candidates(from: models, for: Self.defaultProviderID($0)).first }
     }
 
     private var providers: [(id: String, title: String)] {
-        models.reduce(into: []) { found, model in
-            if !found.contains(where: { $0.id == model.providerID }) {
-                found.append((model.providerID, model.providerTitle))
-            }
+        models.reduce(into: []) { found, m in
+            if !found.contains(where: { $0.id == m.providerID }) { found.append((m.providerID, m.providerTitle)) }
         }
     }
 
     // MARK: - Body
 
     var body: some View {
-        Group {
-            if let automatic {
-                Text("Automatic (\(automatic.title))")
-            } else {
-                Text("Automatic")
-            }
-        }
-        .tag(ChatTitleChoice.automatic)
+        Group { if let automatic { Text("Automatic (\(automatic.title))") } else { Text("Automatic") } }
+            .tag(ChatTitleChoice.automatic)
         ForEach(providers, id: \.id) { provider in
             Section(provider.title) {
-                ForEach(models.filter { $0.providerID == provider.id }) { model in
-                    Text(verbatim: model.title)
-                        .tag(ChatTitleChoice.model(providerID: model.providerID, modelID: model.modelID))
+                ForEach(models.filter { $0.providerID == provider.id }) { m in
+                    Text(verbatim: m.title).tag(ChatTitleChoice.model(providerID: m.providerID, modelID: m.modelID))
                 }
             }
         }
@@ -686,8 +614,6 @@ struct OrbitChatTitleOptions: View {
 
     // MARK: - Actions
 
-    /// What Automatic does for chats with the Mac's other providers, above all when it would send the start of one
-    /// to a company that chat doesn't use, or nil when there is nothing to add.
     static func note(for choice: ChatTitleChoice, snapshot: RemoteProviderSettingsSnapshot?) -> String? {
         guard choice == .automatic, let snapshot else { return nil }
         let models = snapshot.titleModels ?? []
@@ -697,8 +623,8 @@ struct OrbitChatTitleOptions: View {
                 return String(
                     localized: "\(provider.title) lists no small model, so \(pick.providerTitle) names its chats.")
             }
-            guard provider.id != defaultProviderID(snapshot) else { return nil }
-            return String(localized: "\(provider.title) chats use \(pick.title).")
+            return provider.id == defaultProviderID(snapshot)
+                ? nil : String(localized: "\(provider.title) chats use \(pick.title).")
         }
         return notes.isEmpty ? nil : notes.joined(separator: " ")
     }

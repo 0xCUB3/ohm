@@ -1,0 +1,12 @@
+{
+  "entries": [
+    {
+      "id": "native-webkit-agent-input",
+      "category": "improved",
+      "message": "Ask now sends native input to WebKit pages without moving your cursor and keeps automation state isolated from page scripts.",
+      "platforms": [
+        "mac"
+      ]
+    }
+  ]
+}

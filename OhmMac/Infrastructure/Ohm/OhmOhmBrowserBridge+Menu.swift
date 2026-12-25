@@ -104,15 +104,19 @@ extension OhmOhmBrowserBridge {
 
     // MARK: - Actions - Lists
 
+    private nonisolated(unsafe) static let listEncoder: JSONEncoder = {
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+        return encoder
+    }()
+
     func library(_ list: String, matching query: String, offset: Int, limit: Int) async throws -> String {
         let words = query.lowercased().split(whereSeparator: \.isWhitespace)
         func matches(_ text: String) -> Bool { words.allSatisfy(text.lowercased().contains) }
         func answer(_ items: some Collection<some Encodable>) throws -> String {
-            let encoder = JSONEncoder()
-            encoder.dateEncodingStrategy = .iso8601
-            encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
             let shown = String(
-                decoding: try encoder.encode(Array(items.dropFirst(offset).prefix(limit))), as: UTF8.self)
+                decoding: try Self.listEncoder.encode(Array(items.dropFirst(offset).prefix(limit))), as: UTF8.self)
             let next = offset + limit < items.count ? ",\"nextOffset\":\(offset + limit)" : ""
             return "{\"items\":\(shown),\"total\":\(items.count)\(next)}"
         }

@@ -1,0 +1,34 @@
+{
+  "entries": [
+    {
+      "id": "opt-in-menu-bar-activity-watcher",
+      "category": "new",
+      "message": "Turn on the optional Activity Watcher in Settings or the menu bar so agents can recall recent context across apps while excluding password managers, Private Spaces, and Locked Spaces.",
+      "platforms": ["mac"]
+    },
+    {
+      "id": "background-first-agent-tabs-and-gc",
+      "category": "improved",
+      "message": "Background agent browsing stays out of your way without stealing focus, reuses open tabs, and automatically cleans up idle agent tabs.",
+      "platforms": ["mac"]
+    },
+    {
+      "id": "faster-tabs-lower-memory-and-idle-energy",
+      "category": "improved",
+      "message": "Opening, closing, and switching tabs is faster, closed tabs release graphics memory immediately, and idle background energy usage is lower.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "smoother-mobile-typing-scrolling-and-splits",
+      "category": "improved",
+      "message": "Typing in the address bar, scrolling pages, and resizing Split View on iPhone and iPad stay smooth without unnecessary redraws.",
+      "platforms": ["ios"]
+    },
+    {
+      "id": "sharper-memory-recall-ranking",
+      "category": "improved",
+      "message": "Memory search now matches camelCase and hyphenated identifiers and blends relevance with recency.",
+      "platforms": ["mac", "ios"]
+    }
+  ]
+}

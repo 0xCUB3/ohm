@@ -46,32 +46,39 @@ internal static class SessionChanges {
         ArgumentNullException.ThrowIfNull(next);
         if (ReferenceEquals(previous, next)) return [];
         var changes = new List<Change>();
-        var spaceChanges = new List<Change>();
-        var before = previous.Spaces.ToDictionary(space => space.Id);
-        var resent = new HashSet<Guid>();
-        foreach (var space in next.Spaces) {
-            if (!before.TryGetValue(space.Id, out var old)) continue;
+        // Most edits keep the Spaces in place. Only a structural edit needs
+        // an identity map, a placement pass or a SpacesChanged record.
+        bool sameOrder = previous.Spaces.Count == next.Spaces.Count;
+        for (int i = 0; sameOrder && i < next.Spaces.Count; i++) sameOrder = previous.Spaces[i].Id == next.Spaces[i].Id;
+        var before = sameOrder ? null : previous.Spaces.ToDictionary(space => space.Id);
+        HashSet<Guid>? resent = null;
+        for (int index = 0; index < next.Spaces.Count; index++) {
+            var space = next.Spaces[index];
+            var old = before is null ? previous.Spaces[index] : before.GetValueOrDefault(space.Id);
+            if (old is null) continue;
             if (!ReferenceEquals(old, space)) {
                 // A Space whose profile, group or pinned tabs' owner changed,
                 // or whose records cannot be told apart by identity, arrives
                 // again whole.
                 if (old.OwnProfileId != space.OwnProfileId || old.Membership != space.Membership || old.PinOwnerId != space.PinOwnerId
                     || SpaceChanged(workspaceId, old, space) is not { } changed) {
-                    resent.Add(space.Id);
+                    (resent ??= []).Add(space.Id);
                     continue;
                 }
-                spaceChanges.AddRange(changed);
+                changes.AddRange(changed);
             }
-            if (ChangedSharedPins(workspaceId, previous, next, old, space) is { } shared) spaceChanges.Add(shared);
+            if (ChangedSharedPins(workspaceId, previous, next, old, space) is { } shared) changes.Add(shared);
         }
-        var retained = next.Spaces.Select(space => space.Id).Where(id => before.ContainsKey(id) && !resent.Contains(id)).ToHashSet();
-        IReadOnlyList<SpaceState> added = [.. next.Spaces.Where(space => !retained.Contains(space.Id)).Select(next.Presenting)];
-        IReadOnlyList<Guid> removed = [.. previous.Spaces.Select(space => space.Id).Where(id => !retained.Contains(id))];
-        IReadOnlyList<Guid> order = [.. next.Spaces.Select(space => space.Id)];
-        var placed = previous.Spaces.Select(space => space.Id).Where(retained.Contains).Concat(added.Select(space => space.Id));
-        if (added.Count > 0 || removed.Count > 0 || !placed.SequenceEqual(order))
-            changes.Add(new SpacesChanged(workspaceId, added, removed, placed.SequenceEqual(order) ? null : order));
-        changes.AddRange(spaceChanges);
+        if (!sameOrder || resent is not null) {
+            before ??= previous.Spaces.ToDictionary(space => space.Id);
+            var retained = next.Spaces.Select(space => space.Id)
+                .Where(id => before.ContainsKey(id) && resent?.Contains(id) != true).ToHashSet();
+            IReadOnlyList<SpaceState> added = [.. next.Spaces.Where(space => !retained.Contains(space.Id)).Select(next.Presenting)];
+            IReadOnlyList<Guid> removed = [.. previous.Spaces.Select(space => space.Id).Where(id => !retained.Contains(id))];
+            IReadOnlyList<Guid> order = [.. next.Spaces.Select(space => space.Id)];
+            var placed = previous.Spaces.Select(space => space.Id).Where(retained.Contains).Concat(added.Select(space => space.Id));
+            changes.Insert(0, new SpacesChanged(workspaceId, added, removed, placed.SequenceEqual(order) ? null : order));
+        }
         if (previous.DefaultSpaceId != next.DefaultSpaceId
             || previous.DisposableSeedMarker is null != next.DisposableSeedMarker is null
             || !previous.SpaceDeletions.SequenceEqual(next.SpaceDeletions))

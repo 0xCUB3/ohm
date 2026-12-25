@@ -18,6 +18,8 @@ protocol PageAutofilling: AnyObject {
     var strongPassword: AutofillStrongPassword? { get set }
     /// The page's sign-in that waits for a passkey from the suggestions.
     var passkeyRequest: PasskeyChoiceRequest? { get set }
+    /// Asks who the person is before a saved password or code fills, where Safari does.
+    var authenticator: any BrowserDeviceAuthenticating { get }
     /// Verifies the person before a passkey signs, as every passkey asks.
     var passkeyAuthenticator: any BrowserDeviceAuthenticating { get }
 
@@ -108,6 +110,40 @@ extension PageAutofilling {
     }
 }
 
+// MARK: - Actions - Proving
+
+extension PageAutofilling {
+    /// The live request for `request`'s form, once the person proved who they
+    /// are where Safari asks.
+    func proven(_ request: BrowserCredentialFillRequest) async throws -> BrowserCredentialFillRequest {
+        try await liveRequest(
+            after: request, formID: page?.credentialState.fillTarget(for: request.id)?.formID,
+            asking: String(localized: "fill your sign-in for \(request.origin.host)"), with: authenticator)
+    }
+
+    /// The live request for the form `request` came from, once `reason` was
+    /// authenticated. The page asks again when its window takes the focus
+    /// back, so the request may be a newer one of the same form and origin.
+    func liveRequest(
+        after request: BrowserCredentialFillRequest, formID: String?, asking reason: String,
+        with authenticator: any BrowserDeviceAuthenticating
+    ) async throws -> BrowserCredentialFillRequest {
+        do {
+            guard try await authenticator.authenticate(reason: reason) else {
+                throw BrowserCredentialSensitiveAccessError.authenticationDenied
+            }
+        } catch {
+            throw BrowserCredentialSensitiveAccessError.authenticationDenied
+        }
+        guard let page, let live = page.credentialState.fillRequest, live.origin == request.origin,
+            live.topLevelOrigin == request.topLevelOrigin, live.passwordKind == request.passwordKind,
+            let formID, page.credentialState.fillTarget(for: live.id)?.formID == formID,
+            store(offering: live) != nil
+        else { throw BrowserCredentialFillError.staleOrMismatchedRequest }
+        return live
+    }
+}
+
 // MARK: - Actions - Strong Passwords
 
 extension PageAutofilling {
@@ -139,7 +175,7 @@ extension PageAutofilling {
     /// already. It then takes the username its form was sent with, which the
     /// form may not have held when the password was made.
     func keepsStrongPassword(_ submitted: BrowserCredentialSaveCandidate, in browser: BrowserStore) async -> Bool {
-        guard let page, let made = strongPassword, made.password == submitted.password,
+        guard page != nil, let made = strongPassword, made.password == submitted.password,
             made.login.origins.contains(submitted.origin)
         else { return false }
         strongPassword = nil

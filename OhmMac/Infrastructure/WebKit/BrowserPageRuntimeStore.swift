@@ -57,17 +57,30 @@ final class BrowserPageRuntimeStore {
     func updatePresentation(of pool: BrowserPagePool) {
         guard pool.isWindowOpen else { return }
         register(pool)
-        presentations[pool.windowID] = pool.presentedTabIDs
-        for tabID in pool.presentedTabIDs {
+        let previous = presentations[pool.windowID] ?? []
+        let next = pool.presentedTabIDs
+        presentations[pool.windowID] = next
+        for tabID in next {
             if let runtime = runtimes[tabID],
                 runtime.presentationWindowID == nil || pool.isWindowFocused
             {
                 claim(tabID, for: pool)
             }
         }
-        for (tabID, runtime) in runtimes
-        where runtime.presentationWindowID == pool.windowID && !pool.presentedTabIDs.contains(tabID) {
-            reassignPresentation(tabID, excluding: pool.windowID)
+        guard !previous.isEmpty else { return }
+        if next.count <= 2 {
+            for tabID in previous where !next.contains(tabID) {
+                if runtimes[tabID]?.presentationWindowID == pool.windowID {
+                    reassignPresentation(tabID, excluding: pool.windowID)
+                }
+            }
+        } else {
+            let nextSet = Set(next)
+            for tabID in previous where !nextSet.contains(tabID) {
+                if runtimes[tabID]?.presentationWindowID == pool.windowID {
+                    reassignPresentation(tabID, excluding: pool.windowID)
+                }
+            }
         }
     }
 
@@ -84,11 +97,15 @@ final class BrowserPageRuntimeStore {
     func claim(_ tabID: UUID, for pool: BrowserPagePool) {
         guard pool.isWindowOpen, pool.presentedTabIDs.contains(tabID), let runtime = runtimes[tabID] else { return }
         guard runtime.presentationWindowID != pool.windowID else {
-            pool.bindRuntimeRouting(runtime, tabID: tabID)
+            if runtime.routingWindowID != pool.windowID {
+                runtime.routingWindowID = pool.windowID
+                pool.bindRuntimeRouting(runtime, tabID: tabID)
+            }
             return
         }
         if runtime.presentationWindowID != nil {
-            captureSnapshot(of: runtime)
+            runtime.snapshotGeneration &+= 1
+            runtime.snapshot = nil
             runtime.page.focusRestoration.captureBeforeDeparture()
             runtime.page.focusRestoration.requestRestoration()
         }
@@ -145,19 +162,6 @@ final class BrowserPageRuntimeStore {
     private func mostRecentPool(among ids: Set<UUID>) -> BrowserPagePool? {
         ids.compactMap { pools[$0]?.value }.max {
             (focusOrder[$0.windowID] ?? 0) < (focusOrder[$1.windowID] ?? 0)
-        }
-    }
-
-    private func captureSnapshot(of runtime: BrowserTabRuntime) {
-        runtime.snapshotGeneration &+= 1
-        let generation = runtime.snapshotGeneration
-        runtime.page.captureViewport { [weak self, weak runtime] image in
-            MainActor.assumeIsolated {
-                guard let self, let runtime, runtime.store === self, runtime.snapshotGeneration == generation else {
-                    return
-                }
-                if let image { runtime.snapshot = image }
-            }
         }
     }
 }

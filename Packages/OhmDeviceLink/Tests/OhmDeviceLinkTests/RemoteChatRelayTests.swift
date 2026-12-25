@@ -65,6 +65,122 @@ struct RemoteChatRelayTests {
         #expect(try JSONDecoder().decode(RemoteChatList.self, from: older).folders == nil)
     }
 
+    @Test("A device looks through a Mac's folders with the right to run agents, and hears no from it as a refusal")
+    func browsing() async throws {
+        let asked = LockedBox<[FolderBrowseRequest]>([])
+        let trip = FolderListing(path: "/work", folders: [.init(path: "/work/trip")], isChoosable: false)
+        func relay() -> AgentRelayCapability {
+            AgentRelayCapability(
+                onBrowseFolders: { request in
+                    asked.mutate { $0.append(request) }
+                    return request == .open(path: nil) ? trip : nil
+                },
+                onRunRemoteAsk: { _, _ in RemoteAskResponse(accepted: true, threadLabel: "Mac", summary: "ok") })
+        }
+        let (host, session, _) = try await connect(scope: .approve, relay())
+        let client = DeviceLinkClient(session: session)
+        #expect(try await client.browseFolders(.open(path: nil)) == trip)
+        await #expect(throws: DeviceLinkError.self) { try await client.browseFolders(.choose(path: "/etc")) }
+        #expect(asked.value == [.open(path: nil), .choose(path: "/etc")])
+        await session.close()
+        await host.close()
+
+        let (reader, readerSession, _) = try await connect(scope: .tabsOnly, relay())
+        await #expect(throws: (any Error).self) {
+            try await DeviceLinkClient(session: readerSession).browseFolders(.open(path: nil))
+        }
+        #expect(asked.value.count == 2)
+        await readerSession.close()
+        await reader.close()
+    }
+
+    @Test("A Mac says where it can be reached, and only within the person's own networks")
+    func routes() async throws {
+        let heard = LockedBox<[LinkRoute]>([])
+        let relay = AgentRelayCapability(
+            onHearRoutes: { routes, _ in heard.mutate { $0 = routes } },
+            onProvideRoutes: {
+                [
+                    LinkRoute(kind: .bonjourLAN, endpoint: "Mini"),
+                    LinkRoute(kind: .tailscaleTCP, endpoint: "mini.tail.ts.net", port: 48_921),
+                    LinkRoute(kind: .tailscaleTCP, endpoint: "100.104.44.70", port: 48_921),
+                    LinkRoute(kind: .tailscaleTCP, endpoint: "8.8.8.8", port: 48_921),
+                ]
+            },
+            onRunRemoteAsk: { _, _ in RemoteAskResponse(accepted: true, threadLabel: "Mac", summary: "ok") })
+        let (host, session, _) = try await connect(scope: .tabsOnly, relay)
+        let own = [
+            LinkRoute(kind: .bonjourLAN, endpoint: "Book"), LinkRoute(kind: .tailscaleTCP, endpoint: "a.b.ts.net"),
+            LinkRoute(kind: .tailscaleTCP, endpoint: "100.96.1.2", port: 48_921),
+        ]
+        let others = [
+            LinkRoute(kind: .tailscaleTCP, endpoint: "8.8.8.8"), LinkRoute(kind: .tailscaleTCP, endpoint: "100.1.2.3"),
+            LinkRoute(kind: .tailscaleTCP, endpoint: "ts.net.example.com"),
+            LinkRoute(kind: .directURL, endpoint: "wss://example.com"),
+        ]
+        let returned = try await DeviceLinkClient(session: session).tellRoutes(others + own)
+        #expect(heard.value == own)
+        #expect(
+            returned == [
+                LinkRoute(kind: .bonjourLAN, endpoint: "Mini"),
+                LinkRoute(kind: .tailscaleTCP, endpoint: "mini.tail.ts.net", port: 48_921),
+                LinkRoute(kind: .tailscaleTCP, endpoint: "100.104.44.70", port: 48_921),
+            ])
+        // An iPhone/iPad sending empty routes learns the Mac's routes without clearing the host's record.
+        let mobileLearned = try await DeviceLinkClient(session: session).tellRoutes([])
+        #expect(mobileLearned.count == 3)
+        #expect(heard.value == own)
+        await session.close()
+        await host.close()
+    }
+
+    @Test("A chat moves with the right to run agents, to the device that asks when it names no other")
+    func moving() async throws {
+        let pieces = LockedBox<[ChatMovePiece]>([])
+        let asked = LockedBox<[(ChatMoveRequest, UUID)]>([])
+        let answer = ChatMoveAnswer.moved(sessionID: UUID(), leftBehind: [".env"])
+        func relay() -> AgentRelayCapability {
+            AgentRelayCapability(
+                onMoveChat: { request, peer in
+                    asked.mutate { $0.append((request, peer.peerID)) }
+                    return answer
+                },
+                onTakePiece: { piece in
+                    pieces.mutate { $0.append(piece) }
+                    return piece.name != "../up"
+                },
+                onTakeChat: { $0.folder?.checkout?.isPartial == true ? .needsWholeHistory : .refused("No") },
+                onRunRemoteAsk: { _, _ in RemoteAskResponse(accepted: true, threadLabel: "Mac", summary: "ok") })
+        }
+        let (host, session, _) = try await connect(scope: .approve, relay())
+        let client = DeviceLinkClient(session: session)
+        let request = ChatMoveRequest(sessionID: UUID(), destination: nil, bringsFolder: true)
+        #expect(try await client.moveChat(request) == answer)
+        #expect(asked.value.map(\.0) == [request])
+        // As large as any that is sent.
+        let piece = ChatMovePiece(moveID: UUID(), name: "a", offset: 7, data: Data(repeating: 7, count: 512 * 1024))
+        try await client.sendPiece(piece)
+        #expect(pieces.value == [piece])
+        let bad = ChatMovePiece(moveID: UUID(), name: "../up", offset: 0, data: Data())
+        await #expect(throws: DeviceLinkError.self) { try await client.sendPiece(bad) }
+        let folder = MovedFolder(
+            place: "Code/trip", subfolder: "", snapshot: "b",
+            checkout: .init(branch: "main", tip: "a", staged: nil, remote: "r", isPartial: true), leftBehind: [])
+        #expect(try await client.takeChat(.init(moveID: UUID(), folder: folder)) == .needsWholeHistory)
+        #expect(try await client.takeChat(.init(moveID: UUID(), folder: nil)) == .refused("No"))
+        await session.close()
+        await host.close()
+
+        let (reader, readerSession, _) = try await connect(scope: .tabsOnly, relay())
+        let onlooker = DeviceLinkClient(session: readerSession)
+        await #expect(throws: (any Error).self) { try await onlooker.moveChat(request) }
+        await #expect(throws: (any Error).self) { try await onlooker.sendPiece(piece) }
+        await #expect(throws: (any Error).self) { try await onlooker.takeChat(.init(moveID: UUID(), folder: nil)) }
+        #expect(asked.value.count == 1 && pieces.value.count == 2)
+        await readerSession.close()
+        await reader.close()
+    }
+
     @Test("list, read, send, steer and stop round-trip through DeviceLinkClient")
     func chatRoundTrip() async throws {
         let sessionID = UUID()

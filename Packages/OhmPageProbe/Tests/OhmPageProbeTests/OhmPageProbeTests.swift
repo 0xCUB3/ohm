@@ -501,31 +501,41 @@ struct OhmPageProbeTests {
             #expect(await page.page("changed") == "1")
         }
 
-        @Test("A field the page makes as it is pressed gets its files once, though the page empties it at once")
+        @Test("A field caught in the isolated world gets its files once and leaks nothing into the page world")
         func uploadThroughMadeField() async {
             let page = await LiveProbePage(
                 html: """
-                    <script>window.got = ''; function choose() {
-                      const field = document.createElement('input'); field.type = 'file';
-                      field.onchange = () => { got += field.files[0].name; field.value = ''; }; field.click(); }</script>
+                    <script>window.got = '';</script>
                     """)
-            await page.run(ProbeScript.catchFileField(opens: false), world: .page)
-            #expect(await page.page("(choose(), got)") == "")
-            #expect(await page.run(ProbeScript.hasCaughtFileField, world: .page) as? String == "yes")
+            let chooseInAgent = """
+                (() => {
+                  const field = document.createElement('input');
+                  field.type = 'file';
+                  field.onchange = () => { window.got = field.files[0].name; field.value = ''; };
+                  field.click();
+                })()
+                """
+            await page.run(ProbeScript.catchFileField(opens: false))
+            _ = await page.run(chooseInAgent)
+            #expect(await page.run(ProbeScript.hasCaughtFileField) as? String == "yes")
+            #expect(await page.page("typeof globalThis.__ohmFileField") == "undefined")
+            #expect(await page.page("typeof globalThis.__ohmFiles") == "undefined")
+            #expect(await page.page("typeof globalThis.__ohmFileWrappers") == "undefined")
+            #expect(await page.page("String(Boolean(HTMLInputElement.prototype.click.__ohm))") == "false")
+            #expect(await page.page("String(Boolean(HTMLInputElement.prototype.showPicker?.__ohm))") == "false")
             await page.run(
                 ProbeScript.filePartScript(
-                    "cGRm", name: "resume.pdf", type: "application/pdf", startsFile: true, startsUpload: true),
-                world: .page)
-            await page.run(ProbeScript.fillCaughtFileField, world: .page)
-            #expect(await page.page("got") == "resume.pdf")
+                    "cGRm", name: "resume.pdf", type: "application/pdf", startsFile: true, startsUpload: true))
+            await page.run(ProbeScript.fillCaughtFileField)
+            #expect(await page.run("window.got") as? String == "resume.pdf")
             // A chooser's answer is only a change event, and it settles the field too.
-            await page.run(ProbeScript.catchFileField(opens: false), world: .page)
-            _ = await page.page(
+            await page.run(ProbeScript.catchFileField(opens: false))
+            _ = await page.run(
                 """
-                (HTMLInputElement.prototype.click.call(window.kept = Object.assign(document.createElement('input'), \
+                (HTMLInputElement.prototype.click.call(globalThis.kept = Object.assign(document.createElement('input'), \
                 { type: 'file' })), kept.dispatchEvent(new Event('change')))
                 """)
-            #expect(await page.run(ProbeScript.hasCaughtFileField, world: .page) as? String == "no")
+            #expect(await page.run(ProbeScript.hasCaughtFileField) as? String == "no")
         }
 
         @Test("State flags from ARIA and class tokens: selected, check-in, unavailable, disabled, expanded")
@@ -1171,6 +1181,60 @@ struct OhmPageProbeTests {
             #expect(ProbeScript.decodeSnapshot(from: answer)?.tree.contains("[f200e1] button \"Join\"") == true)
             #expect(await page.act("f200e1", .click).succeeded)
             #expect(await page.page("document.title") == "pressed")
+        }
+
+        @Test("Cross-origin iframe viewport offset accounts for border, padding, scale, and disambiguates siblings")
+        func frameViewportOffsetScriptResolvesCleanly() async {
+            let page = await LiveProbePage(
+                html: """
+                    <style>
+                      body { margin: 0; }
+                      iframe { display: block; border: 0; padding: 0; }
+                    </style>
+                    <iframe src="https://auth.example/hidden" style="width:0;height:0;border:0"></iframe>
+                    <iframe id="login" src="https://auth.example/signin?a=1" style="margin:20px 0 0 30px;width:300px;height:200px;border:4px solid black;padding:6px;box-sizing:content-box"></iframe>
+                    <iframe id="scaled" src="https://scaled.example/embed" style="margin:10px 0 0 10px;width:200px;height:100px;transform:scale(0.5);transform-origin:top left"></iframe>
+                    <iframe src="https://dup.example/one" style="width:100px;height:60px"></iframe>
+                    <iframe src="https://dup.example/two" style="width:100px;height:60px"></iframe>
+                    """)
+            let login =
+                await page.run(
+                    ProbeScript.frameViewportOffsetScript(
+                        origin: "https://auth.example", url: "https://auth.example/signin?a=1")) as? [String: Any]
+            let lx = (login?["x"] as? NSNumber)?.doubleValue ?? -1
+            let ly = (login?["y"] as? NSNumber)?.doubleValue ?? -1
+            let lw = (login?["width"] as? NSNumber)?.doubleValue ?? -1
+            let lh = (login?["height"] as? NSNumber)?.doubleValue ?? -1
+            #expect(lx == 40)
+            #expect(ly == 30)
+            #expect(lw == 300)
+            #expect(lh == 200)
+            let childRect = CGRect(x: 10, y: 20, width: 100, height: 30)
+            let mapped = ProbeScript.offsetRect(childRect, by: CGPoint(x: lx, y: ly))
+            #expect(mapped == CGRect(x: 50, y: 50, width: 100, height: 30))
+
+            let scaled =
+                await page.run(
+                    ProbeScript.frameViewportOffsetScript(origin: "https://scaled.example")
+                ) as? [String: Any]
+            let sx = (scaled?["scaleX"] as? NSNumber)?.doubleValue ?? -1
+            let sy = (scaled?["scaleY"] as? NSNumber)?.doubleValue ?? -1
+            #expect(abs(sx - 0.5) < 0.01)
+            #expect(abs(sy - 0.5) < 0.01)
+            let scaledMapped = ProbeScript.offsetRect(
+                CGRect(x: 20, y: 10, width: 40, height: 20),
+                by: CGPoint(x: 100, y: 200), scale: CGPoint(x: sx, y: sy))
+            #expect(scaledMapped == CGRect(x: 110, y: 205, width: 20, height: 10))
+
+            let dupExact =
+                await page.run(
+                    ProbeScript.frameViewportOffsetScript(
+                        origin: "https://dup.example", url: "https://dup.example/two")) as? [String: Any]
+            #expect(dupExact != nil)
+
+            let dupAmbiguous = await page.run(
+                ProbeScript.frameViewportOffsetScript(origin: "https://dup.example"))
+            #expect(dupAmbiguous == nil || dupAmbiguous is NSNull)
         }
 
         @Test("Disabled and read-only targets fail identically in prepare (Compatibility) and execute (Fast)")

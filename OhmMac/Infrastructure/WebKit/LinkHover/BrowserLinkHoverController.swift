@@ -17,6 +17,8 @@ final class BrowserLinkHoverController {
     @ObservationIgnored private weak var presentationHost: NSView?
     @ObservationIgnored private var state = BrowserLinkHoverState()
     @ObservationIgnored private var work: Task<Void, Never>?
+    @ObservationIgnored private var scrollRetireWork: Task<Void, Never>?
+    @ObservationIgnored private var pendingScrollRetire: (() -> Void)?
     @ObservationIgnored private var eventMonitor: Any?
     @ObservationIgnored private var windowObserver: NSObjectProtocol?
     @ObservationIgnored private var isNavigating = false
@@ -34,6 +36,7 @@ final class BrowserLinkHoverController {
 
     isolated deinit {
         work?.cancel()
+        scrollRetireWork?.cancel()
         if let eventMonitor { NSEvent.removeMonitor(eventMonitor) }
         if let windowObserver { NotificationCenter.default.removeObserver(windowObserver) }
     }
@@ -50,7 +53,9 @@ final class BrowserLinkHoverController {
         ) { [weak self] event in
             MainActor.assumeIsolated {
                 guard let self else { return }
-                if event.type != .mouseMoved || !self.canPresent {
+                if event.type == .scrollWheel {
+                    self.handleScrollWheel()
+                } else if event.type != .mouseMoved || !self.canPresent {
                     self.invalidate()
                 }
             }
@@ -89,12 +94,44 @@ final class BrowserLinkHoverController {
     }
 
     func invalidate() {
+        scrollRetireWork?.cancel()
+        scrollRetireWork = nil
+        let pendingRetire = pendingScrollRetire
+        pendingScrollRetire = nil
+        guard
+            state.destination != nil || retireSource != nil || work != nil || pendingRetire != nil
+                || destination != nil || isExpanded
+        else { return }
         retireSource?()
         retireSource = nil
+        pendingRetire?()
         work?.cancel()
         work = nil
         state.invalidate()
         publish()
+    }
+
+    private func handleScrollWheel() {
+        guard state.destination != nil || retireSource != nil || work != nil || destination != nil || isExpanded else {
+            return
+        }
+        work?.cancel()
+        work = nil
+        state.invalidate()
+        publish()
+        if let retire = retireSource {
+            retireSource = nil
+            pendingScrollRetire = retire
+        }
+        guard scrollRetireWork == nil, pendingScrollRetire != nil else { return }
+        scrollRetireWork = Task { @MainActor [weak self] in
+            do { try await Task.sleep(for: .milliseconds(120)) } catch { return }
+            guard let self else { return }
+            self.scrollRetireWork = nil
+            let retire = self.pendingScrollRetire
+            self.pendingScrollRetire = nil
+            retire?()
+        }
     }
 
     func receive(_ message: WKScriptMessage) {

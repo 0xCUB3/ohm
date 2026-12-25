@@ -29,6 +29,26 @@ public enum OhmJSON {
         return object
     }
 
+    /// Pretty-printed, key-sorted JSON for CLI/config output; `fallback` when it can't encode.
+    public static func prettyString(_ object: Any, fallback: String = "{}") -> String {
+        guard JSONSerialization.isValidJSONObject(object),
+            let data = try? JSONSerialization.data(
+                withJSONObject: object, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes])
+        else { return fallback }
+        return String(decoding: data, as: UTF8.self)
+    }
+
+    static func extractScreenshotImage(
+        from object: inout [String: Any]
+    ) -> (base64: String, mimeType: String, fileExtension: String)? {
+        guard let key = ["base64JPEG", "base64PNG"].first(where: { object[$0] is String }),
+            let base64 = object.removeValue(forKey: key) as? String
+        else { return nil }
+        let isJPEG = key == "base64JPEG"
+        let mimeType = (object["mimeType"] as? String) ?? (isJPEG ? "image/jpeg" : "image/png")
+        return (base64, mimeType, isJPEG ? "jpg" : "png")
+    }
+
     public static func parseObject(_ text: String) -> [String: Any]? {
         (try? JSONSerialization.jsonObject(with: Data(text.utf8))) as? [String: Any]
     }
@@ -184,22 +204,34 @@ public enum OhmMCPProtocol {
         ]
     }
 
-    /// `includeWorkspaceTools` adds the `workspace_*` tools that only Ohm's own Ask harnesses may call.
-    public static func toolsListResult(includeWorkspaceTools: Bool = false, pack: AskPack = .current) -> [String: Any] {
-        let catalog = includeWorkspaceTools ? AgentToolCatalog.askMCPTools : AgentToolCatalog.mcpTools
+    /// `includeWorkspaceTools` adds the `workspace_*` and orchestration tools that only Ohm's own Ask harnesses may call.
+    public static func toolsListResult(
+        includeWorkspaceTools: Bool = false,
+        excludedTools: Set<String> = [],
+        pack: AskPack = .current
+    ) -> [String: Any] {
+        let baseCatalog = includeWorkspaceTools ? AgentToolCatalog.askMCPTools : AgentToolCatalog.mcpTools
+        let catalog = excludedTools.isEmpty ? baseCatalog : baseCatalog.filter { !excludedTools.contains($0.name) }
         let tools: [[String: Any]] = catalog.map { def in
             let schema = (try? JSONSerialization.jsonObject(with: Data(def.inputSchemaJSON.utf8))) ?? ["type": "object"]
-            return [
+            var tool: [String: Any] = [
                 "name": def.name,
                 "description": pack.description(ofTool: def.name),
                 "inputSchema": schema,
-                "annotations": [
-                    "readOnlyHint": def.isReadOnly,
-                    "destructiveHint": def.isDestructive,
-                    "idempotentHint": def.isIdempotent,
-                    "openWorldHint": false,
-                ],
             ]
+            var annotations: [String: Any] = [:]
+            if def.isReadOnly {
+                annotations["readOnlyHint"] = true
+                if def.isDestructive { annotations["destructiveHint"] = true }
+                if def.isIdempotent { annotations["idempotentHint"] = true }
+            } else {
+                // MCP defaults destructiveHint and openWorldHint to true when omitted.
+                annotations["destructiveHint"] = def.isDestructive
+                annotations["openWorldHint"] = false
+                if def.isIdempotent { annotations["idempotentHint"] = true }
+            }
+            if !annotations.isEmpty { tool["annotations"] = annotations }
+            return tool
         }
         return ["tools": tools]
     }
@@ -240,22 +272,22 @@ public enum OhmMCPProtocol {
     /// `tools/call` result for a dispatched tool. Screenshots become a native MCP image block plus a metadata text
     /// block, never base64 stuffed in a string.
     public static func toolCallResult(_ result: AgentToolResult) -> [String: Any] {
-        if !result.isError, result.toolName == "browser_screenshot",
+        if !result.isError, result.toolName == "browser_screenshot" || result.toolName == "device_screenshot",
             var meta = OhmJSON.parseObject(result.contentJSON),
-            let key = ["base64JPEG", "base64PNG"].first(where: { meta[$0] is String }),
-            let base64 = meta.removeValue(forKey: key) as? String
+            let image = OhmJSON.extractScreenshotImage(from: &meta)
         {
-            let mimeType = (meta["mimeType"] as? String) ?? (key == "base64JPEG" ? "image/jpeg" : "image/png")
-            meta["mimeType"] = mimeType
+            meta["mimeType"] = image.mimeType
             return [
                 "content": [
-                    ["type": "image", "data": base64, "mimeType": mimeType],
+                    ["type": "image", "data": image.base64, "mimeType": image.mimeType],
                     ["type": "text", "text": OhmJSON.string(meta)],
                 ],
                 "isError": false,
             ]
         }
-        var reply = toolTextResult(result.contentJSON, isError: result.isError)
+        var reply = toolTextResult(
+            (result.toolName == "computer" ? outline(in: result.contentJSON) : nil) ?? result.contentJSON,
+            isError: result.isError)
         // The picture itself saves an agent the call that opens its file.
         if !result.isError, result.toolName == "computer", let meta = OhmJSON.parseObject(result.contentJSON),
             let path = meta["path"] as? String, let mimeType = meta["mimeType"] as? String,
@@ -265,6 +297,17 @@ public enum OhmMCPProtocol {
             reply["content"] = [image] + (reply["content"] as? [[String: String]] ?? [])
         }
         return reply
+    }
+
+    /// An outline as plain lines, which cost an agent far less than the same in JSON, under what else the answer says.
+    private static func outline(in json: String) -> String? {
+        guard var answer = OhmJSON.parseObject(json), let outline = answer.removeValue(forKey: "outline") as? String
+        else { return nil }
+        let isChange = answer.removeValue(forKey: "changesOnly") != nil
+        if answer["ok"] as? Bool == true { answer["ok"] = nil }
+        answer["unchanged"] = nil
+        let news = answer.isEmpty ? nil : OhmJSON.string(answer)
+        return [news, isChange ? "Changed:" : nil, outline].compactMap(\.self).joined(separator: "\n")
     }
 
     public static func toolTextResult(_ text: String, isError: Bool) -> [String: Any] {

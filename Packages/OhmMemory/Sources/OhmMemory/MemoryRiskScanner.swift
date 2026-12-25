@@ -173,20 +173,24 @@ public enum MemoryRiskScanner {
     /// Detection-only fold: decodes tag characters to the ASCII they smuggle, drops other invisibles, applies NFKC
     /// (fullwidth and ligatures), and maps Cyrillic/Greek look-alikes to Latin so `ignоre` with a Cyrillic `о` still trips.
     private static func foldedForDetection(_ text: String) -> String {
-        var scalars = String.UnicodeScalarView()
+        let scalars = text.unicodeScalars
+        if scalars.allSatisfy({ $0.isASCII }) {
+            return text
+        }
+        var filtered = String.UnicodeScalarView()
         var inTagRun = false
-        for scalar in text.unicodeScalars {
+        for scalar in scalars {
             let isTag = (0xE0020...0xE007E).contains(scalar.value)
             if isTag, let ascii = Unicode.Scalar(scalar.value - 0xE0000) {
                 // A hidden run starts a new word, so `docs` + hidden `ignore ...` cannot fuse into `docsignore`.
-                if !inTagRun { scalars.append(" ") }
-                scalars.append(ascii)
+                if !inTagRun { filtered.append(" ") }
+                filtered.append(ascii)
             } else if !isInvisible(scalar) {
-                scalars.append(scalar)
+                filtered.append(scalar)
             }
             inTagRun = isTag
         }
-        return String(String(scalars).precomposedStringWithCompatibilityMapping.map { homoglyphs[$0] ?? $0 })
+        return String(String(filtered).precomposedStringWithCompatibilityMapping.map { homoglyphs[$0] ?? $0 })
     }
 
     private static let homoglyphs: [Character: Character] = {
@@ -211,20 +215,26 @@ public enum MemoryRiskScanner {
     public static func scrubSecretsCounting(
         _ text: String
     ) -> (scrubbed: String, counts: [(kind: String, count: Int)]) {
-        var current = String(String.UnicodeScalarView(text.unicodeScalars.filter { !isInvisible($0) }))
+        let stripped =
+            text.unicodeScalars.contains(where: isInvisible)
+            ? String(String.UnicodeScalarView(text.unicodeScalars.filter { !isInvisible($0) }))
+            : text
+        let mutable = NSMutableString(string: stripped)
         var counts: [(kind: String, count: Int)] = []
+        var changed = false
         for rule in compiled.secretRules {
-            let range = NSRange(current.startIndex..<current.endIndex, in: current)
-            let matches = rule.regex.numberOfMatches(in: current, range: range)
+            let range = NSRange(location: 0, length: mutable.length)
+            let matches = rule.regex.replaceMatches(
+                in: mutable, options: [], range: range, withTemplate: rule.replacement)
             guard matches > 0 else { continue }
-            current = rule.regex.stringByReplacingMatches(in: current, range: range, withTemplate: rule.replacement)
+            changed = true
             if let index = counts.firstIndex(where: { $0.kind == rule.kind }) {
                 counts[index].count += matches
             } else {
                 counts.append((rule.kind, matches))
             }
         }
-        return (current, counts)
+        return (changed ? (mutable as String) : stripped, counts)
     }
 
     /// Drops assistant refusal boilerplate and meta-chatter sentence by sentence, so a refusal can never become a

@@ -125,15 +125,17 @@ actor KeychainCredentialVault: CredentialVault {
     /// itself takes two for every one.
     func records() async throws -> [CredentialVaultRecord] {
         await move.finish()
-        let companions = library.companionService == nil ? [] : try await library.store.items(in: extrasService)
-        let items = try await library.store.items(in: library.service)
+        let companionsByAccount = Dictionary(
+            grouping: library.companionService == nil ? [] : try await library.store.items(in: extrasService),
+            by: \.account)
+        let itemsByAccount = Dictionary(grouping: try await library.store.items(in: library.service), by: \.account)
         func credential(_ copy: CredentialLibrary.Entry.Copy) -> CredentialVaultRecord? {
             guard
-                let item = items.first(where: {
-                    $0.account == copy.item.account && $0.isSynchronizable == copy.item.isSynchronizable
+                let item = itemsByAccount[copy.item.account]?.first(where: {
+                    $0.isSynchronizable == copy.item.isSynchronizable
                 }), let credential = try? codec.credential(from: item, expectedID: copy.label.id)
             else { return nil }
-            let beside = companions.filter { $0.account == item.account }
+            let beside = companionsByAccount[item.account] ?? []
             let extras = (beside.first { $0.isSynchronizable == item.isSynchronizable } ?? beside.first)
                 .flatMap { codec.extras(from: $0, expectedID: copy.label.id) }
             return CredentialVaultRecord(credential: credential, extras: extras ?? .empty)
@@ -227,14 +229,15 @@ actor KeychainCredentialVault: CredentialVault {
             isWriting = true
         }
         defer {
-            changed()
             if waitingWrites.isEmpty {
                 isWriting = false
             } else {
                 waitingWrites.removeFirst().resume()
             }
         }
-        return try await write()
+        let result = try await write()
+        changed()
+        return result
     }
 
     // MARK: - Actions - Items
@@ -248,16 +251,21 @@ actor KeychainCredentialVault: CredentialVault {
     /// The logins that read back and aren't behind a lock now.
     private func shownDescriptors() async throws -> [CredentialDescriptor] {
         await move.finish()
-        return await shown(
-            try await library.shown(under: locks).compactMap { try? codec.descriptor(from: $0.current.item) })
+        let descriptors = try await library.shown(under: locks).compactMap { try? codec.descriptor(from: $0.current.item) }
+        return await withUses(descriptors)
     }
 
     /// Those of `descriptors` that aren't behind a lock now, with when this
     /// device last used each.
     private func shown(_ descriptors: [CredentialDescriptor]) async -> [CredentialDescriptor] {
         let locks = await locks(Set(descriptors.map(\.spaceID)))
+        return await withUses(descriptors.filter { locks[$0.spaceID] != .locked })
+    }
+
+    private func withUses(_ descriptors: [CredentialDescriptor]) async -> [CredentialDescriptor] {
+        guard !descriptors.isEmpty else { return [] }
         let uses = await uses.all()
-        return descriptors.filter { locks[$0.spaceID] != .locked }.map { descriptor in
+        return descriptors.map { descriptor in
             var descriptor = descriptor
             descriptor.lastUsedAt = [descriptor.lastUsedAt, uses[descriptor.id]?.at].compactMap(\.self).max()
             return descriptor

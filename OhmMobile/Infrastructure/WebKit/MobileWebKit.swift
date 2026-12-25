@@ -15,29 +15,36 @@ enum MobileWebKit {
     static let inlineVideoScript = WKUserScript(
         source: """
             (() => {
-              const keepInline = (root) => {
-                if (root instanceof HTMLVideoElement) {
-                  root.setAttribute('playsinline', '');
-                  root.setAttribute('webkit-playsinline', '');
-                }
-                root.querySelectorAll?.('video').forEach((video) => {
-                  video.setAttribute('playsinline', '');
-                  video.setAttribute('webkit-playsinline', '');
-                });
+              const mark = (video) => {
+                if (!(video instanceof HTMLVideoElement)) return;
+                if (!video.hasAttribute('playsinline')) video.setAttribute('playsinline', '');
+                if (!video.hasAttribute('webkit-playsinline')) video.setAttribute('webkit-playsinline', '');
               };
 
-              keepInline(document);
-              new MutationObserver((records) => {
-                records.forEach((record) => {
-                  record.addedNodes.forEach((node) => {
-                    if (node instanceof Element) keepInline(node);
-                  });
-                });
-              }).observe(document.documentElement, { childList: true, subtree: true });
+              const markAll = () => {
+                document.querySelectorAll?.('video').forEach(mark);
+              };
+
+              const onMediaEvent = (event) => {
+                mark(event.target instanceof HTMLVideoElement ? event.target : event.composedPath?.()[0]);
+              };
+              for (const type of ['loadstart', 'play', 'loadedmetadata']) {
+                document.addEventListener(type, onMediaEvent, { capture: true, passive: true });
+              }
+
+              if (document.readyState === 'loading') {
+                document.addEventListener('DOMContentLoaded', markAll, { once: true });
+              } else {
+                markAll();
+              }
+              if (document.readyState !== 'complete') {
+                globalThis.addEventListener('load', markAll, { once: true });
+              }
             })();
             """,
         injectionTime: .atDocumentStart,
-        forMainFrameOnly: false
+        forMainFrameOnly: false,
+        in: .ohm
     )
 
     // MARK: - Actions - Pages

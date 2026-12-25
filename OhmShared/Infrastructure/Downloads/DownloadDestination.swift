@@ -4,6 +4,9 @@ enum BrowserDownloadDestination {
     static let maximumFilenameByteCount = 240
     /// The longest extension, dot included, a shortened filename keeps.
     static let maximumExtensionByteCount = 32
+    private static let unsafeEdgeCharacters = CharacterSet.whitespacesAndNewlines.union(
+        CharacterSet(charactersIn: ".")
+    )
 
     static func availableURL(
         suggestedFilename: String,
@@ -39,9 +42,6 @@ enum BrowserDownloadDestination {
             if scalar == "/" || scalar == "\\" || scalar == ":" { return "_" }
             return scalar
         }
-        let unsafeEdgeCharacters = CharacterSet.whitespacesAndNewlines.union(
-            CharacterSet(charactersIn: ".")
-        )
         let cleaned = String(String.UnicodeScalarView(filteredScalars))
             .trimmingCharacters(in: unsafeEdgeCharacters)
         guard !cleaned.isEmpty else {
@@ -69,10 +69,12 @@ enum BrowserDownloadDestination {
         let stem = safeExtension.isEmpty ? filename : path.deletingPathExtension
         let availableStemBytes = maximumFilenameByteCount - safeExtension.utf8.count
         var result = ""
+        var usedBytes = 0
         for character in stem {
-            let candidate = result + String(character)
-            guard candidate.utf8.count <= availableStemBytes else { break }
-            result = candidate
+            let characterBytes = character.utf8.count
+            guard usedBytes + characterBytes <= availableStemBytes else { break }
+            result.append(character)
+            usedBytes += characterBytes
         }
         let trimmedStem = result.trimmingCharacters(in: .whitespacesAndNewlines)
         return (trimmedStem.isEmpty ? "download" : trimmedStem) + safeExtension

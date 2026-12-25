@@ -23,8 +23,8 @@ public struct BrowserPagePicture: Sendable {
 
     // MARK: - Actions
 
-    /// Keeps the picture in `folder`, once however often it is taken, and answers the Markdown that shows it.
-    func save(in folder: URL) throws -> String {
+    /// Keeps the picture in `folder`, once however often it is taken, and answers its path and Markdown line.
+    func saveFile(in folder: URL) throws -> (path: String, markdown: String) {
         let hash = SHA256.hash(data: data).prefix(6).map { String(format: "%02x", $0) }.joined()
         let (small, type) = compact()
         let name = title.split { !$0.isLetter && !$0.isNumber }.prefix(8).joined(separator: " ")
@@ -37,7 +37,15 @@ public struct BrowserPagePicture: Sendable {
         }
         let path = file.path.addingPercentEncoding(withAllowedCharacters: Self.pathCharacters) ?? file.path
         let caption = title.filter { !"[]\n".contains($0) }
-        return "[![\(caption)](\(path))](\(address.replacing("(", with: "%28").replacing(")", with: "%29")))"
+        return (
+            path: file.path,
+            markdown: "[![\(caption)](\(path))](\(address.replacing("(", with: "%28").replacing(")", with: "%29")))"
+        )
+    }
+
+    /// Keeps the picture in `folder`, once however often it is taken, and answers the Markdown that shows it.
+    func save(in folder: URL) throws -> String {
+        try saveFile(in: folder).markdown
     }
 
     private static let pathCharacters = CharacterSet.urlPathAllowed.subtracting(CharacterSet(charactersIn: "()"))
