@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 import OhmCore
 import Testing
@@ -83,6 +84,49 @@ struct OhmHooksAndBudgetTests {
             try handle.truncate(atOffset: 0)
             try handle.write(contentsOf: Data(v2.utf8))
             try handle.close()
+
+            let second = engine.matchingHooks(
+                event: .sessionStart, workspacePath: workspace.path, harnessKind: .codex)
+            #expect(second.map(\.command) == ["echo bbb2"])
+        }
+    }
+
+    @Test("Refreshes cached hooks when same-inode, same-size overwrite preserves mtime via utimes")
+    func ctimeCacheInvalidationWhenMtimePreserved() async throws {
+        try await withSandbox { _, home, workspace in
+            let engine = OhmHooksEngine(homeDirectory: home)
+            let url = home.appendingPathComponent(".ohm/hooks.json")
+            let v1 = #"{"hooks":{"SessionStart":[{"hooks":[{"command":"echo aaa1"}]}]}}"#
+            let v2 = #"{"hooks":{"SessionStart":[{"hooks":[{"command":"echo bbb2"}]}]}}"#
+            #expect(v1.utf8.count == v2.utf8.count)
+            try write(v1, in: home)
+
+            var before = stat()
+            #expect(stat(url.path, &before) == 0)
+            let first = engine.matchingHooks(
+                event: .sessionStart, workspacePath: workspace.path, harnessKind: .codex)
+            #expect(first.map(\.command) == ["echo aaa1"])
+
+            // Wait briefly so the kernel advances ctime even when mtime is reset to the exact old timestamp.
+            try await Task.sleep(for: .milliseconds(20))
+            let handle = try FileHandle(forWritingTo: url)
+            try handle.truncate(atOffset: 0)
+            try handle.write(contentsOf: Data(v2.utf8))
+            try handle.close()
+
+            var times = [
+                timeval(
+                    tv_sec: before.st_atimespec.tv_sec,
+                    tv_usec: __darwin_suseconds_t(before.st_atimespec.tv_nsec / 1000)),
+                timeval(
+                    tv_sec: before.st_mtimespec.tv_sec,
+                    tv_usec: __darwin_suseconds_t(before.st_mtimespec.tv_nsec / 1000)),
+            ]
+            #expect(utimes(url.path, &times) == 0)
+            var after = stat()
+            #expect(stat(url.path, &after) == 0)
+            #expect(after.st_ino == before.st_ino && after.st_size == before.st_size)
+            #expect(after.st_mtimespec.tv_sec == before.st_mtimespec.tv_sec)
 
             let second = engine.matchingHooks(
                 event: .sessionStart, workspacePath: workspace.path, harnessKind: .codex)

@@ -1,5 +1,6 @@
 import Foundation
 import OhmCore
+import OhmDeviceLink
 import XCTest
 
 @testable import Ohm
@@ -88,6 +89,148 @@ final class OhmDeviceLinkBridgeTests: XCTestCase {
         _ = bridge.detach(identity.deviceID)
     }
 
+    func testUnwritablePersistenceReturnsFalseAndPreservesInMemoryState() async throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("ohm-devicelink-ro-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer {
+            try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: dir.path)
+            try? FileManager.default.removeItem(at: dir)
+        }
+
+        let archive = OhmLocalArchive<[LinkedDevice]>(url: dir.appendingPathComponent("paired.json"))
+        let bridge = OhmDeviceLinkBridge(archive: archive)
+        let host = DeviceIdentity(name: "Host Mac", kind: .macDesktop)
+        bridge.remember(
+            LinkedDevice(
+                id: host.deviceID, name: host.name, kind: host.kind,
+                publicKeyFingerprint: host.fingerprint, publicKeyData: host.publicKeyData,
+                grantedScope: .approve))
+        let hosting = StubDeviceLinkHost()
+        let store = DeviceLinkSessionStore(bridge: bridge, hosting: hosting)
+        var revokeCallbacks = 0
+        store.onRevoke = { _ in revokeCallbacks += 1 }
+
+        // Make the archive directory read-only so atomic replacement fails.
+        try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: dir.path)
+
+        let accessUpdated = await store.setAccess(.tabsOnly, for: host.deviceID)
+        XCTAssertFalse(accessUpdated)
+        XCTAssertEqual(store.paired.first?.access, .askAndTabs)
+        XCTAssertNotNil(store.problem)
+
+        let takeoverUpdated = await store.setRemoteTakeover(true, for: host.deviceID)
+        XCTAssertFalse(takeoverUpdated)
+        XCTAssertEqual(store.paired.first?.allowsRemoteTakeover, false)
+
+        let revoked = await store.revoke(host.deviceID)
+        XCTAssertFalse(revoked)
+        XCTAssertEqual(store.paired.map(\.id), [host.deviceID])
+        XCTAssertEqual(revokeCallbacks, 0)
+        XCTAssertTrue(hosting.revokedIDs.isEmpty)
+        XCTAssertNotNil(store.problem)
+
+        // Restoring write permissions lets revocation succeed durably.
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: dir.path)
+        let revokedAfterRestore = await store.revoke(host.deviceID)
+        XCTAssertTrue(revokedAfterRestore)
+        XCTAssertTrue(store.paired.isEmpty)
+        XCTAssertEqual(revokeCallbacks, 1)
+        XCTAssertEqual(hosting.revokedIDs, [host.deviceID])
+        XCTAssertNil(store.problem)
+    }
+
+    func testDirectRouteReconnectCannotResurrectMacRevokedMidDial() async throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("ohm-devicelink-race-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let archive = OhmLocalArchive<[LinkedDevice]>(url: dir.appendingPathComponent("paired.json"))
+        let host = DeviceIdentity(
+            name: "Revoked Mac", kind: .macDesktop, isIsolated: BrowserLaunchEnvironment.current.requiresIsolation)
+        let dialEntered = AsyncSignal()
+        let dialRelease = AsyncSignal()
+        let transport = GatedDirectTransport(host: host, dialEntered: dialEntered, dialRelease: dialRelease)
+        let bridge = OhmDeviceLinkBridge(archive: archive, lanTransport: transport)
+        bridge.remember(
+            LinkedDevice(
+                id: host.deviceID, name: host.name, kind: host.kind,
+                publicKeyFingerprint: host.fingerprint, publicKeyData: host.publicKeyData,
+                grantedScope: .approve))
+
+        let reconnectTask = Task {
+            defer { Task { await dialEntered.open() } }
+            return try await bridge.link(using: "mini.tailnet.ts.net")
+        }
+        await dialEntered.wait()
+        XCTAssertTrue(transport.didEnterDial)
+
+        let detached = bridge.detach(host.deviceID)
+        XCTAssertTrue(detached.persisted)
+        await detached.closing?.value
+        await dialRelease.open()
+
+        do {
+            _ = try await reconnectTask.value
+            XCTFail("Expected revoked Mac reconnect to fail")
+        } catch let failure as OhmDeviceLinkBridge.Failure {
+            switch failure {
+            case .addressWithoutInvite, .unknownDevice:
+                break
+            default:
+                XCTFail("Unexpected DeviceLink failure: \(failure)")
+            }
+        }
+        await serverFinishedOrTimeout(transport)
+        XCTAssertTrue(transport.didCompleteHandshake)
+        XCTAssertTrue(bridge.pairedDevices.isEmpty)
+        let onDisk = try DeviceLinkCodec.iso8601Decoder.decode(
+            [LinkedDevice].self, from: try Data(contentsOf: archive.url))
+        XCTAssertTrue(onDisk.isEmpty)
+    }
+
+    func testDirectRouteReconnectPreservesAccessDowngradeMadeMidDial() async throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("ohm-devicelink-downgrade-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let archive = OhmLocalArchive<[LinkedDevice]>(url: dir.appendingPathComponent("paired.json"))
+        let host = DeviceIdentity(
+            name: "Downgraded Mac", kind: .macDesktop, isIsolated: BrowserLaunchEnvironment.current.requiresIsolation)
+        let dialEntered = AsyncSignal()
+        let dialRelease = AsyncSignal()
+        let transport = GatedDirectTransport(host: host, dialEntered: dialEntered, dialRelease: dialRelease)
+        let bridge = OhmDeviceLinkBridge(archive: archive, lanTransport: transport)
+        bridge.remember(
+            LinkedDevice(
+                id: host.deviceID, name: host.name, kind: host.kind,
+                publicKeyFingerprint: host.fingerprint, publicKeyData: host.publicKeyData,
+                grantedScope: .approve, allowsRemoteTakeover: true))
+
+        let reconnectTask = Task {
+            defer { Task { await dialEntered.open() } }
+            return try await bridge.link(using: "mini.tailnet.ts.net")
+        }
+        await dialEntered.wait()
+        XCTAssertTrue(transport.didEnterDial)
+
+        XCTAssertTrue(bridge.setAccess(.tabsOnly, for: host.deviceID))
+        await dialRelease.open()
+
+        let reconnected = try await reconnectTask.value
+        await serverFinishedOrTimeout(transport)
+        XCTAssertTrue(transport.didCompleteHandshake)
+        XCTAssertEqual(reconnected.access, .tabsOnly)
+        XCTAssertFalse(reconnected.allowsRemoteTakeover)
+        await bridge.closeAll()
+    }
+
+    private func serverFinishedOrTimeout(_ transport: GatedDirectTransport) async {
+        await transport.waitForServerHandshake()
+    }
+
     private func makeInviteURL(hostName: String, expiresAt: Date) throws -> URL {
         let payload = WireInvite(
             version: 1,
@@ -111,5 +254,73 @@ final class OhmDeviceLinkBridgeTests: XCTestCase {
         components.host = "pair"
         components.queryItems = [URLQueryItem(name: "d", value: b64)]
         return try XCTUnwrap(components.url)
+    }
+}
+
+@MainActor
+private final class StubDeviceLinkHost: BrowserDeviceLinkHosting {
+    var isHosting = true
+    var listeningPort: UInt16? = 48_921
+    var connected: Set<UUID> = []
+    var revokedIDs: [UUID] = []
+    func start() async throws {}
+    func stop() async {}
+    func beginPairing(access: BrowserDeviceLinkAccess) async -> BrowserDeviceInvite? { nil }
+    func revoke(_ id: UUID) async { revokedIDs.append(id) }
+    func setAccess(_ access: BrowserDeviceLinkAccess, for id: UUID) async {}
+    func setRemoteTakeover(_ allowed: Bool, for id: UUID) async {}
+    func broadcastSyncChanged() async {}
+}
+
+private actor AsyncSignal {
+    private var opened = false
+    private var waiters: [CheckedContinuation<Void, Never>] = []
+    func wait() async {
+        if opened { return }
+        await withCheckedContinuation { waiters.append($0) }
+    }
+    func open() {
+        opened = true
+        let pending = waiters
+        waiters.removeAll()
+        for waiter in pending { waiter.resume() }
+    }
+}
+
+private final class GatedDirectTransport: LinkTransport, @unchecked Sendable {
+    let supportedKinds: Set<LinkRouteKind> = [.bonjourLAN, .tailscaleTCP]
+    private let host: DeviceIdentity
+    private let dialEntered: AsyncSignal
+    private let dialRelease: AsyncSignal
+    private let lock = NSLock()
+    private var entered = false
+    private var completedHandshake = false
+    private let handshakeFinished = AsyncSignal()
+    var didEnterDial: Bool { lock.withLock { entered } }
+    var didCompleteHandshake: Bool { lock.withLock { completedHandshake } }
+    func waitForServerHandshake() async { await handshakeFinished.wait() }
+
+    init(host: DeviceIdentity, dialEntered: AsyncSignal, dialRelease: AsyncSignal) {
+        self.host = host
+        self.dialEntered = dialEntered
+        self.dialRelease = dialRelease
+    }
+
+    func dial(_ route: OhmCore.LinkRoute) async throws -> any LinkPipe {
+        lock.withLock { entered = true }
+        await dialEntered.open()
+        await dialRelease.wait()
+        let (clientPipe, serverPipe) = await InMemoryLinkPipe.makePair()
+        let hostIdentity = host
+        Task.detached { [self] in
+            if (try? await SecureChannel.establish(
+                over: serverPipe, localIdentity: hostIdentity, isInitiator: false, preSharedSecret: nil,
+                timeout: .seconds(5))) != nil
+            {
+                lock.withLock { completedHandshake = true }
+            }
+            await handshakeFinished.open()
+        }
+        return clientPipe
     }
 }

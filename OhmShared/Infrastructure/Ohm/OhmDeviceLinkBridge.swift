@@ -16,6 +16,13 @@ import Security
 final class OhmDeviceLinkBridge {
     // MARK: - Types
 
+    private struct ExpectedExistingPairing {
+        let epoch: UInt64
+        let revocationGeneration: UInt64
+        let fingerprint: String
+        let route: OhmCore.LinkRoute?
+    }
+
     private struct Link {
         let session: LinkSession
         let route: LinkRouteKind
@@ -90,7 +97,7 @@ final class OhmDeviceLinkBridge {
     /// Where other devices can reach this one, on a Mac that takes connections.
     var ownRoutes: (() async -> [OhmCore.LinkRoute])?
 
-    private let archive = OhmDeviceLinkBridge.archive
+    private let archive: OhmLocalArchive<[LinkedDevice]>
     private var devicesStamp: PairedArchiveStamp?
     private lazy var devices: [LinkedDevice] = {
         devicesStamp = PairedArchiveStamp.read(path: archive.url.path)
@@ -107,13 +114,24 @@ final class OhmDeviceLinkBridge {
     private var doubted: Set<UUID> = []
     private var dials: [UUID: (id: UUID, task: Task<Link, Error>)] = [:]
     private var dialGenerations: [UUID: UInt64] = [:]
+    private var revocationGenerations: [UUID: UInt64] = [:]
     private var closeEpoch: UInt64 = 0
-    private var lanTransport: LANLinkTransport?
+    private var lanTransport: (any LinkTransport)?
     private lazy var directTransport = DirectURLLinkTransport()
     private var candidates: [String: LinkCandidate] = [:]
     private var cachedIdentity: DeviceIdentity?
     private var identityTask: (id: UUID, task: Task<DeviceIdentity, Never>)?
     private(set) var syncEngine: PeerSyncEngine?
+
+    // MARK: - Initializers
+
+    init(
+        archive: OhmLocalArchive<[LinkedDevice]> = OhmDeviceLinkBridge.archive,
+        lanTransport: (any LinkTransport)? = nil
+    ) {
+        self.archive = archive
+        self.lanTransport = lanTransport
+    }
 
     var pairedDevices: [BrowserLinkedDevice] {
         reloadDevices()
@@ -147,30 +165,33 @@ final class OhmDeviceLinkBridge {
     }
 
     /// Synchronously removes device `id` from paired state and disk, cancelling
-    /// pending dials and returning the detached link-close task, if any.
-    func detach(_ id: UUID) -> Task<Void, Never>? {
-        dialGenerations[id, default: 0] &+= 1
-        reachable.remove(id)
-        unreachable.remove(id)
+    /// pending dials and returning whether removal persisted along with the detached
+    /// link-close task. Leaves in-memory state intact if disk persistence fails.
+    @discardableResult
+    func detach(_ id: UUID) -> (persisted: Bool, closing: Task<Void, Never>?) {
         if FileManager.default.fileExists(atPath: archive.url.path) {
-            if !mutatePairedDevices(
-                action: "remove",
-                {
-                    $0.removeAll { $0.id == id }
-                    return true
-                })
-            {
-                // Still evict the device in memory and tear down its link immediately.
-                devices.removeAll { $0.id == id }
+            guard
+                mutatePairedDevices(
+                    action: "remove",
+                    {
+                        $0.removeAll { $0.id == id }
+                        return true
+                    })
+            else {
+                return (persisted: false, closing: nil)
             }
         } else {
             devices.removeAll { $0.id == id }
             lastError = nil
         }
+        revocationGenerations[id, default: 0] &+= 1
+        dialGenerations[id, default: 0] &+= 1
+        reachable.remove(id)
+        unreachable.remove(id)
         onChange?()
         dials.removeValue(forKey: id)?.task.cancel()
-        guard let link = links.removeValue(forKey: id) else { return nil }
-        return Task { await link.session.close() }
+        guard let link = links.removeValue(forKey: id) else { return (persisted: true, closing: nil) }
+        return (persisted: true, closing: Task { await link.session.close() })
     }
 
     @discardableResult
@@ -404,10 +425,14 @@ final class OhmDeviceLinkBridge {
 
     /// Reconnects an already-paired Mac at an own-network route (such as a Tailscale hostname or IP)
     /// without needing a fresh pairing invite. Strictly pins against existing paired fingerprints so an
-    /// unpaired device is never accepted without an invite secret.
+    /// unpaired device is never accepted without an invite secret, and re-checks both the per-device
+    /// revocation generation and current paired record before committing `keep()`.
     private func reconnectPairedMac(via route: OhmCore.LinkRoute) async throws -> BrowserLinkedDevice {
+        guard reloadDevices() else { throw Failure.addressWithoutInvite }
         let knownMacs = devices.filter { $0.kind.isMac && !$0.publicKeyFingerprint.isEmpty }
         guard route.staysInOwnNetworks, !knownMacs.isEmpty else { throw Failure.addressWithoutInvite }
+        let startRevocationGenerations = Dictionary(
+            uniqueKeysWithValues: knownMacs.map { ($0.id, revocationGenerations[$0.id, default: 0]) })
         let epoch = closeEpoch
         let probe = LinkedDevice(
             name: route.endpoint, kind: .macDesktop, publicKeyFingerprint: "", grantedScope: .approve, routes: [route])
@@ -419,21 +444,40 @@ final class OhmDeviceLinkBridge {
             throw Failure.addressWithoutInvite
         }
         let peer = await established.channel.peer
-        guard closeEpoch == epoch,
-            let existing = knownMacs.first(where: {
+        guard let startRevocationGeneration = startRevocationGenerations[peer.deviceID],
+            let pinnedMatch = knownMacs.first(where: {
                 $0.id == peer.deviceID && $0.publicKeyFingerprint == peer.fingerprint
-            })
+            }),
+            let current = currentPairedForReconnect(
+                id: peer.deviceID, fingerprint: peer.fingerprint,
+                expected: ExpectedExistingPairing(
+                    epoch: epoch, revocationGeneration: startRevocationGeneration,
+                    fingerprint: pinnedMatch.publicKeyFingerprint, route: route))
         else {
             await established.channel.close()
             throw Failure.addressWithoutInvite
         }
         let updated = LinkedDevice(
-            id: existing.id, name: existing.name, kind: existing.kind,
-            publicKeyFingerprint: existing.publicKeyFingerprint, publicKeyData: existing.publicKeyData,
-            grantedScope: existing.grantedScope, allowsRemoteTakeover: existing.allowsRemoteTakeover,
-            routes: existing.routes.contains(route) ? existing.routes : existing.routes + [route],
-            pairedAt: existing.pairedAt, lastSeenAt: Date())
-        return try await keep(updated, over: await open(established))
+            id: current.id, name: current.name, kind: current.kind,
+            publicKeyFingerprint: current.publicKeyFingerprint, publicKeyData: current.publicKeyData,
+            grantedScope: current.grantedScope, allowsRemoteTakeover: current.allowsRemoteTakeover,
+            routes: current.routes.contains(route) ? current.routes : current.routes + [route],
+            pairedAt: current.pairedAt, lastSeenAt: Date())
+        let expected = ExpectedExistingPairing(
+            epoch: epoch, revocationGeneration: startRevocationGeneration,
+            fingerprint: current.publicKeyFingerprint, route: route)
+        return try await keep(updated, over: await open(established), expectedExisting: expected)
+    }
+
+    private func currentPairedForReconnect(
+        id: UUID, fingerprint: String, expected: ExpectedExistingPairing
+    ) -> LinkedDevice? {
+        guard closeEpoch == expected.epoch,
+            revocationGenerations[id, default: 0] == expected.revocationGeneration,
+            fingerprint == expected.fingerprint,
+            reloadDevices()
+        else { return nil }
+        return devices.first { $0.id == id && $0.publicKeyFingerprint == expected.fingerprint && $0.kind.isMac }
     }
 
     private func ensureEpoch(_ epoch: UInt64, closing session: LinkSession) async throws {
@@ -451,13 +495,33 @@ final class OhmDeviceLinkBridge {
     }
 
     /// Keeps the device `link` reached, with what `device` says of its access and routes.
-    private func keep(_ device: LinkedDevice, over link: Link) async throws -> BrowserLinkedDevice {
-        let epoch = closeEpoch
+    private func keep(
+        _ device: LinkedDevice, over link: Link, expectedExisting: ExpectedExistingPairing? = nil
+    ) async throws -> BrowserLinkedDevice {
+        let epoch = expectedExisting?.epoch ?? closeEpoch
         let peer = await link.session.channel.peer
         try await ensureEpoch(epoch, closing: link.session)
-        let paired = LinkedDevice(
-            id: peer.deviceID, name: peer.displayName, kind: peer.kind, publicKeyFingerprint: peer.fingerprint,
-            publicKeyData: peer.publicKeyData, grantedScope: device.grantedScope, routes: device.routes)
+        let paired: LinkedDevice
+        if let expectedExisting {
+            guard
+                let current = currentPairedForReconnect(
+                    id: peer.deviceID, fingerprint: peer.fingerprint, expected: expectedExisting)
+            else {
+                await link.session.close()
+                throw Failure.unknownDevice
+            }
+            var mergedRoutes = current.routes
+            if let route = expectedExisting.route, !mergedRoutes.contains(route) { mergedRoutes.append(route) }
+            paired = LinkedDevice(
+                id: current.id, name: current.name, kind: current.kind,
+                publicKeyFingerprint: current.publicKeyFingerprint, publicKeyData: current.publicKeyData,
+                grantedScope: current.grantedScope, allowsRemoteTakeover: current.allowsRemoteTakeover,
+                routes: mergedRoutes, pairedAt: current.pairedAt, lastSeenAt: Date())
+        } else {
+            paired = LinkedDevice(
+                id: peer.deviceID, name: peer.displayName, kind: peer.kind, publicKeyFingerprint: peer.fingerprint,
+                publicKeyData: peer.publicKeyData, grantedScope: device.grantedScope, routes: device.routes)
+        }
         // Install the freshly paired link before `remember(paired)` notifies
         // observers so sync subscribers reuse this live session instead of starting a competing
         // dial that displaces it on the host.
@@ -466,13 +530,38 @@ final class OhmDeviceLinkBridge {
         let displaced = links.updateValue(link, forKey: paired.id)
         reachable.insert(paired.id)
         unreachable.remove(paired.id)
-        remember(paired)
-        if let lastError {
-            _ = attachIfCurrent(paired.id, link)
-            reachable.remove(paired.id)
-            await link.session.close()
-            await displaced?.session.close()
-            throw lastError
+        if let expectedExisting {
+            var committed = false
+            let saved = mutatePairedDevices(action: "save", requireFile: true) { current in
+                guard
+                    let index = current.firstIndex(where: {
+                        $0.id == paired.id && $0.publicKeyFingerprint == expectedExisting.fingerprint && $0.kind.isMac
+                    })
+                else { return false }
+                var merged = current[index]
+                if let route = expectedExisting.route, !merged.routes.contains(route) { merged.routes.append(route) }
+                merged.lastSeenAt = Date()
+                current[index] = merged
+                committed = true
+                return true
+            }
+            guard saved && committed else {
+                _ = attachIfCurrent(paired.id, link)
+                reachable.remove(paired.id)
+                await link.session.close()
+                await displaced?.session.close()
+                throw lastError ?? Failure.unknownDevice
+            }
+            onChange?()
+        } else {
+            remember(paired)
+            if let lastError {
+                _ = attachIfCurrent(paired.id, link)
+                reachable.remove(paired.id)
+                await link.session.close()
+                await displaced?.session.close()
+                throw lastError
+            }
         }
         await displaced?.session.close()
         if paired.kind.isMac { exchangeRoutes(with: paired.id, over: link.session) }

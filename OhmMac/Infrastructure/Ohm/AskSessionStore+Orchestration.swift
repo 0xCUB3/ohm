@@ -585,10 +585,20 @@ private final class StoreOrchestrationHost: AgentOrchestrationHost, AgentThreadL
     }
 
     func forkThread(sourceThreadID: UUID, title: String?) async throws -> String {
-        try await withStore { store in
-            guard store.visibleThread(sourceThreadID) != nil,
-                let forked = store.forkThread(sourceThreadID, title: title)
-            else { throw AgentDelegationError.threadNotFound(sourceThreadID) }
+        try await withStore { [parentThreadID] store in
+            guard let source = store.visibleThread(sourceThreadID) else {
+                throw AgentDelegationError.threadNotFound(sourceThreadID)
+            }
+            let currentDepth = max(source.delegatedDepth, store.thread(parentThreadID)?.delegatedDepth ?? 0)
+            if currentDepth >= AgentDelegationLimits.maxDepth {
+                throw AgentDelegationError.depthExceeded(maxDepth: AgentDelegationLimits.maxDepth)
+            }
+            guard let forked = store.forkThread(sourceThreadID, title: title) else {
+                throw AgentDelegationError.threadNotFound(sourceThreadID)
+            }
+            store.update(forked.id, touch: false, content: false) {
+                $0.delegatedDepth = currentDepth + 1
+            }
             return forked.id.uuidString
         }
     }

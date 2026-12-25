@@ -196,6 +196,32 @@ final class AskOrchestrationTests: XCTestCase {
         XCTAssertEqual(store.thread(grandID)?.turns.last?.state, .stopped)
     }
 
+    func testThreadForkEnforcesMaxDepth() async throws {
+        let backend = makeBackend()
+        let store = makeStore(local: backend)
+        await store.refreshProviders()
+        let root = store.startThread(in: UUID())
+        let rootTurnID = UUID()
+        let rootHost = store.orchestrationHost(for: root.id, turnID: rootTurnID) as! AgentThreadLifecycleHost
+
+        let fork1Raw = try await rootHost.forkThread(sourceThreadID: root.id, title: "F1")
+        let fork1ID = try XCTUnwrap(UUID(uuidString: fork1Raw))
+        XCTAssertEqual(store.thread(fork1ID)?.delegatedDepth, 1)
+
+        let fork1Host = store.orchestrationHost(for: fork1ID, turnID: UUID()) as! AgentThreadLifecycleHost
+        let fork2Raw = try await fork1Host.forkThread(sourceThreadID: fork1ID, title: "F2")
+        let fork2ID = try XCTUnwrap(UUID(uuidString: fork2Raw))
+        XCTAssertEqual(store.thread(fork2ID)?.delegatedDepth, AgentDelegationLimits.maxDepth)
+
+        let fork2Host = store.orchestrationHost(for: fork2ID, turnID: UUID()) as! AgentThreadLifecycleHost
+        do {
+            _ = try await fork2Host.forkThread(sourceThreadID: fork2ID, title: "F3")
+            XCTFail("Expected depthExceeded error")
+        } catch let error as AgentDelegationError {
+            XCTAssertEqual(error, .depthExceeded(maxDepth: AgentDelegationLimits.maxDepth))
+        }
+    }
+
     func testThreadToolsRespectLockedSpaces() throws {
         let backend = makeBackend()
         let store = makeStore(local: backend)

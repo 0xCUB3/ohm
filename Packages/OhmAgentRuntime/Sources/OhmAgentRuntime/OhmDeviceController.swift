@@ -189,7 +189,14 @@ private struct DeviceLease: Sendable {
     var lockKey: String
     var lockPath: String?
     var lastReleasedAt: Date?
+    var closingGeneration: UInt64?
     var hasAnyHolder: Bool { !owners.isEmpty || !viewerOwners.isEmpty }
+    var isClosing: Bool { closingGeneration != nil }
+}
+enum SimulatorHIDOperation: Sendable, Equatable {
+    case tap(CGPoint, holdMs: Int)
+    case typeText(String)
+    case paste
 }
 private struct HeldFileLock: Sendable {
     let fd: Int32
@@ -401,15 +408,25 @@ private struct SimulatorHIDBridge: @unchecked Sendable {
         return await send(fn(code, 2, Self.target))
     }
 
-    func pressKey(usage: Int32, shift: Bool = false) async -> Bool {
+    func pressKey(usage: Int32, shift: Bool = false, command: Bool = false) async -> Bool {
         guard let fn = syms.key else { return false }
+        if command { _ = await send(fn(0xE3, 1)) }
         if shift { _ = await send(fn(0xE1, 1)) }
         let ok = await send(fn(usage, 1))
         await Self.sleepMs(18)
         _ = await send(fn(usage, 2))
         if shift { _ = await send(fn(0xE1, 2)) }
+        if command {
+            await Self.sleepMs(18)
+            _ = await send(fn(0xE3, 2))
+        }
         await Self.sleepMs(18)
         return ok
+    }
+
+    func paste() async -> Bool {
+        guard let v = Self.usage(for: "v") else { return false }
+        return await pressKey(usage: v.0, command: true)
     }
 
     func pressKey(name: String) async -> Bool {
@@ -495,6 +512,7 @@ public actor OhmDeviceController: OhmDeviceSurfaceProvider {
     private let discoveryCacheTTL: TimeInterval
     private let commandRunner: @Sendable (String, [String], Data?) async throws -> OhmCommandOutput
     private let detachedLauncher: @Sendable (String, [String]) throws -> Void
+    private let simulatorHIDOverride: (@Sendable (String, SimulatorHIDOperation) async -> OhmDeviceActionResult)?
     private let fileExists: @Sendable (String) -> Bool
     private let now: @Sendable () -> Date
     private let isProcessAlive: @Sendable (Int32) -> Bool
@@ -506,6 +524,7 @@ public actor OhmDeviceController: OhmDeviceSurfaceProvider {
     private var cachedScreenSizes: [String: CGSize] = [:]
     private var verifiedAVDCache: [String: (lockKey: String, verifiedAt: Date)] = [:]
     private var activeLeases: [String: DeviceLease] = [:]
+    private var nextClosingGeneration: UInt64 = 0
     private var lockFDs: [String: HeldFileLock] = [:]
     private var idleShutdownTasks: [String: Task<Void, Never>] = [:]
     private var bootedByOhm: Set<String> = []
@@ -532,6 +551,7 @@ public actor OhmDeviceController: OhmDeviceSurfaceProvider {
         discoveryCacheTTL: TimeInterval = OhmDeviceController.defaultDiscoveryCacheTTL,
         commandRunner: @escaping @Sendable (String, [String], Data?) async throws -> OhmCommandOutput,
         detachedLauncher: @escaping @Sendable (String, [String]) throws -> Void = { _, _ in },
+        simulatorHIDOverride: (@Sendable (String, SimulatorHIDOperation) async -> OhmDeviceActionResult)? = nil,
         fileExists: @escaping @Sendable (String) -> Bool = { FileManager.default.isExecutableFile(atPath: $0) },
         now: @escaping @Sendable () -> Date = Date.init,
         isProcessAlive: @escaping @Sendable (Int32) -> Bool = { $0 > 0 && Darwin.kill($0, 0) == 0 },
@@ -540,6 +560,7 @@ public actor OhmDeviceController: OhmDeviceSurfaceProvider {
         self.runDirectoryURL = runDirectoryURL.standardizedFileURL
         (self.idleTimeoutSeconds, self.discoveryCacheTTL) = (idleTimeoutSeconds, discoveryCacheTTL)
         (self.commandRunner, self.detachedLauncher, self.fileExists) = (commandRunner, detachedLauncher, fileExists)
+        self.simulatorHIDOverride = simulatorHIDOverride
         (self.now, self.isProcessAlive, self.currentPID) = (now, isProcessAlive, currentPID)
     }
 
@@ -701,7 +722,9 @@ public actor OhmDeviceController: OhmDeviceSurfaceProvider {
     // MARK: - Actions - Lifecycle & Locking
 
     public func openDevice(id: String, owner: String = "default") async throws -> OhmDeviceOpenResult {
+        try throwIfClosing(matching: id)
         let device = try await requireDevice(id: id, allowCached: false)
+        try throwIfClosing(matching: device.id)
         if Self.isUnsupportedPhysicalApple(device) { throw Self.unsupportedOpen(device) }
         if let (existingID, existingLease) = existingLeaseEntry(matching: device.id) {
             switch await verifyExpectedAVD(lockKey: existingLease.lockKey, device: device) {
@@ -712,13 +735,18 @@ public actor OhmDeviceController: OhmDeviceSurfaceProvider {
                     command: "device_open", exitCode: 1,
                     stderr: "Could not verify running AVD identity for '\(device.id)' via adb.")
             case .mismatched:
+                guard activeLeases[existingID]?.isClosing != true else {
+                    throw closingError(deviceID: existingID, lease: existingLease)
+                }
                 clearDeviceState(id: existingID, lockKey: existingLease.lockKey)
                 activeLeases.removeValue(forKey: existingID)
                 releaseLocks(existingID, existingLease.lockKey)
             }
         }
+        try throwIfClosing(matching: device.id)
         let existingKey = existingLeaseEntry(matching: device.id)?.1.lockKey
         let persistedKey = existingKey == nil ? try await verifiedPersistedLockKey(for: device, extra: [id]) : nil
+        try throwIfClosing(matching: device.id)
         let transferredKey = try transferDockLeaseIfSoleOwner(matching: device.id, to: owner)
         let canonicalLockKey = transferredKey ?? existingKey ?? persistedKey ?? device.id
         let lockPath = try acquireLock(
@@ -758,6 +786,7 @@ public actor OhmDeviceController: OhmDeviceSurfaceProvider {
     private func transferDockLeaseIfSoleOwner(matching id: String, to newOwner: String) throws -> String? {
         guard newOwner != Self.dockViewerOwner,
             let (leasedID, lease) = existingLeaseEntry(matching: id),
+            !lease.isClosing,
             lease.owners == [Self.dockViewerOwner]
         else { return nil }
         let isOwned = bootedByOhm.contains(leasedID) || bootedByOhm.contains(lease.lockKey)
@@ -782,12 +811,15 @@ public actor OhmDeviceController: OhmDeviceSurfaceProvider {
         id: String, owner: String = "default", asViewer: Bool = false
     ) async throws -> OhmDeviceOpenResult {
         guard asViewer else { return try await openDevice(id: id, owner: owner) }
+        try throwIfClosing(matching: id)
         if let (leasedID, lease) = existingLeaseEntry(matching: id), !lease.owners.isEmpty,
             let leasedDevice = cachedDevicesByID[leasedID]
         {
             return try attachViewerResult(device: leasedDevice, leasedID: leasedID, lease: lease, owner: owner)
         }
         let device = try await requireDevice(id: id, allowCached: false)
+        try throwIfClosing(matching: id)
+        try throwIfClosing(matching: device.id)
         if Self.isUnsupportedPhysicalApple(device) { throw Self.unsupportedOpen(device) }
         if let lease = activeLeases[device.id], !lease.owners.isEmpty {
             return try attachViewerResult(device: device, leasedID: device.id, lease: lease, owner: owner)
@@ -797,13 +829,16 @@ public actor OhmDeviceController: OhmDeviceSurfaceProvider {
 
     public func detachViewer(id: String, viewerOwner: String) {
         let key = leaseKey(matching: id) ?? id
-        guard var lease = activeLeases[key], lease.viewerOwners.remove(viewerOwner) != nil else { return }
+        guard var lease = activeLeases[key], !lease.isClosing, lease.viewerOwners.remove(viewerOwner) != nil else {
+            return
+        }
         finishLeaseUpdate(deviceID: key, lease: lease, releasedOwner: nil)
     }
 
     private func attachViewerResult(
         device: OhmDeviceInfo, leasedID: String, lease: DeviceLease, owner: String
     ) throws -> OhmDeviceOpenResult {
+        if lease.isClosing { throw closingError(deviceID: leasedID, lease: lease) }
         if Self.isUnsupportedPhysicalApple(device) { throw Self.unsupportedOpen(device) }
         cancelIdleShutdown(for: leasedID)
         if !lease.owners.contains(owner) { activeLeases[leasedID]?.viewerOwners.insert(owner) }
@@ -826,7 +861,20 @@ public actor OhmDeviceController: OhmDeviceSurfaceProvider {
         if lockKey != id { releaseLock(for: id, owner: owner) }
     }
 
+    private func closingError(deviceID: String, lease: DeviceLease) -> OhmDeviceError {
+        .deviceLocked(
+            deviceID: deviceID, ownerPID: currentPID,
+            lockPath: lease.lockPath ?? lockFileURL(for: lease.lockKey).path)
+    }
+
+    private func throwIfClosing(matching id: String) throws {
+        if let (leasedID, lease) = existingLeaseEntry(matching: id), lease.isClosing {
+            throw closingError(deviceID: leasedID, lease: lease)
+        }
+    }
+
     private func finishLeaseUpdate(deviceID: String, lease: DeviceLease, releasedOwner: String?) {
+        if let existing = activeLeases[deviceID], existing.isClosing { return }
         var updated = lease
         if let releasedOwner, updated.owners.isEmpty {
             releaseLocks(deviceID, updated.lockKey, owner: releasedOwner)
@@ -857,7 +905,7 @@ public actor OhmDeviceController: OhmDeviceSurfaceProvider {
 
     public func releaseLease(deviceID: String, owner: String = "default") {
         let key = leaseKey(matching: deviceID) ?? deviceID
-        guard var lease = activeLeases[key] else { return }
+        guard var lease = activeLeases[key], !lease.isClosing else { return }
         let removedPrimary = lease.owners.remove(owner) != nil
         let removedViewer = lease.viewerOwners.remove(owner) != nil
         guard removedPrimary || removedViewer else { return }
@@ -876,6 +924,7 @@ public actor OhmDeviceController: OhmDeviceSurfaceProvider {
             return try await closePersistedLockDevice(
                 id: id, owner: owner, forceShutdown: forceShutdown, resolvedDevice: resolvedDevice)
         }
+        guard !lease.isClosing else { return false }
         let isPrimaryOwner = lease.owners.contains(owner)
         guard isPrimaryOwner || lease.viewerOwners.contains(owner) else { return false }
         if !isPrimaryOwner {
@@ -887,22 +936,32 @@ public actor OhmDeviceController: OhmDeviceSurfaceProvider {
         updated.owners.remove(owner)
         let isOwned = bootedByOhm.contains(key) || bootedByOhm.contains(updated.lockKey)
         if isOwned && (forceShutdown || !updated.hasAnyHolder) {
+            nextClosingGeneration &+= 1
+            let generation = nextClosingGeneration
+            var closingLease = lease
+            closingLease.closingGeneration = generation
+            activeLeases[key] = closingLease
             let didShutdown: Bool
             if let device = try? await requireDevice(id: key) {
-                switch await verifyExpectedAVD(lockKey: updated.lockKey, device: device) {
+                switch await verifyExpectedAVD(lockKey: closingLease.lockKey, device: device) {
                 case .matched:
                     didShutdown = await shutdownDevice(device)
                 case .mismatched:
                     didShutdown = false
                 case .unavailable:
+                    if activeLeases[key]?.closingGeneration == generation {
+                        activeLeases[key]?.closingGeneration = nil
+                    }
                     return false
                 }
             } else {
                 didShutdown = false
             }
-            clearDeviceState(id: key, lockKey: updated.lockKey)
-            activeLeases.removeValue(forKey: key)
-            releaseLocks(key, updated.lockKey)
+            if activeLeases[key]?.closingGeneration == generation {
+                clearDeviceState(id: key, lockKey: closingLease.lockKey)
+                activeLeases.removeValue(forKey: key)
+                releaseLocks(key, closingLease.lockKey)
+            }
             return didShutdown
         }
         finishLeaseUpdate(deviceID: key, lease: updated, releasedOwner: owner)
@@ -966,7 +1025,7 @@ public actor OhmDeviceController: OhmDeviceSurfaceProvider {
     public func reapIdleDevices() async {
         let current = now()
         let due = activeLeases.compactMap { id, lease -> (String, String)? in
-            guard !lease.hasAnyHolder,
+            guard !lease.hasAnyHolder, !lease.isClosing,
                 bootedByOhm.contains(id) || bootedByOhm.contains(lease.lockKey),
                 let at = lease.lastReleasedAt,
                 current.timeIntervalSince(at) >= idleTimeoutSeconds
@@ -980,10 +1039,15 @@ public actor OhmDeviceController: OhmDeviceSurfaceProvider {
         let reapOwner = "__ohm_idle_reaper__"
         guard (try? acquireLock(for: lockKey, owner: reapOwner)) != nil else { return }
         defer { releaseLocks(id, lockKey, owner: reapOwner) }
-        guard let lease = activeLeases[id], !lease.hasAnyHolder,
+        guard let lease = activeLeases[id], !lease.isClosing, !lease.hasAnyHolder,
             bootedByOhm.contains(id) || bootedByOhm.contains(lockKey)
         else { return }
         cancelIdleShutdown(for: id)
+        nextClosingGeneration &+= 1
+        let generation = nextClosingGeneration
+        var closingLease = lease
+        closingLease.closingGeneration = generation
+        activeLeases[id] = closingLease
         if let device = try? await requireDevice(id: id) {
             switch await verifyExpectedAVD(lockKey: lockKey, device: device) {
             case .matched:
@@ -991,11 +1055,16 @@ public actor OhmDeviceController: OhmDeviceSurfaceProvider {
             case .mismatched:
                 break
             case .unavailable:
+                if activeLeases[id]?.closingGeneration == generation {
+                    activeLeases[id]?.closingGeneration = nil
+                }
                 return
             }
         }
-        clearDeviceState(id: id, lockKey: lockKey)
-        activeLeases.removeValue(forKey: id)
+        if activeLeases[id]?.closingGeneration == generation {
+            clearDeviceState(id: id, lockKey: lockKey)
+            activeLeases.removeValue(forKey: id)
+        }
     }
 
     public func hasActiveLease(for deviceID: String) -> Bool { activeLeases[deviceID]?.hasAnyHolder ?? false }
@@ -1010,7 +1079,7 @@ public actor OhmDeviceController: OhmDeviceSurfaceProvider {
     }
     public func isOwnedBoot(_ deviceID: String) -> Bool { bootedByOhm.contains(deviceID) }
     public func canShutDown(deviceID: String, owner: String) -> Bool {
-        guard let (key, lease) = existingLeaseEntry(matching: deviceID) else { return false }
+        guard let (key, lease) = existingLeaseEntry(matching: deviceID), !lease.isClosing else { return false }
         let isOwned = bootedByOhm.contains(key) || bootedByOhm.contains(lease.lockKey)
         return isOwned && lease.owners == [owner]
     }
@@ -1312,12 +1381,14 @@ public actor OhmDeviceController: OhmDeviceSurfaceProvider {
     }
 
     private func ensureLeaseForAction(device: OhmDeviceInfo, owner: String) async throws {
+        try throwIfClosing(matching: device.id)
         if let lease = activeLeases[device.id] {
             let allowCached = lease.owners.contains(owner) || lease.viewerOwners.contains(owner)
             switch await verifyExpectedAVD(lockKey: lease.lockKey, device: device, allowCached: allowCached) {
             case .matched:
                 break
             case .mismatched(let actual):
+                try throwIfClosing(matching: device.id)
                 let expectedAVD = String(lease.lockKey.dropFirst(4))
                 clearDeviceState(id: device.id, lockKey: lease.lockKey)
                 activeLeases.removeValue(forKey: device.id)
@@ -1333,6 +1404,7 @@ public actor OhmDeviceController: OhmDeviceSurfaceProvider {
                     stderr: "Could not verify running AVD identity for '\(device.id)' via adb.")
             }
         }
+        try throwIfClosing(matching: device.id)
         if let lease = activeLeases[device.id] {
             if lease.owners.contains(owner) || (!lease.owners.isEmpty && lease.viewerOwners.contains(owner)) {
                 cancelIdleShutdown(for: device.id)
@@ -1380,6 +1452,12 @@ public actor OhmDeviceController: OhmDeviceSurfaceProvider {
     }
     static func androidInputTextArgument(_ text: String) -> String {
         androidShellQuote(text.replacingOccurrences(of: " ", with: "%s"))
+    }
+    static func isAndroidASCIIInput(_ text: String) -> Bool {
+        text.unicodeScalars.allSatisfy(\.isASCII)
+    }
+    static func containsNonASCII(_ text: String) -> Bool {
+        text.unicodeScalars.contains { !$0.isASCII }
     }
     static func resolveAndroidKeycode(_ code: String) -> String? {
         let t = code.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1536,8 +1614,29 @@ public actor OhmDeviceController: OhmDeviceSurfaceProvider {
             return OhmDeviceActionResult(
                 method: method, output: trim ? out.stdoutString.trimmingCharacters(in: .whitespacesAndNewlines) : nil)
         }
-        func pbcopy(_ text: String, _ pt: CGPoint?, _ kind: String) async throws -> OhmDeviceActionResult {
+        func hidOp(_ op: SimulatorHIDOperation, pt: CGPoint? = nil) async -> OhmDeviceActionResult {
+            if let simulatorHIDOverride { return await simulatorHIDOverride(udid, op) }
+            switch op {
+            case .tap(let point, let holdMs):
+                return await Self.runHID(udid: udid, pt: pt) { await $0.tap(point, holdMs: holdMs) }
+            case .typeText(let text):
+                return await Self.runHID(udid: udid, pt: pt) { await $0.typeText(text) }
+            case .paste:
+                return await Self.runHID(udid: udid, pt: pt) { await $0.paste() }
+            }
+        }
+        func pbcopyOnly(_ text: String, _ pt: CGPoint?, _ kind: String) async throws -> OhmDeviceActionResult {
             _ = try await runSimctl(["pbcopy", udid], input: text)
+            return OhmDeviceActionResult(
+                ok: false, method: "simctl-pbcopy-only", resolvedPoint: pt,
+                note: "Copied to pasteboard; HID \(kind) unavailable")
+        }
+        func pasteViaSimctl(_ text: String, _ pt: CGPoint?, _ kind: String) async throws -> OhmDeviceActionResult {
+            _ = try await runSimctl(["pbcopy", udid], input: text)
+            let pasted = await hidOp(.paste, pt: pt)
+            if pasted.ok {
+                return OhmDeviceActionResult(ok: true, method: "simulatorKit-paste", resolvedPoint: pt)
+            }
             return OhmDeviceActionResult(
                 ok: false, method: "simctl-pbcopy-only", resolvedPoint: pt,
                 note: "Copied to pasteboard; HID \(kind) unavailable")
@@ -1568,18 +1667,19 @@ public actor OhmDeviceController: OhmDeviceSurfaceProvider {
             let clampedMs = Self.clampDurationMs(ms)
             return await Self.runHID(udid: udid) { await $0.swipe(from: a, to: b, durationMs: clampedMs) }
         case .type(let text):
-            let res = await Self.runHID(udid: udid) { await $0.typeText(text) }
+            if Self.containsNonASCII(text) { return try await pasteViaSimctl(text, nil, "typing") }
+            let res = await hidOp(.typeText(text))
             if res.ok { return res }
-            return try await pbcopy(text, nil, "typing")
+            return try await pasteViaSimctl(text, nil, "typing")
         case .fill(let ref, let text):
             let n = try norm(nil, nil, ref, nil, nil, "fill")
-            let res = await Self.runHID(udid: udid, pt: n) {
-                guard await $0.tap(n) else { return false }
-                try? await Task.sleep(for: .milliseconds(250))
-                return await $0.typeText(text)
-            }
-            if res.ok { return res }
-            return try await pbcopy(text, n, "fill")
+            let tapRes = await hidOp(.tap(n, holdMs: 60), pt: n)
+            guard tapRes.ok else { return try await pbcopyOnly(text, n, "fill") }
+            try? await Task.sleep(for: .milliseconds(250))
+            if Self.containsNonASCII(text) { return try await pasteViaSimctl(text, n, "fill") }
+            let typeRes = await hidOp(.typeText(text), pt: n)
+            if typeRes.ok { return typeRes }
+            return try await pasteViaSimctl(text, n, "fill")
         case .key(let code):
             let res = await Self.runHID(udid: udid) { await $0.pressKey(name: code) }
             guard res.ok else {
@@ -1639,6 +1739,15 @@ public actor OhmDeviceController: OhmDeviceSurfaceProvider {
             }
             return Self.androidShellQuote(id)
         }
+        func requireText(_ text: String, _ act: String) throws {
+            guard !text.contains("\0") else { throw Self.unsupported(act, .android, "Text contains null byte") }
+            guard Self.isAndroidASCIIInput(text) else {
+                throw Self.unsupported(
+                    act, .android,
+                    "adb input text supports ASCII characters only; non-ASCII text cannot be typed via adb shell input text"
+                )
+            }
+        }
         switch action {
         case .tap(let x, let y, let ref, let xn, let yn):
             let p = try await px(x, y, ref, xn, yn, "tap")
@@ -1656,10 +1765,10 @@ public actor OhmDeviceController: OhmDeviceSurfaceProvider {
             let clampedMs = Self.clampDurationMs(ms)
             return try await sh(["input", "swipe"] + xy(a) + xy(b) + ["\(clampedMs)"], "adb-input-swipe")
         case .type(let text):
-            guard !text.contains("\0") else { throw Self.unsupported("type", .android, "Text contains null byte") }
+            try requireText(text, "type")
             return try await sh(["input", "text", Self.androidInputTextArgument(text)], "adb-input-text")
         case .fill(let ref, let text):
-            guard !text.contains("\0") else { throw Self.unsupported("fill", .android, "Text contains null byte") }
+            try requireText(text, "fill")
             let p = try resolvePoint(x: nil, y: nil, ref: ref, deviceID: device.id, actionName: "fill")
             _ = try await sh(["input", "tap"] + xy(p), "adb-input-fill", p)
             return try await sh(["input", "text", Self.androidInputTextArgument(text)], "adb-input-fill", p)

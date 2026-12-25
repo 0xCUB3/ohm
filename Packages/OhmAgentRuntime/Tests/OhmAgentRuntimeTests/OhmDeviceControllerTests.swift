@@ -1277,6 +1277,142 @@ struct OhmDeviceControllerTests {
         _ = try await controller.act(deviceID: "emulator-5554", action: .tap(x: 10, y: 20), owner: "owner-a")
         #expect(await avdNameCount.current == beforeActs + 2)
     }
+
+    @Test("Rejects non-ASCII text on Android without calling adb input text or tap")
+    func androidRejectsNonASCIIWithoutNPE() async throws {
+        let tracker = CommandTracker()
+        let xml = """
+            <?xml version='1.0' encoding='UTF-8' ?>
+            <hierarchy rotation="0"><node text="Search" class="android.widget.EditText" clickable="true" bounds="[100,100][500,200]" /></hierarchy>
+            """
+        let controller = makeAdbController(tracker: tracker) { args in
+            args.contains("uiautomator") ? self.output(xml) : nil
+        }
+        _ = try await controller.snapshot(deviceID: "emulator-5554")
+
+        for text in ["héllo", "Ohm 👋", "日本語"] {
+            await #expect(throws: OhmDeviceError.self) {
+                try await controller.act(deviceID: "emulator-5554", action: .type(text: text))
+            }
+            await #expect(throws: OhmDeviceError.self) {
+                try await controller.act(deviceID: "emulator-5554", action: .fill(ref: "e1", text: text))
+            }
+        }
+        let cmds = await tracker.commands
+        #expect(!cmds.contains { $0.contains("input") && $0.contains("text") })
+        #expect(!cmds.contains { $0.contains("input") && $0.contains("tap") })
+    }
+
+    @Test("iOS Simulator Unicode type and fill use pbcopy plus HID paste with fallback")
+    func iosSimulatorUnicodePasteAndFallback() async throws {
+        let tracker = CommandTracker()
+        let hidOps = HIDOpTracker()
+        let pasteSucceeds = TestFlag()
+        pasteSucceeds.set(true)
+        let simJSON = """
+            {"devices":{"com.apple.CoreSimulator.SimRuntime.iOS-18-2":[
+              {"udid":"UNI-SIM","name":"Unicode Sim","state":"Booted","isAvailable":true}
+            ]}}
+            """
+        let controller = OhmDeviceController(
+            runDirectoryURL: tempDir(),
+            commandRunner: { exe, args, input in
+                await tracker.record([exe] + args + [input.map { String(decoding: $0, as: UTF8.self) } ?? ""])
+                return args.contains("list") ? self.output(simJSON) : self.output()
+            },
+            simulatorHIDOverride: { _, op in
+                await hidOps.record(op)
+                switch op {
+                case .paste:
+                    return OhmDeviceActionResult(
+                        ok: pasteSucceeds.value,
+                        method: pasteSucceeds.value ? "simulatorKit-hid" : "hid-unavailable")
+                case .tap:
+                    return OhmDeviceActionResult(ok: true, method: "simulatorKit-hid")
+                case .typeText:
+                    return OhmDeviceActionResult(ok: true, method: "simulatorKit-hid")
+                }
+            })
+
+        let typed = try await controller.act(deviceID: "UNI-SIM", action: .type(text: "café 👋"))
+        #expect(typed.ok && typed.method == "simulatorKit-paste")
+        #expect(await tracker.commands.contains { $0.contains("pbcopy") && $0.last == "café 👋" })
+        #expect(await hidOps.ops == [.paste])
+
+        pasteSucceeds.set(false)
+        let fallback = try await controller.act(deviceID: "UNI-SIM", action: .type(text: "日本語"))
+        #expect(!fallback.ok && fallback.method == "simctl-pbcopy-only")
+        #expect(await tracker.commands.contains { $0.contains("pbcopy") && $0.last == "日本語" })
+    }
+
+    @Test("closeDevice marks lease closing before awaiting shutdown so concurrent attaches are rejected")
+    func closeDeviceRejectsConcurrentAttachDuringShutdown() async throws {
+        let gate = AsyncGate()
+        let shutdownEntered = AsyncGate()
+        let simJSON = """
+            {"devices":{"com.apple.CoreSimulator.SimRuntime.iOS-18-2":[
+              {"udid":"RACE-SIM","name":"Race Sim","state":"Shutdown","isAvailable":true}
+            ]}}
+            """
+        let controller = makeController(runner: { _, args, _ in
+            if args.contains("list") { return self.output(simJSON) }
+            if args.contains("shutdown") {
+                await shutdownEntered.open()
+                await gate.wait()
+            }
+            return self.output()
+        })
+
+        _ = try await controller.openDevice(id: "RACE-SIM", owner: "owner-a")
+        let closingTask = Task {
+            try await controller.closeDevice(id: "RACE-SIM", owner: "owner-a", forceShutdown: true)
+        }
+        await shutdownEntered.wait()
+
+        // Concurrent viewer attach, primary open, and act must all be rejected while shutdown is in flight.
+        await #expect(throws: OhmDeviceError.self) {
+            try await controller.openOrAttach(id: "RACE-SIM", owner: "orbit-device-dock", asViewer: true)
+        }
+        await #expect(throws: OhmDeviceError.self) {
+            try await controller.openDevice(id: "RACE-SIM", owner: "owner-b")
+        }
+        await #expect(throws: OhmDeviceError.self) {
+            try await controller.act(deviceID: "RACE-SIM", action: .openURL("https://example.com"), owner: "owner-a")
+        }
+        #expect(await !controller.canShutDown(deviceID: "RACE-SIM", owner: "owner-a"))
+
+        // Second closeDevice while closing is a no-op returning false.
+        let duplicateClose = try await controller.closeDevice(id: "RACE-SIM", owner: "owner-a", forceShutdown: true)
+        #expect(!duplicateClose)
+
+        await gate.open()
+        #expect(try await closingTask.value)
+        #expect(await !controller.hasActiveLease(for: "RACE-SIM"))
+
+        // Once shutdown completes, reopening succeeds cleanly.
+        let reopened = try await controller.openDevice(id: "RACE-SIM", owner: "owner-b")
+        #expect(reopened.leaseOwner == "owner-b")
+    }
+}
+
+private actor HIDOpTracker {
+    var ops: [SimulatorHIDOperation] = []
+    func record(_ op: SimulatorHIDOperation) { ops.append(op) }
+}
+
+private actor AsyncGate {
+    private var isOpen = false
+    private var waiters: [CheckedContinuation<Void, Never>] = []
+    func wait() async {
+        if isOpen { return }
+        await withCheckedContinuation { waiters.append($0) }
+    }
+    func open() {
+        isOpen = true
+        let pending = waiters
+        waiters.removeAll()
+        for w in pending { w.resume() }
+    }
 }
 
 private actor CommandTracker {
