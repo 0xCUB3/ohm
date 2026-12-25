@@ -443,6 +443,73 @@ final class AskOrchestrationTests: XCTestCase {
         await remote.waitForRun(threadID: verifiedThread.id)
         XCTAssertNotNil(remote.lastRequest(for: verifiedThread.id))
     }
+
+    func testApprovalRouterPromptsInAutoForEscalatedFolderRequests() async {
+        let threadID = UUID()
+        let turnID = UUID()
+        var currentDial: TrustDialMode = .ask
+        let router = OhmAskApprovalRouter(
+            trust: { _ in OhmAskTrust(dial: currentDial) },
+            isRunning: { _, _ in true })
+        var folderRequest = AgentApprovalRequest(
+            toolName: "bash", domain: "", actionSummary: "Run shell command",
+            reversibility: .irreversible)
+        folderRequest.folder = "/tmp/project"
+
+        // Full Access approves without emitting a prompt; Read only denies without emitting a prompt.
+        var fullEvents: [BrowserAskEvent] = []
+        currentDial = .handsFree
+        let fullAllowed = await withCheckedContinuation { done in
+            let stream = AsyncStream<BrowserAskEvent> { cont in
+                Task { @MainActor in
+                    let result = await router.ask(folderRequest, threadID: threadID, turnID: turnID, events: cont)
+                    cont.finish()
+                    done.resume(returning: result)
+                }
+            }
+            Task { @MainActor in for await event in stream { fullEvents.append(event) } }
+        }
+        XCTAssertTrue(fullAllowed)
+        XCTAssertTrue(fullEvents.isEmpty)
+
+        var readOnlyEvents: [BrowserAskEvent] = []
+        currentDial = .look
+        let readOnlyAllowed = await withCheckedContinuation { done in
+            let stream = AsyncStream<BrowserAskEvent> { cont in
+                Task { @MainActor in
+                    let result = await router.ask(folderRequest, threadID: threadID, turnID: turnID, events: cont)
+                    cont.finish()
+                    done.resume(returning: result)
+                }
+            }
+            Task { @MainActor in for await event in stream { readOnlyEvents.append(event) } }
+        }
+        XCTAssertFalse(readOnlyAllowed)
+        XCTAssertTrue(readOnlyEvents.isEmpty)
+
+        // Auto falls through to emit a real .approval event and waits for the user's answer.
+        currentDial = .ask
+        var sawApproval = false
+        let autoAllowed = await withCheckedContinuation { done in
+            let stream = AsyncStream<BrowserAskEvent> { cont in
+                Task { @MainActor in
+                    let result = await router.ask(folderRequest, threadID: threadID, turnID: turnID, events: cont)
+                    cont.finish()
+                    done.resume(returning: result)
+                }
+            }
+            Task { @MainActor in
+                for await event in stream {
+                    if case .approval(let prompt) = event {
+                        sawApproval = true
+                        _ = router.answer(prompt.id, allowed: false, always: false)
+                    }
+                }
+            }
+        }
+        XCTAssertTrue(sawApproval)
+        XCTAssertFalse(autoAllowed)
+    }
 }
 
 @MainActor

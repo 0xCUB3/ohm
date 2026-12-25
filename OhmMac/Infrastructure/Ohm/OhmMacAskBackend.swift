@@ -1668,7 +1668,7 @@ final class OhmAskApprovalRouter {
         }
     }
 
-    private func ask(
+    func ask(
         _ request: AgentApprovalRequest, threadID: UUID, turnID: UUID,
         events: AsyncStream<BrowserAskEvent>.Continuation
     ) async -> Bool {

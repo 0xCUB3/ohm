@@ -167,6 +167,9 @@ struct FolderAccessTests {
         defer { try? FileManager.default.removeItem(at: outside) }
         let escapeLink = folder.appendingPathComponent("escape")
         try FileManager.default.createSymbolicLink(at: escapeLink, withDestinationURL: outside)
+        let danglingLink = folder.appendingPathComponent("dangling.txt")
+        try FileManager.default.createSymbolicLink(
+            at: danglingLink, withDestinationURL: outside.appendingPathComponent("future.txt"))
 
         let options: [[String: Any]] = [
             ["optionId": "always", "kind": "allow_always"],
@@ -214,6 +217,7 @@ struct FolderAccessTests {
             ["kind": "write", "rawInput": ["path": prefixSibling]],
             ["kind": "edit", "rawInput": ["path": "../secret.txt"]],
             ["kind": "edit", "rawInput": ["path": escapeFile]],
+            ["kind": "write", "rawInput": ["path": danglingLink.path]],
             ["kind": "move", "rawInput": ["from": insideFile, "to": outsideFile]],
             ["kind": "edit", "rawInput": ["path": insideFile, "command": "rm -rf /"]],
             ["kind": "edit", "locations": [["path": insideFile]], "rawInput": ["path": outsideFile]],
@@ -250,9 +254,15 @@ struct FolderAccessTests {
                     print(json.dumps({"id": msg["id"], "result": {"text": "ok", "stopReason": "end_turn"}}), flush=True)
             """)
         let autoReq = HarnessRequest(
-            prompt: "go", workingDirectory: folder,
+            prompt: "/reset", workingDirectory: folder,
             policyContext: AgentPolicyContext(trustDialMode: .ask, approvalHandler: { _ in false }),
-            permissionMode: .fullAccess, mcpSocketPath: "/tmp/ohm.sock")
+            permissionMode: .fullAccess, mcpSocketPath: "/tmp/ohm.sock", command: ("/reset", "now"))
+        #expect(autoReq.commandParts == nil)
+        let fullReq = HarnessRequest(
+            prompt: "/reset", workingDirectory: folder,
+            policyContext: AgentPolicyContext(trustDialMode: .handsFree),
+            permissionMode: .fullAccess, mcpSocketPath: "/tmp/ohm.sock", command: ("/reset", "now"))
+        #expect(fullReq.commandParts?.words == "/reset")
         let unguarded = ACPHarness(
             executablePath: script, arguments: ["--dangerously-skip-permissions"], guardSetup: nil)
         let unguardedEvent = await run(unguarded, autoReq)
@@ -298,6 +308,94 @@ struct FolderAccessTests {
 
         #expect(PiHarness.WarmKey(request: autoReq).isHandsFree == false)
         #expect(PiHarness.WarmKey(request: fullReq).isHandsFree == true)
+    }
+
+    @Test("Pi hook blocks file:// escapes and dangling symlinks while allowing normal in-folder edits in Auto")
+    func piHookBlocksFileURLsAndDanglingSymlinks() async throws {
+        guard let node = Self.findExecutable("node") else { return }
+        let base = FileManager.default.temporaryDirectory.appendingPathComponent("pi-hook-\(UUID().uuidString)")
+        let workspace = base.appendingPathComponent("workspace", isDirectory: true)
+        let outside = base.appendingPathComponent("outside", isDirectory: true)
+        try FileManager.default.createDirectory(at: workspace, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: outside, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: base) }
+
+        try FileManager.default.createSymbolicLink(
+            at: workspace.appendingPathComponent("dangling.txt"),
+            withDestinationURL: outside.appendingPathComponent("escaped.txt"))
+        let extFile = base.appendingPathComponent("ext.mjs")
+        try PiHarness.extensionSource.write(to: extFile, atomically: true, encoding: .utf8)
+        let runner = base.appendingPathComponent("run.mjs")
+        let outsideURL = "file://\(outside.path)/viaURL.txt"
+        let runnerJS = """
+            import ext from \(String(reflecting: extFile.path));
+            let handler;
+            ext({ on(ev, fn) { if (ev === "tool_call") handler = fn; } });
+            async function probe(toolName, input) {
+              let prompted = false;
+              const res = await handler({ toolName, input }, {
+                ui: { async confirm() { prompted = true; return false; } }
+              });
+              return { prompted, blocked: Boolean(res?.block) };
+            }
+            const out = {
+              insideWrite: await probe("write", { path: "note.txt" }),
+              insideEdit: await probe("edit", { path: "sub/a.swift" }),
+              fileURLWrite: await probe("write", { path: \(String(reflecting: outsideURL)) }),
+              fileURLRead: await probe("read", { path: \(String(reflecting: outsideURL)) }),
+              danglingWrite: await probe("write", { path: "dangling.txt" }),
+              traversalWrite: await probe("write", { path: "../outside/p.txt" }),
+              bashCall: await probe("bash", { command: "echo hi" }),
+            };
+            console.log(JSON.stringify(out));
+            """
+        try runnerJS.write(to: runner, atomically: true, encoding: .utf8)
+
+        let autoProc = Process()
+        autoProc.executableURL = URL(fileURLWithPath: node)
+        autoProc.arguments = [runner.path]
+        autoProc.currentDirectoryURL = workspace
+        autoProc.environment = ProcessInfo.processInfo.environment.merging([
+            "OHM_PI_ACCESS": HarnessPermissionMode.askInFolder.rawValue
+        ]) { _, new in new }
+        let autoPipe = Pipe()
+        autoProc.standardOutput = autoPipe
+        try autoProc.run()
+        autoProc.waitUntilExit()
+        #expect(autoProc.terminationStatus == 0)
+        let autoOut = try #require(
+            OhmJSON.parseObject(String(decoding: autoPipe.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)))
+        #expect((autoOut["insideWrite"] as? [String: Bool]) == ["prompted": false, "blocked": false])
+        #expect((autoOut["insideEdit"] as? [String: Bool]) == ["prompted": false, "blocked": false])
+        #expect((autoOut["fileURLWrite"] as? [String: Bool]) == ["prompted": true, "blocked": true])
+        #expect((autoOut["fileURLRead"] as? [String: Bool]) == ["prompted": true, "blocked": true])
+        #expect((autoOut["danglingWrite"] as? [String: Bool]) == ["prompted": true, "blocked": true])
+        #expect((autoOut["traversalWrite"] as? [String: Bool]) == ["prompted": true, "blocked": true])
+        #expect((autoOut["bashCall"] as? [String: Bool]) == ["prompted": true, "blocked": true])
+
+        let readProc = Process()
+        readProc.executableURL = URL(fileURLWithPath: node)
+        readProc.arguments = [runner.path]
+        readProc.currentDirectoryURL = workspace
+        readProc.environment = ProcessInfo.processInfo.environment.merging([
+            "OHM_PI_ACCESS": HarnessPermissionMode.readFolder.rawValue
+        ]) { _, new in new }
+        let readPipe = Pipe()
+        readProc.standardOutput = readPipe
+        try readProc.run()
+        readProc.waitUntilExit()
+        #expect(readProc.terminationStatus == 0)
+        let readOut = try #require(
+            OhmJSON.parseObject(String(decoding: readPipe.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)))
+        #expect((readOut["fileURLRead"] as? [String: Bool]) == ["prompted": false, "blocked": true])
+    }
+
+    private static func findExecutable(_ name: String) -> String? {
+        for dir in ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin"] {
+            let path = "\(dir)/\(name)"
+            if FileManager.default.isExecutableFile(atPath: path) { return path }
+        }
+        return nil
     }
 
     // MARK: - Mutators

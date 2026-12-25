@@ -288,7 +288,7 @@ public actor ACPHarness: WarmSessionHarness {
                 ? told.userMessageForPersistentTurn
                 : Self.combinedPrompt(for: session.didFallbackFromResume ? told.withPrompt(told.fallbackPrompt) : told)
             // A slash command can name another agent or run a shell of its own, so only Full Access has them.
-            if told.effectivePermissionMode != .fullAccess, promptText.drop(while: \.isWhitespace).hasPrefix("/") {
+            if Self.effectiveACPMode(for: told) != .fullAccess, promptText.drop(while: \.isWhitespace).hasPrefix("/") {
                 promptText = "## User Request\n\(promptText)"
             }
             let parts =
@@ -916,7 +916,7 @@ public actor ACPHarness: WarmSessionHarness {
                         for: turn.request, clock: turn.clock)
                     if reply.deniedPermission { turn.deniedPermission = true }
                     _ = SubprocessLifecycle.writeJSONLine(reply.payload, to: child.inWriteFD)
-                } else if !hears(obj, from: child, in: turn.request.effectivePermissionMode) {
+                } else if !hears(obj, from: child, in: Self.effectiveACPMode(for: turn.request)) {
                     onNotification(obj)
                 }
             } else if Self.matchesRPCID(obj["id"], expected: id) {
@@ -964,19 +964,25 @@ public actor ACPHarness: WarmSessionHarness {
         return !provenance.isEmpty && (top + meta + input).allSatisfy { $0 == "ohm" }
     }
 
-    private static func canonicalizeWithAncestors(_ url: URL) -> URL {
+    private static func canonicalizeWithAncestors(_ url: URL) -> URL? {
         var tail: [String] = []
         var probe = url.standardizedFileURL
-        let fm = FileManager.default
-        while !fm.fileExists(atPath: probe.path) {
+        while true {
+            var st = stat()
+            if lstat(probe.path, &st) == 0 {
+                // Reject dangling symlinks and unreadable realpaths fail-closed.
+                guard let cResolved = realpath(probe.path, nil) else { return nil }
+                defer { free(cResolved) }
+                var resolved = URL(fileURLWithPath: String(cString: cResolved)).standardizedFileURL
+                for part in tail.reversed() { resolved = resolved.appendingPathComponent(part, isDirectory: false) }
+                return resolved.standardizedFileURL
+            }
+            guard errno == ENOENT else { return nil }
             let parent = probe.deletingLastPathComponent()
-            if parent.path == probe.path { break }
+            if parent.path == probe.path { return nil }
             tail.append(probe.lastPathComponent)
             probe = parent
         }
-        var resolved = probe.resolvingSymlinksInPath().standardizedFileURL
-        for part in tail.reversed() { resolved = resolved.appendingPathComponent(part, isDirectory: false) }
-        return resolved.standardizedFileURL
     }
 
     private static func isToolCallInsideFolder(_ toolCall: [String: Any]?, folder: URL?) -> Bool {
@@ -1009,8 +1015,7 @@ public actor ACPHarness: WarmSessionHarness {
                 }
             }
         }
-        guard !candidates.isEmpty else { return false }
-        let canonicalRoot = canonicalizeWithAncestors(folder)
+        guard !candidates.isEmpty, let canonicalRoot = canonicalizeWithAncestors(folder) else { return false }
         let home = FileManager.default.homeDirectoryForCurrentUser.path
         for raw in candidates {
             let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1030,8 +1035,8 @@ public actor ACPHarness: WarmSessionHarness {
                 pathText.hasPrefix("/")
                 ? URL(fileURLWithPath: pathText).standardizedFileURL
                 : canonicalRoot.appendingPathComponent(pathText).standardizedFileURL
-            let resolved = canonicalizeWithAncestors(targetURL)
-            guard resolved.path != canonicalRoot.path,
+            guard let resolved = canonicalizeWithAncestors(targetURL),
+                resolved.path != canonicalRoot.path,
                 OhmWorkspaceService.isInside(resolved.path, root: canonicalRoot.path)
             else { return false }
         }

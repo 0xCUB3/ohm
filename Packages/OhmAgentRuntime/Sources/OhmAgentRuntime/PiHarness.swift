@@ -84,7 +84,7 @@ public actor PiHarness: WarmSessionHarness {
     /// leaves only Ohm's tools, a folder adds reading in it and whatever else the person allows, and Full Access adds
     /// all of Pi's own but, as with the other agents, no other MCP server's.
     static let extensionSource = """
-        import { realpathSync } from "node:fs";
+        import { lstatSync, realpathSync } from "node:fs";
         import { homedir } from "node:os";
         import { dirname, join, resolve, sep } from "node:path";
         const access = process.env.OHM_PI_ACCESS;
@@ -94,20 +94,31 @@ public actor PiHarness: WarmSessionHarness {
           const tail = [];
           while (true) {
             try {
+              lstatSync(cursor);
               const real = realpathSync(cursor);
               return tail.length ? join(real, ...tail.reverse()) : real;
-            } catch {
+            } catch (err) {
+              if (!err || err.code !== "ENOENT") return null;
+              try {
+                if (lstatSync(cursor).isSymbolicLink()) return null;
+              } catch (lerr) {
+                if (!lerr || lerr.code !== "ENOENT") return null;
+              }
               const parent = dirname(cursor);
-              if (parent === cursor) return target;
+              if (parent === cursor) return null;
               tail.push(cursor.slice(parent.endsWith(sep) ? parent.length : parent.length + 1));
               cursor = parent;
             }
           }
         };
         const isInside = (path, allowRoot = true) => {
-          if (typeof path !== "string" || !path.trim()) return allowRoot;
-          const expanded = resolve(folder, path.replace(/^@/, "").replace(/^~(?=$|\\/)/, homedir()));
+          if (typeof path !== "string") return allowRoot && path == null;
+          const trimmed = path.trim();
+          if (!trimmed) return allowRoot;
+          if (/^file:/i.test(trimmed) || trimmed.includes("://")) return false;
+          const expanded = resolve(folder, trimmed.replace(/^@/, "").replace(/^~(?=$|\\/)/, homedir()));
           const place = canonicalize(expanded);
+          if (!place) return false;
           return allowRoot ? (place === folder || place.startsWith(folder + sep)) : place.startsWith(folder + sep);
         };
         export default function (pi) {

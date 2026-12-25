@@ -1408,7 +1408,9 @@ public struct HarnessRequest: Sendable {
     }
     var fallbackPrompt: String { resumeFallbackPrompt ?? prompt }
     var commandParts: (words: String, context: String?)? {
-        guard let command, effectivePermissionMode == .fullAccess else { return nil }
+        guard let command, effectivePermissionMode == .fullAccess, policyContext.trustDialMode == .handsFree else {
+            return nil
+        }
         return (command.words, SubprocessLifecycle.joinedNonEmpty([dynamicContextPrompt, command.rest]))
     }
     var asksForSuggestion: Bool { showsSuggestions && persistSession && !forbidsTools }
