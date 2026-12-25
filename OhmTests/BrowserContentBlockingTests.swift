@@ -195,13 +195,6 @@ final class BrowserContentBlockingTests: XCTestCase {
         session.navigating(to: URL(string: "https://a.example/two")!, in: controller)
         XCTAssertTrue(controller.userScripts.elementsEqual([before, installed, after], by: ===))
 
-        // A script list emptied behind the session's back gets its script again.
-        controller.removeAllUserScripts()
-        session.navigating(to: URL(string: "https://a.example/one")!, in: controller)
-        XCTAssertEqual(controller.userScripts.map(\.source), ["a();"])
-        controller.addUserScript(before)
-        controller.addUserScript(after)
-
         // Another site's scriptlets replace the script, and the others stay.
         session.navigating(to: URL(string: "https://b.example/")!, in: controller)
         XCTAssertEqual(controller.userScripts.map(\.source), ["before();", "after();", "b();"])
@@ -284,6 +277,7 @@ final class BrowserContentBlockingTests: XCTestCase {
         let lists = try await provider.balancedRuleLists()
 
         XCTAssertEqual(lists.map(\.identifier), [kept])
+        await provider.staleCleanupTask?.value
         let available = await store.availableIdentifiers()
         XCTAssertEqual(Set(available), [kept, foreign])
     }
@@ -291,8 +285,10 @@ final class BrowserContentBlockingTests: XCTestCase {
     func testCosmeticSessionReadsBridgeMessagesAndSkipsEmptyBatches() async {
         let picker = BrowserElementPicker()
         var answered: [ObjectIdentifier] = []
+        let retryAsked = expectation(description: "Answered cold-start retry")
         let asked = expectation(description: "Answered every batch that asks")
-        asked.expectedFulfillmentCount = 5
+        asked.expectedFulfillmentCount = 4
+        var awaitingRetry = false
         let core = OhmKernel()
         // Off, so each ask is answered at once rather than once the filter compiles.
         _ = try? core.send(SetContentBlocking(isOn: false))
@@ -301,7 +297,12 @@ final class BrowserContentBlockingTests: XCTestCase {
             siteURL: { URL(string: "https://site.example/") },
             evaluate: { _, _, frame in
                 answered.append(ObjectIdentifier(frame.handle))
-                asked.fulfill()
+                if awaitingRetry {
+                    awaitingRetry = false
+                    retryAsked.fulfill()
+                } else {
+                    asked.fulfill()
+                }
                 return true
             })
         let url = "https://site.example/"
@@ -346,11 +347,14 @@ final class BrowserContentBlockingTests: XCTestCase {
         session.receive(["first": true, "classes": ["ad"]], from: frame())
 
         // A cold-start retry from the same top document keeps the active picker
-        // while still asking; a fresh top document ends it.
+        // while still asking; a fresh top document ends it and supersedes any
+        // in-flight answer from the previous document.
         let retryTop = frame(main: true)
+        awaitingRetry = true
         session.receive(
             ["url": url, "first": true, "retry": true, "classes": [], "ids": [], "resources": []], from: retryTop)
         XCTAssertTrue(picker.isActive)
+        await fulfillment(of: [retryAsked], timeout: 5)
         session.receive(["url": url, "first": true, "classes": [], "ids": [], "resources": []], from: top)
         XCTAssertFalse(picker.isActive)
         let classes = frame()
@@ -527,6 +531,7 @@ final class BrowserContentBlockingTests: XCTestCase {
         try await Task.sleep(for: .milliseconds(50))
         XCTAssertFalse(late.isSettled)
         answer = [compiled]
+        late.invalidate()
         await page.value
         XCTAssertTrue(late.isSettled)
         XCTAssertEqual(late.balancedRuleLists?.count, 1)

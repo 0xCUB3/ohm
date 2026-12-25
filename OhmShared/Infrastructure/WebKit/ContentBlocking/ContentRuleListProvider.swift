@@ -37,6 +37,13 @@ final class BrowserContentRuleListProvider: BrowserContentRuleListProviding {
     /// Identifiers of sets currently compiling, so a concurrent cleanup never
     /// removes a list another compilation is about to use.
     private var inFlightSets: [UUID: [String]] = [:]
+    /// Background cleanup task sweeping stale compiled lists after returning.
+    private(set) var staleCleanupTask: Task<Void, Never>?
+
+    /// Whether the core has published a non-empty rule-list set.
+    var hasPublishedRuleLists: Bool {
+        core.state.contentRuleLists?.identifiers.isEmpty == false
+    }
 
     // MARK: - Initializers
 
@@ -113,12 +120,33 @@ final class BrowserContentRuleListProvider: BrowserContentRuleListProviding {
             if let cached, cached.set != set { previous = cached.set }
             cached = (set, lists)
             inFlightSets.removeValue(forKey: token)
-            await removeStaleLists(from: ruleListStore)
-            if let current = core.state.contentRuleLists, current != set {
-                continue
-            }
+            scheduleStaleCleanup()
             return lists
         }
+    }
+
+    /// Watches `core.state.contentRuleLists` until it changes once, calling
+    /// `onChange` on the main actor after the new value is stored.
+    func observeRuleListsChange(_ onChange: @escaping @MainActor () -> Void) {
+        withObservationTracking {
+            _ = core.state.contentRuleLists
+        } onChange: {
+            Task { @MainActor in onChange() }
+        }
+    }
+
+    private func scheduleStaleCleanup() {
+        let previousCleanup = staleCleanupTask
+        staleCleanupTask = Task.detached(priority: .utility) { [weak self] in
+            await previousCleanup?.value
+            guard let self else { return }
+            await self.runStaleCleanup()
+        }
+    }
+
+    private func runStaleCleanup() async {
+        guard let ruleListStore else { return }
+        await removeStaleLists(from: ruleListStore)
     }
 
     /// The rules run to many megabytes, which the main thread never reads.

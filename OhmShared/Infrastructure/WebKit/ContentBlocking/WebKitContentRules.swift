@@ -10,8 +10,6 @@ final class WebKitContentRules {
 
     /// The longest the launch's pages wait for their first rules.
     private static let longestWait: Duration = .seconds(2)
-    /// How soon a waiting page asks again for rules the core had none of yet.
-    private static let askingAgain: Duration = .milliseconds(50)
 
     // MARK: - Variables
 
@@ -35,6 +33,10 @@ final class WebKitContentRules {
     @ObservationIgnored private var stoppedWaiting = false
     /// The navigations waiting for the first rules.
     @ObservationIgnored private var waiting: [CheckedContinuation<Void, Never>] = []
+    /// Timeout task bounding how long initial navigations wait.
+    @ObservationIgnored private var waitTimeout: Task<Void, Never>?
+    /// Whether this instance is observing `ContentRuleListsChanged`.
+    @ObservationIgnored private var followsRuleLists = false
 
     /// Whether a page may load now: the rules are there, or are not worth
     /// waiting for.
@@ -49,26 +51,34 @@ final class WebKitContentRules {
     // MARK: - Actions - Waiting
 
     /// Returns once a page may load: when the first rules are compiled, when
-    /// they cannot be, or `limit` after the first page began to wait. The core
-    /// answers no rules while it converts the first ones, so an empty answer
-    /// is waited out too.
+    /// they cannot be, or `limit` after the first page began to wait. Wakes on
+    /// `ContentRuleListsChanged` (or `invalidate()`) instead of polling.
     func settle(within limit: Duration = longestWait) async {
         guard !isSettled else { return }
         if waiting.isEmpty {
-            Task { [weak self] in
+            waitTimeout = Task { [weak self] in
                 try? await Task.sleep(for: limit)
+                guard !Task.isCancelled else { return }
                 self?.stopWaiting()
             }
-            Task {
-                while true {
-                    await prepare()
-                    guard !isSettled else { return }
-                    try? await Task.sleep(for: Self.askingAgain)
-                    invalidate()
-                }
-            }
+            followRuleLists()
+            Task { await self.prepare() }
         }
         await withCheckedContinuation { waiting.append($0) }
+    }
+
+    private func followRuleLists() {
+        guard !followsRuleLists, !isSettled, let provider = provider as? BrowserContentRuleListProvider else { return }
+        followsRuleLists = true
+        provider.observeRuleListsChange { [weak self] in
+            guard let self else { return }
+            self.followsRuleLists = false
+            guard !self.isSettled else { return }
+            self.followRuleLists()
+            if (self.provider as? BrowserContentRuleListProvider)?.hasPublishedRuleLists == true {
+                self.invalidate()
+            }
+        }
     }
 
     private func stopWaiting() {
@@ -78,6 +88,8 @@ final class WebKitContentRules {
     }
 
     private func resumeWaiting() {
+        waitTimeout?.cancel()
+        waitTimeout = nil
         let resumed = waiting
         waiting = []
         for navigation in resumed { navigation.resume() }
@@ -130,6 +142,9 @@ final class WebKitContentRules {
     /// replacement while resident pages keep the rules already in force.
     func invalidate() {
         generation &+= 1
+        if !waiting.isEmpty, !isSettled {
+            Task { await self.prepare() }
+        }
     }
 
     /// The rules a Space with `policy` applies: none until they are compiled.

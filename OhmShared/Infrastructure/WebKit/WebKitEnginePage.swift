@@ -114,8 +114,10 @@ final class WebKitEnginePage: EngineHostedPage {
     func whenProtected(
         for url: URL?, in session: BrowserPageContentRuleSession, proceed: @escaping @MainActor () -> Void
     ) {
+        let origin = url.flatMap(SiteOrigin.init(url:))
         guard let binding, let core = binding.core, url?.webScheme != nil,
-            core.state.contentBlockingPolicy.blocksContent, blocksSite(url)
+            core.state.contentBlockingPolicy.blocksContent,
+            origin.map({ origin in !core.state.blockingSites.contains { $0.origin == origin } }) ?? true
         else { return proceed() }
         let rules = binding.contentRules
         let give: @MainActor () -> Void = {

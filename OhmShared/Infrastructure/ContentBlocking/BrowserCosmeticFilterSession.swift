@@ -99,6 +99,45 @@ final class BrowserCosmeticFilterSession {
         }
     }
 
+    /// Hashable identity for deduplicating `PageResource` entries in a batch.
+    private struct ResourceKey: Hashable {
+        let kind: Int
+        let url: String
+
+        init(_ resource: PageResource) {
+            kind = resource.kind.tag
+            url = resource.url
+        }
+    }
+
+    /// Pending non-first mutation batch accumulated while a frame query runs.
+    private struct PendingBatch {
+        let frame: BrowserContentFrame
+        let siteURL: String
+        var documentURL: String
+        var classes: [String] = []
+        var seenClasses: Set<String> = []
+        var ids: [String] = []
+        var seenIDs: Set<String> = []
+        var resources: [PageResource] = []
+        var seenResources: Set<ResourceKey> = []
+
+        var isEmpty: Bool { classes.isEmpty && ids.isEmpty && resources.isEmpty }
+
+        mutating func merge(_ message: WireMessage) {
+            documentURL = message.url
+            for name in message.classes where seenClasses.insert(name).inserted {
+                classes.append(name)
+            }
+            for id in message.ids where seenIDs.insert(id).inserted {
+                ids.append(id)
+            }
+            for resource in message.resources where seenResources.insert(ResourceKey(resource)).inserted {
+                resources.append(resource)
+            }
+        }
+    }
+
     // MARK: - Variables
 
     private let core: OhmKernel
@@ -114,6 +153,13 @@ final class BrowserCosmeticFilterSession {
     private var documents: [BrowserContentFrame] = []
     /// Whether the session follows the core's filter.
     private var followsFilter = false
+    /// Incremented when a new top document replaces the previous one so stale
+    /// off-main query results never inject CSS into the new document.
+    private var documentGeneration: UInt64 = 0
+    /// Frames with a non-first `DocumentCosmetics` query currently in flight.
+    private var inFlightFrames: Set<ObjectIdentifier> = []
+    /// Coalesced non-first batches waiting behind an in-flight frame query.
+    private var pendingBatches: [ObjectIdentifier: PendingBatch] = [:]
 
     /// Whether Ohm blocks at all, so a rule the picker writes would apply.
     var blocksContent: Bool { core.state.filterLists.isOn }
@@ -153,7 +199,12 @@ final class BrowserCosmeticFilterSession {
             return
         }
         if message.first, !message.retry {
-            if frame.isMainFrame { documents = [] }
+            if frame.isMainFrame {
+                documents = []
+                documentGeneration &+= 1
+                inFlightFrames.removeAll()
+                pendingBatches.removeAll()
+            }
             documents.append(frame)
             if !followsFilter { followFilter() }
         }
@@ -178,14 +229,69 @@ final class BrowserCosmeticFilterSession {
         }
         // A later batch that names nothing has nothing new to hide.
         guard !message.isEmptyBatch else { return }
-        let query = DocumentCosmetics(
-            spaceID: spaceID, siteURL: site.absoluteString, documentURL: message.url,
-            first: message.first, classes: message.classes, ids: message.ids, resources: message.resources)
-        guard let answer = try? core.query(query), let reply = Self.reply(to: answer, first: message.first) else {
+        let siteString = site.absoluteString
+        let generation = documentGeneration
+        if message.first {
+            let query = DocumentCosmetics(
+                spaceID: spaceID, siteURL: siteString, documentURL: message.url,
+                first: true, classes: message.classes, ids: message.ids, resources: message.resources)
+            dispatchQuery(query, for: frame, siteURL: siteString, generation: generation)
             return
         }
-        let evaluate = evaluate
-        Task { _ = try? await evaluate(BrowserCosmeticFilterContentBridge.applyBody, ["answer": reply], frame) }
+        let frameKey = ObjectIdentifier(frame.handle)
+        var batch =
+            pendingBatches.removeValue(forKey: frameKey)
+            ?? PendingBatch(frame: frame, siteURL: siteString, documentURL: message.url)
+        batch.merge(message)
+        guard !batch.isEmpty else { return }
+        if inFlightFrames.contains(frameKey) {
+            pendingBatches[frameKey] = batch
+            return
+        }
+        flushBatch(batch, for: frameKey, generation: generation)
+    }
+
+    private func flushBatch(_ batch: PendingBatch, for frameKey: ObjectIdentifier, generation: UInt64) {
+        inFlightFrames.insert(frameKey)
+        let query = DocumentCosmetics(
+            spaceID: spaceID, siteURL: batch.siteURL, documentURL: batch.documentURL,
+            first: false, classes: batch.classes, ids: batch.ids, resources: batch.resources)
+        dispatchQuery(query, for: batch.frame, siteURL: batch.siteURL, generation: generation, frameKey: frameKey)
+    }
+
+    /// Runs `DocumentCosmetics` off `@MainActor` (the core answers outside its
+    /// lock) and verifies generation and site URL before injecting CSS back on
+    /// `@MainActor`.
+    private func dispatchQuery(
+        _ query: DocumentCosmetics,
+        for frame: BrowserContentFrame,
+        siteURL expectedSite: String,
+        generation: UInt64,
+        frameKey: ObjectIdentifier? = nil
+    ) {
+        let core = core
+        Task { [weak self] in
+            let answer = await Task.detached(priority: .userInitiated) {
+                try? core.query(query)
+            }.value
+            guard let self else { return }
+            let stillCurrent =
+                documentGeneration == generation && siteURL()?.absoluteString == expectedSite
+            if let frameKey {
+                inFlightFrames.remove(frameKey)
+                if !stillCurrent {
+                    pendingBatches.removeValue(forKey: frameKey)
+                    return
+                }
+                if let next = pendingBatches.removeValue(forKey: frameKey), !next.isEmpty {
+                    flushBatch(next, for: frameKey, generation: generation)
+                }
+            } else if !stillCurrent {
+                return
+            }
+            guard let answer, let reply = Self.reply(to: answer, first: query.first) else { return }
+            _ = try? await evaluate(BrowserCosmeticFilterContentBridge.applyBody, ["answer": reply], frame)
+        }
     }
 
     /// Has every document ask again once the core has a new filter, so a page

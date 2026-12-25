@@ -10,6 +10,15 @@ import WebKit
 /// controller runs them; a popup shares its opener's.
 @MainActor
 final class BrowserPageScriptletSession {
+    // MARK: - Types
+
+    /// Captures the core filter state affecting a site's scriptlets so
+    /// unchanged same-origin navigations skip `PageScriptlets` FFI.
+    struct FilterVersion: Equatable {
+        let revision: Int
+        let blocks: Bool
+    }
+
     // MARK: - Static Variables
 
     /// The world of the scriptlets the page's scripts cannot reach.
@@ -25,10 +34,15 @@ final class BrowserPageScriptletSession {
     /// The scriptlets of a document, the second URL, in a page showing the
     /// site at the first.
     private let scriptlets: @MainActor (_ site: URL, _ document: URL) -> DocumentScriptlets
+    /// Optional core filter version for skipping redundant `PageScriptlets`
+    /// queries when origin and filter state match.
+    private let filterVersion: (@MainActor (_ origin: SiteOrigin?) -> FilterVersion)?
     /// The page's site, once it navigates.
     private var site: URL?
     /// The origin whose main-frame scriptlets are currently installed.
     private var appliedOrigin: SiteOrigin?
+    /// The filter version the currently installed main-frame scriptlets match.
+    private var appliedFilterVersion: FilterVersion?
     /// What the main frame's document runs.
     private var installed: [WKUserScript] = []
     /// What the frames of each host the page has shown run.
@@ -36,27 +50,40 @@ final class BrowserPageScriptletSession {
 
     // MARK: - Initializers
 
-    init(scriptlets: @escaping @MainActor (_ site: URL, _ document: URL) -> DocumentScriptlets) {
+    init(
+        filterVersion: (@MainActor (_ origin: SiteOrigin?) -> FilterVersion)? = nil,
+        scriptlets: @escaping @MainActor (_ site: URL, _ document: URL) -> DocumentScriptlets
+    ) {
+        self.filterVersion = filterVersion
         self.scriptlets = scriptlets
     }
 
     /// The scriptlets of a page of `spaceID`, as `core` answers them.
     convenience init(core: OhmKernel, spaceID: UUID) {
-        self.init { site, document in
-            guard site.webScheme != nil, document.webScheme != nil else { return .none }
-            let query = PageScriptlets(
-                spaceID: spaceID, siteURL: site.absoluteString, documentURL: document.absoluteString)
-            return (try? core.query(query)) ?? .none
-        }
+        self.init(
+            filterVersion: { origin in
+                let blocks =
+                    core.state.contentBlockingPolicy.blocksContent
+                    && (origin.map { origin in !core.state.blockingSites.contains { $0.origin == origin } } ?? true)
+                return FilterVersion(revision: core.state.cosmeticFilterRevision, blocks: blocks)
+            },
+            scriptlets: { site, document in
+                guard site.webScheme != nil, document.webScheme != nil else { return .none }
+                let query = PageScriptlets(
+                    spaceID: spaceID, siteURL: site.absoluteString, documentURL: document.absoluteString)
+                return (try? core.query(query)) ?? .none
+            }
+        )
     }
 
     // MARK: - Actions - Navigation
 
-    /// True when `url` shares the origin whose scriptlets are already applied,
-    /// letting same-origin `.backForward` navigations skip FFI and controller
-    /// mutations.
+    /// True when `url` shares the origin and filter state whose scriptlets are
+    /// already applied, letting same-origin `.backForward` navigations skip FFI
+    /// and controller mutations.
     func reuseIfSameOrigin(for url: URL) -> Bool {
         guard let origin = SiteOrigin(url: url), origin == appliedOrigin else { return false }
+        if let filterVersion, filterVersion(origin) != appliedFilterVersion { return false }
         site = url
         return true
     }
@@ -66,15 +93,19 @@ final class BrowserPageScriptletSession {
     /// scriptlets are the same, as between two pages of one site.
     func navigating(to url: URL, in controller: WKUserContentController, reuseIfSameOrigin: Bool = false) {
         if reuseIfSameOrigin, self.reuseIfSameOrigin(for: url) { return }
+        let origin = SiteOrigin(url: url)
+        let currentVersion = filterVersion?(origin)
         site = url
-        appliedOrigin = SiteOrigin(url: url)
-        let wanted = scripts(scriptlets(url, url))
-        // Scripts the controller no longer holds, as after something removed
-        // its user scripts, are no longer installed.
-        if !installed.isEmpty {
-            let held = controller.userScripts
-            installed.removeAll { script in !held.contains { $0 === script } }
+        // Skip `PageScriptlets` FFI and `controller.userScripts` array copy
+        // when origin and filter version are unchanged.
+        if let origin, origin == appliedOrigin, let currentVersion, currentVersion == appliedFilterVersion {
+            remove(frames.values.flatMap { $0 }, from: controller)
+            frames = [:]
+            return
         }
+        appliedOrigin = origin
+        appliedFilterVersion = currentVersion
+        let wanted = scripts(scriptlets(url, url))
         // Compared byte for byte, as JavaScript compares source: Swift's own
         // equality holds a composed and a decomposed accent the same.
         let keeps = installed.elementsEqual(wanted) { $0.source.utf8.elementsEqual($1.source.utf8) }

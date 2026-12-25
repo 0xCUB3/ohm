@@ -3,18 +3,29 @@ import WebKit
 @MainActor
 final class BrowserContentRuleListCompilerAdapter {
     /// The compiled lists `identifiers` name, in order: each one `store`
-    /// already holds, or compiled from the source `source` answers for it.
+    /// already holds (looked up concurrently), or compiled from the source
+    /// `source` answers for it.
     func compile(
         identifiers: [String],
         source: (String) async throws -> String,
         store: WKContentRuleListStore
     ) async throws -> [WKContentRuleList] {
+        let lookups = identifiers.map { identifier in
+            Task { @MainActor in
+                try? await BrowserContentRuleListCompiler.lookUp(
+                    identifier: identifier,
+                    store: store
+                )
+            }
+        }
+        var resolved = [WKContentRuleList?](repeating: nil, count: identifiers.count)
+        for (index, lookup) in lookups.enumerated() {
+            resolved[index] = await lookup.value
+        }
         var lists: [WKContentRuleList] = []
-        for identifier in identifiers {
-            if let existing = try? await BrowserContentRuleListCompiler.lookUp(
-                identifier: identifier,
-                store: store
-            ) {
+        lists.reserveCapacity(identifiers.count)
+        for (index, identifier) in identifiers.enumerated() {
+            if let existing = resolved[index] {
                 lists.append(existing)
             } else {
                 lists.append(
