@@ -806,13 +806,17 @@ public struct RemoteChatSendRequest: Codable, Sendable, Equatable {
     public let quotes: [ChatQuote]?
     public let supportsHandwriting: Bool?
     public let attachments: [RemoteChatAttachment]?
+    public let trustDial: TrustDialMode?
+    public let delegatedDepth: Int?
+    public let isOffloaded: Bool?
 
     public init(
         sessionID: UUID? = nil, prompt: String, steer: Bool = false, activeTabURL: String? = nil,
         activeTabTitle: String? = nil, workspacePath: String? = nil, clearWorkspace: Bool = false,
         turnID: String? = nil, providerID: String? = nil, modelID: String? = nil, effortID: String? = nil,
         takenOutPages: [String]? = nil, spaceID: UUID? = nil, quotes: [ChatQuote]? = nil,
-        supportsHandwriting: Bool? = nil, attachments: [RemoteChatAttachment]? = nil
+        supportsHandwriting: Bool? = nil, attachments: [RemoteChatAttachment]? = nil,
+        trustDial: TrustDialMode? = nil, delegatedDepth: Int? = nil, isOffloaded: Bool? = nil
     ) {
         (self.sessionID, self.prompt, self.steer) = (sessionID, prompt, steer)
         (self.activeTabURL, self.activeTabTitle, self.workspacePath) = (activeTabURL, activeTabTitle, workspacePath)
@@ -821,6 +825,7 @@ public struct RemoteChatSendRequest: Codable, Sendable, Equatable {
         (self.spaceID, self.quotes, self.supportsHandwriting, self.attachments) = (
             spaceID, quotes, supportsHandwriting, attachments
         )
+        (self.trustDial, self.delegatedDepth, self.isOffloaded) = (trustDial, delegatedDepth, isOffloaded)
     }
 
     public init(from decoder: Decoder) throws {
@@ -841,6 +846,9 @@ public struct RemoteChatSendRequest: Codable, Sendable, Equatable {
         quotes = try c.decodeIfPresent([ChatQuote].self, forKey: .quotes)
         supportsHandwriting = try c.decodeIfPresent(Bool.self, forKey: .supportsHandwriting)
         attachments = try c.decodeIfPresent([RemoteChatAttachment].self, forKey: .attachments)
+        trustDial = try c.decodeIfPresent(TrustDialMode.self, forKey: .trustDial)
+        delegatedDepth = try c.decodeIfPresent(Int.self, forKey: .delegatedDepth)
+        isOffloaded = try c.decodeIfPresent(Bool.self, forKey: .isOffloaded)
     }
 }
 

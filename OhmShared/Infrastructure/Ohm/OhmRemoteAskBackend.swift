@@ -3,6 +3,7 @@ import OSLog
 import OhmCore
 import OhmDeviceLink
 import OhmMemory
+import os
 
 /// Runs Ask turns on a paired Mac over Device Link and polls until the reply settles.
 @MainActor
@@ -159,19 +160,31 @@ final class OhmRemoteAskBackend: BrowserAskBackend {
             effortID: request.effortID, takenOutPages: request.takenOutPages.sorted(), spaceID: request.spaceID,
             quotes: request.page?.quotes, supportsHandwriting: request.supportsHandwriting ? true : nil,
             attachments: !remoteAttachments.isEmpty && RemoteChatAttachment.areValid(remoteAttachments)
-                ? remoteAttachments : nil)
+                ? remoteAttachments : nil,
+            trustDial: request.trustDial,
+            delegatedDepth: request.delegatedDepth,
+            isOffloaded: request.isOffloaded ? true : nil)
         let sendStartEpoch = liveApprovalEpoch
+        let enteredSend = OSAllocatedUnfairLock(initialState: false)
         var detail: RemoteChatSessionDetail
         do {
             detail = try await bridge.call(host) {
                 try Task.checkCancellation()
+                if !isRunningThere { enteredSend.withLock { $0 = true } }
                 return isRunningThere
                     ? try await $0.fetchChatSession(plannedSessionID) : try await $0.sendChatMessage(send)
             }
         } catch is CancellationError {
             return
         } catch {
-            continuation.yield(isRunningThere ? .lost : .failed(error.localizedDescription))
+            let transmitted = enteredSend.withLock { $0 }
+            if !isRunningThere, request.isOffloaded,
+                Self.isSafeToFallbackLocally(error, enteredSend: transmitted)
+            {
+                continuation.yield(.offloadUnavailable(error.localizedDescription))
+            } else {
+                continuation.yield(isRunningThere ? .lost : .failed(error.localizedDescription))
+            }
             return
         }
         var detailEpoch = sendStartEpoch
@@ -233,7 +246,7 @@ final class OhmRemoteAskBackend: BrowserAskBackend {
                 actionReceipts = currentActionReceipts
                 continuation.yield(.actionReceiptsSynced(currentActionReceipts.map(Self.actionReceipt)))
             }
-            if let workspace = snapshot.session.workspacePath, workspace != knownWorkspacePath {
+            if !request.isOffloaded, let workspace = snapshot.session.workspacePath, workspace != knownWorkspacePath {
                 knownWorkspacePath = workspace
                 continuation.yield(.workspacePathSynced(workspace))
             }
@@ -514,6 +527,20 @@ final class OhmRemoteAskBackend: BrowserAskBackend {
 
     private static func outcome(of reply: RemoteChatMessage) -> BrowserAskEvent {
         reply.errorMessage.map(BrowserAskEvent.failed) ?? (reply.wasStopped == true ? .stopped : .completed(nil))
+    }
+
+    /// True only when an offload failure occurred strictly before the remote peer could start executing the turn.
+    static func isSafeToFallbackLocally(_ error: Error, enteredSend: Bool) -> Bool {
+        guard enteredSend else { return true }
+        if error is EncodingError { return true }
+        guard let linkError = error as? DeviceLinkError else { return false }
+        switch linkError {
+        case .frameTooLarge, .unauthorizedScope, .privateSpaceBlocked, .unknownCapability:
+            return true
+        case .timeout, .transportClosed, .notResponding, .invalidFrame, .peerRevoked, .handshakeFailed,
+            .pairingExpired, .invalidInvite:
+            return false
+        }
     }
 
     private static func receipt(_ receipt: RemoteChatMemoryReceipt) -> BrowserAskMemoryReceipt {

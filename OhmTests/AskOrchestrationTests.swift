@@ -1,6 +1,7 @@
 import Foundation
 import OhmAgentRuntime
 import OhmCore
+import OhmDeviceLink
 import XCTest
 
 @testable import Ohm
@@ -250,6 +251,191 @@ final class AskOrchestrationTests: XCTestCase {
             OrbitAskMarkdown.path(of: "~/Desktop/shot.png"),
             URL(fileURLWithPath: NSHomeDirectory(), isDirectory: true).appendingPathComponent("Desktop/shot.png").path)
         XCTAssertNil(OrbitAskMarkdown.path(of: "https://example.com/a.png"))
+    }
+
+    private func makeOffloadFixture(
+        local: StubOrchestrationBackend, remote: StubOrchestrationBackend
+    ) -> (store: AskSessionStore, peerID: UUID, spaceID: UUID) {
+        let pairedArchive = OhmLocalArchive<[LinkedDevice]>(url: dir.appending(path: "paired.json"))
+        let bridge = OhmDeviceLinkBridge(archive: pairedArchive)
+        let peer = DeviceIdentity(name: "Peer Mac", kind: .macDesktop)
+        bridge.remember(
+            LinkedDevice(
+                id: peer.deviceID, name: peer.name, kind: peer.kind,
+                publicKeyFingerprint: peer.fingerprint, publicKeyData: peer.publicKeyData,
+                grantedScope: .approve))
+        let deviceLink = DeviceLinkSessionStore(bridge: bridge, hosting: nil)
+        let store = AskSessionStore(local: local, remote: remote, deviceLink: deviceLink, archive: archive)
+        let spaceID = UUID()
+        store.isPrivateSpace = { _ in false }
+        store.isSpaceLocked = { _ in false }
+        store.localHostLoadProvider = {
+            DeviceHostLoad(loadRatio: 0.95, memoryPressure: .normal, activeTurns: 6, maxConcurrentTurns: 4)
+        }
+        let peerSnapshot = RemoteProviderSettingsSnapshot(
+            defaultProviderID: "claude",
+            providers: [
+                RemoteProviderStatus(
+                    id: "claude", title: "Claude Code", symbol: "sparkles",
+                    isInstalled: true, isEnabled: true, authStatus: "authenticated")
+            ]
+        ).with(
+            hostLoad: DeviceHostLoad(loadRatio: 0.1, memoryPressure: .normal, activeTurns: 0, maxConcurrentTurns: 4))
+        store.macModels[peer.deviceID] = .init(snapshot: peerSnapshot, spaceIDs: [spaceID])
+        return (store, peer.deviceID, spaceID)
+    }
+
+    func testOffloadPreservesTrustCeilingAndDelegationDepthAndNeverReOffloads() async throws {
+        let local = makeBackend()
+        let remote = StubOrchestrationBackend(providers: [])
+        let (store, peerID, spaceID) = makeOffloadFixture(local: local, remote: remote)
+        await store.refreshProviders()
+        store.trust.dial = .handsFree
+
+        // Outgoing offload carries dial(of:) and delegatedDepth plus isOffloaded.
+        let thread = store.startThread(in: spaceID)
+        store.update(thread.id, content: false) {
+            $0.delegatedTrustCeiling = .look
+            $0.delegatedDepth = 1
+        }
+        store.send("Offload me", in: thread.id)
+        await remote.waitForRun(threadID: thread.id)
+        let offloadedReq = try XCTUnwrap(remote.lastRequest(for: thread.id))
+        XCTAssertEqual(offloadedReq.hostDeviceID, peerID)
+        XCTAssertTrue(offloadedReq.isOffloaded)
+        XCTAssertEqual(offloadedReq.trustDial, .look)
+        XCTAssertEqual(offloadedReq.delegatedDepth, 1)
+
+        // Receiving host clamps trustDial, propagates delegatedDepth, never substitutes startingFolder, and never re-offloads.
+        let hostLocal = makeBackend()
+        let hostRemote = StubOrchestrationBackend(providers: [])
+        let (hostStore, _, hostSpaceID) = makeOffloadFixture(local: hostLocal, remote: hostRemote)
+        await hostStore.refreshProviders()
+        hostStore.trust.dial = .handsFree
+        let defaultFolder = dir.appending(path: "default-folder").path
+        try FileManager.default.createDirectory(atPath: defaultFolder, withIntermediateDirectories: true)
+        hostStore.lastFolders[hostSpaceID] = defaultFolder
+
+        let hosted = try XCTUnwrap(
+            hostStore.hostTurn(
+                sessionID: UUID(), prompt: "Incoming read-only", steer: false, workspacePath: nil,
+                clearWorkspace: false, page: nil, spaceID: hostSpaceID,
+                trustDial: .look, delegatedDepth: 1, isOffloaded: true))
+        await hostLocal.waitForRun(threadID: hosted.id)
+        XCTAssertNil(hostRemote.lastRequest(for: hosted.id))
+        XCTAssertEqual(hostStore.dial(of: hosted.id), .look)
+        XCTAssertEqual(hostStore.thread(hosted.id)?.delegatedDepth, 1)
+        XCTAssertNil(hostStore.thread(hosted.id)?.workspacePath)
+
+        // Follow-up turn on the same hosted thread cannot escalate trust or reset depth.
+        _ = hostStore.hostTurn(
+            sessionID: hosted.id, prompt: "Attempt escalate", steer: false, workspacePath: nil,
+            clearWorkspace: false, page: nil, spaceID: hostSpaceID,
+            trustDial: .handsFree, delegatedDepth: 0, isOffloaded: true)
+        XCTAssertEqual(hostStore.dial(of: hosted.id), .look)
+        XCTAssertEqual(hostStore.thread(hosted.id)?.delegatedDepth, 1)
+
+        // Offloaded turn missing trustDial fails closed to .look.
+        let missingDial = try XCTUnwrap(
+            hostStore.hostTurn(
+                sessionID: UUID(), prompt: "Missing dial", steer: false, workspacePath: nil,
+                clearWorkspace: false, page: nil, spaceID: hostSpaceID,
+                trustDial: nil, delegatedDepth: 0, isOffloaded: true))
+        XCTAssertEqual(hostStore.dial(of: missingDial.id), .look)
+
+        // Out-of-range delegatedDepth is rejected.
+        XCTAssertNil(
+            hostStore.hostTurn(
+                sessionID: UUID(), prompt: "Too deep", steer: false, workspacePath: nil,
+                clearWorkspace: false, page: nil, spaceID: hostSpaceID,
+                trustDial: .look, delegatedDepth: AgentDelegationLimits.maxDepth + 1, isOffloaded: true))
+        XCTAssertNil(
+            hostStore.hostTurn(
+                sessionID: UUID(), prompt: "Negative", steer: false, workspacePath: nil,
+                clearWorkspace: false, page: nil, spaceID: hostSpaceID,
+                trustDial: .look, delegatedDepth: -1, isOffloaded: true))
+    }
+
+    func testOffloadNeverReplaysAmbiguousFailureAndIgnoresPeerWorkspaceSync() async throws {
+        let local = makeBackend()
+        let remote = StubOrchestrationBackend(providers: [])
+        let (store, _, spaceID) = makeOffloadFixture(local: local, remote: remote)
+        await store.refreshProviders()
+
+        // Ambiguous .failed before .remoteSession must NOT replay locally.
+        let ambiguous = store.startThread(in: spaceID)
+        store.send("Mutating task", in: ambiguous.id)
+        await remote.waitForRun(threadID: ambiguous.id)
+        let ambiguousTurnID = try XCTUnwrap(store.thread(ambiguous.id)?.turns.first?.id)
+        remote.emit(.workspacePathSynced("/peer/should-ignore"), threadID: ambiguous.id)
+        remote.emit(.failed("connection dropped"), threadID: ambiguous.id)
+        remote.finish(threadID: ambiguous.id)
+        await Task.yield()
+        try await Task.sleep(for: .milliseconds(20))
+        XCTAssertNil(local.lastRequest(for: ambiguous.id))
+        XCTAssertNil(store.thread(ambiguous.id)?.workspacePath)
+        XCTAssertEqual(
+            store.thread(ambiguous.id)?.turns.first { $0.id == ambiguousTurnID }?.state,
+            .failed("connection dropped"))
+
+        // Strictly pre-dispatch .offloadUnavailable falls back locally cleanly.
+        let fallback = store.startThread(in: spaceID)
+        store.send("Unreachable peer", in: fallback.id)
+        await remote.waitForRun(threadID: fallback.id)
+        remote.emit(.offloadUnavailable("peer unreachable"), threadID: fallback.id)
+        remote.finish(threadID: fallback.id)
+        await local.waitForRun(threadID: fallback.id)
+        XCTAssertEqual(local.lastRequest(for: fallback.id)?.hostDeviceID, nil)
+
+        // Error classification permits fallback only strictly before dispatch could start on the peer.
+        XCTAssertTrue(OhmRemoteAskBackend.isSafeToFallbackLocally(DeviceLinkError.timeout, enteredSend: false))
+        XCTAssertTrue(
+            OhmRemoteAskBackend.isSafeToFallbackLocally(
+                DeviceLinkError.frameTooLarge(size: 10, max: 5), enteredSend: true))
+        XCTAssertTrue(
+            OhmRemoteAskBackend.isSafeToFallbackLocally(
+                DeviceLinkError.unauthorizedScope(required: .approve, granted: .tabsOnly), enteredSend: true))
+        XCTAssertFalse(OhmRemoteAskBackend.isSafeToFallbackLocally(DeviceLinkError.timeout, enteredSend: true))
+        XCTAssertFalse(
+            OhmRemoteAskBackend.isSafeToFallbackLocally(DeviceLinkError.transportClosed, enteredSend: true))
+        XCTAssertFalse(
+            OhmRemoteAskBackend.isSafeToFallbackLocally(DeviceLinkError.handshakeFailed("post"), enteredSend: true))
+    }
+
+    func testOffloadFailsClosedOnUnresolvedSpaceOwnership() async throws {
+        let local = makeBackend()
+        let remote = StubOrchestrationBackend(providers: [])
+        let (store, _, spaceID) = makeOffloadFixture(local: local, remote: remote)
+        await store.refreshProviders()
+        store.spaceIDForTab = { _ in nil }
+
+        // Attached tab with unresolved spaceID must not offload.
+        let unresolvedTabThread = store.startThread(in: spaceID)
+        let unresolvedPage = BrowserAskPageContext(
+            link: nil, title: "Unknown tab", tabID: UUID(), spaceID: nil)
+        store.send("Check tab", in: unresolvedTabThread.id, page: unresolvedPage)
+        await local.waitForRun(threadID: unresolvedTabThread.id)
+        XCTAssertNil(remote.lastRequest(for: unresolvedTabThread.id))
+
+        // Unresolved boundTabID must not offload.
+        let boundThread = store.startThread(in: spaceID)
+        store.bindThread(boundThread.id, toTab: UUID())
+        store.send("Check bound tab", in: boundThread.id)
+        await local.waitForRun(threadID: boundThread.id)
+        XCTAssertNil(remote.lastRequest(for: boundThread.id))
+
+        // Page selection with no Space, tab, or source attribution must not offload.
+        let selectionThread = store.startThread(in: spaceID)
+        let selectionPage = BrowserAskPageContext(selection: "Secret snippet", link: nil, title: "Clip")
+        store.send("Explain clip", in: selectionThread.id, page: selectionPage)
+        await local.waitForRun(threadID: selectionThread.id)
+        XCTAssertNil(remote.lastRequest(for: selectionThread.id))
+
+        // Control: a plain thread in the verified unlocked non-private Space does offload.
+        let verifiedThread = store.startThread(in: spaceID)
+        store.send("Safe offload", in: verifiedThread.id)
+        await remote.waitForRun(threadID: verifiedThread.id)
+        XCTAssertNotNil(remote.lastRequest(for: verifiedThread.id))
     }
 }
 

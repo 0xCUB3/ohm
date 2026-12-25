@@ -1225,6 +1225,12 @@ struct BrowserAskPageContext: Hashable, Sendable, Codable {
         AskHex.encode(SHA256.hash(data: Data(address.utf8)))
     }
 
+    /// True when this context carries page content (URL, selection, or quotes) with no Space or tab attribution.
+    var hasUnresolvedSpaceContent: Bool {
+        (address != nil || selection != nil || quotes?.isEmpty == false)
+            && spaceID == nil && tabID == nil && (sources ?? []).isEmpty
+    }
+
     func spaceIDs(spaceIDForTab: (UUID) -> UUID?) -> Set<UUID?> {
         let places = (sources ?? []).map { (tabID: $0.id, spaceID: $0.spaceID) } + (tabID.map { [($0, spaceID)] } ?? [])
         let found = places.flatMap { place in
@@ -1317,6 +1323,9 @@ struct BrowserAskTurnRequest: Sendable {
     var takenOutPages: Set<String> = []
     var isRunningThere = false
     var supportsHandwriting = false
+    var trustDial: TrustDialMode? = nil
+    var delegatedDepth: Int? = nil
+    var isOffloaded = false
 }
 
 struct BrowserAskHostedChats: Sendable {
@@ -1358,6 +1367,8 @@ enum BrowserAskEvent: Sendable {
     case remoteSession(UUID)
     case completed(String?)
     case failed(String)
+    /// Offload failed strictly before the remote request could be transmitted, so local fallback is safe.
+    case offloadUnavailable(String)
     case stopped
     case lost
 }

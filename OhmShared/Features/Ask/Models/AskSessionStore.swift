@@ -1554,7 +1554,7 @@ final class AskSessionStore {
     func send(
         _ prompt: String, in id: UUID, page: BrowserAskPageContext? = nil, attachments: [BrowserAskAttachment] = [],
         turnID: UUID? = nil, clearsPendingAttachments: Bool = true, continues: Bool = false,
-        supportsHandwriting: Bool = false, wakeNotification: AskWakeNotification? = nil
+        supportsHandwriting: Bool = false, wakeNotification: AskWakeNotification? = nil, allowOffload: Bool = true
     ) {
         let prompt = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
         guard Self.saysSomething(prompt, page) else { return }
@@ -1613,6 +1613,8 @@ final class AskSessionStore {
             wakeNotification == nil ? orchestration.stoppedTasksNoteByThread.removeValue(forKey: id) : nil
         let basePrompt = page?.modelPrompt(for: prompt, onThisMac: thread.hostDeviceID == nil) ?? prompt
         let modelPrompt = stoppedNote.map { basePrompt + BrowserAskTurn.contextMarker + $0 } ?? basePrompt
+        let forwardedTrustDial: TrustDialMode? = thread.hostDeviceID != nil ? thread.delegatedTrustCeiling : nil
+        let forwardedDepth: Int? = thread.hostDeviceID != nil && thread.delegatedDepth > 0 ? thread.delegatedDepth : nil
         start(
             BrowserAskTurnRequest(
                 threadID: id, turnID: turn.id,
@@ -1626,7 +1628,9 @@ final class AskSessionStore {
                 personWords: (priorTurns + [turn]).map(\.personWords).joined(separator: "\n"),
                 personRequest: ((continues ? priorTurns.suffix(1) : []) + [turn]).map(\.personWords)
                     .joined(separator: "\n"),
-                takenOutPages: thread.takenOut.pages, supportsHandwriting: supportsHandwriting))
+                takenOutPages: thread.takenOut.pages, supportsHandwriting: supportsHandwriting,
+                trustDial: forwardedTrustDial, delegatedDepth: forwardedDepth),
+            allowOffload: allowOffload)
     }
 
     private static func saysSomething(_ prompt: String, _ page: BrowserAskPageContext?) -> Bool {
@@ -1641,6 +1645,7 @@ final class AskSessionStore {
         var isOffloadedDispatch = false
         #if os(macOS)
             if allowOffload, tries == 0, runsLocally, request.hostDeviceID == nil, !request.isRunningThere,
+                !askedElsewhere.contains(id), !request.isOffloaded,
                 let isPrivateSpace, let isSpaceLocked,
                 UserDefaults.standard.object(forKey: Self.autoOffloadDefaultsKey) as? Bool ?? true
             {
@@ -1654,22 +1659,40 @@ final class AskSessionStore {
                         maxConcurrentTurns: Self.maxConcurrentLocalTurns,
                         memoryPressure: .normal)
                 if localLoad.isOverloaded {
-                    let touchedSpaces =
-                        threadMetadata(id)?.touchedSpaceIDs(spaceIDForTab: spaceIDForTab ?? { _ in nil }) ?? []
-                    let spaceIDs = Set(([request.spaceID] + Array(touchedSpaces)).compactMap(\.self))
-                    let privateSpace = spaceIDs.contains { isPrivateSpace($0) }
-                    let lockedSpace = spaceIDs.contains { isSpaceLocked($0) }
+                    let currentThread = threadMetadata(id)
+                    let lookup = spaceIDForTab ?? { _ in nil }
+                    let touchedSpaces = currentThread?.touchedSpaceIDs(spaceIDForTab: lookup) ?? []
+                    let requestPageSpaces = request.page?.spaceIDs(spaceIDForTab: lookup) ?? []
+                    let allSpaceIDs = touchedSpaces.union(requestPageSpaces)
+                    let knownSpaceIDs = Set(([request.spaceID] + Array(allSpaceIDs)).compactMap(\.self))
+                    let hasUnresolvedBoundTab =
+                        [currentThread?.boundTabID, request.boundTabID].compactMap(\.self).contains {
+                            lookup($0) == nil
+                        }
+                    let hasUnresolvedPageContent =
+                        (request.page?.hasUnresolvedSpaceContent == true)
+                        || (currentThread?.turns.contains {
+                            $0.attachedPage?.hasUnresolvedSpaceContent == true
+                        } == true)
+                    let hasUnresolvedSpace =
+                        allSpaceIDs.contains(nil) || hasUnresolvedBoundTab || hasUnresolvedPageContent
+                    let privateSpace = knownSpaceIDs.contains { isPrivateSpace($0) }
+                    let lockedSpace = knownSpaceIDs.contains { isSpaceLocked($0) }
                     let hasLocalFolder = request.workspacePath?.isEmpty == false
-                    if let target = offloadTarget(
-                        forSpaceID: request.spaceID,
-                        isPrivateSpace: privateSpace,
-                        isLockedSpace: lockedSpace,
-                        hasLocalFolder: hasLocalFolder,
-                        providerID: request.providerID),
+                    if !hasUnresolvedSpace,
+                        let target = offloadTarget(
+                            forSpaceID: request.spaceID,
+                            isPrivateSpace: privateSpace,
+                            isLockedSpace: lockedSpace,
+                            hasLocalFolder: hasLocalFolder,
+                            providerID: request.providerID),
                         let targetID = target.id
                     {
                         effectiveRequest.hostDeviceID = targetID
                         effectiveRequest.remoteSessionID = nil
+                        effectiveRequest.trustDial = dial(of: id)
+                        effectiveRequest.delegatedDepth = currentThread?.delegatedDepth ?? 0
+                        effectiveRequest.isOffloaded = true
                         isOffloadedDispatch = true
                         setTurn(turnID, in: id, syncsShell: false) {
                             $0.host = BrowserAskTurn.Host(deviceID: targetID, isOffloaded: true)
@@ -1704,7 +1727,7 @@ final class AskSessionStore {
                     }
                 }
                 switch event {
-                case .failed where offloaded && !sawRemoteSession, .lost where offloaded && !sawRemoteSession:
+                case .offloadUnavailable where offloaded && !sawRemoteSession:
                     batcher.cancel()
                     self?.setTurn(turnID, in: id, syncsShell: false) {
                         $0.host = BrowserAskTurn.Host(deviceID: nil, isOffloaded: nil)
@@ -1720,6 +1743,7 @@ final class AskSessionStore {
                 case .textDelta(let text): batcher.appendText(text)
                 case .reasoningDelta(let text): batcher.appendReasoning(text)
                 case .stepOutput(let step, let chunk): batcher.appendOutput(chunk, of: step)
+                case .offloadUnavailable: break
                 case .lost:
                     batcher.flushNow()
                     self?.apply(event, to: turnID, in: id)
@@ -1765,7 +1789,7 @@ final class AskSessionStore {
                 $0.reply += "\n\n"
             }
         }
-        start(request, tries: tries)
+        start(request, tries: tries, allowOffload: false)
     }
 
     func retry(_ turnID: UUID, in id: UUID) {
@@ -2303,23 +2327,42 @@ final class AskSessionStore {
         sessionID: UUID?, prompt: String, steer: Bool, workspacePath: String?, clearWorkspace: Bool,
         page: BrowserAskPageContext?, turnID: UUID? = nil, providerID: String? = nil, modelID: String? = nil,
         effortID: String? = nil, spaceID: UUID? = nil, takenOutTabs: Set<UUID> = [], putBackTabs: Set<UUID> = [],
-        attachments: [BrowserAskAttachment] = [], supportsHandwriting: Bool = false
+        attachments: [BrowserAskAttachment] = [], supportsHandwriting: Bool = false,
+        trustDial: TrustDialMode? = nil, delegatedDepth: Int? = nil, isOffloaded: Bool = false
     ) -> BrowserAskThread? {
         guard runsLocally, sessionID.flatMap({ moves[$0] }) == nil else { return nil }
+        #if os(macOS)
+            if let delegatedDepth, delegatedDepth < 0 || delegatedDepth > AgentDelegationLimits.maxDepth {
+                return nil
+            }
+        #else
+            if let delegatedDepth, delegatedDepth < 0 { return nil }
+        #endif
         if let workspacePath, workspacePath != sessionID.flatMap(threadMetadata)?.workspacePath,
             !Self.isFolder(workspacePath)
         {
             return nil
         }
+        let incomingTrustCeiling = trustDial ?? (isOffloaded ? .look : nil)
         let id: UUID
         if let sessionID, let existing = thread(sessionID) {
             if let turnID, existing.turns.contains(where: { $0.id == turnID }) { return existing }
             id = sessionID
-            if providerID != nil || modelID != nil || effortID != nil {
+            if providerID != nil || modelID != nil || effortID != nil
+                || incomingTrustCeiling != nil || delegatedDepth != nil
+            {
                 update(id, content: false) {
                     if let providerID { $0.providerID = providerID }
                     if let modelID { $0.modelID = modelID }
                     if let effortID { $0.effortID = effortID }
+                    if let incomingTrustCeiling {
+                        $0.delegatedTrustCeiling =
+                            $0.delegatedTrustCeiling.map { .strictest($0, incomingTrustCeiling) }
+                            ?? incomingTrustCeiling
+                    }
+                    if let delegatedDepth {
+                        $0.delegatedDepth = max($0.delegatedDepth, delegatedDepth)
+                    }
                 }
             }
         } else {
@@ -2327,7 +2370,9 @@ final class AskSessionStore {
                 id: sessionID ?? UUID(), title: ChatTitle.local(for: prompt),
                 providerID: providerID ?? defaultProviderID, modelID: modelID ?? defaultModelID,
                 effortID: effortID ?? defaultEffortID)
-            thread.workspacePath = workspacePath ?? startingFolder(in: spaceID)
+            thread.workspacePath = workspacePath ?? (isOffloaded ? nil : startingFolder(in: spaceID))
+            thread.delegatedTrustCeiling = incomingTrustCeiling
+            thread.delegatedDepth = delegatedDepth ?? 0
             withMutation(keyPath: \.threads) {
                 _threads.insert(thread, at: 0)
             }
@@ -2346,7 +2391,7 @@ final class AskSessionStore {
         if !steer, let turn = threadMetadata(id)?.runningTurn { stop(id, turn: turn.id) }
         send(
             prompt, in: id, page: page, attachments: attachments, turnID: turnID,
-            supportsHandwriting: supportsHandwriting)
+            supportsHandwriting: supportsHandwriting, allowOffload: false)
         askedElsewhere.insert(id)
         return thread(id)
     }
@@ -2545,7 +2590,11 @@ final class AskSessionStore {
         case .actionReceiptsSynced(let receipts):
             setTurn(turnID, in: id, syncsShell: false) { $0.actionReceipts = receipts }
         case .spaceSynced(let spaceID): if threadMetadata(id)?.spaceID == nil { place(id, in: spaceID) }
-        case .workspacePathSynced(let path): update(id, touch: false, content: false) { $0.workspacePath = path }
+        case .workspacePathSynced(let path):
+            guard threadMetadata(id)?.turns.first(where: { $0.id == turnID })?.host?.isOffloaded != true else {
+                break
+            }
+            update(id, touch: false, content: false) { $0.workspacePath = path }
         case .workspaceBound(let path, let created):
             update(id, touch: false, content: false) {
                 if $0.workspacePath != path { $0.isFolderAgents = true }
@@ -2591,6 +2640,8 @@ final class AskSessionStore {
             endTurn(turnID, in: id, as: .stopped, steps: .interrupted)
             notifyParentOfDelegatedChange(childThreadID: id)
             if threadMetadata(id)?.turns.last?.id == turnID { pauseQueue(in: id) }
+        case .offloadUnavailable:
+            break
         case .lost:
             running[turnID] = nil
             setTurn(turnID, in: id) { $0.isReconnecting = true }

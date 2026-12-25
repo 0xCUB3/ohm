@@ -462,7 +462,7 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
         case .stopped: return .stopped
         case .previewTabs, .reply, .approvalResolved, .approvalExpired, .approvalsSynced, .actionReceiptsSynced,
             .workspacePathSynced, .spaceSynced, .workspaceBound, .paidUnasked, .signInUsed, .memoryUsed, .pageRead,
-            .remoteSession, .lost, .delegatedTaskUpdated:
+            .remoteSession, .offloadUnavailable, .lost, .delegatedTaskUpdated:
             return nil
         }
     }
@@ -565,6 +565,18 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
 
     func send(_ request: RemoteChatSendRequest) -> RemoteChatSessionDetail? {
         let core = application.browser.core
+        if let incomingDepth = request.delegatedDepth,
+            incomingDepth < 0 || incomingDepth > AgentDelegationLimits.maxDepth
+        {
+            Self.logger.warning(
+                "Rejected remote send with out-of-range delegatedDepth \(incomingDepth, privacy: .public)")
+            return refusal(
+                of: request,
+                message: String(
+                    localized:
+                        "Maximum delegation depth (\(AgentDelegationLimits.maxDepth)) reached. Do the work yourself instead of delegating further."
+                ))
+        }
         if let spaceID = request.spaceID,
             !Self.isShareableSpace(spaceID, in: core, spaceAccess: application.spaceAccess)
         {
@@ -615,7 +627,9 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
                 page: page, turnID: request.turnID.flatMap(UUID.init(uuidString:)),
                 providerID: request.providerID, modelID: request.modelID, effortID: request.effortID,
                 spaceID: request.spaceID, takenOutTabs: takenOutTabs, putBackTabs: putBackTabs,
-                attachments: attachments, supportsHandwriting: request.supportsHandwriting == true)
+                attachments: attachments, supportsHandwriting: request.supportsHandwriting == true,
+                trustDial: request.trustDial, delegatedDepth: request.delegatedDepth,
+                isOffloaded: request.isOffloaded == true)
         else { return nil }
         return detail(thread)
     }
