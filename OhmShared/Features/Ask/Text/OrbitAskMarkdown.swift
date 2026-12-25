@@ -262,7 +262,7 @@ enum OrbitAskMarkdown {
                 if links {
                     appendFileLinks(in: cell, &result)
                 } else {
-                    for picture in BrowserAskMathParser.pictures(cell) ?? [] {
+                    for picture in BrowserAskMathParser.pictures(in: cell) ?? [] {
                         if let path = path(of: picture.source) { result.append(path) }
                     }
                 }
