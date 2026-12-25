@@ -343,7 +343,8 @@ extension AskSessionStore {
 
     // MARK: - Actions - Multi-Thread Orchestration
 
-    /// Creates a git worktree for `threadID`, moves its workspace there, and enqueues a `.system` continuation wake turn.
+    /// Creates a git worktree for `threadID`, validates and authorizes it, runs setup, and only commits
+    /// the workspace change and wake turn if setup succeeds.
     func handoffThreadToWorktree(_ threadID: UUID, branch: String) async throws -> String {
         guard let current = thread(threadID), isVisible(current) else {
             throw AgentDelegationError.threadNotFound(threadID)
@@ -355,26 +356,30 @@ extension AskSessionStore {
             repoPath: repoPath,
             taskID: UUID(),
             title: branch)
-        let setupResult = await OhmHooksEngine().runWorktreeSetupScript(in: created.path, repoRoot: repoPath)
+        guard let authorizedPath = await OhmWorkspaceService().approveUserSelectedFolder(created.path) else {
+            throw AgentDelegationError.worktreeFailed("Created worktree path failed authorization.")
+        }
+        let setupResult = await OhmHooksEngine().runWorktreeSetupScript(in: authorizedPath, repoRoot: repoPath)
+        guard setupResult.succeeded else {
+            let detail = setupResult.output.trimmingCharacters(in: .whitespacesAndNewlines).prefix(240)
+            throw AgentDelegationError.worktreeFailed(
+                "Worktree setup script exited \(setupResult.exitCode)" + (detail.isEmpty ? "." : ": \(detail)"))
+        }
         update(threadID, content: false) {
-            $0.workspacePath = created.path
-            $0.delegatedWorktreePath = created.path
+            $0.workspacePath = authorizedPath
+            $0.delegatedWorktreePath = authorizedPath
             $0.delegatedBranch = created.branch
         }
-        let setupNote =
-            setupResult.succeeded
-            ? ""
-            : " (setup script exited \(setupResult.exitCode): \(setupResult.output.prefix(240)))"
         let notification = AskWakeNotification(
             source: .system,
             outcome: "handoff",
-            summary: "Moved workspace to worktree \(created.branch).\(setupNote)",
+            summary: "Moved workspace to worktree \(created.branch).",
             taskIDs: [threadID.uuidString])
         let wakePrompt =
-            "Handoff succeeded. You're in the new worktree at \(created.path) on branch \(created.branch)."
-            + "\(setupNote) Continue from here."
+            "Handoff succeeded. You're in the new worktree at \(authorizedPath) on branch \(created.branch). "
+            + "Continue from here."
         enqueueWake(notification, prompt: wakePrompt, in: threadID, mode: .immediate)
-        return created.path
+        return authorizedPath
     }
 
     func unregisterBackgroundTask(id taskID: String, in threadID: UUID) {

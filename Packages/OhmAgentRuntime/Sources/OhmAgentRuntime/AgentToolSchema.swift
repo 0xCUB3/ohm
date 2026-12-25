@@ -72,7 +72,6 @@ public struct AgentToolDefinition: Sendable, Codable, Hashable {
 
 public enum SecretDeliveryMode: String, Sendable, Codable, Hashable {
     case file
-    case secretRef
 }
 
 public struct SecretRequestField: Sendable, Codable, Hashable {
@@ -82,10 +81,11 @@ public struct SecretRequestField: Sendable, Codable, Hashable {
     public let hint: String?
     public let isOptional: Bool
     public let isMultiline: Bool
+    public let isSecret: Bool
 
     public init(
         name: String, label: String, placeholder: String? = nil, hint: String? = nil,
-        isOptional: Bool = false, isMultiline: Bool = false
+        isOptional: Bool = false, isMultiline: Bool = false, isSecret: Bool = true
     ) {
         self.name = name
         self.label = label
@@ -93,6 +93,7 @@ public struct SecretRequestField: Sendable, Codable, Hashable {
         self.hint = hint
         self.isOptional = isOptional
         self.isMultiline = isMultiline
+        self.isSecret = isSecret
     }
 }
 
@@ -103,10 +104,14 @@ public struct SecretPromptRequest: Sendable, Codable, Hashable {
     public let fields: [SecretRequestField]
     public let delivery: SecretDeliveryMode
     public let ttlSeconds: Int
+    public let threadTitle: String?
+    public let providerName: String?
+    public let workspaceName: String?
 
     public init(
         requestID: UUID = UUID(), title: String, reason: String,
-        fields: [SecretRequestField], delivery: SecretDeliveryMode = .file, ttlSeconds: Int = 300
+        fields: [SecretRequestField], delivery: SecretDeliveryMode = .file, ttlSeconds: Int = 300,
+        threadTitle: String? = nil, providerName: String? = nil, workspaceName: String? = nil
     ) {
         self.requestID = requestID
         self.title = title
@@ -114,6 +119,18 @@ public struct SecretPromptRequest: Sendable, Codable, Hashable {
         self.fields = fields
         self.delivery = delivery
         self.ttlSeconds = ttlSeconds
+        self.threadTitle = threadTitle
+        self.providerName = providerName
+        self.workspaceName = workspaceName
+    }
+
+    public func withAttribution(
+        threadTitle: String?, providerName: String?, workspaceName: String?
+    ) -> SecretPromptRequest {
+        SecretPromptRequest(
+            requestID: requestID, title: title, reason: reason, fields: fields, delivery: delivery,
+            ttlSeconds: ttlSeconds, threadTitle: threadTitle ?? self.threadTitle,
+            providerName: providerName ?? self.providerName, workspaceName: workspaceName ?? self.workspaceName)
     }
 }
 
@@ -142,11 +159,11 @@ public protocol AgentThreadLifecycleHost: Sendable {
     func deliverScheduledWake(taskID: String, title: String, prompt: String, steerIfRunning: Bool) async
 }
 
-/// Ephemeral one-use secret store for `request_secret`. Memory refs expire and delete on first read;
-/// file deliveries write `0600` files inside a private `0700` session directory cleaned up on session end.
+/// Ephemeral secret file store for `request_secret`. File deliveries write `0600` files inside a
+/// private `0700` session directory with atomic rollback, TTL expiry, and guaranteed cleanup.
 public actor EphemeralSecretVault {
-    private struct Entry {
-        var values: [String: String]
+    private struct FileBatch {
+        let paths: [String]
         let expiresAt: ContinuousClock.Instant
     }
 
@@ -190,76 +207,99 @@ public actor EphemeralSecretVault {
         }
     }
 
-    private var entries: [String: Entry] = [:]
+    private var batches: [FileBatch] = []
+    private var expiryTask: Task<Void, Never>?
     private var ownedDir: (url: URL, dev: dev_t, ino: ino_t)?
 
     public init() {}
 
-    public func store(values: [String: String], ttlSeconds: Int = defaultTTLSeconds) -> String {
-        sweepExpired()
-        let ref = "sec_\(UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased())"
-        entries[ref] = Entry(values: values, expiresAt: ContinuousClock.now + .seconds(Self.clampedTTL(ttlSeconds)))
-        return ref
-    }
-
-    // gdp: law one_use_remove_always: result == nil || !hasActiveRef(ref)
-    public func consume(ref: String) -> [String: String]? {
-        let now = ContinuousClock.now
-        sweepExpired(now: now)
-        guard let entry = entries.removeValue(forKey: ref), entry.expiresAt > now else { return nil }
-        return entry.values
-    }
-
-    public func hasActiveRef(_ ref: String) -> Bool {
-        sweepExpired()
-        return entries[ref] != nil
-    }
-
     /// Writes each value to a unique `0600` file inside a private `0700` session directory.
+    /// Rolls back all created files if any write or permission verification fails.
     // gdp: law secret_file_mode_0600: true
-    public func writeFiles(values: [String: String]) throws -> [String: String] {
+    public func writeFiles(values: [String: String], ttlSeconds: Int = defaultTTLSeconds) throws -> [String: String] {
+        sweepExpired()
         let dir = try ensureSessionDirectory()
         var paths: [String: String] = [:]
-        for (name, value) in values {
-            let fileURL = dir.appending(path: "\(name)-\(UUID().uuidString.prefix(8).lowercased())")
-            let fd = Darwin.open(fileURL.path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0o600)
-            guard fd >= 0 else {
-                throw AgentDispatchError.blockedByPolicy("Failed to create secret temp file (\(errno)).")
-            }
-            defer { Darwin.close(fd) }
-            let bytes = Array(value.utf8)
-            var written = 0
-            while written < bytes.count {
-                let n = bytes.withUnsafeBytes {
-                    Darwin.write(fd, $0.baseAddress!.advanced(by: written), bytes.count - written)
+        var created: [String] = []
+        do {
+            for (name, value) in values {
+                let fileURL = dir.appending(path: "\(name)-\(UUID().uuidString.prefix(8).lowercased())")
+                let fd = Darwin.open(fileURL.path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0o600)
+                guard fd >= 0 else {
+                    throw AgentDispatchError.blockedByPolicy("Failed to create secret temp file (\(errno)).")
                 }
-                guard n > 0 else {
-                    unlink(fileURL.path)
-                    throw AgentDispatchError.blockedByPolicy("Failed to write secret temp file (\(errno)).")
+                created.append(fileURL.path)
+                defer { Darwin.close(fd) }
+                let bytes = Array(value.utf8)
+                var written = 0
+                while written < bytes.count {
+                    let n = bytes.withUnsafeBytes {
+                        Darwin.write(fd, $0.baseAddress!.advanced(by: written), bytes.count - written)
+                    }
+                    guard n > 0 else {
+                        throw AgentDispatchError.blockedByPolicy("Failed to write secret temp file (\(errno)).")
+                    }
+                    written += n
                 }
-                written += n
+                var st = stat()
+                guard fstat(fd, &st) == 0, (st.st_mode & 0o777) == 0o600, st.st_uid == geteuid() else {
+                    throw AgentDispatchError.blockedByPolicy("Secret temp file permissions failed verification.")
+                }
+                paths[name] = fileURL.path
             }
-            var st = stat()
-            guard fstat(fd, &st) == 0, (st.st_mode & 0o777) == 0o600, st.st_uid == geteuid() else {
-                unlink(fileURL.path)
-                throw AgentDispatchError.blockedByPolicy("Secret temp file permissions failed verification.")
-            }
-            paths[name] = fileURL.path
+        } catch {
+            for path in created { unlink(path) }
+            removeSessionDirectoryIfEmpty()
+            throw error
         }
+        let expiresAt = ContinuousClock.now + .seconds(Self.clampedTTL(ttlSeconds))
+        batches.append(FileBatch(paths: created, expiresAt: expiresAt))
+        scheduleExpirySweep()
         return paths
     }
 
     public func cleanup() {
-        entries.removeAll()
+        expiryTask?.cancel()
+        expiryTask = nil
+        batches.removeAll()
+        removeSessionDirectory()
+    }
+
+    private func sweepExpired(now: ContinuousClock.Instant = .now) {
+        var remaining: [FileBatch] = []
+        for batch in batches {
+            if batch.expiresAt <= now {
+                for path in batch.paths { unlink(path) }
+            } else {
+                remaining.append(batch)
+            }
+        }
+        batches = remaining
+        if batches.isEmpty { removeSessionDirectory() } else { scheduleExpirySweep() }
+    }
+
+    private func scheduleExpirySweep() {
+        expiryTask?.cancel()
+        expiryTask = nil
+        guard let nextExpiry = batches.map(\.expiresAt).min() else { return }
+        expiryTask = Task { [weak self] in
+            let remaining = max(.zero, ContinuousClock.now.duration(to: nextExpiry))
+            try? await Task.sleep(for: remaining)
+            guard !Task.isCancelled else { return }
+            await self?.sweepExpired()
+        }
+    }
+
+    private func removeSessionDirectoryIfEmpty() {
+        if batches.isEmpty { removeSessionDirectory() }
+    }
+
+    private func removeSessionDirectory() {
         guard let owned = ownedDir else { return }
         ownedDir = nil
         if Self.statDirectory(owned.url.path, dev: owned.dev, ino: owned.ino) != nil {
             try? FileManager.default.removeItem(at: owned.url)
         }
-    }
-
-    private func sweepExpired(now: ContinuousClock.Instant = .now) {
-        entries = entries.filter { $0.value.expiresAt > now }
     }
 
     private static func statDirectory(
@@ -406,6 +446,8 @@ public struct AgentPolicyContext: Sendable {
     public let onUnaskedPayment: (@Sendable (AgentApprovalRequest) async -> Void)?
     /// Hears of each saved sign-in an agent used, for the chat to say.
     public let onVaultUsed: (@Sendable (VaultUse) async -> Void)?
+    /// Per-call tool exclusions enforced across direct calls, `tool_search`, and `tool_call`.
+    public let excludedToolNames: Set<String>
 
     public init(
         isPrivateSpace: Bool = false, trustDialMode: TrustDialMode = .ask, autoStartDriving: Bool = true,
@@ -415,7 +457,8 @@ public struct AgentPolicyContext: Sendable {
         onWorkspaceBound: (@Sendable (WorkspaceBindingEvent) async -> Void)? = nil,
         permissions: (@Sendable () async -> AgentPermissions)? = nil,
         onUnaskedPayment: (@Sendable (AgentApprovalRequest) async -> Void)? = nil,
-        onVaultUsed: (@Sendable (VaultUse) async -> Void)? = nil
+        onVaultUsed: (@Sendable (VaultUse) async -> Void)? = nil,
+        excludedToolNames: Set<String> = []
     ) {
         self.isPrivateSpace = isPrivateSpace
         self.trustDialMode = trustDialMode
@@ -429,6 +472,18 @@ public struct AgentPolicyContext: Sendable {
         self.permissions = permissions
         self.onUnaskedPayment = onUnaskedPayment
         self.onVaultUsed = onVaultUsed
+        self.excludedToolNames = excludedToolNames
+    }
+
+    public func withExcludedToolNames(_ excluded: Set<String>) -> AgentPolicyContext {
+        guard !excluded.isEmpty else { return self }
+        return AgentPolicyContext(
+            isPrivateSpace: isPrivateSpace, trustDialMode: trustDialMode, autoStartDriving: autoStartDriving,
+            isHumanDirectAction: isHumanDirectAction, computerUseEnabled: computerUseEnabled,
+            memoryAccess: memoryAccess, approvalHandler: approvalHandler,
+            workspaceApprovalHandler: workspaceApprovalHandler, onWorkspaceBound: onWorkspaceBound,
+            permissions: permissions, onUnaskedPayment: onUnaskedPayment, onVaultUsed: onVaultUsed,
+            excludedToolNames: excludedToolNames.union(excluded))
     }
 
     func currentPermissions() async -> AgentPermissions {
@@ -571,8 +626,9 @@ public enum AgentToolCatalog {
                         "name": str("ASCII id"),
                         "label": str(), "placeholder": str(), "hint": str(),
                         "isOptional": bool(false), "isMultiline": bool(false),
+                        "secret": bool(true, "false for non-secret fields like email/username"),
                     ], required: ["name", "label"]), "1-8 fields"),
-            "delivery": en(["file", "secretRef"], "file", "file=0600 temp; secretRef=one-use mem ref"),
+            "delivery": en(["file"], "file", "0600 temp files"),
             "ttlSeconds": int(
                 EphemeralSecretVault.defaultTTLSeconds, min: EphemeralSecretVault.minTTLSeconds,
                 max: EphemeralSecretVault.maxTTLSeconds),
@@ -844,13 +900,19 @@ public enum AgentToolCatalog {
                 "weekdays": arr(int(min: 1, max: 7)), "runAt": str("ISO-8601"),
                 "enabled": bool(), "freshSession": bool(true),
                 "sendMode": en(["queue", "auto"], "queue", "queue or auto-steer bound thread"),
-                "workspacePath": str(), "gateScript": str(),
+                "workspacePath": str(),
             ], required: ["action"]),
         requestSecretTool,
         schema(
             "tool_search",
             ["query": str("Keywords or tool name (* lists all)"), "limit": int(8, min: 1, max: 30)],
             required: ["query"], additional: false, readOnly: true, idempotent: true),
+        schema(
+            "tool_call",
+            [
+                "name": str("Exact tool name from tool_search"),
+                "arguments": obj([:], "Arguments object for the target tool"),
+            ], required: ["name"], additional: false),
     ]
 
     public static let mcpToolNames: Set<String> = [
@@ -861,7 +923,7 @@ public enum AgentToolCatalog {
         "vault_new_password", "memory_recall", "memory_search", "memory_read", "memory_remember", "memory_forget",
         "activity_recent", "activity_search",
         "device_list", "device_open", "device_snapshot", "device_act", "device_logs", "device_screenshot",
-        "device_close", "schedule_task", requestSecretToolName, "tool_search",
+        "device_close", requestSecretToolName, "tool_search", "tool_call",
     ]
     public static let mcpTools: [AgentToolDefinition] = allTools.filter { mcpToolNames.contains($0.name) }
     public static let workspaceToolNames: Set<String> = [
@@ -871,16 +933,16 @@ public enum AgentToolCatalog {
     public static let orchestrationToolNames: Set<String> = [
         "orchestrator_capabilities", "delegate_task", "task_status", "task_cancel",
         "thread_list", "thread_read", "thread_launch", "thread_send",
-        "watch_job", "watch_pull_request", "thread_fork", "thread_merge_back", "worktree_handoff",
+        "watch_job", "watch_pull_request", "schedule_task", "thread_fork", "thread_merge_back", "worktree_handoff",
     ]
     public static let askMCPToolNames: Set<String> = mcpToolNames.union(workspaceToolNames)
         .union(orchestrationToolNames)
     public static let askMCPTools: [AgentToolDefinition] = allTools.filter { askMCPToolNames.contains($0.name) }
-    /// Hot everyday tools sent eagerly in compact mode; all other tools remain callable and discoverable via `tool_search`.
+    /// Hot everyday tools sent eagerly in compact mode; all other tools remain callable and discoverable via `tool_search` + `tool_call`.
     public static let coreToolNames: Set<String> = [
         "browser_tabs", "browser_open", "browser_close", "browser_snapshot", "browser_act", "browser_batch",
         "browser_read", "browser_screenshot", "browser_navigate", "browser_sign_in", "browser_fetch",
-        "browser_search", "browser_repl", "delegate_task", "task_status", "thread_read", "tool_search",
+        "browser_search", "browser_repl", "delegate_task", "task_status", "thread_read", "tool_search", "tool_call",
     ]
     public static let coreTools: [AgentToolDefinition] = allTools.filter { coreToolNames.contains($0.name) }
     public static let compactTools: [AgentToolDefinition] = coreTools
@@ -903,6 +965,7 @@ public actor AgentToolDispatcher {
     private static let spaceSetupGate = "browser_spaces setup"
     /// How much of an outline one answer holds; the rest reads on from `nextOffset`.
     private static let outlineChars = 30_000
+    private static let sharedDeviceController = OhmDeviceController()
     private static let jsonEncoder: JSONEncoder = {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
@@ -968,6 +1031,7 @@ public actor AgentToolDispatcher {
     private var pullRequestWatcherProvider: (@Sendable () async -> OhmPullRequestWatcher?)?
     private var onWatchedJobRegistered: (@Sendable (OhmWatchedJob) async -> Void)?
     private var onWatchedJobUnwatched: (@Sendable (UUID) async -> Void)?
+    private var onDeviceOpened: (@Sendable (String) async -> Void)?
     public private(set) var drivingSession = DrivingSession()
     public private(set) var scopeTaintGate = ScopeTaintGate()
     public private(set) var dispatchGrantGate = DispatchGrantGate()
@@ -1025,6 +1089,7 @@ public actor AgentToolDispatcher {
     }
 
     public func setDeviceController(_ controller: OhmDeviceController?) { ownedDeviceController = controller }
+    public func setOnDeviceOpened(_ handler: (@Sendable (String) async -> Void)?) { onDeviceOpened = handler }
     public func setScheduledTaskStore(_ store: OhmScheduledTaskStore?) { ownedScheduledTaskStore = store }
     public func setScheduledTaskStoreProvider(_ provider: (@Sendable () async -> OhmScheduledTaskStore?)?) {
         scheduledTaskStoreProvider = provider
@@ -1046,9 +1111,7 @@ public actor AgentToolDispatcher {
 
     private func resolvedDeviceController() -> OhmDeviceController {
         if let existing = ownedDeviceController { return existing }
-        let created = OhmDeviceController()
-        ownedDeviceController = created
-        return created
+        return Self.sharedDeviceController
     }
 
     private func resolvedScheduledTaskStore() async -> OhmScheduledTaskStore {
@@ -1188,24 +1251,53 @@ public actor AgentToolDispatcher {
     public func dispatch(
         _ call: AgentToolCall, context: AgentPolicyContext = AgentPolicyContext()
     ) async -> AgentToolResult {
+        var effectiveName = call.name
         do {
             if let allowedToolNames, !allowedToolNames.contains(call.name) {
                 throw AgentDispatchError.unknownTool(call.name)
             }
-            let args = try decodeArguments(call.argumentsJSON)
+            if context.excludedToolNames.contains(call.name) {
+                throw AgentDispatchError.unknownTool(call.name)
+            }
+            var args = try decodeArguments(call.argumentsJSON)
+            if call.name == "tool_call" {
+                let targetName = try Self.string("name", in: args)
+                guard !targetName.isEmpty, targetName != "tool_call" else {
+                    throw AgentDispatchError.invalidArguments(
+                        "tool_call requires a non-empty target 'name' (not 'tool_call').")
+                }
+                if let allowedToolNames, !allowedToolNames.contains(targetName) {
+                    throw AgentDispatchError.unknownTool(targetName)
+                }
+                if context.excludedToolNames.contains(targetName) {
+                    throw AgentDispatchError.unknownTool(targetName)
+                }
+                guard AgentToolCatalog.allTools.contains(where: { $0.name == targetName }) else {
+                    throw AgentDispatchError.unknownTool(targetName)
+                }
+                if let rawArgs = args["arguments"] {
+                    guard let objectArgs = rawArgs as? [String: Any] else {
+                        throw AgentDispatchError.invalidArguments("tool_call 'arguments' must be an object.")
+                    }
+                    args = objectArgs
+                } else {
+                    args = [:]
+                }
+                effectiveName = targetName
+            }
 
-            try enforceTrustDial(toolName: call.name, mode: await context.currentPermissions().mode)
+            try enforceTrustDial(toolName: effectiveName, mode: await context.currentPermissions().mode)
             await configureScopeTaintGate(context: context)
-            try enforcePrivateSpaceReadGate(for: call.name, context: context)
-            try enforceComputerUseGate(for: call.name, context: context)
-            try await enforceDrivingSession(for: call.name, context: context)
+            try enforcePrivateSpaceReadGate(for: effectiveName, context: context)
+            try enforceComputerUseGate(for: effectiveName, context: context)
+            try await enforceDrivingSession(for: effectiveName, context: context)
 
             let reached = ReachedTabs()
             let outcome: Result<String, any Error>
             do {
                 outcome = .success(
                     try await Self.$reachedTabs.withValue(reached) {
-                        try await executeTool(name: call.name, args: args, context: context)
+                        try await executeTool(name: effectiveName, args: args, context: context)
                     })
             } catch {
                 outcome = .failure(error)
@@ -1216,16 +1308,16 @@ public actor AgentToolDispatcher {
             let source = tabIDs.count == 1 ? await describeSource(tabIDs.first) : nil
             do {
                 return AgentToolResult(
-                    callID: call.id, toolName: call.name, isError: false,
+                    callID: call.id, toolName: effectiveName, isError: false,
                     contentJSON: Self.naming(source, in: try outcome.get()), source: source)
             } catch let error where !(error is AgentDispatchError || error is RichToolError) {
                 let message = (error as? LocalizedError)?.errorDescription ?? String(describing: error)
                 return AgentToolResult(
-                    callID: call.id, toolName: call.name, isError: true,
+                    callID: call.id, toolName: effectiveName, isError: true,
                     contentJSON: Self.naming(source, in: OhmJSON.string(["error": message])), source: source)
             }
         } catch RichToolError.stopped(let payload) {
-            return AgentToolResult(callID: call.id, toolName: call.name, isError: true, contentJSON: payload)
+            return AgentToolResult(callID: call.id, toolName: effectiveName, isError: true, contentJSON: payload)
         } catch let error as AgentDispatchError where error == .humanDriving {
             var pausePayload: [String: Any] = [
                 "kind": "human_takeover", "error": "humanDriving", "paused": true,
@@ -1241,11 +1333,12 @@ public actor AgentToolDispatcher {
                 }
             }
             return AgentToolResult(
-                callID: call.id, toolName: call.name, isError: true, contentJSON: OhmJSON.string(pausePayload))
+                callID: call.id, toolName: effectiveName, isError: true, contentJSON: OhmJSON.string(pausePayload))
         } catch {
             let message = (error as? LocalizedError)?.errorDescription ?? String(describing: error)
             return AgentToolResult(
-                callID: call.id, toolName: call.name, isError: true, contentJSON: OhmJSON.string(["error": message]))
+                callID: call.id, toolName: effectiveName, isError: true,
+                contentJSON: OhmJSON.string(["error": message]))
         }
     }
 
@@ -1717,6 +1810,9 @@ public actor AgentToolDispatcher {
         case "tool_search":
             return executeToolSearch(args: args, context: context)
 
+        case "tool_call":
+            throw AgentDispatchError.blockedByPolicy("tool_call cannot be invoked recursively.")
+
         case "vault_new_password":
             guard !context.isPrivateSpace else { throw OhmVaultError.privateSpaceBlocked }
             let (bridge, tabID) = try await tabToUse(from: args, uses: context)
@@ -1787,15 +1883,16 @@ public actor AgentToolDispatcher {
         case "list":
             return try encodeCodable(watcher.pendingJobs(forThread: threadID))
         case "watch":
-            guard let rawPID = Self.intArg(args["pid"]), rawPID > 0 else {
-                throw AgentDispatchError.invalidArguments("watch_job watch requires a positive integer 'pid'")
+            guard let rawPID = Self.intArg(args["pid"]), rawPID > 0, let pid = pid_t(exactly: rawPID) else {
+                throw AgentDispatchError.invalidArguments(
+                    "watch_job watch requires a valid positive 32-bit integer 'pid'")
             }
-            let pid = pid_t(rawPID)
+            let validatedLogPath = try await validateWatchedLogPath(args["logFilePath"] as? String)
             let rawLabel = (args["label"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
             let label = rawLabel?.isEmpty == false ? rawLabel! : "job-\(pid)"
             let awaited = args["awaited"] as? Bool ?? true
             let job = OhmWatchedJob(
-                threadID: threadID, pid: pid, label: label, logFilePath: args["logFilePath"] as? String,
+                threadID: threadID, pid: pid, label: label, logFilePath: validatedLogPath,
                 awaited: awaited, timeoutSeconds: Self.doubleArg(args["timeoutSeconds"]))
             // Register before calling watcher.watch so synchronous already-exited events still match the task ID.
             await onWatchedJobRegistered?(job)
@@ -1809,6 +1906,36 @@ public actor AgentToolDispatcher {
         default:
             throw AgentDispatchError.invalidArguments("Unknown watch_job action '\(action)'")
         }
+    }
+
+    private func validateWatchedLogPath(_ raw: String?) async throws -> String? {
+        let trimmed = Self.trimmed(raw)
+        guard !trimmed.isEmpty else { return nil }
+        guard !trimmed.contains("\0") else {
+            throw AgentDispatchError.invalidArguments("Invalid watch_job logFilePath.")
+        }
+        guard let rootURL = await workspaceService.boundWorkspaceURL,
+            let canonicalRoot = OhmWorkspaceService.canonicalPath(rootURL.path)
+        else {
+            throw AgentDispatchError.blockedByPolicy(
+                "watch_job logFilePath requires an authorized workspace folder.")
+        }
+        let expanded = SubprocessLifecycle.expandingTilde(
+            trimmed, home: FileManager.default.homeDirectoryForCurrentUser.path)
+        let candidate = expanded.hasPrefix("/") ? expanded : canonicalRoot + "/" + expanded
+        let fileURL = URL(fileURLWithPath: candidate)
+        let leaf = fileURL.lastPathComponent
+        guard !leaf.isEmpty, leaf != ".", leaf != ".." else {
+            throw AgentDispatchError.invalidArguments("watch_job logFilePath must name a file inside the workspace.")
+        }
+        let canonicalLog: String? =
+            OhmWorkspaceService.canonicalPath(candidate)
+            ?? OhmWorkspaceService.canonicalPath(fileURL.deletingLastPathComponent().path).map { $0 + "/" + leaf }
+        guard let canonicalLog, OhmWorkspaceService.isInside(canonicalLog, root: canonicalRoot) else {
+            throw AgentDispatchError.blockedByPolicy(
+                "watch_job logFilePath must be inside the authorized workspace folder.")
+        }
+        return canonicalLog
     }
 
     private func executeWatchPullRequest(args: [String: Any], context: AgentPolicyContext) async throws -> String {
@@ -1886,12 +2013,13 @@ public actor AgentToolDispatcher {
                 name: try Self.string("name", in: entry), label: try Self.string("label", in: entry),
                 placeholder: entry["placeholder"] as? String, hint: entry["hint"] as? String,
                 isOptional: entry["isOptional"] as? Bool ?? false,
-                isMultiline: entry["isMultiline"] as? Bool ?? false)
+                isMultiline: entry["isMultiline"] as? Bool ?? false,
+                isSecret: (entry["secret"] as? Bool) ?? (entry["isSecret"] as? Bool) ?? true)
         }
         try EphemeralSecretVault.validateFields(fields)
         let rawDelivery = (args["delivery"] as? String) ?? SecretDeliveryMode.file.rawValue
-        guard let delivery = SecretDeliveryMode(rawValue: rawDelivery) else {
-            throw AgentDispatchError.invalidArguments("delivery must be 'file' or 'secretRef'")
+        guard let delivery = SecretDeliveryMode(rawValue: rawDelivery), delivery == .file else {
+            throw AgentDispatchError.invalidArguments("delivery must be 'file'")
         }
         let ttlSeconds = EphemeralSecretVault.clampedTTL(Self.intArg(args["ttlSeconds"]))
         guard let handler = secretPromptHandler else {
@@ -1901,6 +2029,14 @@ public actor AgentToolDispatcher {
         let request = SecretPromptRequest(
             title: title, reason: reason, fields: fields, delivery: delivery, ttlSeconds: ttlSeconds)
         let response = await waitingForPerson { await handler(request) }
+        guard !Task.isCancelled else { throw AgentDispatchError.sessionStopped }
+        let updatedMode = await context.currentPermissions().mode
+        guard EphemeralSecretVault.isAllowedDelivery(isPrivateSpace: context.isPrivateSpace, mode: updatedMode) else {
+            throw context.isPrivateSpace
+                ? AgentDispatchError.privateSpaceReadBlocked
+                : AgentDispatchError.deniedByTrustDial(
+                    mode: updatedMode, tool: AgentToolCatalog.requestSecretToolName)
+        }
         guard response.approved else {
             throw AgentDispatchError.blockedByPolicy("The person cancelled the secret request.")
         }
@@ -1913,21 +2049,12 @@ public actor AgentToolDispatcher {
             if !value.isEmpty { accepted[field.name] = value }
         }
         let fieldNames = accepted.keys.sorted()
-        switch delivery {
-        case .file:
-            let files = try await secretVault.writeFiles(values: accepted)
-            return OhmJSON.string([
-                "ok": true, "delivery": delivery.rawValue, "files": files, "fields": fieldNames,
-                "note": "Values were written to 0600 temp files and omitted from chat; cleaned up at session end.",
-            ])
-        case .secretRef:
-            let ref = await secretVault.store(values: accepted, ttlSeconds: ttlSeconds)
-            return OhmJSON.string([
-                "ok": true, "delivery": delivery.rawValue, "secretRef": ref, "fields": fieldNames,
-                "ttlSeconds": ttlSeconds, "oneUse": true,
-                "note": "Values stay only in memory under a one-use reference and expire automatically.",
-            ])
-        }
+        let files = try await secretVault.writeFiles(values: accepted, ttlSeconds: ttlSeconds)
+        return OhmJSON.string([
+            "ok": true, "delivery": delivery.rawValue, "files": files, "fields": fieldNames,
+            "ttlSeconds": ttlSeconds,
+            "note": "Values were written to 0600 temp files and omitted from chat; cleaned up at turn end or TTL.",
+        ])
     }
 
     // MARK: - Devices & Schedule
@@ -1947,6 +2074,7 @@ public actor AgentToolDispatcher {
             let id = try Self.string("deviceId", in: args)
             let owner = (args["owner"] as? String) ?? "default"
             let opened = try await devices.openDevice(id: id, owner: owner)
+            await onDeviceOpened?(opened.device.id)
             var payload = OhmJSON.parseObject(try encodeCodable(opened)) ?? [:]
             if args["returnSnapshot"] as? Bool ?? false {
                 let snap = try await devices.snapshot(deviceID: opened.device.id, diffFromPrevious: false)
@@ -2069,8 +2197,9 @@ public actor AgentToolDispatcher {
                 "device_close",
             ])
         let candidates = AgentToolCatalog.allTools.filter { def in
-            guard def.name != "tool_search" else { return false }
+            guard def.name != "tool_search", def.name != "tool_call" else { return false }
             if let allowedToolNames, !allowedToolNames.contains(def.name) { return false }
+            if context.excludedToolNames.contains(def.name) { return false }
             if context.isPrivateSpace && privateBlocked.contains(def.name) { return false }
             return true
         }
@@ -2209,22 +2338,53 @@ public actor AgentToolDispatcher {
         try requireNonPrivate(context)
         let store = await resolvedScheduledTaskStore()
         let action = try Self.string("action", in: args)
+        func requireOwnedTask(_ id: UUID) throws -> OhmScheduledTask {
+            guard let task = store.list().first(where: { $0.id == id }) else {
+                throw AgentDispatchError.invalidArguments("Scheduled task not found: \(id.uuidString)")
+            }
+            if let watcherThreadID, task.boundThreadID != watcherThreadID {
+                throw AgentDispatchError.blockedByPolicy("Scheduled task belongs to another thread.")
+            }
+            return task
+        }
+        func validatedTaskWorkspace(_ raw: String?) async throws -> String? {
+            let trimmed = Self.trimmed(raw)
+            guard !trimmed.isEmpty else { return nil }
+            guard let canonical = OhmWorkspaceService.validatedWorkspaceDirectory(trimmed) else {
+                throw AgentDispatchError.blockedByPolicy("Scheduled task workspacePath is not an authorized folder.")
+            }
+            if let bound = await workspaceService.boundWorkspaceURL,
+                let boundCanonical = OhmWorkspaceService.canonicalPath(bound.path),
+                !OhmWorkspaceService.isInside(canonical, root: boundCanonical)
+            {
+                throw AgentDispatchError.blockedByPolicy(
+                    "Scheduled task workspacePath must be inside the bound workspace.")
+            }
+            return canonical
+        }
         switch action {
-        case "list": return try encodeCodable(store.list())
+        case "list":
+            let all = store.list()
+            return try encodeCodable(
+                watcherThreadID.map { tid in all.filter { $0.boundThreadID == tid } } ?? all)
         case "create":
             let schedule = try Self.parseTaskSchedule(args)
             let sendMode = try Self.parseTaskSendMode(args["sendMode"]) ?? .queue
+            let defaultWorkspace = await workspaceService.boundWorkspaceURL?.path
+            let workspacePath = try await validatedTaskWorkspace(args["workspacePath"] as? String) ?? defaultWorkspace
             let task = try store.create(
                 title: try Self.string("title", in: args), prompt: try Self.string("prompt", in: args),
                 schedule: schedule, enabled: args["enabled"] as? Bool ?? true,
                 boundThreadID: watcherThreadID,
                 freshSession: args["freshSession"] as? Bool ?? true, sendMode: sendMode,
-                workspacePath: args["workspacePath"] as? String, gateScript: args["gateScript"] as? String)
+                workspacePath: workspacePath)
             return try encodeCodable(task)
         case "update":
             let id = try Self.uuidArg("id", in: args)
+            _ = try requireOwnedTask(id)
             let schedule = args["scheduleType"] != nil ? try Self.parseTaskSchedule(args) : nil
             let sendMode = try Self.parseTaskSendMode(args["sendMode"])
+            let validatedWorkspace = try await validatedTaskWorkspace(args["workspacePath"] as? String)
             let task = try store.update(id: id) { t in
                 if let v = args["title"] as? String { t.title = v }
                 if let v = args["prompt"] as? String { t.prompt = v }
@@ -2232,18 +2392,26 @@ public actor AgentToolDispatcher {
                 if let v = args["enabled"] as? Bool { t.enabled = v }
                 if let v = args["freshSession"] as? Bool { t.freshSession = v }
                 if let sendMode { t.sendMode = sendMode }
-                if let v = args["workspacePath"] as? String { t.workspacePath = v }
-                if let v = args["gateScript"] as? String { t.gateScript = v.isEmpty ? nil : v }
+                if let validatedWorkspace { t.workspacePath = validatedWorkspace }
             }
             return try encodeCodable(task)
-        case "pause": return try encodeCodable(try store.pause(id: try Self.uuidArg("id", in: args)))
-        case "resume": return try encodeCodable(try store.resume(id: try Self.uuidArg("id", in: args)))
+        case "pause":
+            let id = try Self.uuidArg("id", in: args)
+            _ = try requireOwnedTask(id)
+            return try encodeCodable(try store.pause(id: id))
+        case "resume":
+            let id = try Self.uuidArg("id", in: args)
+            _ = try requireOwnedTask(id)
+            return try encodeCodable(try store.resume(id: id))
         case "delete":
             let id = try Self.uuidArg("id", in: args)
+            _ = try requireOwnedTask(id)
             try store.delete(id: id)
             return OhmJSON.string(["ok": true, "deleted": id.uuidString])
         case "run_now":
-            let status = try await store.runNow(id: try Self.uuidArg("id", in: args))
+            let id = try Self.uuidArg("id", in: args)
+            _ = try requireOwnedTask(id)
+            let status = try await store.runNow(id: id)
             return OhmJSON.string(["ok": true, "status": status.rawValue])
         default: throw AgentDispatchError.invalidArguments("Unknown schedule_task action '\(action)'")
         }
@@ -3511,7 +3679,7 @@ public actor AgentToolDispatcher {
             "browser_network", "memory_recall", "memory_search", "memory_read",
             "workspace_locate", "workspace_list", "workspace_read",
             "orchestrator_capabilities", "delegate_task", "task_status", "thread_list", "thread_read",
-            "device_list", "device_snapshot", "device_logs", "device_screenshot", "tool_search",
+            "device_list", "tool_search", "tool_call",
         ]
         if !readOnlyTools.contains(toolName) {
             throw AgentDispatchError.deniedByTrustDial(mode: mode, tool: toolName)

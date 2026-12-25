@@ -265,7 +265,7 @@ public enum OhmMCPProtocol {
     /// `tools/call` result for a dispatched tool. Screenshots become a native MCP image block plus a metadata text
     /// block, never base64 stuffed in a string.
     public static func toolCallResult(_ result: AgentToolResult) -> [String: Any] {
-        if !result.isError, result.toolName == "browser_screenshot",
+        if !result.isError, result.toolName == "browser_screenshot" || result.toolName == "device_screenshot",
             var meta = OhmJSON.parseObject(result.contentJSON),
             let image = OhmJSON.extractScreenshotImage(from: &meta)
         {

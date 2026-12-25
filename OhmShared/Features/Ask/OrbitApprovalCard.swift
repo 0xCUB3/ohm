@@ -488,6 +488,11 @@ struct OrbitSecretRequestCard: View {
     let label: String
     let reason: String
     let fields: [Field]
+    var threadTitle: String? = nil
+    var providerName: String? = nil
+    var workspaceName: String? = nil
+    var deliveryDescription: String? = nil
+    var ttlSeconds: Int? = nil
     var url: URL? = nil
     var hasSurface = true
     var accessibilityPrefix = "orbit-ask-secret-request"
@@ -496,6 +501,25 @@ struct OrbitSecretRequestCard: View {
 
     @Environment(\.openURL) private var openURL
     @State private var values: [String: String] = [:]
+
+    private var attributionSummary: String? {
+        var parts: [String] = []
+        for value in [threadTitle, providerName, workspaceName, deliveryDescription] {
+            if let trimmed = value?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty {
+                parts.append(trimmed)
+            }
+        }
+        if let ttlSeconds, ttlSeconds > 0 {
+            let minutes = ttlSeconds / 60
+            let seconds = ttlSeconds % 60
+            if minutes > 0 && seconds == 0 {
+                parts.append("\(minutes)m TTL")
+            } else {
+                parts.append("\(ttlSeconds)s TTL")
+            }
+        }
+        return parts.isEmpty ? nil : parts.joined(separator: " • ")
+    }
 
     private var canSubmit: Bool {
         fields.allSatisfy { field in
@@ -515,6 +539,14 @@ struct OrbitSecretRequestCard: View {
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
+                if let attributionSummary {
+                    Text(verbatim: attributionSummary)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(2)
+                        .truncationMode(.middle)
+                        .accessibilityIdentifier("\(accessibilityPrefix)-attribution")
+                }
             }
 
             if let url {
@@ -541,7 +573,7 @@ struct OrbitSecretRequestCard: View {
                 }
             }
 
-            Text("Sent directly to the tool — never saved to chat history.")
+            Text("Goes straight to the tool. Never saved in the chat.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)

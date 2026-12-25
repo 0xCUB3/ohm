@@ -804,7 +804,7 @@ public actor OhmUnixMCPServer {
             return OhmMCPProtocol.result(id: id, OhmMCPProtocol.resourceTemplatesListResult())
 
         case "tools/call":
-            guard let name = params?["name"] as? String, !name.isEmpty else {
+            guard var name = params?["name"] as? String, !name.isEmpty else {
                 return OhmMCPProtocol.error(id: id, code: -32602, message: "Missing tool name")
             }
             let excluded = await context.excludedToolNamesProvider()
@@ -815,13 +815,32 @@ public actor OhmUnixMCPServer {
                 return OhmMCPProtocol.stoppedReply(id: id, method: method)
             }
             var args = (params?["arguments"] as? [String: Any]) ?? [:]
+            if name == "tool_call" {
+                guard let targetName = args["name"] as? String, !targetName.isEmpty, targetName != "tool_call" else {
+                    return OhmMCPProtocol.error(
+                        id: id, code: -32602, message: "tool_call requires a non-empty target 'name' (not 'tool_call')")
+                }
+                guard context.toolNames.contains(targetName), !excluded.contains(targetName) else {
+                    return OhmMCPProtocol.error(id: id, code: -32601, message: "Tool not found: \(targetName)")
+                }
+                if let rawArgs = args["arguments"] {
+                    guard let objectArgs = rawArgs as? [String: Any] else {
+                        return OhmMCPProtocol.error(
+                            id: id, code: -32602, message: "tool_call 'arguments' must be an object")
+                    }
+                    args = objectArgs
+                } else {
+                    args = [:]
+                }
+                name = targetName
+            }
             // MCP clients get compact JPEG screenshots unless they ask for PNG.
-            if name == "browser_screenshot", args["format"] == nil {
+            if name == "browser_screenshot" || name == "device_screenshot", args["format"] == nil {
                 args["format"] = "jpeg"
             }
             let targetTabID = ((args["tabID"] ?? args["tabId"] ?? args["tab_id"]) as? String).flatMap(
                 UUID.init(uuidString:))
-            let policy = await context.policy(targetTabID: targetTabID)
+            let policy = await context.policy(targetTabID: targetTabID).withExcludedToolNames(excluded)
             let dispatcher = await session.dispatcher(from: context.dispatcherSource)
             if !context.allowWorkspaceTools {
                 await dispatcher.restrictTools(to: context.toolNames)

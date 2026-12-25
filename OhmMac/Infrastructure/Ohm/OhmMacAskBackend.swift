@@ -123,6 +123,11 @@ final class OhmMacAskBackend: BrowserAskBackend {
         get { secretRouter.onChanged }
         set { secretRouter.onChanged = newValue }
     }
+    /// Supplies trusted thread metadata (title, provider, workspace) for `OrbitSecretRequestCard` attribution.
+    var secretAttributionProvider:
+        (@MainActor (_ threadID: UUID) -> (title: String?, providerName: String?, workspaceName: String?))?
+    /// Maps a thread to its hosting browser window ID so `.orbitDeviceDockOpen` targets the right window.
+    var windowIDProvider: (@MainActor (_ threadID: UUID) -> UUID?)?
 
     private var ohmPath: String {
         Bundle.main.bundleURL.appending(path: "Contents/Helpers/ohm").path
@@ -456,7 +461,7 @@ final class OhmMacAskBackend: BrowserAskBackend {
         var sawTerminal = false
         defer {
             if !sawTerminal && !Task.isCancelled { continuation.yield(.stopped) }
-            finish(threadID: request.threadID, turnID: request.turnID, cleanupSecrets: Task.isCancelled)
+            finish(threadID: request.threadID, turnID: request.turnID, cleanupSecrets: true)
         }
         guard canContinue(threadID: request.threadID, turnID: request.turnID, active: false) else { return }
         let origin = browser.memoryOrigin(for: request)
@@ -543,15 +548,21 @@ final class OhmMacAskBackend: BrowserAskBackend {
         var besideCommand = request.command.map { String(prompt.dropFirst($0.count)) }
         guard canContinue(threadID: request.threadID, turnID: request.turnID), browser.allowsMemory(origin.access)
         else { return }
-        if !origin.access.isPrivateSpace, pendingStopHookRetryThreads.remove(request.threadID) == nil {
+        let canRunHooks = !origin.access.isPrivateSpace && browser.trust(of: request.threadID).dial != .look
+        if canRunHooks, pendingStopHookRetryThreads.remove(request.threadID) == nil {
             stopHookRetryCount[request.threadID] = 0
         }
         let hooks = hooksEngine()
-        if !origin.access.isPrivateSpace, needsHandoff, let workspacePath = request.workspacePath {
+        if canRunHooks, needsHandoff, let workspacePath = request.workspacePath {
             let startDecision = await hooks.runHooks(
                 event: .sessionStart, workspacePath: workspacePath, harnessKind: active.transport.kind,
                 payload: ["thread_id": request.threadID.uuidString, "turn_id": request.turnID.uuidString])
             guard canContinue(threadID: request.threadID, turnID: request.turnID) else { return }
+            if !startDecision.allowed {
+                sawTerminal = true
+                continuation.yield(.failed(startDecision.blockReason ?? "Blocked by SessionStart hook."))
+                return
+            }
             if let extra = startDecision.injectedContext {
                 prompt = "\(extra)\n\n\(prompt)"
                 besideCommand = besideCommand.map { "\(extra)\n\n\($0)" }
@@ -560,7 +571,7 @@ final class OhmMacAskBackend: BrowserAskBackend {
                 Self.logger.warning("SessionStart hook: \(failure, privacy: .public)")
             }
         }
-        if !origin.access.isPrivateSpace, !request.prompt.isEmpty {
+        if canRunHooks, !request.prompt.isEmpty {
             let submitDecision = await hooks.runHooks(
                 event: .userPromptSubmit, workspacePath: request.workspacePath, harnessKind: active.transport.kind,
                 payload: [
@@ -688,7 +699,7 @@ final class OhmMacAskBackend: BrowserAskBackend {
                     transport: active.transport, sessionID: active.sessionID,
                     isPrivateSpace: origin.access.isPrivateSpace)
                 if !isSaved { removeSavedSession(for: request.threadID) }
-                if !origin.access.isPrivateSpace {
+                if canRunHooks {
                     let stopDecision = await hooks.runHooks(
                         event: .stop, workspacePath: request.workspacePath, harnessKind: active.transport.kind,
                         payload: ["thread_id": request.threadID.uuidString, "turn_id": request.turnID.uuidString])
@@ -1112,6 +1123,14 @@ final class OhmMacAskBackend: BrowserAskBackend {
                 })
             let host = ThreadHost(hand: hand, dispatcher: dispatcher, server: server, socketDirectory: directory)
             await dispatcher.setOnComputerStopped { [weak hand] in await hand?.stopChat(threadID) }
+            await dispatcher.setOnDeviceOpened { [weak self] deviceID in
+                await MainActor.run {
+                    guard let self else { return }
+                    var userInfo: [AnyHashable: Any] = ["deviceID": deviceID]
+                    if let windowID = self.windowIDProvider?(threadID) { userInfo["windowID"] = windowID }
+                    NotificationCenter.default.post(name: .orbitDeviceDockOpen, object: deviceID, userInfo: userInfo)
+                }
+            }
             await dispatcher.setScheduledTaskStoreProvider { [weak self] in
                 await MainActor.run { self?.scheduledTaskStore() }
             }
@@ -1124,7 +1143,7 @@ final class OhmMacAskBackend: BrowserAskBackend {
                     await MainActor.run { self?.pullRequestWatcher() }
                 },
                 onJobRegistered: { [weak self] job in
-                    guard
+                    guard job.awaited,
                         let lifecycle = await MainActor.run(body: {
                             self?.makeOrchestrationHost?(job.threadID, UUID()) as? any AgentThreadLifecycleHost
                         })
@@ -1298,6 +1317,10 @@ final class OhmMacAskBackend: BrowserAskBackend {
             steerIfRunning: task.sendMode == .auto)
     }
 
+    var pendingSecretRequestsByThread: [UUID: SecretPromptRequest] {
+        secretRouter.pendingRequestsByThread
+    }
+
     func pendingSecretRequest(for threadID: UUID) -> SecretPromptRequest? {
         secretRouter.pendingRequest(for: threadID)
     }
@@ -1310,7 +1333,23 @@ final class OhmMacAskBackend: BrowserAskBackend {
         guard let turnID = threadHosts[threadID]?.activeTurn?.turnID,
             turns.isActive(threadID: threadID, turnID: turnID)
         else { return .cancelled }
-        return await secretRouter.request(request, threadID: threadID, turnID: turnID)
+        let meta = secretAttributionProvider?(threadID)
+        let providerName =
+            meta?.providerName
+            ?? transports[threadID].map { entry in
+                harnesses[entry.providerID]?.displayName ?? entry.providerID
+            }
+        let workspaceName: String?
+        if let provided = meta?.workspaceName {
+            workspaceName = provided
+        } else if let host = threadHosts[threadID] {
+            workspaceName = await host.dispatcher.workspaceService.boundWorkspaceURL?.lastPathComponent
+        } else {
+            workspaceName = nil
+        }
+        let attributed = request.withAttribution(
+            threadTitle: meta?.title, providerName: providerName, workspaceName: workspaceName)
+        return await secretRouter.request(attributed, threadID: threadID, turnID: turnID)
     }
 
     private static func close(_ host: ThreadHost) async {
@@ -1340,7 +1379,8 @@ final class OhmMacAskBackend: BrowserAskBackend {
     }
 }
 
-/// Routes ephemeral `request_secret` prompts through `OrbitSecretRequestCard` without persisting values.
+/// Routes ephemeral `request_secret` prompts to the originating thread's approval dock without
+/// persisting values or popping sheets over unrelated active windows.
 @MainActor
 final class OhmAskSecretRouter {
     // MARK: - Types
@@ -1350,13 +1390,20 @@ final class OhmAskSecretRouter {
         let turnID: UUID
         let request: SecretPromptRequest
         let continuation: CheckedContinuation<SecretPromptResponse, Never>
-        var dismissSheet: (() -> Void)?
     }
 
     // MARK: - Variables
 
     var onChanged: (@MainActor (_ threadID: UUID, _ request: SecretPromptRequest?) -> Void)?
     private var pending: [UUID: Pending] = [:]
+
+    var pendingRequestsByThread: [UUID: SecretPromptRequest] {
+        var result: [UUID: SecretPromptRequest] = [:]
+        for entry in pending.values where result[entry.threadID] == nil {
+            result[entry.threadID] = entry.request
+        }
+        return result
+    }
 
     // MARK: - Actions
 
@@ -1374,43 +1421,8 @@ final class OhmAskSecretRouter {
                     continuation.resume(returning: .cancelled)
                     return
                 }
-                let window = NSApp?.keyWindow ?? NSApp?.mainWindow
-                guard onChanged != nil || window != nil else {
-                    continuation.resume(returning: .cancelled)
-                    return
-                }
-                var entry = Pending(
+                pending[id] = Pending(
                     threadID: threadID, turnID: turnID, request: request, continuation: continuation)
-                if onChanged == nil, let window {
-                    let card = OrbitSecretRequestCard(
-                        label: request.title,
-                        reason: request.reason,
-                        fields: request.fields.map {
-                            OrbitSecretRequestCard.Field(
-                                name: $0.name, label: $0.label, placeholder: $0.placeholder,
-                                secret: true, isOptional: $0.isOptional)
-                        },
-                        hasSurface: false,
-                        onSubmit: { [weak self] values in
-                            self?.answer(requestID: id, values: values, approved: true)
-                        },
-                        onCancel: { [weak self] in
-                            self?.answer(requestID: id, values: [:], approved: false)
-                        }
-                    )
-                    .padding(16)
-                    .frame(width: 420)
-                    let controller = NSHostingController(rootView: card)
-                    let sheet = NSWindow(contentViewController: controller)
-                    sheet.styleMask = [.titled]
-                    sheet.title = request.title
-                    window.beginSheet(sheet)
-                    entry.dismissSheet = { [weak window, weak sheet] in
-                        guard let sheet else { return }
-                        window?.endSheet(sheet)
-                    }
-                }
-                pending[id] = entry
                 onChanged?(threadID, request)
             }
         } onCancel: {
@@ -1436,8 +1448,7 @@ final class OhmAskSecretRouter {
 
     private func resolve(requestID: UUID, response: SecretPromptResponse) {
         guard let entry = pending.removeValue(forKey: requestID) else { return }
-        entry.dismissSheet?()
-        onChanged?(entry.threadID, nil)
+        onChanged?(entry.threadID, pendingRequest(for: entry.threadID))
         entry.continuation.resume(returning: response)
     }
 }
