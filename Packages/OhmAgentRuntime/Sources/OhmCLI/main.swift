@@ -852,7 +852,7 @@ struct OhmCLI {
                 ) { print(outPath) }
             case "close":
                 let id = requireID()
-                await controller.closeDevice(
+                try await controller.closeDevice(
                     id: id, owner: parsed.value("--owner") ?? "cli", forceShutdown: parsed.has("--shutdown"))
                 printJSONOr(asJSON, ["ok": true, "deviceId": id, "shutdown": parsed.has("--shutdown")]) {
                     print("closed \(id)")

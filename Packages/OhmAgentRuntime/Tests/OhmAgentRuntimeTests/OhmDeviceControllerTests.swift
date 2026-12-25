@@ -1,6 +1,7 @@
 import CoreGraphics
 import Darwin
 import Foundation
+import ImageIO
 import Testing
 
 @testable import OhmAgentRuntime
@@ -252,7 +253,7 @@ struct OhmDeviceControllerTests {
         #expect(!afterReap.contains { $0.contains("shutdown") && $0.contains("USER-1") })
 
         #expect(await !controller.hasActiveLease(for: "USER-1"))
-        await controller.closeDevice(id: "USER-1", owner: "chat-2", forceShutdown: true)
+        try await controller.closeDevice(id: "USER-1", owner: "chat-2", forceShutdown: true)
         #expect(await !tracker.commands.contains { $0.contains("shutdown") && $0.contains("USER-1") })
     }
 
@@ -418,7 +419,7 @@ struct OhmDeviceControllerTests {
         #expect(dockAttach.device.id == "SIM-HARMONY" && dockAttach.leaseOwner == "orbit-device-dock")
 
         // Dock detaching or attempting force shutdown must leave Ask's primary lease and device alive.
-        await controller.closeDevice(id: "SIM-HARMONY", owner: "orbit-device-dock", forceShutdown: true)
+        try await controller.closeDevice(id: "SIM-HARMONY", owner: "orbit-device-dock", forceShutdown: true)
         #expect(await controller.hasActiveLease(for: "SIM-HARMONY"))
         #expect(await !tracker.commands.contains { $0.contains("shutdown") && $0.contains("SIM-HARMONY") })
 
@@ -429,7 +430,7 @@ struct OhmDeviceControllerTests {
         #expect(await !tracker.commands.contains { $0.contains("shutdown") && $0.contains("SIM-HARMONY") })
 
         // Closing by the primary owner shuts down the Ohm-booted device.
-        await controller.closeDevice(id: "SIM-HARMONY", owner: "default", forceShutdown: true)
+        try await controller.closeDevice(id: "SIM-HARMONY", owner: "default", forceShutdown: true)
         #expect(await tracker.commands.contains { $0.contains("shutdown") && $0.contains("SIM-HARMONY") })
         #expect(await !controller.hasActiveLease(for: "SIM-HARMONY"))
 
@@ -472,7 +473,7 @@ struct OhmDeviceControllerTests {
         await #expect(throws: OhmDeviceError.self) {
             try await controller.act(deviceID: "LOCKED-SIM", action: .tap(xNorm: 0.5, yNorm: 0.5), owner: "agent-b")
         }
-        await controller.closeDevice(id: "LOCKED-SIM", owner: "agent-b", forceShutdown: true)
+        try await controller.closeDevice(id: "LOCKED-SIM", owner: "agent-b", forceShutdown: true)
         #expect(await !tracker.commands.contains { $0.contains("shutdown") })
         #expect(await controller.hasActiveLease(for: "LOCKED-SIM"))
 
@@ -556,6 +557,245 @@ struct OhmDeviceControllerTests {
         #expect(cmds.contains { $0.suffix(7) == ["input", "swipe", "0", "0", "999", "1999", "0"] })
     }
 
+    // MARK: - Actions - Opus Blocker #1, Idle Timer & W7-Verify Fixes
+
+    @Test("Provides LocalizedError descriptions for all OhmDeviceError cases")
+    func localizedErrorDescriptions() {
+        let cases: [OhmDeviceError] = [
+            .deviceNotFound("D1"), .toolchainUnavailable("no adb"), .bootTimedOut("D1"),
+            .deviceLocked(deviceID: "D1", ownerPID: 42, lockPath: "/tmp/d1.lock"),
+            .commandFailed(command: "simctl", exitCode: 1, stderr: "boom"),
+            .refNotFound(ref: "e1", deviceID: "D1"), .missingTargetCoordinates("tap"),
+            .unsupportedAction(action: "rotate", platform: .ios, reason: "missing"),
+        ]
+        for err in cases {
+            #expect(err.errorDescription == err.description)
+            #expect(!(err.errorDescription ?? "").isEmpty)
+        }
+    }
+
+    @Test("Hands off sole Dock lease to agent, allows viewer actions, and posts didActNotification")
+    func dockHandoffViewerActAndNotification() async throws {
+        let tracker = CommandTracker()
+        let adbOut = "List of devices attached\nemulator-5554 device model:Pixel_8\n"
+        let controller = makeController(
+            fileExists: { $0.hasSuffix("/adb") },
+            runner: { exe, args, _ in
+                await tracker.record([exe] + args)
+                if args == ["devices", "-l"] { return self.output(adbOut) }
+                if args.suffix(2) == ["wm", "size"] { return self.output("Physical size: 1000x2000\n") }
+                return self.output()
+            })
+
+        let dockOpen = try await controller.openOrAttach(
+            id: "emulator-5554", owner: OhmDeviceController.dockViewerOwner, asViewer: true)
+        #expect(dockOpen.leaseOwner == OhmDeviceController.dockViewerOwner)
+
+        let agentOpen = try await controller.openDevice(id: "emulator-5554", owner: "thread:AGENT-1")
+        #expect(agentOpen.leaseOwner == "thread:AGENT-1")
+
+        let acted = TestIDs()
+        let token = NotificationCenter.default.addObserver(
+            forName: OhmDeviceController.didActNotification, object: nil, queue: nil
+        ) { note in
+            if let id = note.object as? String { acted.append(id) }
+        }
+        defer { NotificationCenter.default.removeObserver(token) }
+
+        let dockAct = try await controller.act(
+            deviceID: "emulator-5554", action: .tap(xNorm: 0.5, yNorm: 0.5),
+            owner: OhmDeviceController.dockViewerOwner)
+        let agentAct = try await controller.act(
+            deviceID: "emulator-5554", action: .tap(xNorm: 0.2, yNorm: 0.2), owner: "thread:AGENT-1")
+        #expect(dockAct.ok && agentAct.ok)
+        #expect(acted.values == ["emulator-5554", "emulator-5554"])
+
+        await #expect(throws: OhmDeviceError.self) {
+            try await controller.act(
+                deviceID: "emulator-5554", action: .tap(xNorm: 0.1, yNorm: 0.1), owner: "thread:OTHER")
+        }
+
+        try await controller.closeDevice(
+            id: "emulator-5554", owner: OhmDeviceController.dockViewerOwner, forceShutdown: true)
+        #expect(await controller.hasActiveLease(for: "emulator-5554"))
+    }
+
+    @Test("Idle shutdown timer runs shutdown command without self-cancellation")
+    func idleTimerDoesNotSelfCancel() async throws {
+        let probe = CancellationProbe()
+        let simJSON = """
+            {"devices":{"com.apple.CoreSimulator.SimRuntime.iOS-18-2":[
+              {"udid":"TIMER-SIM","name":"Timer Sim","state":"Shutdown","isAvailable":true}
+            ]}}
+            """
+        let controller = makeController(
+            idleTimeoutSeconds: 0.05,
+            runner: { _, args, _ in
+                if args.contains("shutdown") && args.contains("TIMER-SIM") {
+                    await probe.record(cancelled: Task.isCancelled)
+                }
+                return args.contains("list") ? self.output(simJSON) : self.output()
+            })
+
+        _ = try await controller.openDevice(id: "TIMER-SIM", owner: "agent-t")
+        await controller.releaseLease(deviceID: "TIMER-SIM", owner: "agent-t")
+
+        var sawShutdown = false
+        for _ in 0..<40 {
+            if await probe.shutdownCalled {
+                sawShutdown = true
+                break
+            }
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        #expect(sawShutdown)
+        #expect(await !probe.wasCancelled)
+    }
+
+    @Test("Simulator screenshot writes to unique temp file, never '-', honors format, and cleans up")
+    func simulatorScreenshotUsesTempFile() async throws {
+        let tracker = CommandTracker()
+        let pngData = makeTestImageData(type: "public.png")
+        let jpegData = makeTestImageData(type: "public.jpeg")
+        let simJSON = """
+            {"devices":{"com.apple.CoreSimulator.SimRuntime.iOS-18-2":[
+              {"udid":"SHOT-SIM","name":"Shot Sim","state":"Booted","isAvailable":true}
+            ]}}
+            """
+        let controller = makeController(runner: { exe, args, _ in
+            await tracker.record([exe] + args)
+            if args.contains("list") { return self.output(simJSON) }
+            if args.contains("screenshot"), let outPath = args.last {
+                let bytes = args.contains("--type=jpeg") ? jpegData : pngData
+                try bytes.write(to: URL(fileURLWithPath: outPath))
+            }
+            return self.output()
+        })
+
+        let pngShot = try await controller.screenshot(deviceID: "SHOT-SIM", format: .png)
+        let jpegShot = try await controller.screenshot(deviceID: "SHOT-SIM", format: .jpeg)
+        #expect(pngShot.format == .png && pngShot.mimeType == "image/png" && !pngShot.data.isEmpty)
+        #expect(jpegShot.format == .jpeg && jpegShot.mimeType == "image/jpeg" && !jpegShot.data.isEmpty)
+
+        let shotCommands = await tracker.commands.filter { $0.contains("screenshot") }
+        #expect(shotCommands.count == 2)
+        for cmd in shotCommands {
+            #expect(!cmd.contains("-"))
+            let outPath = try #require(cmd.last)
+            #expect(outPath.contains("ohm-simshot-"))
+            #expect(!FileManager.default.fileExists(atPath: outPath))
+        }
+        #expect(shotCommands[0].contains("--type=png") && shotCommands[1].contains("--type=jpeg"))
+    }
+
+    @Test("Cross-process closeDevice shuts down persisted bootedByOhm lockfile and rejects live flock")
+    func crossProcessClosePersistedLock() async throws {
+        let dir = tempDir()
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let tracker = CommandTracker()
+        let lockProbe = LockProbe()
+        let simJSON = """
+            {"devices":{"com.apple.CoreSimulator.SimRuntime.iOS-18-2":[
+              {"udid":"CLI-SIM","name":"CLI Sim","state":"Booted","isAvailable":true},
+              {"udid":"USER-CLI-SIM","name":"User Sim","state":"Booted","isAvailable":true}
+            ]}}
+            """
+        let controller = makeController(
+            dir: dir, isProcessAlive: { $0 == 9999 }, currentPID: 2002,
+            runner: { exe, args, _ in
+                await tracker.record([exe] + args)
+                if args.contains("shutdown"), let id = args.last {
+                    let lockPath = dir.appendingPathComponent("device-\(id).lock").path
+                    let fd = Darwin.open(lockPath, O_RDWR)
+                    let couldLock = fd >= 0 && testFlock(fd, LOCK_EX | LOCK_NB) == 0
+                    if fd >= 0 {
+                        if couldLock { _ = testFlock(fd, LOCK_UN) }
+                        Darwin.close(fd)
+                    }
+                    await lockProbe.record(fileExists: fd >= 0, lockAcquiredDuringShutdown: couldLock)
+                }
+                return args.contains("list") ? self.output(simJSON) : self.output()
+            })
+
+        let liveURL = await controller.lockFileURL(for: "CLI-SIM")
+        try Data(#"{"pid":9999,"owner":"ohm-app","acquiredAt":0,"bootedByOhm":true}"#.utf8).write(to: liveURL)
+        let liveFD = Darwin.open(liveURL.path, O_RDWR)
+        #expect(liveFD >= 0 && testFlock(liveFD, LOCK_EX | LOCK_NB) == 0)
+        await #expect(
+            throws: OhmDeviceError.deviceLocked(deviceID: "CLI-SIM", ownerPID: 9999, lockPath: liveURL.path)
+        ) {
+            try await controller.closeDevice(id: "CLI-SIM", owner: "cli", forceShutdown: true)
+        }
+        #expect(await !tracker.commands.contains { $0.contains("shutdown") })
+        _ = testFlock(liveFD, LOCK_UN)
+        Darwin.close(liveFD)
+
+        // User-booted persisted lockfile must not shut down.
+        let userURL = await controller.lockFileURL(for: "USER-CLI-SIM")
+        try Data(#"{"pid":4242,"owner":"cli","acquiredAt":0,"bootedByOhm":false}"#.utf8).write(to: userURL)
+        try await controller.closeDevice(id: "USER-CLI-SIM", owner: "cli", forceShutdown: true)
+        #expect(await !tracker.commands.contains { $0.contains("shutdown") && $0.contains("USER-CLI-SIM") })
+
+        // Exited owner with bootedByOhm: true must shut down while holding flock, then unlink lockfile.
+        try Data(#"{"pid":4242,"owner":"cli","acquiredAt":0,"bootedByOhm":true}"#.utf8).write(to: liveURL)
+        try await controller.closeDevice(id: "CLI-SIM", owner: "cli", forceShutdown: true)
+        #expect(await tracker.commands.contains { $0.contains("shutdown") && $0.contains("CLI-SIM") })
+        let probe = await lockProbe.result
+        #expect(probe.fileExists && !probe.lockAcquiredDuringShutdown)
+        #expect(!FileManager.default.fileExists(atPath: liveURL.path))
+    }
+
+    @Test("AgentToolDispatcher derives per-thread device owner and ignores caller-supplied owner")
+    func dispatcherUsesThreadOwner() async throws {
+        let dir = tempDir()
+        let threadID = UUID()
+        let expectedOwner = "thread:\(threadID.uuidString)"
+        let adbOut = "List of devices attached\nemulator-5554 device model:Pixel_8\n"
+        let devices = makeController(
+            dir: dir, fileExists: { $0.hasSuffix("/adb") },
+            runner: { _, args, _ in
+                if args == ["devices", "-l"] { return self.output(adbOut) }
+                if args.suffix(2) == ["wm", "size"] { return self.output("Physical size: 1000x2000\n") }
+                return self.output()
+            })
+        let dispatcher = AgentToolDispatcher(artifactsDirectory: dir, deviceController: devices)
+        await dispatcher.setReactiveWatcherProviders(
+            threadID: threadID, processWatcher: nil, pullRequestWatcher: nil)
+
+        let opened = await dispatcher.dispatch(
+            AgentToolCall(
+                id: "o1", name: "device_open",
+                argumentsJSON: #"{"deviceId":"emulator-5554","owner":"spoofed-owner"}"#))
+        #expect(!opened.isError && opened.contentJSON.contains(expectedOwner))
+
+        let acted = await dispatcher.dispatch(
+            AgentToolCall(
+                id: "a1", name: "device_act",
+                argumentsJSON: #"{"deviceId":"emulator-5554","action":"tap","x":0.5,"y":0.5,"owner":"spoofed-owner"}"#
+            ))
+        #expect(!acted.isError)
+
+        // Even when the caller passes a spoofed owner, device_close uses the thread's deterministic owner.
+        let closed = await dispatcher.dispatch(
+            AgentToolCall(
+                id: "c1", name: "device_close",
+                argumentsJSON: #"{"deviceId":"emulator-5554","owner":"spoofed-owner"}"#))
+        #expect(!closed.isError)
+        #expect(await !devices.hasActiveLease(for: "emulator-5554"))
+    }
+
+    private func makeTestImageData(type uti: String) -> Data {
+        let ctx = CGContext(
+            data: nil, width: 2, height: 2, bitsPerComponent: 8, bytesPerRow: 0,
+            space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+        let image = ctx.makeImage()!
+        let data = NSMutableData()
+        let dest = CGImageDestinationCreateWithData(data, uti as CFString, 1, nil)!
+        CGImageDestinationAddImage(dest, image, nil)
+        CGImageDestinationFinalize(dest)
+        return data as Data
+    }
+
     // MARK: - Actions - Live Smoke Check
 
     @Test("Live simctl list smoke check when Xcode is installed")
@@ -626,4 +866,20 @@ private actor LockProbe {
     func record(fileExists: Bool, lockAcquiredDuringShutdown: Bool) {
         result = (fileExists, lockAcquiredDuringShutdown)
     }
+}
+
+private actor CancellationProbe {
+    var shutdownCalled = false
+    var wasCancelled = false
+    func record(cancelled: Bool) {
+        shutdownCalled = true
+        wasCancelled = cancelled
+    }
+}
+
+private final class TestIDs: @unchecked Sendable {
+    private let lock = NSLock()
+    private var storage: [String] = []
+    var values: [String] { lock.withLock { storage } }
+    func append(_ value: String) { lock.withLock { storage.append(value) } }
 }

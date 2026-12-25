@@ -1738,7 +1738,7 @@ public actor AgentToolDispatcher {
                     includePhysical: Self.flag("includePhysical", args, true)))
         }
         let id = try Self.req("deviceId", args)
-        let owner = (Self.str("owner", args)) ?? "default"
+        let owner = watcherThreadID.map { "thread:\($0.uuidString)" } ?? "default"
         switch name {
         case "device_open":
             let opened = try await devices.openDevice(id: id, owner: owner)
@@ -1755,7 +1755,8 @@ public actor AgentToolDispatcher {
                     deviceID: id, interactiveOnly: Self.flag("interactiveOnly", args),
                     diffFromPrevious: Self.flag("diff", args, true), maxDepth: Self.int("maxDepth", args)))
         case "device_act":
-            return try encodeCodable(try await devices.act(deviceID: id, action: try Self.parseDeviceAction(args)))
+            return try encodeCodable(
+                try await devices.act(deviceID: id, action: try Self.parseDeviceAction(args), owner: owner))
         case "device_logs":
             return try encodeCodable(
                 try await devices.logs(
@@ -1781,7 +1782,7 @@ public actor AgentToolDispatcher {
             return Self.json(out)
         case "device_close":
             let shutdown = Self.flag("shutdown", args)
-            await devices.closeDevice(id: id, owner: owner, forceShutdown: shutdown)
+            try await devices.closeDevice(id: id, owner: owner, forceShutdown: shutdown)
             return Self.json(["ok": true, "deviceId": id, "shutdown": shutdown])
         default: throw AgentDispatchError.unknownTool(name)
         }

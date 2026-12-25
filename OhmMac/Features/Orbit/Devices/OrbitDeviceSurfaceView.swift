@@ -55,6 +55,7 @@ final class OrbitDeviceSurfaceHostView: NSView {
     private var fallbackTask: Task<Void, Never>?
     private var captureGeneration: UInt64 = 0
     private var occlusionObserver: NSObjectProtocol?
+    private var didActObserver: NSObjectProtocol?
     private var dragStart: (point: NSPoint, time: ContinuousClock.Instant)?
     private var currentIntervalNs: UInt64 = 0
     override var acceptsFirstResponder: Bool { true }
@@ -108,24 +109,37 @@ final class OrbitDeviceSurfaceHostView: NSView {
     }
     override func mouseDragged(with event: NSEvent) { noteInteraction() }
     override func viewWillMove(toWindow newWindow: NSWindow?) {
-        occlusionObserver.map(NotificationCenter.default.removeObserver)
-        occlusionObserver = nil
+        detachObservers()
         if newWindow == nil { stopRendering(releaseSurface: true) }
         super.viewWillMove(toWindow: newWindow)
     }
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
+        detachObservers()
         if let window {
             occlusionObserver = NotificationCenter.default.addObserver(
                 forName: NSWindow.didChangeOcclusionStateNotification, object: window, queue: .main
             ) { [weak self] _ in MainActor.assumeIsolated { self?.updateRenderLoop() } }
+            didActObserver = NotificationCenter.default.addObserver(
+                forName: OhmDeviceController.didActNotification, object: nil, queue: .main
+            ) { [weak self] note in
+                let actedID = note.object as? String
+                MainActor.assumeIsolated {
+                    guard let self, self.shouldRender, actedID == self.device?.id else { return }
+                    self.noteInteraction()
+                }
+            }
         }
         updateRenderLoop()
     }
+    private func detachObservers() {
+        occlusionObserver.map(NotificationCenter.default.removeObserver)
+        didActObserver.map(NotificationCenter.default.removeObserver)
+        (occlusionObserver, didActObserver) = (nil, nil)
+    }
     /// Cancels timers, cancels fallback polling, detaches observers, and releases any bound `IOSurface`.
     func tearDown() {
-        occlusionObserver.map(NotificationCenter.default.removeObserver)
-        occlusionObserver = nil
+        detachObservers()
         stopRendering(releaseSurface: true)
         (controller, device, onInputFeedback) = (nil, nil, nil)
     }
@@ -316,7 +330,10 @@ final class OrbitDeviceSurfaceHostView: NSView {
         guard let controller, let deviceID = device?.id else { return }
         let feedback = onInputFeedback
         Task {
-            if let result = try? await controller.act(deviceID: deviceID, action: action), let feedback {
+            if let result = try? await controller.act(
+                deviceID: deviceID, action: action, owner: OrbitDeviceDockView.leaseOwner),
+                let feedback
+            {
                 feedback(result)
             }
         }

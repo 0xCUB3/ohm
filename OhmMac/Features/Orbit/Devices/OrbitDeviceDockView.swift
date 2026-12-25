@@ -6,7 +6,7 @@ import SwiftUI
 struct OrbitDeviceDockView: View {
     // MARK: - Static Variables
 
-    static let leaseOwner = "orbit-device-dock"
+    static let leaseOwner = OhmDeviceController.dockViewerOwner
     private static let orientations: [OhmDeviceOrientation] = [
         .portrait, .landscapeLeft, .portraitUpsideDown, .landscapeRight,
     ]
@@ -181,7 +181,7 @@ struct OrbitDeviceDockView: View {
             }
             if !device.isBooted { bootingName = device.name }
             defer { bootingName = nil }
-            let result = try await controller.openDevice(id: device.id, owner: Self.leaseOwner)
+            let result = try await controller.openOrAttach(id: device.id, owner: Self.leaseOwner, asViewer: true)
             (activeDevice, isOwnedBoot) = (result.device, result.bootedByOhm)
             await refreshDevices(forceRefresh: true)
         }
@@ -190,7 +190,7 @@ struct OrbitDeviceDockView: View {
     private func runAction(_ action: OhmDeviceAction) {
         guard let deviceID = activeDevice?.id else { return }
         perform {
-            let result = try await controller.act(deviceID: deviceID, action: action)
+            let result = try await controller.act(deviceID: deviceID, action: action, owner: Self.leaseOwner)
             if !result.ok, let note = result.note { showStatus(note) }
         }
     }
@@ -207,8 +207,8 @@ struct OrbitDeviceDockView: View {
     }
 
     private func shutdownActiveDevice(_ device: OhmDeviceInfo) {
-        Task {
-            await controller.closeDevice(id: device.id, owner: Self.leaseOwner, forceShutdown: true)
+        perform {
+            try await controller.closeDevice(id: device.id, owner: Self.leaseOwner, forceShutdown: true)
             (activeDevice, isOwnedBoot) = (nil, false)
             await refreshDevices(forceRefresh: true)
         }

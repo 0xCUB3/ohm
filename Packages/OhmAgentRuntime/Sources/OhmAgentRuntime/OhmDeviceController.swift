@@ -131,7 +131,7 @@ public protocol OhmDeviceSurfaceProvider: Sendable {
     func captureIOSurfaceID(for deviceID: String) async -> UInt32?
 }
 
-public enum OhmDeviceError: Error, Sendable, Equatable, CustomStringConvertible {
+public enum OhmDeviceError: Error, LocalizedError, Sendable, Equatable, CustomStringConvertible {
     case deviceNotFound(String)
     case toolchainUnavailable(String)
     case bootTimedOut(String)
@@ -152,6 +152,7 @@ public enum OhmDeviceError: Error, Sendable, Equatable, CustomStringConvertible 
         case .bootTimedOut(let id): "Timed out waiting for device \(id) to finish booting"
         }
     }
+    public var errorDescription: String? { description }
 }
 
 struct OhmCommandOutput: Sendable {
@@ -168,6 +169,11 @@ private struct DeviceLockRecord: Codable, Sendable {
     let pid: Int32
     let owner: String
     let acquiredAt: Date
+    let bootedByOhm: Bool?
+
+    init(pid: Int32, owner: String, acquiredAt: Date, bootedByOhm: Bool? = nil) {
+        (self.pid, self.owner, self.acquiredAt, self.bootedByOhm) = (pid, owner, acquiredAt, bootedByOhm)
+    }
 }
 private struct DeviceLease: Sendable {
     var owners: Set<String>
@@ -404,6 +410,8 @@ public actor OhmDeviceController: OhmDeviceSurfaceProvider {
     // MARK: - Static Variables
 
     public static let shared = OhmDeviceController()
+    public static let dockViewerOwner = "orbit-device-dock"
+    public static let didActNotification = Notification.Name("ohm.device.didAct")
     public static let defaultIdleTimeoutSeconds: TimeInterval = 600
     public static let defaultDiscoveryCacheTTL: TimeInterval = 5
     public static let maxDurationMs = 60_000
@@ -629,6 +637,7 @@ public actor OhmDeviceController: OhmDeviceSurfaceProvider {
     public func openDevice(id: String, owner: String = "default") async throws -> OhmDeviceOpenResult {
         let device = try await requireDevice(id: id, allowCached: false)
         if Self.isUnsupportedPhysicalApple(device) { throw Self.unsupportedOpen(device) }
+        try transferDockLeaseIfSoleOwner(matching: device.id, to: owner)
         let lockPath = try acquireLock(for: device.id, owner: owner)
         cancelIdleShutdown(for: device.id)
         let wasBooted = device.isBooted
@@ -637,6 +646,7 @@ public actor OhmDeviceController: OhmDeviceSurfaceProvider {
             do {
                 opened = try await bootHeadless(device)
                 bootedByOhm.formUnion([opened.id, device.id])
+                persistLockRecord(for: device.id, bootedByOhm: true)
             } catch {
                 releaseLock(for: device.id, owner: owner)
                 throw error
@@ -652,6 +662,24 @@ public actor OhmDeviceController: OhmDeviceSurfaceProvider {
         return OhmDeviceOpenResult(
             device: opened, wasAlreadyBooted: wasBooted, bootedByOhm: bootedByOhm.contains(opened.id),
             leaseOwner: owner, lockFilePath: lockPath, idleTimeoutSeconds: idleTimeoutSeconds)
+    }
+
+    private func transferDockLeaseIfSoleOwner(matching id: String, to newOwner: String) throws {
+        guard newOwner != Self.dockViewerOwner,
+            let (leasedID, lease) = existingLeaseEntry(matching: id),
+            lease.owners == [Self.dockViewerOwner]
+        else { return }
+        let isOwned = bootedByOhm.contains(leasedID) || bootedByOhm.contains(lease.lockKey)
+        for key in Set([leasedID, lease.lockKey, id]) {
+            guard let held = lockFDs[key], held.owner == Self.dockViewerOwner else { continue }
+            let record = DeviceLockRecord(pid: currentPID, owner: newOwner, acquiredAt: now(), bootedByOhm: isOwned)
+            try writeLockRecord(record, to: held.fd)
+            lockFDs[key] = HeldFileLock(fd: held.fd, owner: newOwner, path: held.path)
+        }
+        var updated = lease
+        updated.owners = [newOwner]
+        updated.viewerOwners.insert(Self.dockViewerOwner)
+        activeLeases[leasedID] = updated
     }
 
     public func openOrAttach(
@@ -738,9 +766,12 @@ public actor OhmDeviceController: OhmDeviceSurfaceProvider {
         finishLeaseUpdate(deviceID: key, lease: lease, releasedOwner: removedPrimary ? owner : nil)
     }
 
-    public func closeDevice(id: String, owner: String = "default", forceShutdown: Bool = false) async {
+    public func closeDevice(id: String, owner: String = "default", forceShutdown: Bool = false) async throws {
         let key = leaseKey(matching: id) ?? id
-        guard let lease = activeLeases[key] else { return }
+        guard let lease = activeLeases[key] else {
+            try await closePersistedLockDevice(id: id, owner: owner, forceShutdown: forceShutdown)
+            return
+        }
         let isPrimaryOwner = lease.owners.contains(owner)
         guard isPrimaryOwner || lease.viewerOwners.contains(owner) else { return }
         if !isPrimaryOwner {
@@ -759,6 +790,32 @@ public actor OhmDeviceController: OhmDeviceSurfaceProvider {
             return
         }
         finishLeaseUpdate(deviceID: key, lease: updated, releasedOwner: owner)
+    }
+
+    private func closePersistedLockDevice(id: String, owner: String, forceShutdown: Bool) async throws {
+        let url = lockFileURL(for: id)
+        let fd = Darwin.open(url.path, O_RDWR)
+        guard fd >= 0 else { return }
+        var locked = false
+        defer {
+            if locked { _ = posixFlock(fd, LOCK_UN) }
+            Darwin.close(fd)
+        }
+        guard posixFlock(fd, LOCK_EX | LOCK_NB) == 0 else {
+            throw OhmDeviceError.deviceLocked(deviceID: id, ownerPID: readLock(at: url)?.pid ?? 0, lockPath: url.path)
+        }
+        locked = true
+        guard let record = readLock(at: url) else {
+            try? FileManager.default.removeItem(at: url)
+            return
+        }
+        guard record.pid == currentPID || !isProcessAlive(record.pid) else {
+            throw OhmDeviceError.deviceLocked(deviceID: id, ownerPID: record.pid, lockPath: url.path)
+        }
+        guard record.bootedByOhm == true, forceShutdown || record.owner == owner else { return }
+        if let device = try? await requireDevice(id: id) { await shutdownDevice(device) }
+        clearDeviceState(id: id, lockKey: id)
+        try? FileManager.default.removeItem(at: url)
     }
 
     public func reapIdleDevices() async {
@@ -814,12 +871,24 @@ public actor OhmDeviceController: OhmDeviceSurfaceProvider {
         {
             throw fail(e.pid, unlock: true)
         }
-        let data = try JSONEncoder().encode(DeviceLockRecord(pid: currentPID, owner: owner, acquiredAt: now()))
+        let record = DeviceLockRecord(
+            pid: currentPID, owner: owner, acquiredAt: now(), bootedByOhm: bootedByOhm.contains(deviceID))
+        try writeLockRecord(record, to: fd)
+        lockFDs[deviceID] = HeldFileLock(fd: fd, owner: owner, path: url.path)
+        return url.path
+    }
+
+    private func writeLockRecord(_ record: DeviceLockRecord, to fd: Int32) throws {
+        let data = try JSONEncoder().encode(record)
         _ = Darwin.ftruncate(fd, 0)
         _ = Darwin.lseek(fd, 0, SEEK_SET)
         _ = PrivateFile.writeAll(data, to: fd)
-        lockFDs[deviceID] = HeldFileLock(fd: fd, owner: owner, path: url.path)
-        return url.path
+    }
+
+    private func persistLockRecord(for key: String, bootedByOhm owned: Bool) {
+        guard let held = lockFDs[key] else { return }
+        let record = DeviceLockRecord(pid: currentPID, owner: held.owner, acquiredAt: now(), bootedByOhm: owned)
+        try? writeLockRecord(record, to: held.fd)
     }
 
     func releaseLock(for deviceID: String, owner: String? = nil) {
@@ -850,7 +919,8 @@ public actor OhmDeviceController: OhmDeviceSurfaceProvider {
     ) async throws -> OhmDeviceScreenshotResult {
         let device = try await requireDevice(id: deviceID)
         let scaled = await ScreenshotScaler.encode(
-            try await captureRawPNG(device), maxDimension: maxWidth, format: format, jpegQuality: jpegQuality)
+            try await captureRawImage(device, format: format), maxDimension: maxWidth, format: format,
+            jpegQuality: jpegQuality)
         let props = CGImageSourceCreateWithData(scaled.data as CFData, nil).flatMap {
             CGImageSourceCopyPropertiesAtIndex($0, 0, nil) as? [CFString: Any]
         }
@@ -880,7 +950,7 @@ public actor OhmDeviceController: OhmDeviceSurfaceProvider {
     }
 
     public func captureFrame(for deviceID: String) async throws -> CGImage? {
-        let data = try await captureRawPNG(try await requireDevice(id: deviceID))
+        let data = try await captureRawImage(try await requireDevice(id: deviceID), format: .png)
         return CGImageSourceCreateWithData(data as CFData, nil).flatMap { CGImageSourceCreateImageAtIndex($0, 0, nil) }
     }
 
@@ -953,15 +1023,22 @@ public actor OhmDeviceController: OhmDeviceSurfaceProvider {
             )
         }
         try ensureLeaseForAction(device: device, owner: owner)
-        if device.platform.isAndroid { return try await actAndroid(device: device, action: action) }
-        if device.platform.isAppleSimulator { return try await actAppleSimulator(device: device, action: action) }
-        throw Self.unsupported(
-            action.actionName, device.platform, "Physical iOS device control requires an active CoreDevice tunnel")
+        let result: OhmDeviceActionResult
+        if device.platform.isAndroid {
+            result = try await actAndroid(device: device, action: action)
+        } else if device.platform.isAppleSimulator {
+            result = try await actAppleSimulator(device: device, action: action)
+        } else {
+            throw Self.unsupported(
+                action.actionName, device.platform, "Physical iOS device control requires an active CoreDevice tunnel")
+        }
+        if result.ok { NotificationCenter.default.post(name: Self.didActNotification, object: device.id) }
+        return result
     }
 
     private func ensureLeaseForAction(device: OhmDeviceInfo, owner: String) throws {
         if let lease = activeLeases[device.id] {
-            if lease.owners.contains(owner) {
+            if lease.owners.contains(owner) || (!lease.owners.isEmpty && lease.viewerOwners.contains(owner)) {
                 cancelIdleShutdown(for: device.id)
                 return
             }
@@ -972,6 +1049,7 @@ public actor OhmDeviceController: OhmDeviceSurfaceProvider {
             }
             let lockPath = try acquireLock(for: lease.lockKey, owner: owner)
             cancelIdleShutdown(for: device.id)
+            activeLeases[device.id]?.viewerOwners.remove(owner)
             activeLeases[device.id]?.owners.insert(owner)
             activeLeases[device.id]?.lockPath = lockPath
             activeLeases[device.id]?.lastReleasedAt = nil
@@ -1363,13 +1441,23 @@ public actor OhmDeviceController: OhmDeviceSurfaceProvider {
         }
     }
 
-    private func captureRawPNG(_ device: OhmDeviceInfo) async throws -> Data {
+    private func captureRawImage(_ device: OhmDeviceInfo, format: ScreenshotFormat = .png) async throws -> Data {
         if Self.isUnsupportedPhysicalApple(device) {
             throw Self.unsupported("screenshot", device.platform, "Physical capture requires active tunnel")
         }
         if device.platform.isAndroid { return try await runADB(device, ["exec-out", "screencap", "-p"]).stdout }
         if device.platform.isAppleSimulator {
-            return try await runSimctl(["io", device.udid ?? device.id, "screenshot", "--type=png", "-"]).stdout
+            let ext = format == .jpeg ? "jpg" : "png"
+            let simType = format == .jpeg ? "jpeg" : "png"
+            let tmpURL = FileManager.default.temporaryDirectory
+                .appendingPathComponent("ohm-simshot-\(UUID().uuidString).\(ext)")
+            defer { try? FileManager.default.removeItem(at: tmpURL) }
+            _ = try await runSimctl(["io", device.udid ?? device.id, "screenshot", "--type=\(simType)", tmpURL.path])
+            guard let data = try? Data(contentsOf: tmpURL), !data.isEmpty else {
+                throw OhmDeviceError.commandFailed(
+                    command: "simctl io screenshot", exitCode: 1, stderr: "Simulator screenshot file was empty")
+            }
+            return data
         }
         throw Self.unsupported("screenshot", device.platform, "Physical capture requires active tunnel")
     }
@@ -1439,8 +1527,14 @@ public actor OhmDeviceController: OhmDeviceSurfaceProvider {
         let delay = max(0, idleTimeoutSeconds)
         idleShutdownTasks[deviceID] = Task { [weak self] in
             if delay > 0 { try? await Task.sleep(for: .seconds(delay)) }
-            if !Task.isCancelled { await self?.reapIdleDevices() }
+            await self?.reapIdleDeviceFromTimer(for: deviceID)
         }
+    }
+    private func reapIdleDeviceFromTimer(for deviceID: String) async {
+        // Detach before reaping so shutdownIdleDevice's cancelIdleShutdown never cancels this running task.
+        guard !Task.isCancelled else { return }
+        idleShutdownTasks.removeValue(forKey: deviceID)
+        await reapIdleDevices()
     }
     private func cancelIdleShutdown(for deviceID: String) { idleShutdownTasks.removeValue(forKey: deviceID)?.cancel() }
     private static func isUnsupportedPhysicalApple(_ device: OhmDeviceInfo) -> Bool {
