@@ -22,13 +22,20 @@ enum BrowserHostedWebNotificationContentBridge {
         source: source
     )
 
+    private static let sharedPageScript = WKUserScript(
+        source: relay.sharedPageBodySource(),
+        injectionTime: .atDocumentStart,
+        forMainFrameOnly: relay.forMainFrameOnly,
+        in: .page
+    )
+
     // MARK: - Actions
 
     static func install(
         in userContentController: WKUserContentController,
         receive: @escaping @MainActor (WKScriptMessage) -> Void
     ) -> BrowserScriptMessageProxy {
-        relay.install(in: userContentController, receive: receive)
+        relay.install(in: userContentController, sharedPageScript: sharedPageScript, receive: receive)
     }
 
     static func relaySource(handshakeNonce: String) -> String {
@@ -42,9 +49,9 @@ enum BrowserHostedWebNotificationContentBridge {
     static let source = #"""
         (() => {
           "use strict";
+          __OHM_RELAY_PAGE_HANDSHAKE__
           if (!globalThis.isSecureContext) return;
 
-          __OHM_RELAY_PAGE_HANDSHAKE__
           const instances = new Map();
           const identifiers = new WeakMap();
           const eventHandlers = new WeakMap();

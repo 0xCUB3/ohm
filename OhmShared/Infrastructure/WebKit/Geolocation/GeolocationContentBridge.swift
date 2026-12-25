@@ -23,13 +23,20 @@ enum BrowserGeolocationContentBridge {
         source: source
     )
 
+    private static let sharedPageScript = WKUserScript(
+        source: relay.sharedPageBodySource(),
+        injectionTime: .atDocumentStart,
+        forMainFrameOnly: relay.forMainFrameOnly,
+        in: .page
+    )
+
     // MARK: - Actions
 
     static func install(
         in userContentController: WKUserContentController,
         receive: @escaping @MainActor (WKScriptMessage) -> Void
     ) -> BrowserScriptMessageProxy {
-        relay.install(in: userContentController, receive: receive)
+        relay.install(in: userContentController, sharedPageScript: sharedPageScript, receive: receive)
     }
 
     static func relaySource(handshakeNonce: String) -> String {
@@ -43,6 +50,7 @@ enum BrowserGeolocationContentBridge {
     static let source = #"""
         (() => {
           "use strict";
+          __OHM_RELAY_PAGE_HANDSHAKE__
           if (!globalThis.isSecureContext) return;
           const geoProto = globalThis.Geolocation?.prototype;
           if (!geoProto) return;
@@ -53,7 +61,6 @@ enum BrowserGeolocationContentBridge {
               || typeof nativeWatch?.value !== "function"
               || typeof nativeClear?.value !== "function") return;
 
-          __OHM_RELAY_PAGE_HANDSHAKE__
           const documentIdentifier = randomName();
           const pending = new Map();
           const watches = new Map();

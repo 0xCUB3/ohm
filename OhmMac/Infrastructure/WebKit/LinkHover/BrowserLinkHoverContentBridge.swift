@@ -75,17 +75,20 @@ enum BrowserLinkHoverContentBridge {
           };
           // While a link is hovered, a change anywhere in the document may move
           // it from under the pointer. The first change stops the observer and
-          // one hit test follows a moment later, which watches again, so a page
-          // that rebuilds its DOM every frame costs one record batch and one
-          // layout read per interval rather than per frame.
-          let watching = false, recheck = 0;
+          // schedules a hit test with backoff (100ms -> 500ms -> stop) until the
+          // next pointermove or scroll, so resting over a link during heavy DOM
+          // churn does not force layout every 100ms.
+          const recheckDelays = [100, 500];
+          let watching = false, recheck = 0, unchangedHits = 0, mutationRecheck = false;
           const observer = new MutationObserver(() => {
             unwatch();
-            if (!recheck) recheck = setTimeout(() => { recheck = 0; schedule(); }, 100);
+            if (recheck || unchangedHits >= recheckDelays.length) return;
+            const delay = recheckDelays[unchangedHits];
+            recheck = setTimeout(() => { recheck = 0; mutationRecheck = true; schedule(); }, delay);
           });
           const watch = () => {
             const link = currentLink();
-            if (watching || !link) return;
+            if (watching || !link || unchangedHits >= recheckDelays.length) return;
             watching = true;
             const config = { subtree: true, childList: true, attributes: true,
               attributeFilter: ["href", "style", "class", "hidden"] };
@@ -98,10 +101,15 @@ enum BrowserLinkHoverContentBridge {
             watching = false;
             observer.disconnect();
           };
-          const update = (next) => {
+          const update = (next, fromMutation = false) => {
             const link = currentLink();
             const value = destination(next);
-            if (next === link && value === href) { watch(); return; }
+            if (next === link && value === href) {
+              if (fromMutation) unchangedHits++;
+              watch();
+              return;
+            }
+            unchangedHits = 0;
             unwatch();
             clearTimeout(recheck);
             recheck = 0;
@@ -115,16 +123,20 @@ enum BrowserLinkHoverContentBridge {
             scheduled = true;
             requestAnimationFrame(() => {
               scheduled = false;
-              update(atPoint());
+              const fromMutation = mutationRecheck;
+              mutationRecheck = false;
+              update(atPoint(), fromMutation);
             });
           };
-          const clear = () => { point = null; lastTarget = null; update(null); };
+          const clear = () => { unchangedHits = 0; mutationRecheck = false; point = null; lastTarget = null; update(null); };
           globalThis.__ohmLinkHover = {
             retire: (expectedDocument, expectedSequence) => {
               if (expectedDocument !== documentID || expectedSequence !== sequence) return;
               unwatch();
               clearTimeout(recheck);
               recheck = 0;
+              unchangedHits = 0;
+              mutationRecheck = false;
               point = null;
               lastTarget = null;
               linkRef = null;
@@ -141,24 +153,35 @@ enum BrowserLinkHoverContentBridge {
           };
           addEventListener("pointerover", event => {
             if (!event.isTrusted || event.pointerType !== "mouse" || event.buttons) return;
+            unchangedHits = 0;
             point = { x: event.clientX, y: event.clientY };
             lastTarget = event.target ? new WeakRef(event.target) : null;
             const next = anchor(event.composedPath());
             if (next !== currentLink()) update(next);
+            else watch();
           }, options);
           addEventListener("pointermove", event => {
             if (!event.isTrusted || event.pointerType !== "mouse" || event.buttons) return;
             point = { x: event.clientX, y: event.clientY };
             const target = event.target;
-            if (target && target === lastTarget?.deref()) return;
+            if (target && target === lastTarget?.deref()) {
+              if (unchangedHits > 0 || (!watching && currentLink())) {
+                unchangedHits = 0;
+                watch();
+              }
+              return;
+            }
+            unchangedHits = 0;
             lastTarget = target ? new WeakRef(target) : null;
             // Reading the composed path is cheap; DOM hit tests happen only
             // after a layout change or before publishing a delayed preview.
             const next = anchor(event.composedPath());
             if (next !== currentLink()) update(next);
+            else watch();
           }, options);
           addEventListener("pointerout", event => {
             if (!event.isTrusted || event.pointerType !== "mouse") return;
+            unchangedHits = 0;
             lastTarget = null;
             const next = event.relatedTarget instanceof Element
               ? event.relatedTarget.closest("a[href], area[href]") : null;
@@ -168,6 +191,8 @@ enum BrowserLinkHoverContentBridge {
           // What the pointer rests on is looked up once the page stands still: a
           // lookup during a scroll costs each of its frames a layout.
           const moved = () => {
+            unchangedHits = 0;
+            mutationRecheck = false;
             update(null);
             clearTimeout(recheck);
             recheck = point ? setTimeout(() => { recheck = 0; schedule(); }, 100) : 0;

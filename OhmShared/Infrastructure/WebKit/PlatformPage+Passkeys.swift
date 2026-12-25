@@ -46,6 +46,12 @@ struct PasskeyRefusal: Sendable {
 // MARK: - Actions - Passkeys
 
 extension BrowserPlatformPage {
+    private static let sharedWebAuthnPageScript = WKUserScript(
+        source: ProbeScript.webAuthnMainWorldSharedBodyScript,
+        injectionTime: .atDocumentStart,
+        forMainFrameOnly: true,
+        in: .page)
+
     /// Puts Ohm's passkeys behind `CredentialsContainer.prototype` via an
     /// isolated-world relay in `WKContentWorld.ohm`, keeping `.page` free of
     /// Ohm message handlers and globals.
@@ -63,10 +69,11 @@ extension BrowserPlatformPage {
                 in: .ohm))
         controller.addUserScript(
             WKUserScript(
-                source: ProbeScript.webAuthnMainWorldRelayBridgeScript(channelNonce: channelNonce),
+                source: ProbeScript.webAuthnMainWorldHandshakePreamble(channelNonce: channelNonce),
                 injectionTime: .atDocumentStart,
                 forMainFrameOnly: true,
                 in: .page))
+        controller.addUserScript(sharedWebAuthnPageScript)
         return proxy
     }
 

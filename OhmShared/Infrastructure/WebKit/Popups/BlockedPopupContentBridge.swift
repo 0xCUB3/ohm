@@ -20,13 +20,20 @@ enum BrowserBlockedPopupContentBridge {
         source: source
     )
 
+    private static let sharedPageScript = WKUserScript(
+        source: relay.sharedPageBodySource(),
+        injectionTime: .atDocumentStart,
+        forMainFrameOnly: relay.forMainFrameOnly,
+        in: .page
+    )
+
     // MARK: - Actions
 
     static func install(
         in userContentController: WKUserContentController,
         receive: @escaping @MainActor (WKScriptMessage) -> Void
     ) -> BrowserScriptMessageProxy {
-        relay.install(in: userContentController, receive: receive)
+        relay.install(in: userContentController, sharedPageScript: sharedPageScript, receive: receive)
     }
 
     static func relaySource(handshakeNonce: String) -> String {
@@ -44,13 +51,13 @@ enum BrowserBlockedPopupContentBridge {
     static let source = #"""
         (() => {
           "use strict";
+          __OHM_RELAY_PAGE_HANDSHAKE__
           const descriptor = Object.getOwnPropertyDescriptor(globalThis, "open");
           const nativeOpen = descriptor?.value;
           if (typeof nativeOpen !== "function" || !descriptor || !("value" in descriptor)) {
             return;
           }
 
-          __OHM_RELAY_PAGE_HANDSHAKE__
           const documentIdentifier = randomName();
           let didReport = false;
           startRelay();

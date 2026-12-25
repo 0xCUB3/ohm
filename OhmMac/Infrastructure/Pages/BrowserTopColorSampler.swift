@@ -10,7 +10,11 @@ final class BrowserTopColorSampler {
     /// Cached top color entry; stores `nil` for sites with no uniform color.
     private final class Entry {
         let color: NSColor?
-        init(_ color: NSColor?) { self.color = color }
+        let sampledAt: ContinuousClock.Instant
+        init(_ color: NSColor?, sampledAt: ContinuousClock.Instant = .now) {
+            self.color = color
+            self.sampledAt = sampledAt
+        }
     }
 
     // MARK: - Static Variables
@@ -21,6 +25,8 @@ final class BrowserTopColorSampler {
     private static let tolerance = 10
     /// A page settles this long after it finishes loading or moves within itself.
     private static let settling: Duration = .milliseconds(250)
+    /// How long a sampled host color stays fresh enough to skip another GPU snapshot readback.
+    private static let freshWindow: Duration = .seconds(30)
     /// The last color of each site a page of this launch showed. Never saved,
     /// and automatically purged by the OS under memory pressure.
     private static let colors: NSCache<NSString, Entry> = {
@@ -58,10 +64,14 @@ final class BrowserTopColorSampler {
     }
 
     /// The document drew for the first time.
-    func painted() { sample(after: .zero) }
+    func painted() {
+        if useThemeColorIfAvailable() { return }
+        sample(after: .zero)
+    }
 
     /// The document finished loading, or moved within itself.
     func settled() {
+        if useThemeColorIfAvailable() { return }
         if let site, site == sampledHost, Self.colors.object(forKey: site as NSString) != nil {
             return
         }
@@ -69,6 +79,13 @@ final class BrowserTopColorSampler {
     }
 
     // MARK: - Actions - Sampling
+
+    private func useThemeColorIfAvailable() -> Bool {
+        guard let themeColor = page?.themeColor else { return false }
+        if let site { sampledHost = site }
+        receive(themeColor)
+        return true
+    }
 
     private func sample(after delay: Duration) {
         sampling?.cancel()
@@ -79,6 +96,14 @@ final class BrowserTopColorSampler {
                 (page.nativeView as? BrowserDesktopWebView)?.isBackSwiping != true,
                 page.nativeView.bounds.width > 1
             else { return }
+            if self.useThemeColorIfAvailable() { return }
+            if let site = self.site, site == self.sampledHost,
+                let entry = Self.colors.object(forKey: site as NSString),
+                entry.sampledAt.duration(to: .now) < Self.freshWindow
+            {
+                self.receive(entry.color)
+                return
+            }
             let top = CGRect(x: 0, y: 0, width: page.nativeView.bounds.width, height: 1)
             let image = await withCheckedContinuation { done in
                 page.takePicture(area: top, width: CGFloat(Self.samples)) { done.resume(returning: $0) }

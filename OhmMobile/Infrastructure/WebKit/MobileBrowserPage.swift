@@ -407,9 +407,16 @@ final class MobileBrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
         _ action: @escaping @MainActor (MobileBrowserPage, WKWebView) -> Void
     ) -> NSKeyValueObservation {
         webView.observe(keyPath, options: options) { [weak self] webView, _ in
-            Task { @MainActor in
-                guard let self else { return }
-                action(self, webView)
+            if Thread.isMainThread {
+                MainActor.assumeIsolated {
+                    guard let self else { return }
+                    action(self, webView)
+                }
+            } else {
+                Task { @MainActor [weak self] in
+                    guard let self else { return }
+                    action(self, webView)
+                }
             }
         }
     }
@@ -432,7 +439,16 @@ final class MobileBrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
                 page.refreshNavigationState()
                 page.reporter.titleChanged()
             },
-            observe(\.estimatedProgress, options: [.initial, .new]) { $0.estimatedProgress = $1.estimatedProgress },
+            observe(\.estimatedProgress, options: [.initial, .new]) { page, webView in
+                let progress = webView.estimatedProgress
+                let isEndpoint = progress <= 0 || progress >= 1
+                if isEndpoint {
+                    guard page.estimatedProgress != progress else { return }
+                } else if abs(progress - page.estimatedProgress) < 0.01 {
+                    return
+                }
+                page.estimatedProgress = progress
+            },
             observe(\.isLoading, options: [.initial, .new]) { page, webView in
                 page.refreshNavigationState()
                 page.refreshMediaActivity()

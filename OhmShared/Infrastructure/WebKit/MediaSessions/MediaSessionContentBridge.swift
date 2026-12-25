@@ -263,9 +263,7 @@ enum BrowserMediaSessionContentBridge {
             if (discoveryTimer === null) discoveryTimer = setTimeout(() => { flushDiscovery(); if (knownElements.size || qualifiedElements.size) schedule(); }, 100);
           };
           const observer = new MutationObserver(records => { for (const r of records) for (const n of r.addedNodes) queueDiscovery(n); schedule(); });
-          if (document.readyState !== "loading") discover(document);
           syncObservation(); listenMedia(document);
-          for (const type of ["DOMContentLoaded", "load"]) addEventListener(type, () => queueDiscovery(document), { once: true, passive: true });
           const observeInteraction = event => {
             if (!event.isTrusted || (event.type === "keydown" && !activationKeys.has(event.key))) return;
             const path = event.composedPath();
@@ -288,7 +286,7 @@ enum BrowserMediaSessionContentBridge {
           startRelay(message => {
             if (!message || typeof message !== "object") return;
             if (message.command === "activate") { if (documentIdentifier !== message.documentIdentifier) { documentIdentifier = message.documentIdentifier; sequence = 0; } pageActive = true; post({}); return; }
-            if (message.command === "emit") { post({}); return; }
+            if (message.command === "emit") { if (!knownElements.size) discover(document); post({}); return; }
             if (message.documentIdentifier !== documentIdentifier || !pageActive || (message.command !== "perform" && message.command !== "setMuted")) return;
             const players = syncPlayers();
             if (message.command === "perform") {

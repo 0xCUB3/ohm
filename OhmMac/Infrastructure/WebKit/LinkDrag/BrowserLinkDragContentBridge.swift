@@ -36,11 +36,16 @@ enum BrowserLinkDragContentBridge {
           "use strict";
           if (globalThis.__ohmLinkDrag) return;
           const documentID = `${Date.now()}-${Math.random()}`;
-          let enabled = null, down = null, active = false, suppressClick = false;
+          let enabled = null, down = null, active = false, suppressClick = false, didSignalReady = false;
           const post = (phase, fields = {}) => {
             try { webkit.messageHandlers.ohmLinkDrag.postMessage({
               version: 1, document: documentID, phase, ...fields
             }); } catch (_) {}
+          };
+          const ensureReady = () => {
+            if (didSignalReady) return;
+            didSignalReady = true;
+            post('ready');
           };
           const destination = link => {
             try {
@@ -59,12 +64,19 @@ enum BrowserLinkDragContentBridge {
             return event.composedPath().find(isAnchor) || null;
           };
           globalThis.__ohmLinkDrag = {
-            configure: (value, available) => { enabled = available ? value === true : null; }
+            configure: (value, available) => {
+              enabled = available ? value === true : null;
+              didSignalReady = true;
+            }
           };
+          addEventListener('pointerover', event => {
+            if (didSignalReady || !event.isTrusted || event.pointerType !== 'mouse') return;
+            if (draggedLink(event)) ensureReady();
+          }, { capture: true, passive: true });
           addEventListener('mousedown', event => {
             if (!event.isTrusted || event.button !== 0) return;
             down = null; active = false; suppressClick = false;
-            if (enabled === null || event.metaKey || event.ctrlKey) return;
+            if (event.metaKey || event.ctrlKey) return;
             const path = event.composedPath();
             // Linked images retain WebKit's image drag, as do selections and editors.
             if (path.some(node => node.nodeType === 1 &&
@@ -74,18 +86,22 @@ enum BrowserLinkDragContentBridge {
             const link = path.find(isAnchor);
             if (!link || link.hasAttribute('download')) return;
             const href = destination(link);
-            if (!href || (enabled === event.altKey)) return;
-            down = { linkRef: new WeakRef(link), href, x: event.clientX, y: event.clientY };
+            if (!href) return;
+            ensureReady();
+            if (enabled !== null && enabled === event.altKey) return;
+            down = { linkRef: new WeakRef(link), href, x: event.clientX, y: event.clientY, altKey: event.altKey };
           }, { capture: true, passive: true });
           addEventListener('dragstart', event => {
             if (!event.isTrusted) return;
             const downLink = down?.linkRef?.deref() ?? null;
-            if (down && downLink && downLink.isConnected && destination(downLink) === down.href &&
+            if (down && enabled !== null && enabled !== down.altKey &&
+                downLink && downLink.isConnected && destination(downLink) === down.href &&
                 !(event.target instanceof HTMLImageElement) && getSelection()?.isCollapsed) {
               // Cancel only the chosen link's native URL drag, before AppKit starts it.
               event.preventDefault();
               if (active) return;
               active = true; suppressClick = true;
+              ensureReady();
               post('begin', { href: down.href, label: (downLink.textContent || '').trim().slice(0, 160),
                 deltaX: event.clientX - down.x, deltaY: event.clientY - down.y });
               return;
@@ -102,11 +118,13 @@ enum BrowserLinkDragContentBridge {
             event.preventDefault();
             event.stopImmediatePropagation();
           }, { capture: true, passive: false });
-          addEventListener('pagehide', () => { post('retire'); down = null; active = false; },
-            { capture: true, passive: true });
-          addEventListener('pageshow', event => { if (event.persisted) post('ready'); },
-            { capture: true, passive: true });
-          post('ready');
+          addEventListener('pagehide', () => {
+            if (didSignalReady || active) post('retire');
+            didSignalReady = false; down = null; active = false;
+          }, { capture: true, passive: true });
+          addEventListener('pageshow', event => {
+            if (event.persisted) { didSignalReady = false; enabled = null; }
+          }, { capture: true, passive: true });
         })();
         """#
 }

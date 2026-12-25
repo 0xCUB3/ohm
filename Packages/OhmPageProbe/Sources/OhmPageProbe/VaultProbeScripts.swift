@@ -322,9 +322,13 @@ extension ProbeScript {
     /// prototype-linked `PublicKeyCredential` and `AuthenticatorAssertionResponse` /
     /// `AuthenticatorAttestationResponse` objects and delegates transport to `sendPayload`
     /// without exposing `globalThis.__ohm*` globals.
-    private static func webAuthnOverrideBody(transportSetupJS: String) -> String {
+    private static func webAuthnOverrideBody(
+        initSetupJS: String = "",
+        transportSetupJS: String
+    ) -> String {
         """
             (() => {
+            \(initSetupJS)
             if (!navigator.credentials) return;
             const credsProto = globalThis.CredentialsContainer?.prototype;
             const getOwner = credsProto && Object.getOwnPropertyDescriptor(credsProto, 'get')
@@ -572,6 +576,123 @@ extension ProbeScript {
         };
         """
 
+    private static func webAuthnRelayTransportJS() -> String {
+        """
+        const randomName = () => {
+        if (typeof globalThis.crypto?.randomUUID === 'function') return globalThis.crypto.randomUUID();
+        const bytes = new Uint8Array(16);
+        globalThis.crypto.getRandomValues(bytes);
+        return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+        };
+        const reqEvent = randomName();
+        const resEvent = randomName();
+        let relayReady = false;
+        const pendingToRelay = [];
+        const flushToRelay = () => {
+        while (relayReady && pendingToRelay.length) {
+        try { dispatch.call(document, new CE(reqEvent, { detail: stringify(pendingToRelay.shift()) })); } catch (_) {}
+        }
+        };
+        let sendToBridge = null;
+        const sendHandshake = () => dispatch.call(document, new CE(HANDSHAKE_EVENT, {
+        detail: stringify({ reqEvent, resEvent }),
+        cancelable: true
+        }));
+        const onRelayReady = (ev) => {
+        stop.call(ev);
+        remove.call(document, READY_EVENT, onRelayReady, true);
+        if (!relayReady) sendHandshake();
+        };
+        add.call(document, resEvent, (ev) => {
+        stop.call(ev);
+        try {
+        const raw = detailOf ? detailOf.call(ev) : ev.detail;
+        const data = typeof raw === 'string' ? parse(raw) : raw;
+        if (data && data.__ohmAck === true) {
+        relayReady = true;
+        remove.call(document, READY_EVENT, onRelayReady, true);
+        flushToRelay();
+        return;
+        }
+        if (data && data.requestId) resolvePending(data.requestId, data.response);
+        } catch (_) {}
+        }, { capture: true });
+        add.call(document, READY_EVENT, onRelayReady, { capture: true });
+        if (sendHandshake()) {
+        sendToBridge = (payload) => {
+        if (!relayReady) {
+        if (pendingToRelay.length < 32) pendingToRelay.push(payload);
+        return true;
+        }
+        try {
+        dispatch.call(document, new CE(reqEvent, { detail: stringify(payload) }));
+        return true;
+        } catch (_) {
+        return false;
+        }
+        };
+        } else {
+        remove.call(document, READY_EVENT, onRelayReady, true);
+        }
+        """
+    }
+
+    /// Tiny per-install handshake preamble paired with `webAuthnMainWorldSharedBodyScript`
+    /// so WebKit caches compiled JSC bytecode for the large main-world override across tabs.
+    public static func webAuthnMainWorldHandshakePreamble(channelNonce: String) -> String {
+        let initEvent = ProbeScript.encodeJSONString("ohm-wa-init")
+        let handshakeEvent = ProbeScript.encodeJSONString("ohm-wa-hs-\(channelNonce)")
+        let readyEvent = ProbeScript.encodeJSONString("ohm-wa-rdy-\(channelNonce)")
+        return """
+            (() => {
+            "use strict";
+            const INIT_EVENT = \(initEvent);
+            const HANDSHAKE_EVENT = \(handshakeEvent);
+            const READY_EVENT = \(readyEvent);
+            const add = EventTarget.prototype.addEventListener;
+            const remove = EventTarget.prototype.removeEventListener;
+            const stop = Event.prototype.stopImmediatePropagation;
+            const detailOf = Object.getOwnPropertyDescriptor(CustomEvent.prototype, 'detail')?.get;
+            const onInit = (ev) => {
+            stop.call(ev);
+            remove.call(document, INIT_EVENT, onInit, true);
+            const deliver = detailOf ? detailOf.call(ev) : ev.detail;
+            if (typeof deliver === 'function') deliver(HANDSHAKE_EVENT, READY_EVENT);
+            };
+            add.call(document, INIT_EVENT, onInit, { capture: true });
+            })();
+            """
+    }
+
+    /// Shared static main-world WebAuthn relay body paired with
+    /// `webAuthnMainWorldHandshakePreamble(channelNonce:)`. Immediately consumes
+    /// `ohm-wa-init` before any early return so no page script can harvest the nonce.
+    public static let webAuthnMainWorldSharedBodyScript: String = {
+        let initEvent = ProbeScript.encodeJSONString("ohm-wa-init")
+        let initSetup = """
+            "use strict";
+            const INIT_EVENT = \(initEvent);
+            let HANDSHAKE_EVENT = null;
+            let READY_EVENT = null;
+            const add = EventTarget.prototype.addEventListener;
+            const remove = EventTarget.prototype.removeEventListener;
+            const dispatch = EventTarget.prototype.dispatchEvent;
+            const stop = Event.prototype.stopImmediatePropagation;
+            const CE = CustomEvent;
+            const stringify = JSON.stringify;
+            const parse = JSON.parse;
+            const detailOf = Object.getOwnPropertyDescriptor(CE.prototype, 'detail')?.get;
+            dispatch.call(document, new CE(INIT_EVENT, {
+            detail(handshake, ready) {
+            HANDSHAKE_EVENT = handshake;
+            READY_EVENT = ready;
+            }
+            }));
+            if (!HANDSHAKE_EVENT || !READY_EVENT) return;
+            """
+        return webAuthnOverrideBody(initSetupJS: initSetup, transportSetupJS: webAuthnRelayTransportJS())
+    }()
+
     /// Main-world bridge script for engines with isolated content worlds (WebKit `.ohm`
     /// and Chromium). Negotiates a per-document random-nonce `CustomEvent` pair with
     /// `webAuthnIsolatedRelayScript` via a symmetric order-independent handshake.
@@ -589,62 +710,7 @@ extension ProbeScript {
             const stringify = JSON.stringify;
             const parse = JSON.parse;
             const detailOf = Object.getOwnPropertyDescriptor(CE.prototype, 'detail')?.get;
-            const randomName = () => {
-            if (typeof globalThis.crypto?.randomUUID === 'function') return globalThis.crypto.randomUUID();
-            const bytes = new Uint8Array(16);
-            globalThis.crypto.getRandomValues(bytes);
-            return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
-            };
-            const reqEvent = randomName();
-            const resEvent = randomName();
-            let relayReady = false;
-            const pendingToRelay = [];
-            const flushToRelay = () => {
-            while (relayReady && pendingToRelay.length) {
-            try { dispatch.call(document, new CE(reqEvent, { detail: stringify(pendingToRelay.shift()) })); } catch (_) {}
-            }
-            };
-            let sendToBridge = null;
-            const sendHandshake = () => dispatch.call(document, new CE(HANDSHAKE_EVENT, {
-            detail: stringify({ reqEvent, resEvent }),
-            cancelable: true
-            }));
-            const onRelayReady = (ev) => {
-            stop.call(ev);
-            remove.call(document, READY_EVENT, onRelayReady, true);
-            if (!relayReady) sendHandshake();
-            };
-            add.call(document, resEvent, (ev) => {
-            stop.call(ev);
-            try {
-            const raw = detailOf ? detailOf.call(ev) : ev.detail;
-            const data = typeof raw === 'string' ? parse(raw) : raw;
-            if (data && data.__ohmAck === true) {
-            relayReady = true;
-            remove.call(document, READY_EVENT, onRelayReady, true);
-            flushToRelay();
-            return;
-            }
-            if (data && data.requestId) resolvePending(data.requestId, data.response);
-            } catch (_) {}
-            }, { capture: true });
-            add.call(document, READY_EVENT, onRelayReady, { capture: true });
-            if (sendHandshake()) {
-            sendToBridge = (payload) => {
-            if (!relayReady) {
-            if (pendingToRelay.length < 32) pendingToRelay.push(payload);
-            return true;
-            }
-            try {
-            dispatch.call(document, new CE(reqEvent, { detail: stringify(payload) }));
-            return true;
-            } catch (_) {
-            return false;
-            }
-            };
-            } else {
-            remove.call(document, READY_EVENT, onRelayReady, true);
-            }
+            \(webAuthnRelayTransportJS())
             """
         return webAuthnOverrideBody(transportSetupJS: transport)
     }

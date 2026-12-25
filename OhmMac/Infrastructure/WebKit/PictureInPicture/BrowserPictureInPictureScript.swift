@@ -7,14 +7,11 @@ enum BrowserPictureInPictureScript {
           if (globalThis.__ohmPictureInPicture) return;
           const handler = globalThis.webkit?.messageHandlers?.ohmPictureInPicture;
           if (!handler) return;
-          const isSubframe = window !== top;
-          const isTinyOrHiddenFrame = () => innerWidth < 160 || innerHeight < 90 || document.hidden;
           let activated = false;
           const removeWakeListeners = () => {
-            document.removeEventListener('playing', onDeferredPlay, true);
-            document.removeEventListener('visibilitychange', onDeferredFrameChange);
-            document.removeEventListener('DOMContentLoaded', onDeferredFrameChange);
-            removeEventListener('resize', onDeferredFrameChange);
+            for (const type of ['play', 'playing', 'loadedmetadata']) {
+              document.removeEventListener(type, onDeferredPlay, true);
+            }
             removeEventListener('message', onDeferredMessage);
           };
           const wake = (initialMediaEvent = null, initialMessageEvent = null) => {
@@ -25,9 +22,6 @@ enum BrowserPictureInPictureScript {
           };
           const onDeferredPlay = event => {
             if (event.target instanceof HTMLVideoElement) wake(event);
-          };
-          const onDeferredFrameChange = () => {
-            if (!isTinyOrHiddenFrame()) wake();
           };
           const onDeferredMessage = event => {
             if (event.data?.ohmPiPFrame === 'interest' && event.data.interested === true) wake(null, event);
@@ -73,11 +67,9 @@ enum BrowserPictureInPictureScript {
           const interestedFrames = makeElementPool();
           const frameVisibility = new WeakMap();
           const observedRoots = new WeakSet();
-          const listedRoots = new WeakSet([document]);
-          const roots = new Set([new WeakRef(document)]);
           let discoveryPending = false;
           let discoveryTimer = null;
-          let observesAttributes = false;
+          let lastObservedRefs = [];
           let reportedInterest = false;
           let publishedActive = false;
           let nextID = 0;
@@ -192,8 +184,13 @@ enum BrowserPictureInPictureScript {
               schedule();
             }
             if (event.data?.ohmPiPFrame === 'interest') {
-              // A frame the last discovery hasn't seen yet is found now.
-              if (event.data.interested === true) { queueDiscovery(); flushDiscovery(); }
+              if (event.data.interested === true) {
+                // Find the sending iframe in light DOM first; scan shadow roots only if not found.
+                discover(document, new WeakSet(), false);
+                if (!connected(knownFrames).some(frame => frame.contentWindow === event.source)) {
+                  discover(document, new WeakSet(), true);
+                }
+              }
               const frame = connected(knownFrames).find(frame => frame.contentWindow === event.source);
               if (!frame) return;
               if (event.data.interested === true) interestedFrames.add(frame);
@@ -275,7 +272,7 @@ enum BrowserPictureInPictureScript {
             updateObservation();
             schedule();
           };
-          for (const type of ['playing', 'pause', 'ended', 'emptied', 'loadedmetadata', 'resize', 'volumechange',
+          for (const type of ['play', 'playing', 'pause', 'ended', 'emptied', 'loadedmetadata', 'resize', 'volumechange',
                               'enterpictureinpicture', 'leavepictureinpicture', 'webkitpresentationmodechanged']) {
             document.addEventListener(type, observeMedia, { capture: true, passive: true });
           }
@@ -284,19 +281,19 @@ enum BrowserPictureInPictureScript {
           document.addEventListener('visibilitychange', () => { lastState = ''; schedule(); }, { passive: true });
           addEventListener('resize', schedule, { passive: true });
           addEventListener('scroll', schedule, { passive: true, capture: true });
-          addEventListener('pageshow', () => { lastState = ''; queueDiscovery(); schedule(); }, { passive: true });
+          addEventListener('pageshow', () => { lastState = ''; schedule(); }, { passive: true });
           addEventListener('pagehide', () => send({ kind: 'removed' }), { passive: true });
           // No observer watches the document: one on a page that keeps
           // rebuilding its DOM costs every insertion and removal, in every
           // frame, whether or not the page has media. Players in the light DOM
           // announce themselves through the media events captured above, and a
-          // shadow root discovery found keeps its own `playing` listener.
-          // Discovery walks the document when it loads, when the person
-          // interacts, when a frame reports interest, and when Ohm asks.
-          const observerOptions = { subtree: true, attributes: true,
-            attributeFilter: ['controls', 'autoplay', 'loop', 'muted', 'hidden', 'aria-hidden',
+          // shadow root discovery found keeps its own capture listeners.
+          // Attribute observation is strictly scoped to discovered videos,
+          // interested frames, and their ancestor chains (depth <= 6).
+          const ancestorObserverOptions = { attributes: true,
+            attributeFilter: ['controls', 'autoplay', 'loop', 'muted', 'hidden', 'inert', 'aria-hidden',
                              'disablepictureinpicture', 'role', 'class', 'style'] };
-          const discover = (root, scannedRoots = new WeakSet()) => {
+          const discover = (root, scannedRoots = new WeakSet(), includeShadow = true) => {
             // `root` is the document or a shadow root, each walked once a pass.
             if (!root.querySelectorAll || scannedRoots.has(root)) return;
             scannedRoots.add(root);
@@ -306,42 +303,38 @@ enum BrowserPictureInPictureScript {
               if (element instanceof HTMLVideoElement) knownVideos.add(element, 32);
               if (element instanceof HTMLIFrameElement) knownFrames.add(element, 64);
             }
+            if (!includeShadow) return;
             for (const host of shadowHosts(root)) walkInto(host.shadowRoot, scannedRoots);
           };
           const walkInto = (shadow, scannedRoots) => {
             if (!observedRoots.has(shadow)) {
               observedRoots.add(shadow);
-              shadow.addEventListener('playing', observeMedia, { capture: true, passive: true });
-            }
-            // One that left the page and came back is listed again.
-            if (!listedRoots.has(shadow)) {
-              listedRoots.add(shadow);
-              roots.add(new WeakRef(shadow));
-              if (observesAttributes) attributeObserver.observe(shadow, observerOptions);
+              for (const type of ['play', 'playing', 'loadedmetadata']) {
+                shadow.addEventListener(type, observeMedia, { capture: true, passive: true });
+              }
             }
             // A known root is walked again: nothing watches it for new players or roots.
             discover(shadow, scannedRoots);
           };
-          const updateObservation = () => {
-            let removedRoot = false;
-            const liveRoots = [];
-            for (const ref of roots) {
-              const root = ref.deref();
-              if (root === document || root?.host?.isConnected) {
-                liveRoots.push(root);
-                continue;
+          const collectAttributeTargets = () => {
+            const targets = new Set();
+            for (const seed of [...connected(knownVideos), ...connected(interestedFrames)]) {
+              for (let el = seed, depth = 0; el && el.nodeType === 1 && depth <= 6; depth++, el = parentOf(el)) {
+                targets.add(el);
               }
-              roots.delete(ref);
-              if (root) listedRoots.delete(root);
-              removedRoot = true;
             }
-            const needed = connected(knownVideos).length > 0 || connected(interestedFrames).length > 0;
-            if (needed === observesAttributes && !removedRoot) return;
-            observesAttributes = needed;
+            return targets;
+          };
+          const updateObservation = () => {
+            const targets = collectAttributeTargets();
+            const same = targets.size === lastObservedRefs.length
+              && lastObservedRefs.every(ref => { const el = ref.deref(); return el && targets.has(el); });
+            if (same) return;
             attributeObserver.disconnect();
-            if (!needed) return;
-            for (const root of liveRoots) {
-              attributeObserver.observe(root, observerOptions);
+            lastObservedRefs = [];
+            for (const el of targets) {
+              attributeObserver.observe(el, ancestorObserverOptions);
+              lastObservedRefs.push(new WeakRef(el));
             }
           };
           const flushDiscovery = () => {
@@ -358,31 +351,24 @@ enum BrowserPictureInPictureScript {
             discoveryTimer = setTimeout(() => { flushDiscovery(); schedule(); }, 100);
           };
           const attributeObserver = new MutationObserver(schedule);
-          if (document.readyState === 'loading') {
-            document.addEventListener('DOMContentLoaded', queueDiscovery, { once: true, passive: true });
-          } else {
-            discover(document);
-            updateObservation();
-          }
-          if (document.readyState !== 'complete') {
-            addEventListener('load', queueDiscovery, { once: true, passive: true });
-          }
           globalThis.__ohmPictureInPicture = Object.freeze({ enter, cancel, retire, snapshot,
             emit() { lastState = ''; queueDiscovery(); publish(true); } });
           if (initialMediaEvent) observeMedia(initialMediaEvent);
           if (initialMessageEvent) handleMessage(initialMessageEvent);
-          else if (!initialMediaEvent && isSubframe) parent.postMessage({ ohmPiPFrame: 'interest', interested: false }, '*');
           }
-          if (!isSubframe || !isTinyOrHiddenFrame()) {
-            wake();
-            return;
+          globalThis.__ohmPictureInPicture = Object.freeze({
+            enter: () => false,
+            cancel: () => false,
+            retire: () => {},
+            snapshot: () => ({ kind: 'state', eligible: false, active: false }),
+            emit() {
+              wake();
+              globalThis.__ohmPictureInPicture.emit();
+            }
+          });
+          for (const type of ['play', 'playing', 'loadedmetadata']) {
+            document.addEventListener(type, onDeferredPlay, { capture: true, passive: true });
           }
-          document.addEventListener('playing', onDeferredPlay, { capture: true, passive: true });
-          document.addEventListener('visibilitychange', onDeferredFrameChange, { passive: true });
-          if (document.readyState === 'loading') {
-            document.addEventListener('DOMContentLoaded', onDeferredFrameChange, { once: true, passive: true });
-          }
-          addEventListener('resize', onDeferredFrameChange, { passive: true });
           addEventListener('message', onDeferredMessage, { passive: true });
         })();
         """#
