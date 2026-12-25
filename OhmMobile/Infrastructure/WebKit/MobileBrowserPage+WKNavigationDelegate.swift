@@ -42,7 +42,7 @@ extension MobileBrowserPage: WKNavigationDelegate {
         // return to history keeps the entries the person may go forward to.
         webKitPage.engine.documentDidCommit(for: navigation)
         navigationHistory.documentDidCommit(in: webView.backForwardList)
-        refreshNavigationState()
+        reporter.stateChanged()
         webKitPage.resetAutomaticDownloads()
     }
 
@@ -66,6 +66,7 @@ extension MobileBrowserPage: WKNavigationDelegate {
             let redirectedURL = webView.url
         else { return }
         webKitPage.engine.recordAppInitiatedRedirect(redirectedURL, for: navigation)
+        navigationHistory.redirectLink(to: redirectedURL)
         reporter.redirected(to: redirectedURL)
     }
 
@@ -196,6 +197,7 @@ extension MobileBrowserPage: WKNavigationDelegate {
     ) {
         webKitPage.engine.cancelPendingRestoreReload()
         webKitPage.engine.clearAppInitiatedRedirect(for: navigation)
+        if isCurrentNavigation(navigation) { navigationHistory.clearPendingLink() }
         httpAuthenticationSession.authenticationFailed()
         recordNavigationFailure(
             error,
@@ -211,6 +213,7 @@ extension MobileBrowserPage: WKNavigationDelegate {
     ) {
         webKitPage.engine.cancelPendingRestoreReload()
         webKitPage.engine.clearAppInitiatedRedirect(for: navigation)
+        if isCurrentNavigation(navigation) { navigationHistory.clearPendingLink() }
         httpAuthenticationSession.authenticationFailed()
         recordNavigationFailure(
             error,

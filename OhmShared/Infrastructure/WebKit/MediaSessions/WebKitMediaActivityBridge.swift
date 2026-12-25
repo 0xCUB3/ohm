@@ -13,6 +13,8 @@ enum WebKitMediaActivityBridge {
 
     static let messageHandlerName = "ohmMediaActivity"
     static let contentWorld = WKContentWorld.ohm
+    private static let userScript = WKUserScript(
+        source: source, injectionTime: .atDocumentStart, forMainFrameOnly: false, in: contentWorld)
 
     /// Listens, in the capture phase, for the media events that start or end
     /// playback, and posts at most once per task however many arrive.
@@ -52,8 +54,7 @@ enum WebKitMediaActivityBridge {
     ) -> BrowserScriptMessageProxy {
         let proxy = BrowserScriptMessageProxy(receive: receive)
         userContentController.add(proxy, contentWorld: contentWorld, name: messageHandlerName)
-        userContentController.addUserScript(
-            WKUserScript(source: source, injectionTime: .atDocumentStart, forMainFrameOnly: false, in: contentWorld))
+        userContentController.addUserScript(userScript)
         return proxy
     }
 }

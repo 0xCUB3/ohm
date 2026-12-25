@@ -108,6 +108,38 @@ struct BrowserPageNavigationHistory {
         pendingLinkURL = url
     }
 
+    mutating func redirectLink(to url: URL?) {
+        guard pendingLinkURL != nil, let url else { return }
+        pendingLinkURL = url
+    }
+
+    mutating func clearPendingLink() {
+        pendingLinkURL = nil
+        pendingLinkSource = nil
+    }
+
+    private static func matchesPendingLink(_ committed: URL, pending: URL) -> Bool {
+        if committed == pending { return true }
+        guard let lhs = URLComponents(url: committed, resolvingAgainstBaseURL: false),
+            let rhs = URLComponents(url: pending, resolvingAgainstBaseURL: false),
+            let lhsScheme = lhs.scheme?.lowercased(), let rhsScheme = rhs.scheme?.lowercased(),
+            let lhsHost = lhs.host?.lowercased(), let rhsHost = rhs.host?.lowercased(),
+            lhsHost == rhsHost,
+            lhs.port == rhs.port,
+            lhs.percentEncodedQuery == rhs.percentEncodedQuery,
+            lhs.percentEncodedFragment == rhs.percentEncodedFragment
+        else { return false }
+        let compatibleScheme = lhsScheme == rhsScheme || (rhsScheme == "http" && lhsScheme == "https")
+        guard compatibleScheme else { return false }
+        let lhsPath =
+            lhs.percentEncodedPath.hasSuffix("/") && lhs.percentEncodedPath.count > 1
+            ? String(lhs.percentEncodedPath.dropLast()) : lhs.percentEncodedPath
+        let rhsPath =
+            rhs.percentEncodedPath.hasSuffix("/") && rhs.percentEncodedPath.count > 1
+            ? String(rhs.percentEncodedPath.dropLast()) : rhs.percentEncodedPath
+        return (lhsPath.isEmpty ? "/" : lhsPath) == (rhsPath.isEmpty ? "/" : rhsPath)
+    }
+
     /// A document committed. A new entry replaces the document the supplements
     /// described, and WebKit may drop the entries it omits from its lists with
     /// it, so history returns to WebKit's own list while preserving `linkItems`
@@ -193,7 +225,7 @@ struct BrowserPageNavigationHistory {
         }
         currentIndex = indexByObjectID[currentObjectID] ?? 0
         if let pendingLinkURL, pendingLinkSource != currentObjectID {
-            if current.url == pendingLinkURL {
+            if Self.matchesPendingLink(current.url, pending: pendingLinkURL) {
                 linkItems.insert(currentObjectID)
             }
             self.pendingLinkURL = nil

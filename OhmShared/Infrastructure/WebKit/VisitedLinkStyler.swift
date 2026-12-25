@@ -44,6 +44,12 @@ enum BrowserVisitedLinkStyler {
         static func remove(spaceID: UUID) {
             stores.removeValue(forKey: spaceID)
         }
+
+        /// Drops cached visited-link tracking tables on critical memory pressure.
+        static func relieveMemoryPressure() {
+            lastScannedDocument.removeAllObjects()
+            BrowserNativeVisitedLinkStore.relieveMemoryPressure()
+        }
     #endif
 
     /// Adds what `history` has that the page's store lacks, and empties the
@@ -165,6 +171,16 @@ enum BrowserVisitedLinkStyler {
         }
 
         private static let known = NSMapTable<NSObject, Known>.weakToStrongObjects()
+
+        static func relieveMemoryPressure() {
+            let enumerator = known.keyEnumerator()
+            while let store = enumerator.nextObject() as? NSObject {
+                if store.responds(to: removeAllSelector) {
+                    store.perform(removeAllSelector)
+                }
+            }
+            known.removeAllObjects()
+        }
         static let setStoreSelector = NSSelectorFromString("_setVisitedLinkStore:")
         private static let storeSelector = NSSelectorFromString("_visitedLinkStore")
         private static let addSelector = NSSelectorFromString("addVisitedLinkWithURL:")

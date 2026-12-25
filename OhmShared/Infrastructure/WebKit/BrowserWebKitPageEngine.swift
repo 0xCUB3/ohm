@@ -79,7 +79,7 @@ final class BrowserWebKitPageEngine: BrowserPageEngine {
         history = BrowserPageNavigationHistory()
         // A page restored from saved history misses WebKit's navigate event
         // on moves back to its restored entries; the bridge replays them.
-        if !runsRestoredTraversalBridge {
+        if enginePage?.ownsUserContentController != false, !runsRestoredTraversalBridge {
             runsRestoredTraversalBridge = true
             WebKitRestoredTraversalBridge.install(in: webView.configuration.userContentController)
         }
@@ -113,6 +113,7 @@ final class BrowserWebKitPageEngine: BrowserPageEngine {
         guard runsRestoredTraversalBridge else { return }
         runsRestoredTraversalBridge = false
         restoredTraversalEntries.removeAll()
+        guard enginePage?.ownsUserContentController != false else { return }
         WebKitRestoredTraversalBridge.remove(from: webView.configuration.userContentController)
     }
 

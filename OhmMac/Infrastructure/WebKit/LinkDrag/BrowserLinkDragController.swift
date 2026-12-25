@@ -7,6 +7,7 @@ import WebKit
 final class BrowserLinkDragController: BrowserLinkPullReceiver {
     private static let pendingReleaseLifetime: TimeInterval = 0.3
     private static let escapeKeyCode: UInt16 = 53
+    private static let maxFrames = 64
     private weak var nativeView: NSView?
     private var webView: WKWebView? { nativeView as? WKWebView }
     private let context: () -> BrowserPageNavigationContext?
@@ -15,6 +16,7 @@ final class BrowserLinkDragController: BrowserLinkPullReceiver {
     private let dragsLinksToPeek: () -> Bool
     private let pullHandler: BrowserLinkPullHandler
     private var frames: [String: WKFrameInfo] = [:]
+    private var frameOrder: [String] = []
     private var frameConfig: [String: (enabled: Bool, available: Bool)] = [:]
     private var gesture: Gesture?
     private var eventMonitor: Any?
@@ -101,6 +103,17 @@ final class BrowserLinkDragController: BrowserLinkPullReceiver {
         for frame in frames.values { configure(frame) }
     }
 
+    func didCommitNavigation() {
+        clearFrames()
+        didFinishNavigation()
+    }
+
+    func clearFrames() {
+        frames.removeAll()
+        frameOrder.removeAll()
+        frameConfig.removeAll()
+    }
+
     func didFinishNavigation() {
         isNavigating = false
         for frame in frames.values { configure(frame) }
@@ -114,6 +127,7 @@ final class BrowserLinkDragController: BrowserLinkPullReceiver {
 
     func detach() {
         cancel()
+        clearFrames()
         if let nativeMouseDownMonitor { NSEvent.removeMonitor(nativeMouseDownMonitor) }
         nativeMouseDownMonitor = nil
         mouseDownLocation = nil
@@ -129,6 +143,20 @@ final class BrowserLinkDragController: BrowserLinkPullReceiver {
     }
 
     func ready(_ message: BrowserLinkPullMessage, from frame: WKFrameInfo) {
+        if frames[message.document] == nil {
+            while frames.count >= Self.maxFrames,
+                let index = frameOrder.firstIndex(where: {
+                    $0 != gesture?.document && frames[$0]?.isMainFrame == false
+                }) ?? frameOrder.firstIndex(where: { $0 != gesture?.document })
+            {
+                let evicted = frameOrder.remove(at: index)
+                frames[evicted] = nil
+                frameConfig[evicted] = nil
+            }
+        } else {
+            frameOrder.removeAll { $0 == message.document }
+        }
+        frameOrder.append(message.document)
         frames[message.document] = frame
         configure(frame)
     }
@@ -136,6 +164,7 @@ final class BrowserLinkDragController: BrowserLinkPullReceiver {
     func retire(_ message: BrowserLinkPullMessage) {
         frames[message.document] = nil
         frameConfig[message.document] = nil
+        frameOrder.removeAll { $0 == message.document }
         if gesture?.document == message.document { cancel() }
     }
 

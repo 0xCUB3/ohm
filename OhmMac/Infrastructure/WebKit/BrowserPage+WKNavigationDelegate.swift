@@ -11,6 +11,7 @@ extension BrowserPage: WKNavigationDelegate {
         translation.reset()
         linkHover?.beginNavigation()
         linkDrag?.beginNavigation()
+        linkDrag?.clearFrames()
         focusRestoration.invalidate()
         sitePermissionSession.resetMediaGrants()
         sitePermissionRequests.cancelAll()
@@ -49,7 +50,7 @@ extension BrowserPage: WKNavigationDelegate {
         blockedRequests.startDocument()
         zoomSession.committed(webView.url)
         linkHover?.didCommitNavigation()
-        linkDrag?.didFinishNavigation()
+        linkDrag?.didCommitNavigation()
         mediaSessionCoordinator?.didCommitNavigation()
         pictureInPicture?.navigationDidCommit()
         committedNavigationCount += 1
@@ -57,7 +58,9 @@ extension BrowserPage: WKNavigationDelegate {
         // return to history keeps the entries the person may go forward to.
         webKitAdapter?.webKitPage.engine.documentDidCommit(for: navigation)
         navigationHistory.documentDidCommit(in: webView.backForwardList)
-        refreshNavigationState()
+        if !pageEngine.reportsNavigationState {
+            webKitAdapter?.reporter?.stateChanged()
+        }
         webKitAdapter?.webKitPage.resetAutomaticDownloads()
     }
 
@@ -86,6 +89,7 @@ extension BrowserPage: WKNavigationDelegate {
             let redirectedURL = webView.url
         else { return }
         webKitAdapter?.webKitPage.engine.recordAppInitiatedRedirect(redirectedURL, for: navigation)
+        navigationHistory.redirectLink(to: redirectedURL)
         webKitAdapter?.reporter?.redirected(to: redirectedURL)
     }
 
@@ -264,6 +268,7 @@ extension BrowserPage: WKNavigationDelegate {
         readerModeSession?.invalidate()
         linkHover?.beginNavigation()
         linkDrag?.beginNavigation()
+        linkDrag?.clearFrames()
         focusRestoration.invalidate()
         mediaSessionCoordinator?.webContentProcessDidTerminate()
         pictureInPicture?.invalidate()
@@ -336,6 +341,7 @@ extension BrowserPage: WKNavigationDelegate {
         webKitAdapter?.webKitPage.engine.cancelPendingRestoreReload()
         webKitAdapter?.webKitPage.engine.clearAppInitiatedRedirect(for: navigation)
         if isCurrentNavigation(navigation) {
+            navigationHistory.clearPendingLink()
             linkHover?.didFailNavigation()
             linkDrag?.didFinishNavigation()
         }
@@ -355,6 +361,7 @@ extension BrowserPage: WKNavigationDelegate {
         webKitAdapter?.webKitPage.engine.cancelPendingRestoreReload()
         webKitAdapter?.webKitPage.engine.clearAppInitiatedRedirect(for: navigation)
         if isCurrentNavigation(navigation) {
+            navigationHistory.clearPendingLink()
             linkHover?.didFailNavigation()
             linkDrag?.didFinishNavigation()
         }

@@ -45,6 +45,7 @@ final class MobileTabPictures {
     @ObservationIgnored private var order: [UUID] = []
     @ObservationIgnored private var spaceByTab: [UUID: UUID] = [:]
     @ObservationIgnored private var decodeTasks: [UUID: Task<Void, Never>] = [:]
+    @ObservationIgnored private var compressionTasks: [UUID: Task<Void, Never>] = [:]
     /// Counts the times pictures were dropped, so none on its way then is kept.
     @ObservationIgnored private var generation = 0
 
@@ -123,6 +124,7 @@ final class MobileTabPictures {
     /// Drops a single tab's picture when the tab closes.
     func forget(tab tabID: UUID) {
         decodeTasks.removeValue(forKey: tabID)?.cancel()
+        compressionTasks.removeValue(forKey: tabID)?.cancel()
         livePictures[tabID] = nil
         encodedPictures[tabID] = nil
         decodedPictures.removeObject(forKey: tabID as NSUUID)
@@ -134,7 +136,16 @@ final class MobileTabPictures {
     /// Drops every cached picture on memory pressure.
     func forgetAll() {
         generation &+= 1
-        for tabID in order { forget(tab: tabID) }
+        for task in decodeTasks.values { task.cancel() }
+        decodeTasks.removeAll()
+        for task in compressionTasks.values { task.cancel() }
+        compressionTasks.removeAll()
+        livePictures.removeAll()
+        encodedPictures.removeAll()
+        decodedPictures.removeAllObjects()
+        spaceByTab.removeAll()
+        bands.removeAll()
+        order.removeAll()
         revision &+= 1
     }
 
@@ -160,15 +171,19 @@ final class MobileTabPictures {
     private func compress(_ tabID: UUID) {
         guard let image = livePictures.removeValue(forKey: tabID) else { return }
         keepDecoded(image, for: tabID)
+        compressionTasks.removeValue(forKey: tabID)?.cancel()
         let started = generation
-        Task { [weak self] in
+        compressionTasks[tabID] = Task { [weak self] in
             let data = await Self.encode(image)
-            guard let self, generation == started, spaceByTab[tabID] != nil, livePictures[tabID] == nil else { return }
-            encodedPictures[tabID] = data
+            guard let self, !Task.isCancelled, self.generation == started else { return }
+            self.compressionTasks[tabID] = nil
+            guard self.spaceByTab[tabID] != nil, self.livePictures[tabID] == nil else { return }
+            self.encodedPictures[tabID] = data
         }
     }
 
     @concurrent private nonisolated static func encode(_ image: UIImage) async -> Data? {
+        guard !Task.isCancelled else { return nil }
         let pixels = image.size.width * image.scale
         let width = pixels >= wideWidth ? pixels : min(pixels, keptWidth)
         let size = CGSize(width: width, height: (image.size.height * width / image.size.width).rounded())

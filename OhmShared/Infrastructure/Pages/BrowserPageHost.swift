@@ -268,6 +268,15 @@ final class BrowserPageHost {
         releaseTransientPages(for: level)
         guard level == .critical else { return }
         for tabID in nativeTabs.inactiveTabIDs(excluding: presented) { evictPage(tabID) }
+        #if os(macOS)
+            let presentedSet = Set(presented)
+            for (tabID, runtime) in runtimes where !presentedSet.contains(tabID) {
+                runtime.snapshotGeneration &+= 1
+                runtime.snapshot = nil
+            }
+            BrowserVisitedLinkStyler.relieveMemoryPressure()
+        #endif
+        BrowserContentRuleListProvider.relieveMemoryPressure()
     }
 
     // MARK: - Actions - Data

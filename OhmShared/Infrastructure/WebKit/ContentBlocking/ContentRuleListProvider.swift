@@ -23,6 +23,7 @@ final class BrowserContentRuleListProvider: BrowserContentRuleListProviding {
     nonisolated private static let isolatedStorePrefix = "OhmIsolatedContentRules-"
     /// This process's isolated store, which goes when the process exits.
     nonisolated(unsafe) private static var isolatedStore: URL?
+    private static let liveProviders = NSHashTable<BrowserContentRuleListProvider>.weakObjects()
 
     // MARK: - Variables
 
@@ -42,6 +43,14 @@ final class BrowserContentRuleListProvider: BrowserContentRuleListProviding {
     init(core: OhmKernel, ruleListStore: WKContentRuleListStore? = .default()) {
         self.core = core
         self.ruleListStore = ruleListStore
+        Self.liveProviders.add(self)
+    }
+
+    /// Drops retained fallback rule sets on critical memory pressure.
+    static func relieveMemoryPressure() {
+        for provider in liveProviders.allObjects {
+            provider.previous = nil
+        }
     }
 
     /// The provider a launch uses: an isolated launch compiles into a store of

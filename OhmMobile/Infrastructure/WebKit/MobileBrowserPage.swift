@@ -33,6 +33,7 @@ final class MobileBrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
     var blockedPopupState = BrowserBlockedPopupPageState()
     var pendingServerTrustIdentity: BrowserServerTrustIdentity?
     @ObservationIgnored private var documentURL: URL?
+    @ObservationIgnored private var lastObservedTitle: String?
     var navigationHistory: BrowserPageNavigationHistory {
         get { pageEngine.history }
         set { pageEngine.history = newValue }
@@ -387,6 +388,7 @@ final class MobileBrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
         webView.uiDelegate = nil
         for observation in observations { observation.invalidate() }
         observations.removeAll()
+        lastObservedTitle = nil
         removeGeolocationRequests()
         mediaSessionCoordinator = nil
         geolocationCoordinator = nil
@@ -468,7 +470,10 @@ final class MobileBrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
                 }
                 page.credentialState.didChangeTopLevelURL(to: webView.url ?? page.documentURL)
             },
-            observe(\.title, options: [.initial, .new]) { page, _ in
+            observe(\.title, options: [.initial, .new]) { page, webView in
+                let title = webView.title
+                guard title != page.lastObservedTitle else { return }
+                page.lastObservedTitle = title
                 page.mediaSessionCoordinator?.ownerTitleDidChange()
                 page.refreshNavigationState()
                 page.reporter.titleChanged()
@@ -515,16 +520,26 @@ final class MobileBrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
 
     private func publishCompletedNavigation() {
         let committedNavigation = committedNavigationCount
+        let finish: @MainActor (String?) -> Void = { [weak self, weak webView] title in
+            guard let self, let webView,
+                self.activeNavigation == nil,
+                self.committedNavigationCount == committedNavigation,
+                let finishedURL = webView.url
+            else { return }
+            self.completedNavigationCount &+= 1
+            self.reporter.finished(finishedURL, title: title)
+            self.updateUnderPageBackground()
+        }
+        if let cachedTitle = webView.title, !cachedTitle.isEmpty {
+            finish(cachedTitle)
+            return
+        }
         Task { @MainActor [weak self, weak webView] in
             guard let self, let webView else { return }
             let documentTitle = try? await webView.evaluateJavaScript("document.title") as? String
-            guard activeNavigation == nil, committedNavigationCount == committedNavigation,
-                let finishedURL = webView.url
+            guard self.activeNavigation == nil, self.committedNavigationCount == committedNavigation
             else { return }
-            let title = documentTitle?.isEmpty == false ? documentTitle : webView.title
-            completedNavigationCount &+= 1
-            reporter.finished(finishedURL, title: title)
-            updateUnderPageBackground()
+            finish(documentTitle?.isEmpty == false ? documentTitle : webView.title)
         }
     }
 
