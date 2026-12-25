@@ -224,7 +224,10 @@ extension AskSessionStore {
                 let projected = Self.delegatedProjection(for: child, wasCancelled: record.wasCancelled)
                 let active =
                     !record.wasCancelled && (projected.workState != "result_available" || childNeedsInput)
-                projection = (projected.status, projected.summary, active)
+                let label = Self.cleanPlainSummary(
+                    from: projected.summary,
+                    fallback: active ? String(localized: "Working…") : "\(child.title) finished")
+                projection = (projected.status, label, active)
             } else {
                 let active = !record.didNotifyTerminal && !record.wasCancelled
                 projection = (
@@ -263,6 +266,9 @@ extension AskSessionStore {
                 || child.remoteHasChildPendingApproval
             let projected = Self.delegatedProjection(for: child, wasCancelled: false)
             let isActive = projected.workState != "result_available" || childNeedsInput
+            let label = Self.cleanPlainSummary(
+                from: projected.summary,
+                fallback: isActive ? String(localized: "Working…") : "\(child.title) finished")
             let lastTurn = child.turns.last
             let macName = host(of: child).flatMap { $0.isLocal ? nil : $0.name }
             byChildID[child.id] = AskSubagentItem(
@@ -276,7 +282,7 @@ extension AskSessionStore {
                     fallback: lastTurn?.modelTitle),
                 role: child.delegatedRole,
                 title: child.title,
-                summary: projected.summary,
+                summary: label,
                 status: projected.status,
                 startedAt: child.runningTurn?.startedAt ?? lastTurn?.startedAt ?? child.updatedAt,
                 finishedAt: isActive ? nil : (lastTurn?.finishedAt ?? child.updatedAt),
@@ -607,12 +613,15 @@ extension AskSessionStore {
 
         let isTerminal = projected.workState == "result_available"
         let status = pausedForApproval ? "waiting_for_approval" : projected.status
+        let plainSummary = Self.cleanPlainSummary(
+            from: projected.summary,
+            fallback: isTerminal ? "\(record.title) finished" : record.title)
         let summaryStep = BrowserAskStep.DelegatedSummary(
             taskID: taskID,
             childThreadID: childThreadID,
             providerID: record.providerID,
             title: record.title,
-            summary: projected.summary,
+            summary: plainSummary,
             status: status,
             macName: record.macName)
         applyDelegatedSummary(summaryStep, to: record.parentTurnID, in: record.parentThreadID)
@@ -628,17 +637,46 @@ extension AskSessionStore {
         backgroundWorkRevision &+= 1
 
         guard let parent = thread(record.parentThreadID), isVisible(parent) else { return }
+        let statusLabel: String =
+            switch status {
+            case "done": "\(record.title) finished"
+            case "failed": "\(record.title) failed"
+            case "cancelled": "\(record.title) cancelled"
+            default: "\(record.title) \(status.replacingOccurrences(of: "_", with: " "))"
+            }
+        let cleanedForWake = Self.cleanPlainSummary(from: projected.summary, fallback: statusLabel)
+        let genericFinished = String(localized: "Finished.")
+        let wakeSummary: String
+        if cleanedForWake == statusLabel || cleanedForWake == genericFinished || cleanedForWake.isEmpty {
+            wakeSummary = Self.clipText(statusLabel, maxLength: 140)
+        } else {
+            wakeSummary = Self.clipText("\(statusLabel) · \(cleanedForWake)", maxLength: 140)
+        }
         let notification = AskWakeNotification(
             source: .delegatedTask,
             outcome: status,
-            summary: projected.summary,
+            summary: wakeSummary,
             taskIDs: [taskID.uuidString])
-        let message = "Delegated task \"\(record.title)\" [\(status)]: \(projected.summary)"
-        let hasOtherActiveSibling = orchestration.tasks.values.contains {
-            $0.parentThreadID == parent.id && $0.taskID != taskID && !$0.didNotifyTerminal && !$0.wasCancelled
+        var message = "Delegated task \"\(record.title)\" [\(status)]: \(projected.summary)"
+        let activeSiblings = orchestration.tasks.values
+            .filter {
+                $0.parentThreadID == parent.id && $0.taskID != taskID
+                    && !$0.didNotifyTerminal && !$0.wasCancelled
+            }
+            .sorted { $0.startedAt < $1.startedAt }
+        if !activeSiblings.isEmpty {
+            let now = Date()
+            let noun = activeSiblings.count == 1 ? "sibling subagent" : "sibling subagents"
+            let listed = activeSiblings.prefix(3).map { sibling in
+                "\"\(sibling.title)\" (\(Self.elapsedClock(since: sibling.startedAt, relativeTo: now)))"
+            }.joined(separator: ", ")
+            let extra = activeSiblings.count > 3 ? ", +\(activeSiblings.count - 3) more" : ""
+            message +=
+                "\n\n[Still running: \(activeSiblings.count) \(noun), \(listed)\(extra). "
+                + "If you need all results before acting, you can end your turn and wait for the remaining wake.]"
         }
         let mode: AskWakeDeliveryMode =
-            parent.isRunning ? .queue : (hasOtherActiveSibling ? .coalesce : .immediate)
+            parent.isRunning ? .queue : (!activeSiblings.isEmpty ? .coalesce : .immediate)
         enqueueWake(notification, prompt: message, in: parent.id, mode: mode, generation: record.parentGeneration)
     }
 
@@ -646,7 +684,9 @@ extension AskSessionStore {
     func latest(_ summary: BrowserAskStep.DelegatedSummary) -> BrowserAskStep.DelegatedSummary {
         guard let child = visibleThread(summary.childThreadID), !child.turns.isEmpty else { return summary }
         var latest = summary
-        (_, latest.status, latest.summary) = Self.delegatedProjection(for: child, wasCancelled: false)
+        let projected = Self.delegatedProjection(for: child, wasCancelled: false)
+        latest.status = projected.status
+        latest.summary = Self.cleanPlainSummary(from: projected.summary, fallback: "\(summary.title) finished")
         return latest
     }
 
@@ -676,7 +716,21 @@ extension AskSessionStore {
                 turn.steps[idx].isError = isError
                 if isFinished { turn.steps[idx].finishedAt = .now }
             } else {
-                let offset = turn.reasoning.count
+                var preservedOffset: Int?
+                var preservedNarrationStart: Int?
+                var preservedStartedAt: Date?
+                if let bareIndex = turn.steps.firstIndex(where: { step in
+                    step.id != stepID
+                        && step.delegated == nil
+                        && !step.isError
+                        && OrbitAskWorkSummary.normalizedToolName(step.toolName) == "delegate_task"
+                        && (step.detail?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
+                }) {
+                    let removed = turn.steps.remove(at: bareIndex)
+                    preservedOffset = removed.reasoningOffset
+                    preservedNarrationStart = removed.narrationStart
+                    preservedStartedAt = removed.startedAt
+                }
                 var step = BrowserAskStep(
                     id: stepID,
                     toolName: "delegate_task",
@@ -684,8 +738,9 @@ extension AskSessionStore {
                     kind: .agent,
                     isFinished: isFinished,
                     isError: isError,
-                    reasoningOffset: offset,
-                    startedAt: .now,
+                    reasoningOffset: preservedOffset ?? turn.reasoning.count,
+                    narrationStart: preservedNarrationStart,
+                    startedAt: preservedStartedAt ?? .now,
                     finishedAt: isFinished ? .now : nil)
                 step.delegated = summary
                 turn.steps.append(step)
@@ -694,9 +749,12 @@ extension AskSessionStore {
         save()
     }
 
+    static let maxDelegatedFullSummaryLength = 12_000
+
     static func delegatedProjection(
         for child: BrowserAskThread,
-        wasCancelled: Bool
+        wasCancelled: Bool,
+        maxSummaryLength: Int = maxDelegatedFullSummaryLength
     ) -> (workState: String, status: String, summary: String) {
         if let approval = child.pendingApproval {
             return ("waiting_for_approval", "waiting_for_approval", approval.summary)
@@ -709,13 +767,134 @@ extension AskSessionStore {
             return ("working", "running", child.shortLiveSummary)
         case .done:
             let reply = last.reply.trimmingCharacters(in: .whitespacesAndNewlines)
-            let clipped = reply.count > 400 ? String(reply.prefix(399)) + "…" : reply
+            let clipped = clipText(reply, maxLength: maxSummaryLength)
             return ("result_available", "done", clipped.isEmpty ? String(localized: "Finished.") : clipped)
         case .failed(let message):
-            let clipped = message.count > 300 ? String(message.prefix(299)) + "…" : message
+            let limit = max(300, min(maxSummaryLength, 2_000))
+            let clipped = clipText(message.trimmingCharacters(in: .whitespacesAndNewlines), maxLength: limit)
             return ("result_available", "failed", clipped)
         case .stopped, .redirected:
             return ("result_available", wasCancelled ? "cancelled" : "cancelled", String(localized: "Cancelled."))
         }
+    }
+
+    /// Formats a live elapsed duration such as `45s`, `3m 12s`, or `1h 2m`.
+    static func elapsedClock(since start: Date, relativeTo now: Date = Date()) -> String {
+        let totalSeconds = max(0, Int(now.timeIntervalSince(start)))
+        if totalSeconds < 60 { return "\(totalSeconds)s" }
+        let minutes = totalSeconds / 60
+        let seconds = totalSeconds % 60
+        if minutes < 60 {
+            return "\(minutes)m \(seconds)s"
+        }
+        let hours = minutes / 60
+        let remainingMinutes = minutes % 60
+        return "\(hours)h \(remainingMinutes)m"
+    }
+
+    /// Strips raw Markdown syntax and skips generic heading-only opening lines (for example `## Finding`).
+    static func cleanPlainSummary(from raw: String, fallback: String, maxLength: Int = 140) -> String {
+        let genericHeadings: Set<String> = [
+            "finding", "findings", "diagnosis", "summary", "result", "results",
+            "overview", "analysis", "conclusion", "answer", "notes", "update",
+            "status", "details", "report", "root cause", "key findings",
+            "final summary", "tldr", "tl dr", "next steps", "fix", "issue",
+            "cause", "response",
+        ]
+        var candidates: [(text: String, isHeading: Bool)] = []
+        var inCodeFence = false
+        for rawLine in raw.components(separatedBy: .newlines) {
+            let trimmed = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
+            if trimmed.hasPrefix("```") || trimmed.hasPrefix("~~~") {
+                inCodeFence.toggle()
+                continue
+            }
+            if inCodeFence || trimmed.isEmpty { continue }
+            if Self.isMarkdownRuleOrSeparator(trimmed) { continue }
+            let isHeading = trimmed.range(of: #"^#{1,6}\s+"#, options: .regularExpression) != nil
+            let cleaned = Self.stripMarkdownSyntax(from: trimmed)
+            guard !cleaned.isEmpty else { continue }
+            candidates.append((cleaned, isHeading))
+        }
+        guard !candidates.isEmpty else { return clipText(fallback, maxLength: maxLength) }
+
+        var chosenIndex = 0
+        while chosenIndex < candidates.count {
+            let current = candidates[chosenIndex]
+            let normalized = current.text
+                .lowercased()
+                .trimmingCharacters(in: CharacterSet.punctuationCharacters.union(.whitespacesAndNewlines))
+                .replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression)
+            let wordCount = normalized.split(separator: " ").count
+            let isGeneric = wordCount <= 2 && genericHeadings.contains(normalized)
+            let isShortHeadingFollowedByMore =
+                current.isHeading && wordCount <= 2 && chosenIndex + 1 < candidates.count
+            if (isGeneric || isShortHeadingFollowedByMore) && chosenIndex + 1 < candidates.count {
+                chosenIndex += 1
+                continue
+            }
+            if isGeneric {
+                return clipText(fallback, maxLength: maxLength)
+            }
+            break
+        }
+        return clipText(candidates[chosenIndex].text, maxLength: maxLength)
+    }
+
+    private static func isMarkdownRuleOrSeparator(_ line: String) -> Bool {
+        let stripped = line.replacingOccurrences(of: " ", with: "")
+        guard !stripped.isEmpty else { return true }
+        let ruleChars = CharacterSet(charactersIn: "-*_|:")
+        return stripped.unicodeScalars.allSatisfy { ruleChars.contains($0) } && stripped.count >= 3
+    }
+
+    private static func stripMarkdownSyntax(from line: String) -> String {
+        var text = line
+        // Strip leading blockquote markers, heading hashes, and list bullets.
+        while let range = text.range(of: #"^>\s*"#, options: .regularExpression) {
+            text.removeSubrange(range)
+        }
+        if let range = text.range(of: #"^#{1,6}\s*"#, options: .regularExpression) {
+            text.removeSubrange(range)
+        }
+        if let range = text.range(of: #"^([-*+•]|\d+[.)])\s+"#, options: .regularExpression) {
+            text.removeSubrange(range)
+        }
+        // Images ![alt](url) -> alt, Links [label](url) -> label.
+        text = text.replacingOccurrences(
+            of: #"!\[([^\]]*)\]\([^)]+\)"#, with: "$1", options: .regularExpression)
+        text = text.replacingOccurrences(
+            of: #"\[([^\]]+)\]\([^)]+\)"#, with: "$1", options: .regularExpression)
+        // Code ticks, strong, strikethrough, and emphasis markers (preserving snake_case underscores).
+        text = text.replacingOccurrences(of: "`", with: "")
+        text = text.replacingOccurrences(of: "**", with: "")
+        text = text.replacingOccurrences(of: "__", with: "")
+        text = text.replacingOccurrences(of: "~~", with: "")
+        text = text.replacingOccurrences(of: "*", with: "")
+        text = text.replacingOccurrences(
+            of: #"(?<!\w)_|_(?!\w)"#, with: "", options: .regularExpression)
+        // Collapse pipe table rows into readable middot separators.
+        if text.hasPrefix("|") || text.hasSuffix("|") {
+            let cells = text.split(separator: "|", omittingEmptySubsequences: true)
+                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .filter { !$0.isEmpty }
+            text = cells.joined(separator: " · ")
+        }
+        return
+            text
+            .replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private static func clipText(_ text: String, maxLength: Int) -> String {
+        guard maxLength > 1, text.count > maxLength else { return text }
+        let limitIndex = text.index(text.startIndex, offsetBy: maxLength - 1)
+        let prefix = String(text[..<limitIndex])
+        if maxLength <= 200, let spaceIndex = prefix.lastIndex(of: " "),
+            prefix.distance(from: spaceIndex, to: prefix.endIndex) <= 24
+        {
+            return String(prefix[..<spaceIndex]).trimmingCharacters(in: .whitespacesAndNewlines) + "…"
+        }
+        return prefix.trimmingCharacters(in: .whitespacesAndNewlines) + "…"
     }
 }

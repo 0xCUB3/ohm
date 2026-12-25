@@ -377,15 +377,15 @@ private struct OrbitAskSystemWakeRow: View, Equatable {
     }
 
     private var label: String {
-        let trimmed = wake.summary.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !trimmed.isEmpty { return trimmed }
-        return switch wake.source {
-        case .delegatedTask: String(localized: "Delegated task finished")
-        case .backgroundTask: String(localized: "Background task finished")
-        case .monitor: String(localized: "Monitor update")
-        case .scheduledTask: String(localized: "Scheduled task")
-        case .system: String(localized: "System update")
-        }
+        let fallback: String =
+            switch wake.source {
+            case .delegatedTask: String(localized: "Delegated task finished")
+            case .backgroundTask: String(localized: "Background task finished")
+            case .monitor: String(localized: "Monitor update")
+            case .scheduledTask: String(localized: "Scheduled task")
+            case .system: String(localized: "System update")
+            }
+        return AskSessionStore.cleanPlainSummary(from: wake.summary, fallback: fallback, maxLength: 140)
     }
 
     // MARK: - Actions - Comparing
@@ -398,20 +398,20 @@ private struct OrbitAskSystemWakeRow: View, Equatable {
 
     var body: some View {
         let timestamp = startedAt.formatted(date: .omitted, time: .shortened)
-        HStack(spacing: 8) {
+        HStack(alignment: .center, spacing: 8) {
             Rectangle()
                 .fill(Color.secondary.opacity(0.24))
                 .frame(height: 1)
                 .frame(minWidth: 16)
                 .accessibilityHidden(true)
-            HStack(spacing: 5) {
+            HStack(alignment: .center, spacing: 5) {
                 Image(systemName: symbol)
-                    .font(.orbitAsk(10.5, weight: .medium, iOS: .caption2))
+                    .font(.orbitAsk(11, weight: .medium, iOS: .caption2))
+                    .imageScale(.small)
                 Text(verbatim: label)
-                    .font(.orbitAsk(11, iOS: .caption2))
-                    .lineLimit(2)
+                    .font(.orbitAsk(11, weight: .medium, iOS: .caption2))
+                    .lineLimit(1)
                     .truncationMode(.tail)
-                    .multilineTextAlignment(.center)
             }
             .foregroundStyle(.secondary)
             .layoutPriority(1)
@@ -422,7 +422,7 @@ private struct OrbitAskSystemWakeRow: View, Equatable {
                 .frame(minWidth: 16)
                 .accessibilityHidden(true)
         }
-        .padding(.vertical, 2)
+        .padding(.vertical, 1)
         .frame(maxWidth: .infinity)
         .accessibilityElement(children: .combine)
         .accessibilityLabel(Text(verbatim: "\(label), \(timestamp)"))

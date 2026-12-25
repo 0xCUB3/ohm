@@ -675,6 +675,141 @@ final class AskOrchestrationTests: XCTestCase {
         XCTAssertNil(store.waitingSince(for: parent.id))
         XCTAssertTrue(store.canSettle(try XCTUnwrap(store.thread(parent.id))))
     }
+
+    func testCoreToolsIncludeOrchestratorCapabilitiesAndTaskCancel() {
+        XCTAssertTrue(AgentToolCatalog.coreToolNames.contains("orchestrator_capabilities"))
+        XCTAssertTrue(AgentToolCatalog.coreToolNames.contains("task_cancel"))
+        XCTAssertTrue(AgentToolCatalog.coreToolNames.contains("delegate_task"))
+        XCTAssertTrue(AgentToolCatalog.coreToolNames.contains("task_status"))
+    }
+
+    func testFullSubagentReplyPreservedInStatusAndWakeWhileDividerSummaryIsPlainText() async throws {
+        let backend = makeBackend()
+        let store = makeStore(local: backend)
+        await store.refreshProviders()
+        let parent = store.startThread(in: UUID())
+        store.send("Start", in: parent.id)
+        await backend.waitForRun(threadID: parent.id)
+        let parentTurnID = try XCTUnwrap(store.thread(parent.id)?.turns.first?.id)
+
+        // Delegate two siblings so sibling-running footer is exercised when Astra finishes first.
+        let astraRes = try await store.delegateTask(
+            AgentDelegateTaskRequest(task: "Investigate YouTube", title: "Astra", mode: .async, callerTrustDial: .look),
+            from: parent.id, turn: parentTurnID)
+        let astraChildID = try XCTUnwrap(UUID(uuidString: astraRes.childThreadId))
+        let astraTaskID = try XCTUnwrap(UUID(uuidString: astraRes.taskId))
+        await backend.waitForRun(threadID: astraChildID)
+
+        let opusRes = try await store.delegateTask(
+            AgentDelegateTaskRequest(task: "Root cause analysis", title: "Opus", mode: .async, callerTrustDial: .look),
+            from: parent.id, turn: parentTurnID)
+        let opusChildID = try XCTUnwrap(UUID(uuidString: opusRes.childThreadId))
+        await backend.waitForRun(threadID: opusChildID)
+
+        // Parent finishes its turn so wake delivers immediately (after coalesce delay).
+        backend.emit(.completed("Waiting."), threadID: parent.id)
+        backend.finish(threadID: parent.id)
+        while store.thread(parent.id)?.isRunning == true { await Task.yield() }
+
+        let details =
+            "YouTube mobile `base.js` updated **signature** logic. " + String(repeating: "detail ", count: 320)
+        let fullReply = "## Finding\n\n\(details)"
+        XCTAssertGreaterThan(fullReply.count, 2_000)
+
+        backend.emit(.completed(fullReply), threadID: astraChildID)
+        backend.finish(threadID: astraChildID)
+        while store.thread(astraChildID)?.isRunning == true { await Task.yield() }
+
+        // task_status returns the full reply (> 400 chars, not clipped).
+        let status = try store.delegatedTaskStatus(taskID: astraTaskID)
+        XCTAssertEqual(status.status, "done")
+        let statusSummary = try XCTUnwrap(status.summary)
+        XCTAssertGreaterThan(statusSummary.count, 2_000)
+        XCTAssertTrue(statusSummary.contains("signature"))
+
+        // Flush coalesced wake and verify full prompt, sibling note, and clean plain divider summary.
+        store.flushPendingWakes(in: parent.id)
+        let wokenTurn = try XCTUnwrap(store.thread(parent.id)?.turns.last)
+        let wake = try XCTUnwrap(wokenTurn.wakeNotification)
+        XCTAssertFalse(wake.summary.contains("##"))
+        XCTAssertFalse(wake.summary.contains("**"))
+        XCTAssertFalse(wake.summary.contains("`"))
+        XCTAssertTrue(wake.summary.contains("Astra finished"))
+        XCTAssertTrue(wake.summary.contains("YouTube mobile base.js"))
+
+        XCTAssertGreaterThan(wokenTurn.prompt.count, 2_000)
+        XCTAssertTrue(wokenTurn.prompt.contains("Still running: 1 sibling subagent"))
+        XCTAssertTrue(wokenTurn.prompt.contains("\"Opus\""))
+        XCTAssertFalse(wokenTurn.prompt.contains("—"))
+
+        // Clean plain summary skips generic heading-only legacy wake rows.
+        XCTAssertEqual(
+            AskSessionStore.cleanPlainSummary(from: "## Finding", fallback: "Delegated task finished"),
+            "Delegated task finished")
+        XCTAssertEqual(
+            AskSessionStore.cleanPlainSummary(
+                from: "## Finding\n\nActual details with [link](https://example.com) and `foo_bar`",
+                fallback: "Fallback"),
+            "Actual details with link and foo_bar")
+
+        // Cancel remaining sibling cleanly.
+        store.cancelAllPendingWork(in: parent.id)
+    }
+
+    func testApplyDelegatedSummaryRemovesDuplicateBareDelegateStep() async throws {
+        let backend = makeBackend()
+        let store = makeStore(local: backend)
+        await store.refreshProviders()
+        let parent = store.startThread(in: UUID())
+        store.send("Start", in: parent.id)
+        await backend.waitForRun(threadID: parent.id)
+        let parentTurnID = try XCTUnwrap(store.thread(parent.id)?.turns.first?.id)
+
+        // Simulate the bare MCP `delegate_task` step emitted before the delegated summary arrives.
+        store.setTurn(parentTurnID, in: parent.id) { turn in
+            turn.reasoning = "Let me delegate this."
+            turn.steps.append(
+                BrowserAskStep(
+                    id: "mcp-bare-1",
+                    toolName: "mcp__ohm__delegate_task",
+                    detail: "",
+                    kind: .agent,
+                    reasoningOffset: turn.reasoning.count,
+                    startedAt: Date(timeIntervalSince1970: 1_000)))
+        }
+
+        let taskID = UUID()
+        let childID = UUID()
+        store.applyDelegatedSummary(
+            BrowserAskStep.DelegatedSummary(
+                taskID: taskID, childThreadID: childID, providerID: "claude",
+                title: "Research", summary: "Working…", status: "running", macName: nil),
+            to: parentTurnID, in: parent.id)
+
+        let steps = try XCTUnwrap(store.thread(parent.id)?.turns.first?.steps)
+        XCTAssertEqual(steps.count, 1)
+        XCTAssertEqual(steps[0].delegated?.taskID, taskID)
+        XCTAssertEqual(steps[0].id, "delegated-\(taskID.uuidString.lowercased())")
+        XCTAssertEqual(steps[0].reasoningOffset, "Let me delegate this.".count)
+    }
+
+    func testBackgroundCommandDetectionAvoidsFalsePositives() {
+        XCTAssertTrue(
+            OhmMacAskBackend.outputReportsBackgroundTask(
+                "Command did not finish within 10s and continues running in the background as task_42.",
+                command: "npm test"))
+        XCTAssertEqual(
+            OhmMacAskBackend.detectedBackgroundTaskID(in: "running as a background task id: job_99"),
+            "job_99")
+        XCTAssertFalse(
+            OhmMacAskBackend.outputReportsBackgroundTask(
+                "All 12 tests passed.",
+                command: "npm test"))
+        XCTAssertFalse(
+            OhmMacAskBackend.outputReportsBackgroundTask(
+                "Found match: running as a background task",
+                command: "rg \"running as a background task\""))
+    }
 }
 
 @MainActor

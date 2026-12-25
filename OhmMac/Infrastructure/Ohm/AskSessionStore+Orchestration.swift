@@ -198,7 +198,8 @@ extension AskSessionStore {
         send(childPrompt, in: child.id, clearsPendingAttachments: false)
 
         var (status, workState, summary): (String, String, String?) = ("running", "working", nil)
-        var next: String? = "Completion wakes this thread. Do not poll."
+        var next: String? =
+            "Completion wakes this thread with the child's full final summary. Do not poll task_status or call thread_read unless you need earlier turns."
         if request.mode == .wait {
             let clampedMs = min(
                 max(1_000, request.timeoutMs ?? AgentDelegationLimits.defaultWaitMilliseconds),

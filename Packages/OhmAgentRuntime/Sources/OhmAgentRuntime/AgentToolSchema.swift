@@ -700,15 +700,35 @@ public enum AgentToolCatalog {
             schema(
                 "workspace_run", ["command": s, "candidatePath": s, "timeoutSeconds": n],
                 required: ["command"], destructive: true),
-            ro("orchestrator_capabilities", ["search": s]),
+            ro(
+                "orchestrator_capabilities",
+                ["search": str("Optional provider/model filter. Call once before delegate_task if unsure of IDs.")]),
             schema(
                 "delegate_task",
                 [
-                    "task": s, "target": obj(["provider": s, "model": s, "effort": s, "mac": s]), "title": s, "role": s,
-                    "isolation": iso, "mode": en(["async", "wait"], "async"), "timeoutMs": int(min: 1_000, max: 45_000),
+                    "task": str("Self-contained prompt for the fresh child agent"),
+                    "target": obj(
+                        ["provider": s, "model": s, "effort": s, "mac": s],
+                        "Call orchestrator_capabilities once if unsure of exact provider/model IDs"),
+                    "title": s, "role": s,
+                    "isolation": iso,
+                    "mode": en(
+                        ["async", "wait"], "async",
+                        "async wakes this thread automatically with the child's full final summary; "
+                            + "do not poll task_status or call thread_read unless you need earlier turns"),
+                    "timeoutMs": int(min: 1_000, max: 45_000),
                 ], required: ["task"]),
-            ro("task_status", ["taskId": s], required: ["taskId"]),
-            schema("task_cancel", ["taskId": s], required: ["taskId"], destructive: true),
+            ro(
+                "task_status",
+                [
+                    "taskId": str(
+                        "Only for checking an in-flight task. Completion automatically wakes this thread with the full final summary."
+                    )
+                ],
+                required: ["taskId"]),
+            schema(
+                "task_cancel", ["taskId": str("Delegated task UUID to cancel")],
+                required: ["taskId"], destructive: true),
             ro("thread_list", ["mac": s, "query": s, "includeSubagents": f, "limit": int(min: 1, max: 100)]),
             ro("thread_read", ["threadId": s, "maxTurns": int(min: 1, max: 50)], required: ["threadId"]),
             schema(
@@ -818,7 +838,8 @@ public enum AgentToolCatalog {
     public static let coreToolNames: Set<String> = [
         "browser_tabs", "browser_open", "browser_close", "browser_copy", "browser_snapshot", "browser_act",
         "browser_batch", "browser_read", "browser_screenshot", "browser_navigate", "browser_sign_in", "browser_fetch",
-        "browser_search", "browser_repl", "delegate_task", "task_status", "thread_read", "tool_search", "tool_call",
+        "browser_search", "browser_repl", "orchestrator_capabilities", "delegate_task", "task_status", "task_cancel",
+        "thread_read", "tool_search", "tool_call",
     ]
     /// Accepted keys for strict `browser_*` argument validation (including internal/legacy aliases).
     fileprivate static let validBrowserArguments: [String: Set<String>] = {
