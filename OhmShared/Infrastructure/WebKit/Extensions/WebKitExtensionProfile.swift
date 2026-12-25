@@ -123,7 +123,6 @@ final class WebKitExtensionProfile {
         try await WKWebExtension(resourceBaseURL: archive(of: record))
     }
     func install(_ record: WebKitExtensionRecord, isAdded: Bool = false) async throws {
-        let previousRecords = records
         let former = self.record(record.id)
         defer {
             if former?.package == nil, self.record(record.id)?.package != nil {
@@ -139,7 +138,11 @@ final class WebKitExtensionProfile {
             lastManifestError = nil
         } catch {
             stop(record.id)
-            records = previousRecords
+            if let former {
+                upsert(former)
+            } else {
+                records.removeAll { $0.id == record.id }
+            }
             recordManifestError(error, action: "install \(record.id)")
             if let former { try? await run(former) }
             throw error

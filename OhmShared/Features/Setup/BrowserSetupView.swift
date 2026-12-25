@@ -29,17 +29,25 @@ private struct BrowserSetupOverlayModifier: ViewModifier {
     let sync: BrowserSync
     let ohm: OhmIntelligenceHost
 
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
     func body(content: Content) -> some View {
         content
             .overlay {
                 if browser.core.state.setupCompleted == false {
                     BrowserSetupView(browser: browser, sync: sync, ohm: ohm) {
-                        _ = try? browser.core.send(AdoptSetupCompletion(completed: true))
+                        _ = try? browser.core.send(
+                            StartSetup(workspaceID: browser.family.workspaceID, entry: .manualSetup)
+                        )
+                        _ = try? browser.core.send(FinishSetup(windowID: browser.windowID))
                     }
                     .transition(.opacity)
                 }
             }
-            .animation(.easeInOut(duration: 0.25), value: browser.core.state.setupCompleted)
+            .animation(
+                OhmMotion.resolved(.easeInOut(duration: 0.25), reduceMotion: reduceMotion),
+                value: browser.core.state.setupCompleted
+            )
     }
 }
 
@@ -68,8 +76,13 @@ struct BrowserSetupView: View {
     let ohm: OhmIntelligenceHost
     let onComplete: () -> Void
 
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var step: Step = .welcome
     @State private var isCheckingCloud = false
+    @State private var starterSpaceID: UUID?
+    @State private var starterSpaceIDs: Set<UUID> = []
+    @State private var starterWasDisposableSeed = false
+    @State private var didImportBrowser = false
     @State private var spaceName = ""
     @State private var spaceSymbol = "house"
     @State private var spaceAccent: SpaceAccent = .indigo
@@ -84,6 +97,14 @@ struct BrowserSetupView: View {
         @State private var showsBrowserImport = false
     #endif
 
+    private var stepAnimation: Animation? {
+        OhmMotion.resolved(.easeInOut(duration: 0.2), reduceMotion: reduceMotion)
+    }
+
+    private var stepTransition: AnyTransition {
+        reduceMotion ? .opacity : Self.stepTransition
+    }
+
     // MARK: - Body
 
     var body: some View {
@@ -91,6 +112,13 @@ struct BrowserSetupView: View {
             setupContent
                 .sheet(isPresented: $showsBrowserImport) {
                     OrbitBrowserImportSheet(browser: browser)
+                }
+                .onChange(of: showsBrowserImport) { wasPresented, isPresented in
+                    let spacesChanged = Set(browser.spaceModels.map(\.id)) != starterSpaceIDs
+                    let selectionChanged = starterSpaceID.map { browser.selectedSpaceID != $0 } ?? false
+                    if wasPresented && !isPresented && (spacesChanged || selectionChanged) {
+                        didImportBrowser = true
+                    }
                 }
         #else
             setupContent
@@ -102,10 +130,10 @@ struct BrowserSetupView: View {
             BrowserSetupPaper()
             Group {
                 switch step {
-                case .welcome: welcomeStep.transition(Self.stepTransition)
-                case .linking: linkingStep.transition(Self.stepTransition)
-                case .space: spaceStep.transition(Self.stepTransition)
-                case .home: homeStep.transition(Self.stepTransition)
+                case .welcome: welcomeStep.transition(stepTransition)
+                case .linking: linkingStep.transition(stepTransition)
+                case .space: spaceStep.transition(stepTransition)
+                case .home: homeStep.transition(stepTransition)
                 }
             }
             .padding(24)
@@ -115,7 +143,7 @@ struct BrowserSetupView: View {
             let hasNewPair =
                 ohm.intelligence?.deviceLink.paired.contains { !previouslyPairedIDs.contains($0.id) } == true
             if step == .linking, next == .idle, !hasNewPair, syncExchangeError == nil {
-                withAnimation(.easeInOut(duration: 0.2)) { step = .welcome }
+                withAnimation(stepAnimation) { step = .welcome }
             }
         }
         .onReceive(NotificationCenter.default.publisher(for: Self.activeNotification)) { _ in
@@ -225,7 +253,7 @@ struct BrowserSetupView: View {
             }
             OrbitSymbolGrid(selection: $spaceSymbol)
             stepButtons(back: .welcome, primary: "Continue") {
-                withAnimation(.easeInOut(duration: 0.2)) { step = .home }
+                withAnimation(stepAnimation) { step = .home }
             }
         }
     }
@@ -276,7 +304,7 @@ struct BrowserSetupView: View {
 
     private func stepButtons(back: Step, primary: LocalizedStringKey, action: @escaping () -> Void) -> some View {
         HStack(spacing: 12) {
-            Button("Back") { withAnimation(.easeInOut(duration: 0.2)) { step = back } }
+            Button("Back") { withAnimation(stepAnimation) { step = back } }
                 .buttonStyle(.bordered)
                 .controlSize(.large)
             Button(primary, action: action)
@@ -303,7 +331,7 @@ struct BrowserSetupView: View {
             let deviceLink = ohm.activate().deviceLink
             previouslyPairedIDs = Set(deviceLink.paired.map(\.id))
             deviceLink.startLinking()
-            withAnimation(.easeInOut(duration: 0.2)) { step = .linking }
+            withAnimation(stepAnimation) { step = .linking }
         }
     }
 
@@ -355,20 +383,36 @@ struct BrowserSetupView: View {
     private func beginFresh() {
         syncExchangeError = nil
         failedSyncDeviceID = nil
-        if let space = browser.shownSpace, spaceName.isEmpty {
+        if starterSpaceID == nil {
+            starterSpaceID = browser.shownSpace?.id
+            starterSpaceIDs = Set(browser.spaceModels.map(\.id))
+            starterWasDisposableSeed = browser.workspaceModel?.isDisposableSeed == true
+        }
+        if let starterSpaceID,
+            let space = browser.spaceModels.first(where: { $0.id == starterSpaceID }),
+            spaceName.isEmpty
+        {
             spaceName = space.settings.name
             spaceSymbol = space.settings.symbol
             spaceAccent = space.settings.accent
         }
-        withAnimation(.easeInOut(duration: 0.2)) { step = .space }
+        withAnimation(stepAnimation) { step = .space }
     }
 
     private func finishFresh() {
-        if let space = browser.shownSpace {
+        let spacesChanged = Set(browser.spaceModels.map(\.id)) != starterSpaceIDs
+        let seedReplaced = starterWasDisposableSeed && browser.workspaceModel?.isDisposableSeed == false
+        if !didImportBrowser,
+            !spacesChanged,
+            !seedReplaced,
+            let starterSpaceID,
+            browser.selectedSpaceID == starterSpaceID,
+            let space = browser.spaceModels.first(where: { $0.id == starterSpaceID })
+        {
             let trimmed = spaceName.trimmingCharacters(in: .whitespacesAndNewlines)
             let name = trimmed.isEmpty ? space.settings.name : trimmed
             let symbol = spaceSymbol.isEmpty ? space.settings.symbol : spaceSymbol
-            browser.updateSpaceIdentity(space.id, name: name, symbol: symbol, accent: spaceAccent)
+            browser.updateSpaceIdentity(starterSpaceID, name: name, symbol: symbol, accent: spaceAccent)
         }
         sync.setOn(syncsWithICloud)
         PasswordSync.shared.isOn = syncsPasswords

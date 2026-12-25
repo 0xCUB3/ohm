@@ -169,12 +169,7 @@ private final class BrowserMobileApplication {
             || hasRealSpaces
             || (launchPlan != nil && launchPlan?.setup == nil)
             || (usesIsolatedLaunch && !forcesOnboarding)
-        if !forcesOnboarding && alreadyCompleted {
-            _ = try? core.send(AdoptSetupCompletion(completed: true))
-        } else {
-            // Keep DeviceAdoption.SetupCompletion unadopted so completing onboarding persists to SQLite.
-            core.state.setupCompleted = false
-        }
+        _ = try? core.send(AdoptSetupCompletion(completed: !forcesOnboarding && alreadyCompleted))
         BrowserReleasePage.noteLaunch(in: core, environment: launchEnvironment)
         self.pages = pages
         self.spaceAccess = spaceAccess

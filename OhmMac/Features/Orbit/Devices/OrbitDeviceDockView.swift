@@ -175,7 +175,7 @@ struct OrbitDeviceDockView: View {
             HStack(spacing: 5) {
                 if hasBootedDevice {
                     Circle()
-                        .fill(Color.green)
+                        .fill(OhmStatusTone.success.color)
                         .frame(width: 6, height: 6)
                         .fixedSize()
                 } else {
@@ -490,7 +490,7 @@ struct OrbitDeviceCompactPreviewCard: View {
         HStack(spacing: 4) {
             if hasBootedDevice {
                 Circle()
-                    .fill(Color.green)
+                    .fill(OhmStatusTone.success.color)
                     .frame(width: 6, height: 6)
                     .fixedSize()
             } else if pendingRequestedDeviceID != nil {

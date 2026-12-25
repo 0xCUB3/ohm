@@ -267,6 +267,9 @@ public sealed partial class BrowserContractsTests {
         Assert.Null(replaced.DisposableSeedMarker);
         Assert.Equal(peerSpace, Assert.Single(replaced.Spaces).Id);
         Assert.Contains(replaced.KnownSpace(peerSpace).Tabs, tab => tab.Id == peerTab);
+        var pending = seedStored.App.Query(new PendingUploads()).Records;
+        Assert.Contains(pending, reference => reference.Kind == SyncRecordKind.Space && reference.Id == peerSpace);
+        Assert.Contains(pending, reference => reference.Kind == SyncRecordKind.Tab && reference.Id == peerTab);
 
         using var usedDirectory = new StorageDirectory();
         var saved = SavedSession();

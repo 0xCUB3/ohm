@@ -117,10 +117,8 @@ final class OrbitAskPace: NSObject {
                 }
             }
         }
-        if fading.count > 0 {
-            for view in fading.allObjects where !view.layout.fadeOn(to: now) { fading.remove(view) }
-        }
-        guard !isBehind, !isGliding, fading.count == 0 else { return }
+        for view in fading.allObjects where !view.layout.fadeOn(to: now) { fading.remove(view) }
+        guard !isBehind, !isGliding, fading.allObjects.isEmpty else { return }
         if !isWriting { (turnID, shown) = (nil, "") }
         clock.invalidate()
         self.clock = nil

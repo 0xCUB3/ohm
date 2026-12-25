@@ -224,12 +224,7 @@ final class BrowserMacApplication {
             || hasRealSpaces
             || (launchPlan != nil && launchPlan?.setup == nil)
             || (isolated && !forcesOnboarding)
-        if !forcesOnboarding && alreadyCompleted {
-            _ = try? core.send(AdoptSetupCompletion(completed: true))
-        } else {
-            // Keep DeviceAdoption.SetupCompletion unadopted so completing onboarding persists to SQLite.
-            core.state.setupCompleted = false
-        }
+        _ = try? core.send(AdoptSetupCompletion(completed: !forcesOnboarding && alreadyCompleted))
         BrowserReleasePage.noteLaunch(in: core, environment: launchEnvironment)
         let startupBehavior = browser.startupBehavior(for: launchEnvironment)
         windowLayouts.adoptLegacyRecords(into: core)
