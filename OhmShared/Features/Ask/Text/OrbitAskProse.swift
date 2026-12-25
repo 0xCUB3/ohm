@@ -100,6 +100,7 @@ struct OrbitAskProse {
         let turnID: UUID?
         let page: BrowserAskReadPage?
         let spaceID: UUID?
+        let iconRevision: Int
     }
 
     private enum Item: Hashable {
@@ -225,7 +226,8 @@ struct OrbitAskProse {
             metrics: metrics, colorScheme: colorScheme, isMuted: isMuted, isFirst: isFirst,
             turnID: usesLinks ? links?.turn.id : nil,
             page: usesLinks ? links?.turn.citedPage : nil,
-            spaceID: usesLinks ? links?.spaceID : nil)
+            spaceID: usesLinks ? links?.spaceID : nil,
+            iconRevision: usesLinks ? (links?.sites.iconRevision ?? 0) : 0)
     }
 
     private func text(of block: BrowserAskMathParser.Block, isFirst: Bool) -> NSAttributedString {

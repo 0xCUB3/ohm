@@ -348,20 +348,21 @@ struct OhmCLI {
 
     private static func handleClose(_ args: [String], target: OhmLiveTarget) {
         let usage = "Usage: ohm close <tabID> [--json]"
-        let parsed = parseFlags(args, bools: ["--json"], strict: true, usage: usage)
-        guard parsed.positional.count == 1 else { fail(usage, code: 2) }
+        let parsed = parseFlags(args, bools: ["--json"], usage: usage)
+        guard parsed.positional.count == 1, !parsed.positional[0].hasPrefix("-") else { fail(usage, code: 2) }
         let tabID = parsed.positional[0]
         let reply = callTool("browser_close", command: "close", arguments: ["tabID": tabID], target: target)
         print(parsed.has("--json") ? reply : "Closed tab \(tabID).")
     }
 
     private static func handleNavigate(_ args: [String], target: OhmLiveTarget) {
-        let usage = "Usage: ohm navigate <url|back|forward|reload> [--tab <id>] [--json]"
-        let parsed = parseFlags(args, bools: ["--json"], valued: ["--tab"], strict: true, usage: usage)
-        guard parsed.positional.count == 1 else { fail(usage, code: 2) }
+        let usage =
+            "Usage: ohm navigate <url|back|forward|reload> [--tab <id>] [--engine default|compatibility] [--json]"
+        let parsed = parseFlags(args, bools: ["--json"], valued: ["--tab", "--engine"], usage: usage)
+        guard parsed.positional.count == 1, !parsed.positional[0].hasPrefix("-") else { fail(usage, code: 2) }
         let dest = parsed.positional[0]
         var arguments: [String: Any] = [:]
-        parsed.copy(strings: ["--tab": "tabID"], to: &arguments)
+        parsed.copy(strings: ["--tab": "tabID", "--engine": "engine"], to: &arguments)
         switch dest.lowercased() {
         case "back", "forward", "reload": arguments["action"] = dest.lowercased()
         default:
@@ -400,10 +401,19 @@ struct OhmCLI {
     }
 
     private static func handleEval(_ args: [String], target: OhmLiveTarget) {
-        let usage = "Usage: ohm eval <js> [--tab <id>] [--world agent|page] [--json]"
+        let usage = "Usage: ohm eval <js|-> [--tab <id>] [--world agent|page] [--json]"
         let parsed = parseFlags(args, bools: ["--json"], valued: ["--tab", "--world"], usage: usage)
         guard !parsed.positional.isEmpty else { fail(usage, code: 2) }
-        var arguments: [String: Any] = ["expression": parsed.positional.joined(separator: " ")]
+        let expression: String
+        if parsed.positional == ["-"] {
+            let stdin = String(decoding: FileHandle.standardInput.readDataToEndOfFile(), as: UTF8.self)
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !stdin.isEmpty else { fail("ohm eval: stdin was empty.", code: 2) }
+            expression = stdin
+        } else {
+            expression = parsed.positional.joined(separator: " ")
+        }
+        var arguments: [String: Any] = ["expression": expression]
         parsed.copy(strings: ["--tab": "tabID", "--world": "world"], to: &arguments)
         let reply = callTool("browser_evaluate", command: "eval", arguments: arguments, target: target)
         if !parsed.has("--json"), let value = OhmJSON.parseObject(reply)?["result"] { return print("\(value)") }

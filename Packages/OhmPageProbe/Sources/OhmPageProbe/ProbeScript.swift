@@ -280,7 +280,7 @@ public enum ProbeScript {
         if (el.hidden || el.getAttribute('aria-hidden') === 'true' || underHiddenAttr(el)) return false;
         const style = styleOf(el, win || el.ownerDocument?.defaultView || window);
         if (style.display === 'none' || style.visibility === 'hidden') return false;
-        if (tag === 'option') return true;
+        if (tag === 'option' || style.display === 'contents') return true;
         const r = rectOf(el);
         return r.width > 0 || r.height > 0;
         };
@@ -470,7 +470,13 @@ public enum ProbeScript {
         const own = clean(el.getAttribute('role')).toLowerCase() === 'treeitem'
         ? clean(Array.from(el.childNodes, (n) => n.nodeType === 1 && n.getAttribute('role') === 'group' ? '' : extractSafeText(n, ownerWin)).join(' '))
         : extractSafeText(el, ownerWin);
-        return own.slice(0, 120) || contextNameFor(el, ownerWin);
+        if (own) return own.slice(0, 120);
+        const role = clean(el.getAttribute('role')).toLowerCase();
+        if (!isSensitiveElement(el) && (tag === 'button' || tag === 'a' || role === 'button' || role === 'link' || role === 'menuitem' || role === 'tab')) {
+        const visibleText = clean(el.innerText);
+        if (visibleText) return visibleText.slice(0, 120);
+        }
+        return contextNameFor(el, ownerWin);
         };
         const formatContentLine = (el, txt, kindOverride) => {
         const tag = el.tagName.toLowerCase(), explicitRole = clean(el.getAttribute('role')).toLowerCase();

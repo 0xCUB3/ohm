@@ -137,6 +137,41 @@
       "category": "fixed",
       "message": "The Ask sidebar on Mac now remembers its resized width across reopens and tab switches, clicking or Force Clicking links in Ask stays inside Ohm instead of opening a system Quick Look mini preview, and clock times or live-stream DVR windows are no longer mislinked as video offsets.",
       "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "faster-page-runtime-and-lower-ram",
+      "category": "improved",
+      "message": "Pages load faster and use less memory on Mac, iPhone, and iPad with lighter page scripts, shared JavaScript bytecode caching, bounded image and text caches, and faster startup and tab switching.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "safari-native-mac-ipad-iphone-chrome",
+      "category": "improved",
+      "message": "Browser chrome on Mac, iPhone, and iPad feels closer to Safari, with live appearance toolbar updates, smoother notices, a pinned iPad sidebar footer, landscape Tab Overview cards, real site favicons on mobile Ask page chips, and cleaner Ask settings and onboarding.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "ask-compaction-bubbles-math-and-favicons",
+      "category": "improved",
+      "message": "Ask chats now show Chat compacted dividers, tighter prompt bubbles for short messages, unified subagent summaries, broader native LaTeX math rendering, and clean prose links without redundant placeholder globes.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "web-dev-element-picker-and-telemetry",
+      "category": "new",
+      "message": "Pick any element from Ask's Add Context menu or right-click Ask About Element to attach component source locations, styles, contrast, and a cropped preview, while local dev pages capture console, hydration, and network errors with composer ghost-text fix suggestions and matching CLI and Chromium inspection tools.",
+      "platforms": ["mac"]
+    },
+    {
+      "id": "agent-tab-ownership-idle-energy-and-skills",
+      "category": "fixed",
+      "message": "Background agent tabs stay agent-owned instead of slipping into personal tabs, idle agent stages release automatically to save battery on Mac, and Antigravity skill detection installs the Ohm skill under ~/.gemini/config/skills/ohm/SKILL.md.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "visited-link-address-bar-autosuggest",
+      "category": "fixed",
+      "message": "Links opened from search results or other sites now autocomplete inline in the address bar alongside typed sites."
     }
   ]
 }

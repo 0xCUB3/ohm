@@ -2388,6 +2388,9 @@ final class BrowserAskArchiveTests: XCTestCase {
         let view = OrbitAskTextView(shape: .flow)
         view.show(parts)
         let text = view.storage.string
+        XCTAssertFalse(
+            text.contains(OrbitAskSiteMark.letter),
+            "Links without a real favicon must not reserve space or show a redundant globe placeholder.")
         XCTAssertTrue(text.hasSuffix("example.com and more."), "A bare address shows as its site.")
         XCTAssertEqual(view.plainText(in: NSRange(location: 0, length: view.storage.length)), written)
         let place = OrbitAskTextView.places(of: "the DOCS, example.com", in: text).first

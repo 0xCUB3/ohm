@@ -18,6 +18,8 @@ final class OrbitAskSites {
 
     /// The icon of each site looked for, by host, and nil for one Ohm has none of.
     private(set) var icons: [String: FaviconAssets.Image?] = [:]
+    /// Bumps only when a real site icon becomes available, so prose blocks only rebuild when an icon actually arrives.
+    private(set) var iconRevision = 0
     @ObservationIgnored private weak var core: OhmKernel?
     @ObservationIgnored private let isLocked: (SpaceModel) -> Bool
     @ObservationIgnored private let folder: URL
@@ -42,6 +44,7 @@ final class OrbitAskSites {
         search = nil
         wanted.removeAll()
         icons.removeAll()
+        iconRevision += 1
         names.removeAll()
     }
 
@@ -54,8 +57,20 @@ final class OrbitAskSites {
 
     /// Looks for the icon of `host` from now on.
     func want(_ host: String) {
-        guard icons[host].flatMap(\.self) == nil, wanted.insert(host).inserted else { return }
+        guard icons[host].flatMap(\.self) == nil else { return }
+        if let live = iconOfTab(for: host) {
+            if icons[host] == nil, icons.count >= Self.iconLimit { icons.removeAll() }
+            icons[host] = .some(live)
+            iconRevision += 1
+            return
+        }
+        guard wanted.insert(host).inserted else { return }
         look()
+    }
+
+    /// Whether Ohm currently has a real cached favicon for `host` (never a placeholder globe).
+    func hasIcon(for host: String) -> Bool {
+        icons[host].flatMap(\.self) != nil
     }
 
     private func look(after delay: Duration = .zero) {
@@ -82,9 +97,23 @@ final class OrbitAskSites {
                 }
                 if icon != nil { wanted.remove(host) }
                 if icons[host] == nil, icons.count >= Self.iconLimit { icons.removeAll() }
-                if icons[host] != .some(icon) { icons[host] = .some(icon) }
+                let hadRealIcon = icons[host].flatMap(\.self) != nil
+                if icons[host] != .some(icon) {
+                    icons[host] = .some(icon)
+                    if icon != nil, !hadRealIcon { iconRevision += 1 }
+                }
             }
         }
+    }
+
+    /// The icon of `host` if an open tab in an unlocked Space already wears it.
+    private func iconOfTab(for host: String) -> FaviconAssets.Image? {
+        guard let core else { return nil }
+        for tab in spaces.flatMap(\.tabs.models) {
+            guard let tabHost = tab.url.flatMap(URL.init(string:)).flatMap(Self.host), tabHost == host else { continue }
+            if let icon = core.state.favicons.icon(of: tab.id) { return icon }
+        }
+        return nil
     }
 
     /// The icons of the sites looked for that a tab of an open Space wears.
@@ -160,14 +189,15 @@ struct OrbitAskLinks: Equatable {
         one.turn.id == other.turn.id && one.turn.citedPage == other.turn.citedPage && one.spaceID == other.spaceID
     }
 
-    /// The site whose icon goes before a link to `url`: none for a place in the page the turn is about.
+    /// The site whose icon goes before a link to `url`: only when Ohm has a real favicon for that site, and never for
+    /// a place in the page the turn is about.
     @MainActor
     func site(of url: URL) -> String? {
         let page = turn.citedPage.flatMap { URL(string: $0.address) }
         if let page, PageReference(link: url, in: page)?.isPage(page) == true { return nil }
         guard let host = OrbitAskSites.host(of: url) else { return nil }
         sites.want(host)
-        return host
+        return sites.hasIcon(for: host) ? host : nil
     }
 
     /// What stands for an address nobody named: its page's title where Ohm knows it, else its site.
