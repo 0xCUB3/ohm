@@ -28,6 +28,8 @@ struct OrbitDeviceDockView: View {
     @State private var status: (id: Int, text: String)?
     @State private var nextStatusID = 0
 
+    @State private var isOwnedBoot = false
+
     private var hasBootedDevice: Bool { activeDevice?.isBooted == true }
 
     // MARK: - Body
@@ -55,9 +57,11 @@ struct OrbitDeviceDockView: View {
             devicePicker
             Spacer(minLength: 4)
             dockButton("house", "Home", hasBootedDevice) { runAction(.button(.home)) }
-            dockButton("rotate.right", "Rotate", hasBootedDevice) {
-                orientationIndex = (orientationIndex + 1) % Self.orientations.count
-                runAction(.rotate(Self.orientations[orientationIndex]))
+            if activeDevice?.platform.isAndroid == true {
+                dockButton("rotate.right", "Rotate", hasBootedDevice) {
+                    orientationIndex = (orientationIndex + 1) % Self.orientations.count
+                    runAction(.rotate(Self.orientations[orientationIndex]))
+                }
             }
             dockButton(
                 appearance == .dark ? "sun.max" : "moon",
@@ -93,7 +97,7 @@ struct OrbitDeviceDockView: View {
                 Button("Refresh Devices", systemImage: "arrow.clockwise") {
                     Task { await refreshDevices(forceRefresh: true) }
                 }
-                if let activeDevice, activeDevice.isBooted {
+                if let activeDevice, activeDevice.isBooted, isOwnedBoot {
                     Button("Shut Down Device", systemImage: "power", role: .destructive) {
                         shutdownActiveDevice(activeDevice)
                     }
@@ -174,6 +178,11 @@ struct OrbitDeviceDockView: View {
         devices = report.devices
         if let id = activeDevice?.id, let updated = report.devices.first(where: { $0.id == id }) {
             activeDevice = updated
+            isOwnedBoot = await controller.isOwnedBoot(id)
+        } else if activeDevice == nil,
+            let booted = report.devices.first(where: { $0.isBooted && $0.platform != .iosPhysical })
+        {
+            selectDevice(booted)
         }
     }
 
@@ -185,7 +194,9 @@ struct OrbitDeviceDockView: View {
             }
             if !device.isBooted { bootingName = device.name }
             defer { bootingName = nil }
-            activeDevice = try await controller.openDevice(id: device.id, owner: Self.leaseOwner).device
+            let result = try await controller.openDevice(id: device.id, owner: Self.leaseOwner)
+            activeDevice = result.device
+            isOwnedBoot = result.bootedByOhm
             await refreshDevices(forceRefresh: true)
         }
     }
@@ -213,6 +224,7 @@ struct OrbitDeviceDockView: View {
         Task {
             await controller.closeDevice(id: device.id, owner: Self.leaseOwner, forceShutdown: true)
             activeDevice = nil
+            isOwnedBoot = false
             await refreshDevices(forceRefresh: true)
         }
     }

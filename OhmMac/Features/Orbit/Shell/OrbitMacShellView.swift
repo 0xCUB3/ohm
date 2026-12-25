@@ -1104,15 +1104,15 @@ private struct OrbitDeviceDockHost: View {
     let onSendScreenshotToAsk: (OhmDeviceScreenshotResult) -> Bool
 
     @State private var isPresented = false
-    @State private var controller: OhmDeviceController?
     @State private var activeDevice: OhmDeviceInfo?
+    @State private var openGeneration: UInt64 = 0
 
     var body: some View {
         HStack(spacing: 0) {
-            if isPresented, let controller {
+            if isPresented {
                 Divider()
                 OrbitDeviceDockView(
-                    controller: controller,
+                    controller: OhmDeviceController.shared,
                     activeDevice: $activeDevice,
                     isVisible: isPresented && !model.selectedSpaceIsLocked,
                     onSendScreenshotToAsk: onSendScreenshotToAsk,
@@ -1144,33 +1144,34 @@ private struct OrbitDeviceDockHost: View {
     }
 
     private func openDock(deviceID: String?) {
-        let activeController = controller ?? OhmDeviceController()
-        controller = activeController
+        openGeneration &+= 1
+        let generation = openGeneration
         isPresented = true
         guard let deviceID, !deviceID.isEmpty else { return }
+        let shared = OhmDeviceController.shared
         Task {
             guard
-                let result = try? await activeController.openDevice(
+                let result = try? await shared.openDevice(
                     id: deviceID, owner: OrbitDeviceDockView.leaseOwner
                 )
             else { return }
-            if controller === activeController, isPresented {
+            if isPresented, openGeneration == generation {
                 activeDevice = result.device
             } else {
-                await activeController.releaseLease(deviceID: result.device.id, owner: OrbitDeviceDockView.leaseOwner)
+                await shared.releaseLease(deviceID: result.device.id, owner: OrbitDeviceDockView.leaseOwner)
             }
         }
     }
 
     private func closeDock() {
-        let previousController = controller
+        openGeneration &+= 1
         let previousDeviceID = activeDevice?.id
         isPresented = false
         activeDevice = nil
-        controller = nil
-        if let previousController, let previousDeviceID {
+        if let previousDeviceID {
             Task {
-                await previousController.releaseLease(deviceID: previousDeviceID, owner: OrbitDeviceDockView.leaseOwner)
+                await OhmDeviceController.shared.releaseLease(
+                    deviceID: previousDeviceID, owner: OrbitDeviceDockView.leaseOwner)
             }
         }
     }

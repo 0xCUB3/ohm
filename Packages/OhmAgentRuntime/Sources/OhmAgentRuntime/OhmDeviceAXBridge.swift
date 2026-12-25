@@ -195,6 +195,7 @@ public struct OhmDeviceAXBridge: Sendable {
         "button", "input", "switch", "checkbox", "radio", "link", "tab", "slider", "scroll", "list",
     ]
     private static let coreSimulatorPath = "/Library/Developer/PrivateFrameworks/CoreSimulator.framework/CoreSimulator"
+    private static let coreSimulatorLoaded: Bool = dlopen(coreSimulatorPath, RTLD_LAZY) != nil
 
     // MARK: - Variables
 
@@ -381,7 +382,7 @@ public struct OhmDeviceAXBridge: Sendable {
     // MARK: - Actions - CoreSimulator Dynamic Lookup
 
     static func lookupSimDevice(udid: String) -> AnyObject? {
-        guard NSClassFromString("SimServiceContext") != nil || dlopen(coreSimulatorPath, RTLD_LAZY) != nil,
+        guard NSClassFromString("SimServiceContext") != nil || coreSimulatorLoaded,
             let contextClass = NSClassFromString("SimServiceContext"),
             let sharedMethod = class_getClassMethod(
                 contextClass, NSSelectorFromString("sharedServiceContextForDeveloperDir:error:"))

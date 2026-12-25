@@ -30,13 +30,12 @@ final class OrbitDeviceSurfaceHostView: NSView {
 
     private static let activeIntervalNs: UInt64 = 16_666_667
     private static let changingIntervalNs: UInt64 = 33_333_333
-    private static let idleIntervalNs: UInt64 = 200_000_000
+    private static let idleIntervalNs: UInt64 = 1_000_000_000
     private static let interactionBoost: Duration = .milliseconds(1200)
     private static let frameChangeHold: Duration = .milliseconds(500)
-    private static let androidSpecialKeys: [UInt16: String] = [
-        36: "KEYCODE_ENTER", 48: "KEYCODE_TAB", 51: "KEYCODE_DEL", 53: "KEYCODE_ESCAPE", 76: "KEYCODE_ENTER",
-        117: "KEYCODE_FORWARD_DEL", 123: "KEYCODE_DPAD_LEFT", 124: "KEYCODE_DPAD_RIGHT", 125: "KEYCODE_DPAD_DOWN",
-        126: "KEYCODE_DPAD_UP",
+    private static let logicalSpecialKeys: [UInt16: String] = [
+        36: "return", 48: "tab", 49: "space", 51: "delete", 53: "escape", 76: "enter",
+        117: "forwarddelete", 123: "left", 124: "right", 125: "down", 126: "up",
     ]
 
     // MARK: - Variables
@@ -56,6 +55,7 @@ final class OrbitDeviceSurfaceHostView: NSView {
     private var lastFrameChangeAt: ContinuousClock.Instant?
     private var surfaceTimer: DispatchSourceTimer?
     private var fallbackTask: Task<Void, Never>?
+    private var captureGeneration: UInt64 = 0
     private var occlusionObserver: NSObjectProtocol?
     private var dragStart: (point: NSPoint, time: ContinuousClock.Instant)?
     private var currentIntervalNs: UInt64 = 0
@@ -159,8 +159,7 @@ final class OrbitDeviceSurfaceHostView: NSView {
             cancelSurfaceTimer()
             return startFallbackLoopIfNeeded()
         }
-        fallbackTask?.cancel()
-        fallbackTask = nil
+        cancelFallbackLoop()
         startSurfaceTimer()
     }
 
@@ -217,19 +216,29 @@ final class OrbitDeviceSurfaceHostView: NSView {
         if next != currentIntervalNs, let timer = surfaceTimer { scheduleTimer(timer, intervalNs: next) }
     }
 
+    private func cancelFallbackLoop() {
+        captureGeneration &+= 1
+        fallbackTask?.cancel()
+        fallbackTask = nil
+    }
+
     private func startFallbackLoopIfNeeded() {
         guard fallbackTask == nil, let controller, let device else { return }
         let deviceID = device.id
         let isAppleSimulator = device.platform.isAppleSimulator
+        captureGeneration &+= 1
+        let generation = captureGeneration
         fallbackTask = Task { @MainActor [weak self] in
             var ticks = 0
-            while !Task.isCancelled, let self, self.shouldRender {
+            while !Task.isCancelled, let self, self.captureGeneration == generation, self.shouldRender {
                 ticks += 1
                 if isAppleSimulator, ticks % 60 == 0, self.bindIOSurfaceIfAvailable() {
-                    self.fallbackTask = nil
+                    if self.captureGeneration == generation { self.fallbackTask = nil }
                     return self.startSurfaceTimer()
                 }
-                if let image = try? await controller.captureFrame(for: deviceID), !Task.isCancelled, self.shouldRender {
+                if let image = try? await controller.captureFrame(for: deviceID),
+                    !Task.isCancelled, self.captureGeneration == generation, self.shouldRender
+                {
                     let hash = Self.sampleHash(of: image)
                     let size = CGSize(width: image.width, height: image.height)
                     if hash != self.lastFrameHash || size != self.lastContentSize {
@@ -239,10 +248,10 @@ final class OrbitDeviceSurfaceHostView: NSView {
                         self.presentOnLayer(image, forceRefresh: false)
                     }
                 }
-                guard !Task.isCancelled, self.shouldRender else { break }
+                guard !Task.isCancelled, self.captureGeneration == generation, self.shouldRender else { break }
                 try? await Task.sleep(for: .nanoseconds(max(Self.changingIntervalNs, self.targetIntervalNs)))
             }
-            self?.fallbackTask = nil
+            if let self, self.captureGeneration == generation { self.fallbackTask = nil }
         }
     }
 
@@ -264,8 +273,7 @@ final class OrbitDeviceSurfaceHostView: NSView {
 
     private func stopRendering(releaseSurface: Bool) {
         cancelSurfaceTimer()
-        fallbackTask?.cancel()
-        fallbackTask = nil
+        cancelFallbackLoop()
         guard releaseSurface else { return }
         #if canImport(IOSurface)
             currentSurface = nil
@@ -302,13 +310,19 @@ final class OrbitDeviceSurfaceHostView: NSView {
         dragStart = nil
         let end = convert(event.locationInWindow, from: nil)
         noteInteraction()
-        guard let p1 = devicePoint(for: start.point), let p2 = devicePoint(for: end) else { return }
+        guard let p1 = normalizedDevicePoint(for: start.point), let p2 = normalizedDevicePoint(for: end) else {
+            return
+        }
         if hypot(end.x - start.point.x, end.y - start.point.y) < 8 {
-            dispatchAction(.tap(x: p1.x, y: p1.y))
+            dispatchAction(.tap(xNorm: Double(p1.x), yNorm: Double(p1.y)))
         } else {
             let c = start.time.duration(to: .now).components
             let ms = Int(c.seconds * 1000 + c.attoseconds / 1_000_000_000_000_000)
-            dispatchAction(.swipe(x1: p1.x, y1: p1.y, x2: p2.x, y2: p2.y, durationMs: max(80, min(1500, ms))))
+            dispatchAction(
+                .swipe(
+                    durationMs: max(80, min(1500, ms)),
+                    xNorm: Double(p1.x), yNorm: Double(p1.y),
+                    endXNorm: Double(p2.x), endYNorm: Double(p2.y)))
         }
     }
 
@@ -316,8 +330,8 @@ final class OrbitDeviceSurfaceHostView: NSView {
         let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
         guard !flags.contains(.command), !flags.contains(.control) else { return super.keyDown(with: event) }
         noteInteraction()
-        if let keyCode = Self.androidSpecialKeys[event.keyCode] {
-            dispatchAction(.key(code: keyCode))
+        if let keyName = Self.logicalSpecialKeys[event.keyCode] {
+            dispatchAction(.key(code: keyName))
         } else if let characters = event.characters, !characters.isEmpty {
             dispatchAction(.type(text: characters))
         }
@@ -329,14 +343,12 @@ final class OrbitDeviceSurfaceHostView: NSView {
         if let timer = surfaceTimer, next < currentIntervalNs { scheduleTimer(timer, intervalNs: next) }
     }
 
-    private func devicePoint(for viewPoint: NSPoint) -> CGPoint? {
+    private func normalizedDevicePoint(for viewPoint: NSPoint) -> CGPoint? {
         let rect = deviceContentRect
         guard rect.width > 0, rect.height > 0 else { return nil }
         let nx = min(max((viewPoint.x - rect.minX) / rect.width, 0), 1)
         let ny = min(max(1.0 - ((viewPoint.y - rect.minY) / rect.height), 0), 1)
-        let size = effectiveContentSize
-        return size.width > 0 && size.height > 0
-            ? CGPoint(x: nx * size.width, y: ny * size.height) : CGPoint(x: nx, y: ny)
+        return CGPoint(x: nx, y: ny)
     }
 
     private func dispatchAction(_ action: OhmDeviceAction) {

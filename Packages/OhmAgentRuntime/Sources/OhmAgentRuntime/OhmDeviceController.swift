@@ -82,10 +82,14 @@ public struct OhmDeviceOpenResult: Codable, Sendable, Equatable {
 }
 
 public enum OhmDeviceAction: Codable, Sendable, Equatable {
-    case tap(x: Double? = nil, y: Double? = nil, ref: String? = nil)
-    case doubleTap(x: Double? = nil, y: Double? = nil, ref: String? = nil)
-    case longPress(x: Double? = nil, y: Double? = nil, ref: String? = nil, durationMs: Int = 800)
-    case swipe(x1: Double, y1: Double, x2: Double, y2: Double, durationMs: Int = 300)
+    case tap(x: Double? = nil, y: Double? = nil, ref: String? = nil, xNorm: Double? = nil, yNorm: Double? = nil)
+    case doubleTap(x: Double? = nil, y: Double? = nil, ref: String? = nil, xNorm: Double? = nil, yNorm: Double? = nil)
+    case longPress(
+        x: Double? = nil, y: Double? = nil, ref: String? = nil, durationMs: Int = 800,
+        xNorm: Double? = nil, yNorm: Double? = nil)
+    case swipe(
+        x1: Double? = nil, y1: Double? = nil, x2: Double? = nil, y2: Double? = nil, durationMs: Int = 300,
+        xNorm: Double? = nil, yNorm: Double? = nil, endXNorm: Double? = nil, endYNorm: Double? = nil)
     case type(text: String)
     case fill(ref: String, text: String)
     case key(code: String)
@@ -100,6 +104,29 @@ public enum OhmDeviceAction: Codable, Sendable, Equatable {
     case setStatusBar(time: String? = nil, batteryLevel: Int? = nil, wifiBars: Int? = nil, cellularBars: Int? = nil)
     case pasteboardCopy(String)
     case pasteboardPaste
+
+    var actionName: String {
+        switch self {
+        case .tap: "tap"
+        case .doubleTap: "doubleTap"
+        case .longPress: "longPress"
+        case .swipe: "swipe"
+        case .type: "type"
+        case .fill: "fill"
+        case .key: "key"
+        case .button: "button"
+        case .rotate: "rotate"
+        case .openURL: "openURL"
+        case .installApp: "installApp"
+        case .launchApp: "launchApp"
+        case .terminateApp: "terminateApp"
+        case .setAppearance: "setAppearance"
+        case .setLocation: "setLocation"
+        case .setStatusBar: "setStatusBar"
+        case .pasteboardCopy: "pasteboardCopy"
+        case .pasteboardPaste: "pasteboardPaste"
+        }
+    }
 }
 
 public struct OhmDeviceActionResult: Codable, Sendable, Equatable {
@@ -185,9 +212,69 @@ private struct DeviceLockRecord: Codable, Sendable {
 
 private struct DeviceLease: Sendable {
     var owners: Set<String>
+    var lockKey: String
     var lockPath: String?
     var lastReleasedAt: Date?
 }
+
+private struct HeldFileLock: Sendable {
+    let fd: Int32
+    let owner: String
+    let path: String
+}
+
+// `Darwin.flock` resolves to `struct flock` in Swift; bind the libc `flock(2)` function directly.
+@_silgen_name("flock")
+private func posixFlock(_ fd: Int32, _ operation: Int32) -> Int32
+
+#if canImport(IOSurface)
+    private final class IOSurfacePortCache: @unchecked Sendable {
+        private let lock = NSLock()
+        private var portsByUDID: [String: AnyObject] = [:]
+        private let ioSel = NSSelectorFromString("io")
+        private let ioPortsSel = NSSelectorFromString("ioPorts")
+        private let surfaceSel = NSSelectorFromString("unmaskedSurface")
+
+        func surface(for udid: String) -> IOSurfaceRef? {
+            let key = udid.lowercased()
+            lock.lock()
+            let cached = portsByUDID[key]
+            lock.unlock()
+            if let cached, let ref = extractSurface(from: cached) { return ref }
+            guard let sim = OhmDeviceAXBridge.lookupSimDevice(udid: udid),
+                let io = sim.perform(ioSel)?.takeUnretainedValue(),
+                let ports = io.perform(ioPortsSel)?.takeUnretainedValue() as? [AnyObject]
+            else {
+                invalidate(for: udid)
+                return nil
+            }
+            for port in ports where port.responds(to: surfaceSel) {
+                guard let ref = extractSurface(from: port) else { continue }
+                lock.lock()
+                portsByUDID[key] = port
+                lock.unlock()
+                return ref
+            }
+            invalidate(for: udid)
+            return nil
+        }
+
+        func invalidate(for udid: String) {
+            lock.lock()
+            portsByUDID.removeValue(forKey: udid.lowercased())
+            lock.unlock()
+        }
+
+        private func extractSurface(from port: AnyObject) -> IOSurfaceRef? {
+            guard port.responds(to: surfaceSel), let value = port.perform(surfaceSel)?.takeUnretainedValue() else {
+                return nil
+            }
+            let cf = value as CFTypeRef
+            guard CFGetTypeID(cf) == IOSurfaceGetTypeID() else { return nil }
+            return unsafeDowncast(cf, to: IOSurfaceRef.self)
+        }
+    }
+#endif
 
 private struct SimctlDeviceListPayload: Decodable {
     struct Entry: Decodable {
@@ -226,20 +313,46 @@ private struct SimulatorHIDBridge {
         -> UnsafeMutableRawPointer?
     private typealias ButtonFn = @convention(c) (Int32, Int32, Int32) -> UnsafeMutableRawPointer?
     private typealias KeyFn = @convention(c) (Int32, Int32) -> UnsafeMutableRawPointer?
+    private typealias AllocIMP = @convention(c) (AnyClass, Selector) -> UnsafeMutableRawPointer?
     private typealias InitIMP =
-        @convention(c) (AnyObject, Selector, AnyObject, AutoreleasingUnsafeMutablePointer<NSError?>?) -> AnyObject?
+        @convention(c) (UnsafeMutableRawPointer, Selector, AnyObject, AutoreleasingUnsafeMutablePointer<NSError?>?)
+        -> UnsafeMutableRawPointer?
     private typealias SendIMP =
         @convention(c) (
             AnyObject, Selector, UnsafeMutableRawPointer, Bool, DispatchQueue?, (@convention(block) (NSError?) -> Void)?
         ) -> Void
 
     private static let target: Int32 = 0x32
+    private static let allocSel = NSSelectorFromString("alloc")
+    private static let initSel = NSSelectorFromString("initWithDevice:error:")
     private static let sendSel = NSSelectorFromString("sendWithMessage:freeWhenDone:completionQueue:completion:")
+    private struct Symbols: @unchecked Sendable {
+        let loaded: Bool
+        let mouse: MouseFn?
+        let button: ButtonFn?
+        let key: KeyFn?
+    }
+
+    private static let symbols: Symbols = {
+        guard let devDir = try? FileManager.default.destinationOfSymbolicLink(atPath: "/var/db/xcode_select_link")
+        else { return Symbols(loaded: false, mouse: nil, button: nil, key: nil) }
+        let path = URL(fileURLWithPath: devDir).deletingLastPathComponent()
+            .appendingPathComponent("SharedFrameworks/SimulatorKit.framework/SimulatorKit").path
+        guard let handle = dlopen(path, RTLD_LAZY) else {
+            return Symbols(loaded: false, mouse: nil, button: nil, key: nil)
+        }
+        return Symbols(
+            loaded: true,
+            mouse: dlsym(handle, "IndigoHIDMessageForMouseNSEvent").map { unsafeBitCast($0, to: MouseFn.self) },
+            button: dlsym(handle, "IndigoHIDMessageForButton").map { unsafeBitCast($0, to: ButtonFn.self) },
+            key: dlsym(handle, "IndigoHIDMessageForKeyboardArbitrary").map { unsafeBitCast($0, to: KeyFn.self) })
+    }()
     private static let buttonCodes: [OhmDeviceButton: Int32] = [
         .home: 0, .lock: 1, .side: 1, .volumeUp: 2, .volumeDown: 3, .action: 4,
     ]
     private static let namedKeys: [String: Int32] = [
         "enter": 0x28, "return": 0x28, "escape": 0x29, "esc": 0x29, "backspace": 0x2A, "delete": 0x2A,
+        "forwarddelete": 0x4C, "forward_delete": 0x4C, "del": 0x4C,
         "tab": 0x2B, "space": 0x2C, "right": 0x4F, "left": 0x50, "down": 0x51, "up": 0x52,
     ]
     private static let symbolPairs: [(unshifted: String, shifted: String, usage: Int32)] = [
@@ -252,31 +365,24 @@ private struct SimulatorHIDBridge {
 
     private let client: AnyObject
     private let sendFn: SendIMP
-    private let mouseFn: MouseFn?
-    private let buttonFn: ButtonFn?
-    private let keyFn: KeyFn?
 
     static func open(udid: String) -> SimulatorHIDBridge? {
-        guard let devDir = try? FileManager.default.destinationOfSymbolicLink(atPath: "/var/db/xcode_select_link"),
-            let handle = dlopen(
-                URL(fileURLWithPath: devDir).deletingLastPathComponent()
-                    .appendingPathComponent("SharedFrameworks/SimulatorKit.framework/SimulatorKit").path, RTLD_LAZY),
+        guard symbols.loaded,
             let simDevice = OhmDeviceAXBridge.lookupSimDevice(udid: udid),
             let cls = NSClassFromString("SimulatorKit.SimDeviceLegacyHIDClient"),
-            let initM = class_getInstanceMethod(cls, NSSelectorFromString("initWithDevice:error:")),
-            let sendM = class_getInstanceMethod(cls, sendSel),
-            let allocObj = (cls as AnyObject).perform(NSSelectorFromString("alloc"))?.takeUnretainedValue()
+            let allocM = class_getClassMethod(cls, allocSel),
+            let initM = class_getInstanceMethod(cls, initSel),
+            let sendM = class_getInstanceMethod(cls, sendSel)
         else { return nil }
-        var error: NSError?
+        let allocFn = unsafeBitCast(method_getImplementation(allocM), to: AllocIMP.self)
         let initFn = unsafeBitCast(method_getImplementation(initM), to: InitIMP.self)
-        guard let client = initFn(allocObj, NSSelectorFromString("initWithDevice:error:"), simDevice, &error) else {
-            return nil
-        }
+        guard let rawAlloc = allocFn(cls, allocSel) else { return nil }
+        var error: NSError?
+        guard let rawClient = initFn(rawAlloc, initSel, simDevice, &error) else { return nil }
+        // `initWithDevice:error:` consumes `rawAlloc` and returns a +1 retained object.
+        let client = Unmanaged<AnyObject>.fromOpaque(rawClient).takeRetainedValue()
         return SimulatorHIDBridge(
-            client: client, sendFn: unsafeBitCast(method_getImplementation(sendM), to: SendIMP.self),
-            mouseFn: dlsym(handle, "IndigoHIDMessageForMouseNSEvent").map { unsafeBitCast($0, to: MouseFn.self) },
-            buttonFn: dlsym(handle, "IndigoHIDMessageForButton").map { unsafeBitCast($0, to: ButtonFn.self) },
-            keyFn: dlsym(handle, "IndigoHIDMessageForKeyboardArbitrary").map { unsafeBitCast($0, to: KeyFn.self) })
+            client: client, sendFn: unsafeBitCast(method_getImplementation(sendM), to: SendIMP.self))
     }
 
     private func send(_ msg: UnsafeMutableRawPointer?) -> Bool {
@@ -292,7 +398,7 @@ private struct SimulatorHIDBridge {
     }
 
     private func mouse(_ pt: CGPoint, _ type: Int64) -> Bool {
-        guard let mouseFn else { return false }
+        guard let mouseFn = Self.symbols.mouse else { return false }
         var clamped = CGPoint(x: max(0, min(1, pt.x)), y: max(0, min(1, pt.y)))
         return withUnsafePointer(to: &clamped) { send(mouseFn($0, nil, Self.target, type, 1, 1, 0)) }
     }
@@ -317,7 +423,9 @@ private struct SimulatorHIDBridge {
     }
 
     func pressButton(_ button: OhmDeviceButton) -> Bool {
-        guard let buttonFn, let code = Self.buttonCodes[button], send(buttonFn(code, 1, Self.target)) else {
+        guard let buttonFn = Self.symbols.button, let code = Self.buttonCodes[button],
+            send(buttonFn(code, 1, Self.target))
+        else {
             return false
         }
         usleep(80_000)
@@ -325,7 +433,7 @@ private struct SimulatorHIDBridge {
     }
 
     func pressKey(usage: Int32, shift: Bool = false) -> Bool {
-        guard let keyFn else { return false }
+        guard let keyFn = Self.symbols.key else { return false }
         if shift { _ = send(keyFn(0xE1, 1)) }
         let ok = send(keyFn(usage, 1))
         usleep(18_000)
@@ -337,6 +445,8 @@ private struct SimulatorHIDBridge {
 
     func pressKey(name: String) -> Bool {
         let lower = name.lowercased()
+        if lower == "home" { return pressButton(.home) }
+        if lower == "lock" { return pressButton(.lock) }
         if let u = Self.namedKeys[lower] { return pressKey(usage: u) }
         if lower.count == 1, let m = lower.first.flatMap(Self.usage(for:)) {
             return pressKey(usage: m.0, shift: m.1)
@@ -345,7 +455,7 @@ private struct SimulatorHIDBridge {
     }
 
     func typeText(_ text: String) -> Bool {
-        guard keyFn != nil else { return false }
+        guard Self.symbols.key != nil else { return false }
         return text.allSatisfy { ch in Self.usage(for: ch).map { pressKey(usage: $0.0, shift: $0.1) } ?? false }
     }
 
@@ -366,6 +476,7 @@ private struct SimulatorHIDBridge {
 public actor OhmDeviceController: OhmDeviceSurfaceProvider {
     // MARK: - Static Variables
 
+    public static let shared = OhmDeviceController()
     public static let defaultIdleTimeoutSeconds: TimeInterval = 600
     public static let defaultDiscoveryCacheTTL: TimeInterval = 5
     private static let androidKeycodes: [OhmDeviceButton: String] = [
@@ -373,9 +484,23 @@ public actor OhmDeviceController: OhmDeviceSurfaceProvider {
         .lock: "KEYCODE_POWER", .side: "KEYCODE_POWER", .volumeUp: "KEYCODE_VOLUME_UP",
         .volumeDown: "KEYCODE_VOLUME_DOWN", .action: "KEYCODE_ENTER",
     ]
+    private static let androidLogicalKeycodes: [String: String] = [
+        "return": "KEYCODE_ENTER", "enter": "KEYCODE_ENTER",
+        "delete": "KEYCODE_DEL", "backspace": "KEYCODE_DEL",
+        "forwarddelete": "KEYCODE_FORWARD_DEL", "forward_delete": "KEYCODE_FORWARD_DEL", "del": "KEYCODE_FORWARD_DEL",
+        "tab": "KEYCODE_TAB", "escape": "KEYCODE_ESCAPE", "esc": "KEYCODE_ESCAPE",
+        "home": "KEYCODE_HOME", "lock": "KEYCODE_POWER",
+        "up": "KEYCODE_DPAD_UP", "down": "KEYCODE_DPAD_DOWN",
+        "left": "KEYCODE_DPAD_LEFT", "right": "KEYCODE_DPAD_RIGHT",
+        "space": "KEYCODE_SPACE",
+    ]
     private static let androidRotations: [OhmDeviceOrientation: String] = [
         .portrait: "0", .landscapeLeft: "1", .portraitUpsideDown: "2", .landscapeRight: "3",
     ]
+    private static let androidPackagePattern = try? NSRegularExpression(pattern: #"^[A-Za-z0-9_]+(\.[A-Za-z0-9_]+)*$"#)
+    private static let androidKeycodePattern = try? NSRegularExpression(pattern: #"^(KEYCODE_[A-Z0-9_]+|[0-9]+)$"#)
+    private static let androidWMSizePattern = try? NSRegularExpression(
+        pattern: #"(?:Override|Physical)\s+size:\s*(\d+)x(\d+)"#)
     private static let androidCandidateRoots: [String] = {
         let env = ProcessInfo.processInfo.environment
         return [env["ANDROID_HOME"], env["ANDROID_SDK_ROOT"]].compactMap { $0 }.filter { !$0.isEmpty }
@@ -401,11 +526,17 @@ public actor OhmDeviceController: OhmDeviceSurfaceProvider {
     private let isProcessAlive: @Sendable (Int32) -> Bool
     private let currentPID: Int32
     private var axBridge = OhmDeviceAXBridge()
-    private var cachedDiscovery: OhmDeviceDiscoveryReport?
+    private var cachedDiscoveryByIncludePhysical: [Bool: OhmDeviceDiscoveryReport] = [:]
+    private var cachedDevicesByID: [String: OhmDeviceInfo] = [:]
+    private var cachedScreenSizes: [String: CGSize] = [:]
     private var activeLeases: [String: DeviceLease] = [:]
+    private var lockFDs: [String: HeldFileLock] = [:]
     private var idleShutdownTasks: [String: Task<Void, Never>] = [:]
     private var bootedByOhm: Set<String> = []
     private var resolvedToolchain: OhmAndroidToolchain?
+    #if canImport(IOSurface)
+        private let surfacePortCache = IOSurfacePortCache()
+    #endif
 
     // MARK: - Initializers
 
@@ -441,7 +572,8 @@ public actor OhmDeviceController: OhmDeviceSurfaceProvider {
 
     public func listDevices(forceRefresh: Bool = false, includePhysical: Bool = true) async -> OhmDeviceDiscoveryReport
     {
-        if !forceRefresh, let cached = cachedDiscovery, now().timeIntervalSince(cached.discoveredAt) < discoveryCacheTTL
+        if !forceRefresh, let cached = cachedDiscoveryByIncludePhysical[includePhysical],
+            now().timeIntervalSince(cached.discoveredAt) < discoveryCacheTTL
         {
             return cached
         }
@@ -464,18 +596,25 @@ public actor OhmDeviceController: OhmDeviceSurfaceProvider {
         }
         let tc = androidToolchain()
         if let adb = tc.adbPath, let out = try? await commandRunner(adb, ["devices", "-l"], nil), out.exitCode == 0 {
-            devices += Self.parseAdbDevices(out.stdoutString)
+            let androidDevices = Self.parseAdbDevices(out.stdoutString)
+            devices += includePhysical ? androidDevices : androidDevices.filter { !$0.isPhysical }
         }
         if let emu = tc.emulatorPath, let out = try? await commandRunner(emu, ["-list-avds"], nil), out.exitCode == 0 {
             devices += Self.parseEmulatorAVDs(
                 out.stdoutString, excluding: Set(devices.filter(\.platform.isAndroid).map(\.name)))
+        }
+        for device in devices {
+            cachedDevicesByID[device.id] = device
+            if let size = device.screenSize, size.width > 0, size.height > 0 {
+                cachedScreenSizes[device.id] = size
+            }
         }
         let leases = activeLeases.compactMapValues { $0.owners.isEmpty ? nil : $0.owners.sorted() }
         let report = OhmDeviceDiscoveryReport(
             devices: devices, xcodeAvailable: xcodeAvailable, devicectlAvailable: devicectlAvailable,
             androidAvailable: tc.isAvailable, androidSDKPath: tc.sdkPath, adbPath: tc.adbPath,
             emulatorPath: tc.emulatorPath, discoveredAt: now(), activeLeases: leases)
-        cachedDiscovery = report
+        cachedDiscoveryByIncludePhysical[includePhysical] = report
         return report
     }
 
@@ -567,7 +706,7 @@ public actor OhmDeviceController: OhmDeviceSurfaceProvider {
     // MARK: - Actions - Lifecycle & Locking
 
     public func openDevice(id: String, owner: String = "default") async throws -> OhmDeviceOpenResult {
-        let device = try await requireDevice(id: id)
+        let device = try await requireDevice(id: id, allowCached: false)
         let lockPath = try acquireLock(for: device.id, owner: owner)
         cancelIdleShutdown(for: device.id)
         let wasBooted = device.isBooted
@@ -577,15 +716,21 @@ public actor OhmDeviceController: OhmDeviceSurfaceProvider {
                 opened = try await bootHeadless(device)
                 bootedByOhm.formUnion([opened.id, device.id])
             } catch {
-                releaseLock(for: device.id)
+                releaseLock(for: device.id, owner: owner)
                 throw error
             }
         }
-        var lease = activeLeases[opened.id] ?? DeviceLease(owners: [], lockPath: lockPath)
+        cancelIdleShutdown(for: opened.id)
+        var lease = activeLeases[opened.id] ?? DeviceLease(owners: [], lockKey: device.id, lockPath: lockPath)
         lease.owners.insert(owner)
-        (lease.lockPath, lease.lastReleasedAt) = (lockPath, nil)
+        (lease.lockKey, lease.lockPath, lease.lastReleasedAt) = (device.id, lockPath, nil)
         activeLeases[opened.id] = lease
-        cachedDiscovery = nil
+        cachedDevicesByID[opened.id] = opened
+        if opened.id != device.id { cachedDevicesByID[device.id] = opened }
+        #if canImport(IOSurface)
+            surfacePortCache.invalidate(for: opened.id)
+        #endif
+        cachedDiscoveryByIncludePhysical.removeAll()
         return OhmDeviceOpenResult(
             device: opened, wasAlreadyBooted: wasBooted, bootedByOhm: bootedByOhm.contains(opened.id),
             leaseOwner: owner, lockFilePath: lockPath, idleTimeoutSeconds: idleTimeoutSeconds)
@@ -595,31 +740,51 @@ public actor OhmDeviceController: OhmDeviceSurfaceProvider {
         guard var lease = activeLeases[deviceID] else { return }
         lease.owners.remove(owner)
         if lease.owners.isEmpty {
-            lease.lastReleasedAt = now()
-            if bootedByOhm.contains(deviceID) { scheduleIdleShutdown(for: deviceID) }
+            releaseLock(for: lease.lockKey, owner: owner)
+            if lease.lockKey != deviceID { releaseLock(for: deviceID, owner: owner) }
+            if bootedByOhm.contains(deviceID) || bootedByOhm.contains(lease.lockKey) {
+                lease.lastReleasedAt = now()
+                activeLeases[deviceID] = lease
+                scheduleIdleShutdown(for: deviceID)
+            } else {
+                activeLeases.removeValue(forKey: deviceID)
+            }
+            return
         }
         activeLeases[deviceID] = lease
     }
 
     public func closeDevice(id: String, owner: String = "default", forceShutdown: Bool = false) async {
         cancelIdleShutdown(for: id)
+        let lease = activeLeases[id]
+        let lockKey = lease?.lockKey ?? id
         activeLeases[id]?.owners.remove(owner)
         let empty = activeLeases[id]?.owners.isEmpty ?? true
-        if forceShutdown || (empty && bootedByOhm.contains(id)) {
+        let isOwned = bootedByOhm.contains(id) || bootedByOhm.contains(lockKey)
+        if isOwned && (forceShutdown || empty) {
             if let device = try? await requireDevice(id: id) { await shutdownDevice(device) }
             bootedByOhm.remove(id)
+            bootedByOhm.remove(lockKey)
             axBridge.clearSnapshot(for: id)
-            cachedDiscovery = nil
+            cachedScreenSizes.removeValue(forKey: id)
+            cachedDevicesByID.removeValue(forKey: id)
+            if lockKey != id { cachedDevicesByID.removeValue(forKey: lockKey) }
+            #if canImport(IOSurface)
+                surfacePortCache.invalidate(for: id)
+            #endif
+            cachedDiscoveryByIncludePhysical.removeAll()
         }
-        if forceShutdown || empty {
+        if empty || (forceShutdown && isOwned) {
             activeLeases.removeValue(forKey: id)
-            releaseLock(for: id)
+            releaseLock(for: lockKey)
+            if lockKey != id { releaseLock(for: id) }
         }
     }
 
     public func reapIdleDevices() async {
         let current = now()
-        for (id, lease) in activeLeases where lease.owners.isEmpty && bootedByOhm.contains(id) {
+        for (id, lease) in activeLeases
+        where lease.owners.isEmpty && (bootedByOhm.contains(id) || bootedByOhm.contains(lease.lockKey)) {
             if let at = lease.lastReleasedAt, current.timeIntervalSince(at) >= idleTimeoutSeconds {
                 await closeDevice(id: id, forceShutdown: true)
             }
@@ -630,33 +795,74 @@ public actor OhmDeviceController: OhmDeviceSurfaceProvider {
     public func isOwnedBoot(_ deviceID: String) -> Bool { bootedByOhm.contains(deviceID) }
 
     func acquireLock(for deviceID: String, owner: String) throws -> String {
+        if let held = lockFDs[deviceID] {
+            if held.owner == owner { return held.path }
+            throw OhmDeviceError.deviceLocked(deviceID: deviceID, ownerPID: currentPID, lockPath: held.path)
+        }
+        if let lease = activeLeases[deviceID], lease.owners.contains(where: { $0 != owner }) {
+            throw OhmDeviceError.deviceLocked(
+                deviceID: deviceID, ownerPID: currentPID, lockPath: lease.lockPath ?? lockFileURL(for: deviceID).path)
+        }
         try FileManager.default.createDirectory(at: runDirectoryURL, withIntermediateDirectories: true)
         let url = lockFileURL(for: deviceID)
+        let fd = Darwin.open(url.path, O_CREAT | O_RDWR, 0o600)
+        guard fd >= 0 else {
+            throw OhmDeviceError.deviceLocked(deviceID: deviceID, ownerPID: 0, lockPath: url.path)
+        }
+        guard posixFlock(fd, LOCK_EX | LOCK_NB) == 0 else {
+            let existing = readLock(at: url)
+            Darwin.close(fd)
+            throw OhmDeviceError.deviceLocked(
+                deviceID: deviceID, ownerPID: existing?.pid ?? 0, lockPath: url.path)
+        }
         if let existing = readLock(at: url) {
-            if existing.pid == currentPID { return url.path }
-            if isProcessAlive(existing.pid) {
+            if existing.pid == currentPID {
+                if existing.owner != owner {
+                    _ = posixFlock(fd, LOCK_UN)
+                    Darwin.close(fd)
+                    throw OhmDeviceError.deviceLocked(deviceID: deviceID, ownerPID: currentPID, lockPath: url.path)
+                }
+            } else if isProcessAlive(existing.pid) {
+                _ = posixFlock(fd, LOCK_UN)
+                Darwin.close(fd)
                 throw OhmDeviceError.deviceLocked(deviceID: deviceID, ownerPID: existing.pid, lockPath: url.path)
             }
-            try? FileManager.default.removeItem(at: url)
         }
         let data = try JSONEncoder().encode(DeviceLockRecord(pid: currentPID, owner: owner, acquiredAt: now()))
-        let fd = Darwin.open(url.path, O_CREAT | O_EXCL | O_WRONLY, 0o600)
-        guard fd >= 0 else {
-            if let existing = readLock(at: url), isProcessAlive(existing.pid) {
-                throw OhmDeviceError.deviceLocked(deviceID: deviceID, ownerPID: existing.pid, lockPath: url.path)
+        _ = Darwin.ftruncate(fd, 0)
+        _ = Darwin.lseek(fd, 0, SEEK_SET)
+        data.withUnsafeBytes { raw in
+            guard let base = raw.baseAddress else { return }
+            var written = 0
+            while written < raw.count {
+                let n = Darwin.write(fd, base.advanced(by: written), raw.count - written)
+                if n <= 0 { break }
+                written += n
             }
-            try? FileManager.default.removeItem(at: url)
-            try data.write(to: url, options: .atomic)
-            return url.path
         }
-        defer { Darwin.close(fd) }
-        _ = data.withUnsafeBytes { Darwin.write(fd, $0.baseAddress, $0.count) }
+        lockFDs[deviceID] = HeldFileLock(fd: fd, owner: owner, path: url.path)
         return url.path
     }
 
-    func releaseLock(for deviceID: String) {
+    func releaseLock(for deviceID: String, owner: String? = nil) {
         let url = lockFileURL(for: deviceID)
-        if let existing = readLock(at: url), existing.pid == currentPID { try? FileManager.default.removeItem(at: url) }
+        if let held = lockFDs[deviceID] {
+            if let owner, held.owner != owner { return }
+            lockFDs.removeValue(forKey: deviceID)
+            if let existing = readLock(at: url), existing.pid == currentPID,
+                owner == nil || existing.owner == owner
+            {
+                try? FileManager.default.removeItem(at: url)
+            }
+            _ = posixFlock(held.fd, LOCK_UN)
+            Darwin.close(held.fd)
+            return
+        }
+        if let existing = readLock(at: url), existing.pid == currentPID,
+            owner == nil || existing.owner == owner
+        {
+            try? FileManager.default.removeItem(at: url)
+        }
     }
 
     func lockFileURL(for deviceID: String) -> URL {
@@ -709,17 +915,7 @@ public actor OhmDeviceController: OhmDeviceSurfaceProvider {
 
     #if canImport(IOSurface)
         public nonisolated func captureIOSurface(for deviceID: String) -> IOSurfaceRef? {
-            guard let sim = OhmDeviceAXBridge.lookupSimDevice(udid: deviceID),
-                let io = sim.perform(NSSelectorFromString("io"))?.takeUnretainedValue(),
-                let ports = io.perform(NSSelectorFromString("ioPorts"))?.takeUnretainedValue() as? [AnyObject]
-            else { return nil }
-            let sel = NSSelectorFromString("unmaskedSurface")
-            for port in ports where port.responds(to: sel) {
-                guard let v = port.perform(sel)?.takeUnretainedValue() else { continue }
-                let cf = v as CFTypeRef
-                if CFGetTypeID(cf) == IOSurfaceGetTypeID() { return unsafeDowncast(cf, to: IOSurfaceRef.self) }
-            }
-            return nil
+            surfacePortCache.surface(for: deviceID)
         }
     #endif
 
@@ -727,15 +923,20 @@ public actor OhmDeviceController: OhmDeviceSurfaceProvider {
         deviceID: String, interactiveOnly: Bool = false, diffFromPrevious: Bool = true, maxDepth: Int? = nil
     ) async throws -> OhmDeviceSnapshot {
         let device = try await requireDevice(id: deviceID)
-        guard device.platform.isAndroid else {
+        if device.platform.isAndroid {
+            let out = try await runADB(device, ["exec-out", "uiautomator", "dump", "/dev/tty"])
+            return axBridge.parseAndroidHierarchy(
+                out.stdoutString, deviceID: device.id, interactiveOnly: interactiveOnly,
+                diffFromPrevious: diffFromPrevious, maxDepth: maxDepth)
+        }
+        if device.platform.isAppleSimulator {
             return axBridge.captureAppleSimulatorHierarchy(
                 device: device, interactiveOnly: interactiveOnly, diffFromPrevious: diffFromPrevious, maxDepth: maxDepth
             )
         }
-        let out = try await runADB(device, ["exec-out", "uiautomator", "dump", "/dev/tty"])
-        return axBridge.parseAndroidHierarchy(
-            out.stdoutString, deviceID: device.id, interactiveOnly: interactiveOnly,
-            diffFromPrevious: diffFromPrevious, maxDepth: maxDepth)
+        throw OhmDeviceError.unsupportedAction(
+            action: "snapshot", platform: device.platform,
+            reason: "Physical iOS accessibility snapshot is not supported")
     }
 
     public func logs(
@@ -770,9 +971,99 @@ public actor OhmDeviceController: OhmDeviceSurfaceProvider {
 
     public func act(deviceID: String, action: OhmDeviceAction) async throws -> OhmDeviceActionResult {
         let device = try await requireDevice(id: deviceID)
-        return device.platform.isAndroid
-            ? try await actAndroid(device: device, action: action)
-            : try await actAppleSimulator(device: device, action: action)
+        if device.platform.isAndroid {
+            return try await actAndroid(device: device, action: action)
+        }
+        if device.platform.isAppleSimulator {
+            return try await actAppleSimulator(device: device, action: action)
+        }
+        throw OhmDeviceError.unsupportedAction(
+            action: action.actionName, platform: device.platform,
+            reason: "Physical iOS device control requires an active CoreDevice tunnel")
+    }
+
+    static func clampUnit(_ value: Double) -> Double {
+        max(0, min(1, value))
+    }
+
+    static func androidShellQuote(_ value: String) -> String {
+        "'" + value.replacingOccurrences(of: "'", with: "'\\''") + "'"
+    }
+
+    static func androidInputTextArgument(_ text: String) -> String {
+        androidShellQuote(text.replacingOccurrences(of: " ", with: "%s"))
+    }
+
+    static func resolveAndroidKeycode(_ code: String) -> String? {
+        let trimmed = code.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        if let mapped = androidLogicalKeycodes[trimmed.lowercased()] { return mapped }
+        let range = NSRange(trimmed.startIndex..., in: trimmed)
+        guard androidKeycodePattern?.firstMatch(in: trimmed, range: range) != nil else { return nil }
+        return trimmed
+    }
+
+    static func validateAndroidPackageName(_ package: String) -> Bool {
+        let range = NSRange(package.startIndex..., in: package)
+        return androidPackagePattern?.firstMatch(in: package, range: range) != nil
+    }
+
+    static func parseAndroidWMSize(_ output: String) -> CGSize? {
+        guard let regex = androidWMSizePattern else { return nil }
+        let nsRange = NSRange(output.startIndex..., in: output)
+        var physical: CGSize?
+        var overrideSize: CGSize?
+        for match in regex.matches(in: output, range: nsRange) {
+            guard let full = Range(match.range, in: output),
+                let wRange = Range(match.range(at: 1), in: output),
+                let hRange = Range(match.range(at: 2), in: output),
+                let width = Double(output[wRange]), let height = Double(output[hRange]),
+                width > 0, height > 0
+            else { continue }
+            let size = CGSize(width: width, height: height)
+            if output[full].lowercased().hasPrefix("override") {
+                overrideSize = size
+            } else {
+                physical = size
+            }
+        }
+        return overrideSize ?? physical
+    }
+
+    static func parseAdbAVDName(_ output: String) -> String? {
+        for raw in output.split(whereSeparator: \.isNewline) {
+            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            if trimmed.isEmpty || trimmed == "OK" { continue }
+            return trimmed
+        }
+        return nil
+    }
+
+    static func resolveNormalizedPoint(
+        x: Double?, y: Double?, xNorm: Double?, yNorm: Double?, screenSize: CGSize?
+    ) -> CGPoint? {
+        if let xNorm, let yNorm {
+            return CGPoint(x: clampUnit(xNorm), y: clampUnit(yNorm))
+        }
+        guard let x, let y else { return nil }
+        if (0...1).contains(x) && (0...1).contains(y) {
+            return CGPoint(x: x, y: y)
+        }
+        guard let size = screenSize, size.width > 0, size.height > 0 else { return nil }
+        return CGPoint(x: clampUnit(x / size.width), y: clampUnit(y / size.height))
+    }
+
+    static func resolvePixelPoint(
+        x: Double?, y: Double?, xNorm: Double?, yNorm: Double?, screenSize: CGSize?
+    ) -> CGPoint? {
+        if let xNorm, let yNorm {
+            guard let size = screenSize, size.width > 0, size.height > 0 else { return nil }
+            let nx = clampUnit(xNorm)
+            let ny = clampUnit(yNorm)
+            return CGPoint(x: (nx * max(1, size.width - 1)).rounded(), y: (ny * max(1, size.height - 1)).rounded())
+        }
+        guard let x, let y else { return nil }
+        return CGPoint(x: x, y: y)
     }
 
     func resolvePoint(x: Double?, y: Double?, ref: String?, deviceID: String, actionName: String) throws -> CGPoint {
@@ -786,14 +1077,75 @@ public actor OhmDeviceController: OhmDeviceSurfaceProvider {
         return CGPoint(x: x, y: y)
     }
 
+    private func realAppleScreenSize(for device: OhmDeviceInfo) -> CGSize? {
+        #if canImport(IOSurface)
+            if let surface = captureIOSurface(for: device.id) {
+                let size = CGSize(width: IOSurfaceGetWidth(surface), height: IOSurfaceGetHeight(surface))
+                if size.width > 0, size.height > 0 {
+                    cachedScreenSizes[device.id] = size
+                    return size
+                }
+            }
+        #endif
+        if let cached = cachedScreenSizes[device.id], cached.width > 0, cached.height > 0 { return cached }
+        if let size = device.screenSize, size.width > 0, size.height > 0 {
+            cachedScreenSizes[device.id] = size
+            return size
+        }
+        return nil
+    }
+
+    private func realAndroidScreenSize(for device: OhmDeviceInfo) async throws -> CGSize? {
+        if let cached = cachedScreenSizes[device.id], cached.width > 0, cached.height > 0 { return cached }
+        if let size = device.screenSize, size.width > 0, size.height > 0 {
+            cachedScreenSizes[device.id] = size
+            return size
+        }
+        let out = try await runADB(device, ["shell", "wm", "size"])
+        if let parsed = Self.parseAndroidWMSize(out.stdoutString) {
+            cachedScreenSizes[device.id] = parsed
+            return parsed
+        }
+        return nil
+    }
+
+    private func resolveAppleNormalizedPoint(
+        x: Double?, y: Double?, ref: String?, xNorm: Double?, yNorm: Double?, device: OhmDeviceInfo, actionName: String
+    ) throws -> CGPoint {
+        if let xNorm, let yNorm {
+            return CGPoint(x: Self.clampUnit(xNorm), y: Self.clampUnit(yNorm))
+        }
+        let raw = try resolvePoint(x: x, y: y, ref: ref, deviceID: device.id, actionName: actionName)
+        guard
+            let norm = Self.resolveNormalizedPoint(
+                x: Double(raw.x), y: Double(raw.y), xNorm: nil, yNorm: nil,
+                screenSize: realAppleScreenSize(for: device))
+        else {
+            throw OhmDeviceError.unsupportedAction(
+                action: actionName, platform: device.platform,
+                reason: "Framebuffer size unavailable for pixel coordinates; supply xNorm/yNorm in 0...1")
+        }
+        return norm
+    }
+
+    private func resolveAndroidPixelPoint(
+        x: Double?, y: Double?, ref: String?, xNorm: Double?, yNorm: Double?, device: OhmDeviceInfo, actionName: String
+    ) async throws -> CGPoint {
+        if let xNorm, let yNorm {
+            let size = try await realAndroidScreenSize(for: device)
+            guard let pt = Self.resolvePixelPoint(x: nil, y: nil, xNorm: xNorm, yNorm: yNorm, screenSize: size) else {
+                throw OhmDeviceError.unsupportedAction(
+                    action: actionName, platform: .android,
+                    reason: "Unable to determine Android screen size via 'wm size'")
+            }
+            return pt
+        }
+        return try resolvePoint(x: x, y: y, ref: ref, deviceID: device.id, actionName: actionName)
+    }
+
     private func actAppleSimulator(device: OhmDeviceInfo, action: OhmDeviceAction) async throws -> OhmDeviceActionResult
     {
         let udid = device.udid ?? device.id
-        func norm(_ pt: CGPoint) -> CGPoint {
-            if (0...1).contains(pt.x) && (0...1).contains(pt.y) { return pt }
-            let sz = device.screenSize ?? CGSize(width: 393, height: 852)
-            return CGPoint(x: pt.x / max(1, sz.width), y: pt.y / max(1, sz.height))
-        }
         func sim(_ args: [String], _ method: String, input: String? = nil, withOut: Bool = false) async throws
             -> OhmDeviceActionResult
         {
@@ -808,31 +1160,36 @@ public actor OhmDeviceController: OhmDeviceSurfaceProvider {
                 note: "SimulatorKit IndigoHID unavailable on this host")
         }
         switch action {
-        case .tap(let x, let y, let ref):
-            let p = try resolvePoint(x: x, y: y, ref: ref, deviceID: device.id, actionName: "tap")
-            guard let hid = SimulatorHIDBridge.open(udid: udid) else { return hidUnavailable(p) }
-            return OhmDeviceActionResult(ok: hid.tap(norm(p)), method: "simulatorKit-hid", resolvedPoint: p)
-        case .doubleTap(let x, let y, let ref):
-            let p = try resolvePoint(x: x, y: y, ref: ref, deviceID: device.id, actionName: "doubleTap")
-            guard let hid = SimulatorHIDBridge.open(udid: udid) else { return hidUnavailable(p) }
-            let n = norm(p)
+        case .tap(let x, let y, let ref, let xNorm, let yNorm):
+            let n = try resolveAppleNormalizedPoint(
+                x: x, y: y, ref: ref, xNorm: xNorm, yNorm: yNorm, device: device, actionName: "tap")
+            guard let hid = SimulatorHIDBridge.open(udid: udid) else { return hidUnavailable(n) }
+            return OhmDeviceActionResult(ok: hid.tap(n), method: "simulatorKit-hid", resolvedPoint: n)
+        case .doubleTap(let x, let y, let ref, let xNorm, let yNorm):
+            let n = try resolveAppleNormalizedPoint(
+                x: x, y: y, ref: ref, xNorm: xNorm, yNorm: yNorm, device: device, actionName: "doubleTap")
+            guard let hid = SimulatorHIDBridge.open(udid: udid) else { return hidUnavailable(n) }
             let ok =
                 hid.tap(n)
                 && {
                     usleep(80_000)
                     return hid.tap(n)
                 }()
-            return OhmDeviceActionResult(ok: ok, method: "simulatorKit-hid", resolvedPoint: p)
-        case .longPress(let x, let y, let ref, let ms):
-            let p = try resolvePoint(x: x, y: y, ref: ref, deviceID: device.id, actionName: "longPress")
-            guard let hid = SimulatorHIDBridge.open(udid: udid) else { return hidUnavailable(p) }
+            return OhmDeviceActionResult(ok: ok, method: "simulatorKit-hid", resolvedPoint: n)
+        case .longPress(let x, let y, let ref, let ms, let xNorm, let yNorm):
+            let n = try resolveAppleNormalizedPoint(
+                x: x, y: y, ref: ref, xNorm: xNorm, yNorm: yNorm, device: device, actionName: "longPress")
+            guard let hid = SimulatorHIDBridge.open(udid: udid) else { return hidUnavailable(n) }
             return OhmDeviceActionResult(
-                ok: hid.tap(norm(p), holdMs: max(100, ms)), method: "simulatorKit-hid", resolvedPoint: p)
-        case .swipe(let x1, let y1, let x2, let y2, let ms):
+                ok: hid.tap(n, holdMs: max(100, ms)), method: "simulatorKit-hid", resolvedPoint: n)
+        case .swipe(let x1, let y1, let x2, let y2, let ms, let xNorm, let yNorm, let endXNorm, let endYNorm):
+            let start = try resolveAppleNormalizedPoint(
+                x: x1, y: y1, ref: nil, xNorm: xNorm, yNorm: yNorm, device: device, actionName: "swipe")
+            let end = try resolveAppleNormalizedPoint(
+                x: x2, y: y2, ref: nil, xNorm: endXNorm, yNorm: endYNorm, device: device, actionName: "swipe")
             guard let hid = SimulatorHIDBridge.open(udid: udid) else { return hidUnavailable() }
             return OhmDeviceActionResult(
-                ok: hid.swipe(from: norm(CGPoint(x: x1, y: y1)), to: norm(CGPoint(x: x2, y: y2)), durationMs: ms),
-                method: "simulatorKit-hid")
+                ok: hid.swipe(from: start, to: end, durationMs: ms), method: "simulatorKit-hid")
         case .type(let text):
             if let hid = SimulatorHIDBridge.open(udid: udid), hid.typeText(text) {
                 return OhmDeviceActionResult(method: "simulatorKit-hid")
@@ -841,14 +1198,15 @@ public actor OhmDeviceController: OhmDeviceSurfaceProvider {
             return OhmDeviceActionResult(
                 ok: false, method: "simctl-pbcopy-only", note: "Copied to pasteboard; HID typing unavailable")
         case .fill(let ref, let text):
-            let p = try resolvePoint(x: nil, y: nil, ref: ref, deviceID: device.id, actionName: "fill")
-            if let hid = SimulatorHIDBridge.open(udid: udid), hid.tap(norm(p)) {
+            let n = try resolveAppleNormalizedPoint(
+                x: nil, y: nil, ref: ref, xNorm: nil, yNorm: nil, device: device, actionName: "fill")
+            if let hid = SimulatorHIDBridge.open(udid: udid), hid.tap(n) {
                 usleep(250_000)
-                if hid.typeText(text) { return OhmDeviceActionResult(method: "simulatorKit-hid", resolvedPoint: p) }
+                if hid.typeText(text) { return OhmDeviceActionResult(method: "simulatorKit-hid", resolvedPoint: n) }
             }
             _ = try await runSimctl(["pbcopy", udid], input: text)
             return OhmDeviceActionResult(
-                ok: false, method: "simctl-pbcopy-only", resolvedPoint: p,
+                ok: false, method: "simctl-pbcopy-only", resolvedPoint: n,
                 note: "Copied to pasteboard; HID fill unavailable")
         case .key(let code):
             guard let hid = SimulatorHIDBridge.open(udid: udid), hid.pressKey(name: code) else {
@@ -892,28 +1250,54 @@ public actor OhmDeviceController: OhmDeviceSurfaceProvider {
             return OhmDeviceActionResult(method: method, resolvedPoint: pt)
         }
         switch action {
-        case .tap(let x, let y, let ref):
-            let p = try resolvePoint(x: x, y: y, ref: ref, deviceID: device.id, actionName: "tap")
+        case .tap(let x, let y, let ref, let xNorm, let yNorm):
+            let p = try await resolveAndroidPixelPoint(
+                x: x, y: y, ref: ref, xNorm: xNorm, yNorm: yNorm, device: device, actionName: "tap")
             return try await sh(["input", "tap", "\(Int(p.x))", "\(Int(p.y))"], "adb-input-tap", p)
-        case .doubleTap(let x, let y, let ref):
-            let p = try resolvePoint(x: x, y: y, ref: ref, deviceID: device.id, actionName: "doubleTap")
+        case .doubleTap(let x, let y, let ref, let xNorm, let yNorm):
+            let p = try await resolveAndroidPixelPoint(
+                x: x, y: y, ref: ref, xNorm: xNorm, yNorm: yNorm, device: device, actionName: "doubleTap")
             _ = try await sh(["input", "tap", "\(Int(p.x))", "\(Int(p.y))"], "adb-input-doubletap", p)
             return try await sh(["input", "tap", "\(Int(p.x))", "\(Int(p.y))"], "adb-input-doubletap", p)
-        case .longPress(let x, let y, let ref, let ms):
-            let p = try resolvePoint(x: x, y: y, ref: ref, deviceID: device.id, actionName: "longPress")
+        case .longPress(let x, let y, let ref, let ms, let xNorm, let yNorm):
+            let p = try await resolveAndroidPixelPoint(
+                x: x, y: y, ref: ref, xNorm: xNorm, yNorm: yNorm, device: device, actionName: "longPress")
             return try await sh(
                 ["input", "swipe", "\(Int(p.x))", "\(Int(p.y))", "\(Int(p.x))", "\(Int(p.y))", "\(ms)"],
                 "adb-input-longpress", p)
-        case .swipe(let x1, let y1, let x2, let y2, let ms):
+        case .swipe(let x1, let y1, let x2, let y2, let ms, let xNorm, let yNorm, let endXNorm, let endYNorm):
+            let start = try await resolveAndroidPixelPoint(
+                x: x1, y: y1, ref: nil, xNorm: xNorm, yNorm: yNorm, device: device, actionName: "swipe")
+            let end = try await resolveAndroidPixelPoint(
+                x: x2, y: y2, ref: nil, xNorm: endXNorm, yNorm: endYNorm, device: device, actionName: "swipe")
             return try await sh(
-                ["input", "swipe", "\(Int(x1))", "\(Int(y1))", "\(Int(x2))", "\(Int(y2))", "\(ms)"], "adb-input-swipe")
+                [
+                    "input", "swipe",
+                    "\(Int(start.x))", "\(Int(start.y))",
+                    "\(Int(end.x))", "\(Int(end.y))",
+                    "\(ms)",
+                ],
+                "adb-input-swipe")
         case .type(let text):
-            return try await sh(["input", "text", text.replacingOccurrences(of: " ", with: "%s")], "adb-input-text")
+            guard !text.contains("\0") else {
+                throw OhmDeviceError.unsupportedAction(
+                    action: "type", platform: .android, reason: "Text contains null byte")
+            }
+            return try await sh(["input", "text", Self.androidInputTextArgument(text)], "adb-input-text")
         case .fill(let ref, let text):
+            guard !text.contains("\0") else {
+                throw OhmDeviceError.unsupportedAction(
+                    action: "fill", platform: .android, reason: "Text contains null byte")
+            }
             let p = try resolvePoint(x: nil, y: nil, ref: ref, deviceID: device.id, actionName: "fill")
             _ = try await sh(["input", "tap", "\(Int(p.x))", "\(Int(p.y))"], "adb-input-fill", p)
-            return try await sh(["input", "text", text.replacingOccurrences(of: " ", with: "%s")], "adb-input-fill", p)
-        case .key(let code): return try await sh(["input", "keyevent", code], "adb-input-keyevent")
+            return try await sh(["input", "text", Self.androidInputTextArgument(text)], "adb-input-fill", p)
+        case .key(let code):
+            guard let keycode = Self.resolveAndroidKeycode(code) else {
+                throw OhmDeviceError.unsupportedAction(
+                    action: "key(\(code))", platform: .android, reason: "Unrecognized Android key name or code")
+            }
+            return try await sh(["input", "keyevent", keycode], "adb-input-keyevent")
         case .button(let b):
             return try await sh(["input", "keyevent", Self.androidKeycodes[b] ?? "KEYCODE_HOME"], "adb-input-button")
         case .rotate(let o):
@@ -921,14 +1305,31 @@ public actor OhmDeviceController: OhmDeviceSurfaceProvider {
             return try await sh(
                 ["settings", "put", "system", "user_rotation", Self.androidRotations[o] ?? "0"], "adb-rotation")
         case .openURL(let url):
-            return try await sh(["am", "start", "-a", "android.intent.action.VIEW", "-d", url], "adb-am-start")
+            let trimmed = url.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty, !trimmed.contains("\0"), !trimmed.contains("\n"), !trimmed.contains("\r") else {
+                throw OhmDeviceError.unsupportedAction(
+                    action: "openURL", platform: .android, reason: "Invalid URL")
+            }
+            return try await sh(
+                ["am", "start", "-a", "android.intent.action.VIEW", "-d", Self.androidShellQuote(trimmed)],
+                "adb-am-start")
         case .installApp(let path):
             _ = try await runADB(device, ["install", "-r", path])
             return OhmDeviceActionResult(method: "adb-install")
         case .launchApp(let id, _):
+            guard Self.validateAndroidPackageName(id) else {
+                throw OhmDeviceError.unsupportedAction(
+                    action: "launchApp", platform: .android, reason: "Invalid Android package name")
+            }
             return try await sh(
-                ["monkey", "-p", id, "-c", "android.intent.category.LAUNCHER", "1"], "adb-monkey-launch")
-        case .terminateApp(let id): return try await sh(["am", "force-stop", id], "adb-force-stop")
+                ["monkey", "-p", Self.androidShellQuote(id), "-c", "android.intent.category.LAUNCHER", "1"],
+                "adb-monkey-launch")
+        case .terminateApp(let id):
+            guard Self.validateAndroidPackageName(id) else {
+                throw OhmDeviceError.unsupportedAction(
+                    action: "terminateApp", platform: .android, reason: "Invalid Android package name")
+            }
+            return try await sh(["am", "force-stop", Self.androidShellQuote(id)], "adb-force-stop")
         case .setAppearance(let a):
             return try await sh(["cmd", "uimode", "night", a == .dark ? "yes" : "no"], "adb-uimode")
         case .setLocation, .setStatusBar, .pasteboardCopy, .pasteboardPaste:
@@ -940,6 +1341,10 @@ public actor OhmDeviceController: OhmDeviceSurfaceProvider {
     // MARK: - Actions - Private Helpers & Subprocesses
 
     private func bootHeadless(_ device: OhmDeviceInfo) async throws -> OhmDeviceInfo {
+        if device.platform.isPhysical {
+            throw OhmDeviceError.unsupportedAction(
+                action: "boot", platform: device.platform, reason: "Physical devices cannot be booted remotely")
+        }
         if device.platform.isAppleSimulator {
             let udid = device.udid ?? device.id
             _ = try await runSimctl(["boot", udid])
@@ -949,20 +1354,37 @@ public actor OhmDeviceController: OhmDeviceSurfaceProvider {
                 osVersion: device.osVersion, runtime: device.runtime, model: device.model,
                 screenSize: device.screenSize, udid: udid)
         }
-        guard device.platform.isAndroid else { return device }
+        guard device.platform.isAndroid else {
+            throw OhmDeviceError.unsupportedAction(
+                action: "boot", platform: device.platform, reason: "Unsupported platform")
+        }
         guard let emu = androidToolchain().emulatorPath else {
             throw OhmDeviceError.toolchainUnavailable("Android emulator binary not found")
         }
+        let adb = try requireADB()
+        let beforeList = try await commandRunner(adb, ["devices", "-l"], nil)
+        let existingSerials = Set(Self.parseAdbDevices(beforeList.stdoutString).map(\.id))
         let avd = device.id.hasPrefix("avd:") ? String(device.id.dropFirst(4)) : device.name
         try detachedLauncher(
             emu, ["-avd", avd, "-no-window", "-no-audio", "-no-boot-anim", "-gpu", "swiftshader_indirect"])
-        let adb = try requireADB()
         for _ in 0..<60 {
             let list = try await commandRunner(adb, ["devices", "-l"], nil)
-            if let running = Self.parseAdbDevices(list.stdoutString).first(where: \.isBooted) {
+            let newEmulators = Self.parseAdbDevices(list.stdoutString).filter {
+                !existingSerials.contains($0.id) && $0.id.hasPrefix("emulator-") && $0.isBooted
+            }
+            for candidate in newEmulators {
+                let nameOut = try? await commandRunner(adb, ["-s", candidate.id, "emu", "avd", "name"], nil)
+                guard let nameOut, nameOut.exitCode == 0,
+                    Self.parseAdbAVDName(nameOut.stdoutString) == avd
+                else { continue }
                 let boot = try await commandRunner(
-                    adb, ["-s", running.id, "shell", "getprop", "sys.boot_completed"], nil)
-                if boot.stdoutString.trimmingCharacters(in: .whitespacesAndNewlines) == "1" { return running }
+                    adb, ["-s", candidate.id, "shell", "getprop", "sys.boot_completed"], nil)
+                if boot.stdoutString.trimmingCharacters(in: .whitespacesAndNewlines) == "1" {
+                    return OhmDeviceInfo(
+                        id: candidate.id, name: avd, platform: .android, state: .booted,
+                        model: candidate.model ?? avd, isAvailable: true, isPhysical: false,
+                        screenSize: candidate.screenSize, serial: candidate.id)
+                }
             }
             try? await Task.sleep(for: .milliseconds(500))
         }
@@ -971,8 +1393,12 @@ public actor OhmDeviceController: OhmDeviceSurfaceProvider {
 
     private func shutdownDevice(_ device: OhmDeviceInfo) async {
         if device.platform.isAppleSimulator {
-            _ = try? await commandRunner("/usr/bin/xcrun", ["simctl", "shutdown", device.udid ?? device.id], nil)
-        } else if device.platform.isAndroid, let adb = resolvedToolchain?.adbPath {
+            let udid = device.udid ?? device.id
+            _ = try? await commandRunner("/usr/bin/xcrun", ["simctl", "shutdown", udid], nil)
+            #if canImport(IOSurface)
+                surfacePortCache.invalidate(for: udid)
+            #endif
+        } else if device.platform.isAndroid, let adb = androidToolchain().adbPath {
             _ = try? await commandRunner(adb, ["-s", device.serial ?? device.id, "emu", "kill"], nil)
         }
     }
@@ -1005,9 +1431,16 @@ public actor OhmDeviceController: OhmDeviceSurfaceProvider {
         return out
     }
 
-    private func requireDevice(id: String) async throws -> OhmDeviceInfo {
+    private func requireDevice(id: String, allowCached: Bool = true) async throws -> OhmDeviceInfo {
         let match: (OhmDeviceInfo) -> Bool = {
             $0.id == id || $0.udid == id || $0.serial == id || $0.name.caseInsensitiveCompare(id) == .orderedSame
+        }
+        if allowCached {
+            if let direct = cachedDevicesByID[id] { return direct }
+            let cachedMatches = cachedDevicesByID.values.filter(match)
+            if let leased = cachedMatches.first(where: { activeLeases[$0.id] != nil }) { return leased }
+            if let booted = cachedMatches.first(where: \.isBooted) { return booted }
+            if let any = cachedMatches.first { return any }
         }
         if let found = await listDevices().devices.first(where: match) { return found }
         if let found = await listDevices(forceRefresh: true).devices.first(where: match) { return found }
@@ -1061,17 +1494,29 @@ public actor OhmDeviceController: OhmDeviceSurfaceProvider {
                 if let inPipe { p.standardInput = inPipe }
                 do {
                     try p.run()
+                    let group = DispatchGroup()
+                    final class DataBox: @unchecked Sendable { var data = Data() }
+                    let outBox = DataBox()
+                    let errBox = DataBox()
+                    group.enter()
+                    DispatchQueue.global(qos: .userInitiated).async {
+                        outBox.data = outPipe.fileHandleForReading.readDataToEndOfFile()
+                        group.leave()
+                    }
+                    group.enter()
+                    DispatchQueue.global(qos: .userInitiated).async {
+                        errBox.data = errPipe.fileHandleForReading.readDataToEndOfFile()
+                        group.leave()
+                    }
                     if let stdinData, let inPipe {
-                        inPipe.fileHandleForWriting.write(stdinData)
+                        try? inPipe.fileHandleForWriting.write(contentsOf: stdinData)
                         try? inPipe.fileHandleForWriting.close()
                     }
-                    let (stdout, stderr) = (
-                        outPipe.fileHandleForReading.readDataToEndOfFile(),
-                        errPipe.fileHandleForReading.readDataToEndOfFile()
-                    )
+                    group.wait()
                     p.waitUntilExit()
                     continuation.resume(
-                        returning: OhmCommandOutput(stdout: stdout, stderr: stderr, exitCode: p.terminationStatus))
+                        returning: OhmCommandOutput(
+                            stdout: outBox.data, stderr: errBox.data, exitCode: p.terminationStatus))
                 } catch {
                     continuation.resume(throwing: error)
                 }

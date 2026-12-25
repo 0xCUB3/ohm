@@ -296,6 +296,221 @@ struct OhmDeviceControllerTests {
         let finalCalls = await tracker.commands
         #expect(finalCalls.contains { $0.contains("shutdown") && $0.contains("OWNED-1") })
         #expect(!finalCalls.contains { $0.contains("shutdown") && $0.contains("USER-1") })
+
+        // Prebooted device lease is cleaned up when empty and closeDevice never force-shuts it down.
+        #expect(await controller.hasActiveLease(for: "USER-1") == false)
+        await controller.closeDevice(id: "USER-1", owner: "chat-2", forceShutdown: true)
+        let afterClose = await tracker.commands
+        #expect(!afterClose.contains { $0.contains("shutdown") && $0.contains("USER-1") })
+    }
+
+    @Test("Shared controller enforces same-PID cross-owner lease exclusivity and re-entrant same-owner locks")
+    func sharedLeaseExclusivity() async throws {
+        let dir = tempDir()
+        let devID = "SHARED-LOCK-DEV"
+        let controller = OhmDeviceController(
+            runDirectoryURL: dir,
+            commandRunner: { _, _, _ in OhmCommandOutput(stdout: Data(), stderr: Data(), exitCode: 0) },
+            isProcessAlive: { _ in true },
+            currentPID: getpid())
+        let lockURL = await controller.lockFileURL(for: devID)
+
+        let first = try await controller.acquireLock(for: devID, owner: "dock")
+        #expect(first == lockURL.path)
+        // Same owner is re-entrant.
+        let again = try await controller.acquireLock(for: devID, owner: "dock")
+        #expect(again == lockURL.path)
+        // Different owner in the same PID is rejected.
+        await #expect(
+            throws: OhmDeviceError.deviceLocked(deviceID: devID, ownerPID: getpid(), lockPath: lockURL.path)
+        ) {
+            try await controller.acquireLock(for: devID, owner: "agent-chat")
+        }
+        // Wrong owner cannot release the held lock.
+        await controller.releaseLock(for: devID, owner: "agent-chat")
+        #expect(FileManager.default.fileExists(atPath: lockURL.path))
+        // Right owner releases lock cleanly.
+        await controller.releaseLock(for: devID, owner: "dock")
+        #expect(!FileManager.default.fileExists(atPath: lockURL.path))
+        // Verify process-wide singleton exists.
+        _ = OhmDeviceController.shared
+    }
+
+    @Test("Maps normalized 0...1 coordinates using real wm size and rejects unknown pixel scale")
+    func normalizedCoordinateMapping() async throws {
+        #expect(
+            OhmDeviceController.parseAndroidWMSize("Physical size: 1080x2400\n") == CGSize(width: 1080, height: 2400))
+        #expect(
+            OhmDeviceController.parseAndroidWMSize("Physical size: 1080x2400\nOverride size: 720x1600\n")
+                == CGSize(width: 720, height: 1600))
+        #expect(
+            OhmDeviceController.resolveNormalizedPoint(x: 100, y: 200, xNorm: nil, yNorm: nil, screenSize: nil) == nil)
+        #expect(
+            OhmDeviceController.resolveNormalizedPoint(
+                x: nil, y: nil, xNorm: 1.5, yNorm: -0.2, screenSize: nil) == CGPoint(x: 1, y: 0))
+
+        let tracker = CommandTracker()
+        let controller = OhmDeviceController(
+            runDirectoryURL: tempDir(),
+            commandRunner: { exe, args, _ in
+                await tracker.record([exe] + args)
+                if args == ["devices", "-l"] {
+                    return OhmCommandOutput(
+                        stdout: Data("List of devices attached\nemulator-5554 device model:Pixel_8\n".utf8),
+                        stderr: Data(), exitCode: 0)
+                }
+                if args.suffix(2) == ["wm", "size"] {
+                    return OhmCommandOutput(
+                        stdout: Data("Physical size: 1000x2000\n".utf8), stderr: Data(), exitCode: 0)
+                }
+                return OhmCommandOutput(stdout: Data(), stderr: Data(), exitCode: 0)
+            },
+            fileExists: { $0.hasSuffix("/adb") })
+
+        _ = try await controller.act(deviceID: "emulator-5554", action: .tap(xNorm: 0.5, yNorm: 0.25))
+        _ = try await controller.act(
+            deviceID: "emulator-5554",
+            action: .swipe(durationMs: 250, xNorm: 0.1, yNorm: 0.8, endXNorm: 0.9, endYNorm: 0.2))
+        let cmds = await tracker.commands
+        // Second action uses cached wm size (no repeated `devices -l` or `wm size` scans).
+        #expect(cmds.filter { $0.suffix(2) == ["devices", "-l"] }.count == 1)
+        #expect(cmds.filter { $0.suffix(2) == ["wm", "size"] }.count == 1)
+        #expect(cmds.contains { $0.suffix(4) == ["input", "tap", "500", "500"] })
+        #expect(cmds.contains { $0.suffix(7) == ["input", "swipe", "100", "1599", "899", "400", "250"] })
+    }
+
+    @Test("Escapes Android shell arguments, maps logical keys, and validates packages")
+    func androidShellEscapingAndKeys() async throws {
+        #expect(OhmDeviceController.androidShellQuote("a&b 'c'") == "'a&b '\\''c'\\'''")
+        #expect(OhmDeviceController.androidInputTextArgument("hi there & 'ok'") == "'hi%sthere%s&%s'\\''ok'\\'''")
+        #expect(OhmDeviceController.resolveAndroidKeycode("return") == "KEYCODE_ENTER")
+        #expect(OhmDeviceController.resolveAndroidKeycode("backspace") == "KEYCODE_DEL")
+        #expect(OhmDeviceController.resolveAndroidKeycode("escape") == "KEYCODE_ESCAPE")
+        #expect(OhmDeviceController.resolveAndroidKeycode("up") == "KEYCODE_DPAD_UP")
+        #expect(OhmDeviceController.resolveAndroidKeycode("space") == "KEYCODE_SPACE")
+        #expect(OhmDeviceController.resolveAndroidKeycode("home") == "KEYCODE_HOME")
+        #expect(OhmDeviceController.resolveAndroidKeycode("lock") == "KEYCODE_POWER")
+        #expect(OhmDeviceController.resolveAndroidKeycode("KEYCODE_ENTER; rm -rf /") == nil)
+        #expect(OhmDeviceController.validateAndroidPackageName("com.example.app") == true)
+        #expect(OhmDeviceController.validateAndroidPackageName("com.example; id") == false)
+
+        let tracker = CommandTracker()
+        let controller = OhmDeviceController(
+            runDirectoryURL: tempDir(),
+            commandRunner: { exe, args, _ in
+                await tracker.record([exe] + args)
+                if args == ["devices", "-l"] {
+                    return OhmCommandOutput(
+                        stdout: Data("List of devices attached\nemulator-5554 device model:Pixel_8\n".utf8),
+                        stderr: Data(), exitCode: 0)
+                }
+                return OhmCommandOutput(stdout: Data(), stderr: Data(), exitCode: 0)
+            },
+            fileExists: { $0.hasSuffix("/adb") })
+        _ = try await controller.act(deviceID: "emulator-5554", action: .openURL("https://example.com/?a=1&b=2"))
+        _ = try await controller.act(deviceID: "emulator-5554", action: .type(text: "hello world & 'you'"))
+        _ = try await controller.act(deviceID: "emulator-5554", action: .key(code: "return"))
+        let cmds = await tracker.commands
+        #expect(cmds.contains { $0.last == "'https://example.com/?a=1&b=2'" })
+        #expect(cmds.contains { $0.last == "'hello%sworld%s&%s'\\''you'\\'''" })
+        #expect(cmds.contains { $0.suffix(3) == ["input", "keyevent", "KEYCODE_ENTER"] })
+
+        await #expect(throws: OhmDeviceError.self) {
+            try await controller.act(deviceID: "emulator-5554", action: .launchApp(bundleID: "com.bad;reboot"))
+        }
+    }
+
+    @Test("Isolates includePhysical discovery cache and rejects physical Apple HID actions")
+    func includePhysicalCacheAndRejection() async throws {
+        let adbOut = """
+            List of devices attached
+            emulator-5554 device model:Pixel_8
+            R58N12345 device model:Galaxy_S24
+            """
+        let dcJSON = """
+            {
+              "result": {
+                "devices": [
+                  {
+                    "identifier": "UUID-1",
+                    "properties": {
+                      "hardware": { "reality": "physical", "marketingName": "iPhone 17", "udid": "PHYS-IOS" },
+                      "software": { "osVersionNumber": "27.0" },
+                      "state": { "name": "Alex Phone", "bootState": "booted" },
+                      "connection": { "pairingState": "paired" }
+                    }
+                  }
+                ]
+              }
+            }
+            """
+        let controller = OhmDeviceController(
+            runDirectoryURL: tempDir(),
+            commandRunner: { exe, args, _ in
+                if args.contains("devicectl"), let idx = args.firstIndex(of: "--json-output"), idx + 1 < args.count {
+                    try? Data(dcJSON.utf8).write(to: URL(fileURLWithPath: args[idx + 1]))
+                    return OhmCommandOutput(stdout: Data(), stderr: Data(), exitCode: 0)
+                }
+                if args == ["devices", "-l"] {
+                    return OhmCommandOutput(stdout: Data(adbOut.utf8), stderr: Data(), exitCode: 0)
+                }
+                return OhmCommandOutput(stdout: Data(), stderr: Data(), exitCode: 1)
+            },
+            fileExists: { $0.hasSuffix("/adb") })
+
+        let withPhysical = await controller.listDevices(forceRefresh: true, includePhysical: true)
+        #expect(withPhysical.devices.contains { $0.id == "PHYS-IOS" })
+        #expect(withPhysical.devices.contains { $0.id == "R58N12345" })
+        #expect(withPhysical.devices.contains { $0.id == "emulator-5554" })
+
+        let simOnly = await controller.listDevices(forceRefresh: false, includePhysical: false)
+        #expect(!simOnly.devices.contains { $0.id == "PHYS-IOS" })
+        #expect(!simOnly.devices.contains { $0.id == "R58N12345" })
+        #expect(simOnly.devices.contains { $0.id == "emulator-5554" })
+
+        // Physical Apple devices must never route into SimulatorHIDBridge or CoreSimulator snapshots.
+        await #expect(throws: OhmDeviceError.self) {
+            try await controller.act(deviceID: "PHYS-IOS", action: .tap(xNorm: 0.5, yNorm: 0.5))
+        }
+        await #expect(throws: OhmDeviceError.self) {
+            try await controller.snapshot(deviceID: "PHYS-IOS")
+        }
+    }
+
+    @Test("Matches newly booted Android AVD by exact serial and emu avd name")
+    func androidBootMatchesExactAVD() async throws {
+        #expect(OhmDeviceController.parseAdbAVDName("Pixel_8_Pro\r\nOK\r\n") == "Pixel_8_Pro")
+        let pollCounter = TestCounter()
+        let controller = OhmDeviceController(
+            runDirectoryURL: tempDir(),
+            commandRunner: { _, args, _ in
+                if args == ["devices", "-l"] {
+                    let count = await pollCounter.next()
+                    let base = "List of devices attached\nemulator-5554 device model:Other_AVD\n"
+                    if count <= 2 { return OhmCommandOutput(stdout: Data(base.utf8), stderr: Data(), exitCode: 0) }
+                    let extra =
+                        "emulator-5556 device model:Wrong_One\nemulator-5558 device model:Target_AVD\n"
+                    return OhmCommandOutput(stdout: Data((base + extra).utf8), stderr: Data(), exitCode: 0)
+                }
+                if args == ["-list-avds"] {
+                    return OhmCommandOutput(stdout: Data("Target_AVD\n".utf8), stderr: Data(), exitCode: 0)
+                }
+                if args == ["-s", "emulator-5556", "emu", "avd", "name"] {
+                    return OhmCommandOutput(stdout: Data("Wrong_One\nOK\n".utf8), stderr: Data(), exitCode: 0)
+                }
+                if args == ["-s", "emulator-5558", "emu", "avd", "name"] {
+                    return OhmCommandOutput(stdout: Data("Target_AVD\nOK\n".utf8), stderr: Data(), exitCode: 0)
+                }
+                if args == ["-s", "emulator-5558", "shell", "getprop", "sys.boot_completed"] {
+                    return OhmCommandOutput(stdout: Data("1\n".utf8), stderr: Data(), exitCode: 0)
+                }
+                return OhmCommandOutput(stdout: Data(), stderr: Data(), exitCode: 1)
+            },
+            fileExists: { $0.hasSuffix("/adb") || $0.hasSuffix("/emulator") })
+
+        let opened = try await controller.openDevice(id: "avd:Target_AVD", owner: "dock")
+        #expect(opened.device.id == "emulator-5558")
+        #expect(opened.bootedByOhm == true)
     }
 
     // MARK: - Actions - Live Smoke Check
@@ -365,4 +580,12 @@ private actor CommandTracker {
 private final class TestClock: @unchecked Sendable {
     var current = Date(timeIntervalSince1970: 1_700_000_000)
     func advance(by seconds: TimeInterval) { current = current.addingTimeInterval(seconds) }
+}
+
+private actor TestCounter {
+    private var value = 0
+    func next() -> Int {
+        value += 1
+        return value
+    }
 }
