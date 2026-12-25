@@ -71,7 +71,6 @@ struct AskShellThreadSummary: Identifiable, Equatable, Sendable {
     let hasUnread: Bool
     let hasTurns: Bool
     let hasPendingSecretPrompt: Bool
-    let pendingApprovalID: UUID?
     let isReconnecting: Bool
     let leaseHeldByUser: Bool
     let lifecycleState: BrowserAskLifecycleState
@@ -1359,7 +1358,6 @@ final class AskSessionStore {
             hasUnread: thread.hasUnread,
             hasTurns: thread.hasTurns,
             hasPendingSecretPrompt: thread.hasPendingSecretPrompt,
-            pendingApprovalID: thread.pendingApproval?.id,
             isReconnecting: thread.runningTurn?.isReconnecting == true,
             leaseHeldByUser: thread.leaseHeldByUser,
             lifecycleState: state,

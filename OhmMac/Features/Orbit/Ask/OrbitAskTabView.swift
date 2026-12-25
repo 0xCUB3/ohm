@@ -284,6 +284,7 @@ private struct OrbitAskTabContent: View, Equatable {
     @Environment(\.askHoldsWindowControls) private var holdsWindowControls
     @State private var isComposerFocused = false
     @State private var focusRequest = 0
+    @State private var handledExternalFocusRequest = 0
     @State private var editedFolder: AskFolder?
     @AppStorage("ohm.ask.historyWidth") private var storedHistoryWidth = OrbitAskTabContent.defaultHistoryWidth
     @AppStorage("ohm.ask.hidesHistory") private var hidesHistory = false
@@ -460,7 +461,9 @@ private struct OrbitAskTabContent: View, Equatable {
             if header.recentlySettled?.chat.id != left { header.showsThreadList = false }
             if let left { ask.discardIfBlank(left, leaving: surfaceID) }
         }
-        .onChange(of: externalFocusRequest) { _, _ in
+        .onChange(of: externalFocusRequest) { _, next in
+            guard !isDrawer, next != handledExternalFocusRequest else { return }
+            handledExternalFocusRequest = next
             header.showsThreadList = false
             requestComposerFocus()
         }
@@ -499,10 +502,15 @@ private struct OrbitAskTabContent: View, Equatable {
             if let pending = threadPendingDeletion, !ask.isVisible(pending) { threadPendingDeletion = nil }
         }
         .task(id: thread?.id) { if let id = thread?.id { await ask.refreshMemoryReceipts(in: id) } }
-        .task(id: isDrawer ? isDrawerPresented : true) {
+        .task(id: isDrawer ? (isDrawerPresented ? externalFocusRequest : -1) : 0) {
             guard !isDrawer || isDrawerPresented else {
                 isComposerFocused = false
                 return
+            }
+            if isDrawer {
+                guard externalFocusRequest != handledExternalFocusRequest else { return }
+                handledExternalFocusRequest = externalFocusRequest
+                header.showsThreadList = false
             }
             try? await Task.sleep(for: .milliseconds(80))
             if !Task.isCancelled && (!isDrawer || isDrawerPresented) { requestComposerFocus() }
