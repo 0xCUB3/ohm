@@ -1,7 +1,10 @@
+import CoreGraphics
 import Foundation
+import ImageIO
 import OhmCore
 import OhmDeviceLinkHost
 import Testing
+import UniformTypeIdentifiers
 
 @Suite("Linked file reader and chat file links")
 struct LinkedFileReaderTests {
@@ -95,5 +98,212 @@ struct LinkedFileReaderTests {
         // A symlink with a .pdf name pointing at plain text is denied.
         let fakeReq = ChatFileRequest(sessionID: UUID(), path: "pdfs/6s095/fake.pdf")
         #expect(LinkedFileReader.piece(for: fakeReq, shown: shown, workspacePath: root) == nil)
+    }
+
+    @Test("Thumbnail requests downsample opaque Retina PNGs to single-piece JPEG and enforce security")
+    func downsamplesOpaquePNGToSinglePieceJPEGAndEnforcesSecurity() throws {
+        let workspace = FileManager.default.temporaryDirectory
+            .appending(path: "ohm-linked-thumbs-\(UUID().uuidString)", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: workspace, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: workspace) }
+
+        let originalData = try Self.makePNGData(width: 1920, height: 1200, transparentCorner: false, seed: 17)
+        let imageURL = workspace.appending(path: "screenshot.png")
+        try originalData.write(to: imageURL)
+
+        let root = workspace.path(percentEncoded: false)
+        let shown = ["screenshot.png"]
+
+        let thumbReq = ChatFileRequest(sessionID: UUID(), path: "screenshot.png", pixels: 480)
+        let piece = try #require(LinkedFileReader.piece(for: thumbReq, shown: shown, workspacePath: root))
+        #expect(piece.offset == 0)
+        #expect(piece.data.count == piece.size)
+        #expect(piece.size < 512 * 1024)
+        #expect(piece.size < originalData.count / 10)
+
+        let source = try #require(CGImageSourceCreateWithData(piece.data as CFData, nil))
+        let typeID = try #require(CGImageSourceGetType(source)) as String
+        #expect(UTType(typeID) == .jpeg)
+
+        let props = try #require(CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any])
+        let outWidth = try #require(props[kCGImagePropertyPixelWidth] as? Int)
+        let outHeight = try #require(props[kCGImagePropertyPixelHeight] as? Int)
+        #expect(outWidth == 480)
+        #expect(outHeight == 300)
+
+        print(
+            "Thumbnail test: opaque 1920x1200 PNG \(originalData.count) bytes -> 480x300 JPEG \(piece.size) bytes"
+        )
+
+        // Repeat revalidation at end offset returns empty 0-byte piece.
+        var revalidateReq = thumbReq
+        revalidateReq.modified = piece.modified
+        revalidateReq.offset = piece.size
+        let revalidated = try #require(
+            LinkedFileReader.piece(for: revalidateReq, shown: shown, workspacePath: root))
+        #expect(revalidated.offset == piece.size)
+        #expect(revalidated.size == piece.size)
+        #expect(revalidated.data.isEmpty)
+
+        // A stale offset past the current thumbnail size restarts cleanly from offset 0.
+        var staleOffsetReq = thumbReq
+        staleOffsetReq.modified = piece.modified
+        staleOffsetReq.offset = piece.size + 10_000
+        let restarted = try #require(
+            LinkedFileReader.piece(for: staleOffsetReq, shown: shown, workspacePath: root))
+        #expect(restarted.offset == 0)
+        #expect(restarted.data == piece.data)
+
+        // Security checks still fail closed when pixels is specified.
+        #expect(LinkedFileReader.piece(for: thumbReq, shown: nil, workspacePath: root) == nil)
+        #expect(LinkedFileReader.piece(for: thumbReq, shown: ["other.png"], workspacePath: root) == nil)
+        let traversalReq = ChatFileRequest(sessionID: UUID(), path: "../screenshot.png", pixels: 480)
+        #expect(LinkedFileReader.piece(for: traversalReq, shown: shown, workspacePath: root) == nil)
+    }
+
+    @Test("Thumbnail requests preserve EXIF orientation and transparency")
+    func preservesOrientationAndTransparency() throws {
+        let workspace = FileManager.default.temporaryDirectory
+            .appending(path: "ohm-linked-orient-\(UUID().uuidString)", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: workspace, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: workspace) }
+
+        let root = workspace.path(percentEncoded: false)
+
+        // Landscape pixels tagged with EXIF orientation 6 (90° CW -> displayed as portrait).
+        let rotatedData = try Self.makeJPEGData(width: 1600, height: 1000, orientation: 6, seed: 3)
+        let rotatedURL = workspace.appending(path: "rotated.jpg")
+        try rotatedData.write(to: rotatedURL)
+
+        let rotatedReq = ChatFileRequest(sessionID: UUID(), path: "rotated.jpg", pixels: 480)
+        let rotatedPiece = try #require(
+            LinkedFileReader.piece(for: rotatedReq, shown: ["rotated.jpg"], workspacePath: root))
+        let rotatedSource = try #require(CGImageSourceCreateWithData(rotatedPiece.data as CFData, nil))
+        let rotatedProps = try #require(
+            CGImageSourceCopyPropertiesAtIndex(rotatedSource, 0, nil) as? [CFString: Any])
+        let rotWidth = try #require(rotatedProps[kCGImagePropertyPixelWidth] as? Int)
+        let rotHeight = try #require(rotatedProps[kCGImagePropertyPixelHeight] as? Int)
+        #expect(rotWidth == 300)
+        #expect(rotHeight == 480)
+
+        // Transparent corner PNG keeps alpha after downsampling.
+        let alphaData = try Self.makePNGData(width: 1200, height: 800, transparentCorner: true, seed: 9)
+        let alphaURL = workspace.appending(path: "alpha.png")
+        try alphaData.write(to: alphaURL)
+
+        let alphaReq = ChatFileRequest(sessionID: UUID(), path: "alpha.png", pixels: 480)
+        let alphaPiece = try #require(
+            LinkedFileReader.piece(for: alphaReq, shown: ["alpha.png"], workspacePath: root))
+        let alphaSource = try #require(CGImageSourceCreateWithData(alphaPiece.data as CFData, nil))
+        let alphaTypeID = try #require(CGImageSourceGetType(alphaSource)) as String
+        #expect(UTType(alphaTypeID) == .png || UTType(alphaTypeID) == .heic)
+        let alphaImage = try #require(CGImageSourceCreateImageAtIndex(alphaSource, 0, nil))
+        #expect(alphaImage.width == 480)
+        #expect(alphaImage.height == 320)
+        #expect(Self.cornerAlpha(of: alphaImage) < 255)
+    }
+
+    @Test("Thumbnail cache invalidates when file mtime or size changes on disk")
+    func invalidatesThumbnailCacheOnChange() throws {
+        let workspace = FileManager.default.temporaryDirectory
+            .appending(path: "ohm-linked-cache-\(UUID().uuidString)", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: workspace, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: workspace) }
+
+        let imageURL = workspace.appending(path: "live.png")
+        let firstData = try Self.makePNGData(width: 1200, height: 800, transparentCorner: false, seed: 1)
+        try firstData.write(to: imageURL)
+
+        let root = workspace.path(percentEncoded: false)
+        let req = ChatFileRequest(sessionID: UUID(), path: "live.png", pixels: 480)
+        // Overwrite with different image content while forcing the exact same mtime to prove size keys invalidate.
+        let fixedMtime = Date(timeIntervalSince1970: 1_700_000_000)
+        try FileManager.default.setAttributes(
+            [.modificationDate: fixedMtime], ofItemAtPath: imageURL.path(percentEncoded: false))
+        let first = try #require(LinkedFileReader.piece(for: req, shown: ["live.png"], workspacePath: root))
+
+        let secondData = try Self.makePNGData(width: 1200, height: 600, transparentCorner: false, seed: 2)
+        #expect(secondData.count != firstData.count)
+        try secondData.write(to: imageURL)
+        try FileManager.default.setAttributes(
+            [.modificationDate: fixedMtime], ofItemAtPath: imageURL.path(percentEncoded: false))
+
+        let second = try #require(LinkedFileReader.piece(for: req, shown: ["live.png"], workspacePath: root))
+        #expect(second.data != first.data)
+
+        let secondSource = try #require(CGImageSourceCreateWithData(second.data as CFData, nil))
+        let secondProps = try #require(
+            CGImageSourceCopyPropertiesAtIndex(secondSource, 0, nil) as? [CFString: Any])
+        #expect(secondProps[kCGImagePropertyPixelWidth] as? Int == 480)
+        #expect(secondProps[kCGImagePropertyPixelHeight] as? Int == 240)
+    }
+
+    // MARK: - Helpers
+
+    private static func makeImage(width: Int, height: Int, transparentCorner: Bool, seed: UInt64) throws -> CGImage {
+        let bytesPerRow = width * 4
+        var pixels = [UInt8](repeating: 255, count: bytesPerRow * height)
+        var state = seed &+ 0x9E37_79B9_7F4A_7C15
+        for y in 0..<height {
+            for x in 0..<width {
+                // Mix smooth gradients with deterministic noise so PNG files are realistic multi-megabyte sizes.
+                state = state &* 6_364_136_223_846_793_005 &+ 1_442_695_040_888_963_407
+                let noise = UInt8((state >> 56) & 0xFF)
+                let index = y * bytesPerRow + x * 4
+                pixels[index] = UInt8((x * 255 / max(1, width - 1)) ^ Int(noise & 0x3F))
+                pixels[index + 1] = UInt8((y * 255 / max(1, height - 1)) ^ Int((noise >> 2) & 0x3F))
+                pixels[index + 2] = noise
+                pixels[index + 3] = (transparentCorner && x < 48 && y < 48) ? 0 : 255
+            }
+        }
+        let data = Data(pixels) as CFData
+        let provider = try #require(CGDataProvider(data: data))
+        return try #require(
+            CGImage(
+                width: width, height: height, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: bytesPerRow,
+                space: CGColorSpaceCreateDeviceRGB(),
+                bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue),
+                provider: provider, decode: nil, shouldInterpolate: false, intent: .defaultIntent))
+    }
+
+    private static func makePNGData(
+        width: Int, height: Int, transparentCorner: Bool, seed: UInt64
+    ) throws -> Data {
+        let image = try makeImage(width: width, height: height, transparentCorner: transparentCorner, seed: seed)
+        let data = NSMutableData()
+        let destination = try #require(
+            CGImageDestinationCreateWithData(data, UTType.png.identifier as CFString, 1, nil))
+        CGImageDestinationAddImage(destination, image, nil)
+        #expect(CGImageDestinationFinalize(destination))
+        return data as Data
+    }
+
+    private static func makeJPEGData(
+        width: Int, height: Int, orientation: Int, seed: UInt64
+    ) throws -> Data {
+        let image = try makeImage(width: width, height: height, transparentCorner: false, seed: seed)
+        let data = NSMutableData()
+        let destination = try #require(
+            CGImageDestinationCreateWithData(data, UTType.jpeg.identifier as CFString, 1, nil))
+        let props: [CFString: Any] = [
+            kCGImagePropertyOrientation: orientation,
+            kCGImageDestinationLossyCompressionQuality: 0.92,
+        ]
+        CGImageDestinationAddImage(destination, image, props as CFDictionary)
+        #expect(CGImageDestinationFinalize(destination))
+        return data as Data
+    }
+
+    private static func cornerAlpha(of image: CGImage) -> UInt8 {
+        guard let pixel = image.cropping(to: CGRect(x: 0, y: 0, width: 1, height: 1)) else { return 255 }
+        var alpha: UInt8 = 255
+        guard
+            let context = CGContext(
+                data: &alpha, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 1,
+                space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.alphaOnly.rawValue)
+        else { return 255 }
+        context.setBlendMode(.copy)
+        context.draw(pixel, in: CGRect(x: 0, y: 0, width: 1, height: 1))
+        return alpha
     }
 }

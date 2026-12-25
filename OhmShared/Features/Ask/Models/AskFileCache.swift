@@ -28,13 +28,21 @@ actor AskFileCache {
         case refused
     }
 
+    private struct PendingFetch {
+        let id: UUID
+        let task: Task<Answer, Never>
+        var waiters: Int
+        var progressHandlers: [UUID: @Sendable (_ received: Int, _ total: Int) -> Void]
+    }
+
     /// Asks the Mac for a piece. Nil when it says no; throws when it can't be reached.
     typealias Fetch = @MainActor @Sendable (ChatFileRequest, UUID) async throws -> ChatFilePiece?
 
     // MARK: - Variables
 
     private let folder: URL
-    private var busy: Set<URL> = []
+    private var inFlight: [URL: PendingFetch] = [:]
+    private var knownKept: [URL: URL] = [:]
 
     // MARK: - Initializers
 
@@ -46,65 +54,53 @@ actor AskFileCache {
 
     /// The copy kept of a file, which may be an older version of it.
     func kept(_ path: String, of chat: Chat, pixels: Int?) -> URL? {
-        let versions = place(path, of: chat, pixels: pixels)
-        let file = versions.newest(isWhole: true)?.appending(path: (path as NSString).lastPathComponent)
-        return file?.size == nil ? nil : file
+        let target = place(path, of: chat, pixels: pixels)
+        if let cached = knownKept[target] {
+            if cached.size != nil { return cached }
+            knownKept[target] = nil
+        }
+        let file = target.newest(isWhole: true)?.appending(path: Self.safeFilename(for: path))
+        guard let file, file.size != nil else { return nil }
+        knownKept[target] = file
+        return file
     }
 
-    /// The file as its Mac has it now, or the copy kept of it while the Mac is away. It goes on from where the last try
-    /// stopped, and starts over when the file has changed since.
+    /// The file as its Mac has it now, or the copy kept of it while the Mac is away. Concurrent callers for the same
+    /// file and resolution share a single in-flight transfer. It resumes where the last try stopped and starts over
+    /// when the file has changed since.
     func file(
         _ path: String, of chat: Chat, pixels: Int?, from fetch: Fetch,
         onProgress: (@Sendable (_ received: Int, _ total: Int) -> Void)? = nil
     ) async -> Answer {
-        let place = place(path, of: chat, pixels: pixels)
-        while busy.contains(place) {
-            guard (try? await Task.sleep(for: .milliseconds(100))) != nil else { return .away }
-        }
-        busy.insert(place)
-        defer { busy.remove(place) }
-        var request = ChatFileRequest(sessionID: chat.session, path: path, pixels: pixels)
-        if let known = place.newest(isWhole: false) ?? place.newest(isWhole: true) {
-            request.modified = Int(known.deletingPathExtension().lastPathComponent)
-            request.offset = (known.pathExtension == "part" ? known : kept(path, of: chat, pixels: pixels))?.size ?? 0
-        }
-        do {
-            while true {
-                try Task.checkCancellation()
-                guard let piece = try await fetch(request, chat.mac) else {
-                    try? FileManager.default.removeItem(at: place)
-                    return .refused
-                }
-                let version = place.appending(path: "\(piece.modified)")
-                let whole = version.appending(path: (path as NSString).lastPathComponent)
-                if whole.size == piece.size {
-                    onProgress?(piece.size, piece.size)
-                    return .file(whole)
-                }
-                let part = version.appendingPathExtension("part")
-                request.modified = piece.modified
-                guard piece.offset == 0 || piece.offset == part.size else {
-                    // It goes on from something that isn't here any more.
-                    request.offset = 0
-                    continue
-                }
-                try part.write(piece.data, at: piece.offset)
-                request.offset = piece.offset + piece.data.count
-                onProgress?(min(request.offset, piece.size), piece.size)
-                guard request.offset >= piece.size else {
-                    if piece.data.isEmpty { throw CocoaError(.fileReadCorruptFile) }
-                    continue
-                }
-                try? FileManager.default.removeItem(at: version)
-                try FileManager.default.createDirectory(at: version, withIntermediateDirectories: true)
-                try FileManager.default.moveItem(at: part, to: whole)
-                for old in place.contents where old.lastPathComponent != version.lastPathComponent {
-                    try? FileManager.default.removeItem(at: old)
-                }
-                return .file(whole)
+        let target = place(path, of: chat, pixels: pixels)
+        let waiterID = UUID()
+        let fetchID: UUID
+        let task: Task<Answer, Never>
+        if var pending = inFlight[target] {
+            fetchID = pending.id
+            pending.waiters += 1
+            if let onProgress { pending.progressHandlers[waiterID] = onProgress }
+            inFlight[target] = pending
+            task = pending.task
+        } else {
+            let id = UUID()
+            fetchID = id
+            task = Task {
+                let answer = await self.download(
+                    path, of: chat, pixels: pixels, target: target, fetchID: id, from: fetch)
+                if self.inFlight[target]?.id == id { self.inFlight[target] = nil }
+                return answer
             }
-        } catch {
-            return kept(path, of: chat, pixels: pixels).map(Answer.file) ?? .away
+            var handlers: [UUID: @Sendable (_ received: Int, _ total: Int) -> Void] = [:]
+            if let onProgress { handlers[waiterID] = onProgress }
+            inFlight[target] = PendingFetch(id: id, task: task, waiters: 1, progressHandlers: handlers)
+        }
+        return await withTaskCancellationHandler {
+            let answer = await task.value
+            finishWaiter(id: waiterID, for: target, fetchID: fetchID)
+            return Task.isCancelled ? .away : answer
+        } onCancel: {
+            Task { await self.cancelWaiter(id: waiterID, for: target, fetchID: fetchID) }
         }
     }
 
@@ -114,6 +110,90 @@ actor AskFileCache {
         for chat in folder.contents where !names.contains(chat.lastPathComponent) {
             try? FileManager.default.removeItem(at: chat)
         }
+        knownKept = knownKept.filter { key, _ in
+            names.contains(key.deletingLastPathComponent().lastPathComponent)
+        }
+    }
+
+    private func download(
+        _ path: String, of chat: Chat, pixels: Int?, target: URL, fetchID: UUID, from fetch: Fetch
+    ) async -> Answer {
+        let filename = Self.safeFilename(for: path)
+        var request = ChatFileRequest(sessionID: chat.session, path: path, pixels: pixels)
+        if let known = target.newest(isWhole: false) ?? target.newest(isWhole: true) {
+            request.modified = Int(known.deletingPathExtension().lastPathComponent)
+            request.offset = (known.pathExtension == "part" ? known : kept(path, of: chat, pixels: pixels))?.size ?? 0
+        }
+        do {
+            while true {
+                try Task.checkCancellation()
+                guard let piece = try await fetch(request, chat.mac) else {
+                    try? FileManager.default.removeItem(at: target)
+                    knownKept[target] = nil
+                    return .refused
+                }
+                guard piece.modified >= 0, piece.size >= 0, piece.offset >= 0, piece.offset <= piece.size else {
+                    throw CocoaError(.fileReadCorruptFile)
+                }
+                let version = target.appending(path: "\(piece.modified)")
+                let whole = version.appending(path: filename)
+                if whole.size == piece.size {
+                    knownKept[target] = whole
+                    reportProgress(piece.size, piece.size, for: target, fetchID: fetchID)
+                    return .file(whole)
+                }
+                let part = version.appendingPathExtension("part")
+                request.modified = piece.modified
+                guard piece.offset == 0 || piece.offset == part.size else {
+                    // It goes on from something that isn't here any more.
+                    request.offset = 0
+                    continue
+                }
+                guard piece.data.count <= piece.size - piece.offset else {
+                    throw CocoaError(.fileReadCorruptFile)
+                }
+                try part.write(piece.data, at: piece.offset)
+                request.offset = piece.offset + piece.data.count
+                reportProgress(min(request.offset, piece.size), piece.size, for: target, fetchID: fetchID)
+                guard request.offset >= piece.size else {
+                    if piece.data.isEmpty { throw CocoaError(.fileReadCorruptFile) }
+                    continue
+                }
+                try? FileManager.default.removeItem(at: version)
+                try FileManager.default.createDirectory(at: version, withIntermediateDirectories: true)
+                try FileManager.default.moveItem(at: part, to: whole)
+                for old in target.contents where old.lastPathComponent != version.lastPathComponent {
+                    try? FileManager.default.removeItem(at: old)
+                }
+                knownKept[target] = whole
+                return .file(whole)
+            }
+        } catch {
+            return kept(path, of: chat, pixels: pixels).map(Answer.file) ?? .away
+        }
+    }
+
+    private func reportProgress(_ received: Int, _ total: Int, for target: URL, fetchID: UUID) {
+        guard let pending = inFlight[target], pending.id == fetchID else { return }
+        for handler in pending.progressHandlers.values { handler(received, total) }
+    }
+
+    private func finishWaiter(id: UUID, for target: URL, fetchID: UUID) {
+        guard var pending = inFlight[target], pending.id == fetchID else { return }
+        pending.progressHandlers[id] = nil
+        inFlight[target] = pending
+    }
+
+    private func cancelWaiter(id: UUID, for target: URL, fetchID: UUID) {
+        guard var pending = inFlight[target], pending.id == fetchID else { return }
+        pending.progressHandlers[id] = nil
+        pending.waiters = max(0, pending.waiters - 1)
+        if pending.waiters == 0 {
+            inFlight[target] = nil
+            pending.task.cancel()
+        } else {
+            inFlight[target] = pending
+        }
     }
 
     /// Where a file's versions are, each named by when it was made.
@@ -121,6 +201,12 @@ actor AskFileCache {
         folder.appending(path: chat.name)
             .appending(
                 path: BrowserAskPageContext.fingerprint(of: "\(pixels ?? 0) \(path)"), directoryHint: .isDirectory)
+    }
+
+    private static func safeFilename(for path: String) -> String {
+        let name = (path as NSString).lastPathComponent
+        guard !name.isEmpty, name != ".", name != "..", !name.contains("/") else { return "file" }
+        return name
     }
 }
 

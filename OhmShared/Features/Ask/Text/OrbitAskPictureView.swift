@@ -67,14 +67,15 @@ struct OrbitAskPictureView: View {
         let scale: CGFloat
     }
 
-    /// A decoded image (or top crop of a long page) paired with its file modification date.
+    /// A decoded image (or top crop of a long page) paired with its source path and file modification date.
     private final class Shown: Sendable {
         let image: CGImage
         let isTop: Bool
+        let sourcePath: String?
         let changed: Date?
 
-        init(_ image: CGImage, isTop: Bool, changed: Date?) {
-            (self.image, self.isTop, self.changed) = (image, isTop, changed)
+        init(_ image: CGImage, isTop: Bool, sourcePath: String? = nil, changed: Date?) {
+            (self.image, self.isTop, self.sourcePath, self.changed) = (image, isTop, sourcePath, changed)
         }
     }
 
@@ -121,7 +122,15 @@ struct OrbitAskPictureView: View {
 
     private var path: String? { OrbitAskMarkdown.path(of: source) }
     private var url: URL? { path.map { URL(filePath: $0) } ?? URL(string: source) }
-    private var pixels: Int? { isPlayable ? nil : Int(800 * displayScale) }
+    /// Bucketed thumbnail bound so inline previews fit in a single host RPC and share cache entries across displays.
+    private var pixels: Int? {
+        guard !isPlayable else { return nil }
+        if isTile { return 960 }
+        if tallest <= 120 { return 480 }
+        if tallest <= 200 { return 640 }
+        if tallest <= 300 { return 800 }
+        return 960
+    }
     private var isRemote: Bool { url?.scheme == "https" || url?.scheme == "http" }
     private var type: UTType { url.flatMap { UTType(filenameExtension: $0.pathExtension) } ?? .image }
     private var isPlayable: Bool { type.conforms(to: .audiovisualContent) }
@@ -131,7 +140,7 @@ struct OrbitAskPictureView: View {
         return isPlayable ? url?.lastPathComponent ?? "" : String(localized: "Image isn’t available")
     }
     private var current: Load {
-        guard case .waiting = load, files == nil, let path,
+        guard case .waiting = load, let path,
             let shown = Self.kept.object(forKey: key(of: path) as NSString)
         else { return load }
         return .shown(shown)
@@ -298,11 +307,11 @@ struct OrbitAskPictureView: View {
             load = await readPlayable(at: file)
             return
         }
+        let cacheKey = key(of: path ?? file.path)
         let shown =
             isRemote
             ? await Self.picture(from: file)
-            : await Self.picture(
-                at: file, key: key(of: file.path), tallest: isTile ? nil : tallest, scale: displayScale)
+            : await Self.picture(at: file, key: cacheKey, tallest: isTile ? nil : tallest, scale: displayScale)
         load = shown.map(Load.shown) ?? .missing
     }
 
@@ -318,7 +327,10 @@ struct OrbitAskPictureView: View {
         }
     #endif
 
-    private func key(of path: String) -> String { "\(path)|\(isTile ? 0 : tallest)|\(displayScale)" }
+    private func key(of path: String) -> String {
+        let scope = files?.chat.map { "\($0.mac.uuidString)|\($0.session.uuidString)|" } ?? ""
+        return "\(scope)\(path)|\(isTile ? 0 : tallest)|\(displayScale)"
+    }
 
     nonisolated private static func whole(in file: URL) -> CGImage? {
         CGImageSourceCreateWithURL(file as CFURL, nil).flatMap {
@@ -336,11 +348,14 @@ struct OrbitAskPictureView: View {
     nonisolated private static func picture(
         at file: URL, key: String, tallest: CGFloat?, scale: CGFloat
     ) async -> Shown? {
-        let changed = try? FileManager.default.attributesOfItem(atPath: file.path)[.modificationDate] as? Date
-        if let shown = kept.object(forKey: key as NSString), shown.changed == changed { return shown }
+        let filePath = file.path
+        let changed = try? FileManager.default.attributesOfItem(atPath: filePath)[.modificationDate] as? Date
+        if let shown = kept.object(forKey: key as NSString), shown.sourcePath == filePath, shown.changed == changed {
+            return shown
+        }
         guard
             let shown = picture(
-                in: CGImageSourceCreateWithURL(file as CFURL, nil), changed: changed,
+                in: CGImageSourceCreateWithURL(file as CFURL, nil), sourcePath: filePath, changed: changed,
                 room: { size in
                     let room = tallest.map { CGSize(width: $0 * size.width / size.height, height: $0) } ?? tile
                     return max(room.width * scale / size.width, room.height * scale / size.height)
@@ -351,7 +366,7 @@ struct OrbitAskPictureView: View {
     }
 
     nonisolated private static func picture(
-        in source: CGImageSource?, changed: Date? = nil,
+        in source: CGImageSource?, sourcePath: String? = nil, changed: Date? = nil,
         room: (CGSize) -> CGFloat = { 2_400 / max($0.width, $0.height) }
     ) -> Shown? {
         guard let source else { return nil }
@@ -369,7 +384,7 @@ struct OrbitAskPictureView: View {
         ]
         guard let image = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else { return nil }
         let cropped = isLong ? top(of: image) : nil
-        return Shown(cropped ?? image, isTop: cropped != nil, changed: changed)
+        return Shown(cropped ?? image, isTop: cropped != nil, sourcePath: sourcePath, changed: changed)
     }
 
     /// Copies the top slice so the full screenshot bitmap is not retained in memory.
