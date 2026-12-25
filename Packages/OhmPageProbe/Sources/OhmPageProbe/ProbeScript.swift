@@ -1338,10 +1338,12 @@ public enum ProbeScript {
         const applyScrollAction = (target, dx, dy, win) => {
         const doc = win.document;
         const canScroll = (n) => {
+        const yRoom = dy !== 0 && n.scrollHeight > n.clientHeight + 4;
+        const xRoom = dx !== 0 && n.scrollWidth > n.clientWidth + 4;
+        if (!yRoom && !xRoom) return false;
         const st = win.getComputedStyle(n);
-        const room = (ov, size, client) => /^(auto|scroll|overlay)$/.test(ov) && size > client + 4;
-        return (dy !== 0 && room(st.overflowY, n.scrollHeight, n.clientHeight)) ||
-        (dx !== 0 && room(st.overflowX, n.scrollWidth, n.clientWidth));
+        const scrollable = (ov) => /^(auto|scroll|overlay)$/.test(ov);
+        return (yRoom && scrollable(st.overflowY)) || (xRoom && scrollable(st.overflowX));
         };
         let t = null;
         for (let cur = target; cur && cur !== doc.body && cur !== doc.documentElement && !t; cur = cur.parentElement) {
@@ -1352,12 +1354,17 @@ public enum ProbeScript {
         const pageMoves = (d, axis, size, view) => d !== 0 && size > view + 4 &&
         ![doc.documentElement, doc.body].some((n) => n && /hidden|clip/.test(win.getComputedStyle(n)['overflow' + axis]));
         if (!t && !pageMoves(dy, 'Y', page.scrollHeight, win.innerHeight) && !pageMoves(dx, 'X', page.scrollWidth, win.innerWidth)) {
+        const queue = doc.body ? [doc.body] : [];
         let best = 0;
-        for (const n of doc.querySelectorAll('body *')) {
+        for (let i = 0; i < queue.length && i < 200; i += 1) {
+        const n = queue[i];
+        if (n !== doc.body && canScroll(n)) {
         const r = n.getBoundingClientRect();
         const area = Math.max(0, Math.min(r.right, win.innerWidth) - Math.max(r.left, 0)) *
         Math.max(0, Math.min(r.bottom, win.innerHeight) - Math.max(r.top, 0));
-        if (area > best && canScroll(n)) { best = area; t = n; }
+        if (area > best) { best = area; t = n; }
+        }
+        for (let c = n.firstElementChild; c && queue.length < 200; c = c.nextElementSibling) queue.push(c);
         }
         }
         if (t) {
@@ -1365,12 +1372,10 @@ public enum ProbeScript {
         else if (dy <= -99999) t.scrollTop = 0;
         else t.scrollTop += dy;
         if (dx) t.scrollLeft += dx;
-        t.dispatchEvent(new win.Event('scroll', { bubbles: false }));
         } else {
         if (dy >= 99999) win.scrollTo(0, (win.document.documentElement || win.document.body).scrollHeight);
         else if (dy <= -99999) win.scrollTo(0, 0);
         else win.scrollBy(dx, dy);
-        win.dispatchEvent(new win.Event('scroll', { bubbles: false }));
         }
         };
         const pointerSender = (win, extra) => (type, target, at, buttons, more) => {

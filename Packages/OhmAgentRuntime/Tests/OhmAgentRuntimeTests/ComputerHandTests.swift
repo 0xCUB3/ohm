@@ -539,6 +539,12 @@ struct ComputerHandTests {
             role: "AXTextField", isSecure: true, frame: CGRect(x: 0, y: 900, width: 10, height: 10))
         #expect(Set(try #require(screen.secretFrames(in: 0)).map { Int($0.minX / 10) }) == [1, 3, 5])
         #expect(screen.secretFrames(in: 0, limit: .zero) == nil)
+        // A secret without a coverable frame fails closed.
+        screen.controls[7] = Control(role: "AXTextField", isSecure: true, frame: .zero)
+        #expect(screen.secretFrames(in: 0) == nil)
+        // An unreadable child fails closed instead of being treated as clean.
+        screen.controls.removeValue(forKey: 7)
+        #expect(screen.secretFrames(in: 0) == nil)
     }
 
     @Test("Only an app that says almost nothing is asked for its fuller description, once")

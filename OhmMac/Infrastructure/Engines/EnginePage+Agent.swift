@@ -5,6 +5,24 @@ import Foundation
 /// network activity, and rendering while no window shows the page. Like
 /// the rest of the direct path, none of it changes browser state.
 extension EnginePage {
+    // MARK: - Types
+
+    /// One consumer's scoped hold keeping a hidden page rendering until released.
+    struct RenderingHold {
+        let token: UUID
+        let pageID: UUID
+    }
+
+    private struct RenderingHoldState {
+        weak var page: EnginePage?
+        var holders: [UUID: CGSize]
+        var defaultTokens: [UUID]
+    }
+
+    // MARK: - Static Variables
+
+    private static var renderingHolds: [UUID: RenderingHoldState] = [:]
+
     // MARK: - Actions - Scripts
 
     /// Runs `source`, the body of an async function, in the page's main
@@ -80,16 +98,88 @@ extension EnginePage {
 
     // MARK: - Actions - Rendering
 
-    /// Keeps the page rendering at `size` while no window shows it, or
-    /// lets it rest.
+    /// Acquires a scoped rendering hold at `size` while no window shows the page.
+    /// Pass the returned token to `releaseRendering(_:)` when this consumer finishes.
+    func acquireRenderingHold(size: CGSize) -> RenderingHold? {
+        guard !closed else { return nil }
+        Self.pruneStaleRenderingHolds()
+        let token = UUID()
+        var state =
+            Self.renderingHolds[id].flatMap { $0.page === self ? $0 : nil }
+            ?? RenderingHoldState(page: self, holders: [:], defaultTokens: [])
+        if state.holders.isEmpty {
+            guard pages.request(HoldPageRendering(pageID: id, held: true, width: size.width, height: size.height))
+            else { return nil }
+        }
+        state.holders[token] = size
+        Self.renderingHolds[id] = state
+        return RenderingHold(token: token, pageID: id)
+    }
+
+    /// Releases a previously acquired rendering hold. Stops engine rendering only
+    /// once no active hold remains for this page.
+    @discardableResult
+    func releaseRendering(_ hold: RenderingHold) -> Bool {
+        guard hold.pageID == id else { return false }
+        return releaseRenderingToken(hold.token)
+    }
+
+    /// Keeps the page rendering at `size` while no window shows it, or lets it rest
+    /// for this caller. Nested calls without a token are reference-counted so one
+    /// consumer finishing never dismantles another consumer's active stage.
     @discardableResult
     func holdRendering(_ held: Bool, size: CGSize) -> Bool {
-        !closed
-            && pages.request(
-                HoldPageRendering(pageID: id, held: held, width: size.width, height: size.height))
+        guard !closed else {
+            Self.renderingHolds[id] = nil
+            return false
+        }
+        Self.pruneStaleRenderingHolds()
+        if held {
+            var state =
+                Self.renderingHolds[id].flatMap { $0.page === self ? $0 : nil }
+                ?? RenderingHoldState(page: self, holders: [:], defaultTokens: [])
+            let token = UUID()
+            if state.holders.isEmpty {
+                guard pages.request(HoldPageRendering(pageID: id, held: true, width: size.width, height: size.height))
+                else { return false }
+            }
+            state.holders[token] = size
+            state.defaultTokens.append(token)
+            Self.renderingHolds[id] = state
+            return true
+        }
+        guard var state = Self.renderingHolds[id], state.page === self else {
+            Self.renderingHolds[id] = nil
+            return !closed
+        }
+        guard let token = state.defaultTokens.popLast() else { return !closed }
+        Self.renderingHolds[id] = state
+        return releaseRenderingToken(token)
     }
 
     // MARK: - Mutators
+
+    @discardableResult
+    private func releaseRenderingToken(_ token: UUID) -> Bool {
+        guard var state = Self.renderingHolds[id], state.page === self else {
+            Self.renderingHolds[id] = nil
+            return false
+        }
+        guard state.holders.removeValue(forKey: token) != nil else { return !closed }
+        if state.holders.isEmpty {
+            Self.renderingHolds[id] = nil
+            return !closed && pages.request(HoldPageRendering(pageID: id, held: false, width: 0, height: 0))
+        }
+        Self.renderingHolds[id] = state
+        return !closed
+    }
+
+    private static func pruneStaleRenderingHolds() {
+        renderingHolds = renderingHolds.filter {
+            guard let page = $0.value.page else { return false }
+            return !page.closed
+        }
+    }
 
     private func expire(_ id: UUID, after timeout: Duration) {
         Task { @MainActor [weak self] in

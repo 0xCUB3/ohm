@@ -51,8 +51,19 @@ struct BrowserLegacyCloudSyncState {
     // MARK: - Actions - Reading
 
     /// The state exactly as it was kept, or nil when there is none.
-    func read() -> Data? {
-        if let fileURL, let data = try? Data(contentsOf: fileURL) { return data }
+    /// Throws when the legacy state file exists but cannot be read so
+    /// migration never treats unreadable state as absent.
+    func read() throws -> Data? {
+        if let fileURL {
+            do {
+                return try Data(contentsOf: fileURL)
+            } catch let error as NSError
+                where (error.domain == NSCocoaErrorDomain && error.code == NSFileReadNoSuchFileError)
+                || (error.domain == NSPOSIXErrorDomain && error.code == ENOENT)
+            {
+                // Fall through to older defaults storage when no file exists.
+            }
+        }
         return defaults?.data(forKey: Self.defaultsKey)
     }
 }

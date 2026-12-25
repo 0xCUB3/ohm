@@ -7,8 +7,99 @@ import OhmCore
 /// Every incoming `LinkCall` passes through ONE single authorization choke point (`DeviceLinkGate`)
 /// before dispatching to a modular `LinkCapability`.
 public actor LinkSession {
+    private final class CallCancelState: @unchecked Sendable {
+        private let lock = NSLock()
+        private var cancelled = false
+        private var finished = false
+
+        func markCancelledIfActive() -> Bool {
+            lock.lock()
+            defer { lock.unlock() }
+            cancelled = true
+            return !finished
+        }
+
+        func isCancelled() -> Bool {
+            lock.lock()
+            defer { lock.unlock() }
+            return cancelled
+        }
+
+        func markFinished() {
+            lock.lock()
+            defer { lock.unlock() }
+            finished = true
+        }
+    }
+
+    private struct StatusKey: Hashable {
+        let capability: String
+        let sessionID: UUID
+        let kind: String
+    }
+
+    private struct EventSubscriber {
+        let capability: String
+        let sessionID: UUID?
+        var ordered: [LinkStreamEvent] = []
+        var orderedHead = 0
+        var status: [StatusKey: LinkStreamEvent] = [:]
+        var statusOrder: [StatusKey] = []
+        var waiter: CheckedContinuation<LinkStreamEvent?, Never>?
+        var isFinished = false
+
+        mutating func enqueue(_ event: LinkStreamEvent, isReplaceable: Bool, maxOrdered: Int) {
+            guard !isFinished else { return }
+            if let waiter {
+                self.waiter = nil
+                waiter.resume(returning: event)
+                return
+            }
+            if isReplaceable {
+                let key = StatusKey(capability: event.capability, sessionID: event.sessionID, kind: event.kind)
+                if status[key] == nil { statusOrder.append(key) }
+                status[key] = event
+                return
+            }
+            if ordered.count - orderedHead < maxOrdered {
+                ordered.append(event)
+            }
+        }
+
+        mutating func pop() -> LinkStreamEvent? {
+            if orderedHead < ordered.count {
+                let event = ordered[orderedHead]
+                orderedHead += 1
+                if orderedHead >= 32, orderedHead * 2 >= ordered.count {
+                    ordered.removeFirst(orderedHead)
+                    orderedHead = 0
+                }
+                return event
+            }
+            if !statusOrder.isEmpty {
+                let key = statusOrder.removeFirst()
+                return status.removeValue(forKey: key)
+            }
+            return nil
+        }
+
+        mutating func finish() {
+            isFinished = true
+            ordered.removeAll()
+            orderedHead = 0
+            status.removeAll()
+            statusOrder.removeAll()
+            if let waiter {
+                self.waiter = nil
+                waiter.resume(returning: nil)
+            }
+        }
+    }
+
     private static let maxConcurrentCalls = 16
     private static let maxConcurrentControlCalls = 16
+    private static let maxEventBuffer = 256
+    private static let replaceableEventKinds: Set<String> = ["sync.changed", RemoteAgentStreamEvent.chatsChangedKind]
     private static let controlMethods: Set<String> = ["stop", "answerApproval", "answer"]
 
     public let channel: SecureChannel
@@ -16,13 +107,13 @@ public actor LinkSession {
     private var capabilities: [String: any LinkCapability] = [:]
     private var pendingReplies: [UUID: CheckedContinuation<LinkReply, Error>] = [:]
     private var pendingTimeouts: [UUID: Task<Void, Never>] = [:]
+    private var pendingSends: [UUID: Task<Void, Never>] = [:]
     /// Callers of `answersPing(within:)` waiting for the peer to say anything.
     private var signsOfLife: [UUID: CheckedContinuation<Bool, Never>] = [:]
     private var inFlightCallTasks: [UUID: Task<Void, Never>] = [:]
     private var regularInFlightCallIDs: Set<UUID> = []
     private var controlInFlightCallIDs: Set<UUID> = []
-    private var eventSubscribers:
-        [UUID: (capability: String, sessionID: UUID?, continuation: AsyncStream<LinkStreamEvent>.Continuation)] = [:]
+    private var eventSubscribers: [UUID: EventSubscriber] = [:]
     private var receiveTask: Task<Void, Never>?
     private var onClosed: (@Sendable () async -> Void)?
     private var isClosed = false
@@ -67,19 +158,38 @@ public actor LinkSession {
     ) async throws -> LinkReply {
         try requireOpen()
         let call = LinkCall(capability: capability, method: method, payload: payload)
-        return try await withCheckedThrowingContinuation { cont in
-            pendingReplies[call.callID] = cont
-            pendingTimeouts[call.callID] = Task { [weak self] in
-                guard (try? await Task.sleep(for: .seconds(timeoutSeconds))) != nil else { return }
-                await self?.failPendingCall(id: call.callID, error: DeviceLinkError.timeout)
-            }
-            Task { [weak self] in
-                do {
-                    try await self?.channel.send(.call(call))
-                } catch {
-                    await self?.failPendingCall(id: call.callID, error: error)
+        let cancelState = CallCancelState()
+        defer { cancelState.markFinished() }
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { cont in
+                guard !cancelState.isCancelled(), !Task.isCancelled else {
+                    cont.resume(throwing: CancellationError())
+                    return
+                }
+                guard !gate.peerRevoked else {
+                    cont.resume(throwing: DeviceLinkError.peerRevoked)
+                    return
+                }
+                guard !isClosed else {
+                    cont.resume(throwing: DeviceLinkError.transportClosed)
+                    return
+                }
+                pendingReplies[call.callID] = cont
+                pendingTimeouts[call.callID] = Task { [weak self] in
+                    guard (try? await Task.sleep(for: .seconds(timeoutSeconds))) != nil else { return }
+                    await self?.failPendingCall(id: call.callID, error: DeviceLinkError.timeout)
+                }
+                pendingSends[call.callID] = Task { [weak self] in
+                    do {
+                        try await self?.channel.send(.call(call))
+                    } catch {
+                        await self?.failPendingCall(id: call.callID, error: error)
+                    }
                 }
             }
+        } onCancel: {
+            guard cancelState.markCancelledIfActive() else { return }
+            Task { await self.failPendingCall(id: call.callID, error: CancellationError()) }
         }
     }
 
@@ -114,21 +224,46 @@ public actor LinkSession {
     }
 
     /// Subscribes to live server-pushed `LinkStreamEvent` frames for `capability` (optionally scoped to `sessionID`).
+    /// Replaceable status events coalesce in place; ordered chat and RPC events are bounded to `maxEventBuffer`.
     public func subscribeEvents(capability: String, sessionID: UUID? = nil) -> AsyncStream<LinkStreamEvent> {
         let subscriberID = UUID()
-        return AsyncStream { continuation in
-            guard !isClosed, !gate.peerRevoked else {
-                continuation.finish()
+        guard !isClosed, !gate.peerRevoked else {
+            return AsyncStream { $0.finish() }
+        }
+        eventSubscribers[subscriberID] = EventSubscriber(capability: capability, sessionID: sessionID)
+        return AsyncStream(
+            unfolding: { [weak self] in
+                guard let self else { return nil }
+                return await self.nextEvent(for: subscriberID)
+            },
+            onCancel: { [weak self] in
+                Task { await self?.removeSubscriber(id: subscriberID) }
+            })
+    }
+
+    private func nextEvent(for subscriberID: UUID) async -> LinkStreamEvent? {
+        guard var sub = eventSubscribers[subscriberID] else { return nil }
+        if let event = sub.pop() {
+            eventSubscribers[subscriberID] = sub
+            return event
+        }
+        if sub.isFinished || isClosed {
+            eventSubscribers.removeValue(forKey: subscriberID)
+            return nil
+        }
+        return await withCheckedContinuation { continuation in
+            guard var current = eventSubscribers[subscriberID], !current.isFinished, !isClosed else {
+                continuation.resume(returning: nil)
                 return
             }
-            eventSubscribers[subscriberID] = (capability, sessionID, continuation)
-            continuation.onTermination = { [weak self] _ in
-                Task { await self?.removeSubscriber(id: subscriberID) }
-            }
+            current.waiter = continuation
+            eventSubscribers[subscriberID] = current
         }
     }
 
-    private func removeSubscriber(id: UUID) { eventSubscribers.removeValue(forKey: id) }
+    private func removeSubscriber(id: UUID) {
+        if var sub = eventSubscribers.removeValue(forKey: id) { sub.finish() }
+    }
 
     /// Instant one-click revoke: marks the gate revoked, notifies peer best-effort, cancels all pending calls, and closes the pipe.
     public func revokeAndClose(reason: String = "Revoked by host") async {
@@ -148,10 +283,12 @@ public actor LinkSession {
         controlInFlightCallIDs.removeAll()
         for task in pendingTimeouts.values { task.cancel() }
         pendingTimeouts.removeAll()
+        for task in pendingSends.values { task.cancel() }
+        pendingSends.removeAll()
         for cont in pendingReplies.values { cont.resume(throwing: DeviceLinkError.transportClosed) }
         pendingReplies.removeAll()
         for id in Array(signsOfLife.keys) { settleSignOfLife(id, isAlive: false) }
-        for sub in eventSubscribers.values { sub.continuation.finish() }
+        for var sub in eventSubscribers.values { sub.finish() }
         eventSubscribers.removeAll()
         let closedCallback = onClosed
         onClosed = nil
@@ -161,6 +298,7 @@ public actor LinkSession {
 
     private func failPendingCall(id: UUID, error: Error) {
         pendingTimeouts.removeValue(forKey: id)?.cancel()
+        pendingSends.removeValue(forKey: id)?.cancel()
         pendingReplies.removeValue(forKey: id)?.resume(throwing: error)
     }
 
@@ -174,13 +312,17 @@ public actor LinkSession {
                     await dispatchIncomingCall(call)
                 case .reply(let reply):
                     pendingTimeouts.removeValue(forKey: reply.callID)?.cancel()
+                    pendingSends.removeValue(forKey: reply.callID)
                     pendingReplies.removeValue(forKey: reply.callID)?.resume(returning: reply)
                 case .event(let event):
-                    for sub in eventSubscribers.values
-                    where sub.capability == event.capability
-                        && (sub.sessionID == nil || sub.sessionID == event.sessionID)
-                    {
-                        sub.continuation.yield(event)
+                    let isReplaceable = Self.replaceableEventKinds.contains(event.kind)
+                    for id in Array(eventSubscribers.keys) {
+                        guard var sub = eventSubscribers[id],
+                            sub.capability == event.capability,
+                            sub.sessionID == nil || sub.sessionID == event.sessionID
+                        else { continue }
+                        sub.enqueue(event, isReplaceable: isReplaceable, maxOrdered: Self.maxEventBuffer)
+                        eventSubscribers[id] = sub
                     }
                 case .ping(let date):
                     try await channel.send(.pong(date))

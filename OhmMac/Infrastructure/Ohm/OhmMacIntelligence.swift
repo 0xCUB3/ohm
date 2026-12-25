@@ -25,7 +25,6 @@ extension OhmIntelligenceHost {
                 onMemoryPressure: {
                     await localBackend?.relieveMemoryPressure()
                     await OhmMenuBarWatcher.shared.relieveMemoryPressure()
-                    await MainActor.run { browser.reapIdleAgentTabs(aggressively: true) }
                 })
             localBackend?.makeOrchestrationHost = { [weak ask = intelligence.ask] threadID, turnID in
                 ask?.orchestrationHost(for: threadID, turnID: turnID)

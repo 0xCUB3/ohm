@@ -241,7 +241,7 @@ struct OhmPageProbeTests {
     }
 
     @Test(
-        "ProbeScript detects scrollable containers and pointer-hover targets, and dispatches full hover + container scroll events"
+        "ProbeScript detects scrollable containers and pointer-hover targets, and bounds scroll fallback without synthetic scroll events"
     )
     func hoverAndScrollContainerProbeSupport() {
         let snapScript = ProbeScript.snapshotScript(generation: 1, interactiveOnly: true)
@@ -254,7 +254,8 @@ struct OhmPageProbeTests {
             ref: "e1", action: .scroll(deltaX: 0, deltaY: 100_000), prepareOnly: false)
         #expect(scrollScript.contains("applyScrollAction"))
         #expect(scrollScript.contains("t.scrollTop = t.scrollHeight"))
-        #expect(scrollScript.contains("new win.Event('scroll'"))
+        #expect(!scrollScript.contains("querySelectorAll('body *')"))
+        #expect(!scrollScript.contains("new win.Event('scroll'"))
 
         let hoverScript = ProbeScript.actOnRefScript(ref: "e2", action: .hover, prepareOnly: false)
         #expect(hoverScript.contains("applyHoverAction"))

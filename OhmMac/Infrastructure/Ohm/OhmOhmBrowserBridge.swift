@@ -35,6 +35,16 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
     private static var nextSnapshotGeneration = 0
     private static var latestGenerationByTab: [UUID: Int] = [:]
     private static var lastTouchedByTab: [UUID: ContinuousClock.Instant] = [:]
+    private final class WeakBridge {
+        weak var value: OhmOhmBrowserBridge?
+        init(_ value: OhmOhmBrowserBridge) { self.value = value }
+    }
+    private static var liveBridges: [ObjectIdentifier: WeakBridge] = [:]
+
+    private static func isTabInUse(_ tabID: UUID) -> Bool {
+        liveBridges = liveBridges.filter { $0.value.value != nil }
+        return liveBridges.values.contains { $0.value?.isUsing(tabID) == true }
+    }
 
     // MARK: - Variables
 
@@ -52,7 +62,7 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
     }
     private var refs: [UUID: [PageRef]] = [:]
     private var trees: [UUID: String] = [:]
-    private var held: [UUID: UUID] = [:]
+    private var held: [UUID: EnginePage.RenderingHold] = [:]
     private var observed: [UUID: UUID] = [:]
     private var consoleRead: [UUID: Int64] = [:]
     private var networkRead: [UUID: Int64] = [:]
@@ -91,6 +101,7 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
         self.agentName = agentName
         self.agentClient = agentClient
         self.agentID = agentID
+        Self.liveBridges[ObjectIdentifier(self)] = WeakBridge(self)
     }
 
     /// A bridge of the same kind for the tabs of chat `threadID` alone.
@@ -106,8 +117,8 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
     /// Releases every tab Ask held at turn end (stops rendering and activity observation).
     func release() {
         isReleased = true
-        for (tabID, pageID) in held where agentEnginePage(tabID)?.id == pageID {
-            agentEnginePage(tabID)?.holdRendering(false, size: .zero)
+        for (tabID, hold) in held where agentEnginePage(tabID)?.id == hold.pageID {
+            agentEnginePage(tabID)?.releaseRendering(hold)
         }
         for (tabID, pageID) in observed where agentEnginePage(tabID)?.id == pageID {
             agentEnginePage(tabID)?.observeActivity(false)
@@ -183,12 +194,13 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
     }
 
     /// Reaps forgotten unseen `TabPlacement.Agent` tabs owned by this agent (or all agents under memory pressure).
+    /// Never closes a tab that any live bridge is actively using or that was touched within the fresh grace window.
     func reapIdleAgentTabs(in space: SpaceModel? = nil, keeping keepID: UUID? = nil, aggressively: Bool = false) {
         let now = ContinuousClock.now
         for targetSpace in space.map({ [$0] }) ?? spaces() {
             let candidates = targetSpace.tabs.models.filter { tab in
-                tab.placement == .agent && tab.id != keepID && !isShown(tab.id) && !opening.contains(tab.id)
-                    && (aggressively || tab.agentID == agentID) && desks[tab.id]?.question == nil
+                tab.placement == .agent && tab.id != keepID && !isShown(tab.id) && !Self.isTabInUse(tab.id)
+                    && (aggressively || tab.agentID == agentID)
             }.sorted { (Self.lastTouchedByTab[$0.id] ?? .now) < (Self.lastTouchedByTab[$1.id] ?? .now) }
             let overflow = max(0, candidates.count - (aggressively ? 0 : Self.maxWarmAgentTabs))
             let store = store(for: targetSpace)
@@ -197,7 +209,7 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
                 let touched = Self.lastTouchedByTab[tab.id]
                 let isFresh = touched.map { now - $0 < Self.freshAgentTabGrace } ?? false
                 let isExpired = touched.map { now - $0 > Self.idleAgentTabTTL } ?? false
-                guard aggressively || isExpired || (idx < overflow && !isFresh) else { continue }
+                guard !isFresh, aggressively || isExpired || idx < overflow else { continue }
                 if store?.closeSessionTab(tab.id, in: targetSpace.id) == true {
                     Self.lastTouchedByTab.removeValue(forKey: tab.id)
                     forget(tab.id)
@@ -207,6 +219,11 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
             }
             if closedAny { application.pages.reconcile() }
         }
+    }
+
+    private func isUsing(_ tabID: UUID) -> Bool {
+        held[tabID] != nil || opening.contains(tabID) || desks[tabID]?.question != nil || observed[tabID] != nil
+            || (!isReleased && lastMoved[tabID] != nil)
     }
 
     private func touchAgentTab(_ id: UUID) { Self.lastTouchedByTab[id] = .now }
@@ -1382,7 +1399,7 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
     func consoleEntries(tabID: UUID, level: AgentConsoleLevel?, limit: Int, clear: Bool) async throws
         -> [AgentConsoleEntry]
     {
-        let log = try page(tabID, reading: true).enginePage.console(after: consoleRead[tabID] ?? 0)
+        let log = try observedEnginePage(tabID).console(after: consoleRead[tabID] ?? 0)
         if clear, let last = log.messages.last { consoleRead[tabID] = last.sequence }
         let knownSecrets = application.vault.recentSecrets(forTab: tabID)
         return log.messages.map { message in
@@ -1398,7 +1415,7 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
     func networkEntries(tabID: UUID, statusMin: Int?, urlContains: String?, limit: Int, clear: Bool) async throws
         -> [AgentNetworkEntry]
     {
-        let log = try page(tabID, reading: true).enginePage.network(after: networkRead[tabID] ?? 0)
+        let log = try observedEnginePage(tabID).network(after: networkRead[tabID] ?? 0)
         if clear, let last = log.requests.last { networkRead[tabID] = last.sequence }
         let knownSecrets = application.vault.recentSecrets(forTab: tabID)
         return log.requests.map { request in
@@ -1520,13 +1537,24 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
         }
         try ensureSnapshotGeneration(expectedGeneration, for: tabID, ref: ref)
         let targetPoint = PagePoint(x: rect.midX, y: rect.midY)
-        if case .type = kind, frame != nil || point != nil,
-            await deliver([.click(at: targetPoint)], to: page) != true
-        {
-            return nil
+        if case .type = kind, frame != nil || point != nil {
+            guard case .completed(true) = await deliver([.click(at: targetPoint)], to: page) else { return nil }
         }
-        guard let trusted = await deliver(inputs(targetPoint), to: page, paced: kind.isPress) else { return nil }
-        return (PageActionResult(succeeded: true, rect: rect, navigatedURL: page.live.url), trusted)
+        switch await deliver(inputs(targetPoint), to: page, paced: kind.isPress) {
+        case .refused:
+            return nil
+        case .completed(let trusted):
+            return (PageActionResult(succeeded: true, rect: rect, navigatedURL: page.live.url), trusted)
+        case .partial(let delivered, let total, let trusted):
+            return (
+                PageActionResult(
+                    succeeded: false,
+                    error: "Delivered \(delivered) of \(total) inputs before the page stopped accepting them; "
+                        + "check the page before retrying.",
+                    rect: rect, navigatedURL: page.live.url),
+                trusted
+            )
+        }
     }
 
     private func mark(_ kind: PageActionKind, at rect: CGRect, on page: BrowserPage, tabID: UUID) async {
@@ -1542,16 +1570,26 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
         marked.insert(tabID)
     }
 
-    private func deliver(_ inputs: [EnginePageInput], to page: BrowserPage, paced: Bool = false) async -> Bool? {
+    private enum InputDelivery {
+        case refused
+        case completed(trusted: Bool)
+        case partial(delivered: Int, total: Int, trusted: Bool)
+    }
+
+    private func deliver(
+        _ inputs: [EnginePageInput], to page: BrowserPage, paced: Bool = false
+    ) async -> InputDelivery {
         var trusted = true
         for (index, input) in inputs.enumerated() {
             guard let delivered = await page.enginePage.deliver(input, timeout: Self.inputTimeout),
                 delivered.delivered
-            else { return index == 0 ? nil : trusted }
+            else {
+                return index == 0 ? .refused : .partial(delivered: index, total: inputs.count, trusted: trusted)
+            }
             trusted = trusted && delivered.trusted
             if paced, index + 1 < inputs.count { try? await Task.sleep(for: .milliseconds(35)) }
         }
-        return trusted
+        return .completed(trusted: trusted)
     }
 
     private static func presses(_ keys: String) -> [EnginePageInput]? {
@@ -1659,20 +1697,27 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
         if hiddenCopies.page(tabID) == nil { onWork?(tabID) }
         OhmUsedApps.shared.rest(agentID)
         let enginePage = page.enginePage
-        if held[tabID] != enginePage.id, !(reading && Self.isOnScreen(page)),
-            enginePage.holdRendering(
-                true,
+        if held[tabID]?.pageID != enginePage.id, !(reading && Self.isOnScreen(page)),
+            let hold = enginePage.acquireRenderingHold(
                 size: normalWindowModels(over: space).first?.pages.presentationWindow?.contentLayoutRect.size
                     ?? NSApp.mainWindow?.contentLayoutRect.size ?? CGSize(width: 1280, height: 800))
         {
-            held[tabID] = enginePage.id
+            if let previous = held[tabID], let oldPage = agentEnginePage(tabID), oldPage.id == previous.pageID {
+                oldPage.releaseRendering(previous)
+            }
+            held[tabID] = hold
         }
+        return page
+    }
+
+    private func observedEnginePage(_ tabID: UUID) throws -> EnginePage {
+        let enginePage = try page(tabID, reading: true).enginePage
         if observed[tabID] != enginePage.id, enginePage.observeActivity(true) {
             observed[tabID] = enginePage.id
             consoleRead[tabID] = nil
             networkRead[tabID] = nil
         }
-        return page
+        return enginePage
     }
 
     private func desk(_ tabID: UUID, _ page: BrowserPage) -> OhmPageDesk {

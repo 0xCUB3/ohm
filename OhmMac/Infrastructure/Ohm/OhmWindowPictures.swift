@@ -10,8 +10,6 @@ struct OhmWindowPictures {
 
     /// Enough for a card on any display, and little to draw.
     private static let cardSide: CGFloat = 420
-    /// How long a window that showed no secret is taken to have none.
-    private static let trust: Duration = .seconds(2)
     private static let queue = DispatchQueue(label: "app.ohm.window-pictures", qos: .utility)
 
     // MARK: - Variables
@@ -19,8 +17,6 @@ struct OhmWindowPictures {
     private let window: OhmMacComputerWindow
     private let filter: SCContentFilter
     private let configuration = SCStreamConfiguration()
-    /// Where the window's secrets last were, and when it said so.
-    private var known: (places: [CGRect], at: ContinuousClock.Instant)?
 
     // MARK: - Initializers
 
@@ -48,19 +44,10 @@ struct OhmWindowPictures {
         return SCContentFilter(desktopIndependentWindow: shared)
     }
 
-    /// The window now, for a card that shows many. One found clean a moment ago isn't searched again, and the search
-    /// after one picture is the one before the next.
+    /// The window now, for a card that shows many. Always checks secrets before
+    /// and after capture so a newly shown field is never transmitted unredacted.
     mutating func next() async throws -> CGImage? {
-        if let known, known.places.isEmpty, known.at + Self.trust > .now { return try await capture() }
-        let before = if let known { known.places } else { await secrets() }
-        guard let before else { return nil }
-        let image = try await capture()
-        guard let after = await secrets() else {
-            known = nil
-            return nil
-        }
-        known = (after, .now)
-        return Self.cover(before + after, on: image)
+        try await picture(of: nil)?.image
     }
 
     /// The window for an agent, or the part `region` of it, a place on screen, with the pixels to a point.
@@ -90,6 +77,9 @@ struct OhmWindowPictures {
                 }
                 let screen = OhmMacComputerScreen(app)
                 let bounds = window.boundsNow
+                guard bounds.width > 0, bounds.height > 0 else {
+                    return continuation.resume(returning: nil)
+                }
                 continuation.resume(
                     returning: screen.window(filling: bounds, title: window.title)
                         .flatMap { screen.secretFrames(in: $0) }?

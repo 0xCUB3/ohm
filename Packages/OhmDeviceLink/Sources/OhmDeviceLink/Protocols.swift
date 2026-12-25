@@ -361,7 +361,8 @@ public enum DeviceLinkSharedStorage {
                 try? FileManager.default.removeItem(at: fallbackURL)
                 return restored
             }
-            return readFallback(at: fallbackURL, name: name, kind: kind)?.1 ?? DeviceIdentity(name: name, kind: kind)
+            return readFallback(at: fallbackURL, name: name, kind: kind)?.1
+                ?? DeviceIdentity(name: name, kind: kind, isEphemeralFallback: true)
 
         case .failure:
             return readFallback(at: fallbackURL, name: name, kind: kind)?.1
@@ -389,16 +390,19 @@ public enum DeviceLinkSharedStorage {
                 StoredIdentity(deviceID: fresh.deviceID, signingKeyData: fresh.signingKeyData))
             {
                 switch addKeychain(service: service, data: data) {
-                case .added: break
+                case .added:
+                    return fresh
                 case .duplicate:
                     if let existing = readKeychainIdentity(service: service, name: name, kind: kind) {
                         return existing
                     }
                 case .failure:
-                    saveFallback(data, to: fallbackURL)
+                    if saveFallback(data, to: fallbackURL) { return fresh }
                 }
             }
-            return fresh
+            return DeviceIdentity(
+                deviceID: fresh.deviceID, name: name, kind: kind, signingKeyData: fresh.signingKeyData,
+                isEphemeralFallback: true) ?? DeviceIdentity(name: name, kind: kind, isEphemeralFallback: true)
         }
     }
 
@@ -409,12 +413,17 @@ public enum DeviceLinkSharedStorage {
         return (data, identity)
     }
 
-    private static func saveFallback(_ data: Data, to url: URL) {
+    private static func saveFallback(_ data: Data, to url: URL) -> Bool {
         let dir = url.deletingLastPathComponent()
-        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        chmod(dir.path, 0o700)
-        try? data.write(to: url, options: .atomic)
-        chmod(url.path, 0o600)
+        do {
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            chmod(dir.path, 0o700)
+            try data.write(to: url, options: .atomic)
+            chmod(url.path, 0o600)
+            return true
+        } catch {
+            return false
+        }
     }
 
     private static func readKeychainIdentity(service: String, name: String, kind: DeviceKind) -> DeviceIdentity? {

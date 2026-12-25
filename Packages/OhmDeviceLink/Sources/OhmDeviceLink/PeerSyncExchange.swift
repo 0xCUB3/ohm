@@ -166,20 +166,32 @@ public actor PeerSyncEngine {
         let wanted = theirs.entries.values.filter { entry in
             held.takes.contains(entry.kind) && mine[entry.recordKey].map(entry.isNewerThan) ?? true
         }
-        var arrived: [PeerSyncRecord] = []
+        var pending: [PeerSyncRecord] = []
+        var pendingBytes = 0
         for keys in Self.batches(wanted) {
             var left = keys[...]
             while !left.isEmpty {
+                try await authorize(peerID)
                 let records = try await client.pullSyncRecords(keys: Array(left)).records
-                arrived += records
                 // They come in the order asked for, as many as a message takes.
                 guard let last = records.last.flatMap({ left.lastIndex(of: $0.key) }) else { break }
+                for record in records {
+                    if !pending.isEmpty && pendingBytes + record.body.count > Self.maxMergeBytes {
+                        try await authorize(peerID)
+                        _ = try await journal.merge(pending)
+                        pending.removeAll(keepingCapacity: true)
+                        pendingBytes = 0
+                    }
+                    pending.append(record)
+                    pendingBytes += record.body.count
+                }
                 left = left[(last + 1)...]
             }
         }
-        try await authorize(peerID)
-        // One merge, so nobody watches a Space fill in batch by batch.
-        for records in Self.messages(arrived, upTo: Self.maxMergeBytes) { _ = try await journal.merge(records) }
+        if !pending.isEmpty {
+            try await authorize(peerID)
+            _ = try await journal.merge(pending)
+        }
 
         let given = mine.values.filter { entry in
             theirs.takes.contains(entry.kind) && theirs.entries[entry.recordKey].map(entry.isNewerThan) ?? true

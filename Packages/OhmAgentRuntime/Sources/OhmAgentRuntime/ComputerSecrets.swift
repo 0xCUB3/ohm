@@ -14,11 +14,14 @@ extension ComputerScreen {
         var queue = [window]
         while let element = queue.popLast() {
             guard ContinuousClock.now < deadline, !Task.isCancelled else { return nil }
+            // An unreadable element can't be cleared as secret-free.
+            guard let reading = read(element) else { return nil }
             // What is out of sight is in no picture.
-            guard let reading = read(element), reading.frame.map({ $0.isEmpty || $0.intersects(bounds) }) ?? true else {
+            guard reading.frame.map({ $0.isEmpty || $0.intersects(bounds) }) ?? true else {
                 continue
             }
-            if let frame = reading.frame, isSecret(reading, element) {
+            if isSecret(reading, element) {
+                guard let frame = reading.frame, !frame.isEmpty else { return nil }
                 secrets.append(frame)
             } else {
                 queue += reading.children
