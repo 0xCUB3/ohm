@@ -53,8 +53,9 @@ struct OrbitAskProse {
     private static let chip = OrbitPlatformColor.orbit(light: 0, dark: 0xFFFFFF, alpha: 0.08)
     private static let cache: NSCache<Key, NSAttributedString> = {
         let cache = NSCache<Key, NSAttributedString>()
-        // In letters, which is several long chats.
+        // In letters, which is several long chats, plus a hard entry cap for many tiny table cells.
         cache.totalCostLimit = 1_000_000
+        cache.countLimit = 4_000
         return cache
     }()
 
@@ -87,7 +88,7 @@ struct OrbitAskProse {
 
     /// All that says how a block is set. It names the turn, since a key that held one would keep every state of a reply
     /// that streamed.
-    private struct Look: Equatable {
+    private struct Look: Hashable {
         let metrics: OrbitAskTextMetrics
         let colorScheme: ColorScheme
         let isMuted: Bool
@@ -97,23 +98,30 @@ struct OrbitAskProse {
         let spaceID: UUID?
     }
 
+    private enum Item: Hashable {
+        case block(BrowserAskMathParser.Block)
+        case plain(String)
+        case cell(String, isHeader: Bool, alignment: Int)
+    }
+
     private final class Key: NSObject {
-        let block: BrowserAskMathParser.Block
+        let item: Item
         let look: Look
         private let cachedHash: Int
 
-        init(_ block: BrowserAskMathParser.Block, _ look: Look) {
-            self.block = block
+        init(_ item: Item, _ look: Look) {
+            self.item = item
             self.look = look
             var hasher = Hasher()
-            hasher.combine(block)
+            hasher.combine(item)
+            hasher.combine(look)
             cachedHash = hasher.finalize()
         }
 
         override var hash: Int { cachedHash }
         override func isEqual(_ object: Any?) -> Bool {
             guard let other = object as? Key else { return false }
-            return cachedHash == other.cachedHash && look == other.look && block == other.block
+            return cachedHash == other.cachedHash && look == other.look && item == other.item
         }
     }
 
@@ -168,28 +176,38 @@ struct OrbitAskProse {
 
     /// `words` as they were typed, without Markdown.
     func plain(_ words: String) -> NSAttributedString {
+        let key = Key(.plain(words), look(isFirst: true, usesLinks: false))
+        if let hit = Self.cache.object(forKey: key) { return hit }
         let text = NSMutableAttributedString(attributedString: string(words, font(metrics.size)))
         text.addAttribute(
             .paragraphStyle, value: paragraph(isFirst: true), range: NSRange(location: 0, length: text.length))
+        Self.cache.setObject(text, forKey: key, cost: max(1, text.length))
         return text
     }
 
     /// One cell of a table.
     func cell(_ words: String, isHeader: Bool, alignment: NSTextAlignment) -> NSAttributedString {
+        let key = Key(.cell(words, isHeader: isHeader, alignment: alignment.rawValue), look(isFirst: true))
+        if let hit = Self.cache.object(forKey: key) { return hit }
         let text = NSMutableAttributedString(
             attributedString: inline(words, size: metrics.size, weight: isHeader ? .semibold : .regular))
         let style = paragraph(isFirst: true)
         style.alignment = alignment
         text.addAttribute(.paragraphStyle, value: style, range: NSRange(location: 0, length: text.length))
+        Self.cache.setObject(text, forKey: key, cost: max(1, text.length))
         return text
     }
 
+    private func look(isFirst: Bool, usesLinks: Bool = true) -> Look {
+        Look(
+            metrics: metrics, colorScheme: colorScheme, isMuted: isMuted, isFirst: isFirst,
+            turnID: usesLinks ? links?.turn.id : nil,
+            page: usesLinks ? links?.turn.citedPage : nil,
+            spaceID: usesLinks ? links?.spaceID : nil)
+    }
+
     private func text(of block: BrowserAskMathParser.Block, isFirst: Bool) -> NSAttributedString {
-        let key = Key(
-            block,
-            Look(
-                metrics: metrics, colorScheme: colorScheme, isMuted: isMuted, isFirst: isFirst, turnID: links?.turn.id,
-                page: links?.turn.citedPage, spaceID: links?.spaceID))
+        let key = Key(.block(block), look(isFirst: isFirst))
         if let hit = Self.cache.object(forKey: key) { return hit }
         let text = NSMutableAttributedString()
         switch block {

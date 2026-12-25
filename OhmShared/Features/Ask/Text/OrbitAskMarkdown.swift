@@ -19,19 +19,22 @@ enum OrbitAskMarkdown {
     }
 
     private struct FrozenPrefix {
-        var look = ""
-        var text = ""
-        var pieces: [Piece] = []
+        let look: String
+        let prefixHash: Int
+        let text: String
+        let pieces: [Piece]
+        let openFence: (mark: UInt8, length: Int)?
     }
 
     // MARK: - Static Variables
 
+    private static let frozenLimit = 16
     private static let cache: NSCache<NSString, Pieces> = {
         let cache = NSCache<NSString, Pieces>()
         cache.countLimit = 2_000
         return cache
     }()
-    private static var frozen = FrozenPrefix()
+    private static var frozenEntries: [FrozenPrefix] = []
 
     // MARK: - Actions
 
@@ -39,15 +42,22 @@ enum OrbitAskMarkdown {
     static func pieces(of text: String, about page: BrowserAskReadPage? = nil) -> [Piece] {
         let address = page.flatMap { URL(string: $0.address) }
         let look = address.map { "\($0.absoluteString) \(page?.mediaSeconds ?? 0)\n" } ?? "\n"
-        let hasFrozen = frozen.look == look
-        let tail = hasFrozen ? tailAfterFrozen(in: text[...]) : nil
-        let base = tail == nil ? [] : frozen.pieces
-        let active = parts(of: tail ?? text[...])
+        let matched = longestFrozenMatch(for: text[...], look: look)
+        let base = matched?.entry.pieces ?? []
+        let active = parts(of: matched?.tail ?? text[...])
         if active.count >= 2, let last = active.last, last.contains("\n") {
             let stable = merge(base, readParts(active.dropLast(), look, address, page?.mediaSeconds))
-            frozen = .init(look: look, text: String(text[..<last.startIndex]), pieces: stable)
+            let newPrefix = String(text[..<last.startIndex])
+            var openFence = matched?.entry.openFence
+            let scanStart = matched?.tail.startIndex ?? text.startIndex
+            if scanStart < last.startIndex {
+                advanceFence(&openFence, over: text[scanStart..<last.startIndex].utf8)
+            }
+            storeFrozen(
+                look: look, text: newPrefix, pieces: stable, openFence: openFence, replacingIndex: matched?.index)
             return merge(stable, readParts([last], look, address, page?.mediaSeconds))
         }
+        if let index = matched?.index { promoteFrozen(at: index) }
         return merge(base, readParts(active, look, address, page?.mediaSeconds))
     }
 
@@ -99,9 +109,26 @@ enum OrbitAskMarkdown {
             // The address of a link that just closed isn't one by itself.
             !line[..<link.lowerBound].hasSuffix("]("),
             line[..<link.lowerBound].count(where: { $0 == "`" }).isMultiple(of: 2),
-            text.ranges(of: "\n```").count.isMultiple(of: 2) != text.hasPrefix("```")
+            !isInsideCodeFence(before: line.startIndex, in: text)
         else { return text }
         return String(text[..<link.lowerBound])
+    }
+
+    private static func isInsideCodeFence(before lineStart: String.Index, in text: String) -> Bool {
+        guard lineStart > text.startIndex else { return false }
+        let matched = longestFrozenMatch(for: text[...], look: nil)
+        var fence = matched?.entry.openFence
+        let scanStart: String.Index
+        if let matched, matched.tail.startIndex <= lineStart {
+            scanStart = matched.tail.startIndex
+        } else {
+            fence = nil
+            scanStart = text.startIndex
+        }
+        if scanStart < lineStart {
+            advanceFence(&fence, over: text[scanStart..<lineStart].utf8)
+        }
+        return fence != nil
     }
 
     private nonisolated static let scratchpadMarkerUTF8 = Array("[scratchpad]".utf8)
@@ -288,19 +315,91 @@ enum OrbitAskMarkdown {
     @MainActor
     static func lastPart(of text: Substring) -> Substring? {
         guard !text.isEmpty else { return nil }
-        let start = tailAfterFrozen(in: text)?.startIndex ?? text.startIndex
+        let start = longestFrozenMatch(for: text, look: nil)?.tail.startIndex ?? text.startIndex
         var lastCut = start
         forEachCut(in: text[start...]) { lastCut = $0 }
         return text[lastCut...]
     }
 
-    private static func tailAfterFrozen(in text: Substring) -> Substring? {
-        guard !frozen.text.isEmpty, text.hasPrefix(frozen.text) else { return nil }
-        let tail = text[text.utf8.index(text.startIndex, offsetBy: frozen.text.utf8.count)...]
+    private static func longestFrozenMatch(
+        for text: Substring, look: String?
+    ) -> (index: Int, entry: FrozenPrefix, tail: Substring)? {
+        var best: (index: Int, entry: FrozenPrefix, tail: Substring)?
+        for index in frozenEntries.indices.reversed() {
+            let entry = frozenEntries[index]
+            if let look, entry.look != look { continue }
+            if let best, entry.text.utf8.count <= best.entry.text.utf8.count { continue }
+            if let tail = tailAfterFrozen(in: text, frozenText: entry.text) {
+                best = (index, entry, tail)
+            }
+        }
+        return best
+    }
+
+    private static func storeFrozen(
+        look: String, text: String, pieces: [Piece], openFence: (mark: UInt8, length: Int)?,
+        replacingIndex: Int?
+    ) {
+        var hasher = Hasher()
+        hasher.combine(look)
+        hasher.combine(text)
+        let hash = hasher.finalize()
+        let entry = FrozenPrefix(look: look, prefixHash: hash, text: text, pieces: pieces, openFence: openFence)
+        if let existing = frozenEntries.firstIndex(where: {
+            $0.prefixHash == hash && $0.look == look && $0.text == text
+        }) {
+            frozenEntries[existing] = entry
+            promoteFrozen(at: existing)
+            return
+        }
+        if let replacingIndex {
+            frozenEntries[replacingIndex] = entry
+            promoteFrozen(at: replacingIndex)
+            return
+        }
+        if frozenEntries.count >= frozenLimit { frozenEntries.removeFirst() }
+        frozenEntries.append(entry)
+    }
+
+    private static func promoteFrozen(at index: Int) {
+        guard index < frozenEntries.count - 1 else { return }
+        let entry = frozenEntries.remove(at: index)
+        frozenEntries.append(entry)
+    }
+
+    private static func tailAfterFrozen(in text: Substring, frozenText: String) -> Substring? {
+        let prefixCount = frozenText.utf8.count
+        guard prefixCount > 0, text.utf8.count > prefixCount, text.utf8.starts(with: frozenText.utf8) else {
+            return nil
+        }
+        let tail = text[text.utf8.index(text.startIndex, offsetBy: prefixCount)...]
         guard let first = tail.utf8.first, first != 0x20, first != 0x09, first != 0x0D, first != 0x0A,
             !startsItem(tail.utf8)
         else { return nil }
         return tail
+    }
+
+    private nonisolated static func advanceFence(
+        _ fence: inout (mark: UInt8, length: Int)?, over utf8: Substring.UTF8View
+    ) {
+        var start = utf8.startIndex
+        while start < utf8.endIndex {
+            let end = utf8[start...].firstIndex(of: 0x0A) ?? utf8.endIndex
+            let line = utf8[start..<end]
+            let wordsStart = line.firstIndex { $0 != 0x20 && $0 != 0x09 && $0 != 0x0D } ?? line.endIndex
+            let words = line[wordsStart...]
+            if !words.isEmpty {
+                if let open = fence {
+                    let run = words.prefix { $0 == open.mark }.count
+                    if run >= open.length, words.dropFirst(run).allSatisfy({ $0 <= 0x20 }) { fence = nil }
+                } else if let first = words.first, first == 0x60 || first == 0x7E,
+                    case let run = words.prefix(while: { $0 == first }).count, run >= 3
+                {
+                    fence = (first, run)
+                }
+            }
+            start = end < utf8.endIndex ? utf8.index(after: end) : end
+        }
     }
 
     private nonisolated static func forEachCut(in text: Substring, _ body: (String.Index) -> Void) {

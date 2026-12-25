@@ -316,7 +316,7 @@ final class OrbitAskTurnPlaces {
     /// Where each of the turns goes, `width` wide, given how tall each that is there is by now. What is on show stays
     /// where it is: a turn above it that turns out taller takes the room from those above it nobody has seen.
     func arrange(_ measured: [(id: UUID, height: CGFloat?)], width: CGFloat, spacing: CGFloat) -> [CGFloat] {
-        var (top, owed, highest): (CGFloat, CGFloat, Int?) = (0, 0, nil)
+        var (top, owed, highest, changed): (CGFloat, CGFloat, Int?, Bool) = (0, 0, nil, false)
         // Where they were, which says what is above the window.
         for (index, turn) in measured.enumerated() {
             let slot = slot(of: turn.id)
@@ -328,16 +328,20 @@ final class OrbitAskTurnPlaces {
                 owed += height - slot.height
                 highest = highest ?? index
             }
+            if slot.height != height { changed = true }
             (slot.height, slot.isGuess) = (height, false)
         }
-        if self.width == 0 { improveGuesses() }
+        if self.width == 0, improveGuesses() { changed = true }
         self.width = width
         if let highest, owed != 0 {
             let guesses = measured[..<highest].map { slot(of: $0.id) }.filter(\.isGuess)
             for (index, slot) in guesses.enumerated() {
                 let height = max(Self.least, slot.height - owed / CGFloat(guesses.count - index))
                 owed -= slot.height - height
-                slot.height = height
+                if slot.height != height {
+                    slot.height = height
+                    changed = true
+                }
             }
             shift += owed
         }
@@ -351,24 +355,37 @@ final class OrbitAskTurnPlaces {
             shift += added
         }
         top = 0
-        let heights = measured.map { turn in
+        var heights: [CGFloat] = []
+        heights.reserveCapacity(measured.count)
+        for turn in measured {
             let slot = slot(of: turn.id)
             knownIDs.insert(turn.id)
-            slot.top = top
+            if slot.top != top {
+                slot.top = top
+                changed = true
+            }
+            heights.append(slot.height)
             top += slot.height + spacing
-            return slot.height
         }
-        topsRevision &+= 1
+        if changed { topsRevision &+= 1 }
         return heights
     }
 
     /// Sets the guesses by how tall the turns seen so far are for their text. It is done as the chat opens, at its end.
-    private func improveGuesses() {
+    private func improveGuesses() -> Bool {
         let known = slots.values.filter { !$0.isGuess }
         let estimates = known.reduce(0) { $0 + $1.estimate }
-        guard estimates > 0 else { return }
+        guard estimates > 0 else { return false }
         let ratio = known.reduce(0) { $0 + $1.height } / estimates
-        for slot in slots.values where slot.isGuess { slot.height = max(Self.least, slot.estimate * ratio) }
+        var changed = false
+        for slot in slots.values where slot.isGuess {
+            let height = max(Self.least, slot.estimate * ratio)
+            if slot.height != height {
+                slot.height = height
+                changed = true
+            }
+        }
+        return changed
     }
 
     /// How far what is on show moved since this was last asked.
@@ -434,8 +451,7 @@ struct OrbitAskTurns<Row: View, Footer: View>: View {
                 .accessibilityIdentifier("orbit-ask-load-earlier")
             }
             OrbitAskTurnLayout(places: places, spacing: spacing) {
-                ForEach(Array(turns[start...].enumerated()), id: \.element.id) { offset, turn in
-                    let index = start + offset
+                ForEach(IndexedTurns(base: turns[start...]), id: \.turn.id) { index, turn in
                     let slot = places.displaySlot(
                         for: turn, initiallyReal: index >= turns.count - 3, isNewThread: isNew)
                     OrbitAskTurnSlot(slot: slot, id: turn.id) { row(index, turn) }
@@ -447,6 +463,13 @@ struct OrbitAskTurns<Row: View, Footer: View>: View {
         .onChange(of: syncKey, initial: true) { places.sync(turns) }
         .environment(\.orbitAskPlaces, places)
     }
+}
+
+private struct IndexedTurns: RandomAccessCollection {
+    let base: ArraySlice<BrowserAskTurn>
+    var startIndex: Int { base.startIndex }
+    var endIndex: Int { base.endIndex }
+    subscript(position: Int) -> (index: Int, turn: BrowserAskTurn) { (position, base[position]) }
 }
 
 private struct OrbitAskTurnSlot<Row: View>: View {

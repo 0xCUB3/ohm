@@ -527,9 +527,21 @@ private struct OrbitAskPromptView: View, Equatable {
 
     nonisolated static func == (one: Self, other: Self) -> Bool {
         one.turn.id == other.turn.id && one.turn.prompt == other.turn.prompt
+            && one.turn.startedAt == other.turn.startedAt && one.turn.quotes == other.turn.quotes
             && one.turn.attachedPage == other.turn.attachedPage && one.turn.attachments == other.turn.attachments
             && one.turn.isSteered == other.turn.isSteered && one.isRemote == other.isRemote && one.found == other.found
             && one.isCompact == other.isCompact && one.fontSize == other.fontSize
+    }
+
+    private static func mayExceedFoldHeight(_ text: String, fontSize: CGFloat) -> Bool {
+        if text.utf8.count >= 160 { return true }
+        let maxLines = max(4, Int((Self.foldedHeight * 2) / (fontSize * 2.0)))
+        var newlines = 0
+        for byte in text.utf8 where byte == 0x0A {
+            newlines += 1
+            if newlines >= maxLines { return true }
+        }
+        return false
     }
 
     // MARK: - Body
@@ -565,16 +577,23 @@ private struct OrbitAskPromptView: View, Equatable {
             }
 
             OrbitAskUserBubbleWidthLayout {
-                let isLong = height >= Self.foldedHeight * 2
+                let displayPrompt = turn.displayPrompt
+                let checksHeight = Self.mayExceedFoldHeight(displayPrompt, fontSize: fontSize)
+                let isLong = checksHeight && height >= Self.foldedHeight * 2
                 VStack(alignment: .leading, spacing: 6) {
                     ForEach(turn.quotes) { quote in OrbitAskQuoteCard(quote: quote) { quoting?.go(to: quote) } }
-                    if !turn.displayPrompt.isEmpty {
-                        OrbitAskText(parts: [prose.plain(turn.displayPrompt)], shape: .hug, found: found)
+                    if !displayPrompt.isEmpty {
+                        let textView = OrbitAskText(parts: [prose.plain(displayPrompt)], shape: .hug, found: found)
                             .environment(\.orbitAskSource, OrbitAskSource(.prompt, of: turn))
                             .environment(\.orbitAskTextActions, [resend])
-                            .onGeometryChange(for: CGFloat.self, of: \.size.height) { height = $0 }
-                            .frame(height: isLong && !isOpen ? Self.foldedHeight : nil, alignment: .top)
-                            .clipped()
+                        if checksHeight {
+                            textView
+                                .onGeometryChange(for: CGFloat.self, of: \.size.height) { height = $0 }
+                                .frame(height: isLong && !isOpen ? Self.foldedHeight : nil, alignment: .top)
+                                .clipped()
+                        } else {
+                            textView
+                        }
                     }
                     if isLong {
                         Button(isOpen ? "Show Less" : "Show More") {

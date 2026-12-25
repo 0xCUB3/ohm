@@ -17,6 +17,7 @@ struct OrbitAskHandoffRow: View {
 
     private static let vendorPrefixRegex = try? NSRegularExpression(
         pattern: #"^(?:anthropic|openai|google)[\s/]+"#, options: [.caseInsensitive])
+    private static var conciseLabelCache: [String: String] = [:]
 
     // MARK: - Variables
 
@@ -50,24 +51,9 @@ struct OrbitAskHandoffRow: View {
     static func transition(
         from prevTurn: BrowserAskTurn, to nextTurn: BrowserAskTurn, fallbackProviderID: String?, ask: AskSessionStore
     ) -> Self? {
-        let (prevPID, nextPID) = (normalizedID(prevTurn.providerID), normalizedID(nextTurn.providerID))
-        let providerChanged = prevPID != nil && nextPID != nil && prevPID != nextPID
-        let (prevMID, nextMID) = (normalizedID(prevTurn.modelID), normalizedID(nextTurn.modelID))
-        let modelChanged = prevMID != nil && nextMID != nil && prevMID != nextMID
-        if let previous = prevTurn.host, let next = nextTurn.host, previous != next {
-            let showModel = providerChanged || modelChanged
-            return Self(
-                from: deviceEndpoint(previous, model: showModel ? prevTurn.modelTitle ?? prevMID : nil, ask: ask),
-                to: deviceEndpoint(next, model: showModel ? nextTurn.modelTitle ?? nextMID : nil, ask: ask))
-        }
-        guard providerChanged || modelChanged else { return nil }
-        return Self(
-            from: endpoint(
-                providerID: prevTurn.providerID ?? fallbackProviderID,
-                modelID: prevMID, modelTitle: prevTurn.modelTitle, ask: ask),
-            to: endpoint(
-                providerID: nextTurn.providerID ?? fallbackProviderID,
-                modelID: nextMID, modelTitle: nextTurn.modelTitle, ask: ask))
+        transition(
+            from: prevTurn, toProviderID: nextTurn.providerID, modelID: nextTurn.modelID,
+            modelTitle: nextTurn.modelTitle, host: nextTurn.host, fallbackProviderID: fallbackProviderID, ask: ask)
     }
 
     @MainActor
@@ -75,13 +61,38 @@ struct OrbitAskHandoffRow: View {
         guard !thread.turns.isEmpty, !thread.isRunning, let lastTurn = thread.turns.last else { return nil }
         let (providerID, modelID, _) = ask.selection(of: thread)
         let provider = ask.provider(providerID, for: thread.hostDeviceID)
-        let selected = BrowserAskTurn(
-            id: lastTurn.id, prompt: "", providerID: providerID, modelID: modelID,
-            modelTitle: provider?.models.first(where: { $0.id == modelID })?.title ?? provider?.defaultModel?.title,
-            host: .init(deviceID: thread.hostDeviceID))
-        var row = transition(from: lastTurn, to: selected, fallbackProviderID: providerID, ask: ask)
+        let modelTitle =
+            provider?.models.first(where: { $0.id == modelID })?.title ?? provider?.defaultModel?.title
+        var row = transition(
+            from: lastTurn, toProviderID: providerID, modelID: modelID, modelTitle: modelTitle,
+            host: .init(deviceID: thread.hostDeviceID), fallbackProviderID: providerID, ask: ask)
         row?.isPending = true
         return row
+    }
+
+    @MainActor
+    private static func transition(
+        from prevTurn: BrowserAskTurn, toProviderID: String?, modelID: String?, modelTitle: String?,
+        host: BrowserAskTurn.Host?, fallbackProviderID: String?, ask: AskSessionStore
+    ) -> Self? {
+        let (prevPID, nextPID) = (normalizedID(prevTurn.providerID), normalizedID(toProviderID))
+        let providerChanged = prevPID != nil && nextPID != nil && prevPID != nextPID
+        let (prevMID, nextMID) = (normalizedID(prevTurn.modelID), normalizedID(modelID))
+        let modelChanged = prevMID != nil && nextMID != nil && prevMID != nextMID
+        if let previous = prevTurn.host, let next = host, previous != next {
+            let showModel = providerChanged || modelChanged
+            return Self(
+                from: deviceEndpoint(previous, model: showModel ? prevTurn.modelTitle ?? prevMID : nil, ask: ask),
+                to: deviceEndpoint(next, model: showModel ? modelTitle ?? nextMID : nil, ask: ask))
+        }
+        guard providerChanged || modelChanged else { return nil }
+        return Self(
+            from: endpoint(
+                providerID: prevTurn.providerID ?? fallbackProviderID,
+                modelID: prevMID, modelTitle: prevTurn.modelTitle, ask: ask),
+            to: endpoint(
+                providerID: toProviderID ?? fallbackProviderID,
+                modelID: nextMID, modelTitle: modelTitle, ask: ask))
     }
 
     @MainActor
@@ -116,10 +127,14 @@ struct OrbitAskHandoffRow: View {
     static func conciseModelLabel(_ raw: String) -> String {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, let regex = vendorPrefixRegex else { return trimmed }
+        if let cached = conciseLabelCache[trimmed] { return cached }
         let range = NSRange(trimmed.startIndex..<trimmed.endIndex, in: trimmed)
         let stripped = regex.stringByReplacingMatches(in: trimmed, options: [], range: range, withTemplate: "")
             .trimmingCharacters(in: .whitespacesAndNewlines)
-        return stripped.isEmpty ? trimmed : stripped
+        let result = stripped.isEmpty ? trimmed : stripped
+        if conciseLabelCache.count >= 64 { conciseLabelCache.removeAll(keepingCapacity: true) }
+        conciseLabelCache[trimmed] = result
+        return result
     }
 
     private static func normalizedID(_ raw: String?) -> String? {
@@ -203,15 +218,8 @@ struct OrbitActivityShimmer<Content: View>: View {
             content().foregroundStyle(Color.primary.opacity(0.82))
         } else {
             content().foregroundStyle(.secondary).overlay {
-                let bright = content().foregroundStyle(.primary)
-                Group {
-                    #if os(macOS)
-                        OrbitActivityBand(content: bright)
-                    #else
-                        OrbitActivityBand(way: Self.way) { bright }
-                    #endif
-                }
-                .accessibilityHidden(true)
+                OrbitActivityBand(content: content().foregroundStyle(.primary))
+                    .accessibilityHidden(true)
             }
         }
     }
@@ -276,23 +284,78 @@ struct OrbitActivityShimmer<Content: View>: View {
         }
     }
 #else
-    private struct OrbitActivityBand<Content: View>: View {
-        let way: (from: CGFloat, to: CGFloat, seconds: Double)
-        @ViewBuilder let content: Content
-        @State private var isThere = false
+    /// Core Animation-driven sweep so long-running thoughts take none of SwiftUI's frame budget.
+    private struct OrbitActivityBand<Content: View>: UIViewRepresentable {
+        let content: Content
 
-        var body: some View {
-            content.mask {
-                GeometryReader { room in
-                    let width = OrbitActivityShimmer<Content>.width(in: room.size.width)
-                    LinearGradient(colors: [.clear, .white, .clear], startPoint: .leading, endPoint: .trailing)
-                        .frame(width: width)
-                        .offset(x: (isThere ? way.to : way.from) * (room.size.width + width) - width * 0.5)
+        struct Root: View {
+            let content: Content
+            let environment: EnvironmentValues
+
+            var body: some View {
+                content.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+                    .environment(\.self, environment)
+            }
+        }
+
+        final class Host: UIView {
+            private let hosting: UIHostingController<Root>
+            private let band = CAGradientLayer()
+            private var lastWidth: CGFloat = 0
+
+            init(rootView: Root) {
+                hosting = UIHostingController(rootView: rootView)
+                hosting.safeAreaRegions = []
+                super.init(frame: .zero)
+                isUserInteractionEnabled = false
+                backgroundColor = .clear
+                hosting.view.backgroundColor = .clear
+                hosting.view.isUserInteractionEnabled = false
+                addSubview(hosting.view)
+            }
+
+            @available(*, unavailable)
+            required init?(coder: NSCoder) { nil }
+
+            func update(_ rootView: Root) { hosting.rootView = rootView }
+
+            override func didMoveToWindow() {
+                super.didMoveToWindow()
+                if window != nil { sweep() } else { band.removeAnimation(forKey: "sweep") }
+            }
+
+            override func layoutSubviews() {
+                super.layoutSubviews()
+                hosting.view.frame = bounds
+                if bounds.width != lastWidth || band.frame.height != bounds.height {
+                    lastWidth = bounds.width
+                    sweep()
                 }
             }
-            .onAppear {
-                withAnimation(.linear(duration: way.seconds).repeatForever(autoreverses: false)) { isThere = true }
+
+            private func sweep() {
+                guard window != nil, bounds.width > 0 else { return }
+                if band.colors == nil {
+                    band.colors = [UIColor.clear.cgColor, UIColor.black.cgColor, UIColor.clear.cgColor]
+                    (band.startPoint, band.endPoint) = (CGPoint(x: 0, y: 0.5), CGPoint(x: 1, y: 0.5))
+                }
+                let (width, way) = (
+                    OrbitActivityShimmer<Content>.width(in: bounds.width), OrbitActivityShimmer<Content>.way
+                )
+                band.frame = CGRect(x: -width, y: 0, width: width, height: bounds.height)
+                if layer.mask !== band { layer.mask = band }
+                let move = CABasicAnimation(keyPath: "position.x")
+                (move.fromValue, move.toValue) = (way.from * (bounds.width + width), way.to * (bounds.width + width))
+                (move.duration, move.repeatCount, move.isRemovedOnCompletion) = (way.seconds, .infinity, false)
+                band.add(move, forKey: "sweep")
             }
+        }
+
+        func makeUIView(context: Context) -> Host {
+            Host(rootView: Root(content: content, environment: context.environment))
+        }
+        func updateUIView(_ view: Host, context: Context) {
+            view.update(Root(content: content, environment: context.environment))
         }
     }
 #endif
@@ -358,8 +421,7 @@ struct OrbitAskQueuedFollowUpsStrip: View {
                     }
                     .font(.subheadline)
                 }
-                ForEach(items.indices, id: \.self) { index in
-                    let item = items[index]
+                ForEach(Array(items.enumerated()), id: \.element.id) { index, item in
                     QueuedFollowUpRow(
                         item: item, ask: ask, threadID: threadID, canInteract: canInteract,
                         isFirst: index == 0, isBlocked: isBlocked, isRunning: isRunning,

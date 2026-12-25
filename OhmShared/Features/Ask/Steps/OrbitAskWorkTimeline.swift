@@ -53,11 +53,6 @@ struct OrbitAskWorkTimelineView: View, Equatable {
     #else
         private let isNarrow = false
     #endif
-    nonisolated private var log: BrowserAskTurn {
-        var turn = turn
-        if turn.state.isRunning { turn.reply = "" }
-        return turn
-    }
     private var isExpanded: Bool { places?.isOpen("work", of: turn.id) == true }
     private var showsThinkingIndicator: Bool {
         turn.state.isRunning && !turn.isReconnecting && turn.pendingApprovals.isEmpty
@@ -67,8 +62,16 @@ struct OrbitAskWorkTimelineView: View, Equatable {
     // MARK: - Actions - Comparing
 
     nonisolated static func == (one: Self, other: Self) -> Bool {
-        one.hasReply == other.hasReply && one.bodyFontSize == other.bodyFontSize
-            && one.actions.folder == other.actions.folder && one.log == other.log
+        let (a, b) = (one.turn, other.turn)
+        return one.hasReply == other.hasReply && one.bodyFontSize == other.bodyFontSize
+            && one.actions.folder == other.actions.folder
+            && a.id == b.id && a.state == b.state && a.isReconnecting == b.isReconnecting
+            && a.endedByQuit == b.endedByQuit && a.isSteered == b.isSteered
+            && a.startedAt == b.startedAt && a.finishedAt == b.finishedAt
+            && a.waited == b.waited && a.waitingSince == b.waitingSince
+            && a.pendingApprovals == b.pendingApprovals
+            && a.reasoning == b.reasoning && a.steps == b.steps
+            && (a.state.isRunning || a.reply == b.reply)
     }
 
     // MARK: - Body
