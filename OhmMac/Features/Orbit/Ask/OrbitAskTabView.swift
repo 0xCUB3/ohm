@@ -300,6 +300,7 @@ private struct OrbitAskTabContent: View, Equatable {
     @State private var previewedFile: OrbitAskPreviewedFile?
     @State private var undoClearTask: Task<Void, Never>?
     @State private var surfaceID = UUID()
+    @State private var windowHidden = false
     @State private var threadPendingDeletion: BrowserAskThread?
     @State private var scrollToBottomTrigger = 0
     @State private var lastObservedTurnState = TurnScrollKey(threadID: nil, turnCount: 0)
@@ -314,9 +315,21 @@ private struct OrbitAskTabContent: View, Equatable {
     private var spaceID: UUID? { model?.browser.shownSpace?.id }
     private var activeThreadID: UUID? { thread?.id }
     private var visibleThreadID: UUID? {
+        guard !windowHidden else { return nil }
         guard !header.showsThreadList, !isDrawer || isDrawerPresented else { return nil }
         return activeThreadID
     }
+
+    /// Only the requested window may acknowledge a notification, after its Space is unlocked.
+    private var presentedDestination: AgentNotificationDestination? {
+        guard let model, ask.notificationWindowID == model.windowID,
+            isDrawer ? isDrawerPresented : model.isShowingAskSurface,
+            let target = ask.notificationDestination, let thread, !windowHidden,
+            ask.chat(for: target)?.id == thread.id, ask.isVisible(thread)
+        else { return nil }
+        return target
+    }
+
     /// The same by now, for what outlives a look at the tab.
     private var current: BrowserAskThread? { ask.current(in: spaceID) }
     private var visualTabs: OrbitAskVisualTabs { OrbitAskVisualTabs(open: model.map { m in { m.openFile($0) } }) }
@@ -404,6 +417,9 @@ private struct OrbitAskTabContent: View, Equatable {
             )
         }
         .onAppear {
+            if let window = model?.pages.presentationWindow {
+                windowHidden = window.isMiniaturized || !window.occlusionState.contains(.visible)
+            }
             fileOpener.present = { [model] url, link in
                 if link.isCodeOrText {
                     let active = current
@@ -447,6 +463,18 @@ private struct OrbitAskTabContent: View, Equatable {
         .onChange(of: externalFocusRequest) { _, _ in
             header.showsThreadList = false
             requestComposerFocus()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didChangeOcclusionStateNotification)) { note in
+            guard let window = note.object as? NSWindow, window === model?.pages.presentationWindow else { return }
+            windowHidden = window.isMiniaturized || !window.occlusionState.contains(.visible)
+        }
+        .onChange(of: presentedDestination, initial: true) { _, destination in
+            guard let destination, ask.notificationDestination == destination,
+                ask.notificationWindowID == model?.windowID
+            else { return }
+            header.showsThreadList = false
+            ask.notificationDestination = nil
+            ask.notificationWindowID = nil
         }
         .onChange(of: visibleThreadID, initial: true) { _, viewedID in
             ask.setViewedThread(viewedID, forSurface: surfaceID)

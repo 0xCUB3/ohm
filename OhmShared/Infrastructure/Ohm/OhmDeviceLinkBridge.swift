@@ -90,6 +90,17 @@ final class OhmDeviceLinkBridge {
 
     // MARK: - Variables
 
+    weak var ask: AskSessionStore?
+    var localPresence: (() -> (awake: Bool, unlocked: Bool, foreground: Bool, idle: TimeInterval))?
+    var receiveNotification: ((AgentRun) async -> Bool)?
+    var dismissNotification: ((AgentRun) async -> Void)?
+    var notificationPeers: (() -> [AgentNotificationRouter.Device])?
+    var notifyPeer: ((AgentRun, UUID) async -> Bool)?
+    var dismissPeers: ((AgentRun) async -> Void)?
+    private var presenceSequence: UInt64 = 0
+    private var reporting: [UUID: LinkSession] = [:]
+    private var legacyViews: [UUID: UUID] = [:]
+
     /// Called after the paired devices change.
     var onChange: (() -> Void)?
     /// Called once a device was linked, from either side.
@@ -184,6 +195,8 @@ final class OhmDeviceLinkBridge {
             devices.removeAll { $0.id == id }
             lastError = nil
         }
+        reporting[id] = nil
+        legacyViews[id] = nil
         revocationGenerations[id, default: 0] &+= 1
         dialGenerations[id, default: 0] &+= 1
         reachable.remove(id)
@@ -694,11 +707,71 @@ final class OhmDeviceLinkBridge {
         return await DeviceLinkClient(session: link.session).subscribeAgentFrames(sessionID: sessionID)
     }
 
+    // MARK: - Actions - Notification routing
+
+    func negotiateNotifications(with id: UUID, version: Int?) {
+        guard let ask, OhmAIFeatures.shared.isEnabled, let session = links[id]?.session else { return }
+        let changed = ask.routingHosts.contains(id) != (version != nil)
+        if version != nil { ask.routingHosts.insert(id) } else { ask.routingHosts.remove(id) }
+        if changed || reporting[id] !== session {
+            reporting[id] = session
+            legacyViews[id] = nil
+            publishPresence(to: id)
+        }
+    }
+
+    func publishPresence(to host: UUID? = nil, leaving: Bool = false) {
+        guard leaving || OhmAIFeatures.shared.isEnabled, let ask else { return }
+        for (id, session) in reporting where host == nil || host == id {
+            guard links[id]?.session === session else { continue }
+            let viewed: Set<UUID> = leaving ? [] : ask.viewedSessions(on: id)
+            let client = DeviceLinkClient(session: session)
+            guard ask.routingHosts.contains(id) else {
+                let first = viewed.min { $0.uuidString < $1.uuidString }
+                guard legacyViews[id] != first else { continue }
+                legacyViews[id] = first
+                Task { try? await client.viewChat(first) }
+                continue
+            }
+            guard let state = localPresence?() else { continue }
+            presenceSequence &+= 1
+            let report = DevicePresenceReport(
+                awake: !leaving && state.awake, unlocked: !leaving && state.unlocked,
+                foreground: !leaving && state.foreground,
+                idleAge: state.idle.isFinite ? max(0, state.idle) : 86400,
+                viewedSessions: state.foreground ? viewed : [], sequence: presenceSequence)
+            Task { try? await client.reportPresence(report) }
+        }
+    }
+
+    private func receive(_ event: LinkStreamEvent, from host: UUID, over session: LinkSession) async {
+        guard let kind = AgentNotificationEvent(rawValue: event.kind),
+            links[host]?.session === session, OhmAIFeatures.shared.isEnabled,
+            let run = try? JSONDecoder().decode(AgentRun.self, from: event.payload),
+            run.macID == host, run.id == event.sessionID
+        else { return }
+        switch kind {
+        case .dismiss: await dismissNotification?(run)
+        case .notify:
+            guard ask?.routingHosts.contains(host) == true, run.calls, !run.isWatched else { return }
+            let accepted = await receiveNotification?(run) ?? false
+            try? await DeviceLinkClient(session: session).acknowledge(
+                .init(eventID: event.eventID, accepted: accepted))
+        }
+    }
+
     /// Yields when paired Mac `id` has other chats to list, until it goes away. A Mac that slept or left the network
     /// says nothing, so it is asked now and then whether it is still there.
     func subscribeChatsChanged(on id: UUID) async -> AsyncStream<Void>? {
         guard let link = await connectedLink(for: id) else { return nil }
         let changes = await DeviceLinkClient(session: link.session).subscribeChatsChanged()
+        let events = await link.session.subscribeEvents(capability: AgentNotificationEvent.capability)
+        let notifications = Task { [weak self] in
+            for await event in events {
+                await self?.receive(event, from: id, over: link.session)
+            }
+            if self?.reporting[id] === link.session { self?.reporting[id] = nil }
+        }
         return AsyncStream(bufferingPolicy: .bufferingNewest(1)) { continuation in
             let watch = Task { @MainActor [weak self] in
                 while !Task.isCancelled {
@@ -709,6 +782,7 @@ final class OhmDeviceLinkBridge {
                             return
                         }
                         self.seen(id)
+                        self.publishPresence(to: id)
                     }
                     do { try await Task.sleep(for: Self.presenceInterval) } catch { return }
                 }
@@ -720,6 +794,7 @@ final class OhmDeviceLinkBridge {
             }
             continuation.onTermination = { _ in
                 watch.cancel()
+                notifications.cancel()
                 relay.cancel()
             }
         }
@@ -743,6 +818,8 @@ final class OhmDeviceLinkBridge {
 
     /// Closes every link, as the app quits.
     func closeAll() async {
+        reporting.removeAll()
+        legacyViews.removeAll()
         closeEpoch &+= 1
         let pending = dials
         let open = links

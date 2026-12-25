@@ -28,6 +28,7 @@ final class OhmIntelligence {
         memory.onForget = { [weak ask] in ask?.concealMemory($0) }
         memory.onBringBack = { [weak ask] in ask?.revealMemory($0) }
         deviceLink.onRevoke = { [weak ask] in ask?.forgetChats(of: $0) }
+        bridge.ask = ask
         askStore = ask
         (self.ask, self.memory, self.deviceLink) = (ask, memory, deviceLink)
     }
@@ -237,11 +238,14 @@ final class OhmIntelligenceHost {
         return made
     }
     func activateIfLinked() {
-        guard OhmDeviceLinkBridge.hasDevices else { return }
+        guard OhmAIFeatures.shared.isEnabled, OhmDeviceLinkBridge.hasDevices else { return }
         activate()
     }
     func resumeHostingIfChosen() {
         guard !BrowserLaunchEnvironment.current.requiresIsolation else { return }
+        #if os(macOS)
+            activateIfLinked()
+        #endif
         guard UserDefaults.standard.bool(forKey: DeviceLinkSessionStore.hostingPreferenceKey) else { return }
         let deviceLink = activate().deviceLink
         if deviceLink.canHost { Task { await deviceLink.setHosting(true) } }

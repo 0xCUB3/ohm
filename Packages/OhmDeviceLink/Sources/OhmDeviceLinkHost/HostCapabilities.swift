@@ -62,6 +62,8 @@ public final class AgentRelayCapability: LinkCapability, @unchecked Sendable {
         onTakeChat: @escaping @Sendable (ChatMoveArrival) async -> ChatMoveAnswer? = { _ in nil },
         onHearRoutes: @escaping @Sendable ([LinkRoute], PeerContext) async -> Void = { _, _ in },
         onProvideRoutes: @escaping @Sendable () async -> [LinkRoute] = { [] },
+        onPresence: @escaping @Sendable (DevicePresenceReport, PeerContext) async -> Void = { _, _ in },
+        onReceipt: @escaping @Sendable (AgentNotificationReceipt, PeerContext) async -> Void = { _, _ in },
         onViewChat: @escaping @Sendable (UUID?, PeerContext) async -> Void = { _, _ in },
         onFetchProviderSettings: @escaping @Sendable (Bool) async -> RemoteProviderSettingsSnapshot? = { _ in nil },
         onUpdateProviderSettings:
@@ -110,6 +112,12 @@ public final class AgentRelayCapability: LinkCapability, @unchecked Sendable {
                 let safe = Self.safeRoutes(try DeviceLinkCodec.decode([LinkRoute].self, from: call))
                 if !safe.isEmpty { await onHearRoutes(safe, peer) }
                 return try DeviceLinkCodec.reply(call, Self.safeRoutes(await onProvideRoutes()))
+            case AgentNotificationEvent.presenceMethod:
+                await onPresence(try DeviceLinkCodec.decode(DevicePresenceReport.self, from: call), peer)
+                return LinkReply(callID: call.callID)
+            case AgentNotificationEvent.receiptMethod:
+                await onReceipt(try DeviceLinkCodec.decode(AgentNotificationReceipt.self, from: call), peer)
+                return LinkReply(callID: call.callID)
             case "view":
                 await onViewChat(try DeviceLinkCodec.decode(UUID?.self, from: call), peer)
                 return LinkReply(callID: call.callID)
@@ -149,7 +157,9 @@ public final class AgentRelayCapability: LinkCapability, @unchecked Sendable {
         case "send", "stop", "revokeLease", "restoreLease", "change", "changeFolder", "browseFolders", "moveChat",
             "movePiece", "takeChat", "updateSettings", "title":
             .approve
-        default: .fullControl
+        case AgentNotificationEvent.presenceMethod, AgentNotificationEvent.receiptMethod: AgentNotificationEvent.scope
+        case "run": .fullControl
+        default: .tabsOnly  // The handler rejects unknown methods at every scope.
         }
     }
 

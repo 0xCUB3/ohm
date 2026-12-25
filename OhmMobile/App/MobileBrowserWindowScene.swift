@@ -119,6 +119,12 @@ struct MobileBrowserWindowScene: View {
             ) { _ in
                 memoryPressure.relieve(.critical)
             }
+            .onChange(of: scenePhase == .active ? ohm.intelligence?.ask.notificationDestination : nil, initial: true) {
+                _, destination in
+                guard destination != nil else { return }
+                startsInOverview = false
+                workspaceKind = .persistent
+            }
             .onChange(of: ohm.intelligence?.ask.requestedChatID, initial: true) { _, chatID in
                 guard chatID != nil else { return }
                 startsInOverview = false

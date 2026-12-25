@@ -57,8 +57,8 @@ final class MobileBrowserRootModel {
     @ObservationIgnored weak var barField: UIView?
     var barScheme: ColorScheme?
     var tabStripHeight: CGFloat = 0
-    @ObservationIgnored weak var ohm: OhmIntelligenceHost?
-    @ObservationIgnored private var isSceneActive = false
+    weak var ohm: OhmIntelligenceHost?
+    private(set) var isSceneActive = false
 
     // MARK: - Initializers
 

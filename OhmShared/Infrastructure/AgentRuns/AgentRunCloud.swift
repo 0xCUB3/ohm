@@ -55,9 +55,12 @@ struct AgentRunCloud: Sendable {
     // MARK: - Actions - Runs
 
     /// Makes Mac `macID`'s runs the ones every device sees, then rings when there is something to tell.
-    func write(_ runs: [AgentRun], of macID: UUID, rings: Bool) async throws {
+    func write(_ runs: [AgentRun], of macID: UUID, rings: Set<String>) async throws {
         try await save(runs, named: macID.uuidString, in: .runs)
-        if rings { try await save([UUID()], named: macID.uuidString, in: .bells) }
+        let routed = Set(runs.flatMap { $0.routedCallIDs ?? [] })
+        for call in rings.intersection(routed).sorted() {
+            try await save([call, UUID().uuidString], named: macID.uuidString, in: .bells)
+        }
     }
 
     /// Every Mac's runs, as it last wrote them.

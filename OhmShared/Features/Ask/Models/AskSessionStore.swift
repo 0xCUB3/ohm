@@ -278,11 +278,18 @@ final class AskSessionStore {
     @ObservationIgnored private var activeDeltaBatchers: [UUID: AskDeltaBatcher] = [:]
     @ObservationIgnored private var clearedWorkspaces: Set<UUID> = []
     @ObservationIgnored private var leaseGates: [UUID: OhmHandLeaseGate] = [:]
-    @ObservationIgnored private var viewedThreadBySurface: [UUID: UUID] = [:]
-    @ObservationIgnored private var viewedThreadByDevice: [UUID: UUID] = [:]
+    private var viewedThreadBySurface: [UUID: UUID] = [:]
+    private var viewedThreadsByDevice: [UUID: (sessions: Set<UUID>, expires: Date)] = [:]
     var isPersonHere = true {
-        didSet { if isPersonHere { for id in Set(viewedThreadBySurface.values) { markRead(id) } } }
+        didSet {
+            guard oldValue != isPersonHere else { return }
+            if isPersonHere { for id in Set(viewedThreadBySurface.values) { markRead(id) } }
+            deviceLink.bridge.publishPresence()
+        }
     }
+    var notificationDestination: AgentNotificationDestination?
+    var notificationWindowID: UUID?
+    var routingHosts: Set<UUID> = []
     var heardMacs: Set<UUID> = []
     var requestedChatID: UUID?
     @ObservationIgnored private var reservedDraft: (threadID: UUID, spaceID: UUID?)?
@@ -1286,31 +1293,43 @@ final class AskSessionStore {
     }
 
     func setViewedThread(_ threadID: UUID?, forSurface surfaceID: UUID) {
-        let left = viewedThreadBySurface.removeValue(forKey: surfaceID).flatMap(threadMetadata)
+        guard viewedThreadBySurface[surfaceID] != threadID else { return }
+        viewedThreadBySurface[surfaceID] = threadID
         if let threadID {
-            viewedThreadBySurface[surfaceID] = threadID
             hydrateInPlace(threadID)
             if isPersonHere { markRead(threadID) }
         }
-        let shown = threadID.flatMap(threadMetadata)
-        for mac in Set([left?.hostDeviceID, shown?.hostDeviceID].compactMap(\.self)) {
-            let sessionID = shown?.hostDeviceID == mac ? shown?.remoteSessionID : nil
-            Task { [remote] in await remote.view(sessionID, on: mac) }
-        }
+        deviceLink.bridge.publishPresence()
         evictColdThreadsIfNeeded()
     }
 
-    func setViewedThread(_ threadID: UUID?, onDevice deviceID: UUID) {
-        viewedThreadByDevice[deviceID] = threadID
-        if let threadID {
-            hydrateInPlace(threadID)
-            markRead(threadID)
+    func viewedSessions(on host: UUID?) -> Set<UUID> {
+        guard isPersonHere else { return [] }
+        return Set(
+            viewedThreadBySurface.values.compactMap { id in
+                guard let thread = threadMetadata(id), thread.hostDeviceID == host, isVisible(thread) else {
+                    return nil
+                }
+                return host == nil ? thread.id : thread.remoteSessionID
+            })
+    }
+
+    func setViewedThreads(_ ids: Set<UUID>, onDevice deviceID: UUID, until expiry: Date = .distantFuture) {
+        let prior = viewedThreadsByDevice[deviceID]
+        let previous = prior.flatMap { $0.expires > .now ? $0.sessions : nil } ?? []
+        guard prior != nil || !ids.isEmpty else { return }
+        viewedThreadsByDevice[deviceID] = ids.isEmpty ? nil : (ids, expiry)
+        guard previous != ids else { return }
+        for id in ids.subtracting(previous) {
+            hydrateInPlace(id)
+            markRead(id)
         }
         evictColdThreadsIfNeeded()
     }
 
     func isViewedOnScreen(_ id: UUID) -> Bool {
-        viewedThreadByDevice.values.contains(id) || isPersonHere && viewedThreadBySurface.values.contains(id)
+        viewedThreadsByDevice.values.contains { $0.expires > .now && $0.sessions.contains(id) }
+            || isPersonHere && viewedThreadBySurface.values.contains(id)
     }
 
     // MARK: - Actions - Shell Summaries
@@ -2134,6 +2153,11 @@ final class AskSessionStore {
     }
 
     func shutdown() async {
+        deviceLink.bridge.publishPresence(leaving: true)
+        notificationDestination = nil
+        notificationWindowID = nil
+        routingHosts.removeAll()
+        viewedThreadsByDevice.removeAll()
         followed?.task.cancel()
         followed = nil
         cancelScheduledPrewarm(clearDraftReservation: true)
@@ -2687,7 +2711,9 @@ final class AskSessionStore {
                 $0.memoryReceipts = receipts
             }
         case .pageRead(let page): setTurn(turnID, in: id, syncsShell: false) { $0.readPage = page }
-        case .remoteSession(let sessionID): update(id, content: false) { $0.remoteSessionID = sessionID }
+        case .remoteSession(let sessionID):
+            update(id, content: false) { $0.remoteSessionID = sessionID }
+            if viewedThreadBySurface.values.contains(id) { deviceLink.bridge.publishPresence() }
         case .completed(let text):
             if let text, !text.isEmpty { setTurn(turnID, in: id, syncsShell: false) { $0.reply = text } }
             endTurn(turnID, in: id, as: .done, steps: .completed)
@@ -2964,7 +2990,8 @@ final class AskSessionStore {
     }
 
     private func evictColdThreadsIfNeeded() {
-        let pinned = Set(viewedThreadBySurface.values).union(viewedThreadByDevice.values)
+        let pinned = Set(viewedThreadBySurface.values).union(
+            viewedThreadsByDevice.values.filter { $0.expires > .now }.flatMap(\.sessions))
         var nonPinnedHydrated = 0
         var evicted = false
         for id in hydratedOrder.reversed() {

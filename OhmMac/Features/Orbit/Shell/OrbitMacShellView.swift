@@ -75,6 +75,14 @@ struct OrbitMacShellView: View {
         (showsAskDrawer || arrivingThreadID != nil) && canShowAskDrawer
     }
 
+    private var pendingChat: [UUID]? {
+        guard aiEnabled, let ask = ohm?.intelligence?.ask, ask.notificationWindowID == model.windowID,
+            let target = ask.notificationDestination, let chat = ask.chat(for: target),
+            let space = ask.spaceID(of: chat)
+        else { return nil }
+        return [target.sessionID, chat.id, space] + shownPlace.compactMap { $0 } + ask.lockedSpaces(of: chat)
+    }
+
     /// The chat that works in the agent's tab the person just chose. It shows in the same update as the tab, so the
     /// page is laid out once, beside it. A Space the person comes back to is as they left it, open or closed.
     private var arrivingThreadID: UUID? {
@@ -229,6 +237,7 @@ struct OrbitMacShellView: View {
                     openAskField()
                 }
             }
+            .onChange(of: pendingChat, initial: true) { openNotification() }
             .onChange(of: model.chrome.askDrawerRequest, initial: true) { _, request in
                 model.chrome.askDrawerRequest = nil
                 if case .show(let threadID) = request { openAskInDrawer(threadID) }
@@ -705,6 +714,34 @@ struct OrbitMacShellView: View {
         if showsAskDrawer {
             ohm?.intelligence?.ask.keepChat(besideTab: tabID, in: model.browser.shownSpace?.id)
         }
+    }
+
+    private func openNotification() {
+        guard aiEnabled, !model.browser.isPrivateBrowsing, let ask = ohm?.intelligence?.ask,
+            ask.notificationWindowID == model.windowID, let target = ask.notificationDestination,
+            let chat = ask.chat(for: target), let space = ask.spaceID(of: chat)
+        else { return }
+        if let locked = ask.lockedSpaces(of: chat).first {
+            model.browser.selectSpace(locked)
+            model.pages.select()
+            return
+        }
+        guard ask.isVisible(chat) else { return }
+        if space != model.browser.shownSpace?.id {
+            model.browser.selectSpace(space)
+            model.pages.select()
+        }
+        guard canUseAsk, model.browser.shownSpace?.id == space else { return }
+        if !model.isShowingAskSurface, let tab = chat.boundTabID,
+            model.browser.core.state.spaceID(forTab: tab) == space
+        {
+            model.browser.selectTab(tab)
+            model.pages.select()
+        }
+        // The notification chose the chat, even if this tab belongs to another agent.
+        drawerPlace = shownPlace
+        openAskInDrawer(chat.id)
+        // The visible Ask surface consumes the destination once it shows this chat.
     }
 
     /// Shows chat `threadID` in its Space, where the full Ask tab has it if that is what shows and the sidebar has it

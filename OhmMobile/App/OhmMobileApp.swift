@@ -282,6 +282,7 @@ private final class BrowserMobileApplication {
             following = nil
             return
         }
+        agentRuns.attachNotifications()
         following = Task { [ohm] in await ohm.intelligence?.ask.followMacs(macs) }
     }
 
@@ -317,6 +318,8 @@ private final class BrowserMobileApplication {
         .browserSetupOverlay(browser: browser, sync: sync, ohm: ohm)
         .onChange(of: OhmAIFeatures.shared.isEnabled) { _, isEnabled in
             if isEnabled {
+                self.ohm.activateIfLinked()
+                self.agentRuns.attachNotifications()
                 let macIDs = self.ohm.intelligence?.deviceLink.pairedMacs.map(\.id) ?? []
                 if !macIDs.isEmpty { self.follow(macIDs) }
             } else {

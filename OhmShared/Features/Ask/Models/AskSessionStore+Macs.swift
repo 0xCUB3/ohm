@@ -150,6 +150,28 @@ extension AskSessionStore {
         threads.first { $0.remoteSessionID == session } ?? thread(session)
     }
 
+    /// A remote ID only identifies a conversation together with the Mac that assigned it.
+    func chat(for target: AgentNotificationDestination, allowingParent: Bool = true) -> BrowserAskThread? {
+        func match(_ session: UUID) -> BrowserAskThread? {
+            if let host = target.hostDeviceID {
+                return threads.first { $0.isChat(session, on: host) && !$0.isArchived }
+            }
+            return threads.first { $0.hostDeviceID == nil && $0.id == session && !$0.isArchived }
+        }
+        if let exact = match(target.sessionID) { return exact }
+        return allowingParent ? target.parentSessionID.flatMap(match) : nil
+    }
+
+    func touchesPrivateSpace(_ chat: BrowserAskThread) -> Bool {
+        let spaces = chat.touchedSpaceIDs(spaceIDForTab: spaceIDForTab ?? { _ in nil })
+        return spaces.compactMap(\.self).contains { isPrivateSpace?($0) == true }
+    }
+
+    func lockedSpaces(of chat: BrowserAskThread) -> [UUID] {
+        let spaces = chat.touchedSpaceIDs(spaceIDForTab: spaceIDForTab ?? { _ in nil }).union([spaceID(of: chat)])
+        return spaces.compactMap(\.self).filter { isSpaceLocked?($0) == true }.sorted { $0.uuidString < $1.uuidString }
+    }
+
     /// Answers question `id` of Mac `mac` from outside the chat, which may not be here yet. False when the Mac
     /// couldn't be reached.
     func answer(_ id: UUID, isAllowed: Bool, on mac: UUID) async -> Bool {
@@ -162,6 +184,8 @@ extension AskSessionStore {
 
     /// Lets go of Mac `mac`'s chats, once it is no longer linked. The Mac keeps them.
     func forgetChats(of mac: UUID) {
+        routingHosts.remove(mac)
+        if notificationDestination?.hostDeviceID == mac { notificationDestination = nil }
         let goneThreads = threads.filter { $0.hostDeviceID == mac }
         guard !goneThreads.isEmpty else { return }
         for thread in goneThreads {
@@ -311,6 +335,10 @@ extension AskSessionStore {
                         }
                     } else {
                         var thread = chat.thread
+                        if threads.contains(where: { $0.id == thread.id }) {
+                            thread = BrowserAskThread(
+                                id: UUID(), title: thread.title, hostDeviceID: mac, remoteSessionID: thread.id)
+                        }
                         thread.remoteVersion = nil
                         thread.adopt(chat.thread, under: change)
                         threads.append(thread)

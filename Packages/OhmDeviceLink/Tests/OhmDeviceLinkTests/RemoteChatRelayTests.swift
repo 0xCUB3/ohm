@@ -27,6 +27,42 @@ struct RemoteChatRelayTests {
         return (host, clientSession, sPipe)
     }
 
+    @Test("Presence and notification receipts travel on the authenticated chat reader session")
+    func notificationRouting() async throws {
+        let report = DevicePresenceReport(
+            awake: true, unlocked: true, foreground: true, idleAge: 0, viewedSessions: [UUID(), UUID()], sequence: 2)
+        let seen = LockedBox<DevicePresenceReport?>(nil)
+        let receipt = LockedBox<AgentNotificationReceipt?>(nil)
+        let relay = AgentRelayCapability(
+            onListChatSessions: {
+                var list = RemoteChatList([])
+                list.notificationRoutingVersion = 1
+                return list
+            },
+            onPresence: { value, _ in seen.mutate { $0 = value } },
+            onReceipt: { value, _ in receipt.mutate { $0 = value } },
+            onRunRemoteAsk: { _, _ in RemoteAskResponse(accepted: false, threadLabel: "", summary: "") })
+        let (host, session, _) = try await connect(scope: .tabsOnly, relay)
+        let client = DeviceLinkClient(session: session)
+        #expect(try await client.listChatSessions().notificationRoutingVersion == 1)
+        try await client.reportPresence(report)
+        #expect(seen.value == report)
+        let events = await session.subscribeEvents(capability: AgentNotificationEvent.capability)
+        var iterator = events.makeAsyncIterator()
+        for kind in [AgentNotificationEvent.notify, .dismiss] {
+            let event = LinkStreamEvent(
+                capability: AgentNotificationEvent.capability, sessionID: UUID(), kind: kind.rawValue)
+            try await host.emit(event: event, requiredScope: AgentNotificationEvent.scope)
+            let received = await iterator.next()
+            #expect(received?.eventID == event.eventID)
+            let ack = AgentNotificationReceipt(eventID: event.eventID, accepted: true)
+            try await client.acknowledge(ack)
+            #expect(receipt.value == ack)
+        }
+        await session.close()
+        await host.close()
+    }
+
     @Test("A folder's settings go to its Mac with the right to run agents, and a list from an older Mac has none")
     func folders() async throws {
         let kept = LockedBox<[String: ChatFolderSettings]>([:])
@@ -65,6 +101,7 @@ struct RemoteChatRelayTests {
         let decodedOlder = try JSONDecoder().decode(RemoteChatList.self, from: older)
         #expect(decodedOlder.folders == nil)
         #expect(decodedOlder.hostLoad == nil)
+        #expect(decodedOlder.notificationRoutingVersion == nil)
 
         var listA = RemoteChatList([], isComplete: true)
         listA.hostLoad = DeviceHostLoad(

@@ -10,6 +10,7 @@ final class OhmMobileDelegate: NSObject, UIApplicationDelegate, @preconcurrency 
         let actionIdentifier: String
         let replyText: String?
         let run: AgentRun?
+        let destination: AgentNotificationDestination
 
         init?(response: UNNotificationResponse) {
             let id = response.actionIdentifier
@@ -22,6 +23,8 @@ final class OhmMobileDelegate: NSObject, UIApplicationDelegate, @preconcurrency 
             default:
                 return nil
             }
+            guard let target = AgentNotice.destination(of: response.notification.request.content) else { return nil }
+            destination = target
             actionIdentifier = id
             run = AgentNotice.run(of: response.notification.request.content)
         }
@@ -59,6 +62,7 @@ final class OhmMobileDelegate: NSObject, UIApplicationDelegate, @preconcurrency 
     func userNotificationCenter(_: UNUserNotificationCenter, willPresent notification: UNNotification) async
         -> UNNotificationPresentationOptions
     {
+        guard OhmAIFeatures.shared.isEnabled else { return [] }
         let run = AgentNotice.run(of: notification.request.content)
         return run.map { MobileAgentRuns.current?.isShowing($0) == true } == true ? [] : [.banner, .list, .sound]
     }
@@ -102,24 +106,17 @@ final class OhmMobileDelegate: NSObject, UIApplicationDelegate, @preconcurrency 
     }
 
     private static func perform(_ action: PendingAction, with agentRuns: MobileAgentRuns) async {
-        // One the extension didn't get to word names no run, so it is about the one that needs the person most.
-        let resolved: AgentRun?
-        if let run = action.run {
-            resolved = run
-        } else {
-            resolved = await agentRuns.lead()
+        if action.actionIdentifier == UNNotificationDefaultActionIdentifier {
+            await agentRuns.open(action.destination)
+            return
         }
-        guard let run = resolved else { return }
+        guard let run = action.run, run.destination == action.destination else { return }
         switch action.actionIdentifier {
         case AgentNotice.allowAction: await agentRuns.answer(run, isAllowed: true)
         case AgentNotice.denyAction: await agentRuns.answer(run, isAllowed: false)
         case AgentNotice.replyAction:
             if let text = action.replyText {
                 await agentRuns.sendReply(text, to: run)
-            }
-        case UNNotificationDefaultActionIdentifier:
-            if !(await agentRuns.open(run)) {
-                await UIApplication.shared.open(run.link)
             }
         default: break
         }

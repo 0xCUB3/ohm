@@ -7,6 +7,7 @@ final class AgentNoticeService: UNNotificationServiceExtension {
 
     /// The calls told already, so that of two that rang at once each shows once.
     private static let toldKey = "toldCalls"
+    private static let selectionLock = NSLock()
 
     // MARK: - Variables
 
@@ -24,10 +25,13 @@ final class AgentNoticeService: UNNotificationServiceExtension {
         work = Task {
             let delivered = await AgentNotice.delivered()
             if let runs = try? await AgentRunCloud()?.runs(), !Task.isCancelled {
-                let told = Set(UserDefaults.standard.stringArray(forKey: Self.toldKey) ?? [])
-                    .union(delivered.values.compactMap { $0?.split(separator: "#").first.map(String.init) })
-                UserDefaults.standard.set(
-                    Array(AgentNotice.word(shown.content, for: runs, told: told)), forKey: Self.toldKey)
+                // Two pushes can arrive together. Claim a routed call once across extension instances.
+                Self.selectionLock.withLock {
+                    let told = Set(UserDefaults.standard.stringArray(forKey: Self.toldKey) ?? [])
+                        .union(delivered.values.compactMap { $0?.split(separator: "#").first.map(String.init) })
+                    let updated = AgentNotice.word(shown.content, for: runs, told: told)
+                    UserDefaults.standard.set(Array(updated), forKey: Self.toldKey)
+                }
                 await AgentNotice.clear(delivered, except: runs)
             }
             guard !Task.isCancelled else { return }

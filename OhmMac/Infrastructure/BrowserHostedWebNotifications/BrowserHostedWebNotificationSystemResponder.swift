@@ -16,7 +16,14 @@ final class BrowserHostedWebNotificationSystemResponder:
     @MainActor static let shared = BrowserHostedWebNotificationSystemResponder()
 
     @MainActor weak var hostedPageOwner: BrowserHostedWebNotificationSystemCenter?
-    @MainActor weak var askNotifier: OhmAskNotifier?
+    @MainActor private var pendingAsk: AgentNotificationDestination?
+    @MainActor weak var askNotifier: OhmAskNotifier? {
+        didSet {
+            guard let askNotifier, let pendingAsk else { return }
+            self.pendingAsk = nil
+            askNotifier.open(pendingAsk)
+        }
+    }
 
     nonisolated func userNotificationCenter(
         _ center: UNUserNotificationCenter,
@@ -25,6 +32,8 @@ final class BrowserHostedWebNotificationSystemResponder:
     ) {
         let systemIdentifier = response.notification.request.identifier
         let actionIdentifier = response.actionIdentifier
+        let value = response.notification.request.content.userInfo[AgentNotificationDestination.key]
+        let destination = AgentNotificationDestination.decode(value)
         Task { @MainActor [weak self] in
             guard let self else { return }
             if systemIdentifier.hasPrefix(
@@ -37,7 +46,11 @@ final class BrowserHostedWebNotificationSystemResponder:
             } else if systemIdentifier.hasPrefix(OhmAskNotifier.identifierPrefix),
                 actionIdentifier == UNNotificationDefaultActionIdentifier
             {
-                askNotifier?.open(identifier: systemIdentifier)
+                let legacy = UUID(uuidString: String(systemIdentifier.dropFirst(OhmAskNotifier.identifierPrefix.count)))
+                guard let target = destination ?? legacy.map({ AgentNotificationDestination(sessionID: $0) }) else {
+                    return
+                }
+                if let askNotifier { askNotifier.open(target) } else { pendingAsk = target }
             }
         }
         completionHandler()

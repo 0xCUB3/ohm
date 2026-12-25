@@ -20,9 +20,10 @@ extension AgentRun {
             id: chat.remoteSessionID ?? chat.id, turnID: turn.id, state: state, startedAt: turn.startedAt,
             changedAt: turn.finishedAt ?? turn.waitingSince ?? turn.startedAt,
             question: chat.pendingApproval.map {
-                Question(id: $0.id, summary: isHidden ? "" : $0.summary, takesYesOrNo: $0.takesYesOrNo)
+                Question(id: $0.id, summary: isHidden ? "" : $0.summary, takesYesOrNo: !isHidden && $0.takesYesOrNo)
             },
             isWatched: isWatched)
+        parentSessionID = chat.parentThreadID
         guard !isHidden else { return }
         title = chat.title
         workspaceName = chat.workspaceName.flatMap { $0.isEmpty ? nil : $0 }

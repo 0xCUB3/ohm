@@ -266,7 +266,10 @@ private struct OrbitMobileShellObservers: ViewModifier {
                 guard wantsRules else { return }
                 Task { await model.prepareContentBlockingIfNeeded() }
             }
-            .onAppear { model.ohm = ohm }
+            .onChange(of: ohm.map(ObjectIdentifier.init), initial: true) {
+                model.ohm = ohm
+                model.openRequestedChat()
+            }
             .onChange(of: model.selection, initial: true) { model.followSelection() }
             .onChange(of: OhmAIFeatures.shared.isEnabled) { model.followSelection() }
             .onChange(of: model.presentation.surface == .overview) { model.overview.followPresentation() }

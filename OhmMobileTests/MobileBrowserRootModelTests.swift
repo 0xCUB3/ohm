@@ -5,6 +5,43 @@ import XCTest
 
 @MainActor
 final class MobileBrowserRootModelTests: XCTestCase {
+    func testNotificationWaitsForItsHostAndUnlockThenOpensTheLocalThread() async throws {
+        var space = makeSpace(index: 51)
+        space.settings.accessPolicy = .deviceOwnerAuthentication
+        let fixture = makeFixture(spaces: [space], selectedSpaceID: space.id, startupBehavior: .lastActiveTab)
+        let model = fixture.model
+        let host = OhmIntelligenceHost { OhmIntelligence(local: { _, _ in nil }, hosting: { _, _ in nil }) }
+        let ask = host.activate().ask
+        ask.isSpaceLocked = { id in fixture.browser.spaceModel(id).map(model.spaceAccess.isLocked) ?? false }
+        let target = AgentNotificationDestination(hostDeviceID: UUID(), sessionID: UUID())
+        ask.notificationDestination = target
+        ask.threads = [
+            BrowserAskThread(
+                id: UUID(), title: "", hostDeviceID: UUID(),
+                remoteSessionID: target.sessionID, spaceID: space.id)
+        ]
+        model.prepareBrowser()
+        model.ohm = host
+        model.sceneDidChange(to: .active)
+        model.reconcileChat()
+        model.startNewChat()
+        model.openRequestedChat()
+        XCTAssertEqual(ask.notificationDestination, target)
+        let local = UUID()
+        ask.threads.append(
+            BrowserAskThread(
+                id: local, title: "", hostDeviceID: target.hostDeviceID,
+                remoteSessionID: target.sessionID, spaceID: space.id))
+        model.openRequestedChat()
+        XCTAssertEqual(ask.notificationDestination, target)
+        let unlocked = await model.spaceAccess.unlock(try XCTUnwrap(fixture.browser.spaceModel(space.id)))
+        XCTAssertTrue(unlocked)
+        model.openRequestedChat()
+        XCTAssertEqual(model.shownChat?.id, local)
+        XCTAssertNil(ask.notificationDestination)
+        await host.shutdown()
+    }
+
     func testLockingHidesTheRetainedPageFromCommandsBeforeReconciliation() async throws {
         var space = makeSpace(index: 52)
         space.settings.accessPolicy = .deviceOwnerAuthentication

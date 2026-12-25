@@ -50,8 +50,12 @@ enum AgentNotice {
     /// Gives `content` the latest call not `told` yet, and returns the ones told by now. With none left, the push came
     /// for one that is over, and stays passive and silent.
     static func word(_ content: UNMutableNotificationContent, for runs: [AgentRun], told: Set<String>) -> Set<String> {
-        let calls = runs.filter { $0.calls && !$0.isWatched }
-        let next = calls.filter { !told.contains($0.callID) }.max { $0.changedAt < $1.changedAt }
+        // A zone push names no chat. Never substitute an older host's unrelated call for a routed one.
+        let legacy = runs.allSatisfy { $0.routedCallIDs == nil }
+        let calls = runs.filter { run in
+            run.calls && !run.isWatched && (run.routedCallIDs?.contains(run.callID) ?? legacy)
+        }
+        let next = calls.filter { !told.contains($0.deliveryID) }.max { $0.changedAt < $1.changedAt }
         if let next {
             fill(content, with: next, among: runs)
         } else {
@@ -61,7 +65,7 @@ enum AgentNotice {
             content.relevanceScore = 0
         }
         // One that is over never calls again, so only those that still do are kept.
-        return Set(calls.map(\.callID).filter { told.contains($0) || $0 == next?.callID })
+        return Set(calls.map(\.deliveryID).filter { told.contains($0) || $0 == next?.deliveryID })
     }
 
     /// Puts what `run` says into `content`, including workspace, Mac (when several are linked), and duration.
@@ -69,10 +73,10 @@ enum AgentNotice {
         content.title = run.title.isEmpty ? String(localized: "Ask") : run.title
         content.subtitle = subtitle(for: run, among: runs)
         content.body = run.words.isEmpty ? words(for: run.state) : run.words
-        content.threadIdentifier = run.id.uuidString
+        content.threadIdentifier = run.macID.uuidString + "/" + run.id.uuidString
         let hidden = isRedacted(run)
         content.categoryIdentifier =
-            if run.question?.takesYesOrNo == true {
+            if !hidden, run.question?.takesYesOrNo == true {
                 questionCategory
             } else if !hidden, run.state == .finished || run.state == .failed {
                 followUpCategory
@@ -93,6 +97,7 @@ enum AgentNotice {
             case .finished: 0.5
             case .running, .unreachable: 0
             }
+        content.userInfo[AgentNotificationDestination.key] = run.destination.encoded
         content.userInfo[runKey] = (try? JSONEncoder().encode(run)).map { String(decoding: $0, as: UTF8.self) }
     }
 
@@ -113,6 +118,23 @@ enum AgentNotice {
         return parts.joined(separator: " · ")
     }
 
+    static func destination(of content: UNNotificationContent) -> AgentNotificationDestination? {
+        if let value = content.userInfo[AgentNotificationDestination.key] {
+            return AgentNotificationDestination.decode(value)
+        }
+        return run(of: content)?.destination
+    }
+
+    static func dismiss(_ run: AgentRun) async {
+        let center = UNUserNotificationCenter.current()
+        let shown = await center.deliveredNotifications()
+        let ids = shown.filter {
+            destination(of: $0.request.content) == run.destination
+        }.map { $0.request.identifier }
+        center.removePendingNotificationRequests(withIdentifiers: [run.deliveryID])
+        center.removeDeliveredNotifications(withIdentifiers: ids)
+    }
+
     static func run(of content: UNNotificationContent) -> AgentRun? {
         (content.userInfo[runKey] as? String).flatMap { try? JSONDecoder().decode(AgentRun.self, from: Data($0.utf8)) }
     }
@@ -125,7 +147,7 @@ enum AgentNotice {
 
     /// Distinguishes redacted (locked-Space) notifications from unredacted ones so locking a Space clears old text.
     private static func deliveryKey(of run: AgentRun) -> String {
-        isRedacted(run) ? "\(run.callID)#hidden" : run.callID
+        isRedacted(run) ? "\(run.deliveryID)#hidden" : run.deliveryID
     }
 
     /// The notifications on screen, by identifier, and what each calls for. A push nobody got to word names nothing.

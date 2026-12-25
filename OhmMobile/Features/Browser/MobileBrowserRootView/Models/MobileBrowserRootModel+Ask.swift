@@ -168,40 +168,48 @@ extension MobileBrowserRootModel {
         if goesThere, browser.shownTab?.nativeView != .ask { startAsking() }
     }
 
-    var requestedChat: [String]? {
-        guard let ask = askStore, let chat = ask.requestedChatID.flatMap(ask.chat) else { return nil }
-        return [chat.id.uuidString, String(lockedSpace(of: chat) != nil)]
+    private var requestedThread: BrowserAskThread? {
+        guard let ask = askStore else { return nil }
+        if let target = ask.notificationDestination { return ask.chat(for: target) }
+        return ask.requestedChatID.flatMap(ask.chat)
     }
-    private func lockedSpace(of chat: BrowserAskThread) -> SpaceModel? {
-        let spaceIDs = chat.touchedSpaceIDs { self.browser.core.state.spaceID(forTab: $0) }
-        return (spaceIDs + [askStore?.spaceID(of: chat)]).compactMap(\.self).compactMap(browser.spaceModel)
-            .first(where: spaceAccess.isLocked)
+
+    var requestedChat: [UUID]? {
+        guard isSceneActive, hasPreparedBrowser, let ask = askStore, let chat = requestedThread,
+            let spaceID = ask.spaceID(of: chat)
+        else { return nil }
+        return [chat.id, spaceID] + [browser.shownSpace?.id].compactMap { $0 }
+            + lockedSpaceIDs.sorted { $0.uuidString < $1.uuidString }
     }
+
     func openRequestedChat() {
-        guard !browser.isPrivateBrowsing, let ask = askStore, let chat = ask.requestedChatID.flatMap(ask.chat) else {
+        guard OhmAIFeatures.shared.isEnabled, isSceneActive, hasPreparedBrowser, !browser.isPrivateBrowsing,
+            let ask = askStore, let chat = requestedThread, let spaceID = ask.spaceID(of: chat)
+        else { return }
+        if let locked = ask.lockedSpaces(of: chat).first {
+            selectSpace(locked)
             return
         }
-        if let space = lockedSpace(of: chat) { return selectSpace(space.id) }
-        ask.requestedChatID = nil
+        guard ask.isVisible(chat) else { return }
         send(.close)
-        if let tabID = chat.boundTabID, let spaceID = browser.core.state.spaceID(forTab: tabID),
-            spaceID == ask.spaceID(of: chat)
-        {
-            if spaceID != browser.shownSpace?.id {
-                openChat(chat)
-            } else {
-                selectTab(tabID)
-                openChat(chat)
-                if browser.shownTab?.nativeView != .ask { startAsking() }
-            }
+        if spaceID != browser.shownSpace?.id { selectSpace(spaceID) }
+        guard offers(chat), !selectedSpaceIsLocked else { return }
+        if let tab = chat.boundTabID, browser.core.state.spaceID(forTab: tab) == spaceID {
+            selectTab(tab)
+            if browser.shownTab?.nativeView != .ask { startAsking() }
             send(.focusChanged(false))
-        } else {
-            openChat(chat)
+        } else if browser.shownTab?.nativeView != .ask {
             openAskTab()
         }
+        // Switching tabs can reset the presentation. Select the local thread after moving.
+        openChat(chat)
+        guard shownChat?.id == chat.id, presentation.isAsking || browser.shownTab?.nativeView == .ask else { return }
+        ask.notificationDestination = nil
+        ask.requestedChatID = nil
     }
 
     func startNewChat() {
+        guard askStore?.notificationDestination == nil else { return }
         ensureLocalProvidersLoaded()
         askStore?.requestedChatID = nil
         send(.newThread)
@@ -430,6 +438,7 @@ extension MobileBrowserRootModel {
     }
 
     func reconcileChat() {
+        guard askStore?.notificationDestination == nil else { return }
         if presentation.threadID != nil, askStore != nil, shownChat == nil { startNewChat() }
     }
 

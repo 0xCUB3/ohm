@@ -29,7 +29,7 @@ final class OhmAgentRunSender {
     private var pendingProgress: [AgentRun]?
     private var lastSentAt: ContinuousClock.Instant?
     private var progressTask: Task<Void, Never>?
-    private var waiting: (runs: [AgentRun], rings: Bool)?
+    private var waiting: (runs: [AgentRun], rings: Set<String>)?
     private var sending: Task<Void, Never>?
     private var asked: Set<UUID> = []
     private var looking: Task<Void, Never>?
@@ -57,11 +57,11 @@ final class OhmAgentRunSender {
     /// Tells the person's devices of `runs` immediately when they change state, question, or structure, and throttles
     /// live progress changes (`words`, `stepCount`) while an agent is running to once every 10 seconds. With iCloud
     /// turned off it takes back what it said, and says nothing more.
-    func tell(_ runs: [AgentRun], rings: Bool, isOn: Bool) {
+    func tell(_ runs: [AgentRun], rings: Set<String>, isOn: Bool) {
         guard isOn || told?.isEmpty == false else { return }
         guard bridge.pairedDevices.contains(where: { !$0.isMac }) else { return }
         let outline = runs.map(\.outline)
-        if rings || outline != told {
+        if !rings.isEmpty || outline != told {
             cancelProgress()
             told = outline
             toldProgress = runs
@@ -75,7 +75,7 @@ final class OhmAgentRunSender {
             cancelProgress()
             toldProgress = runs
             lastSentAt = .now
-            enqueue(runs, rings: false)
+            enqueue(runs, rings: [])
             return
         }
         pendingProgress = runs
@@ -89,7 +89,7 @@ final class OhmAgentRunSender {
             guard self.bridge.pairedDevices.contains(where: { !$0.isMac }) else { return }
             self.toldProgress = latest
             self.lastSentAt = .now
-            self.enqueue(latest, rings: false)
+            self.enqueue(latest, rings: [])
         }
     }
 
@@ -109,8 +109,8 @@ final class OhmAgentRunSender {
         pendingProgress = nil
     }
 
-    private func enqueue(_ runs: [AgentRun], rings: Bool) {
-        waiting = (runs, rings || waiting?.rings == true)
+    private func enqueue(_ runs: [AgentRun], rings: Set<String>) {
+        waiting = (runs, rings.union(waiting?.rings ?? []))
         look(for: Set(runs.compactMap { $0.question?.takesYesOrNo == true ? $0.question?.id : nil }))
         guard sending == nil else { return }
         sending = Task {
@@ -131,7 +131,7 @@ final class OhmAgentRunSender {
                     let delay = Self.retryDelay * (1 << min(failures, 5))
                     failures += 1
                     do { try await Task.sleep(for: delay) } catch { break }
-                    waiting = waiting.map { ($0.runs, $0.rings || next.rings) } ?? next
+                    waiting = waiting.map { ($0.runs, $0.rings.union(next.rings)) } ?? next
                 }
             }
             sending = nil

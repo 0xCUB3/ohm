@@ -474,6 +474,7 @@ public struct RemoteChatSessionSummary: Identifiable, Codable, Sendable, Equatab
 
 /// The chats a host has.
 public struct RemoteChatList: Codable, Sendable, Equatable {
+    public var notificationRoutingVersion: Int?
     public var chats: [RemoteChatSessionSummary]
     /// True when omitted chats are deleted (Ohm sets this; `ohmd` knows only its own runs).
     public var isComplete: Bool
@@ -1092,6 +1093,14 @@ public struct DeviceLinkClient: Sendable {
     public func sendPiece(_ piece: ChatMovePiece) async throws {
         try await send("agents", "movePiece", piece, timeout: 60)
     }
+    public func reportPresence(_ report: DevicePresenceReport) async throws {
+        try await send(AgentNotificationEvent.capability, AgentNotificationEvent.presenceMethod, report, timeout: 5)
+    }
+
+    public func acknowledge(_ receipt: AgentNotificationReceipt) async throws {
+        try await send(AgentNotificationEvent.capability, AgentNotificationEvent.receiptMethod, receipt, timeout: 5)
+    }
+
     public func viewChat(_ sessionID: UUID?) async throws {
         let data = try DeviceLinkCodec.encode(sessionID)
         _ = try await session.invoke(capability: "agents", method: "view", payload: data)

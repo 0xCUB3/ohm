@@ -250,6 +250,48 @@ public protocol LinkCapability: Sendable {
     func serve(_ call: LinkCall, peer: PeerContext) async throws -> LinkReply
 }
 
+/// Device identity and platform come from the authenticated session.
+public struct DevicePresenceReport: Codable, Sendable, Equatable {
+    public let awake: Bool
+    public let unlocked: Bool
+    public let foreground: Bool
+    public let idleAge: TimeInterval
+    public let viewedSessions: Set<UUID>
+    public let sequence: UInt64
+
+    public init(
+        awake: Bool, unlocked: Bool, foreground: Bool, idleAge: TimeInterval,
+        viewedSessions: Set<UUID>, sequence: UInt64
+    ) {
+        self.awake = awake
+        self.unlocked = unlocked
+        self.foreground = foreground
+        self.idleAge = idleAge
+        self.viewedSessions = viewedSessions
+        self.sequence = sequence
+    }
+}
+
+public struct AgentNotificationReceipt: Codable, Sendable, Equatable {
+    public let eventID: UUID
+    public let accepted: Bool
+
+    public init(eventID: UUID, accepted: Bool) {
+        self.eventID = eventID
+        self.accepted = accepted
+    }
+}
+
+public enum AgentNotificationEvent: String, Sendable {
+    case notify = "agent.notify"
+    case dismiss = "agent.dismiss"
+
+    public static let capability = "agents"
+    public static let presenceMethod = "presence"
+    public static let receiptMethod = "notificationReceipt"
+    public static let scope: DeviceLinkScope = .tabsOnly
+}
+
 /// Server-pushed streaming event frame carried inside an authenticated `SecureChannel`.
 public struct LinkStreamEvent: Codable, Sendable, Equatable {
     public let eventID: UUID

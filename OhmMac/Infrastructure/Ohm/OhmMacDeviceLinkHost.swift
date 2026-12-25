@@ -13,6 +13,8 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
 
     nonisolated private static let logger = Logger(subsystem: "app.ohm.browser", category: "DeviceLinkHost")
     private static let maxConcurrentTurns = 4
+    /// Allow a missed response past the usual minute between heartbeats.
+    private static let presenceLifetime: TimeInterval = 90
 
     // MARK: - Variables
 
@@ -24,6 +26,8 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
     private let linkRequestPanel = DeviceLinkRequestPanel()
     private let mover: OhmChatMover
     private let takeover: OhmTakeoverHost
+    private var reports: [UUID: (peer: PeerContext, state: DevicePresenceReport, received: Date)] = [:]
+    private var receipts: [UUID: (session: UUID, result: AsyncStream<Bool>.Continuation)] = [:]
     private var server: DeviceLinkHostServer?
     private var streamSequenceByThread: [UUID: (turnID: UUID, sequence: Int)] = [:]
     private var eventContinuation: AsyncStream<(threadID: UUID, event: LinkStreamEvent)>.Continuation?
@@ -52,6 +56,9 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
                 takeChat: { arrival, mac in try await bridge.call(mac) { try await $0.takeChat(arrival) } }),
             ask: ask)
         takeover = OhmTakeoverHost(application: application, bridge: bridge, ask: ask)
+        bridge.notificationPeers = { [weak self] in self?.notificationPeers() ?? [] }
+        bridge.notifyPeer = { [weak self] in await self?.notify($0, on: $1) ?? false }
+        bridge.dismissPeers = { [weak self] in await self?.dismiss($0) }
     }
 
     // MARK: - Actions - Hosting
@@ -89,6 +96,7 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
         await takeover.stopAll(reason: .hostStopped)
         stopStream(&eventContinuation, &eventBroadcastTask)
         stopStream(&chatsContinuation, &chatsTask)
+        for report in reports.values { ended(report.peer.sessionID, on: report.peer.peerID) }
         await server?.stopHosting()
     }
 
@@ -104,7 +112,11 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
     }
 
     func broadcastSyncChanged() async { await server?.broadcastSyncChanged() }
-    func revoke(_ id: UUID) async { await server?.revokePeer(id: id) }
+    func revoke(_ id: UUID) async {
+        if let session = reports[id]?.peer.sessionID { ended(session, on: id) }
+        ask()?.setViewedThreads([], onDevice: id)
+        await server?.revokePeer(id: id)
+    }
     func setAccess(_ access: BrowserDeviceLinkAccess, for id: UUID) async {
         await server?.updatePeerScope(id: id, scope: OhmDeviceLinkBridge.scope(for: access))
     }
@@ -186,6 +198,7 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
             },
             onPeerLeft: { [weak self] in await self?.view(nil, on: $0) },
             onSessionEnded: { [weak self] fp, sid, pid in
+                await self?.ended(sid, on: pid)
                 await self?.takeover.handleSessionEnded(fingerprint: fp, sessionID: sid, peerID: pid)
             },
             onLinkRequest: { [weak self] id, request in await self?.ask(about: request, id: id) },
@@ -232,6 +245,8 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
                 onTakeChat: { [weak self] in await self?.mover.take($0) },
                 onHearRoutes: { [weak self] routes, peer in await self?.bridge.learn(routes, of: peer.peerID) },
                 onProvideRoutes: { [weak self] in await self?.currentHostRoutes() ?? [] },
+                onPresence: { [weak self] report, peer in await self?.receive(report, from: peer) },
+                onReceipt: { [weak self] receipt, peer in await self?.acknowledge(receipt, from: peer) },
                 onViewChat: { [weak self] id, peer in await self?.view(id, on: peer.peerID) },
                 onFetchProviderSettings: { [weak self] forceRefresh in
                     guard let self,
@@ -488,6 +503,7 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
         var chats: [RemoteChatSessionSummary] = []
         var activeShareableTurns = 0
         for thread in store?.threads ?? [] where thread.hostDeviceID == nil && thread.hasTurns {
+            if store?.touchesPrivateSpace(thread) == true { continue }
             guard isShareableThread(thread) else {
                 var withheld = RemoteChatSessionSummary(id: thread.id, title: "", spaceName: "", preview: "")
                 withheld.updatedAt = .distantPast
@@ -500,6 +516,7 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
             chats.append(summary(thread))
         }
         var list = RemoteChatList(chats, isComplete: true, spaceIDs: spaceIDs.sorted { $0.uuidString < $1.uuidString })
+        if store != nil { list.notificationRoutingVersion = 1 }
         list.hostLoad = currentHostLoad(activeTurns: activeShareableTurns)
         if let store {
             list.folders = folderPaths.sorted().map { path in
@@ -537,9 +554,88 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
     /// Sends one of this Mac's own chats, which the person moves here.
     func send(_ request: ChatMoveRequest) async -> ChatMoveAnswer { await mover.send(request) }
 
+    // MARK: - Actions - Notifications
+
     private func view(_ id: UUID?, on deviceID: UUID) {
-        ask()?.setViewedThread(id.flatMap { shareableThread($0)?.thread.id }, onDevice: deviceID)
+        guard reports[deviceID] == nil else { return }
+        let session = id.flatMap { shareableThread($0)?.thread.id }
+        ask()?.setViewedThreads(Set([session].compactMap(\.self)), onDevice: deviceID)
     }
+
+    private func receive(_ report: DevicePresenceReport, from peer: PeerContext) async {
+        guard await server?.isSessionCurrent(fingerprint: peer.publicKeyFingerprint, sessionID: peer.sessionID) == true,
+            let store = ask(), report.idleAge >= 0, report.idleAge.isFinite, report.viewedSessions.count <= 128
+        else { return }
+        if let previous = reports[peer.peerID], previous.peer.sessionID == peer.sessionID,
+            previous.state.sequence >= report.sequence
+        {
+            return
+        }
+        reports[peer.peerID] = (peer, report, .now)
+        let viewing = report.awake && report.unlocked && report.foreground
+        let ids: Set<UUID> = viewing ? report.viewedSessions.filter { shareableThread($0) != nil } : []
+        store.setViewedThreads(ids, onDevice: peer.peerID, until: Date.now.addingTimeInterval(Self.presenceLifetime))
+    }
+
+    private func ended(_ session: UUID, on device: UUID) {
+        if reports[device]?.peer.sessionID == session {
+            reports[device] = nil
+            ask()?.setViewedThreads([], onDevice: device)
+        }
+        for pending in receipts.values where pending.session == session { pending.result.finish() }
+    }
+
+    private func notificationPeers() -> [AgentNotificationRouter.Device] {
+        reports.values.compactMap { peer, state, received in
+            let elapsed = max(0, -received.timeIntervalSinceNow)
+            guard elapsed < Self.presenceLifetime else { return nil }
+            return .init(
+                id: peer.peerID, isMac: peer.peerKind.isMac, awake: state.awake, unlocked: state.unlocked,
+                foreground: state.foreground, idleAge: state.idleAge + elapsed,
+                viewed: state.viewedSessions.filter { shareableThread($0) != nil })
+        }
+    }
+
+    private func acknowledge(_ receipt: AgentNotificationReceipt, from peer: PeerContext) {
+        guard let pending = receipts[receipt.eventID], pending.session == peer.sessionID else { return }
+        pending.result.yield(receipt.accepted)
+        pending.result.finish()
+    }
+
+    private func notify(_ run: AgentRun, on device: UUID) async -> Bool {
+        guard let server, let peer = reports[device]?.peer, let store = ask(),
+            let thread = store.threadMetadata(run.id), thread.hostDeviceID == nil, !store.touchesPrivateSpace(thread),
+            let payload = try? JSONEncoder().encode(isShareableThread(thread) ? run : run.redacted)
+        else { return false }
+        let event = LinkStreamEvent(
+            capability: AgentNotificationEvent.capability, sessionID: run.id,
+            kind: AgentNotificationEvent.notify.rawValue, payload: payload)
+        let (results, reply) = AsyncStream<Bool>.makeStream(bufferingPolicy: .bufferingOldest(1))
+        receipts[event.eventID] = (peer.sessionID, reply)
+        defer { receipts[event.eventID] = nil }
+        guard
+            await server.emitUnicastEvent(
+                event, toPeerFingerprint: peer.publicKeyFingerprint, sessionID: peer.sessionID,
+                requiredScope: AgentNotificationEvent.scope, requiresRemoteTakeover: false)
+        else { return false }
+        let timeout = Task {
+            try? await Task.sleep(for: .seconds(5))
+            reply.finish()
+        }
+        defer { timeout.cancel() }
+        for await accepted in results { return accepted }
+        return false
+    }
+
+    private func dismiss(_ run: AgentRun) async {
+        guard let server, let payload = try? JSONEncoder().encode(run.redacted) else { return }
+        let event = LinkStreamEvent(
+            capability: AgentNotificationEvent.capability, sessionID: run.id,
+            kind: AgentNotificationEvent.dismiss.rawValue, payload: payload)
+        await server.broadcastEvent(event, requiredScope: AgentNotificationEvent.scope)
+    }
+
+    // MARK: - Actions - Chat work
 
     private func work(_ request: RemoteStepWorkRequest) async -> AgentStepWork? {
         guard let (store, thread) = shareableThread(request.sessionID),

@@ -1,5 +1,6 @@
 import AppKit
 import OhmCore
+import UserNotifications
 
 /// Ohm's Mac application shell, which either engine's product runs: the
 /// launch, or recovery when the session cannot open; the windows the core
@@ -60,6 +61,7 @@ final class BrowserMacShell {
 
     init(engineHost: any BrowserMacEngineHost) {
         self.engineHost = engineHost
+        UNUserNotificationCenter.current().delegate = BrowserHostedWebNotificationSystemResponder.shared
     }
 
     // MARK: - Actions - Launch
@@ -98,10 +100,15 @@ final class BrowserMacShell {
         recovery = nil
         guard application.presentsInstalledApplicationUI else { return }
         BrowserMacAppearance.shared.start()
-        askNotifier = OhmAskNotifier(application: application, windows: windows)
         BrowserMacDockTile.shared.start(following: application.browser.core)
         let background = application.launchesInBackground
         windows.openLaunchWindows(activation: background ? .background : .key)
+        askNotifier = OhmAskNotifier(application: application, windows: windows) { [weak windows] in
+            guard let windows else { return nil }
+            let request = BrowserMacWindowRequest.normal(sourceWindowID: nil)
+            windows.open(request, activation: .key)
+            return windows.isBrowserWindowOpen(request.id) ? request.id : nil
+        }
         menuBar.install()
         keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
             let window = NSApp.keyWindow
